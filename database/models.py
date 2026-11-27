@@ -13,6 +13,7 @@ TABLE_MODULES = (
     "modules.workspaces.development_tables", "modules.delivery.tables", "modules.execution.tables",
     "modules.delivery.deployment_tables",
     "modules.delivery.remote_tables",
+    "modules.delivery.runner_tables",
     "modules.agent_runtime.tables",
     "modules.agent_runtime.billing_tables", "modules.agent_runtime.operation_tables",
     "modules.integration.tables",

@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "packages/contracts/p1/hub-openapi.json"
 REMOTE_SNAPSHOT = ROOT / "packages/contracts/p1/remote-openapi.json"
+RUNNER_SNAPSHOT = ROOT / "packages/contracts/p1/runner-openapi.json"
 
 
 def check() -> dict[str, object]:
@@ -21,6 +22,11 @@ def check() -> dict[str, object]:
     remote_schema = remote_app().openapi()
     if remote_schema != json.loads(REMOTE_SNAPSHOT.read_text(encoding="utf-8")):
         raise ValueError("remote_openapi_snapshot_mismatch")
+    from modules.execution.runner_http import create_app as runner_app
+
+    runner_schema = runner_app().openapi()
+    if runner_schema != json.loads(RUNNER_SNAPSHOT.read_text(encoding="utf-8")):
+        raise ValueError("runner_openapi_snapshot_mismatch")
     methods = {"get", "post", "put", "patch", "delete", "options", "head"}
     return {
         "method_revision": "p1-public-contracts-r1",
@@ -31,6 +37,8 @@ def check() -> dict[str, object]:
         "snapshot_match": True,
         "remote_path_count": len(remote_schema["paths"]),
         "remote_snapshot_match": True,
+        "runner_path_count": len(runner_schema["paths"]),
+        "runner_snapshot_match": True,
     }
 
 

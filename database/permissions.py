@@ -128,6 +128,13 @@ def apply_runtime_permissions(connection: Connection) -> None:
                           "delivery_remote_closeouts"):
                 connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.delivery_target_observations TO {name}")
+            # The worker offers, stops and closes; its channel facade records what the Runner reports.
+            connection.exec_driver_sql(f"GRANT UPDATE (lock_revision) ON cloudhelm.resource_runner_credentials TO {name}")
+            connection.exec_driver_sql(
+                "GRANT INSERT, UPDATE (stop_json, acceptance_json, state) "
+                f"ON cloudhelm.build_runner_dispatches TO {name}"
+            )
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.build_runner_inspections TO {name}")
             connection.exec_driver_sql("GRANT UPDATE (environment_revision, release_id, config_revision_id, active_operation_id) "
                                       f"ON cloudhelm.environment_bindings TO {name}")
     connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA dbos FROM {DBOS_RUNTIME_ROLE}")

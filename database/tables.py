@@ -6,7 +6,7 @@ from sqlalchemy import (
 
 from database.metadata import metadata
 
-BUSINESS_REVISION = "0022_d01_live_reservations"
+BUSINESS_REVISION = "0023_d04_runner_channel"
 POSTGRESQL_VERSION_NUM = 160013
 
 runtime_baseline = Table(

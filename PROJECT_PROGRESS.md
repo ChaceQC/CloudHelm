@@ -2,6 +2,17 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：D04 接独立 Runner
+
+- **重构起点。** 基线为 `dev / b5f41e2ac5d4303a0596ec8de8aa87fb3be01969`。开工时工作树只有一份未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md`，本轮不改动、不提交。本机构建由 Worker 在同一进程调用 Runner 代码，root 资源控制器直接使用 Hub 的 worker 数据库角色。D04 为独立宿主增加出站执行器通道和不持数据库凭据的本机控制器，只承接固定便签参照的构建。本机同步构建、资源账本规则、构建身份和登记门禁保持原行为。
+- **已实现。** 新增执行器通道 `runner/v1`（十个入口）、`chru1_` 宿主池凭据和登记命令、迁移 `0023_d04_runner_channel` 的三张表及 worker 授权。Runner 主机增加不连数据库的 root 资源控制器（`serve-independent`）和出站常驻进程 `runner_agent`。Worker 对交给独立 Runner 的构建只预留和交接，等 Runner 上报后在 Hub 制品库重开三份归档再登记；停止请求写入交接并把原预留置为 `releasing`。已有预留的构建按预留的执行器决定走向，新构建由 `CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID` 决定。构建事实只由 Worker 登记，未新增 DBOS 工作流，工作流应用版本和软件版本未变。
+- **分工。** 主会话写三方共用的合约、表、迁移、认证和交接存取以及说明文档，再把 Hub 通道、Runner 宿主、Worker 三块和集成核对分派给四个 Fable 5.2 子代理，文件互不重叠。集成时主会话把已有预留的走向改为按本机登记判断，子代理补了 Runner 在交接关闭前的最后一次上报。
+- **自动验证。** 在 WSL Ubuntu 24.04、PostgreSQL 16.13、DBOS 3.2.0 上，通道、控制器和常驻进程以独立进程经回环 HTTP 和 Unix socket 运行。2026-11-27 19:59:34 至 20:00:32 UTC 的线路核对通过正常交接、同身份重投与异摘要/异代次/越池拒绝、运行中停止、受理前停止、受理后重启和通道中断五组。20:17:23 至 20:19:37 UTC 完成一次真实 BuildKit 构建：`ended_reconciled`、退出码 0，三份归档在两端的 SHA-256、manifest 和 config 摘要一致，Worker 登记 `succeeded`，原预留由序号 4 的停止回执释放。三处单方核对、契约快照检查和 D02 停止方法在最终代码上重跑通过。观测值和摘要见 [D04 定向记录](docs/acceptance/d04.md)。
+- **未完成。** D04c 未执行。实际独立主机、TLS 和证书校验、`serve-independent` 命令入口、Worker 等待中重启、等待超期、集成候选的源码暂存、真实构建过程中的停止和重启均未验证。人工验收未进行。
+- **阻塞与风险。** D04c 需要用户提供实际独立 Linux 主机、它到 Hub 的 TLS 网络路径和安装授权。认证为不透明 token 加服务端 TLS，受控环境决定中的 mTLS 叶子证书未实现。Runner 主机须先按工程说明导入固定基础镜像，常驻进程不代做；未导入时的构建结果未测。Worker 等待期间占用 `engineering` 唯一槽位，最长到原预留期限。`engineering_remote_build.py` 为 322 行，超过 300 行评估线：预留交接、登记和停止三段共用同一组交接读取，本轮不拆。
+- **主要文件。** `packages/contracts/p1/runner_channel.py`、`runner-openapi.json`；`modules/execution/runner_auth.py`、`runner_application.py`、`runner_http.py`、`runner_cli.py`；`modules/delivery/runner_tables.py`、`runner_dispatch.py`；`services/dev-runner/resource_host_independent.py`、`runner_host_channel.py`、`runner_hub_channel.py`、`runner_sessions.py`、`runner_build.py`、`runner_agent.py`；`services/hub-worker/engineering_remote_build.py`、`runner_spool.py`；`database/migrations/versions/0023_d04_runner_channel.py`。
+- **下一项。** D04c：主机就绪后补 TLS、`serve-independent` 入口和构建过程中重启的核对，再跑一次实际独立构建并在受理后重启执行端。本机主线下一项仍为 G01a。
+
 ## 2026-11-20：D03 远端错误处置与原操作重连
 
 - **重构起点。** 开工时工作树干净，基线为 `dev / 4e60ae72f2d6038fadf0fc6220614ae4ed3e728d`。远端客户端将非成功 POST 归为等待许可，轮询和原操作补报还会折叠通道异常。D03 沿用八个 HTTP 操作、原许可及本地和数据库账本，为维护者提供可执行的处置结果。

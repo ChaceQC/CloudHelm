@@ -160,7 +160,7 @@ def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
 
 def main():
     parser = SafeArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("register", "serve", "enable-preview-slot"))
+    parser.add_argument("action", choices=("register", "serve", "serve-independent", "enable-preview-slot"))
     parser.add_argument("--registration-file", required=True)
     parser.add_argument("--preview-registration-file")
     arguments = parser.parse_args()
@@ -169,6 +169,14 @@ def main():
         if os.geteuid() != 0:
             raise ValueError("resource_host_explicit_root_maintenance_required")
         configuration = read_registration_file(arguments.registration_file, HostConfiguration)
+        if arguments.action == "serve-independent":
+            # Another host's Runner: no database settings are read and no engine exists.
+            if arguments.preview_registration_file is not None:
+                raise ValueError("resource_preview_registration_unexpected")
+            from .resource_host_independent import serve_independent
+
+            serve_independent(configuration)
+            return 0
         role = "migrator" if arguments.action in {"register", "enable-preview-slot"} else "worker"
         engine = create_engine_from_settings(load_database_settings(role), purpose="maintenance" if role == "migrator" else "control")
         if arguments.action == "register":

@@ -129,6 +129,10 @@ def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
 def execute_build(runtime, operation_id):
     runner_module = importlib.import_module("services.dev-runner.engineering_build_runner")
     record, _ = _record(runtime, operation_id)
+    from . import engineering_remote_build as remote
+
+    if remote.handles(runtime, record):
+        return remote.execute_build(runtime, record)
     with runtime.registry.pin() as storage:
         def gate():
             storage.observe()
@@ -227,13 +231,21 @@ def _original_runner(runtime, record):
 
 
 def inspect_build(runtime, operation_id, *, control_command_id=None):
-    record, _ = _record(runtime, operation_id, control_command_id=control_command_id)
+    record, actor = _record(runtime, operation_id, control_command_id=control_command_id)
+    from . import engineering_remote_build as remote
+
+    if remote.handles(runtime, record):
+        return remote.inspect_build(runtime, record, actor if control_command_id is not None else None)
     with _original_runner(runtime, record) as (runner, _):
         return runner.inspect()
 
 
 def request_build_stop(runtime, operation_id, *, executor_generation, control_command_id):
     record, actor = _record(runtime, operation_id, control_command_id=control_command_id, stop=True)
+    from . import engineering_remote_build as remote
+
+    if remote.handles(runtime, record):
+        return remote.request_build_stop(runtime, record, actor, executor_generation)
     with _original_runner(runtime, record) as (runner, group):
         inspection = runner.request_stop(operation_id, executor_generation)
         if inspection is not None:

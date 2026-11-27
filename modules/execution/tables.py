@@ -1,6 +1,9 @@
 """Authoritative Hub resource ledgers; executors own their separate physical facts."""
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, Table, UniqueConstraint, text
+from sqlalchemy import (
+    BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Table,
+    UniqueConstraint, text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.metadata import metadata
@@ -47,4 +50,14 @@ resource_adjustments = Table(
     Column("request_digest", String(71), nullable=False),
     Column("request_json", JSONB, nullable=False),
     Column("result_json", JSONB, nullable=False),
+)
+# Maintenance-owned enrollment of an independent Runner host; one credential serves one pool.
+resource_runner_credentials = Table(
+    "resource_runner_credentials", metadata,
+    Column("credential_id", String(160), primary_key=True),
+    Column("host_resource_pool_id", String(160), ForeignKey("cloudhelm.resource_pools.host_resource_pool_id"), nullable=False),
+    Column("token_digest", LargeBinary, nullable=False, unique=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked", Boolean, nullable=False, server_default="false"),
+    Column("lock_revision", Integer, nullable=False, server_default="0"),
 )
