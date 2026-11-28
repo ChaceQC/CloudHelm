@@ -2,6 +2,20 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：G01a 同版集成安装与原生 Desktop 启动单 Agent 任务
+
+- **起点与范围。** 固定同版提交 `dev / 27901520f2aa1db32d3d33b775855dbb6ec91773`（软件 `0.30.0`、工作流 `cloudhelm-hub/0.7.0`、迁移 `0023_d04_runner_channel`、Hub HTTP `p1-hub-api-r4`），工作树原有未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md` 保持不动。本轮完成 G01a 剩余两步：WSL 隔离空库与宿主/模型集成安装、同提交 Windows 原生 Desktop 构建与经实际原生窗口提交并启动 A00c Task 与首轮 Agent Run。
+- **已完成（G01a 交付）。**
+  - **WSL 同版集成安装。** 在 `/home/cloudhelm/.local/state/cloudhelm/g01/source` 独立检出 `2790152`，锁定 Python `3.12.13` / DBOS `3.2.0` / PydanticAI `2.55.0`；新建空库 `cloudhelm-g01`（PostgreSQL `16.13`，`127.0.0.1:55831`）并受控初始化为 `installation_id=c2761f3979a84f8a80c45baba84a8459` / `0023_d04_runner_channel`。共享宿主沿用既有资源池 `p14-d86ce88d099c-pool`、双 Runner（`e07d-p14-storage`、`e07d-p14-build`）及原存储占账 `e07d-p14-owner`（未改写旧占账）。API 与 worker 统一启用 `CLOUDHELM_AGENT_MODEL_NAME=gpt-6.2-sol`，worker 读取受保护密钥文件并于 UTC `08:01:23.098042Z` 报告 `ready`。创建用户 `g01-owner`、项目 `g01-notes-r4`（原 `g01-notes` 在共享存储已有旧安装导入登记，按保护规则拒绝覆写）、授予开发角色并完成受管便签源码导入 `source-import-ddf5546f4ef745fabf3497c9393add16`（基准提交 `7ec1ab83bdc963b4d6521d832f7f53f7a874dc11`，与 A00c 固定输入一致）。
+  - **Windows 同版原生构建与操作。** 同提交通过 `generate-agent-contract.mjs --check`、`npm.cmd run build` 与 `cargo build --features custom-protocol --locked --offline`（Tauri `2.12.5`、WebView2 `154.0.4258.62`）。UTC `08:08:48Z～08:09:52Z`，经真实原生窗口（`.thesis-work/g01a/desktop_start_task.py`）连接 `http://127.0.0.1:19280`，按用户确认预算（Task 上限 **5 USD**，Session 时长 **300 秒**、输出上限 **128000 token**、单次预留上限 **4.0 USD**）创建并启动 Task `52f9b256e2464fc0b09ea72581585805`（对应 A00c 零预算草稿 `f573e978047e415ea084e25c3de0d720`），固定工作项 `30e371430b1c4c03bea09b64a0a7fbb8`、Session `agent-session-41d0b0c054f54005839b9866114557c7` 与首轮 Run `agent-run-41d0b0c054f54005839b9866114557c7`。原生面板实测展示预算、8 项阻塞、工作项能力投影、15 次累计请求（验证已移除旧固定限次）、实时计算费用（`0.018392 → 0.0748996 USD`）及待续接等待。
+  - **自动续接链实测。** 桌面退出后 worker 在 `08:09:52Z～08:12:17Z` 经原等待自动完成两轮续接：开发环境就绪（`dev-env-5b31362ba66846e894a3437d5ab9852b`）、修改 `backend/app/routes.py` 与 `backend/openapi.json`、刷新环境并完成两项开发自测 `workspace.check`、冻结首个物理候选 `candidate-846e78e5fe224f3a84e6d23fb48f8c74`（提交 `c417e0c5b712198354850f05183da1928ea8d40d`）。三轮共 29 次真实 `gpt-6.2-sol` 请求，按 r2 价格合计计算费用 **USD `0.24618`**（未知请求 `0`，账单金额待核对）。`08:18:45Z～08:18:49Z` 已正常停止 API、worker、resource_host 与 PostgreSQL，数据卷及开发环境资源占账 `engineering-resource-99c0523f603de57ae82f64eced13c07713a53a1a` 按原状保留。完整记录见 [G01a 定向记录](docs/acceptance/g01a.md)。
+- **验证。** 已完成 G01a 同版集成安装、真实模型出站与原生 Desktop 建任务/启任务/启 Run 实测；改动文档（`docs/acceptance/g01a.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`）均通过 UTF-8 与 `git diff --check` 核对。未执行人工交权/交还（G01b）、最终构建与独立验收（G01c）、人测（G01d，本任务未启用）、合入与完成（G01e）或独立远端交付（G01f）。
+- **阻塞与风险（交接给 G01b/G01c）。**
+  - Run 3 冻结候选后调用 `build.request` 触发 `ProbeFailure("backend_fixed_source_digest_mismatch")`（未在 `WorkspaceBuildGateway.submit` 捕获而记为 `tool_execution_failed`，Session 暂停于版本 3）：原因是受控构建配方 `services/dev-runner/backend_build_inputs.py` / `frontend_build_inputs.py` 当前只允许候选修改 `backend/app/*.py`，未放行 A00c 要求的 `backend/openapi.json`（契约快照）和 `frontend/index.html`（人工交权改 `<title>`）。进入 G01b/G01c 构建前需先评审并调整允许候选修改的受控文件边界，同时把 `ProbeFailure` 映射为结构化工具拒绝码。
+  - 宿主账本保留活动开发环境预留 `engineering-resource-99c0523f603de57ae82f64eced13c07713a53a1a`（`e07d-p14-build`），G01b 续跑时应先沿原操作核对或释放该开发环境再触发重型构建。
+- **主要文件。** `docs/acceptance/g01a.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`（本机隔离方法与脱敏结果存于 `.thesis-work/g01a/`，未入库）。
+- **下一项。** 评审并修正受控构建配方对 `backend/openapi.json`、`frontend/index.html` 的候选允许范围及 `ProbeFailure` 工具拒绝映射；随后沿同一安装与 Task `52f9b256e2464fc0b09ea72581585805` 开展 **G01b**（人工交权修改 `frontend/index.html`、旧代次写入拒绝、交还快照与新 Run 消费、返工对照）。
+
 ## 2026-11-28：同步过时文档口径与 Desktop 页脚版本
 
 - **起点与范围。** `dev / a999305`，工作树原有未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md` 保持不动。对照当前源码基线（软件 `0.30.0`、迁移 `0023_d04_runner_channel`、工作流 `cloudhelm-hub/0.7.0`、Hub API `p1-hub-api-r4`）修正核查发现的现行文档失配、历史文档现时态边界及 Desktop 页脚硬编码。不改 P0 历史决定原文，不改变业务行为、数据库结构或公开契约。

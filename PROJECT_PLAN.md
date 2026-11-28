@@ -1,9 +1,9 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：116
+> 计划修订：117
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-11-28（Asia/Shanghai）
-> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。Agent 重构已完成本节 D03；本机主线的 G01a 进行中。独立 Runner 的 D04a、D04b 已交付开发核对，D04c 等待实际独立主机。
+> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。Agent 重构已完成本节 D03 与本机主线 G01a；下一项按同一安装和同一 Task 开放 G01b（进入构建前需先评审受控构建配方对 `backend/openapi.json` 和 `frontend/index.html` 的允许修改范围）。独立 Runner 的 D04a、D04b 已交付开发核对，D04c 等待实际独立主机。
 > 计划性质：完整产品 P0～P6 的实施分解；开放工作包以当前入口为准，实际执行结果在进度和验收资产记录。
 
 ## 1. 当前入口与计划边界
@@ -231,12 +231,12 @@ D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`
 
 | 步骤 | 分工与接缝 | 退出条件 |
 |---|---|---|
-| G01a 模型安装设置与价格修订 | 主会话；`provider.py`、`task_entry.py`、`admission.py`、`billing.py`、`sdk.py`、API/worker 接线和 `official-model-prices-r2.json` | 模型名成为 API 与 worker 共用的安装设置，默认值保持原行为。预留下限和计算费用取该模型的版本化官方费率，未收录模型保持未知。配置端点经 worker 的 SDK 路径实测兼容。 |
-| G01a 移除 Run 的固定请求次数限制（已交付开发核对） | 运行时：SDK、逐次准入及 prompt；Hub：注册/摘要契约和 HTTP 修订；Desktop：表单、投影及修订配对；主会话维护设计、生成快照并验证集成 | 同一 Run 超过旧次数限制时仍可按费用、时限、输出和无进展门禁推进；每次实际请求继续登记，历史窗口保持有界，摘要显示真实累计次数。新 Desktop 与新 Hub 配对，旧 Run 不导入或重放。 |
-| G01a 集成安装 | 主会话；WSL 空库、单 worker、API、Runner 宿主登记和工程登记，Windows 同版 Desktop | Hub、worker、Runner 和 Desktop 取自同一提交。安装能力、模型设置和宿主资源登记可逐项核对，旧安装的占账保持原记录。 |
-| G01a 启动任务 | 主会话经实际 Desktop 操作；Task 预算和单次预留上限由用户确认 | 以 A00c 场景和确认的预算新建 Task，记录它与 A00c 草稿的对应关系。固定 WorkItem、费用、时长、输出额度和 Session，保存原命令和 Run。面板显示预算、阻塞和实际推进。 |
+| G01a 模型安装设置与价格修订（已交付） | 主会话；`provider.py`、`task_entry.py`、`admission.py`、`billing.py`、`sdk.py`、API/worker 接线和 `official-model-prices-r2.json` | 模型名成为 API 与 worker 共用的安装设置，默认值保持原行为。预留下限和计算费用取该模型的版本化官方费率，未收录模型保持未知。配置端点经 worker 的 SDK 路径实测兼容。 |
+| G01a 移除 Run 的固定请求次数限制（已交付） | 运行时：SDK、逐次准入及 prompt；Hub：注册/摘要契约和 HTTP 修订；Desktop：表单、投影及修订配对；主会话维护设计、生成快照并验证集成 | 同一 Run 超过旧次数限制时仍可按费用、时限、输出和无进展门禁推进；每次实际请求继续登记，历史窗口保持有界，摘要显示真实累计次数。新 Desktop 与新 Hub 配对，旧 Run 不导入或重放。 |
+| G01a 集成安装（已交付） | 主会话；WSL 空库、单 worker、API、Runner 宿主登记和工程登记，Windows 同版 Desktop | Hub、worker、Runner 和 Desktop 取自同一提交 `2790152`。安装能力、模型设置和宿主资源登记已逐项核对，旧安装的占账保持原记录。 |
+| G01a 启动任务（已交付） | 主会话经实际 Desktop 操作；Task 预算 5 USD、单次预留上限 4.0 USD、时长 300s、输出 128000 token（已由用户确认） | 以 A00c 场景和确认的预算新建 Task `52f9b256e2464fc0b09ea72581585805`，记录与 A00c 草稿的对应关系。固定 WorkItem、费用、时长、输出额度和 Session，保存原命令和 Run。原生面板确认预算、阻塞与实际推进。 |
 
-G01a 集成安装和启动 Task 以包含限次变更的同版候选重新固定。G01b～G01f 待 G01a 交接后按同一安装和同一 Task 逐步开放。独立交付目标只约束 G01f。
+G01a 已于 2026-11-28 交付，见 [G01a 定向记录](docs/acceptance/g01a.md)。下一项开放 **G01b**（开发与人工交还），沿用同一安装 `c2761f3979a84f8a80c45baba84a8459` 与同一 Task `52f9b256e2464fc0b09ea72581585805`；进入 G01b/G01c 构建前需先处理 G01a 暴露的受控构建配方边界（当前 `backend_build_inputs.py` / `frontend_build_inputs.py` 仅放行 `backend/app/*.py`，未放行 A00c 要求的 `backend/openapi.json` 与 `frontend/index.html`，且 `WorkspaceBuildGateway.submit` 未映射 `ProbeFailure`）。G01c～G01f 仍按序开放，独立交付目标只约束 G01f。
 
 ### P2.4-02 六组预览隔离证据
 
