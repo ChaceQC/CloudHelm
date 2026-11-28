@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：记录本机模型配置入口
+
+- **已完成。** [仓库开发规范](AGENTS.md#85-秘密费用与持续运维)记录了本机配置文件的位置、三行格式和 WSL Worker 的接入方式。本次只更新开发规范与进度。
+- **验证。** 使用 Windows PowerShell 的 `Test-Path`、`git ls-files` 和 `git check-ignore`，确认 `school-docs/key.txt` 存在、未被跟踪且命中 `/school-docs/` 忽略规则。两份文档通过 UTF-8 解码和 `git diff --check`。未读取凭据文件、配置 Worker 或发送模型请求。
+- **下一项。** 本次文档变更无阻塞。G01a 仍需在启动前确认实际预算，并核对配置的端点和模型与 Worker 兼容。
+
 ## 2026-11-28：D04 接独立 Runner
 
 - **重构起点。** 基线为 `dev / b5f41e2ac5d4303a0596ec8de8aa87fb3be01969`。开工时工作树只有一份未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md`，本轮不改动、不提交。本机构建由 Worker 在同一进程调用 Runner 代码，root 资源控制器直接使用 Hub 的 worker 数据库角色。D04 为独立宿主增加出站执行器通道和不持数据库凭据的本机控制器，只承接固定便签参照的构建。本机同步构建、资源账本规则、构建身份和登记门禁保持原行为。
