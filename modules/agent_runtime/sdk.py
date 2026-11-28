@@ -77,7 +77,11 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         if request.method != "POST":
             raise RuntimeFailure("unsupported_model_request")
         body = json.loads(raw)
-        if body.get("stream") or any(tool.get("type") != "function" for tool in body.get("tools", [])):
+        # Streaming, hosted tools, background windows and a selected cache lifetime
+        # are outside the versioned price basis used for reservation and cost.
+        if (body.get("stream") or body.get("background")
+                or any(body.get(name) is not None for name in ("prompt_cache_options", "prompt_cache_retention"))
+                or any(tool.get("type") != "function" for tool in body.get("tools", []))):
             raise RuntimeFailure("unsupported_model_request")
         digest = "sha256:" + hashlib.sha256(rfc8785.dumps(body)).hexdigest()
         try:

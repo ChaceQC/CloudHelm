@@ -1,0 +1,100 @@
+{
+  "revision": "official-model-prices-r2",
+  "supersedes": "official-model-prices-r1",
+  "provider": "openai",
+  "currency": "USD",
+  "token_unit": 1000000,
+  "retrieved_on": "2026-11-28",
+  "source_urls": [
+    "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/models/gpt-6-luna",
+    "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+    "https://developers.openai.com/api/docs/guides/prompt-caching"
+  ],
+  "service_tier": "standard",
+  "processing_modes": {
+    "global": {
+      "multiplier": "1.0",
+      "description": "Standard processing without regional or FedRAMP uplift"
+    },
+    "regional": {
+      "multiplier": "1.10",
+      "description": "Official 10% regional processing uplift"
+    },
+    "fedramp": {
+      "multiplier": "1.10",
+      "description": "Official 10% FedRAMP endpoint uplift"
+    }
+  },
+  "unsupported_service_tiers": ["batch", "flex", "fast", "ultrafast"],
+  "unsupported_request_options": {
+    "background": "Background completion windows are discounted below Standard",
+    "prompt_cache_options": "A 12-hour cache lifetime is written at 2.5x the uncached input rate",
+    "prompt_cache_retention": "Retention selector of earlier models; not priced here"
+  },
+  "cache_write": {
+    "retention": "30m",
+    "condition": "The request selects no cache lifetime, so the default 30-minute write rate applies",
+    "rate_is_total": true
+  },
+  "other_provider_charges_included": false,
+  "long_context": {
+    "condition": "input_tokens > long_context_threshold_tokens",
+    "rates_apply_to": "the full request",
+    "multipliers": {
+      "input_and_cache": "2.0",
+      "output": "1.5"
+    }
+  },
+  "usage_partition": {
+    "input_tokens_contains": [
+      "uncached_input_tokens",
+      "cached_input_tokens",
+      "cache_write_tokens"
+    ],
+    "formula": "uncached_input_tokens = input_tokens - cached_input_tokens - cache_write_tokens",
+    "categories_are_disjoint": true
+  },
+  "models": {
+    "gpt-6-luna": {
+      "context_window_tokens": 1050000,
+      "maximum_input_tokens": 922000,
+      "maximum_output_tokens": 128000,
+      "long_context_threshold_tokens": 272000,
+      "rates_usd_per_million_tokens": {
+        "short": {
+          "uncached_input": "0.10",
+          "cached_input": "0.01",
+          "cache_write": "0.125",
+          "output": "0.50"
+        },
+        "long": {
+          "uncached_input": "0.20",
+          "cached_input": "0.02",
+          "cache_write": "0.25",
+          "output": "0.75"
+        }
+      }
+    },
+    "gpt-6.2-sol": {
+      "context_window_tokens": 1050000,
+      "maximum_input_tokens": 922000,
+      "maximum_output_tokens": 128000,
+      "long_context_threshold_tokens": 272000,
+      "rates_usd_per_million_tokens": {
+        "short": {
+          "uncached_input": "2.00",
+          "cached_input": "0.10",
+          "cache_write": "2.50",
+          "output": "10.00"
+        },
+        "long": {
+          "uncached_input": "4.00",
+          "cached_input": "0.20",
+          "cache_write": "5.00",
+          "output": "15.00"
+        }
+      }
+    }
+  }
+}

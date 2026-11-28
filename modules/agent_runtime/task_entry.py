@@ -37,6 +37,7 @@ from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
 from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
 from .admission import check_new_run_budget
 from .operation_tables import agent_operation_waits
+from .provider import DEFAULT_MODEL_NAME, MODEL_CONFIG_ID, MODEL_CONFIG_REVISION
 from .registration import active_work_item_run, enqueue_prepared_run_in_uow, lock_run_work_item, read_agent_workspace
 from .tables import agent_runs, agent_sessions
 from .task_run_detail import query_agent_run_in_uow
@@ -46,9 +47,9 @@ from .work_item_capabilities import project_work_item_capabilities_in_uow, requi
 
 class TaskAgentApplication:
     def __init__(self, engine, control_engine, client, *, diff_reader=None,
-                 engineering_registration=None, preview_installation=None):
+                 engineering_registration=None, preview_installation=None, model_name=DEFAULT_MODEL_NAME):
         self.engine, self.control_engine, self.client = engine, control_engine, client
-        self.diff_reader = diff_reader
+        self.diff_reader, self.model_name = diff_reader, model_name
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
 
     def start(self, actor, task_id, request, *, idempotency_key, named_trial=False):
@@ -71,7 +72,7 @@ class TaskAgentApplication:
             try:
                 with uow.connection.begin_nested():
                     runtime_request = _prepare_runtime(context, request, named_trial=named_trial,
-                        engineering_registration=self.engineering_registration,
+                        model_name=self.model_name, engineering_registration=self.engineering_registration,
                         preview_installation=self.preview_installation)
                     incoming = runtime_request.runtime_input
                     result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=task_id,
@@ -145,7 +146,7 @@ class TaskAgentApplication:
         return result
 
 
-def _prepare_runtime(context, request, *, named_trial, engineering_registration, preview_installation):
+def _prepare_runtime(context, request, *, named_trial, model_name, engineering_registration, preview_installation):
     uow, task = context.uow, context.task
     check_ordinary_progress(task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
@@ -163,7 +164,7 @@ def _prepare_runtime(context, request, *, named_trial, engineering_registration,
     if item["revision"] == MAX_REVISION:
         raise TaskBoundaryError("revision_exhausted")
     write_access = authorize_current(uow, context.actor, task_resource(task), "workspace.write")
-    session_id, version, history_key, policy, tools = _session_for_run(context, request, item, named_trial)
+    session_id, version, history_key, policy, tools = _session_for_run(context, request, item, named_trial, model_name)
     permission_scopes = ("task.command", "workspace.write")
     if named_trial:
         authorize_current(uow, context.actor, task_resource(task), "operation.query")
@@ -206,7 +207,7 @@ def _prepare_runtime(context, request, *, named_trial, engineering_registration,
     return RuntimeStartRequest(runtime_input=incoming, context=package, policy=policy)
 
 
-def _session_for_run(context, request, item, named_trial):
+def _session_for_run(context, request, item, named_trial, model_name):
     uow, task = context.uow, context.task
     if request.session_id is not None:
         session = uow.connection.execute(select(agent_sessions).where(
@@ -221,7 +222,8 @@ def _session_for_run(context, request, item, named_trial):
         old = RuntimeStartRequest.model_validate(previous)
         if old.context.work_item_id != request.work_item_id or old.policy.role != "developer":
             raise TaskBoundaryError("agent_session_work_item_mismatch")
-        if named_trial != (old.policy.tool_protocol_revision == NAMED_WRITE_TOOL_PROTOCOL_REVISION):
+        if (named_trial != (old.policy.tool_protocol_revision == NAMED_WRITE_TOOL_PROTOCOL_REVISION)
+                or old.policy.model_name != model_name):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
         if {"max_requests", "max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
@@ -229,7 +231,7 @@ def _session_for_run(context, request, item, named_trial):
     if request.expected_session_version != 0 or request.per_request_cost_upper_bound is None:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
     protocol = NAMED_WRITE_TOOL_PROTOCOL_REVISION if named_trial else DISPATCH_TOOL_PROTOCOL_REVISION
-    policy = RunPolicy(model_config_id="default-responses", model_config_revision="1", model_name="gpt-6-luna",
+    policy = RunPolicy(model_config_id=MODEL_CONFIG_ID, model_config_revision=MODEL_CONFIG_REVISION, model_name=model_name,
         epoch_id="agent-development-r2", tool_protocol_revision=protocol, max_requests=request.max_requests,
         max_duration_seconds=request.max_duration_seconds, max_output_tokens=request.max_output_tokens,
         per_request_cost_upper_bound=request.per_request_cost_upper_bound)

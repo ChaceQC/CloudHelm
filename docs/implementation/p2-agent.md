@@ -16,7 +16,7 @@
 |[工作区](../../modules/workspaces/application.py)、[环境](../../modules/workspaces/development_application.py)、[worker](../../services/hub-worker/engineering_runtime.py)|A04/A05 文件链及 A06 原环境 prepare/control/query、同事务入队和回执等待；日志/固定检查沿登记环境只读执行|完整实际循环和后续独立反馈|
 |[候选](../../modules/integration/candidates.py)、[正式验证](../../modules/integration/verification.py)、[合并队列](../../modules/integration/merge_queue.py)、[返工](../../modules/collaboration/rework.py)|固定输入与报告、独立验证/只读审查交接、原开发工作项返工和问题关闭依据、项目最终集成及人类审查门禁|完整产品出口仍按计划核对，不以领域接线替代真实模型及产品验收|
 
-当前 [provider](../../modules/agent_runtime/provider.py) 只接受 `default-responses / 1 / gpt-6-luna`，现有默认 Run 上限为 3 次请求、60 秒。工具除原查询/物化四条路由外，增加 `workspace.list_directory/read_file/search`、`workspace.create_file/apply_patch/diff`、环境四条路由及 `workspace.submit_candidate`、`build.request/result`、`workspace.check`，仅开发角色可操作当前工作项的受管工作区及其候选构建。产品模型配置与开发子代理配置分别管理。参数、限制及续读见 [Runtime](../development/p2-runtime.md)。
+当前 [provider](../../modules/agent_runtime/provider.py) 接受配置标识 `default-responses / 1` 和安装设置的模型名（默认 `gpt-6-luna`），现有默认 Run 上限为 3 次请求、60 秒。工具除原查询/物化四条路由外，增加 `workspace.list_directory/read_file/search`、`workspace.create_file/apply_patch/diff`、环境四条路由及 `workspace.submit_candidate`、`build.request/result`、`workspace.check`，仅开发角色可操作当前工作项的受管工作区及其候选构建。产品模型配置与开发子代理配置分别管理。参数、限制及续读见 [Runtime](../development/p2-runtime.md)。
 
 ## 2. 角色策略与指令模板
 

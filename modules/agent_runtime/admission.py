@@ -21,7 +21,7 @@ from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
 from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
 from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
 from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
-from .billing import model_request_bound_exceeded, model_request_cost
+from .billing import minimum_reservation, model_request_bound_exceeded, model_request_cost
 from .context import ContextReadSpec, check_context_binding_in_uow
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
@@ -93,12 +93,12 @@ class RuntimeAdmission:
             declaration = read_declaration(uow.connection, task)
             if run["request_count"] >= policy.max_requests:
                 raise TaskBoundaryError("agent_request_limit")
-            # Fixed P0 global Standard text/functions profile, using its larger long
-            # input/cache-write and output rates. No cache discount or known charge.
-            required = (Decimal(body_bytes + 8192) * Decimal("0.25")
-                        + Decimal(policy.max_output_tokens) * Decimal("0.75")) / Decimal(1000000)
+            # Global Standard text/functions profile of the versioned price table. A model
+            # outside it has no official floor: its cost stays unknown and each request
+            # keeps the whole approved bound reserved.
+            required = minimum_reservation(policy.model_name, body_bytes, policy.max_output_tokens)
             bound = policy.per_request_cost_upper_bound
-            if bound < required:
+            if required is not None and bound < required:
                 raise TaskBoundaryError("model_reservation_bound_insufficient")
             cost = model_request_cost()
             spent, run_spent = uow.connection.execute(select(

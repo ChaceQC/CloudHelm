@@ -8,9 +8,11 @@
 
 ## 启动与上下文
 
-在 WSL 的现有 worker 环境配置 `CLOUDHELM_AGENT_MODEL_KEY_FILE`；文件为当前服务用户所有的普通 UTF-8 文件，权限只允许该用户读写，最多 4096 字节。只填写实际密钥，不能提交或打印文件内容。`CLOUDHELM_AGENT_MODEL_BASE_URL` 可指定受控 Responses 端点，默认官方 `/v1`；配置只由 worker 读取，模型输入和 DBOS 参数不携带凭据或宿主文件路径。
+模型端点、密钥和模型名是安装设置。在 WSL 的 worker 环境配置 `CLOUDHELM_AGENT_MODEL_KEY_FILE`；文件为当前服务用户所有的普通 UTF-8 文件，权限只允许该用户读写，最多 4096 字节。只填写实际密钥，不能提交或打印文件内容。`CLOUDHELM_AGENT_MODEL_BASE_URL` 指定 Responses 端点，默认官方 `/v1`。这两项只由 worker 读取，模型输入和 DBOS 参数不携带凭据或宿主文件路径。
 
-内部入口为 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)`。来源必须是已接受、可恢复真实调用者且当前仍具有该 Task 命令权限的持久命令；它不以匿名身份或调用方自报权限启动。模型配置固定为 `default-responses / 1 / gpt-6-luna`，可选 `secret_version_ref` 只能指向同一受控配置和修订。
+`CLOUDHELM_AGENT_MODEL_NAME` 指定模型名，默认 `gpt-6-luna`。API 和 worker 须设置为同一个值：API 把它固定进新 Session 的 RunPolicy，worker 在登记和推进 Run 前核对。名称以字母或数字开头，只含字母、数字和 `._:/-`，最长 160 字符。已设置但不合规时两个进程都拒绝启动，worker 输出 `agent_model_configuration_invalid`。两端不一致时 Run 以 `agent_model_configuration_unsupported` 结束，不改用其他模型。配置了密钥文件的 worker 在 `ready` 状态中带 `agent_model`，可据此核对。更换安装的模型后，原 Session 不能续接，须新建 Session。
+
+内部入口为 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)`。来源必须是已接受、可恢复真实调用者且当前仍具有该 Task 命令权限的持久命令；它不以匿名身份或调用方自报权限启动。模型配置标识为 `default-responses / 1`，模型名取上述安装设置；可选 `secret_version_ref` 只能指向同一受控配置和修订。
 
 `RuntimeStartRequest` 包含既有 `RuntimeInput`、受限 `ContextPackage` 与 `RunPolicy`。Context 只含当前 InputSet、工作项修订、需求/验收/源码等引用、选定文件摘要/行范围、工具和权限/预算快照；上下文引用的摘要必须与实际内容一致。初次历史引用以 Session ID 为 `object_id`，`revision` 为 `0`，内容摘要为 UTF-8 `[]` 的 SHA-256。后续使用返回的完整历史引用与新 Session 版本。
 
@@ -18,7 +20,7 @@
 
 ### Task 页面与 HTTP 入口
 
-在既有 Task 页先启动 Task，再选择工作项、填写单次请求预留上限和有界请求/时间/输出限制，点击“启动 Agent Run”。当前模型固定 `default-responses / 1 / gpt-6-luna`，只支持 USD Task。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
+在既有 Task 页先启动 Task，再选择工作项、填写单次请求预留上限和有界请求/时间/输出限制，点击“启动 Agent Run”。模型取安装设置，只支持 USD Task。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
 
 |接口|行为|
 |---|---|
@@ -66,16 +68,18 @@ API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM
 
 |固定能力|当前支持|
 |---|---|
-|模型与协议|`gpt-6-luna`、PydanticAI 2.55.0、Responses 文本；本次方法按 2026-10-28 固定|
+|模型与协议|安装设置的模型，默认 `gpt-6-luna`；PydanticAI 2.55.0、Responses 文本。价格修订 r2 收录 `gpt-6-luna` 和 `gpt-6.2-sol`|
 |工具|`task.read`、`submit_operation`、`query_operation`、`await_operation`，以及开发角色的工作区读取/编辑/diff 和环境准备/控制/状态/实时日志工具；逐次准入并顺序执行|
 |请求限制|默认 3 次、整轮 60 秒；明确的输出 token 上限；真实 HTTP 请求体最多 1MiB|
 |重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入；上限包含真实 HTTP 尝试|
-|流式/托管工具|关闭；不开放模型直连 shell、工作区或 MCP|
+|流式/托管工具|关闭；不开放模型直连 shell、工作区或 MCP。带后台模式或缓存期限选项的请求在准入前拒绝|
 |缓存与计费|仅按实际供应商 usage 计算；缺项保持 unknown；计算金额与有证据的账单金额分别保存|
 
 每次实际 HTTP 出站前重新检查 worker 运行门禁、真实来源权限、Task 普通推进资格、控制/输入修订、Session/Run、绝对截止时间、请求次数和预算，并先持久登记唯一请求身份、正文摘要与保守费用占账。每次工具调用独立检查相同当前资格及工具白名单，历史成功和 Context 快照不授予下一次权限。
 
-保守预留仅适用于 P0 `official-model-prices-r1` 的全球 Standard 文本/用户函数范围：使用较大的长上下文输入/缓存写入与输出费率、实际请求字节长度及固定输出上限计算最低预留，未知缓存收益不抵扣。Task 和本 Run 预算均须足够，首链只支持 USD；兼容端点的实际账单未据此认定。
+保守预留按[价格修订 r2](../../packages/contracts/p0/official-model-prices-r2.json) 中该 Run 模型的全球 Standard 文本/用户函数费率计算。输入侧取长上下文的输入、缓存读取和缓存写入三项中最高的费率，乘以请求字节数加 8192；输出侧取长上下文输出费率乘以输出上限。未知缓存收益不抵扣。单次预留上限低于该值时，请求以 `model_reservation_bound_insufficient` 停止。同一 Session 的预留上限不可更改，新建 Session 时按可能出现的最大请求填写：256 KiB 历史加 64 KiB prompt、输出上限 4096 时，`gpt-6-luna` 约需 USD 0.09，`gpt-6.2-sol` 约需 USD 1.74。
+
+价格表未收录的模型没有官方下限，计算费用保持 `null`，每次请求持续占用整笔预留。此时预算只按请求次数乘以预留上限约束，不构成严格的费用保证。Task 和本 Run 预算均须足够，首链只支持 USD；兼容端点的实际账单未据此认定。
 
 ## 工程上下文加载
 
@@ -228,7 +232,7 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 
 传输层在每次实际 HTTP 尝试前取得 `request_record_id`，完整读取响应后立即交 `RuntimeBilling.record` 记录安全的供应商响应/请求身份、实际模型、服务档位及 usage；模型修复或重试的每个 HTTP 请求分别记录。失败/取消响应也保留其中实际提供的 usage，连接中断或没有字段时仍未知。落账失败阻断当前调用，不把该失败作为网络错误自动重发。
 
-原请求的正文摘要、顺序和预留不可变，关联结果按修订追加，同请求相同结果幂等。固定计价依据沿用 [P0 决定](../decisions/p0/admitted-runtime.md)：`default` 映射 Standard，全球文本与自定义函数没有供应商托管工具收费；金额使用 `Decimal`，绑定官方价格修订。输入总量、缓存读取、缓存写入、输出及适用模型/档位缺少必要字段时，总计算金额保持 null；不从缺失的缓存字段推定 0。兼容提供方的独立账单只有同时提供金额、币种和账单证据才保存。
+原请求的正文摘要、顺序和预留不可变，关联结果按修订追加，同请求相同结果幂等。计价原则沿用 [P0 决定](../decisions/p0/admitted-runtime.md)：`default` 映射 Standard，全球文本与自定义函数没有供应商托管工具收费；金额使用 `Decimal`，绑定官方价格修订。价格修订 r2 于 2026-11-28 取自官方定价页、两个模型页和提示缓存指南，缓存写入按默认 30 分钟期限的费率计。响应的模型名须与 Run 固定的模型一致。输入总量、缓存读取、缓存写入、输出及适用模型/档位缺少必要字段时，总计算金额保持 null；不从缺失的缓存字段推定 0。兼容提供方的独立账单只有同时提供金额、币种和账单证据才保存。r1 快照保留给按它计价的历史记录，同一请求不能跨价格修订追加结果。
 
 供应商重复发送 `x-request-id` 时，HTTP 边界按响应顺序取第一个逗号分隔的标识，避免 HTTP 客户端合并多个头后污染单标识字段；内部允许字符及长度校验继续执行，`provider_response_id` 和实际 usage 独立保留。
 

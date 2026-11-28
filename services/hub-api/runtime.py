@@ -10,6 +10,7 @@ from database.readiness import assert_runtime_ready
 from database.settings import DatabaseSettings, load_database_settings
 from database.uow import UnitOfWork
 from modules.projects.commands import ProjectApplication
+from modules.agent_runtime.provider import configured_model_name
 from modules.agent_runtime.task_entry import TaskAgentApplication
 from modules.agent_runtime.task_files import read_task_workspace_diff
 from modules.execution.application import ResourceApplication
@@ -147,7 +148,8 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             agents=TaskAgentApplication(pools.normal, pools.control, client,
                 diff_reader=lambda spec: read_task_workspace_diff(pools.control, spec),
                 engineering_registration=engineering_registry.load_registration(),
-                preview_installation=preview_environments.installation),
+                preview_installation=preview_environments.installation,
+                model_name=configured_model_name()),
             previews=previews, preview_environments=preview_environments,
             human_tests=human_test_application(pools.normal, pools.control, preview_environments),
         )

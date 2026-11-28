@@ -1,4 +1,4 @@
-"""Per-request supplier observations and P0 official-price calculations."""
+"""Per-request supplier observations and versioned official-price calculations."""
 
 import json
 from decimal import Decimal
@@ -17,7 +17,7 @@ from .tables import agent_model_requests, agent_runs, agent_sessions
 
 
 _PRICE = json.loads((Path(__file__).resolve().parents[2] / "packages/contracts/p0/"
-                     "official-model-prices-r1.json").read_text(encoding="utf-8"))
+                     "official-model-prices-r2.json").read_text(encoding="utf-8"))
 _EVIDENCE_REF = TypeAdapter(SafeIdentifier)
 
 
@@ -47,6 +47,21 @@ def model_request_bound_exceeded():
     return func.coalesce(_latest(agent_model_request_results.c.reservation_bound_exceeded), False)
 
 
+def minimum_reservation(model: str, body_bytes: int, max_output_tokens: int) -> Decimal | None:
+    """Worst-case official cost of one request, or None when the model has no versioned price.
+
+    Uses the largest long-context input rate for every request byte plus 8192 and the
+    long-context output rate for the output limit. No cache discount is assumed.
+    """
+    spec = _PRICE["models"].get(model)
+    if spec is None:
+        return None
+    rates = spec["rates_usd_per_million_tokens"]["long"]
+    input_rate = max(Decimal(rates[name]) for name in ("uncached_input", "cached_input", "cache_write"))
+    return (Decimal(body_bytes + 8192) * input_rate
+            + Decimal(max_output_tokens) * Decimal(rates["output"])) / Decimal(_PRICE["token_unit"])
+
+
 def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsageResult:
     if old is None:
         return incoming
@@ -68,7 +83,7 @@ def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsa
 
 
 def _calculate(result: ModelUsageResult, start: dict):
-    """Apply the fixed P0 Standard/global/function-only price basis."""
+    """Apply the versioned Standard/global/function-only price basis of the Run's model."""
     model = start["policy"]["model_name"]
     usage = result.usage
     if (start["context"]["budget_currency"] != _PRICE["currency"]

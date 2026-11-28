@@ -18,6 +18,6 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 进程锁位于 `/home/cloudhelm/.local/state/cloudhelm/worker-locks`，目录为 `0700`、锁文件为 `0600`，按安装身份的 SHA-256 命名。第二实例立即拒绝；不根据 PID 或超时抢占，不删除锁文件绕过锁。锁描述符保留到 OS 进程真正退出，SDK 停止返回后仍不会提前释放。这只约束同一受控本机账户/状态目录，不是多机调度租约或高可用方案。
 
-stdout 仅输出带 UTC 时间的固定状态类别与必要身份。收到 `ready` 表示该进程已经完成启动及队列注册；发送 SIGTERM/SIGINT 请求停止。`--shutdown-grace-seconds` 控制 SDK 的工作流收束等待，范围为 0～30 秒，默认 10 秒。`shutdown_requested` 不是物理退出证明，集成脚本必须等待子进程退出，再启动下一实例；不得将停止请求当作 Task 完成或外部进程停止。
+stdout 仅输出带 UTC 时间的固定状态类别与必要身份。收到 `ready` 表示该进程已经完成启动及队列注册；配置了模型密钥文件时，`ready` 带 `agent_model`，即本进程接受的模型名，见[模型设置](../../docs/development/p2-runtime.md#启动与上下文)。发送 SIGTERM/SIGINT 请求停止。`--shutdown-grace-seconds` 控制 SDK 的工作流收束等待，范围为 0～30 秒，默认 10 秒。`shutdown_requested` 不是物理退出证明，集成脚本必须等待子进程退出，再启动下一实例；不得将停止请求当作 Task 完成或外部进程停止。
 
 最小生命周期检查由统一数据库夹具组织：通过 `fixture.environment_for("worker")` 传递文件引用，启动本入口并读取一条 `ready`；同环境启动第二个进程应返回 `worker_already_running`；向首个进程发送 SIGTERM 并等待退出，然后才能验证新的实例能取得锁。业务工作流消费、当前权限、取消与任务结果由领域集成检查覆盖。

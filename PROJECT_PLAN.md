@@ -1,9 +1,9 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：115
+> 计划修订：116
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-11-28（Asia/Shanghai）
-> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。Agent 重构已完成本节 D03；本机主线下一项为 G01a。独立 Runner 的 D04a、D04b 已交付开发核对，D04c 等待实际独立主机。
+> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。Agent 重构已完成本节 D03；本机主线的 G01a 进行中。独立 Runner 的 D04a、D04b 已交付开发核对，D04c 等待实际独立主机。
 > 计划性质：完整产品 P0～P6 的实施分解；开放工作包以当前入口为准，实际执行结果在进度和验收资产记录。
 
 ## 1. 当前入口与计划边界
@@ -224,6 +224,18 @@ D03a、D03b 已交付。本机主线下一项为 **G01a**，由单 Agent 闭环�
 D04a、D04b 在 WSL 用分开的进程、账本和存储做定向开发核对，结论不代替独立主机。D04c 的主机和授权未就绪时只阻塞该步骤。
 
 D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`，工作流应用版本和软件版本未变。下一项为 **D04c**，阻塞于实际独立 Linux 主机、它到 Hub 的 TLS 网络路径和安装授权，责任人为独立验收与基础设施负责人。主机就绪后先补 TLS、`serve-independent` 入口和构建过程中重启三项，再跑独立构建。本机主线的 G01a 不受影响。[D04 定向记录](docs/acceptance/d04.md) · [独立 Runner 说明](docs/development/p1-independent-runner.md)
+
+### Agent 与跨端架构重构：G01 跑通新单 Agent 主链
+
+2026-11-28 从 `dev / ffc959c` 承接 D03 和 D04b，依据[架构细化方案 §10.6](docs/architecture/2026-11-19-agent-architecture-detailed-design.md#106-g01跑通新单-agent-主链)、[A00c 固定输入](docs/acceptance/a00c/README.md)和[独立断言](docs/acceptance/a00c/independent-assertions.md)。本轮只开放 G01a，主会话担任单 Agent 闭环负责人。真实模型请求按用户指定使用本机 `school-docs/key.txt` 的端点、密钥和模型。增量投入待估。
+
+| 步骤 | 分工与接缝 | 退出条件 |
+|---|---|---|
+| G01a 模型安装设置与价格修订 | 主会话；`provider.py`、`task_entry.py`、`admission.py`、`billing.py`、`sdk.py`、API/worker 接线和 `official-model-prices-r2.json` | 模型名成为 API 与 worker 共用的安装设置，默认值保持原行为。预留下限和计算费用取该模型的版本化官方费率，未收录模型保持未知。配置端点经 worker 的 SDK 路径实测兼容。 |
+| G01a 集成安装 | 主会话；WSL 空库、单 worker、API、Runner 宿主登记和工程登记，Windows 同版 Desktop | Hub、worker、Runner 和 Desktop 取自同一提交。安装能力、模型设置和宿主资源登记可逐项核对，旧安装的占账保持原记录。 |
+| G01a 启动任务 | 主会话经实际 Desktop 操作；Task 预算和单次预留上限由用户确认 | 以 A00c 场景和确认的预算新建 Task，记录它与 A00c 草稿的对应关系。固定 WorkItem、限制和 Session，保存原命令和 Run。面板显示预算、阻塞和实际推进。 |
+
+G01b～G01f 待 G01a 交接后按同一安装和同一 Task 逐步开放。独立交付目标只约束 G01f。
 
 ### P2.4-02 六组预览隔离证据
 

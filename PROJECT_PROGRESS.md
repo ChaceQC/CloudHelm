@@ -2,6 +2,18 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：G01a 模型安装设置与价格修订 r2
+
+- **起点与范围。** 基线为 `dev / ffc959c`，工作树只有用户未跟踪的 `docs/architecture/2026-11-28-hash-necessity-review.md`，本轮不改动、不提交。G01a 开工核对发现，`key.txt` 配置的模型为 `gpt-6.2-sol`，而 worker 和 Task 启动入口把模型名写死为 `gpt-6-luna`，最小预留也写死了 Luna 的费率。按用户要求先把模型改为安装设置并更新价格表。端点和密钥文件原本已由 worker 环境提供，本轮不改它们的读取方式。未设置模型名时，策略内容、预留下限和计算费用与原实现相同。
+- **已实现。** `CLOUDHELM_AGENT_MODEL_NAME` 由 API 和 worker 共同读取，默认 `gpt-6-luna`。API 把它固定进新 Session，续接时发现安装模型已更换则要求新建 Session。worker 在 `ready` 状态输出 `agent_model`，名称不合规时拒绝启动。预留下限改为从价格表读取该模型的长上下文费率。新增[价格修订 r2](packages/contracts/p0/official-model-prices-r2.json)，收录 `gpt-6-luna`（费率与 r1 相同）和 `gpt-6.2-sol`，r1 保留给历史记录。带后台模式或缓存期限选项的请求在准入前拒绝，以保持计价条件成立。价格表未收录的模型没有官方下限，计算费用保持未知。HTTP 契约、数据库迁移、工作流应用版本和软件版本未变。[设置说明](docs/development/p2-runtime.md#启动与上下文) · [P0 决定补充](docs/decisions/p0/admitted-runtime.md)
+- **价格来源。** 2026-11-28 读取官方定价页、两个模型页和提示缓存指南。`gpt-6.2-sol` Standard 每百万 token：输入 2.00、缓存读取 0.10、30 分钟缓存写入 2.50、输出 10.00 USD；输入超过 272K 时输入与缓存费率乘 2、输出乘 1.5，按整次请求计。两个模型的上下文窗口均为 1,050,000，最大输出 128,000。Luna 的官方数值与 r1 一致。
+- **自动验证。** WSL Ubuntu 24.04、Python 3.12.13 锁定环境执行 `.thesis-work/g01a/model_settings_probe.py`，29 项断言通过：默认值与原公式逐值相同，自定义模型被两端一致采用，不匹配和不合规的名称被拒绝，Sol 的短/长上下文费用和阈值边界与官方费率相符，未收录模型保持未知，六种超出计价条件的请求在准入和发送前被拒绝。该方法不连数据库、不发模型请求，方法 SHA-256 为 `7f95c6df95287ed1f0d2a5807355d0f8a9f0812c8ef29a5244c4fe26441f62c7`。`scripts.p1.check_public_contracts` 和 `scripts.p0.check_decisions` 通过。
+- **端点兼容。** UTC `2026-11-28T02:59:04.267128Z` 至 `02:59:09.240085Z`，`.thesis-work/g01a/endpoint_probe.py` 以 worker 的 `run_turn`、同一传输拦截和结构化交接输出，向 `key.txt` 的端点发出 1 次真实请求。请求体 1031 字节，返回模型 `gpt-6.2-sol`、档位 `default`，usage 为输入 251、缓存读取 0、缓存写入 0、输出 29，按 r2 计算为 USD `0.000792`。响应和请求标识齐全，结构化交接解析成功。这次请求在产品预算门禁之外，账单金额未知。密钥只写入 WSL `g01/model/key`（`0600`，67 字节），未显示。
+- **未完成。** 自定义模型下的 API 启动、Session 登记和 worker 推进尚未经数据库和 DBOS 实跑，由 G01a 的集成安装取证。Desktop 未涉及。
+- **阻塞与风险。** Sol 的预留下限按请求字节计，256 KiB 历史加 64 KiB prompt、输出上限 4096 时约 USD 1.74，单次预留上限须按此填写。兼容端点的实际账单与官方价格计算金额是两项事实。
+- **主要文件。** `modules/agent_runtime/provider.py`、`task_entry.py`、`admission.py`、`billing.py`、`sdk.py`；`services/hub-api/runtime.py`、`services/hub-worker/runtime.py`；`packages/contracts/p0/official-model-prices-r2.json`。
+- **下一项。** G01a 集成安装：在 WSL 建立空库和单 worker，登记 Runner 宿主与工程存储，从同一提交构建 Windows Desktop。Task 预算和单次预留上限待用户确认。
+
 ## 2026-11-28：记录本机模型配置入口
 
 - **已完成。** [仓库开发规范](AGENTS.md#85-秘密费用与持续运维)记录了本机配置文件的位置、三行格式和 WSL Worker 的接入方式。本次只更新开发规范与进度。
