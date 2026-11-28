@@ -127,7 +127,6 @@ type WorkItemCapabilities = {
 
 type TaskAgentPolicySummary = {
   "role": "coordinator" | "developer" | "verifier" | "reviewer" | "operator";
-  "max_requests": number;
   "max_duration_seconds": number;
   "max_output_tokens": number;
   "per_request_cost_upper_bound": string;

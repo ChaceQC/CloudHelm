@@ -109,7 +109,6 @@ class RunPolicy(Contract):
     tool_protocol_revision: Literal["dispatch-r1", "named-r1", "named-r2"] = Field(default=DISPATCH_TOOL_PROTOCOL_REVISION,
         exclude_if=lambda revision: revision == DISPATCH_TOOL_PROTOCOL_REVISION)
     secret_version_ref: EngineeringRef | None = None
-    max_requests: int = Field(default=3, strict=True, ge=1, le=12)
     max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
     max_no_progress_calls: int = Field(default=2, strict=True, ge=2, le=16)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)

@@ -56,19 +56,14 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         inner: httpx.AsyncBaseTransport,
         admit_request: RequestAdmission,
         record_response: ResponseRecorder,
-        max_requests: int,
         stop_reason: Callable[[], str | None] | None,
     ):
         self._inner = inner
         self._admit_request = admit_request
         self._record_response = record_response
-        self._max_requests = max_requests
         self._stop_reason = stop_reason
-        self._request_count = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if self._request_count >= self._max_requests:
-            raise _RuntimeStop("request_limit_reached")
         if self._stop_reason is not None and (reason := self._stop_reason()):
             raise _RuntimeStop(reason)
         raw = await request.aread()
@@ -90,7 +85,6 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             raise _RuntimeStop(error.code) from None
         except Exception:
             raise _RuntimeStop("request_admission_denied") from None
-        self._request_count += 1
         response = await self._inner.handle_async_request(request)
         try:
             await response.aread()
@@ -138,7 +132,6 @@ async def run_turn(
     api_key: SecretStr,
     prompt: str | None,
     message_history: Sequence[ModelMessage],
-    max_requests: int,
     max_seconds: float,
     max_output_tokens: int,
     admit_request: RequestAdmission,
@@ -181,7 +174,7 @@ async def run_turn(
         history_length = len(repair_messages(message_history, repair_last_response=False))
         async with asyncio.timeout(max_seconds):
             admitted = _AdmittedTransport(transport or httpx.AsyncHTTPTransport(), admit_request,
-                                           record_response, max_requests, stop_reason)
+                                           record_response, stop_reason)
             async with httpx.AsyncClient(transport=admitted, follow_redirects=False) as http_client:
                 client = AsyncOpenAI(
                     api_key=api_key.get_secret_value(),
@@ -202,7 +195,7 @@ async def run_turn(
                         deferred_tool_results=deferred_results,
                         model_settings={"max_tokens": max_output_tokens, "parallel_tool_calls": False,
                                         "openai_store": False, "openai_service_tier": "default"},
-                        usage_limits=UsageLimits(request_limit=max_requests, output_tokens_limit=max_output_tokens),
+                        usage_limits=UsageLimits(request_limit=None, output_tokens_limit=max_output_tokens),
                     )
                 return TurnOutput(tuple(result.new_messages()),
                                   result.output if isinstance(result.output, DeferredToolRequests) else None,

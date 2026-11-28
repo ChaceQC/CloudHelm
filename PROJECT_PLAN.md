@@ -232,10 +232,11 @@ D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`
 | 步骤 | 分工与接缝 | 退出条件 |
 |---|---|---|
 | G01a 模型安装设置与价格修订 | 主会话；`provider.py`、`task_entry.py`、`admission.py`、`billing.py`、`sdk.py`、API/worker 接线和 `official-model-prices-r2.json` | 模型名成为 API 与 worker 共用的安装设置，默认值保持原行为。预留下限和计算费用取该模型的版本化官方费率，未收录模型保持未知。配置端点经 worker 的 SDK 路径实测兼容。 |
+| G01a 移除 Run 的固定请求次数限制（已交付开发核对） | 运行时：SDK、逐次准入及 prompt；Hub：注册/摘要契约和 HTTP 修订；Desktop：表单、投影及修订配对；主会话维护设计、生成快照并验证集成 | 同一 Run 超过旧次数限制时仍可按费用、时限、输出和无进展门禁推进；每次实际请求继续登记，历史窗口保持有界，摘要显示真实累计次数。新 Desktop 与新 Hub 配对，旧 Run 不导入或重放。 |
 | G01a 集成安装 | 主会话；WSL 空库、单 worker、API、Runner 宿主登记和工程登记，Windows 同版 Desktop | Hub、worker、Runner 和 Desktop 取自同一提交。安装能力、模型设置和宿主资源登记可逐项核对，旧安装的占账保持原记录。 |
-| G01a 启动任务 | 主会话经实际 Desktop 操作；Task 预算和单次预留上限由用户确认 | 以 A00c 场景和确认的预算新建 Task，记录它与 A00c 草稿的对应关系。固定 WorkItem、限制和 Session，保存原命令和 Run。面板显示预算、阻塞和实际推进。 |
+| G01a 启动任务 | 主会话经实际 Desktop 操作；Task 预算和单次预留上限由用户确认 | 以 A00c 场景和确认的预算新建 Task，记录它与 A00c 草稿的对应关系。固定 WorkItem、费用、时长、输出额度和 Session，保存原命令和 Run。面板显示预算、阻塞和实际推进。 |
 
-G01b～G01f 待 G01a 交接后按同一安装和同一 Task 逐步开放。独立交付目标只约束 G01f。
+G01a 集成安装和启动 Task 以包含限次变更的同版候选重新固定。G01b～G01f 待 G01a 交接后按同一安装和同一 Task 逐步开放。独立交付目标只约束 G01f。
 
 ### P2.4-02 六组预览隔离证据
 

@@ -53,7 +53,6 @@ def _read_sessions(connection: Connection, task_id: str) -> tuple[tuple[TaskAgen
         .label("tool_protocol_revision"),
         run.result_json["turn"]["reason_code"].astext.label("reason_code"),
         func.coalesce(policy["role"].astext, "developer").label("role"),
-        policy["max_requests"].as_integer().label("max_requests"),
         policy["max_duration_seconds"].as_integer().label("max_duration_seconds"),
         policy["max_output_tokens"].as_integer().label("max_output_tokens"),
         policy["per_request_cost_upper_bound"].astext.label("per_request_cost_upper_bound"),
@@ -74,8 +73,8 @@ def _read_sessions(connection: Connection, task_id: str) -> tuple[tuple[TaskAgen
             session_id=session_row["session_id"], version=session_row["version"], state=session_row["state"],
             work_item_id=latest["work_item_id"] if latest is not None else None,
             policy=TaskAgentPolicySummary(
-                role=latest["role"], max_requests=latest["max_requests"],
-                max_duration_seconds=latest["max_duration_seconds"], max_output_tokens=latest["max_output_tokens"],
+                role=latest["role"], max_duration_seconds=latest["max_duration_seconds"],
+                max_output_tokens=latest["max_output_tokens"],
                 per_request_cost_upper_bound=_amount(Decimal(latest["per_request_cost_upper_bound"])),
             ) if latest is not None else None,
             runs=tuple(TaskAgentRunSummary(

@@ -1,6 +1,6 @@
 # 基础 Desktop 与项目同步
 
-正式工程位于 [apps/desktop](../../apps/desktop/README.md)，界面采用工程工作台。客户端须配对 `p1-hub-api-r3` 的 Hub，连接时核对准确修订；同步协议为 `p1-sync-r1`。单 worker 故障与控制延迟见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，其证据仅适用于原输入。Agent 参数与权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)；固定恢复副本的收尾使用 [本机维护 CLI](p1-delivery.md#31-独立恢复副本的受限维护)，普通 ready 环境仍可使用交付 API。
+正式工程位于 [apps/desktop](../../apps/desktop/README.md)，界面采用工程工作台。客户端须配对 `p1-hub-api-r4` 的 Hub，连接时核对准确修订；同步协议为 `p1-sync-r1`。单 worker 故障与控制延迟见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，其证据仅适用于原输入。Agent 参数与权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)；固定恢复副本的收尾使用 [本机维护 CLI](p1-delivery.md#31-独立恢复副本的受限维护)，普通 ready 环境仍可使用交付 API。
 
 ## 启动与连接
 

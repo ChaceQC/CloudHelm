@@ -16,7 +16,7 @@ from .work_item_capabilities import WorkItemCapabilities
 TaskAgentAmount = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$", max_length=29),
 ]
-# Aggregate up to 8 sessions x 8 runs x 12 requests at storage precision.
+# Aggregate amounts at storage precision across the listed Runs.
 TaskAgentTotalAmount = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]{0,18})(\.[0-9]{1,12})?$", max_length=32),
 ]
@@ -26,7 +26,6 @@ class StartTaskAgentRequest(StartTaskRequest):
     work_item_id: Identifier
     session_id: Identifier | None = None
     expected_session_version: Revision = 0
-    max_requests: int = Field(default=3, strict=True, ge=1, le=12)
     max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=128000)
     per_request_cost_upper_bound: BudgetAmount | None = None
@@ -64,7 +63,6 @@ class TaskAgentPolicySummary(Contract):
     """Public limits from the latest Run policy, without model configuration."""
 
     role: Literal["coordinator", "developer", "verifier", "reviewer", "operator"]
-    max_requests: int = Field(strict=True, ge=1, le=12)
     max_duration_seconds: int = Field(strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
     per_request_cost_upper_bound: TaskAgentAmount
@@ -75,7 +73,7 @@ class TaskAgentRunSummary(Contract):
     work_item_id: Identifier
     work_item_revision: Revision
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
-    request_count: int = Field(strict=True, ge=0, le=12)
+    request_count: int = Field(strict=True, ge=0)
     reserved_cost: TaskAgentAmount
     created_at: UtcTimestamp
     started_at: UtcTimestamp | None
@@ -111,7 +109,7 @@ class TaskAgentFeeSummary(Contract):
     known_calculated_cost: TaskAgentTotalAmount | None = Field(
         description="Sum of known calculated amounts; null when none are known.",
     )
-    unknown_request_count: int = Field(strict=True, ge=0, le=768)
+    unknown_request_count: int = Field(strict=True, ge=0)
     unknown_reserved_cost: TaskAgentTotalAmount = Field(
         description="Total reserved cost for requests whose calculated cost is unknown.",
     )

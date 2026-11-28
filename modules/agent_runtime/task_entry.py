@@ -59,7 +59,7 @@ class TaskAgentApplication:
             assert_runtime_ready(uow.connection, role="api")
             task, authorization = lock_task_access(uow, actor, task_id, "task.command")
             resource = task_resource(task)
-            schema = "p2-task-agent-named-start-r1" if named_trial else "p2-task-agent-start-r1"
+            schema = "p2-task-agent-named-start-r2" if named_trial else "p2-task-agent-start-r2"
             intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="task.command",
                 expected_resource_revision=request.expected_version)
@@ -225,14 +225,14 @@ def _session_for_run(context, request, item, named_trial, model_name):
         if (named_trial != (old.policy.tool_protocol_revision == NAMED_WRITE_TOOL_PROTOCOL_REVISION)
                 or old.policy.model_name != model_name):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_requests", "max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
+        if {"max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         return session["session_id"], session["version"], session["history_key"], old.policy, old.context.tool_names
     if request.expected_session_version != 0 or request.per_request_cost_upper_bound is None:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
     protocol = NAMED_WRITE_TOOL_PROTOCOL_REVISION if named_trial else DISPATCH_TOOL_PROTOCOL_REVISION
     policy = RunPolicy(model_config_id=MODEL_CONFIG_ID, model_config_revision=MODEL_CONFIG_REVISION, model_name=model_name,
-        epoch_id="agent-development-r2", tool_protocol_revision=protocol, max_requests=request.max_requests,
+        epoch_id="agent-development-r2", tool_protocol_revision=protocol,
         max_duration_seconds=request.max_duration_seconds, max_output_tokens=request.max_output_tokens,
         per_request_cost_upper_bound=request.per_request_cost_upper_bound)
     tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol]) if named_trial else (

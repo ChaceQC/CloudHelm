@@ -11,7 +11,7 @@ npm.cmd run desktop:dev
 
 生成不带安装器的调试程序：`npm.cmd run desktop:build -- --debug`。输出为 `src-tauri/target/debug/cloudhelm-desktop.exe`。浏览器只能展示未连接界面，无法调用原生凭据和连接桥；Linux、安装升级及人工验收分别处理。
 
-客户端连接 `p1-hub-api-r3` 的 Hub。任务的 Agent 面板先加载摘要，展开 Run 时查询该轮明细；工作区差异仍按工作项单独查询。命令回执由原生层持久保存后展示；断线后可[使用原身份核对](../../docs/development/p1-desktop.md#未确认命令)。
+客户端连接 `p1-hub-api-r4` 的 Hub。任务的 Agent 面板先加载摘要，展开 Run 时查询该轮明细；工作区差异仍按工作项单独查询。命令回执由原生层持久保存后展示；断线后可[使用原身份核对](../../docs/development/p1-desktop.md#未确认命令)。
 
 在工作台右上角可以切换深浅色主题，选择保存在本机。选中任务后，从「概览与控制」「Agent 推进」「人工测试」三个标签进入对应内容。
 

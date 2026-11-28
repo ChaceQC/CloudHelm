@@ -260,7 +260,6 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
                    "model_config_id": request.policy.model_config_id,
                    "model_config_revision": request.policy.model_config_revision,
                    "model_name": request.policy.model_name, "epoch_id": request.policy.epoch_id,
-                   "max_requests": request.policy.max_requests,
                    "max_duration_seconds": request.policy.max_duration_seconds,
                    "max_no_progress_calls": request.policy.max_no_progress_calls,
                    "budget_limit": str(context.budget_limit), "budget_currency": context.budget_currency},

@@ -1,8 +1,8 @@
 # 01 领域模型与 Agent 协作
 
-> 文档版本：v4.7.2
+> 文档版本：v4.7.3
 > 对齐总体设计：v4.7
-> 修订日期：2026-10-28
+> 修订日期：2026-11-28
 > 状态：设计基线，待实现及专项验证。
 
 [返回文档索引](README.md)。执行恢复遵循 [D02](02-execution-recovery.md)，费用预留遵循 [D03](03-workspace-build-resources.md)。
@@ -285,13 +285,13 @@ usage 缺失记 unknown，不能记零。只有 total_input 包含 cached_input 
 
 Runtime 的逻辑入口 advance_session 接受 session_id、run_id、expected_session_version、ContextPackage/InputSet 引用、已提交历史边界、待处理消息和 DeferredToolResults 引用。不得在工作流参数中传入实际密钥或完整仓库；凭据在获准模型请求步骤内按引用解析。
 
-TurnResult 固定 run_id、outcome、完整历史增量引用、实际请求集合、待执行工具请求/等待条件/交付结果及原因。outcome 分为 tool_requests、waiting_condition、submitted、continue_required；错误和中断以 Run 终态及可恢复历史边界记录。其落盘与后续推进按第 5 节事务交接。
+TurnResult 固定 run_id、outcome、完整历史增量引用、近期实际请求引用、待执行工具请求/等待条件/交付结果及原因。请求引用有界，完整请求集合按 run_id 在请求账本核对。outcome 分为 tool_requests、waiting_condition、submitted、continue_required；错误和中断以 Run 终态及可恢复历史边界记录。其落盘与后续推进按第 5 节事务交接。
 
 外部副作用工具和长任务将执行交给 Gateway/Operation，按第 5.2 节区分可靠提交回执与等待最终结果；需要中断续接时使用 ExternalToolset 或等价延迟接口。纯查询走受限查询步骤，协作变更走幂等领域命令。PydanticAI 的工具批准只承载交互，不构成 CloudHelm 人类审批或本机应急授权。模型不得通过框架本地 workspace、shell 或 MCP 直连绕过 Gateway。
 
 每次实际模型请求均先登记 ModelRequestRecord 和费用预留，再发送；校验修复、重试、压缩也遵守此入口。P0 必须验证官方接入能在真实请求前执行当前门禁、只对新请求计费、保存可恢复协议历史，并限制 SDK 内部重试。如果不能满足，记录接缝缺口并修订适配方案，不能默默引入第二套检查点或副作用重试链。
 
-编排并发、模型请求并发和物理占用分别管理；框架自动并行工具只产生请求集合，不直接获得并行执行权限。Run 按最大模型请求数、总时长和费用设有界推进政策，具体值在 P0/P2 测量后固定。
+编排并发、模型请求并发和物理占用分别管理；框架自动并行工具只产生请求集合，不直接获得并行执行权限。Run 以总时长、费用和输出额度约束推进；连续无进展时交接。逐笔记录真实模型请求及费用占账，请求次数用于计量与审计，不作为停止门槛。重试与修复沿用逐次准入和记录。
 
 运行时依据继承自 v4.4 对 PydanticAI [Agent 逐节点推进](https://ai.pydantic.dev/agents/)、[外部工具与延迟结果](https://ai.pydantic.dev/deferred-tools/)和 [DBOS 集成](https://ai.pydantic.dev/durable_execution/dbos/)的核对。当时推荐 DBOSDurability 接入并避免已弃用的 DBOSAgent 包装；本次未重新核验上游接口，接口名、弃用状态及新增提交/等待接缝须在 P0 锁定版本后验证，不表示已执行 SDK 集成。
 

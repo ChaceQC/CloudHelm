@@ -23456,13 +23456,6 @@
             "title": "Expected Session Version",
             "default": 0
           },
-          "max_requests": {
-            "type": "integer",
-            "maximum": 12.0,
-            "minimum": 1.0,
-            "title": "Max Requests",
-            "default": 3
-          },
           "max_duration_seconds": {
             "type": "integer",
             "maximum": 86400.0,
@@ -23657,7 +23650,6 @@
           },
           "unknown_request_count": {
             "type": "integer",
-            "maximum": 768.0,
             "minimum": 0.0,
             "title": "Unknown Request Count"
           },
@@ -23694,12 +23686,6 @@
             ],
             "title": "Role"
           },
-          "max_requests": {
-            "type": "integer",
-            "maximum": 12.0,
-            "minimum": 1.0,
-            "title": "Max Requests"
-          },
           "max_duration_seconds": {
             "type": "integer",
             "maximum": 86400.0,
@@ -23723,7 +23709,6 @@
         "type": "object",
         "required": [
           "role",
-          "max_requests",
           "max_duration_seconds",
           "max_output_tokens",
           "per_request_cost_upper_bound"
@@ -23866,7 +23851,6 @@
           },
           "request_count": {
             "type": "integer",
-            "maximum": 12.0,
             "minimum": 0.0,
             "title": "Request Count"
           },
@@ -24082,7 +24066,6 @@
           },
           "request_count": {
             "type": "integer",
-            "maximum": 12.0,
             "minimum": 0.0,
             "title": "Request Count"
           },
@@ -25997,5 +25980,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r3"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r4"
 }

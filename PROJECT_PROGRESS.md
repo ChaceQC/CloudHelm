@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：G01a 移除 Run 的固定请求次数限制
+
+- **起点与范围。** `dev / 707b7b6`。按用户确认调整 [D01 §6](docs/design/01-domain-collaboration.md#6-启动上下文与实际请求) 的 Run 结束条件。当前 G01a 已有安装准备记录，尚未从 Desktop 创建 Task。影响范围为 Run 注册输入、SDK 和服务端限次、公开摘要以及 Desktop 表单与 Hub 配对；逐次准入、计数与费用占账、时限、输出额度、无进展交接继续适用。
+- **已实现。** `RunPolicy`、任务启动、摘要及 Desktop 删除次数配置；传输与持久准入去掉限次判断，显式关闭 PydanticAI 的默认请求上限。计数和费用仍来自逐笔账本，摘要和明细的累计计数可超过旧上限；单轮明细和 DBOS 结果各保留最近至多 12 笔引用。Hub/原生 Desktop 配对升为 `p1-hub-api-r4`，Agent 启动命令输入升为 `r2`。软件、业务迁移和 DBOS 工作流应用版本未变。本轮按同版新安装切换；旧 Run、未确认命令和验收证据绑定原版本。
+- **定向验证。** WSL Ubuntu 24.04、已锁定 Python 3.12.13/PydanticAI 2.55.0 与临时 PostgreSQL 16.13，运行 `.thesis-work/g01a/request_count_probe.py`（SHA-256 `ff9fb25c1f1dbf7c0e0c172bf7565f2d0786c9280bb4c8b6547bc0b1052c3641`）。用本地 HTTP 夹具与固定上下文、实际 SDK 和数据库准入、费用与收尾路径，同一个 Run 登记并记录 52 笔请求；第 53 次因预留占账触发 `model_budget_exhausted`，没有发送或新登记，Session 保存为 paused。统计为 52 笔未知费用，预留为 52 USD；DBOS 结果及详情各保留 12 笔近期引用，详情标记截断。临时 PostgreSQL 已移除。`scripts.p1.check_public_contracts` 与 Windows `node scripts/generate-agent-contract.mjs --check`、`npm run build`、`cargo check --locked` 均通过。
+- **主要文件。** `modules/agent_runtime/{admission,application,context,sdk,task_entry,task_summary}.py`、`packages/contracts/p2/{runtime,task_agent}.py`、Hub OpenAPI、原生契约及 Desktop Agent 面板。规则见 [D01 §6](docs/design/01-domain-collaboration.md#6-启动上下文与实际请求)，操作见 [Runtime 说明](docs/development/p2-runtime.md#task-页面与-http-入口)。
+- **未完成与下一项。** 本轮未发真实收费请求，未执行正式 Desktop 原生交互或 A00c Task。G01a 先按包含此变更的提交固定同版安装，再以用户确认的 Task 预算和单次预留上限从 Desktop 启动；未确认的费用参数和原生首轮证据仍待补齐。其他阻塞与风险：无。
+
 ## 2026-11-28：G01a 模型安装设置与价格修订 r2
 
 - **起点与范围。** 基线为 `dev / ffc959c`，工作树只有用户未跟踪的 `docs/architecture/2026-11-28-hash-necessity-review.md`，本轮不改动、不提交。G01a 开工核对发现，`key.txt` 配置的模型为 `gpt-6.2-sol`，而 worker 和 Task 启动入口把模型名写死为 `gpt-6-luna`，最小预留也写死了 Luna 的费率。按用户要求先把模型改为安装设置并更新价格表。端点和密钥文件原本已由 worker 环境提供，本轮不改它们的读取方式。未设置模型名时，策略内容、预留下限和计算费用与原实现相同。

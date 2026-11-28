@@ -236,7 +236,7 @@ class AgentRuntimeApplication:
         try:
             output = await run_turn(model_name=request.policy.model_name, base_url=self.provider.base_url,
                 api_key=self.provider.api_key(), prompt=prompt, message_history=history,
-                max_requests=request.policy.max_requests, max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
+                max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
                 max_output_tokens=request.policy.max_output_tokens,
                 admit_request=partial(admission.model_request, read_spec=spec),
                 record_response=RuntimeBilling(self.engine).record, gateway=gateway,
@@ -290,8 +290,10 @@ class AgentRuntimeApplication:
                 key = "sha256:" + hashlib.sha256(history).hexdigest()
                 uow.connection.execute(pg_insert(agent_histories).values(history_key=key,
                     session_id=session["session_id"], value_json=json.loads(history)).on_conflict_do_nothing())
-            ids = tuple(uow.connection.scalars(select(agent_model_requests.c.request_record_id).where(
-                agent_model_requests.c.run_id == run_id).order_by(agent_model_requests.c.request_sequence)))
+            # Checkpoint only the latest request references; the ledger keeps every attempt.
+            ids = tuple(uow.connection.scalars(select(agent_model_requests.c.request_record_id)
+                .where(agent_model_requests.c.run_id == run_id)
+                .order_by(agent_model_requests.c.request_sequence.desc()).limit(12)))
             reference = EngineeringRef(kind="history", object_id=session["session_id"], revision=str(session["version"] + 1),
                 digest=key, digest_algorithm="sha256")
             if not current and handoff is not None:
@@ -322,8 +324,7 @@ class AgentRuntimeApplication:
             paused = failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
-                "agent_continue_required", "request_limit_reached",
-                "turn_limit_reached", "agent_request_limit", "agent_run_deadline_exceeded"}
+                "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded"}
             state = "failed" if failure else ("succeeded" if current else "interrupted")
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
@@ -345,7 +346,7 @@ class AgentRuntimeApplication:
                         agent_sessions.c.session_id == session["session_id"]).values(state="paused"))
             turn = TurnResult(run_id=run_id, outcome="waiting_condition" if waits else
                 "submitted" if delivery_refs else "continue_required",
-                history_delta=reference, request_records=ids, wait_condition_refs=waits, delivery_refs=delivery_refs,
+                history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
                 reason_code=failure or ("agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else
                     "agent_turn_committed" if current else "agent_result_requires_review"))

@@ -3,7 +3,7 @@
 > 日期：2026-10-14（Asia/Shanghai）
 > 工作包：P0.3-04。
 > 修订：文档 r1；契约 `p0-decisions-r1`。
-> 权威依据：D01 §5、§8～9；D02 §1.3、§8、§11～12；D04 §1～2、§8.5；D05 §2.2；D06 §2；D06a §2。
+> 权威依据：D01 §5～6、§8～9；D02 §1.3、§8、§11～12；D04 §1～2、§8.5；D05 §2.2；D06 §2；D06a §2。
 > 性质：本文件只记录决定与边界，不代表已实现或已验收。
 
 本文固定 P0.3-04 的跨域实现输入。对应源码在 [契约目录](../../../packages/contracts/p0/README.md)，当轮输入与验证范围由 [出口评审](../../acceptance/p0/exit-review.md) 绑定。
@@ -14,7 +14,7 @@
 
 Pydantic 源码是本轮可执行的形状及跨字段校验，导出的 JSON Schema 是其结构快照。跨对象当前权限、真实来源、原子事务、持久唯一约束、时钟真实性和物理执行只能由后续真实实现核验；JSON Schema 通过不表示这些事实成立。`P0*Contracts` 只是用于发布 schema 的模型集合，不是新 API 请求、业务对象或第二套工作流。
 
-所有引用/列表采用有界类型；本轮 Runtime 信封最多 12 个模型请求引用，以及各 8 个工具、等待、交付引用，工程 InputSet 最多 128 个引用，Release 最多 16 个服务。这些是本修订的单信封编码上限，沿用隔离输入量级并保证检查有界，不是产品并发、模型预算或容量承诺。更大信封须新修订并重新核验；P2 的单 Run 时间、金额及实际请求预算另按测量冻结。
+所有引用/列表采用有界类型；本轮 Runtime 信封最多 12 个模型请求引用，以及各 8 个工具、等待、交付引用，工程 InputSet 最多 128 个引用，Release 最多 16 个服务。这些是本修订的单信封编码上限，沿用隔离输入量级并保证检查有界，不是产品并发、模型预算或容量承诺。更大信封须新修订并重新核验；实际 Run 的推进边界见 [D01 §6](../../design/01-domain-collaboration.md#6-启动上下文与实际请求)。
 
 ## 2. Runtime、提交与等待
 
@@ -22,7 +22,7 @@ Pydantic 源码是本轮可执行的形状及跨字段校验，导出的 JSON Sc
 
 `RuntimeInput` 固定 Task/Session/Run 身份、预期 Session 版本、Task 控制修订、输入有效性修订以及 ContextPackage、InputSet、已提交历史边界，待处理消息与延期结果可选且必须是对应类型的引用。引用由各业务领域解析；模型凭据及大对象在获准步骤的瞬态内存中按引用取得，不进入工作流参数或异常链。
 
-`TurnResult` 保持 D01 的四种 outcome：`tool_requests`、`waiting_condition`、`submitted`、`continue_required`；前三种必须分别带工具、等待或交付引用，始终保存完整历史增量引用与实际请求身份，重复模型请求身份拒绝。Run 错误/中断由 Run 和可恢复历史边界记录，不另造 Task 终态。
+`TurnResult` 保持 D01 的四种 outcome：`tool_requests`、`waiting_condition`、`submitted`、`continue_required`；前三种必须分别带工具、等待或交付引用，始终保存完整历史增量引用。实际请求身份逐笔记录在 Run 账本，结果只保存最近至多 12 笔引用，重复模型请求身份拒绝。Run 错误/中断由 Run 和可恢复历史边界记录，不另造 Task 终态。
 
 `AcceptedReceipt` 只能表示 `accepted`，query_ref/wait_ref 都指向同一 Operation 的有权查询/等待资源。它是原 tool-call 的持久提交结果，不包含最终执行成功。调用等待工具时另建 `OperationWait`，固定 Session、原 Run、预期版本、WaitCondition 引用及真正依赖的 Operation 集合；一个无关长操作不自动成为所有工作项的屏障。早到或重复的最终事实按原操作身份归档，不能覆盖 accepted 回执。
 

@@ -86,7 +86,7 @@ export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
       e.preventDefault();
       const form = new FormData(e.currentTarget);
       hub.command(runRoute, { ...version, work_item_id: String(form.get("work_item")),
-        max_requests: Number(form.get("max_requests")), max_duration_seconds: Number(form.get("max_duration_seconds")),
+        max_duration_seconds: Number(form.get("max_duration_seconds")),
         max_output_tokens: Number(form.get("max_output_tokens")), per_request_cost_upper_bound: String(form.get("cost")) });
     }}><h4>启动新 Session</h4>
       <label>工作项<select name="work_item" defaultValue="" required>
@@ -94,8 +94,7 @@ export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
         {currentAgent?.work_items.map(item => <option key={item.work_item_id} value={item.work_item_id}>
           {item.goal} · {item.state} · {item.work_item_id}</option>)}
       </select></label>
-      <div className="form-row"><label>请求上限<input name="max_requests" type="number" min="1" max="12" step="1" defaultValue="3" required/></label>
-        <label>时长上限（秒）<input name="max_duration_seconds" type="number" min="1" max="86400" step="1" defaultValue="60" required/></label>
+      <div className="form-row"><label>时长上限（秒）<input name="max_duration_seconds" type="number" min="1" max="86400" step="1" defaultValue="60" required/></label>
         <label>输出 Token 上限<input name="max_output_tokens" type="number" min="1" max="128000" step="1" defaultValue="4096" required/></label></div>
       <label>单次请求预留上限（{currency}）<input name="cost" defaultValue="0.1" required
         inputMode="decimal" pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"/></label>
@@ -120,7 +119,7 @@ export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
       return <div className="query-result" key={session.session_id}>
         <div className="section-title"><h4>Session · {session.session_id}</h4><Status value={session.state}/></div>
         <Facts values={{ "Session 版本": session.version, "工作项": workItemId,
-          ...(policy && { "角色": policy.role, "请求上限": policy.max_requests,
+          ...(policy && { "角色": policy.role,
             "时长上限": `${policy.max_duration_seconds} 秒`, "输出 Token 上限": policy.max_output_tokens,
             "单次预留上限": `${policy.per_request_cost_upper_bound} ${currency}` }) }}/>
         {waiting && <p className="notice">原等待尚未续接，服务端将在条件满足后处理。</p>}

@@ -91,8 +91,6 @@ class RuntimeAdmission:
             check_context_binding_in_uow(uow, task, run, read_spec)
             policy, context = request.policy, request.context
             declaration = read_declaration(uow.connection, task)
-            if run["request_count"] >= policy.max_requests:
-                raise TaskBoundaryError("agent_request_limit")
             # Global Standard text/functions profile of the versioned price table. A model
             # outside it has no official floor: its cost stays unknown and each request
             # keeps the whole approved bound reserved.

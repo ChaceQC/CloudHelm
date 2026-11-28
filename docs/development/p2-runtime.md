@@ -20,11 +20,11 @@
 
 ### Task 页面与 HTTP 入口
 
-在既有 Task 页先启动 Task，再选择工作项、填写单次请求预留上限和有界请求/时间/输出限制，点击“启动 Agent Run”。模型取安装设置，只支持 USD Task。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
+在既有 Task 页先启动 Task，再选择工作项、填写单次请求预留上限、Run 时长和输出限制，点击“启动 Agent Run”。模型取安装设置，只支持 USD Task。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
 
 |接口|行为|
 |---|---|
-|`POST /api/tasks/{task_id}/agent-runs`|`Idempotency-Key`、Task 三版本、`work_item_id`；新 Session 明确提供 `per_request_cost_upper_bound`，请求/时间/输出默认 3/60 秒/4096。服务端装配真实当前 InputSet、需求/验收/源码、开发角色/工具和预算快照，不接受客户端自报权限、内部 Context 或成功事实|
+|`POST /api/tasks/{task_id}/agent-runs`|`Idempotency-Key`、Task 三版本、`work_item_id`；新 Session 明确提供 `per_request_cost_upper_bound`，整轮时限和输出上限默认 60 秒和 4096 token。服务端装配真实当前 InputSet、需求/验收/源码、开发角色/工具和预算快照，不接受客户端自报权限、内部 Context 或成功事实|
 |`GET /api/tasks/{task_id}/agent-summary`|按当前 `resource.read`、`operation.query` 返回 Task 版本、工作项及能力、Session 版本、近期 Run、未收尾的 Agent 等待和费用摘要；不读取 SDK 历史|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}`|权限相同，先核对 Run 所属 Task。只取该轮所需的历史边界，返回终止原因、工具时间线、请求账本摘要、等待及 Operation/证据引用|
 |`GET /api/tasks/{task_id}/agent-diff/{work_item_id}`|按明确 Task/工作项读取其工作区相对物化基线的当前差异；读取前后复核授权与 binding。不是固定候选或验收证据|
@@ -35,9 +35,9 @@
 
 [B00 工作项规格](../implementation/b00-work-item-run.md)随新开发 Run 登记。启动和等待续接都要核对当前工作项与前置证据、适用权限和至少一次请求可用的费用额度；真实出站仍逐次预留费用。缺少已声明的产物、相符证明或仍就绪的必需环境时，不创建 Run。预览只有在工作项要求其支持时才阻塞启动；Task 的人测策略仍按完成门槛处理。
 
-新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮；Hub 已移除旧聚合查询，当前客户端与 Hub 以 `p1-hub-api-r3` 配对。
+新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮；客户端与 Hub 以 `p1-hub-api-r4` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
 
-摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计、未知请求数及其预留小计；没有已知计算费用时小计为 `null`。单轮明细最多返回 16 条工具事件、12 条请求和 8 条等待。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属证据见 [C02 定向记录](../acceptance/c02.md)。
+摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计、未知请求数及其预留小计；没有已知计算费用时小计为 `null`。单轮明细最多返回 16 条工具事件、最近 12 条请求和 8 条等待，累计请求数仍反映整轮。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属的历史证据见 [C02 定向记录](../acceptance/c02.md)。
 
 [B01 历史方法](../acceptance/b01.md)中的旧聚合探针绑定原交付提交 `d160e0322d88b27daf0b376ff97a1d3df0fb324b`，复核时从该版本取回运行。
 
@@ -70,16 +70,16 @@ API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM
 |---|---|
 |模型与协议|安装设置的模型，默认 `gpt-6-luna`；PydanticAI 2.55.0、Responses 文本。价格修订 r2 收录 `gpt-6-luna` 和 `gpt-6.2-sol`|
 |工具|`task.read`、`submit_operation`、`query_operation`、`await_operation`，以及开发角色的工作区读取/编辑/diff 和环境准备/控制/状态/实时日志工具；逐次准入并顺序执行|
-|请求限制|默认 3 次、整轮 60 秒；明确的输出 token 上限；真实 HTTP 请求体最多 1MiB|
-|重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入；上限包含真实 HTTP 尝试|
+|推进限制|整轮默认 60 秒，受预算、输出 token 和无进展门禁约束。真实 HTTP 请求体最多 1MiB。请求次数逐笔记录，不限制单轮推进|
+|重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入，按真实 HTTP 尝试登记|
 |流式/托管工具|关闭；不开放模型直连 shell、工作区或 MCP。带后台模式或缓存期限选项的请求在准入前拒绝|
 |缓存与计费|仅按实际供应商 usage 计算；缺项保持 unknown；计算金额与有证据的账单金额分别保存|
 
-每次实际 HTTP 出站前重新检查 worker 运行门禁、真实来源权限、Task 普通推进资格、控制/输入修订、Session/Run、绝对截止时间、请求次数和预算，并先持久登记唯一请求身份、正文摘要与保守费用占账。每次工具调用独立检查相同当前资格及工具白名单，历史成功和 Context 快照不授予下一次权限。
+每次实际 HTTP 出站前重新检查 worker 运行门禁、真实来源权限、Task 普通推进资格、控制/输入修订、Session/Run、绝对截止时间和预算，并先持久登记唯一请求身份、正文摘要与保守费用占账。每次工具调用独立检查相同当前资格及工具白名单，历史成功和 Context 快照不授予下一次权限。
 
 保守预留按[价格修订 r2](../../packages/contracts/p0/official-model-prices-r2.json) 中该 Run 模型的全球 Standard 文本/用户函数费率计算。输入侧取长上下文的输入、缓存读取和缓存写入三项中最高的费率，乘以请求字节数加 8192；输出侧取长上下文输出费率乘以输出上限。未知缓存收益不抵扣。单次预留上限低于该值时，请求以 `model_reservation_bound_insufficient` 停止。同一 Session 的预留上限不可更改，新建 Session 时按可能出现的最大请求填写：256 KiB 历史加 64 KiB prompt、输出上限 4096 时，`gpt-6-luna` 约需 USD 0.09，`gpt-6.2-sol` 约需 USD 1.74。
 
-价格表未收录的模型没有官方下限，计算费用保持 `null`，每次请求持续占用整笔预留。此时预算只按请求次数乘以预留上限约束，不构成严格的费用保证。Task 和本 Run 预算均须足够，首链只支持 USD；兼容端点的实际账单未据此认定。
+价格表未收录的模型没有官方下限，计算费用保持 `null`，每笔未核对请求持续占用整笔预留。预算门禁依据这些预留占账，供应商实际费用仍未知。Task 和本 Run 预算均须足够，首链只支持 USD；兼容端点的实际账单未据此认定。
 
 ## 工程上下文加载
 
@@ -206,7 +206,7 @@ A08 在新的开发角色 ContextPackage 中显式授予 `workspace.check`。参
 
 A09 复用同一个 PydanticAI `Agent.run` 和现有 Gateway 路由推进开发，不建立额外调度器或循环状态机。新建开发 Session 使用 `instruction_revision=agent-r2`；明确读取需求与调用关系、最小修改和 diff、刷新环境绑定、必要检查、按实际失败修复，以及固定候选后构建/读结果的顺序。工具未获授予时不能因指令获得权限。模型文字不代替执行结果，开发检查不产生正式验收结论。
 
-`RunPolicy.max_no_progress_calls` 默认 2，范围 2～16，随 Run 固定。相同工具、参数和已见反馈连续重复两次（包括首次共三次）时停止；`workspace.check` 的判定排除本次起止时间及其派生 evidence_digest，保留源码、方法、退出码和具体失败等变化。原结果完整摘要仍保留。该阈值按单 Run 计算，与请求、时间和费用上限以先触发者为准；阈值大于本轮可用请求次数时可能先按请求上限交接，不跨 Run 增加另一套状态。
+`RunPolicy.max_no_progress_calls` 默认 2，范围 2～16，随 Run 固定。相同工具、参数和已见反馈连续重复两次（包括首次共三次）时停止；`workspace.check` 的判定排除本次起止时间及其派生 evidence_digest，保留源码、方法、退出码和具体失败等变化。原结果完整摘要仍保留。该阈值按单 Run 计算，与时限、费用和输出上限以先触发者为准。
 
 B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已登记结果判重。仅查询时生成的 `observed_at` 不算新增反馈；新的确认状态或登记证据仍可推动本轮。原时间戳继续保存在工具回执和 SDK 历史中，交接仍引用完整回执摘要。后续工作依赖结果时，使用 `await_operation` 按需等待。
 
@@ -217,12 +217,12 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 |`candidate_ready`|回查原候选操作的当前主体/工作项、实际注册回执、当前 workspace binding 及同一 InputSet/控制/输入修订；准确 snapshot 和输入引用写入交接。返回 `submitted` 及指向本 Run 持久交接正文的 delivery 引用；不表示独立验证、审查或 Task 完成|
 |`human_decision_required`|保存具体问题、对象/版本、影响和下一步，Session paused；真实决定后才可按当前授权新建 Run，未实现人类决策自动唤醒|
 |`no_progress` 或运行时 `agent_no_progress`|保存重复次数、阈值及最近反馈摘要，Session paused；先定位实际阻塞再由有权者安排下一 Run|
-|`continue_required` 或请求/输出上限|保存当前进展和实际原因，以既有 continue_required 交接，不自动入队普通继续 Run或自行扩额|
+|`continue_required` 或输出上限|保存当前进展和实际原因，以既有 continue_required 交接，不自动入队普通继续 Run 或自行扩额|
 |预算、权限、超时或未知失败|保留准确固定原因、请求身份、费用占账及实际 SDK 历史，Session paused；超时不证明 HTTP 或物理操作已停止，先按原身份核对。不可恢复错误仍保留 failed，不改成候选成功|
 
-每次真实 HTTP 尝试前仍经过请求记录/当前门禁，普通工具也保留原准入；无进展在下一次请求前停止，同轮请求上限同时触发时优先记录已命中的无进展原因。延迟工具仍提交 `waiting_condition`，由原 Operation 结果事务触发新 Run，并校验原 tool-call ID；不使用模型轮询推进。交接只额外保存最近 4 条工具名、调用 ID 和结果摘要，实际正文沿原 SDK 历史保存。
+每次真实 HTTP 尝试前仍经过请求记录和当前门禁，普通工具也保留原准入；无进展在下一次请求前停止。延迟工具仍提交 `waiting_condition`，由原 Operation 结果事务触发新 Run，并校验原 tool-call ID；不使用模型轮询推进。交接只额外保存最近 4 条工具名、调用 ID 和结果摘要，实际正文沿原 SDK 历史保存。
 
-请求/时间/用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB，Run 结果仍为 16KiB；超限仍明确失败，不提供无界归档或自动压缩。请求数、输出、时间和费用门禁不变，不在运行时自行扩额。旧 `agent-r1` 保持原文本输出，停止时同样记录原因；原 Run 缺新增字段且原请求也未显式传入时按原字段形状核对摘要，同参返回原身份，异正文拒绝。既有 Session 不能切换 r1/r2，须新建 Session。
+时间或输出用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB，Run 结果仍为 16KiB；超限仍明确失败，不提供无界归档或自动压缩。输出、时限和预算在运行时不会自行扩额。旧 `agent-r1` 保持原文本输出，停止时同样记录原因；原 Run 缺新增字段且原请求也未显式传入时按原字段形状核对摘要，同参返回原身份，异正文拒绝。既有 Session 不能切换 r1/r2，须新建 Session。
 
 
 
@@ -258,9 +258,9 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 
 ## 恢复与结果
 
-DBOS workflow/step 只接收 `run_id`，只返回有界状态、历史引用和请求 ID。合法完整 SDK 历史保存在有界业务历史表，摘要使用固定排序的 UTF-8 JSON；模型凭据只存在当前请求的内存。失败不把原 provider 异常或部分消息交给 DBOS。
+DBOS workflow/step 只接收 `run_id`，返回有界状态、历史引用和最近至多 12 笔请求的 ID；完整记录按 `run_id` 在请求账本核对。合法完整 SDK 历史保存在有界业务历史表，摘要使用固定排序的 UTF-8 JSON；模型凭据只存在当前请求的内存。失败不把原 provider 异常或部分消息交给 DBOS。
 
-SDK 内部只返回新增历史消息，错误只传安全码；请求身份及费用占账由持久请求表读取，传输层按实际准入次数限制出站。能力范围以本页能力表和对应实际限制为准，不另维护无人消费的能力描述对象。
+SDK 内部只返回新增历史消息，错误只传安全码；请求身份及费用占账由持久请求表读取，传输层逐请求核对准入。能力范围以本页能力表和对应实际限制为准，不另维护无人消费的能力描述对象。
 
 恢复沿原 Run/workflow。已提交 Run 结果时返回原结果，不重新请求或再次创建续接；已有实际请求记录而 step 检查点和完整协议历史缺失时，先沿原请求核对费用并停止自动重发。费用已知不证明丢失的模型输出已经恢复。新 Run 和切换 epoch 的新请求仍使用同一传输门禁，本次不开放自动历史压缩调度或写工具重放。
 
