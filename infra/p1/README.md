@@ -32,14 +32,14 @@ python -B -m database.manage initialize --operation-id initialization-001
 python -B -m database.manage status
 ```
 
-入口要求独立的 `cloudhelm_migrator` 身份和已有角色配置。它在平台排他维护锁下执行固定业务 Alembic 首迁移与公开 `DBOS.migrate()`，不启动 worker。初始化中断后，`status` 返回原初始化身份，使用相同 `--operation-id` 续接；来源不明的既有 schema、不同基线及跨 SDK 升级保持拒绝。业务修订为 `0001_p1_1`，应用源码/工作流基线为 `0.1.0`，DBOS SDK 为 `3.2.0`；这不是发布或 tag。未通过公开接口取得的精确 DBOS 系统 schema 数字保持 `null`。
+入口要求独立的 `cloudhelm_migrator` 身份和已有角色配置。它在平台排他维护锁下执行固定业务 Alembic 迁移与公开 `DBOS.migrate()`，不启动 worker。初始化中断后，`status` 返回原初始化身份，使用相同 `--operation-id` 续接；来源不明的既有 schema、不同基线及跨 SDK 升级保持拒绝。P1.1 首版基线为业务修订 `0001_p1_1`、应用源码/工作流 `0.1.0`，DBOS SDK 为 `3.2.0`（当前新库迁移目标与工作流应用版本见 [Hub 初始化说明](../../docs/development/p1-hub.md#2-受控数据库初始化)）；这些均不是发布或 tag。未通过公开接口取得的精确 DBOS 系统 schema 数字保持 `null`。
 
 API 与 worker 启动前在短事务内调用 `database.readiness.assert_runtime_ready(connection, role=...)`。维护业务命令调用 `require_maintenance_role(connection)` 和 `assert_schema_ready(connection)`。普通 worker 还必须使用 `run_migrations=False`，由 SDK 校验系统迁移；本夹具不创建业务 worker 注册入口。
 
 |数据库角色|连接上限|使用范围|
 |---|---:|---|
 |`cloudhelm_api`|6|最多两个 API 进程，各自普通池 2、控制池 1|
-|`cloudhelm_worker`|8|单 worker 业务池 2+1、DBOS 池 4、池外监听 1|
+|`cloudhelm_worker`|10|单 worker 业务池 2+1、DBOS 池 4、池外监听 1 及预留余量（与 `database.readiness.ROLE_CONNECTION_LIMITS` 一致）|
 |`cloudhelm_migrator`|4|维护池 2；独立 SDK 迁移临时连接计入同一上限|
 
 PostgreSQL `max_connections=32` 为夹具配置，不是容量结论。运行角色无 DDL、创建角色或 schema 所有权。命令、事件、审计、完成报告和不可变事实仅允许读取/追加；必要的业务变化按表/列开放更新，维护基线仅由维护身份写入。SDK 默认系统表权限在初始化后收窄，禁止运行角色修改迁移记录或截断系统表。

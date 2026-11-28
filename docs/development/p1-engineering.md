@@ -149,4 +149,4 @@ cd /mnt/e/Project/CloudHelm
 
 当前低层 Git 仅支持经受控登记的 managed bare 与独立工作文件；外部认证、LFS、submodule、完整 Git 模式和来源迁移按明确限制拒绝。Git OID 与内容 SHA-256 分别保存，初始文件回执不能表示可变工作区当前状态。
 
-工作区命令、固定候选、离线依赖与构建、BuildRun 内容及执行记录已提供源码；完整 worker 链路与制品运行的适用结论以固定输入证据为准。完整共享宿主资源协议、Release、远端部署、Desktop 和人工验收按后续工作包交付。
+工作区命令、固定候选、离线依赖与构建、BuildRun 内容及执行记录已提供源码；完整 worker 链路与制品运行的适用结论以固定输入证据为准。共享宿主资源协议、Release、远端交付、基础 Windows Desktop 及独立 Runner 通道源码已分别在后续工作包落地，但完整独立部署、容量、整机重启与原生/人工产品验收仍受各自出口门禁约束，详见 [支持矩阵](../acceptance/support-matrix.md) 与 [PROJECT_PLAN](../../PROJECT_PLAN.md)。

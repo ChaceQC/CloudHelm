@@ -7,7 +7,7 @@
 |入口|保留范围|执行条件|
 |---|---|---|
 |`python -B -m scripts.p0.check_decisions`|完整决定 schema 快照及七类关键纯函数边界|CI 或相应契约修改|
-|`python -B -m scripts.p1.check_public_contracts`|Hub OpenAPI 快照，不进入数据库 lifespan|CI 或 HTTP 契约修改|
+|`python -B -m scripts.p1.check_public_contracts`|Hub、Remote 与 Runner 三份 OpenAPI 快照，不进入数据库 lifespan|CI 或 HTTP 契约修改|
 |`python -B -m scripts.p1.check_workspace_git`|真实 Git 文件视图、安全路径、链接及读取限额|CI 或文件/Git 边界修改|
 |`python -B -m scripts.p1.check_artifact_content`|合成 OCI tar 的实际内容、摘要、成员与限额拒绝|CI 或制品内容边界修改|
 |`python -B -m scripts.p1.check_database`|真实临时 PostgreSQL 初始化、角色、互斥与事务回滚|按需；会创建并定向清理隔离数据库|

@@ -16,7 +16,7 @@
 |`runner_contracts.py`|固定维护探针操作及逐能力事实；拒绝业务目标、任意命令、挂载或自报授权|
 |`build_artifacts.py`|单一 linux/amd64 OCI 归档的内容回执、存储边界与工程引用；不代表 BuildRun 或运行验收成功|
 |`source_requests.py`、`source_records.py`、`reference_requests.py`|固定参照导入意图、可信来源回执和初次真实工程 Task 输入；公共调用者不提交实物成功声明|
-|`workspace_requests.py`、`workspace_uploads.py`、`workspace_candidates.py`|工作区版本/写入代次、32KiB UTF-8 文件入口及物理候选冻结；源码 bytes 只进入受控 staging，命令保存内容摘要|
+|`workspace_requests.py`、`workspace_uploads.py`、`workspace_candidates.py`|工作区版本/写入代次、48KiB UTF-8 单文件（64KiB JSON）入口及物理候选冻结；源码 bytes 只进入受控 staging，命令保存内容摘要|
 |`build_requests.py`、`build_records.py`|BuildRun 的候选/输入/配方/锁/工具链及运行契约绑定，三角色制品内容与可信执行观察分别登记|
 |`engineering_commands.py`|project/workspace/build/deployment 的同事务 DBOS 交接；工作流仅接收稳定 operation_id|
 |`development_storage.py`、`development_environment.py`、`npm_cache.py`|受控开发实例修订、实际存储准入、环境生命周期及缓存键；注册和契约均不代替物理核验|

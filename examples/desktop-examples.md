@@ -22,4 +22,4 @@
 python -X utf8 -m http.server 14215 --bind 127.0.0.1 --directory examples/p1-5-html
 ```
 
-随后打开 <http://127.0.0.1:14215/index.html>。方向切换条用于比较五套原型；选定方案后再安排正式 Desktop 实现。浏览器原型不表示 P1.5 已开放、真实链路已接入或原生/人工产品验收通过。
+随后打开 <http://127.0.0.1:14215/index.html>。方向切换条用于比较五套历史界面原型；正式 Desktop 已基于选定方向在 [`apps/desktop/`](../apps/desktop/README.md) 实现并持续演进（详见[客户端说明](../docs/development/p1-desktop.md)）。此处保留的 HTML 仅作界面方案对照，不连接真实链路，也不代表原生或人工产品验收通过。

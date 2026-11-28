@@ -1,6 +1,6 @@
 # 有界 Agent Runtime
 
-实际 Python 包为 `modules/agent_runtime/` 和 `modules/tool_gateway/`。源码 `0.27.0` 覆盖内部 Runtime、工程工具、有界开发循环、既有 Task 页面入口、独立验证、只读审查及反馈返工交接。固定 notes 需求的真实模型工程闭环、候选/构建结果与支持限制见 [A11 记录](../acceptance/p2/p2-1-a11.md)；验证角色的内部启动与受控阶段见[正式验收说明](p2-verification.md)，固定差异、证据及结构化反馈见[审查说明](p2-review.md)，返工入口及关闭依据见[返工说明](p2-rework.md)。
+实际 Python 包为 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)；自 `0.27.0` 起已覆盖内部 Runtime、工程工具、有界开发循环、既有 Task 页面入口、独立验证、只读审查及反馈返工交接，后续经 A01～D04 补齐了最终集成候选读取、工作项规格、事务外上下文装配、摘要/单轮查询拆分和记名工具试用。固定 notes 需求的早期真实模型工程闭环、候选/构建结果与支持限制见 [A11 记录](../acceptance/p2/p2-1-a11.md)；验证角色的内部启动与受控阶段见[正式验收说明](p2-verification.md)，固定差异、证据及结构化反馈见[审查说明](p2-review.md)，返工入口及关闭依据见[返工说明](p2-rework.md)。
 
 已有单 Agent 尝试、逐请求费用和时间/人工采集缺口归档在 [P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)，可从公开脱敏字段复算费用小计和覆盖率。该记录不是 P3.4 冻结后的正式单/多 Agent 对照。
 
@@ -43,7 +43,7 @@
 
 验证/审查 Run 提交真实交接时，同事务保存问题及面向原开发会话的事件；阻塞问题使原工作项回到 ready 并推进修订。开发者按上述入口显式继续，Context 的 `rework` 带入未关闭或关闭依据失效的问题、原候选/证据、受影响检查和复发引用；沿原编辑、候选和构建工具推进，新检查交给独立验证/复查。没有新增自动调度或以开发自测关闭问题的权限。
 
-现有 Desktop 的状态按钮显式读取当前持久事实，项目快照变化也刷新 Agent 投影；没有独立轮询器。旧聚合最多返回最新 8 Session、每 Session 8 Run、每 Run 16 条工具反馈，单字符串最多 4096 字符，Run 投影合计最多 512KiB；截断明确标记。差异最多 16 文件、单文件 8KiB、合计 32KiB，敏感路径不展示，识别到秘密的补丁整体显示 `[REDACTED]`。这些限制沿用规则式筛选，不扩大对未知秘密格式的支持结论。
+现有 Desktop 的状态按钮显式读取当前持久事实，项目快照变化也刷新 Agent 投影；没有独立轮询器。旧聚合路由 `/api/tasks/{task_id}/agent` 已在 C03 移除，由上文摘要与单轮明细接口取代。工作区差异最多 16 文件、单文件 8KiB、合计 32KiB，敏感路径不展示，识别到秘密的补丁整体显示 `[REDACTED]`。这些限制沿用规则式筛选，不扩大对未知秘密格式的支持结论。
 
 B01 为查询投影保留 Run 的 `tool_protocol_revision`。`dispatch-r1` 使用原工具结果格式；`named-r1` 从已提交 SDK 历史投影调用、返回和重试，以业务动作名及 `tool_call_id`、`call_run_id` 标识原调用。续接返回在当前 Run 下展示，并引用持久等待绑定的原 Operation。调用不展示参数，记名工具重试只展示固定原因码。见 [B01 定向核对](../acceptance/b01.md)。
 
@@ -69,7 +69,7 @@ API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM
 |固定能力|当前支持|
 |---|---|
 |模型与协议|安装设置的模型，默认 `gpt-6-luna`；PydanticAI 2.55.0、Responses 文本。价格修订 r2 收录 `gpt-6-luna` 和 `gpt-6.2-sol`|
-|工具|`task.read`、`submit_operation`、`query_operation`、`await_operation`，以及开发角色的工作区读取/编辑/diff 和环境准备/控制/状态/实时日志工具；逐次准入并顺序执行|
+|工具|默认 `dispatch-r1` 按角色授予：`task.read`、`submit_operation`、`query_operation`、`await_operation`，开发角色的工作区读取/编辑/diff、环境准备/控制/状态/实时日志、固定候选提交/构建/结果与固定检查（`workspace.check`），以及验证/审查角色的固定候选读取、受控阶段验证与只读审查证据工具；B02/B03 另通过内部试用协议 `named-r1`/`named-r2` 开放受限记名工具。全部工具逐次准入并顺序执行|
 |推进限制|整轮默认 60 秒，受预算、输出 token 和无进展门禁约束。真实 HTTP 请求体最多 1MiB。请求次数逐笔记录，不限制单轮推进|
 |重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入，按真实 HTTP 尝试登记|
 |流式/托管工具|关闭；不开放模型直连 shell、工作区或 MCP。带后台模式或缓存期限选项的请求在准入前拒绝|
@@ -250,7 +250,7 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 |`query_operation`|`{"operation_id":"..."}`|有界状态及 UTC 观察时间；未登记最终回执时为 unknown|
 |`await_operation`|`{"operation_id":"..."}`|已有回执直接返回原结果；否则结束当前 Run，原子保存历史与关联原 tool-call ID 的 WaitCondition|
 
-提交与等待各自独立调用，长动作每批仅允许一条；混入其它调用时，在任何工具副作用之前要求模型拆批。短查询批次最多 8 条，模型真实请求总数仍受 Run 政策限制。accepted 工具返回保留提交语义，不在物理完成后覆写为产物。
+提交与等待各自独立调用，长动作每批仅允许一条；混入其它调用时，在任何工具副作用之前要求模型拆批。短查询批次最多 8 条，每次真实模型请求仍受时长、输出上限、费用预算和无进展门禁约束。accepted 工具返回保留提交语义，不在物理完成后覆写为产物。
 
 物化、文件变更及环境最终回执落库与等待唤醒共用事务；结果早于等待登记时，登记事务重新检查原操作。等待结果已到、当前权限和 Task/输入修订允许、Session 无活动 Run 时，以等待身份唯一派生新 Run/workflow 并事务入队。重复通知不新增 Run；Session 已有活动 Run 时保留等待，在其结束后再检查。unknown 保留等待，暂停、取消、完成或失效输入不自动续接。续接载入完整的已确认工具结果，匹配原调用 ID，使用已保存的 SDK 历史；不额外拼接新 prompt，不发送模型轮询请求。
 
@@ -266,4 +266,4 @@ SDK 内部只返回新增历史消息，错误只传安全码；请求身份及�
 
 Run 成功只表示本次有界推进保存，返回 `continue_required`，不完成 Task。执行期间 Task 取消、终态或输入失效关闭新请求/工具；晚到结果只保存需复核事实。Task 控制读取实际 Run 边界和未知费用，不把技术成功当业务完成。
 
-当前源码版本为 `0.24.1`，新库 head 为 `0019_p2_history_limit`，线性承接 `0018_p2_agent_environment` 和 `0017_p2_agent_entry`。0019 将完整 SDK 历史的固定数据库边界调整为 256KiB；0018 使 worker 可沿现有 Gateway 登记开发环境/操作及推进 environment_revision，业务授权仍由原命令处理器检查。DBOS 应用继续为 `cloudhelm-hub/0.7.0`，workflow/step 顺序不变，等待续接由结果事务入队。旧安装仍不会由 initialize 自动升级；固定旧快照的受限维护入口继续固定在 `0011`，保持 recovery_required，不能直接运行新 Runtime。
+Runtime 历史数据库边界在 `0019_p2_history_limit`（线性承接 `0018_p2_agent_environment` 和 `0017_p2_agent_entry`）固定为 256KiB：0018 使 worker 可沿现有 Gateway 登记开发环境/操作及推进 `environment_revision`，业务授权仍由原命令处理器检查。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移 head 及后续迁移（含 `0020`～`0023`）见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。DBOS 应用继续为 `cloudhelm-hub/0.7.0`，workflow/step 顺序不变，等待续接由结果事务入队。旧安装仍不会由 initialize 自动升级；固定旧快照的受限维护入口继续固定在 `0011`，保持 recovery_required，不能直接运行新 Runtime。

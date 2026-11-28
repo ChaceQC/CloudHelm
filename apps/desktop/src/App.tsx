@@ -285,7 +285,7 @@ export default function App() {
 
       <footer>
         <span>{snapshot ? `快照 ${snapshot.captured_at}` : "Windows Desktop"}</span>
-        <span>CloudHelm 0.8.0</span>
+        <span>CloudHelm 0.30.0</span>
       </footer>
     </main>
 

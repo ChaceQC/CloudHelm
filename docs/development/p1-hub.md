@@ -23,7 +23,7 @@ $UV sync --locked
 |---|---|---|
 |受控迁移、用户与项目引导|`CLOUDHELM_MIGRATOR_DATABASE_URL_FILE`|`cloudhelm_migrator` / 4|
 |API|`CLOUDHELM_API_DATABASE_URL_FILE`|`cloudhelm_api` / 6，覆盖最多两个 API 的普通/控制池|
-|单 worker|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 8，包含业务池、系统池和额外监听连接|
+|单 worker|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 10，包含业务池、系统池和额外监听连接|
 
 配置文件置于 Linux 受限目录，使用所有者专用权限，不放入仓库、工作区、日志或普通客户端缓存。文档命令只引用路径，不打印连接 URL、认证材料或摘要。Runner/Remote Agent 不取得这些 Hub 凭据。
 

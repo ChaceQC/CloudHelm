@@ -12,7 +12,7 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 启动依次核对维护基线与 worker 角色、取得安装身份对应的进程锁、构造唯一 DBOS 应用、注册领域工作流、设置监听队列、`DBOS.launch()`，最后注册并发限制。`run_migrations=False`；序列化使用公开 `DBOSPortableJSONSerializer`，Task workflow 实参只有 `command_id`，工程 workflow 只有 `operation_id`，Agent workflow 只有 `run_id`。领域工作流在所属模块注册，工作文件、源码 bytes、密钥与制品归档不进入 DBOS 参数。
 
-普通业务池为 2、控制池为 1、DBOS 池为 4、池外 LISTEN 连接为 1，均无 overflow。`orchestration`、`control`、`engineering` 和 `models` 各自 worker/global 并发为 1，SDK executor 线程上限为 4。模型队列不新增第二个 worker，也不构成物理或容量准入证据。API 使用自己的 DBOSClient，不导入此入口，不增加 worker。
+普通业务池为 2、控制池为 1、DBOS 池为 4、池外 LISTEN 连接为 1，均无 overflow。`orchestration`、`control`、`engineering`、`models` 和 `maintenance` 各自 worker/global 并发为 1，SDK executor 线程上限为 4；`maintenance` 同时承载每分钟一次的预览维护定时任务 `cloudhelm-preview-maintenance-v1`。模型队列与维护队列均不新增第二个 worker，也不构成物理或容量准入证据。API 使用自己的 DBOSClient，不导入此入口，不增加 worker。
 
 工程注册使用 `CLOUDHELM_ENGINEERING_REGISTRY_FILE`，配置格式、固定参照与种子前置、同一挂载命名空间和开发存储维护边界见[工程开发说明](../../docs/development/p1-engineering.md)。每次新副作用重新读取当前权限、Task 控制/输入及原操作身份；恢复先查询原物理结果，未知结果保留阻断。
 

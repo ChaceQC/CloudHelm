@@ -1,7 +1,7 @@
 # P2.1-A Agent 结构与工程循环实施映射
 
-> 修订：r14；日期：2026-10-29（Asia/Shanghai）。
-> 本说明维护 A01～A11、P2.5-03/04 及 P2.5-01 的接线；当前源码 `0.27.0`、新库 head `0019_p2_history_limit`。真实开发证据见 [A11 记录](../acceptance/p2/p2-1-a11.md)，验证、审查与返工的支持限制分别见 [P2.5-03](../acceptance/p2/p2-5-03.md)、[P2.5-04](../acceptance/p2/p2-5-04.md) 和 [P2.5-01](../acceptance/p2/p2-5-01.md)；原失败只按各自旧输入保留，不改写历史结论。
+> 修订：r15；日期：2026-11-28（Asia/Shanghai）。
+> 本说明维护 P2.1-A（A01～A11）、P2.5-03/04 及 P2.5-01 的实施映射（当时基线为源码 `0.27.0`、业务迁移 `0019_p2_history_limit`）。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移目标见 [Hub 初始化说明](../development/p1-hub.md#2-受控数据库初始化)；后续 A01～D04 的架构重构（最终集成候选读取、工作项规格、事务外上下文装配、摘要/单轮查询拆分、记名工具试用与独立 Runner 通道）以 [PROJECT_PLAN](../../PROJECT_PLAN.md) 与 [Runtime 说明](../development/p2-runtime.md) 为准。真实开发证据见 [A11 记录](../acceptance/p2/p2-1-a11.md)，验证、审查与返工的支持限制分别见 [P2.5-03](../acceptance/p2/p2-5-03.md)、[P2.5-04](../acceptance/p2/p2-5-04.md) 和 [P2.5-01](../acceptance/p2/p2-5-01.md)；原失败只按各自旧输入保留，不改写历史结论。
 
 规则归属为 [D01](../design/01-domain-collaboration.md) 的角色、Runtime、上下文与交接；权限、物理执行和正式验收分别沿用 D05、D02/D03。任务依赖与退出条件只在 [PROJECT_PLAN](../../PROJECT_PLAN.md) 维护，实际结果只在 [PROJECT_PROGRESS](../../PROJECT_PROGRESS.md) 维护。
 
@@ -13,7 +13,7 @@
 |[应用](../../modules/agent_runtime/application.py)、[上下文](../../modules/agent_runtime/context.py)、[SDK](../../modules/agent_runtime/sdk.py)、[开发交接](../../modules/agent_runtime/development.py)、[Task 面板](../../apps/desktop/src/AgentPanel.tsx)|真实有界请求、完整合法历史和延迟工具交接；A03～A11 开发闭环、P2.5-03/04 验证/审查及 P2.5-01 返工交接|双开发协作和运维按 P3/P5|
 |[准入](../../modules/agent_runtime/admission.py)、[费用](../../modules/agent_runtime/billing.py)、[Gateway](../../modules/tool_gateway/gateway.py)|每次实际请求和工具的当前门禁、费用及白名单路由；A04/A05 工具限当前开发工作项|后续工程工具适配继续沿用相同边界|
 |[长操作](../../modules/agent_runtime/operations.py)|Workspace 物化/文件变更/候选、开发环境和构建的原操作查询、可靠等待及新 Run 续接|其他工程操作逐项适配，不将现有 `submit_operation` 宣称为通用执行工具|
-|[工作区](../../modules/workspaces/application.py)、[环境](../../modules/workspaces/development_application.py)、[worker](../../services/hub-worker/engineering_runtime.py)|A04/A05 文件链及 A06 原环境 prepare/control/query、同事务入队和回执等待；日志/固定检查沿登记环境只读执行|完整实际循环和后续独立反馈|
+|[工作区](../../modules/workspaces/application.py)、[环境](../../modules/workspaces/development_application.py)、[worker](../../services/hub-worker/engineering_runtime.py)|A04/A05 文件链及 A06 原环境 prepare/control/query、同事务入队和回执等待；日志/固定检查沿登记环境只读执行；后续已接通最终集成候选读链与固定构建交接|G01 新单 Agent 端到端闭环取证及后续独立 Runner 实机核对|
 |[候选](../../modules/integration/candidates.py)、[正式验证](../../modules/integration/verification.py)、[合并队列](../../modules/integration/merge_queue.py)、[返工](../../modules/collaboration/rework.py)|固定输入与报告、独立验证/只读审查交接、原开发工作项返工和问题关闭依据、项目最终集成及人类审查门禁|完整产品出口仍按计划核对，不以领域接线替代真实模型及产品验收|
 
 当前 [provider](../../modules/agent_runtime/provider.py) 接受配置标识 `default-responses / 1` 和安装设置的模型名（默认 `gpt-6-luna`）。Run 默认时限 60 秒，按费用、输出限额和无进展门禁推进，逐笔记录实际请求。工具除原查询/物化四条路由外，增加 `workspace.list_directory/read_file/search`、`workspace.create_file/apply_patch/diff`、环境四条路由及 `workspace.submit_candidate`、`build.request/result`、`workspace.check`，仅开发角色可操作当前工作项的受管工作区及其候选构建。产品模型配置与开发子代理配置分别管理。参数、限制及续读见 [Runtime](../development/p2-runtime.md)。

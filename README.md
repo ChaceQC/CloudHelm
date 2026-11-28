@@ -9,7 +9,7 @@
 开发环境目前可以：
 
 - 在 WSL 启动 Hub API 和一个 worker，创建用户和项目、分配角色，并通过 [Windows Desktop](docs/development/p1-desktop.md) 提交、跟踪和取消任务。
-- 在任务页启动或继续一个 Agent，查看文件改动、工具结果和等待状态。每轮运行有时间、模型请求次数和费用限制，模型请求和工具调用分别检查权限，见 [Agent 运行说明](docs/development/p2-runtime.md)。
+- 在任务页启动或继续一个 Agent，查看文件改动、工具结果和等待状态。每轮运行受时长、输出上限、无进展门禁和费用预算约束，真实请求逐笔记录，模型请求和工具调用分别检查权限，见 [Agent 运行说明](docs/development/p2-runtime.md)。
 - 在受限环境中编辑和构建固定参照项目，保存可复现的[候选版本](docs/development/p2-candidates.md)。可以对固定版本[执行验收](docs/development/p2-verification.md)、[审查改动](docs/development/p2-review.md)并[退回返工](docs/development/p2-rework.md)；也可[人工接管编辑并交还](docs/development/p2-handoffs.md)。[合并队列](docs/development/p2-merge-queue.md)对最终提交重新构建、验证和审查。
 - 为固定参照项目编制归档和部署计划，在 Desktop 上按计划摘要批准。远端实际启动还需要适用的[时间和资源证明](docs/development/p1-remote-agent.md)。
 
@@ -36,7 +36,7 @@
 技术选型及接入范围以设计和当前工程为准：
 
 - Hub：FastAPI、Pydantic、SQLAlchemy、PostgreSQL、Alembic。
-- 持久工作流：DBOS Python；Agent 协议运行时选用 PydanticAI，完整 Agent 链路尚未接入。
+- 持久工作流：DBOS Python；Agent 协议运行时选用 PydanticAI，单 Agent 开发/验证/审查/返工源码已接入，端到端取证、多 Agent 协作与持续运维按计划推进。
 - 桌面端：Tauri、React、TypeScript，当前提供 Windows 基础工程。
 - 开发、构建与交付环境：Docker Compose，按受支持范围逐步接入。
 

@@ -2,6 +2,18 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-11-28：同步过时文档口径与 Desktop 页脚版本
+
+- **起点与范围。** `dev / a999305`，工作树原有未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md` 保持不动。对照当前源码基线（软件 `0.30.0`、迁移 `0023_d04_runner_channel`、工作流 `cloudhelm-hub/0.7.0`、Hub API `p1-hub-api-r4`）修正核查发现的现行文档失配、历史文档现时态边界及 Desktop 页脚硬编码。不改 P0 历史决定原文，不改变业务行为、数据库结构或公开契约。
+- **已完成。**
+  - 清理 `a999305` 移除请求次数上限后的两处残留说明：`README.md`（同步每轮运行约束与当前 Agent 源码接入范围）、`docs/development/p2-runtime.md`（去除旧请求次数限制残留、旧聚合路由与旧 `0.27.0`/`0.24.1`/`0019` 现时态版本表述，并补全工具能力表）。
+  - 修正现行开发与契约入口中的参数/清单失配：`docs/development/p1-hub.md` 与 `infra/p1/README.md`（`cloudhelm_worker` 连接上限 `8 → 10`，后者同步标注 `0001_p1_1 / 0.1.0` 为 P1.1 首版基线并指向当前初始化说明）、`services/hub-worker/README.md`（补 `maintenance` 队列与预览定时任务）、`AGENTS.md`（更新仓库现状与 CI 步骤列表）、`docs/development/checks.md`（`check_public_contracts` 覆盖 Hub/Remote/Runner 三份 OpenAPI 快照）、`packages/contracts/p1/README.md`（工作区单文件上传上限 `32KiB → 48KiB`）、`docs/acceptance/support-matrix.md`（修订日期更新为 `2026-11-28` 并同步 Windows Desktop `0.30.0` 当前范围，不扩大正式验收结论）。
+  - 为历史现时态文档标明边界：`docs/implementation/p2-agent.md`、`docs/development/p1-engineering.md`、`docs/development/p2-rework.md`、`examples/desktop-examples.md`、`docs/development/a00-isolated-install.md`、`docs/architecture/2026-11-19-agent-architecture-detailed-design.md`（顶部补注改造前快照性质与 2026-11-28 落地/未开始状态）、`PROJECT_PLAN.md`（底部旧 P1/P2 汇总表注明 2026-10-28 历史快照口径）。
+  - 修正 `apps/desktop/src/App.tsx` 页脚硬编码版本号 `CloudHelm 0.8.0 → CloudHelm 0.30.0`。
+- **验证。** 已在 Windows 执行定向核对：18 份改动文件 UTF-8 解码检查与 `git diff --check` 均通过；在 `apps/desktop` 执行 `node scripts/generate-agent-contract.mjs --check` 与 `npm.cmd run build`（`tsc --noEmit && vite build`，43 modules，`dist/assets/index-BuvrosCE.js`）均通过。未执行数据库、模型请求、容器构建、Tauri 原生构建或人工验收（本轮仅修正文档口径及前端页脚静态版本字符串）。
+- **阻塞与风险。** 无。
+- **下一项。** 维持主线入口：G01a 按包含最新提交的同版源码重新固定集成安装，再以用户确认的预算参数从 Desktop 启动 A00c Task。
+
 ## 2026-11-28：G01a 移除 Run 的固定请求次数限制
 
 - **起点与范围。** `dev / 707b7b6`。按用户确认调整 [D01 §6](docs/design/01-domain-collaboration.md#6-启动上下文与实际请求) 的 Run 结束条件。当前 G01a 已有安装准备记录，尚未从 Desktop 创建 Task。影响范围为 Run 注册输入、SDK 和服务端限次、公开摘要以及 Desktop 表单与 Hub 配对；逐次准入、计数与费用占账、时限、输出额度、无进展交接继续适用。
