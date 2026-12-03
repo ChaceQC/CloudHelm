@@ -1,6 +1,7 @@
 """Per-request supplier observations and versioned official-price calculations."""
 
 import json
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,8 +17,11 @@ from .billing_tables import agent_model_request_results
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
 
-_PRICE = json.loads((Path(__file__).resolve().parents[2] / "packages/contracts/p0/"
-                     "official-model-prices-r2.json").read_text(encoding="utf-8"))
+_PRICE_DIR = Path(__file__).resolve().parents[2] / "packages/contracts/p0"
+_PRICE = json.loads((_PRICE_DIR / "official-model-prices-r2.json").read_text(encoding="utf-8"))
+_ULTRAFAST_PRICE = json.loads((_PRICE_DIR / "official-model-prices-r3.json").read_text(encoding="utf-8"))
+_ULTRAFAST_START = datetime.fromisoformat(_ULTRAFAST_PRICE["covered_window_utc"]["start_inclusive"])
+_ULTRAFAST_END = datetime.fromisoformat(_ULTRAFAST_PRICE["covered_window_utc"]["end_exclusive"])
 _EVIDENCE_REF = TypeAdapter(SafeIdentifier)
 
 
@@ -82,17 +86,28 @@ def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsa
     return ModelUsageResult.model_validate(merged)
 
 
-def _calculate(result: ModelUsageResult, start: dict):
-    """Apply the versioned Standard/global/function-only price basis of the Run's model."""
+def _observed_price(result: ModelUsageResult | None, requested_at: datetime) -> dict:
+    if (result is not None and result.service_tier == _ULTRAFAST_PRICE["service_tier"]
+            and result.response_model in _ULTRAFAST_PRICE["models"]
+            and result.provider_response_id is not None and result.provider_request_id is not None
+            and _ULTRAFAST_START <= requested_at < _ULTRAFAST_END):
+        return _ULTRAFAST_PRICE
+    return _PRICE
+
+
+def _calculate(result: ModelUsageResult, start: dict, price: dict):
+    """Use the global text/function price basis of the admitted request."""
     model = start["policy"]["model_name"]
     usage = result.usage
-    if (start["context"]["budget_currency"] != _PRICE["currency"]
-            or model not in _PRICE["models"] or result.response_model != model
-            or result.service_tier not in ("default", _PRICE["service_tier"])
+    tier = _PRICE["service_tier"] if result.service_tier == "default" else result.service_tier
+    if (start["context"]["budget_currency"] != price["currency"]
+            or model not in price["models"] or result.response_model != model
+            or tier != price["service_tier"]
             or usage is None or usage.input_tokens is None):
         return None, None
-    spec = _PRICE["models"][model]
+    spec = price["models"][model]
     if (usage.input_tokens > spec["context_window_tokens"]
+            or (price is _ULTRAFAST_PRICE and usage.input_tokens > spec["maximum_input_tokens"])
             or (usage.output_tokens is not None and (
                 usage.output_tokens > spec["maximum_output_tokens"]
                 or usage.input_tokens + usage.output_tokens > spec["context_window_tokens"]))):
@@ -104,10 +119,10 @@ def _calculate(result: ModelUsageResult, start: dict):
         uncached = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_tokens
     token_counts = {"uncached_input": uncached, "cached_input": usage.cached_input_tokens,
                     "cache_write": usage.cache_write_tokens, "output": usage.output_tokens}
-    amounts = {name: (Decimal(count) * Decimal(rates[name]) / Decimal(_PRICE["token_unit"])
+    amounts = {name: (Decimal(count) * Decimal(rates[name]) / Decimal(price["token_unit"])
                       if count is not None else None) for name, count in token_counts.items()}
-    details = {"currency": _PRICE["currency"], "context_class": context,
-               "service_tier": _PRICE["service_tier"], "processing_mode": "global",
+    details = {"currency": price["currency"], "context_class": context,
+               "service_tier": price["service_tier"], "processing_mode": "global",
                "other_charges_usd": "0", "other_charges_basis": "custom_function_tools_only",
                "amounts": {name: str(amount) if amount is not None else None
                            for name, amount in amounts.items()}}
@@ -137,6 +152,7 @@ class RuntimeBilling:
                 agent_sessions.c.task_id, agent_sessions.c.session_id, agent_runs.c.run_id,
                 agent_runs.c.start_json, agent_model_requests.c.body_bytes,
                 agent_model_requests.c.reserved_cost,
+                agent_model_requests.c.created_at.label("requested_at"),
             ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
                 agent_model_requests.c.request_record_id == request_record_id)).mappings().one_or_none()
             if source is None:
@@ -156,7 +172,8 @@ class RuntimeBilling:
             previous = connection.execute(select(agent_model_request_results).where(
                 agent_model_request_results.c.request_record_id == request_record_id,
             ).order_by(agent_model_request_results.c.revision.desc()).limit(1)).mappings().one_or_none()
-            if previous and previous["price_revision"] != _PRICE["revision"]:
+            previous_revision = previous["price_revision"] if previous else None
+            if previous_revision not in (None, _PRICE["revision"], _ULTRAFAST_PRICE["revision"]):
                 raise TaskBoundaryError("model_price_revision_mismatch")
             if (previous and evidence_ref is not None and previous["reconciliation_evidence_ref"] is not None
                     and previous["reconciliation_evidence_ref"] != evidence_ref):
@@ -168,7 +185,16 @@ class RuntimeBilling:
             if (previous and merged == old and
                     (evidence_ref is None or evidence_ref == previous["reconciliation_evidence_ref"])):
                 return
-            details, calculated = _calculate(merged, source["start_json"])
+            # Repricing an old result requires the original response identities and tier.
+            price = _observed_price(incoming if scope is None else old, source["requested_at"])
+            details, calculated = _calculate(merged, source["start_json"], price)
+            if previous is None and details is None:
+                price = _PRICE
+            if previous and previous_revision != price["revision"]:
+                if previous_revision != _PRICE["revision"] or previous["calculated_cost"] is not None:
+                    raise TaskBoundaryError("model_price_revision_mismatch")
+                if calculated is None:
+                    price, details = _PRICE, None
             if previous and previous["calculated_cost"] is not None and previous["calculated_cost"] != calculated:
                 raise TaskBoundaryError("model_result_conflict")
             usage = merged.usage
@@ -182,7 +208,7 @@ class RuntimeBilling:
                              and merged.billed_amount > source["reserved_cost"])
             connection.execute(insert(agent_model_request_results).values(
                 request_record_id=request_record_id, revision=previous["revision"] + 1 if previous else 1,
-                result_json=merged.model_dump(mode="json"), price_revision=_PRICE["revision"],
+                result_json=merged.model_dump(mode="json"), price_revision=price["revision"],
                 calculation_json=details, calculated_cost=calculated, billed_amount=merged.billed_amount,
                 billed_currency=merged.billed_currency, reservation_bound_exceeded=exceeded,
                 reconciliation_evidence_ref=evidence_ref or (previous["reconciliation_evidence_ref"] if previous else None),

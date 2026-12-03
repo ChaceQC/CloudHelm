@@ -1,0 +1,44 @@
+{
+  "revision": "official-model-prices-r3",
+  "extends": "official-model-prices-r2",
+  "provider": "openai",
+  "currency": "USD",
+  "token_unit": 1000000,
+  "retrieved_on": "2026-12-03",
+  "source_urls": [
+    "https://developers.openai.com/api/docs/pricing.md#ultrafast-promotion-pricing-data",
+    "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+    "https://developers.openai.com/blog/how-i-stay-in-the-flow-with-ultrafast"
+  ],
+  "service_tier": "ultrafast",
+  "processing_mode": "global",
+  "request_profile": "Admitted foreground text requests and user function tools only; the request selects no cache lifetime (30-minute default).",
+  "covered_window_utc": {
+    "start_inclusive": "2026-11-21T08:00:00Z",
+    "end_exclusive": "2027-03-01T08:00:00Z",
+    "basis": "The promotion was public on November 20, 2026 without an exact publication time; the snapshot starts at the following Pacific midnight and ends when list pricing starts, at March 1 Pacific midnight."
+  },
+  "applies_to": "Official-price calculations from identified supplier responses only. Does not select a request tier, set reservation rates, or establish a supplier bill.",
+  "models": {
+    "gpt-6.2-sol": {
+      "context_window_tokens": 1050000,
+      "maximum_input_tokens": 922000,
+      "maximum_output_tokens": 128000,
+      "long_context_threshold_tokens": 272000,
+      "rates_usd_per_million_tokens": {
+        "short": {
+          "uncached_input": "6.00",
+          "cached_input": "0.30",
+          "cache_write": "7.50",
+          "output": "30.00"
+        },
+        "long": {
+          "uncached_input": "12.00",
+          "cached_input": "0.60",
+          "cache_write": "15.00",
+          "output": "45.00"
+        }
+      }
+    }
+  }
+}
