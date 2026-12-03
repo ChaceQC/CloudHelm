@@ -12,7 +12,10 @@ from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
 from modules.delivery.target_facts import fresh_target
 from modules.integration.validity import require_release_verification
-from packages.contracts.p0.permit_contracts import PermitBinding, StepPermit
+from packages.contracts.p0.permit_contracts import (
+    GRANT_LIFETIME_US, MAX_SAMPLE_AGE_US, ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US,
+    ONLINE_SAMPLE_ERROR_US, ONLINE_TIME_DOMAIN, PermitBinding, StepPermit,
+)
 from packages.contracts.p1.remote_delivery import RemotePermit, RemoteTimeSample
 
 
@@ -23,18 +26,17 @@ def verify_mapping(connection, credential, request, clock):
     if row is None:
         raise TaskBoundaryError("remote_time_sample_missing")
     sample = RemoteTimeSample.model_validate(row)
-    support = clock.support
     current = clock.now()
-    if (support is None or mapping.time_epoch != clock.epoch or mapping.hub_incarnation != clock.incarnation
+    if (mapping.time_epoch != clock.epoch or mapping.hub_incarnation != clock.incarnation
+            or sample.hub_incarnation != mapping.hub_incarnation
             or sample.hub_sample_us != mapping.hub_sample_us or sample.hello.executor_instance != mapping.executor_instance
             or sample.hello.mapping_epoch != mapping.mapping_epoch
             or sample.hello.clock_continuity_id != mapping.clock_continuity_id
             or sample.time_epoch != mapping.time_epoch or sample.channel_binding_id != mapping.channel_binding_id
-            or mapping.support_evidence_digest != support.evidence_digest
-            or mapping.hub_sample_error_us != support.sample_error_us
-            or mapping.local_read_error_us != support.local_read_error_us
-            or mapping.relative_rate_ppm != support.relative_rate_ppm
-            or not 0 <= current - sample.hub_sample_us < 60_000_000):
+            or mapping.hub_sample_error_us != ONLINE_SAMPLE_ERROR_US
+            or mapping.local_read_error_us != ONLINE_READ_ERROR_US
+            or mapping.relative_rate_ppm != ONLINE_RATE_MARGIN_PPM
+            or not 0 <= current - sample.hub_sample_us < MAX_SAMPLE_AGE_US):
         raise TaskBoundaryError("remote_time_mapping_invalid")
     return current
 
@@ -83,7 +85,7 @@ def issue_permit(uow, credential, request, clock):
     if row["active_operation_id"] not in (None, request.operation_id):
         raise TaskBoundaryError("remote_environment_execution_conflict")
     remaining = int((min(plan.value.start_before, approval.expires_at) - now).total_seconds() * 1_000_000)
-    lifetime = min(30_000_000, remaining)
+    lifetime = min(GRANT_LIFETIME_US, remaining)
     if lifetime <= 0:
         raise TaskBoundaryError("deployment_approval_expired")
     grant = StepPermit(grant_id=key, binding=PermitBinding(operation_id=request.operation_id,
@@ -92,7 +94,7 @@ def issue_permit(uow, credential, request, clock):
         environment_execution_id=request.operation_id, environment_config_revision_id=approval.config_revision_id,
         expected_environment_revision_id="environment-" + str(revision), control_revision=revision,
         authorization_revision=approval.authorization_revision, predecessor_results_digest=request.predecessor_results_digest,
-        actual_state_digest=request.actual_state_digest), time_epoch=clock.epoch,
+        actual_state_digest=request.actual_state_digest), time_domain=ONLINE_TIME_DOMAIN, time_epoch=clock.epoch,
         mapping_epoch=request.mapping.mapping_epoch, clock_continuity_id=request.mapping.clock_continuity_id,
         channel_binding_id=request.mapping.channel_binding_id, issued_at=current, expires_at=current + lifetime)
     result = RemotePermit(grant=grant, environment_revision=revision)

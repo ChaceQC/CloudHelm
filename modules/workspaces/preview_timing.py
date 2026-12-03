@@ -1,16 +1,16 @@
 """Same-epoch preview measurements; reviewed clock evidence is supplied by the host."""
 
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+from typing import Callable
 from uuid import uuid4
-
-from modules.delivery.permit_clock import ClockSupport
 
 
 @dataclass(frozen=True)
-class PreviewClockSupport(ClockSupport):
+class PreviewClockSupport:
     """Reviewed Linux BOOTTIME proof bound to one host boot and clocksource.
 
     The trusted composition root supplies a bounded, nonblocking verify_current
@@ -18,12 +18,20 @@ class PreviewClockSupport(ClockSupport):
     required independent VM/host witness. Kernel metadata alone is not proof.
     """
 
+    evidence_digest: str
+    sample_error_us: int
+    local_read_error_us: int
+    relative_rate_ppm: int
+    verify_current: Callable[[], None]
     boot_id: str
     clocksource: str
     suspend_count: int
 
     def __post_init__(self):
-        super().__post_init__()
+        if (not re.fullmatch(r"sha256:[0-9a-f]{64}", self.evidence_digest)
+                or not 1 <= self.sample_error_us <= 10000 or not 1 <= self.local_read_error_us <= 1000
+                or not 0 <= self.relative_rate_ppm <= 100):
+            raise ValueError("clock_support_bounds_invalid")
         if not self.boot_id or not self.clocksource or self.suspend_count < 0:
             raise ValueError("preview_clock_binding_invalid")
 

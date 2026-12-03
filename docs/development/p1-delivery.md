@@ -16,7 +16,7 @@
 `deployment_entry_enabled: false` 不改写、不当作远程部署开关。
 
 工作流保留可靠暂存；P1.4-02 新增主动认证通道、目标持久账本、逐步骤许可及固定物理适配，见
-[Remote Agent 说明](p1-remote-agent.md)。默认普通入口因缺少适用时钟证明保持关闭。
+[Remote Agent 说明](p1-remote-agent.md)。普通步骤使用在线许可和单调计时，无需单独提交硬件时钟证明。
 批准、预检、方法合成输入或单个真实数据库容器不表示完整部署成功；当前不提供产品安装包。
 
 归档总时限与原结果补报的 `0.8.2` 修复见 [Remote Agent 说明](p1-remote-agent.md)，

@@ -2,6 +2,8 @@
 
 本文件约束 P1-CLOSE C08/C09 的输入、交接和执行次序，承接用户选择的评估第 3、4 项。工作分解见 [PROJECT_PLAN.md](../../PROJECT_PLAN.md)，实际结果见 [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md)。当前源码为 `0.10.0`、工作流应用独立为 `cloudhelm-hub/0.7.0`、业务 head 为 `0011_p1_archive_maintenance`；这三类版本不互相替代。
 
+本页保留 C08/C09 当轮的时钟与原身份维护前提。G01f 的新计划用 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)的普通计时规则；不能用新规则解除原操作的封闭和残留占账。
+
 ## 1. 固定输入与前置
 
 - 原 Operation、计划摘要、安装、完整 SQLite/WAL 及物理范围沿用 [C06/C07](../acceptance/p1/archive-closeout.md)，保留原 `unknown` 和有界磁盘占用。

@@ -1,7 +1,7 @@
 # Remote Agent 开发入口与启用门禁
 
 本说明原来的开发基线是源码 `0.10.0`、业务迁移 `0011_p1_archive_maintenance`。当前安装基线见
-[Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。P1.4-02 已接入受控通道和执行适配；普通启动仍需适用的时钟证明。
+[Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。普通启动使用认证在线采样和 Linux 单调计时。
 独立交付和整机重启的验证情况见[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 通道和状态所有权
@@ -10,7 +10,7 @@
 不启动额外 DBOS worker。DBOS 仍可靠暂存批准计划；Remote Agent 主动报告观察、拉取完整计划和原 Operation，
 在本地选择下一有限步骤。Hub 只授权、接收账本事实和计算业务结果，不逐步下发执行。
 
-契约固定为 `remote/v1`，快照为 [remote-openapi.json](../../packages/contracts/p1/remote-openapi.json)：
+通道路由前缀为 `/remote/v1`，许可时间域见第 3 节，当前快照为 [remote-openapi.json](../../packages/contracts/p1/remote-openapi.json)：
 
 |入口|用途|
 |---|---|
@@ -37,7 +37,7 @@ Remote Agent 的维护输出包含 `status`。识别到通道拒绝或原计划�
 |---|---|---|
 | `check_registration` | `remote_authentication_failed`、`remote_executor_stale`、`delivery_target_unavailable` | 有权维护者核对当前安装的凭据、目标绑定和进程输出的实例标识、代次。登记生效前封闭新步骤。 |
 | `correct_request` | `remote_request_invalid`、`remote_message_too_large` | 修正输入或配对 Hub 与 Remote Agent 版本后再提交。保留原操作身份。 |
-| `reconcile_original` | `remote_gate_unavailable`、`remote_plan_digest_mismatch`、`remote_previous_execution_unresolved` | 核对可信时间、批准的计划摘要及原步骤账本。步骤已有 intent 时使用下文的 `--reconcile-operation` 补报。数据库迁移还须核对实际修订及后置条件。 |
+| `reconcile_original` | `remote_gate_unavailable`、`remote_plan_digest_mismatch`、`remote_previous_execution_unresolved` | 核对当前计时纪元、在线样本、批准的计划摘要及原步骤账本。步骤已有 intent 时使用下文的 `--reconcile-operation` 补报。数据库迁移还须核对实际修订及后置条件。 |
 | `reconnect` | `remote_channel_unavailable`、`remote_connection_unavailable`、`remote_archive_transfer_unknown` | 恢复连接后按原身份查询或补报。已开始的步骤只取原结果。 |
 | `check_protocol` | `remote_response_invalid`、`remote_response_too_large` | 核对通道端点、代理及版本。客户端将未知正文、不匹配的确认和超限 JSON 收为固定诊断。 |
 
@@ -165,24 +165,21 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:58112:<WSL_ETH0_IP>:58111 <已�
 这条 SSH 路由只用于已授权的隔离开发验证；HTTPS、执行器认证和步骤门禁仍由产品通道独立执行，
 不构成正式网络安装方案。连接、身份认证、计划批准和物理完成分别核对。
 
-固定组合的受控采集器另保存目标原始 UTC 时间和已认证 Hub 响应时间。响应先于实际状态采集，
+历史固定组合的受控采集器另保存目标原始 UTC 时间和已认证 Hub 响应时间。响应先于实际状态采集，
 其保守时刻用作本次观察的采集起点；只接受 RAW 计时下往返小于 2 秒、响应至采集小于 5 秒的输入，
 保留逐条时间审计。Hub 的 60 秒新鲜度规则不变，不调整任何主机的系统时间。
 该采集器属于本次固定输入，未接入通用 CLI；不据此宣称任意机器时差或网络条件都受支持。
 
 ## 3. 时间与本地启动门禁
 
-复用 P0 的 `CLOCK_MONOTONIC_RAW`、30 秒许可、2 秒不确定度、60 秒样本龄、完整 RTT 保守区间和
-最多 5 秒首次接受窗口。过期等号拒绝；原 grant/首次接受持久保存，重投和续样不重开窗口。
-失信后当前时钟对象永久关闭，通过新的连续性身份/纪元恢复，旧 grant 不复活。
+默认 Hub 与 Remote Agent 使用 Linux `CLOCK_BOOTTIME` 和 `hub-monotonic-us-v2`，通过受认证通道
+采集当前样本。按 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)计算完整往返
+及计时余量，最长 30 秒许可、2 秒不确定度和 60 秒样本龄不变。无需安装签名宿主见证或提供硬件证明文件。
+过期等号拒绝；原 grant 和最多 5 秒的首次接受窗口持久保存，重投和续样不重开窗口。
+进程重启使用新纪元；计时回拨关闭当前实例。Linux 休眠时间计入经过时间。
 
-`0.7.1` 修复看门狗初始化边界：完成原生签名见证验证后、线程启动前才建立运行间隙锚点。
-初始化期间尚未暴露支持对象，见证的网络等待不计作运行间隙；运行后的 200 ms 检查、平台连续性
-检查及失信实例永久关闭均保留。本修复不改变执行协议、数据库迁移或 DBOS 工作流应用版本。
-
-`ClockSupport` 仅由受控 composition root 注入，包含经审查的实际硬件/虚拟化速率与读取误差证据，以及
-每次启动前的连续性验证器。摘要、短时 RTT、NTP 状态或两种本机时钟的差值均不足以替代证明。
-通用 CLI 和默认 Hub root 当前不注入该证明，故拒绝普通新步骤；方法中的合成时钟输入不能安装为生产证明。
+在原版本核对并收束旧操作后，将 Hub 和 Remote Agent 同版切换。普通部署入口只处理 v2 样本和许可，
+不读取旧时域证明字段。预览撤销继续使用自己的受审输入。
 本地绑定锁内完成当前许可、不可变接受、实际状态/维护/资源核对、intent 持久化及实际调用前窗口复核。
 已有 intent 只查原结果；失联、未知前序、未封闭旧许可或维护门禁均不启动新步骤。
 已运行的有限步骤按安全边界收束，不因许可过期杀迁移，不自动回滚或启用本机应急。

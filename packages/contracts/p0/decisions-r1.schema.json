@@ -2987,16 +2987,6 @@
           "minLength": 1,
           "title": "Time Epoch",
           "type": "string"
-        },
-        "time_evidence_valid": {
-          "default": false,
-          "title": "Time Evidence Valid",
-          "type": "boolean"
-        },
-        "verified_time_evidence_digest": {
-          "pattern": "^sha256:[0-9a-f]{64}$",
-          "title": "Verified Time Evidence Digest",
-          "type": "string"
         }
       },
       "required": [
@@ -3005,7 +2995,6 @@
         "mapping_epoch",
         "clock_continuity_id",
         "channel_binding_id",
-        "verified_time_evidence_digest",
         "now_mono_us"
       ],
       "title": "PermitGate",
@@ -4586,8 +4575,8 @@
           "type": "string"
         },
         "time_domain": {
-          "const": "hub-monotonic-us-v1",
-          "default": "hub-monotonic-us-v1",
+          "const": "hub-monotonic-us-v2",
+          "default": "hub-monotonic-us-v2",
           "title": "Time Domain",
           "type": "string"
         },
@@ -5021,7 +5010,7 @@
           "type": "integer"
         },
         "relative_rate_ppm": {
-          "maximum": 100,
+          "maximum": 2000,
           "minimum": 0,
           "title": "Relative Rate Ppm",
           "type": "integer"
@@ -5037,14 +5026,9 @@
           "title": "Sent Mono Us",
           "type": "integer"
         },
-        "support_evidence_digest": {
-          "pattern": "^sha256:[0-9a-f]{64}$",
-          "title": "Support Evidence Digest",
-          "type": "string"
-        },
         "time_domain": {
-          "const": "hub-monotonic-us-v1",
-          "default": "hub-monotonic-us-v1",
+          "const": "hub-monotonic-us-v2",
+          "default": "hub-monotonic-us-v2",
           "title": "Time Domain",
           "type": "string"
         },
@@ -5064,7 +5048,6 @@
         "executor_instance",
         "channel_binding_id",
         "sample_nonce",
-        "support_evidence_digest",
         "sent_mono_us",
         "received_mono_us",
         "hub_sample_us",

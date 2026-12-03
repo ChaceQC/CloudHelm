@@ -2731,9 +2731,9 @@
           },
           "time_domain": {
             "type": "string",
-            "const": "hub-monotonic-us-v1",
+            "const": "hub-monotonic-us-v2",
             "title": "Time Domain",
-            "default": "hub-monotonic-us-v1"
+            "default": "hub-monotonic-us-v2"
           },
           "time_epoch": {
             "type": "string",
@@ -2751,11 +2751,6 @@
             "type": "integer",
             "minimum": 0,
             "title": "Hub Sample Us"
-          },
-          "support_evidence_digest": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Support Evidence Digest"
           }
         },
         "additionalProperties": false,
@@ -2765,8 +2760,7 @@
           "hub_incarnation",
           "time_epoch",
           "channel_binding_id",
-          "hub_sample_us",
-          "support_evidence_digest"
+          "hub_sample_us"
         ],
         "title": "RemoteTimeSample"
       },
@@ -2838,9 +2832,9 @@
           },
           "time_domain": {
             "type": "string",
-            "const": "hub-monotonic-us-v1",
+            "const": "hub-monotonic-us-v2",
             "title": "Time Domain",
-            "default": "hub-monotonic-us-v1"
+            "default": "hub-monotonic-us-v2"
           },
           "time_epoch": {
             "type": "string",
@@ -2979,9 +2973,9 @@
           },
           "time_domain": {
             "type": "string",
-            "const": "hub-monotonic-us-v1",
+            "const": "hub-monotonic-us-v2",
             "title": "Time Domain",
-            "default": "hub-monotonic-us-v1"
+            "default": "hub-monotonic-us-v2"
           },
           "time_epoch": {
             "type": "string",
@@ -3030,11 +3024,6 @@
             "pattern": "^[0-9a-f]{32}$",
             "title": "Sample Nonce"
           },
-          "support_evidence_digest": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Support Evidence Digest"
-          },
           "sent_mono_us": {
             "type": "integer",
             "maximum": 9007199254740991,
@@ -3067,7 +3056,7 @@
           },
           "relative_rate_ppm": {
             "type": "integer",
-            "maximum": 100,
+            "maximum": 2000,
             "minimum": 0,
             "title": "Relative Rate Ppm"
           }
@@ -3083,7 +3072,6 @@
           "executor_instance",
           "channel_binding_id",
           "sample_nonce",
-          "support_evidence_digest",
           "sent_mono_us",
           "received_mono_us",
           "hub_sample_us",

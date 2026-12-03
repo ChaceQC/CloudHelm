@@ -1,4 +1,4 @@
-"""P0 permit decisions and arithmetic only; callers supply verified clock evidence."""
+"""P0 permit decisions and arithmetic; callers supply authenticated online time samples."""
 
 from types import MappingProxyType
 from typing import Annotated, Literal
@@ -11,7 +11,7 @@ from packages.contracts.p0.decision_common import (
 
 Micros = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
 Flag = Annotated[bool, Field(strict=True)]
-TimeDomain = Literal["hub-monotonic-us-v1"]
+TimeDomain = Literal["hub-monotonic-us-v2"]
 StepKind = Literal[
     "artifact_prepare", "runtime_input_check", "database_migrate",
     "service_update", "health_verify", "approved_compensation",
@@ -20,6 +20,10 @@ StopMode = Literal[
     "cancel_transfer_then_reconcile", "stop_read_only",
     "database_transaction_boundary", "reconcile_service_transition",
 ]
+ONLINE_TIME_DOMAIN = "hub-monotonic-us-v2"
+ONLINE_SAMPLE_ERROR_US = 1
+ONLINE_READ_ERROR_US = 1
+ONLINE_RATE_MARGIN_PPM = 2_000
 GRANT_LIFETIME_US = 30_000_000
 START_WINDOW_US = 5_000_000
 MAX_UNCERTAINTY_US = 2_000_000
@@ -83,7 +87,7 @@ class PermitBinding(Contract):
 
 class TimeMapping(Contract):
     protocol_revision: ProtocolRevision = "p0-decisions-r1"
-    time_domain: TimeDomain = "hub-monotonic-us-v1"
+    time_domain: TimeDomain = ONLINE_TIME_DOMAIN
     time_epoch: Identifier
     mapping_id: Identifier
     mapping_epoch: Identifier
@@ -92,13 +96,12 @@ class TimeMapping(Contract):
     executor_instance: Identifier
     channel_binding_id: Identifier
     sample_nonce: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-    support_evidence_digest: Digest
     sent_mono_us: Micros
     received_mono_us: Micros
     hub_sample_us: Micros
     hub_sample_error_us: Annotated[int, Field(strict=True, ge=1, le=10_000)]
     local_read_error_us: Annotated[int, Field(strict=True, ge=1, le=1_000)]
-    relative_rate_ppm: Annotated[int, Field(strict=True, ge=0, le=100)]
+    relative_rate_ppm: Annotated[int, Field(strict=True, ge=0, le=ONLINE_RATE_MARGIN_PPM)]
 
     @model_validator(mode="after")
     def bounded_sample(self) -> "TimeMapping":
@@ -111,7 +114,7 @@ class StepPermit(Contract):
     protocol_revision: ProtocolRevision = "p0-decisions-r1"
     grant_id: Identifier
     binding: PermitBinding
-    time_domain: TimeDomain = "hub-monotonic-us-v1"
+    time_domain: TimeDomain = ONLINE_TIME_DOMAIN
     time_epoch: Identifier
     mapping_epoch: Identifier
     clock_continuity_id: Identifier
@@ -134,11 +137,9 @@ class PermitGate(Contract):
     mapping_epoch: Identifier
     clock_continuity_id: Identifier
     channel_binding_id: Identifier
-    verified_time_evidence_digest: Digest
     now_mono_us: Micros
     authenticated: Flag = False
     obtained_online: Flag = False
-    time_evidence_valid: Flag = False
     authorized: Flag = False
     prerequisites_met: Flag = False
     resources_reserved: Flag = False
@@ -180,7 +181,7 @@ def time_bounds(mapping: TimeMapping, now_mono_us: int) -> tuple[int, int]:
 
 def _require_eligible(grant: StepPermit, mapping: TimeMapping, gate: PermitGate) -> None:
     if not all((
-        gate.authenticated, gate.obtained_online, gate.time_evidence_valid,
+        gate.authenticated, gate.obtained_online,
         gate.authorized, gate.prerequisites_met, gate.resources_reserved,
         gate.step_known_unstarted, gate.other_grants_closed,
     )) or gate.maintenance_active:
@@ -188,8 +189,7 @@ def _require_eligible(grant: StepPermit, mapping: TimeMapping, gate: PermitGate)
     if grant.binding != gate.binding:
         raise ValueError("PERMIT_BINDING_STALE")
     if (
-        grant.time_domain != mapping.time_domain
-        or grant.time_epoch != mapping.time_epoch or grant.time_epoch != gate.time_epoch
+        grant.time_epoch != mapping.time_epoch or grant.time_epoch != gate.time_epoch
         or grant.mapping_epoch != mapping.mapping_epoch
         or grant.clock_continuity_id != mapping.clock_continuity_id
         or mapping.hub_incarnation != grant.binding.hub_incarnation
@@ -198,7 +198,6 @@ def _require_eligible(grant: StepPermit, mapping: TimeMapping, gate: PermitGate)
         or mapping.clock_continuity_id != gate.clock_continuity_id
         or mapping.channel_binding_id != grant.channel_binding_id
         or mapping.channel_binding_id != gate.channel_binding_id
-        or mapping.support_evidence_digest != gate.verified_time_evidence_digest
     ):
         raise ValueError("TIME_BINDING_STALE")
     lower, upper = time_bounds(mapping, gate.now_mono_us)
@@ -231,7 +230,7 @@ def check_start(acceptance: GrantAcceptance, mapping: TimeMapping, gate: PermitG
     original = acceptance.first_mapping
     if any(getattr(original, field) != getattr(mapping, field) for field in (
         "time_epoch", "mapping_epoch", "clock_continuity_id", "executor_instance",
-        "hub_incarnation", "channel_binding_id", "support_evidence_digest",
+        "hub_incarnation", "channel_binding_id",
     )):
         raise ValueError("ACCEPTANCE_CONTINUITY_LOST")
     elapsed = gate.now_mono_us - acceptance.first_accepted_mono_us

@@ -196,8 +196,7 @@ class Agent:
         self.backend.check_local_gate()
         return PermitGate(binding=grant.binding, time_epoch=mapping.time_epoch, mapping_epoch=mapping.mapping_epoch,
             clock_continuity_id=self.clock.continuity, channel_binding_id=mapping.channel_binding_id,
-            verified_time_evidence_digest=self.clock.support.evidence_digest, now_mono_us=self.clock.now(),
-            authenticated=True, obtained_online=True, time_evidence_valid=True, authorized=True,
+            now_mono_us=self.clock.now(), authenticated=True, obtained_online=True, authorized=True,
             prerequisites_met=True, resources_reserved=True, step_known_unstarted=True, other_grants_closed=True,
             maintenance_active=False)
 

@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p0.permit_contracts import StepPermit, TimeMapping
+from packages.contracts.p0.permit_contracts import ONLINE_TIME_DOMAIN, StepPermit, TimeDomain, TimeMapping
 from packages.contracts.p1.delivery_records import (
     DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentState, ReleaseManifest, TargetObservation,
 )
@@ -23,11 +23,10 @@ class RemoteHello(Contract):
 class RemoteTimeSample(Contract):
     hello: RemoteHello
     hub_incarnation: Identifier
-    time_domain: Literal["hub-monotonic-us-v1"] = "hub-monotonic-us-v1"
+    time_domain: TimeDomain = ONLINE_TIME_DOMAIN
     time_epoch: Identifier
     channel_binding_id: Identifier
     hub_sample_us: int = Field(strict=True, ge=0)
-    support_evidence_digest: Digest
 
 
 class RemotePlan(Contract):

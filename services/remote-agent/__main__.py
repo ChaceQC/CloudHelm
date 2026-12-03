@@ -19,7 +19,7 @@ from .runtime import BINDING_WAIT_CODES, Agent
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CloudHelm finite Remote Agent (ordinary effects default closed)")
+    parser = argparse.ArgumentParser(description="CloudHelm Remote Agent")
     parser.add_argument("--config", required=True)
     parser.add_argument("--initialize-ledger", action="store_true")
     mode = parser.add_mutually_exclusive_group()
@@ -54,11 +54,8 @@ def main():
         docker = Docker(Path(config["state_directory"]) / "docker-public", config["docker_socket"])
         resources = Resources(docker, **config["resources"])
         backend = Backend(ledger, docker, resources, channel, secret_files=config["secret_files"])
-        # Generic Linux/WSL cannot prove the frozen rate and pause requirements.
-        # Only a reviewed composition root may inject ClockSupport into both ends.
         agent = Agent(ledger, channel, ExecutorClock(), backend, registration)
-        print(json.dumps({"executor_instance": registration.executor_instance, "status": "waiting_enrollment",
-            "ordinary_steps": "clock_support_evidence_required"}), flush=True)
+        print(json.dumps({"executor_instance": registration.executor_instance, "status": "waiting_enrollment"}), flush=True)
         if arguments.reconcile_operation:
             try:
                 result = {"status": agent.reconcile(arguments.reconcile_operation)}
