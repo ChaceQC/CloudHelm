@@ -28,6 +28,9 @@ class WorkItemCapabilities(Contract):
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(max_length=32)
     managed_source: WorkItemCapability
     build: WorkItemCapability
+    build_candidate_mutable_paths: tuple[str, ...] = Field(
+        default=(), description="Existing source files whose contents may change; candidate admission still requires preflight.",
+    )
     formal_preview: WorkItemCapability
     human_test: WorkItemCapability
     human_test_skip_allowed: StrictBool | None = None

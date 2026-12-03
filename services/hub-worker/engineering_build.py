@@ -20,6 +20,7 @@ from modules.agent_runtime.source_context import safe_context_text
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
 from packages.contracts.p1.build_records import BuildArtifactLocator
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGHT_CODES
 from packages.contracts.p1.task_results import TaskCommandResult
 from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, content_digest
 
@@ -77,9 +78,16 @@ def _workspace_candidate_bytes(runtime, storage, candidate):
 
 def definition_for_snapshot(runtime, snapshot, acceptance_ref):
     definitions = importlib.import_module("services.dev-runner.engineering_definition")
+    probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
     with runtime.registry.admit(0) as storage:
         files = _workspace_candidate_bytes(runtime, storage, snapshot)
-        return definitions.definition_for_candidate(files, acceptance_ref)
+        try:
+            return definitions.definition_for_candidate(files, acceptance_ref)
+        except probe_failure as failure:
+            # Only fixed preflight codes may reach the model; never forward diagnostics or details.
+            if failure.category in REFERENCE_BUILD_PREFLIGHT_CODES:
+                raise WorkspaceFileError(failure.category) from None
+            raise
 
 
 def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):

@@ -4,6 +4,7 @@ from sqlalchemy import and_, func, select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGHT_CODES
 from packages.contracts.p2.task_agent import TaskAgentRunDetail
 from packages.contracts.p2.tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION
 from .billing_tables import agent_model_request_results
@@ -81,6 +82,9 @@ def _tool_return_summary(tool, value):
     state_source = operation if isinstance(operation, dict) else value
     status = state_source.get("status") or state_source.get("state")
     summary = _RESULT_SUMMARIES.get(status, "tool_result_recorded") if isinstance(status, str) else "tool_result_recorded"
+    code = value.get("code")
+    if tool == "build.request" and status == "rejected" and code in REFERENCE_BUILD_PREFLIGHT_CODES:
+        summary = code
     return summary, operation_id if isinstance(operation_id, str) and 1 <= len(operation_id) <= 160 else None
 
 

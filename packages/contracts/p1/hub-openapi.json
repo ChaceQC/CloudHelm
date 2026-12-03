@@ -20621,6 +20621,15 @@
           "build": {
             "$ref": "#/components/schemas/WorkItemCapability"
           },
+          "build_candidate_mutable_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Build Candidate Mutable Paths",
+            "description": "Existing source files whose contents may change; candidate admission still requires preflight.",
+            "default": []
+          },
           "formal_preview": {
             "$ref": "#/components/schemas/WorkItemCapability"
           },

@@ -9,21 +9,30 @@ const unknownAmount = "unknown · 待核对";
 export function AgentWorkItemFacts({ item }: { item: AgentSummary["work_items"][number] }) {
   const capabilities = item.capabilities;
   const entries = [
-    ["受管源码", capabilities.managed_source], ["参照构建", capabilities.build],
-    ["正式预览", capabilities.formal_preview], ["人测", capabilities.human_test],
+    ["managed_source", "受管源码"], ["build", "参照构建支持"],
+    ["formal_preview", "正式预览"], ["human_test", "人测"],
   ] as const;
   return <details className="json">
     <summary>{item.goal} · {item.state}</summary>
     <Facts values={{ "工作项": item.work_item_id, "工作项修订": item.revision, "必需": item.required ? "是" : "否",
       "所属 Session": item.owner_session_id, "阻塞原因": item.blocked_reason,
       "允许跳过人测": capabilities.human_test_skip_allowed == null ? null : capabilities.human_test_skip_allowed ? "是" : "否" }}/>
-    {entries.map(([label, capability]) => <div key={label}>
-      <strong>{label} · {capability.available ? "可用" : "不可用"}</strong>
-      <Facts values={{ "原因": capability.reason, "适用规则": gateLabels[capability.gate_phase ?? "none"],
-        ...(capability.evidence_refs?.length && { "登记证据": capability.evidence_refs.map(reference).join("；") }),
-        ...(capability.runner_evidence_ref && { "Runner 能力证据": capability.runner_evidence_ref }),
-        ...(capability.policy_ref && { "策略": reference(capability.policy_ref) }) }}/>
-    </div>)}
+    {entries.map(([key, label]) => {
+      const capability = capabilities[key];
+      const availableLabel = key === "build" ? "已登记" : "可用";
+      const mutablePaths = key === "build" ? capabilities.build_candidate_mutable_paths : undefined;
+      return <div key={key}>
+        <strong>{label} · {capability.available ? availableLabel : "不可用"}</strong>
+        <Facts values={{ "原因": capability.reason, "适用规则": gateLabels[capability.gate_phase ?? "none"],
+          ...(capability.evidence_refs?.length && { "登记证据": capability.evidence_refs.map(reference).join("；") }),
+          ...(capability.runner_evidence_ref && { "Runner 能力证据": capability.runner_evidence_ref }),
+          ...(capability.policy_ref && { "策略": reference(capability.policy_ref) }) }}/>
+        {!!mutablePaths?.length && <>
+          <p className="muted">在前后端构建源码中，候选只可修改下列既有文件的内容。候选能否进入构建以预检为准。</p>
+          <ul>{mutablePaths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+        </>}
+      </div>;
+    })}
     {!!capabilities.prerequisites.length && <><h5>声明的前置证据</h5>
       {capabilities.prerequisites.map(item => <Facts key={`${reference(item.subject_ref)}:${reference(item.evidence_ref)}`}
         values={{ "依赖": reference(item.subject_ref), "所需证据": reference(item.evidence_ref) }}/>)}</>}

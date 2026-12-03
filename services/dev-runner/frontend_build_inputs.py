@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from modules.artifacts.content_files import file_shape
 from packages.contracts.p1.npm_cache import INSTALL_OPTIONS, LOCK_DIGEST, PACKAGE_DIGEST
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 from .toolchain import ProbeFailure
 
@@ -39,16 +40,18 @@ class VerifiedFrontendSource:
     @classmethod
     def from_inputs(cls, source_inputs: Mapping[str, bytes]):
         inputs = dict(source_inputs)
-        receipt = verify_source(inputs)
+        receipt = verify_source(inputs, allow_candidate_changes=True)
         return cls(MappingProxyType(inputs), receipt)
 
 
-def verify_source(inputs: dict[str, bytes], expected_manifest_digest: str | None = None) -> dict:
+def verify_source(inputs: dict[str, bytes], expected_manifest_digest: str | None = None, *,
+                  allow_candidate_changes: bool = False) -> dict:
     if (set(inputs) != set(SOURCE_DIGESTS) or any(not isinstance(raw, bytes)
             or len(raw) > 128 * 1024 for raw in inputs.values())):
         raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
     actual = {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}
-    if actual != SOURCE_DIGESTS:
+    if any(actual[name] != expected for name, expected in SOURCE_DIGESTS.items()
+           if not (allow_candidate_changes and f"frontend/{name}" in REFERENCE_BUILD_MUTABLE_PATHS)):
         raise ProbeFailure("frontend_fixed_source_digest_mismatch")
     files = {name: {"sha256": "sha256:" + actual[name], "bytes": len(inputs[name])}
              for name in sorted(inputs)}
@@ -85,7 +88,7 @@ def _read_fixed(path: Path) -> bytes:
 
 
 def reference_inputs(frontend: Path = FRONTEND) -> dict[str, bytes]:
-    """Read the supported frontend subtree, including an independent candidate view."""
+    """Read and verify the exact fixed reference frontend bytes."""
     inputs = {name: _read_fixed(frontend / name) for name in SOURCE_DIGESTS}
     verify_source(inputs)
     return inputs

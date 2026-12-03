@@ -120,6 +120,7 @@ type WorkItemCapabilities = {
   "prerequisites": Array<WorkItemPrerequisite>;
   "managed_source": WorkItemCapability;
   "build": WorkItemCapability;
+  "build_candidate_mutable_paths"?: Array<string>;
   "formal_preview": WorkItemCapability;
   "human_test": WorkItemCapability;
   "human_test_skip_allowed"?: boolean | null;

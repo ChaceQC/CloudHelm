@@ -13,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from modules.artifacts.content_files import file_shape
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 from .python_dependencies import INPUT_DIGESTS, derived_project
 from .toolchain import ProbeFailure, TOOLCHAIN_DIGEST, private_directory
@@ -49,7 +50,7 @@ class VerifiedBackendSource:
     @classmethod
     def from_inputs(cls, source_inputs: Mapping[str, bytes]) -> VerifiedBackendSource:
         inputs = dict(source_inputs)
-        receipt = verify_source(inputs, allow_app_changes=True)
+        receipt = verify_source(inputs, allow_candidate_changes=True)
         return cls(MappingProxyType(inputs), receipt)
 
 
@@ -57,13 +58,13 @@ def digest(raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def verify_source(source_files: Mapping[str, bytes], *, allow_app_changes: bool = False) -> dict:
+def verify_source(source_files: Mapping[str, bytes], *, allow_candidate_changes: bool = False) -> dict:
     if (not isinstance(source_files, Mapping) or set(source_files) != set(SOURCE_DIGESTS)
             or any(type(raw) is not bytes or len(raw) > MAX_SOURCE_FILE_BYTES for raw in source_files.values())):
         raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     actual = {name: digest(raw) for name, raw in source_files.items()}
     if any(actual[name] != expected for name, expected in SOURCE_DIGESTS.items()
-           if not (allow_app_changes and name.startswith("app/") and name.endswith(".py"))):
+           if not (allow_candidate_changes and f"backend/{name}" in REFERENCE_BUILD_MUTABLE_PATHS)):
         raise ProbeFailure("backend_fixed_source_digest_mismatch")
     files = {name: {"sha256": actual[name], "bytes": len(source_files[name])}
              for name in sorted(source_files)}

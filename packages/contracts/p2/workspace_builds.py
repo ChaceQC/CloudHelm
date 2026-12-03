@@ -2,9 +2,10 @@
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 
 class WorkspaceSubmitCandidate(Contract):
@@ -17,7 +18,11 @@ class WorkspaceSubmitCandidate(Contract):
 
 
 class BuildRequest(Contract):
-    """Request a build for a previously frozen workspace candidate."""
+    """Request a build for a frozen candidate. If the notes recipe is installed, only the listed
+    existing files under backend/ and frontend/ may change. Preflight checks the actual candidate.
+    """
+
+    model_config = ConfigDict(json_schema_extra={"x-mutable-source-paths": list(REFERENCE_BUILD_MUTABLE_PATHS)})
 
     workspace_id: Identifier
     candidate_id: Identifier

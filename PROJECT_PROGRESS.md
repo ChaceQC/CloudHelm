@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-03：G01b 构建配方范围与预检反馈
+
+- **起点与范围。** 从 `dev / 9fd1dd9` 修复 G01a 冻结候选的构建预检：仅扩大便签参照配方对既有 OpenAPI 快照和前端首页的支持，并向工作项面板和开发 Agent 公布同一份可改路径。候选身份、权限、依赖锁、迁移、受控配方及正式验收资产保持原边界。原 Task 的交权、返工和实际构建另行取证。
+- **已实现。** 前后端候选读取、工作项能力投影和 `build.request` 工具说明共用[九个可改路径](packages/contracts/p1/reference_build_scope.py)。面板区分配方已登记和候选预检；已知预检失败在入队前返回 `rejected` 与固定原因码，Run 时间线也显示该码，不转发异常详情。Hub 摘要新增可选字段 `build_candidate_mutable_paths`，缺省为空；HTTP 修订仍为 `p1-hub-api-r4`，请求参数、数据库与工作流不变。[运行说明](docs/development/p2-runtime.md)
+- **WSL 定向验证。** Ubuntu 24.04 / Python 3.12.13，UTC `2026-12-03T06:47:54Z`。从 A00c 的 `reference-base.bundle` 和 G01a 保存的两份未截断差异重建文件与冻结提交，重算的 Git 身份与原候选 `c417e0c5b712198354850f05183da1928ea8d40d` 完全一致。该候选通过实际 `prepare_build`；在内存中把首页标题改成「便签交付 · A00c」也通过，前端清单摘要随之变化，后端及受控配方不变。改动后的文件作为固定参照读取仍被拒绝。分别改后端锁、迁移、前端锁、前端应用、前端 Dockerfile 或新增后端文件，Worker 预检逐一返回预期拒绝码。另经隔离的 Worker/Gateway 调用核对已知拒绝未受理构建、未知异常仍屏蔽；单轮时间线只投影约定的原因码。离线回放方法：`PYTHONPATH=. .venv/bin/python -B .thesis-work/g01b-build-scope.py`（SHA-256 `3df8ee58fef68a966199958d15ceef393eb103815d830027868f1cd5a48acae5`）。
+- **契约与界面。** WSL 的 `scripts.p1.check_public_contracts` 核对三份 OpenAPI 快照通过；Windows 的 Agent 类型生成核对、`npm.cmd run build` 通过。用 G01a 工作项摘要在 Windows 渲染 React 组件，确认已登记时显示路径和预检提示，旧摘要或不可用时不显示清单。跨端定向验证不包含原生 Tauri 人工验收。
+- **阻塞与下一项。** 本次源码修复无阻塞；未更新 G01a 原安装、续跑 Task、请求模型或启动 BuildKit。继续 G01b 时，在原安装使用同版修复，沿原操作核对保留的开发环境占账，再进行人工交权、交还和返工。
+
 ## 2026-11-28：G01a 同版集成安装与原生 Desktop 启动单 Agent 任务
 
 - **起点与范围。** 固定同版提交 `dev / 27901520f2aa1db32d3d33b775855dbb6ec91773`（软件 `0.30.0`、工作流 `cloudhelm-hub/0.7.0`、迁移 `0023_d04_runner_channel`、Hub HTTP `p1-hub-api-r4`），工作树原有未跟踪的用户文档 `docs/architecture/2026-11-28-hash-necessity-review.md` 保持不动。本轮完成 G01a 剩余两步：WSL 隔离空库与宿主/模型集成安装、同提交 Windows 原生 Desktop 构建与经实际原生窗口提交并启动 A00c Task 与首轮 Agent Run。
