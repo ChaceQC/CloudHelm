@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：118
+> 计划修订：119
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-03（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。Agent 重构已完成本节 D03、本机主线 G01a 和 G01b 的构建预检修复；下一项在同一安装、同一 Task 上继续 G01b 的人工交权与交还。独立 Runner 的 D04a、D04b 已交付开发核对，D04c 等待实际独立主机。
@@ -227,7 +227,7 @@ D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`
 
 ### Agent 与跨端架构重构：G01 跑通新单 Agent 主链
 
-2026-11-28 从 `dev / ffc959c` 承接 D03 和 D04b，依据[架构细化方案 §10.6](docs/architecture/2026-11-19-agent-architecture-detailed-design.md#106-g01跑通新单-agent-主链)、[A00c 固定输入](docs/acceptance/a00c/README.md)和[独立断言](docs/acceptance/a00c/independent-assertions.md)。本轮只开放 G01a，主会话担任单 Agent 闭环负责人。真实模型请求按用户指定使用本机 `school-docs/key.txt` 的端点、密钥和模型。增量投入待估。
+2026-11-28 从 `dev / ffc959c` 承接 D03 和 D04b，依据[架构细化方案 §10.6](docs/architecture/2026-11-19-agent-architecture-detailed-design.md#106-g01跑通新单-agent-主链)、[A00c 固定输入](docs/acceptance/a00c/README.md)和[独立断言](docs/acceptance/a00c/independent-assertions.md)。首轮开放 G01a；本轮在原 Task 上按下表依次推进 G01b～G01f。真实模型沿用用户已确认的安装设置和预算。增量投入待估。
 
 | 步骤 | 分工与接缝 | 退出条件 |
 |---|---|---|
@@ -237,7 +237,15 @@ D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`
 | G01a 启动任务（已交付） | 主会话经实际 Desktop 操作；Task 预算 5 USD、单次预留上限 4.0 USD、时长 300s、输出 128000 token（已由用户确认） | 以 A00c 场景和确认的预算新建 Task `52f9b256e2464fc0b09ea72581585805`，记录与 A00c 草稿的对应关系。固定 WorkItem、费用、时长、输出额度和 Session，保存原命令和 Run。原生面板确认预算、阻塞与实际推进。 |
 | G01b 构建预检与范围提示（已交付源码及定向核对） | Runner、Worker、开发工具与 Desktop 工作项面板 | 原 G01a 候选和单改首页标题的变体通过预检；锁、迁移和固定构建输入仍受保护。Agent 和面板可见相同的可改路径，已知预检拒绝返回具体原因。 |
 
-G01a 的实测结论见 [G01a 定向记录](docs/acceptance/g01a.md)。继续 **G01b**（开发与人工交还）时，将本次修复用于原安装 `c2761f3979a84f8a80c45baba84a8459`，在原 Task `52f9b256e2464fc0b09ea72581585805` 上先核对保留的开发环境占账，再按 [A00c 独立断言](docs/acceptance/a00c/independent-assertions.md)执行交权、交还与返工。G01c～G01f 仍按序开放，独立交付目标只约束 G01f。
+G01a 的实测结论见 [G01a 定向记录](docs/acceptance/g01a.md)。按[架构细化方案 §10.6](docs/architecture/2026-11-19-agent-architecture-detailed-design.md#106-g01跑通新单-agent-主链)在原安装 `c2761f3979a84f8a80c45baba84a8459`、原 Task `52f9b256e2464fc0b09ea72581585805` 继续以下工作。同一行依赖的先决条件未满足时，不采用历史或其他候选的结果。
+
+| 步骤 | 下一操作和退出条件 |
+|---|---|
+| G01b 原环境及交还 | 核对原宿主预留与进程、磁盘去向；经受控文件入口完成标题修改和交还。在原交还确实对应当前失效修订时显式复核输入；新 Run 保留该差异，并根据真实失败或审查反馈返工。 |
+| G01c 固定最终候选 | 项目队列固定准确目标与最终提交，构建三角色制品。对同一候选固定环境、原参照资产和 A00c 新断言，核对 HTTP、Edge 标题、适用性及只读审查。 |
+| G01d 按策略处理人测 | 复核原 Task 固定的人测策略；未选不建轮次或通过记录。代理代操作的界面检查另记。 |
+| G01e 合入与完成 | 有权人类针对当前尝试和正式报告作出批准后，队列复核并合入；核对必需项与在途写入，完成并以原命令重投核对报告。 |
+| G01f 独立交付 | 以新绑定、独立存储和已批准的准确部署计划，在可用目标核对迁移、服务更新和健康窗口；缺目标或许可时单独列明支持限制。 |
 
 ### P2.4-02 六组预览隔离证据
 

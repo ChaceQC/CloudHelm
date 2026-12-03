@@ -16,7 +16,8 @@ from modules.collaboration.tables import work_items
 from modules.identity.actors import actor_for_command
 from modules.integration.tables import verification_dependencies
 from modules.sync.events import append_event
-from modules.workspaces.handoff_gates import active_handoff
+from modules.workspaces.handoff_gates import active_handoff, read_handoff
+from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError, current_engineering_input, pending_workspace_operations, read_workspace_row
 from modules.workspaces.queries import lock_workspace_read
@@ -42,14 +43,6 @@ class _HandoffChanged(Contract):
     change_count: int
 
 
-def _read(connection, handoff_id):
-    raw = connection.scalar(select(workspace_handoffs.c.record_json).where(
-        workspace_handoffs.c.handoff_id == handoff_id))
-    if raw is None:
-        raise WorkspaceError("workspace_handoff_not_found", status_code=404)
-    return WorkspaceHandoffRecord.model_validate(raw)
-
-
 def _operation(connection, operation_id, *, record=None):
     match = re.fullmatch(r"workspace-handoff-(takeover|return)-([0-9a-f]{32})", operation_id)
     if match is None:
@@ -59,7 +52,7 @@ def _operation(connection, operation_id, *, record=None):
         raise WorkspaceError("workspace_handoff_operation_not_found", status_code=404)
     result = WorkspaceHandoffResult.model_validate(command.result)
     if record is None:
-        record = _read(connection, result.handoff.handoff_id)
+        record = read_handoff(connection, result.handoff.handoff_id)
     elif record.handoff_id != result.handoff.handoff_id:
         raise WorkspaceError("workspace_handoff_operation_mismatch")
     spec = record.takeover_spec if match[1] == "takeover" else record.return_spec
@@ -166,10 +159,14 @@ class WorkspaceHandoffApplication:
     def query(self, actor, workspace_id, handoff_id):
         with UnitOfWork(self.control_engine) as uow:
             lock_workspace_read(uow, actor, workspace_id)
-            record = _read(uow.connection, handoff_id)
+            record = read_handoff(uow.connection, handoff_id)
             if record.workspace_id != workspace_id:
                 raise WorkspaceError("workspace_handoff_not_found", status_code=404)
             return record
+
+    def confirm_input(self, actor, workspace_id, handoff_id, request, *, idempotency_key):
+        return confirm_handoff_input(self.engine, actor, workspace_id, handoff_id, request,
+                                     idempotency_key=idempotency_key)
 
     def record_for_operation(self, operation_id):
         with UnitOfWork(self.control_engine) as uow:
@@ -180,7 +177,7 @@ class WorkspaceHandoffApplication:
     def read_returned_record(self, handoff: WorkItemRunHandoff, source: RegisteredGitSource) -> WorkspaceHandoffRecord:
         """Authorize the exact returned snapshots before the Worker opens their content."""
         with UnitOfWork(self.control_engine) as uow:
-            record = _read(uow.connection, handoff.handoff_id)
+            record = read_handoff(uow.connection, handoff.handoff_id)
             baseline, returned = record.baseline, record.returned
             if (record.state != "agent_owned" or baseline is None or returned is None
                     or (baseline.snapshot.candidate_commit, returned.snapshot.candidate_commit,
@@ -258,6 +255,8 @@ class WorkspaceHandoffApplication:
                 **({"returned": receipt, "changes": tuple(changes)} if returning else {"baseline": receipt})})
             uow.connection.execute(update(workspace_handoffs).where(workspace_handoffs.c.handoff_id == record.handoff_id).values(
                 state=record.state, record_json=record.model_dump(mode="json")))
+            if returning and task["input_status"] == "valid" and context.task["input_status"] == "needs_review":
+                record_handoff_input_invalidation(context, record.handoff_id, receipt)
             append_event(uow.connection, command_id=command.envelope.command_id, project_id=binding.project_id,
                 aggregate_kind="workspace", aggregate_id=binding.workspace_id, aggregate_version=binding.workspace_revision,
                 event_type="workspace.handoff_confirmed", schema_version="p2-workspace-handoff-r1",

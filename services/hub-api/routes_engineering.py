@@ -25,7 +25,10 @@ from packages.contracts.p2.candidates import FixCandidateCommandResult, FixCandi
 from packages.contracts.p2.verification import (
     AcceptVerificationRequest, DependencyImpactRequest, DependencyImpactResult, VerificationSelection, VerificationView,
 )
-from packages.contracts.p2.handoffs import WorkspaceHandoffRecord, WorkspaceHandoffRequest, WorkspaceHandoffResult
+from packages.contracts.p2.handoffs import (
+    WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffInputConfirmationResult,
+    WorkspaceHandoffRecord, WorkspaceHandoffRequest, WorkspaceHandoffResult,
+)
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .errors import ApiRequestError
@@ -94,6 +97,15 @@ def request_handoff(request: Request, workspace_id: Identifier, actor: NormalAct
 @router.get("/workspaces/{workspace_id}/handoffs/{handoff_id}", response_model=WorkspaceHandoffRecord)
 def handoff_status(request: Request, workspace_id: Identifier, handoff_id: Identifier, actor: ControlActor):
     return get_runtime(request).handoffs.query(actor, workspace_id, handoff_id)
+
+
+@router.post("/workspaces/{workspace_id}/handoffs/{handoff_id}/confirm-input",
+             response_model=WorkspaceHandoffInputConfirmationResult)
+def confirm_handoff_input(request: Request, workspace_id: Identifier, handoff_id: Identifier, actor: NormalActor,
+                          idempotency_key: IdempotencyKey, body: WorkspaceHandoffInputConfirmationRequest = Depends(
+                              strict_body(WorkspaceHandoffInputConfirmationRequest))):
+    return get_runtime(request).handoffs.confirm_input(actor, workspace_id, handoff_id, body,
+                                                      idempotency_key=idempotency_key)
 
 
 @router.post("/workspaces/{workspace_id}/materialize", response_model=WorkspaceCommandResult, status_code=202,

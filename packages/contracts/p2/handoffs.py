@@ -7,7 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt, CandidateFreezeSpec
-from packages.contracts.p1.workspace_git import WorkspaceChange
+from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceChange
 from packages.contracts.p1.workspace_requests import WorkspaceVersionGuard
 
 
@@ -52,3 +52,21 @@ class WorkspaceHandoffResult(Contract):
     control_revision: Revision
     input_validity_revision: Revision
     handoff: WorkspaceHandoffRecord
+
+
+class WorkspaceHandoffInputConfirmationRequest(Contract):
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+    returned_snapshot: CandidateSnapshot
+
+
+class WorkspaceHandoffInputConfirmationResult(Contract):
+    command_id: Identifier
+    task_id: Identifier
+    handoff_id: Identifier
+    version: Revision
+    control_revision: Revision
+    input_validity_revision: Revision
+    input_status: Literal["valid"] = "valid"
+    returned_snapshot_digest: Digest

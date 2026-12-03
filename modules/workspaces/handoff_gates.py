@@ -15,6 +15,14 @@ from packages.contracts.p2.handoffs import WorkspaceHandoffRecord
 from packages.contracts.p2.work_item_run import WorkItemRunHandoff
 
 
+def read_handoff(connection, handoff_id):
+    raw = connection.scalar(select(workspace_handoffs.c.record_json).where(
+        workspace_handoffs.c.handoff_id == handoff_id))
+    if raw is None:
+        raise WorkspaceError("workspace_handoff_not_found", status_code=404)
+    return WorkspaceHandoffRecord.model_validate(raw)
+
+
 def active_handoff(connection, workspace_id):
     raw = connection.scalar(select(workspace_handoffs.c.record_json).where(
         workspace_handoffs.c.workspace_id == workspace_id, workspace_handoffs.c.state != "agent_owned"))

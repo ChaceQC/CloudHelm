@@ -5,7 +5,7 @@ from sqlalchemy import insert, select
 from database.commands import CommandConflict
 from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.command_support import (
-    assert_result_read_access, command_result, persist_result, prepare_task_command,
+    TaskCommandContext, assert_result_read_access, command_result, persist_result, prepare_task_command,
     record_event, rejected_result, update_task,
 )
 from modules.collaboration.errors import TaskBoundaryError
@@ -89,6 +89,22 @@ def _advance_input_validity(context, **values) -> None:
         copied = dict(previous)
         copied["input_validity_revision"] = revision
         context.uow.connection.execute(insert(task_inputs).values(**copied))
+
+
+def advance_reviewed_handoff_input(context: TaskCommandContext) -> None:
+    """Open a new development input revision after the caller verifies the handoff."""
+    connection, task = context.uow.connection, context.task
+    base = connection.execute(select(task_inputs.c.input_set_key, task_inputs.c.source_key).where(
+        task_inputs.c.task_id == task["task_id"],
+        task_inputs.c.input_validity_revision == task["input_validity_revision"],
+    )).one_or_none()
+    if base is None:
+        raise TaskBoundaryError("task_input_not_bound")
+    revision = task["input_validity_revision"] + 1
+    update_task(context, input_validity_revision=revision, input_status="valid")
+    # Carry only development inputs forward. The old selected candidate and human conclusion stay with their revision.
+    connection.execute(insert(task_inputs).values(task_id=task["task_id"], input_validity_revision=revision,
+        input_set_key=base.input_set_key, source_key=base.source_key))
 
 
 def invalidate_input(context, request):

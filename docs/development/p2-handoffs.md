@@ -17,7 +17,11 @@ P2.3-01 复用 Workspace 工作流及队列来处理人工接管和交还。原�
 
 查询记录保存基线与交还快照的准确 commit、manifest、原操作及修订/代次，`changes` 给出每个新增、删除、修改文件的前后元数据与内容摘要，无静默截断。两份内容均留在原 CandidateStore，后续开发不改变这轮差异。源文件内容不复制进工作流检查点或模型上下文；事件和检查点只传交接身份、记录摘要或差异数量。
 
-交还同事务推进 Workspace 修订/代次、Task 输入有效性修订，将输入和本 Task 正式验收消费标为 `needs_review`，对应工作项回到 ready。历史报告与快照字节不被改写。普通推进须经既有输入复核后重新建立当前 Run，旧 Run 无权把晚到输出作为当前推进结果。后续有界 Run 的提示及 `task.read` 包含原交接、前后快照和差异查询引用；这些是修改事实，不是正式验收通过或 Task 完成结论。
+交还同事务推进 Workspace 修订/代次、Task 输入有效性修订，将输入和本 Task 正式验收消费标为 `needs_review`，对应工作项回到 ready。历史报告与快照字节不被改写。旧 Run 无权使用新的写入代次。
+
+核对交还差异后，原交还人以设备会话和当前 `workspace.write`、`task.command` 权限调用 `POST /api/workspaces/{workspace_id}/handoffs/{handoff_id}/confirm-input`。携带 `Idempotency-Key`、工作区查询取得的三项 Task 预期修订（`expected_version`、`expected_control_revision`、`expected_input_validity_revision`），以及交还查询的原始 `returned.snapshot` 作为 `returned_snapshot`。仅当当前失效由这次归还产生、没有后续失效，且工作区仍对应这个快照时才能确认。新修订只沿用开发输入和来源；原报告、候选选择和人测结论不随之恢复。无来源记录的历史交还不自动补认。
+
+随后用原 Session 和最新修订启动新 Run。后续有界 Run 的提示及 `task.read` 包含原交接、前后快照和差异查询引用；这些是修改事实，不是正式验收通过或 Task 完成结论。
 
 交接未交还前参与 Task 工程阻断投影。只冻结该 Workspace 的冲突写入，其他工作区沿既有独立门禁推进；清理开发进程的 suspend/dispose 保留原入口。
 
