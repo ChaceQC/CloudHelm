@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from modules.workspaces.candidate_writers import overlaps
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError
@@ -20,8 +21,9 @@ from packages.contracts.p1.development_environment import (
     ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
     WorkspaceDevelopmentEnvironmentObservation,
     WorkspaceDevelopmentEnvironmentOperationIntent, WorkspaceDevelopmentEnvironmentSpec,
-    WorkspaceDevelopmentRuntimeFact, WorkspaceDevelopmentStopFact,
+    WorkspaceDevelopmentRunnerIdentity, WorkspaceDevelopmentRuntimeFact, WorkspaceDevelopmentStopFact,
 )
+from packages.contracts.p1.resource_protocol import canonical_digest
 from packages.contracts.p1.workspace_candidates import RegisteredWorkspaceReader, workspace_runtime_scope_id
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 
@@ -237,7 +239,8 @@ def _remove_environment_data(runtime, storage, operation_id: str, gate: Callable
 class WorkspaceDevelopmentController:
     """Persist accepted Runner lifecycle intents and expose only authenticated observations."""
 
-    def __init__(self, registry: EngineeringRegistry, gate: Callable[[str], None]):
+    def __init__(self, registry: EngineeringRegistry,
+                 gate: Callable[[str], WorkspaceDevelopmentEnvironmentOperationIntent]):
         if registry is None or not callable(getattr(registry, "admit", None)):
             raise ProbeFailure("workspace_development_engineering_registry_required")
         if not callable(gate):
@@ -713,6 +716,58 @@ class WorkspaceDevelopmentController:
                         and environment.get("state") != "disposed"):
                     raise ProbeFailure("workspace_development_environment_already_open")
 
+    def _reconcile_released_suspend(self, storage, session, operation, environment, intent, spec, group):
+        request = intent.request
+        operation_id = request.operation_id
+        if (operation.get("phase") != "may_have_started" or operation.get("operation_state") not in {"pending", "unknown"}
+                or operation["environment_id"] != request.environment_id
+                or operation.get("accepted_environment_revision") != intent.accepted_environment_revision
+                or environment.get("environment_revision") != intent.accepted_environment_revision
+                or environment.get("latest_operation_id") != operation_id
+                or environment.get("pending_operation_id") != operation_id
+                or environment["operation_ids"][-1:] != [operation_id]
+                or environment.get("latest_request_digest") != intent.request_digest
+                or environment.get("binding") != request.binding.model_dump(mode="json")
+                or environment.get("storage_ref") != spec.storage_ref.model_dump(mode="json")
+                or environment.get("data_generation") != request.expected_data_generation
+                or environment.get("data_revision") != request.expected_data_revision):
+            raise ProbeFailure("workspace_development_suspend_journal_mismatch")
+        prepare_id = "workspace-dev-env-prepare-" + request.environment_id.removeprefix("dev-env-")
+        if (self.gate(operation_id) != intent or environment.get("prepare_operation_id") != prepare_id
+                or prepare_id not in environment["operation_ids"]):
+            raise ProbeFailure("workspace_development_suspend_intent_mismatch")
+        prepare = session.read_operation(prepare_id)
+        if prepare is None:
+            raise ProbeFailure("workspace_development_prepare_identity_missing")
+        original = _operation_intent(prepare, prepare_id).request
+        if (type(original) is not PrepareWorkspaceDevelopmentEnvironment
+                or original.environment_id != request.environment_id or original.spec.storage_ref != spec.storage_ref
+                or original.binding.workspace_id != request.binding.workspace_id):
+            raise ProbeFailure("workspace_development_suspend_intent_mismatch")
+
+        self._check_storage(storage)
+        receipt = group.stopped_environment_receipt(spec, storage)
+        source = observe_workspace_source(storage, request.binding)
+        observation_id = uuid4().hex
+        fact = receipt.model_dump(mode="json")
+        runner = WorkspaceDevelopmentRunnerIdentity(
+            runner_id=receipt.identity.executor_instance_id, runner_generation=receipt.identity.resource_generation,
+            observation_id=observation_id, observed_at=datetime.now(UTC), observation_digest=canonical_digest({
+                "observation_id": observation_id, "operation_id": operation_id, "request_digest": intent.request_digest,
+                "source_manifest_digest": source.manifest_digest, "resource_receipt": fact,
+            }),
+        )
+        stop = WorkspaceDevelopmentStopFact(outcome="confirmed_stopped", process_id=None, runner=runner, binding=request.binding)
+        value = self._validate_observation(intent, self._stop_observation(intent, spec, stop, "suspended",
+            request.expected_data_generation, request.expected_data_revision, source.manifest_digest))
+        with self._mutex:
+            runtime = self._runtimes.get(request.environment_id)
+            if runtime is not None:
+                runtime.close(stopped_process_binding=receipt.process_binding)
+                self._runtimes.pop(request.environment_id)
+        self._store_observation(session, operation | {"resource_stop_receipt": fact}, environment, intent, spec, value)
+        return value
+
     def _reconcile(self, operation_id: str):
         """Recover journaled results by observation; never replay a lifecycle command."""
         with self._storage() as storage:
@@ -730,6 +785,14 @@ class WorkspaceDevelopmentController:
                 if environment is None:
                     raise ProbeFailure("workspace_development_journal_environment_missing")
                 spec = self._new_spec_for(intent, environment)
+                group = self.resource_binding
+                if intent.request.action == "suspend" and group is not None and group.stopped:
+                    current = session.read_operation(operation_id)
+                    if current is None or _operation_intent(current, operation_id) != intent:
+                        raise ProbeFailure("workspace_development_operation_identity_conflict")
+                    if current.get("operation_state") in {"succeeded", "failed"}:
+                        return _observation(current)
+                    return self._reconcile_released_suspend(storage, session, current, environment, intent, spec, group)
                 prepare_operation_id, _ = self._prepare_operation(session, environment, intent)
         runtime = self._runtime(spec, prepare_operation_id)
         with self._storage() as storage:
@@ -838,6 +901,13 @@ class WorkspaceDevelopmentController:
             if not isinstance(prepare_operation_id, str):
                 raise ProbeFailure("workspace_development_prepare_identity_missing")
             with self._storage() as storage:
+                group = self.resource_binding
+                if group is not None and group.stopped:
+                    if (environment.get("state") != "suspended" or environment.get("physical_state") != "stopped"
+                            or environment.get("pending_operation_id") is not None):
+                        raise ProbeFailure("workspace_development_stop_unconfirmed")
+                    group.stopped_environment_receipt(spec, storage)
+                    continue
                 from .workspace_development_docker import WorkspaceDevelopmentDocker, METHOD
 
                 scope = workspace_runtime_scope_id(binding)

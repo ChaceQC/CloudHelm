@@ -53,5 +53,50 @@ class BoundGroup:
             raise ValueError("resource_bound_group_stop_unconfirmed")
         self.stopped = True
 
+    def stopped_environment_receipt(self, spec, storage):
+        """Read the original managed stop, with the backing still separately charged."""
+        from database.uow import UnitOfWork
+        from modules.execution.application import read_reservation
+        from packages.contracts.p0.resource_contracts import ResourceAllocation
+        from packages.contracts.p1.resource_protocol import (
+            DEVELOPMENT_BACKEND, ExecutorReceipt, ReserveResourcesRequest,
+            allocation_from_receipt, canonical_digest, match_runner,
+        )
+
+        resource, registration = self.request.resources, self.registration
+        identity = resource.identity
+        key = "environment:" + spec.environment_id
+        reservation_id = "engineering-resource-" + canonical_digest({
+            "key": key, "storage": spec.storage_ref.model_dump(mode="json"),
+        })[7:47]
+        if (not self.stopped or self.request.backend != DEVELOPMENT_BACKEND
+                or registration.storage != spec.storage_ref or self.dispatcher.runner.registration != registration
+                or identity.operation_id != reservation_id or identity.reservation_id != reservation_id
+                or identity.resource_group_id != reservation_id):
+            raise ValueError("resource_bound_environment_identity_mismatch")
+        match_runner(registration, resource, self.request.backend)
+        with UnitOfWork(self.dispatcher.application.control_engine) as uow:
+            row = read_reservation(uow, reservation_id)
+            if (row["task_id"] != spec.binding.task_id or row["operation_id"] != identity.operation_id
+                    or ReserveResourcesRequest.model_validate(row["request_json"]) != self.request):
+                raise ValueError("resource_bound_environment_identity_mismatch")
+            registered = ExecutorReceipt.model_validate(row["receipt_json"])
+            allocation = ResourceAllocation.model_validate(row["allocation_json"])
+            owner = ResourceAllocation.model_validate(read_reservation(
+                uow, registration.storage_owner_reservation_id)["allocation_json"])
+        receipt = self.dispatcher.runner.query(reservation_id)
+        if (receipt != registered or receipt.sequence != row["receipt_sequence"] or receipt.state != "stopped"
+                or receipt.identity != identity or receipt.request_digest != resource.request_digest
+                or receipt.process_binding != self.binding or receipt.disk_remaining_bytes != 0
+                or receipt.evidence.get("process_group_removed") is not True
+                or receipt.evidence.get("runtime_tmpfs_reclaimed") is not True
+                or receipt.evidence.get("backing_owner_retained") is not True
+                or allocation.state != "released" or allocation_from_receipt(allocation, receipt) != allocation
+                or owner.identity.host_resource_pool_id != identity.host_resource_pool_id
+                or owner.state not in {"active", "releasing"}
+                or owner.accounted_vector.disk_bytes != storage.observe().accounted_backing_bytes):
+            raise ValueError("resource_bound_environment_stop_unconfirmed")
+        return receipt
+
     def authorize_network(self, network_id):
         self.dispatcher.runner.authorize_network(self.request.resources.identity.reservation_id, network_id)

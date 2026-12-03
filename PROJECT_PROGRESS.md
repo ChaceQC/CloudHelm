@@ -8,6 +8,7 @@
 - **接缝与预期边界。** 原开发环境占账仍为 `running / seq=3`；重挂受管卷被 `storage_managed_execution_requires_reconciliation` 拒绝。须按原身份核实物理停止和磁盘去向。另发现交还会把当前输入置为 `needs_review`，而启动新 Run 只接受 `valid`；补齐对准确交还与当前修订的显式复核，不恢复旧报告、修改预算或放宽普通推进。最终构建、独立断言、审查、合入和独立交付分别取证。
 - **停机接缝。** 原预留在 `07:06:40Z` 查询得到 unknown/4，`07:07:11Z` 的停止回执确认组移除、瞬态磁盘归零、backing owner 保留（stopped/5）。原卷于 `07:08:05Z` 重挂。原环境 suspend 已受理，但 Worker 返回 `workspace_development_filenotfounderror`：DBOS 步骤已返回，业务操作仍待核对。仅在同一宿主预留、实际资源组和停机回执能够绑定原环境与该次操作时才可补登停止；不补写无依据的环境结果。
 - **交还输入复核已实现。** [确认入口](docs/development/p2-handoffs.md#差异与继续推进)只处理确由本次交还使原有效输入失效的情况，同事务保留来源。WSL / Python 3.12.13 / 隔离 PostgreSQL 16.13（UTC `07:13:56Z`）定向核对：正确快照可确认，同键重投返回原回执；错快照、过期修订、错误身份、后续另有失效均拒绝；旧输入不能推进，旧人测选择未继承。首次夹具误用 worker 数据库角色执行设备会话查询，修正夹具后通过。三份 OpenAPI 快照经 `scripts.p1.check_public_contracts` 核对一致；Hub HTTP 修订维持 r4，新增兼容入口，数据库、DBOS 工作流版本未变。
+- **暂停恢复已实现。** `resource_context.py`、`workspace_development_lifecycle.py` 及 Worker 接线比对原暂停意图、受管资源组和两侧停机回执；符合后经既有日志及业务登记入口收尾，保留开发数据。同一 WSL 锁定环境的定向离线核对覆盖正确回执与停机后 reader、错身份/摘要、缺资源事实以及在途操作已变更的拒绝；此处不把离线结果当作原操作完成。既有大型生命周期和运行时模块本轮只调整暂停及相应 reader/句柄收尾，不迁移其他生命周期行为。
 
 ## 2026-12-03：G01b 构建配方范围与预检反馈
 

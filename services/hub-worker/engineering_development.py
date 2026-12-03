@@ -71,7 +71,7 @@ class EngineeringDevelopmentRuntime:
 
     def _controller_for_access(self, access):
         if self._controller is None:
-            controller = self._controller_factory(self.registry, self.gate)
+            controller = self._controller_factory(self.registry, lambda operation_id: self.gate(operation_id).intent)
             if type(controller) is not self._controller_type:
                 raise WorkspaceDevelopmentError("workspace_development_controller_required")
             self._controller = controller

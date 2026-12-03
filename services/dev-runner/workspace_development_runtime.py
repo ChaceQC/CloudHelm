@@ -1205,9 +1205,13 @@ class WorkspaceDevelopmentRuntime:
             runtime._release_pin()
             runtime._close_fds()
 
-    def close(self) -> None:
+    def close(self, *, stopped_process_binding: str | None = None) -> None:
         """Release trusted local handles only after every known container is confirmed stopped."""
-        if self.docker is not None:
+        if stopped_process_binding is not None:
+            group = self.group.resource_binding
+            if group is None or group.binding != stopped_process_binding:
+                raise ProbeFailure("workspace_development_close_requires_confirmed_stop")
+        elif self.docker is not None:
             for role in tuple(self.docker.containers):
                 value = self.docker.inspect(role)
                 state = value.get("State", {})
