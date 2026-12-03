@@ -15,8 +15,12 @@ EngineeringWorkflowName = Literal[
 ]
 
 
+def build_recovery_workflow_id(operation_id: str) -> str:
+    return "engineering-" + operation_id + "-recovery"
+
+
 class EngineeringWorkflowDispatch(Contract):
-    """Only an operation identity enters DBOS; payloads stay in their owning store."""
+    """DBOS receives identities only; Build recovery also pins the approved executor."""
 
     command_id: Identifier
     operation_id: Identifier
@@ -26,6 +30,7 @@ class EngineeringWorkflowDispatch(Contract):
     advance_revision: Revision
     workflow_name: EngineeringWorkflowName
     request_digest: Digest
+    recovery_runner_id: Identifier | None = None
 
     @model_validator(mode="after")
     def check_domain(self):
@@ -40,6 +45,11 @@ class EngineeringWorkflowDispatch(Contract):
         }
         if self.business_kind != expected[self.workflow_name]:
             raise ValueError("engineering_workflow_domain_mismatch")
-        if self.workflow_id != "engineering-" + self.operation_id:
+        workflow_id = "engineering-" + self.operation_id
+        if self.recovery_runner_id is not None:
+            if self.workflow_name != "delivery.build.v1":
+                raise ValueError("engineering_workflow_recovery_invalid")
+            workflow_id = build_recovery_workflow_id(self.operation_id)
+        if self.workflow_id != workflow_id:
             raise ValueError("engineering_workflow_identity_mismatch")
         return self

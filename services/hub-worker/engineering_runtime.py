@@ -296,10 +296,10 @@ class EngineeringRuntime:
         payloads = importlib.import_module("services.dev-runner.engineering_payloads")
         return payloads.load_mutation_content(storage, replacement)
 
-    def build(self, operation_id):
+    def build(self, operation_id, *, recovery_runner_id=None):
         from .engineering_build import execute_build
 
-        return execute_build(self, operation_id)
+        return execute_build(self, operation_id, recovery_runner_id=recovery_runner_id)
 
     def inspect_build(self, operation_id, *, control_command_id=None):
         from .engineering_build import inspect_build

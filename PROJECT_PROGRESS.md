@@ -6,7 +6,8 @@
 
 - **起点与预期边界。** `dev / fdccc30`，保留既有未跟踪文档。修复限于在同一宿主池追加专用受管构建存储，以及在原窗口内按 `build-operation-b173c08682164333ba68a5cd5f019b6f` 登记一次恢复调度。候选 `c5ff9e1`、队列尝试、原 BuildRun 和原 DBOS 失败继续可查；E07d 账本及其物理占用保持原状。
 - **原环境与资格。** WSL Ubuntu 24.04 / PostgreSQL 16.13。`08:06:31Z` 查询原安装：Task `active`、输入 `valid`、构建 `accepted`，候选和当前授权门禁通过。未见该 Operation 的 Hub 预留、Runner 交接或原宿主回执。原时窗至 `09:45:41.236162Z`。同池 64 GiB 预算中原 backing 保留 16 GiB，未知上界约 24 GiB；原 mount 已通过受控维护方法恢复以读取 G01 固定源码。
-- **存储准备。** `08:08:14Z` 创建 16 GiB 新受管 r3 卷 `dev-storage-27700e1c7dbc41f8a19e99d1415377df`，原卷及两条旧构建意图未修改。锁定 WSL 环境的 `engineering_seed_maintenance verify` 与 `verify-frontend-images` 通过。运维入口 `add-build-storage` 的定向 WSL 夹具核对旧登记及占账保持、容量/旧登记篡改被拒绝，并模拟 SQLite 先提交时按原配置续接，重投读回 `already_registered`；实际原安装注册另记。
+- **存储准备。** `08:08:14Z` 创建 16 GiB 新受管 r3 卷 `dev-storage-27700e1c7dbc41f8a19e99d1415377df`，原卷及两条旧构建意图未修改。锁定 WSL 环境的 `engineering_seed_maintenance verify` 与 `verify-frontend-images` 通过。`add-build-storage` 在定向夹具中拒绝容量/旧登记篡改，并模拟 SQLite 先提交时按原配置续接；`f19c27b` 上在原安装登记同池容量修订 4。三份固定公开镜像的原始索引及 amd64 内容经摘要校验导入新卷受控引擎，`08:18:09Z` 读取实际引擎描述符通过。第一轮预热因套接字路径错误未导入，第二轮导入后的 Go 模板检查失败；三轮预热组均各按原身份收尾，只有新 backing 持久占账，未启动原 Build。
+- **恢复入口。** WSL 锁定 SDK 对原库只读核对确认 DBOS 3.2.0 的原 `ERROR`、异常类别、固定输入与原安装相符；同池的新 Runner 已登记并可核对凭据期限，旧卷无原 Build 意图，新卷无构建意图。`build_recovery` 经原命令主体作授权决定并在同库事务登记一次恢复调度，保留原业务身份与期限。定向编译和 CLI 装载通过；实际调度另记。
 - **进行中与下一项。** 先按同一物理池登记新存储并补齐原操作恢复入口，再取原构建、独立断言和受托 Edge 检查的实际证据。当前无本轮制品，正式人测策略及人类批准门槛保持原值。
 
 ## 2026-12-03：按架构细化方案 §10.6 续跑原 G01 Task

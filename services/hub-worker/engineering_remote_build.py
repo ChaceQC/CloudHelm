@@ -10,7 +10,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
@@ -26,10 +26,12 @@ from modules.delivery.receipts import (
 from modules.delivery.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
+from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
 from modules.execution.runner_auth import RegisteredRunner
 from modules.execution.tables import resource_reservations, resource_runners
+from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
 from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
@@ -158,22 +160,32 @@ def _gate(runtime, record):
         raise WorkspaceFileError("build_operation_binding_changed")
 
 
-def execute_build(runtime, record):
+def execute_build(runtime, record, *, recovery_runner_id=None):
     """Offer the original Operation once, then wait for the Runner's settled, registered report."""
+    deadline = record.accepted_at + RESERVATION_WINDOW
     with UnitOfWork(runtime.control_engine) as uow:
-        offered = read_dispatch(uow.connection, record.operation_id) is not None
-        reserved = _reservation(uow.connection, record.operation_id) is not None
-    if not offered:
+        offered = read_dispatch(uow.connection, record.operation_id)
+        reserved = _reservation(uow.connection, record.operation_id)
+        if recovery_runner_id is not None:
+            dispatch = build_recovery_dispatch(record, recovery_runner_id)
+            if not engineering_binding_matches(uow.connection, dispatch):
+                raise BuildBoundaryError("build_recovery_workflow_binding_mismatch")
+            if any(row is not None and row["executor_instance_id"] != recovery_runner_id
+                   for row in (offered, reserved)):
+                raise BuildBoundaryError("build_recovery_executor_binding_mismatch")
+            if reserved is None and uow.connection.scalar(select(func.clock_timestamp())) >= deadline:
+                raise BuildBoundaryError("build_recovery_window_expired")
+    if offered is None:
         _gate(runtime, record)
         _stage_source(runtime, record)
         _gate(runtime, record)
-        if not reserved:
+        if reserved is None:
             with UnitOfWork(runtime.control_engine) as uow:
-                process, backing = _runners(uow, os.environ[RUNNER_ENV])
+                process, backing = _runners(uow, recovery_runner_id or os.environ[RUNNER_ENV])
             _reserve(runtime, record, process, backing)
         if _offer_stored(runtime, record) is None:
             raise ValueError("engineering_build_resource_binding_mismatch")
-    deadline = record.accepted_at + RESERVATION_WINDOW + WAIT_GRACE
+    deadline += WAIT_GRACE
     while True:
         view, settled = register_latest(runtime, record)
         if settled or datetime.now(UTC) >= deadline:

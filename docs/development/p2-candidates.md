@@ -36,6 +36,16 @@
 
 原意图在、构建结果仍未知且 `result.json` 或 `observation.json` 缺失时，Runner 沿原预留查询匹配请求和进程组的停机回执。确认组已移除、临时存储已回收后，Hub 核销该预留的瞬态占用，并登记 `safely_stopped`；已登记的未知观察保留在同一记录链中。此时构建显示 `failed`，没有退出码或可用于固定候选的制品。缺少回执或证据冲突时，后续构建仍受阻；新的尝试须等 Hub 登记与原操作匹配的闭合观察。
 
+若原流程在预留前以 `engineering_build_journal_requires_original_installation` 结束，可在原受理后两小时内，从受信 Linux Worker 环境登记一次恢复。先按[资源说明](p1-resources.md#受管工程执行)准备同一物理池内新注册的空构建卷、固定镜像和可用 Runner 通道，并让同版本 Worker 就绪。沿用原 Worker 的数据库和工程登记文件：
+
+```bash
+uv run --locked --offline --no-sync python -B -m services.hub-worker.build_recovery \
+  --operation-id <original-build-operation> --expected-commit <full-frozen-commit> \
+  --runner-id <registered-build-runner> --runner-registry-file <private-clean-engineering-registration.json>
+```
+
+入口核对当前 `operation.reconcile` 和原请求资格、原 DBOS 失败与未启动事实、固定输入、当前候选和新卷登记。各项通过才在同一事务保存恢复绑定并入队，保留原 BuildRun、原 DBOS `ERROR` 及原启动期限；恢复绑定固定选定的执行器。重复执行会报告已登记，按原 Build Operation 查询业务结果。有预留、交接、原执行日志、证据冲突或已超期时，继续核对原操作，不使用此入口重建。
+
 ## 固定内容与适用范围
 
 `modules/integration/candidates.py` 在同一短事务保存命令回执、固定记录及事件/Outbox。复用现有命令去重与事件存储，不建立第二份构建或执行状态机。同键同摘要先检查当前权限，再返回原结果；异摘要重用键拒绝。

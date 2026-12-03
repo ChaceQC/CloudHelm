@@ -134,13 +134,13 @@ def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
                         "total_bytes": len(raw), "captures": captures}}
 
 
-def execute_build(runtime, operation_id):
+def execute_build(runtime, operation_id, *, recovery_runner_id=None):
     runner_module = importlib.import_module("services.dev-runner.engineering_build_runner")
     record, _ = _record(runtime, operation_id)
     from . import engineering_remote_build as remote
 
-    if remote.handles(runtime, record):
-        return remote.execute_build(runtime, record)
+    if recovery_runner_id is not None or remote.handles(runtime, record):
+        return remote.execute_build(runtime, record, recovery_runner_id=recovery_runner_id)
     with runtime.registry.pin() as storage:
         def gate():
             storage.observe()
