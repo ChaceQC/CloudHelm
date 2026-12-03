@@ -160,28 +160,29 @@ def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
 
 def main():
     parser = SafeArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("register", "serve", "serve-independent", "enable-preview-slot"))
+    parser.add_argument("action", choices=("register", "serve", "serve-independent", "enable-preview-slot", "add-build-storage"))
     parser.add_argument("--registration-file", required=True)
     parser.add_argument("--preview-registration-file")
+    parser.add_argument("--build-registration-file")
     arguments = parser.parse_args()
     engine = None
     try:
         if os.geteuid() != 0:
             raise ValueError("resource_host_explicit_root_maintenance_required")
+        if arguments.build_registration_file is not None and arguments.action != "add-build-storage":
+            raise ValueError("resource_build_registration_unexpected")
+        if arguments.preview_registration_file is not None and arguments.action != "enable-preview-slot":
+            raise ValueError("resource_preview_registration_unexpected")
         configuration = read_registration_file(arguments.registration_file, HostConfiguration)
         if arguments.action == "serve-independent":
             # Another host's Runner: no database settings are read and no engine exists.
-            if arguments.preview_registration_file is not None:
-                raise ValueError("resource_preview_registration_unexpected")
             from .resource_host_independent import serve_independent
 
             serve_independent(configuration)
             return 0
-        role = "migrator" if arguments.action in {"register", "enable-preview-slot"} else "worker"
+        role = "migrator" if arguments.action in {"register", "enable-preview-slot", "add-build-storage"} else "worker"
         engine = create_engine_from_settings(load_database_settings(role), purpose="maintenance" if role == "migrator" else "control")
         if arguments.action == "register":
-            if arguments.preview_registration_file is not None:
-                raise ValueError("resource_preview_registration_unexpected")
             with UnitOfWork(engine) as uow:
                 for entry in configuration.registrations:
                     register_pool_in_uow(uow, entry.pool)
@@ -196,9 +197,16 @@ def main():
             with _host_lock():
                 result = enable_preview_slot(engine, configuration, updated)
             print(json.dumps({"status": result}))
+        elif arguments.action == "add-build-storage":
+            if arguments.build_registration_file is None:
+                raise ValueError("resource_build_registration_required")
+            updated = read_registration_file(arguments.build_registration_file, HostConfiguration)
+            from .resource_build_registration import add_build_storage
+
+            with _host_lock():
+                result = add_build_storage(engine, configuration, updated)
+            print(json.dumps({"status": result}))
         else:
-            if arguments.preview_registration_file is not None:
-                raise ValueError("resource_preview_registration_unexpected")
             serve(configuration, ResourceApplication(engine, engine))
         return 0
     except Exception as error:

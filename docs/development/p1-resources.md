@@ -71,6 +71,16 @@ uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_ho
 
 两条均为明确的 root 维护入口，并须与 PID 1 共用挂载视图；不要让普通请求选择文件、命令或宿主目录。host 只开放固定本机 Unix 通道，HTTP 不接收物理回执。Root host 和控制账本的开销属于预先扣除的平台预算。
 
+需要给现有宿主另配专用构建存储时，先停止 ResourceHost 并核对在途执行。按上述方式创建空的受管 r3 卷，然后准备目标登记：保留已有 Runner，追加绑定新卷的一对存储和构建 Runner；池只增加这两个 ID、推进一次容量修订并引用此次容量证据。原宿主、预算、未知上界及历史占账继续有效。
+
+```bash
+uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_host add-build-storage \
+  --registration-file <original-private-host-registration.json> \
+  --build-registration-file <target-private-host-registration.json>
+```
+
+此入口使用 migrator 角色和原宿主锁，比对 Hub 与本地账本，以旧占账、未知上界、新 backing 全额及一个构建组的上限核算可用容量。若提交回执丢失，维持宿主停止，用同一对文件重新核对。登记成功后使用目标文件启动；正式执行仍须经资源准入为新卷全额占账。回环 Runner 通道可在同一 WSL 宿主隔离构建存储，两个执行器仍共享原物理池，证据只适用于同机组合。
+
 工程登记改用 `p1-engineering-registration-r2`，保留原 storage/种子引用，并填写已登记的 `resource_runner_id`、`storage_runner_id`、`storage_owner_reservation_id`。API/worker 沿原工程登记入口加载；构建和环境按稳定身份自动申请、投递并查询，缺少登记或未知旧占用时拒绝启动。旧 r1 日志只承接查询、停止和核对。
 
 复用同一受管 daemon 内容时，活跃、PID 非零或配置了自动重启的容器须属于当前 cgroup；已停止、PID=0 且禁止自动重启的历史容器不占进程额度，其磁盘仍计入原 backing owner。daemon、containerd 及当前组的内核硬限额继续逐次核对。受信任 Runner 读取本机容器库存时，保留 UID 1000 原有的本机附属组配置，切换用户的私有运行方法不得遗漏这些组。
