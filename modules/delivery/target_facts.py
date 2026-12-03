@@ -4,13 +4,13 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import assert_schema_ready, require_maintenance_role
 from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.deployment_tables import delivery_targets, target_observations
+from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.delivery_records import TargetObservation, TargetRegistration
 
@@ -66,6 +66,38 @@ def register_target(uow, project_id, proof):
     current = read_target(uow.connection, project_id, value.target_id, value.installation_id)
     if current != value:
         raise TaskBoundaryError("target_registration_conflict")
+    return digest
+
+
+def replace_unplanned_target_executor(uow, project_id, previous_instance, proof):
+    """Maintenance only: probe the new executor after confirming the old one stopped."""
+    require_transaction(uow.connection)
+    require_maintenance_role(uow.connection)
+    value = _verified(proof, TargetRegistration)
+    connection = uow.connection
+    target = delivery_targets.c
+    identity = (target.project_id == project_id, target.target_id == value.target_id,
+                target.installation_id == value.installation_id)
+    connection.execute(select(target.digest).where(*identity).with_for_update()).scalar_one_or_none()
+    current = read_target(connection, project_id, value.target_id, value.installation_id)
+    if current == value:
+        return delivery_digest(current)
+    if (current.executor_instance != previous_instance or value.executor_instance == previous_instance
+            or current.model_copy(update={"executor_instance": value.executor_instance,
+                                         "generation": current.generation + 1}) != value):
+        raise TaskBoundaryError("target_executor_replacement_mismatch")
+    bindings = environment_bindings.c
+    already_used = select(bindings.binding_id).where(bindings.project_id == project_id,
+        bindings.value_json["target_id"].astext == value.target_id,
+        or_(bindings.environment_revision != 0, bindings.active_operation_id.is_not(None)))
+    plans = deployment_plans.c
+    planned = select(plans.plan_id).where(plans.project_id == project_id,
+        plans.value_json["binding"]["target_id"].astext == value.target_id)
+    if any(connection.execute(select(already_used.exists(), planned.exists())).one()):
+        raise TaskBoundaryError("target_executor_replacement_requires_reconciliation")
+    digest = delivery_digest(value)
+    connection.execute(update(delivery_targets).where(*identity).values(
+        registration_json=value.model_dump(mode="json"), digest=digest))
     return digest
 
 

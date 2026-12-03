@@ -74,7 +74,8 @@ def main():
                     result = {"status": code}
             except RemoteChannelError as error:
                 result = {"status": "waiting_authorization_or_reconciliation", "code": error.code, "action": error.action}
-                keep_polling = keep_polling and error.action == "reconnect"
+                # The Hub rejected this observation before a fresh step could start.
+                keep_polling = keep_polling and (error.action == "reconnect" or error.code == "remote_observation_stale")
             except Exception:
                 result = {"status": "waiting_authorization_or_reconciliation"}
             print(json.dumps(result), flush=True)
