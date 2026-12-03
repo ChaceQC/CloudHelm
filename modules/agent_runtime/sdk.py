@@ -13,7 +13,9 @@ from openai import AsyncOpenAI
 from pydantic import SecretStr
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, capture_run_messages
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, RetryPromptPart, ToolReturnPart, repair_messages
+from pydantic_ai.messages import (
+    ModelMessage, ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart, repair_messages,
+)
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
@@ -125,6 +127,17 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
 
+def tool_call_frontier(message_history: Sequence[ModelMessage]) -> tuple[list[ToolCallPart], set[str]]:
+    returned_ids: set[str] = set()
+    for message in reversed(message_history):
+        if isinstance(message, ModelResponse):
+            return message.tool_calls, returned_ids
+        if isinstance(message, ModelRequest):
+            returned_ids.update(part.tool_call_id for part in message.parts
+                if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id)
+    return [], returned_ids
+
+
 async def run_turn(
     *,
     model_name: str,
@@ -149,19 +162,11 @@ async def run_turn(
     captured: list[ModelMessage] = []
     history_length = len(message_history)
     try:
-        returned_ids: set[str] = set()
-        pending_ids: set[str] = set()
-        for message in reversed(message_history):
-            if isinstance(message, ModelResponse):
-                calls = message.tool_calls
-                call_ids = {call.tool_call_id for call in calls}
-                if len(call_ids) != len(calls):
-                    raise RuntimeFailure("deferred_results_incomplete")
-                pending_ids = call_ids - returned_ids
-                break
-            if isinstance(message, ModelRequest):
-                returned_ids.update(part.tool_call_id for part in message.parts
-                    if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id)
+        calls, returned_ids = tool_call_frontier(message_history)
+        call_ids = {call.tool_call_id for call in calls}
+        if len(call_ids) != len(calls):
+            raise RuntimeFailure("deferred_results_incomplete")
+        pending_ids = call_ids - returned_ids
         if deferred_results is not None:
             result_ids = set(deferred_results.calls) | set(deferred_results.approvals)
             if (not pending_ids or pending_ids != result_ids
@@ -190,7 +195,7 @@ async def run_turn(
                                            DeferredToolRequests])
                 with capture_run_messages() as captured:
                     result = await agent.run(
-                        None if deferred_results is not None else prompt,
+                        prompt,
                         message_history=message_history,
                         deferred_tool_results=deferred_results,
                         model_settings={"max_tokens": max_output_tokens, "parallel_tool_calls": False,

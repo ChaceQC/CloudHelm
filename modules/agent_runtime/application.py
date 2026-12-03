@@ -42,12 +42,12 @@ from .operations import (
     resume_ready_waits_in_uow,
 )
 from .registration import start_run
-from .sdk import RuntimeFailure, TurnOutput, run_turn
+from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 from .workspace_tools import WorkspaceCodeGateway
 from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
-from .workspace_builds import WorkspaceBuildGateway
+from .workspace_builds import WorkspaceBuildGateway, load_interrupted_build_result_in_uow
 from .workspace_checks import WorkspaceCheckGateway
 from .verification import (
     VerificationGateway, resolve_verification_handoff_in_uow, verification_handoff,
@@ -119,19 +119,24 @@ class AgentRuntimeApplication:
             task, _, run, request, _ = current_run(uow, run_id)
             spec = read_context_spec_in_uow(uow, task, run, request)
             deferred_results = load_deferred_results_in_uow(uow, run, request)
-        history_ref = request.runtime_input.committed_history
-        history = []
-        if history_ref.digest != EMPTY_HISTORY:
-            with self.engine.connect() as connection:
-                history_value = connection.scalar(select(agent_histories.c.value_json).where(
+            history_ref = request.runtime_input.committed_history
+            history = []
+            if history_ref.digest != EMPTY_HISTORY:
+                history_value = uow.connection.scalar(select(agent_histories.c.value_json).where(
                     agent_histories.c.history_key == history_ref.digest,
                     agent_histories.c.session_id == request.runtime_input.session_id))
-            if history_value is None:
-                raise TaskBoundaryError("agent_history_not_found")
-            raw = json.dumps(history_value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            if "sha256:" + hashlib.sha256(raw).hexdigest() != history_ref.digest:
-                raise TaskBoundaryError("agent_history_digest_mismatch")
-            history = ModelMessagesTypeAdapter.validate_json(raw)
+                if history_value is None:
+                    raise TaskBoundaryError("agent_history_not_found")
+                raw = json.dumps(history_value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                if "sha256:" + hashlib.sha256(raw).hexdigest() != history_ref.digest:
+                    raise TaskBoundaryError("agent_history_digest_mismatch")
+                history = ModelMessagesTypeAdapter.validate_json(raw)
+            if deferred_results is None:
+                calls, returned_ids = tool_call_frontier(history)
+                if len(calls) == 1 and calls[0].tool_call_id not in returned_ids:
+                    result = load_interrupted_build_result_in_uow(uow, task, run, request, calls[0])
+                    if result is not None:
+                        deferred_results = {calls[0].tool_call_id: result}
         context, prompt, instructions = assemble_context(
             spec, self.source_loader, self.handoff_loader, self.candidate_reader)
 
@@ -235,7 +240,8 @@ class AgentRuntimeApplication:
         failure = None
         try:
             output = await run_turn(model_name=request.policy.model_name, base_url=self.provider.base_url,
-                api_key=self.provider.api_key(), prompt=prompt, message_history=history,
+                api_key=self.provider.api_key(),
+                prompt=prompt if request.runtime_input.deferred_results is None else None, message_history=history,
                 max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
                 max_output_tokens=request.policy.max_output_tokens,
                 admit_request=partial(admission.model_request, read_spec=spec),

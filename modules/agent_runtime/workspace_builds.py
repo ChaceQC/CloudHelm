@@ -1,6 +1,7 @@
 """Agent routes onto the existing candidate freeze and fixed-input build chains."""
 
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ToolFailed
 from sqlalchemy import select
 
 from database.commands import commands, get_by_id
@@ -22,9 +23,10 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildCommandResult, RequestBuildRequest
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p1.workspace_requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
-from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
+from packages.contracts.p2.workspace_builds import BuildRequest, WORKSPACE_BUILD_SCHEMAS
 from .admission import current_run
 from .operations import _digest, _identity, _receipt
+from .tables import agent_runs
 
 
 def _build_receipt(result):
@@ -75,6 +77,36 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
         authorize_current(uow, actor, AuthoritativeResource(
             task["project_id"], "operation", result.operation_id, task_id=task["task_id"]), "operation.query")
     return _build_receipt(result)
+
+
+def load_interrupted_build_result_in_uow(uow, task, run, request, call):
+    if call.tool_name != "dispatch_tool" or "build.request" not in request.context.tool_names:
+        return None
+    arguments = call.args_as_dict()
+    if arguments.get("name") != "build.request":
+        return None
+    incoming = request.runtime_input
+    history_digest = incoming.committed_history.digest
+    origin = uow.connection.execute(select(agent_runs.c.run_id, agent_runs.c.source_command_id).where(
+        agent_runs.c.session_id == incoming.session_id, agent_runs.c.state == "failed",
+        agent_runs.c.start_json["context"]["work_item_id"].astext == request.context.work_item_id,
+        agent_runs.c.start_json["runtime_input"]["committed_history"]["digest"].astext != history_digest,
+        agent_runs.c.result_json["turn"]["history_delta"]["digest"].astext == history_digest,
+        agent_runs.c.result_json["turn"]["reason_code"].astext == "tool_execution_failed",
+    )).one_or_none()
+    if origin is None:
+        return None
+    actor = actor_for_command(uow, run["source_command_id"])
+    if actor.principal != actor_for_command(uow, origin.source_command_id).principal:
+        return None
+    query = BuildRequest.model_validate(arguments.get("arguments"))
+    prefix = "agent-tool-" + _identity(origin.run_id, call.tool_call_id)
+    key = prefix + "-" + _digest(["build.request", query.model_dump(mode="json")])[7:]
+    previous = _previous(uow, actor, task, request, "build.request", query, prefix, key)
+    if previous is not None:
+        return previous
+    # Acceptance and command receipt commit together, before any build execution.
+    return ToolFailed("tool_execution_failed: the previous build request was not accepted")
 
 
 class WorkspaceBuildGateway:
