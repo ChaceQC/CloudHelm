@@ -1,24 +1,280 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { IconAlert, IconCheck, IconLink } from "./components/Icons";
+import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { ACTION_META } from "./lib/status";
 import type { Hub } from "./useHub";
-import { Facts, Status } from "./ui";
 
-export function ConnectionPanel({ hub }: { hub: Hub }) {
-  const [base, setBase] = useState("http://127.0.0.1:19080");
+const RECENT_HUBS_KEY = "cloudhelm-recent-hubs";
+
+function loadRecentHubs(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_HUBS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && /^https?:\/\//i.test(item)).slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentHub(url: string): string[] {
+  const clean = url.trim().replace(/\/+$/, "");
+  const next = [clean, ...loadRecentHubs().filter(item => item !== clean)].slice(0, 5);
+  try { localStorage.setItem(RECENT_HUBS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  return next;
+}
+
+function isLoopbackHttp(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.startsWith("http://127.0.0.1") || trimmed.startsWith("http://[::1]");
+}
+
+export function ConnectionPanel({
+  hub,
+  onConnectedOpenTasks,
+}: {
+  hub: Hub;
+  onConnectedOpenTasks?: () => void;
+}) {
+  const [recentHubs, setRecentHubs] = useState<string[]>(loadRecentHubs);
+  const [base, setBase] = useState(() => recentHubs[0] ?? "http://127.0.0.1:19080");
   const [dev, setDev] = useState(false);
   const [importCredential, setImport] = useState(true);
-  return <section className="connection-grid"><form className="card" onSubmit={e => {
-    e.preventDefault(); void hub.connect(base, importCredential, dev);
-  }}><div className="section-title"><h2>连接 Hub</h2><Status value={hub.connection}/></div>
-    <label>Hub 地址<input type="url" value={base} onChange={e => setBase(e.target.value)} required spellCheck={false}/></label>
-    <label className="check"><input type="checkbox" checked={importCredential} onChange={e => setImport(e.target.checked)}/>从本机文件导入会话凭据</label>
-    <label className="check"><input type="checkbox" checked={dev} onChange={e => setDev(e.target.checked)}/>允许本机 HTTP 开发接口</label>
-    <div className="actions"><button className="primary" disabled={hub.connection === "connecting"}>连接</button>
-      <button type="button" onClick={() => { void hub.disconnect(); }}>断开</button>
-      <button type="button" onClick={() => { void hub.disconnect(true); }}>断开并删除已保存凭据</button></div>
-    <p className="muted">凭据由系统文件选择器读取并保存到 Windows 凭据存储。</p>
-  </form><section className="card"><h2>当前会话</h2>{hub.identity ? <Facts values={{ "用户": hub.identity.display_name,
-    "用户 ID": hub.identity.user_id, "会话": hub.identity.session_id, "有效期": hub.identity.expires_at }}/>
-    : <p className="muted">连接后显示身份与会话期限。</p>}
-    {hub.snapshot && <Facts values={{ "同步流": hub.snapshot.stream_id, "快照游标": hub.snapshot.cursor,
-      "快照时间": hub.snapshot.captured_at, "权限修订": hub.snapshot.project.permission_revision }}/>}</section></section>;
+  const [confirmForget, setConfirmForget] = useState(false);
+
+  const needsLoopbackOptIn = isLoopbackHttp(base) && !dev;
+  const connecting = hub.connection === "connecting";
+
+  const handleConnect = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (needsLoopbackOptIn) return;
+    setRecentHubs(saveRecentHub(base));
+    void hub.connect(base, importCredential, dev);
+  };
+
+  const permissionGroups = useMemo(() => {
+    const actions = hub.snapshot?.available_actions ?? [];
+    const groups = new Map<string, { code: string; label: string }[]>();
+    for (const code of actions) {
+      const meta = ACTION_META[code] ?? { label: code, group: "其他权限" };
+      const list = groups.get(meta.group) ?? [];
+      list.push({ code, label: meta.label });
+      groups.set(meta.group, list);
+    }
+    return [...groups.entries()];
+  }, [hub.snapshot?.available_actions]);
+
+  const formBody = (
+    <form className="ch-form-stack" onSubmit={handleConnect}>
+      <div className="ch-field">
+        <span className="ch-field-label">Hub 根地址</span>
+        <input
+          className="ch-input ch-input-mono"
+          type="url"
+          value={base}
+          onChange={e => setBase(e.target.value)}
+          required
+          spellCheck={false}
+          placeholder="https://hub.example.com 或 http://127.0.0.1:19080"
+        />
+        {recentHubs.length > 0 && (
+          <div className="ch-preset-row">
+            <span className="ch-field-hint">最近地址：</span>
+            {recentHubs.map(url => (
+              <button
+                key={url}
+                type="button"
+                className={`ch-preset-btn ch-mono ${base === url ? "active" : ""}`}
+                onClick={() => setBase(url)}
+              >
+                {url}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {needsLoopbackOptIn && (
+        <Callout
+          tone="warn"
+          title="检测到本机回环 HTTP 联调地址"
+          action={
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setDev(true)}>
+              立即勾选
+            </button>
+          }
+        >
+          普通地址强制使用 HTTPS 与系统 TLS 校验；若连接本机 WSL 回环服务，请主动勾选下方「允许本机 HTTP 开发接口」。
+        </Callout>
+      )}
+
+      <label className="ch-check">
+        <input type="checkbox" checked={importCredential} onChange={e => setImport(e.target.checked)} />
+        <div>
+          <div>从本机文件导入会话凭据</div>
+          <div className="ch-field-hint">通过系统文件选择器读取受控交付凭据并存入 Windows 凭据存储（com.cloudhelm.desktop）；已保存凭据时可取消勾选直接复用。</div>
+        </div>
+      </label>
+
+      <label className="ch-check">
+        <input type="checkbox" checked={dev} onChange={e => setDev(e.target.checked)} />
+        <div>
+          <div>允许本机 HTTP 开发接口（仅 127.0.0.1 / [::1]）</div>
+          <div className="ch-field-hint">仅用于本机 WSL 回环开发联调，不构成正式 TLS 安装验收。</div>
+        </div>
+      </label>
+
+      <div className="ch-btn-group" style={{ paddingTop: 4 }}>
+        <button
+          type="submit"
+          className="ch-btn ch-btn-primary"
+          disabled={connecting || needsLoopbackOptIn}
+          title={needsLoopbackOptIn ? "请先勾选「允许本机 HTTP 开发接口」" : undefined}
+        >
+          <IconLink size={13} />
+          <span>{connecting ? "正在验证凭据与连接…" : hub.identity ? "重新连接 / 切换 Hub" : "连接 Hub"}</span>
+        </button>
+        {hub.identity && (
+          <>
+            <button type="button" className="ch-btn" onClick={() => { void hub.disconnect(false); }}>断开连接</button>
+            <button type="button" className="ch-btn ch-btn-danger" onClick={() => setConfirmForget(true)}>
+              断开并删除本机凭据
+            </button>
+          </>
+        )}
+      </div>
+
+      <p className="ch-field-hint">
+        断开不会取消服务端任务；删除本机凭据仅清除 Windows 凭据存储条目，不等于服务端撤销会话。历史 Hub 列表仅保存地址，绝不保存凭据。
+      </p>
+    </form>
+  );
+
+  // Centered onboarding view when not connected
+  if (!hub.identity) {
+    return (
+      <div className="ch-connect-center">
+        <section className="ch-connect-card">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div className="ch-connect-brand">
+              <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
+              <div>
+                <h1 className="ch-list-title" style={{ fontSize: 16 }}>连接 CloudHelm Hub</h1>
+                <span className="ch-muted">配对协议 p1-hub-api-r4 · 同步协议 p1-sync-r1</span>
+              </div>
+            </div>
+            <StatusBadge value={hub.connection} />
+          </div>
+
+          {formBody}
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ch-single-pane">
+      <div className="ch-section-head">
+        <div>
+          <h1 className="ch-list-title" style={{ fontSize: 16 }}>连接、会话与权限范围</h1>
+          <p className="ch-muted">管理当前 Windows 桌面端的 Hub 连接状态、实时同步流与已获授动作清单。</p>
+        </div>
+        {hub.snapshot && onConnectedOpenTasks && (
+          <button type="button" className="ch-btn ch-btn-primary ch-btn-sm" onClick={onConnectedOpenTasks}>
+            返回任务工作台
+          </button>
+        )}
+      </div>
+
+      <div className="ch-connect-grid">
+        <section className="ch-card">
+          <div className="ch-section-head">
+            <h2 className="ch-section-title">Hub 连接设置</h2>
+            <StatusBadge value={hub.connection} />
+          </div>
+          {formBody}
+        </section>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section className="ch-card">
+            <div className="ch-section-head">
+              <h2 className="ch-section-title">当前已验证会话</h2>
+              <span className="ch-code-tag">p1-hub-api-r4</span>
+            </div>
+            <KeyValueGrid
+              items={[
+                { label: "用户名称", value: <strong>{hub.identity.display_name}</strong> },
+                { label: "用户 ID", value: <IdChip value={hub.identity.user_id} /> },
+                { label: "会话 ID", value: <IdChip value={hub.identity.session_id} /> },
+                { label: "会话有效期", value: <TimeText value={hub.identity.expires_at} mode="countdown" /> },
+                ...(hub.snapshot ? [
+                  { label: "当前项目", value: <strong>{hub.snapshot.project.name}</strong> },
+                  { label: "权限修订", value: `r${hub.snapshot.project.permission_revision}` },
+                  { label: "同步流", value: <IdChip value={hub.snapshot.stream_id} /> },
+                  { label: "快照游标", value: <span className="ch-mono">#{hub.snapshot.cursor}</span> },
+                  { label: "最近快照时间", value: <TimeText value={hub.snapshot.captured_at} /> },
+                ] : []),
+              ]}
+            />
+          </section>
+
+          <section className="ch-card">
+            <div className="ch-section-head">
+              <h2 className="ch-section-title">
+                <IconCheck size={15} style={{ color: "var(--success-fg)" }} />
+                <span>当前项目已获授权限 ({hub.snapshot?.available_actions.length ?? 0})</span>
+              </h2>
+              <span className="ch-muted">按钮启用状态依此投影，每次命令仍由服务端重验</span>
+            </div>
+
+            {!hub.snapshot ? (
+              <p className="ch-muted">尚未加载项目快照，请先在顶部选择或按 ID 打开项目。</p>
+            ) : permissionGroups.length === 0 ? (
+              <Callout tone="warn" title="当前项目无任何已授动作">
+                请联系项目管理员核对当前账户的角色绑定与委托上限。
+              </Callout>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {permissionGroups.map(([group, perms]) => (
+                  <div key={group} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)" }}>{group}</span>
+                    <div className="ch-perm-grid">
+                      {perms.map(p => (
+                        <div className="ch-perm-item" key={p.code}>
+                          <span className="ch-perm-name">{p.label}</span>
+                          <span className="ch-perm-code">{p.code}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmForget}
+        title="断开并删除本机保存的会话凭据？"
+        confirmLabel="确认断开并删除"
+        description={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>将断开当前 Hub 连接，并从 Windows 凭据存储（com.cloudhelm.desktop）移除该 Hub 对应的已保存凭据条目。</p>
+            <p className="ch-muted" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <IconAlert size={13} />
+              <span>注意：此操作不会撤销服务端会话，也不会取消正在进行的服务端任务。下次连接需重新导入凭据文件。</span>
+            </p>
+          </div>
+        }
+        onCancel={() => setConfirmForget(false)}
+        onConfirm={() => {
+          setConfirmForget(false);
+          void hub.disconnect(true);
+        }}
+      />
+    </div>
+  );
 }

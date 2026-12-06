@@ -2,12 +2,108 @@ export type Json = Record<string, unknown>;
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
 export interface Project { project_id: string; name: string; revision: number; permission_revision: number; policy_revision: number }
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
+export interface WorkItem {
+  work_item_id: string; revision: number; state: string; required: boolean;
+  goal: string; blocked_reason: string | null; accepted_input_set_ref: EngineeringRef | null;
+}
 export interface Task {
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
   declaration: { title: string; goal: string; budget: { amount: string; currency: string } };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
-  work_items: { work_item_id: string; state: string; goal: string }[];
+  work_items: WorkItem[];
+}
+export interface PrincipalRef { kind: string; subject_id: string }
+export interface HumanTestCompletionFact {
+  policy_ref: EngineeringRef; is_completion_gate: boolean; policy_current: boolean; skip_allowed: boolean;
+  session_id: string | null; conclusion: "passed" | "changes_requested" | "skipped" | null;
+  concluded_by: PrincipalRef | null; concluded_at_utc: string | null;
+  conclusion_evidence_ref: EngineeringRef | null; authorized_human_conclusion: boolean;
+  applicable_to_final_input: boolean; skip_reason: string | null;
+}
+export interface TaskCompletionReport {
+  report_id: string; task_id: string; committed_version: number; committed_control_revision: number;
+  committed_at_utc: string; completion_command: Json;
+  basis: {
+    requirement_ref: EngineeringRef; acceptance_assets_ref: EngineeringRef;
+    final_candidate_ref: EngineeringRef; integrated_source_ref: EngineeringRef;
+    input_set_ref: EngineeringRef; input_validity_revision: number;
+    required_check_ids: string[]; required_evidence_refs: EngineeringRef[];
+    human_test: HumanTestCompletionFact;
+  };
+}
+export interface VerificationPhase {
+  phase_id: string; project_id: string; task_id: string; candidate_id: string; round_id: string;
+  phase: "baseline" | "seed" | "verify-persisted" | "not-ready";
+  setup_evidence_ref: EngineeringRef; asset_bundle_digest: string;
+  passed_check_ids: string[]; failed_check_ids: string[]; integrity_errors: string[];
+  exit_code: number | null; output_digest: string | null; observed_at: string;
+}
+export interface VerificationReport {
+  schema_revision: string; report_id: string; project_id: string; task_id: string;
+  candidate_id: string; build_operation_id: string; round_id: string;
+  source_input_set_ref: EngineeringRef; source_ref: EngineeringRef;
+  input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+  control_revision: number; input_validity_revision: number;
+  acceptance_assets_ref: EngineeringRef; asset_bundle_digest: string;
+  expected_check_ids: string[]; passed_check_ids: string[]; failed_check_ids: string[];
+  missing_check_ids: string[]; integrity_errors: string[];
+  phases: VerificationPhase[];
+  evidence: {
+    evidence_id: string; subject_ref: EngineeringRef; input_set_ref: EngineeringRef;
+    method_ref: EngineeringRef; environment_ref: EngineeringRef;
+    result: "passed" | "failed" | "unknown" | "not_run";
+    observed_at: string; support_scope: string[];
+  };
+}
+export interface VerificationView {
+  report: VerificationReport; evidence_ref: EngineeringRef;
+  applicability: "valid" | "needs_review"; usable: boolean; reason_code: string;
+}
+export interface FixedCandidateView {
+  record: {
+    schema_revision: string; candidate_id: string; command_id: string;
+    project_id: string; task_id: string; task_version: number;
+    control_revision: number; input_validity_revision: number;
+    source_input_set_ref: EngineeringRef; build_operation_id: string;
+    input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+    environment_ref: EngineeringRef;
+    evidence: { scope: string; evidence_ref: EngineeringRef; subject_ref: EngineeringRef }[];
+    created_at: string;
+  };
+  applicability: { applicability: string; reason_code?: string; evidence_id?: string; [key: string]: unknown }[];
+}
+export interface CandidateSnapshot {
+  candidate_id: string; workspace_id: string; task_id: string; work_item_id: string;
+  candidate_commit: string; base_commit: string; freeze_operation_id: string;
+  binding: {
+    workspace_id: string; project_id: string; task_id: string; work_item_id: string;
+    source_id: string; source_revision: string; workspace_revision: number; write_generation: number;
+  };
+  [key: string]: unknown;
+}
+export interface MergeQueueEntry {
+  entry_id: string; command_id: string; project_id: string; task_id: string;
+  version: number; control_revision: number; input_validity_revision: number;
+  source_input_set_ref: EngineeringRef; source: Json; candidate: CandidateSnapshot;
+  state: "queued" | "preparing" | "awaiting_evidence" | "applying" | "merged" | "conflict" | "withdrawn";
+  attempt_id: string; review_id: string | null; verification_report_id: string | null;
+  apply_command_id: string | null; created_at: string;
+}
+export interface IntegrationAttempt {
+  attempt_id: string; entry_id: string; project_id: string; task_id: string;
+  base_commit: string; candidate_commit: string; state: "prepared" | "conflict";
+  snapshot: CandidateSnapshot | null; conflict_paths: string[];
+  conflict_paths_truncated: boolean; reason_code: string | null;
+}
+export interface IntegrationReview {
+  review_id: string; entry_id: string; attempt_id: string; integrated_commit: string;
+  input_set_ref: EngineeringRef; verification_report_id: string;
+  conclusion: "approved" | "changes_requested"; reason: string;
+  reviewed_by: PrincipalRef; authorization_decision_id: string; reviewed_at: string;
+}
+export interface MergeQueueView {
+  entry: MergeQueueEntry; attempt: IntegrationAttempt | null; review: IntegrationReview | null;
 }
 export interface AgentDiff {
   workspace_id: string | null; work_item_id: string; truncated: boolean;
@@ -45,8 +141,8 @@ export interface HumanTestEnvironment {
 }
 export interface DeliveryObject {
   kind: "release" | "configuration" | "environment" | "plan"; object_id: string; digest: string;
-  revision: number; release_id: string | null; config_revision_id: string | null;
-  target_id: string | null; operation_id: string | null; approved: boolean;
+  revision: number; binding_id?: string | null; release_id: string | null; config_revision_id: string | null;
+  target_id: string | null; operation_id: string | null; approved: boolean; status?: string | null;
 }
 export interface Snapshot {
   schema_revision: "p1-sync-r1"; stream_id: string; cursor: number; captured_at: string;
@@ -61,8 +157,9 @@ export interface HubRequest { method: "GET" | "POST"; route: string; body?: Json
 export interface PendingCommand extends HubRequest { generation: string }
 export interface Connected { identity: Identity; generation: string }
 export interface CommandReceipt { command_id: string; idempotency_key: string; status: number; result: Json }
+export interface CommandRejection { idempotency_key: string; status: number; code: string; result: Json }
 export interface HttpReply { status: number; body: Json; receipt: null }
-export type Reply = HttpReply | { receipt: CommandReceipt };
+export type Reply = HttpReply | { receipt: CommandReceipt } | { rejection: CommandRejection };
 export interface SyncEvent {
   cursor: number; event_id: string; project_id: string; aggregate_kind: string;
   aggregate_id: string; aggregate_version: number; event_type: string; schema_version: string;
@@ -70,3 +167,216 @@ export interface SyncEvent {
 export interface Batch { schema_revision: string; stream_id: string; cursor: number; events: SyncEvent[] }
 export interface SyncNotice { subscription_id: string; kind: string; data: Batch | null }
 export type Connection = "disconnected" | "connecting" | "syncing" | "live" | "offline" | "revoked" | "incompatible";
+
+export type ApiProtocol = "openai_responses" | "openai_chat_completions";
+export type ModelAuthMode = "secret_store" | "none";
+export type PricingBasis = "custom" | "official_snapshot" | "free" | "unpriced";
+export type BudgetCurrency = "USD" | "CNY";
+export type ResponseModelMatch = "exact" | "prefix" | "any";
+export type MissingCachePolicy = "strict" | "flat_input_rate";
+
+export interface ModelRateTier {
+  input_rate: string;
+  output_rate: string;
+  cached_input_rate: string | null;
+  cache_write_rate: string | null;
+}
+
+export interface CustomModelPricing {
+  basis: PricingBasis;
+  currency: BudgetCurrency;
+  token_unit: number;
+  short: ModelRateTier | null;
+  long_context_threshold_tokens: number | null;
+  long: ModelRateTier | null;
+  missing_cache_policy: MissingCachePolicy;
+  service_tier_multipliers: Record<string, string>;
+}
+
+export interface CustomModelSpec {
+  model_id: string;
+  display_name: string | null;
+  context_window_tokens: number;
+  max_output_tokens: number;
+  response_model_match: ResponseModelMatch;
+  default_reasoning_effort: ReasoningEffort | null;
+  default_service_tier: string | null;
+  pricing: CustomModelPricing;
+}
+
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface ModelRequestOptions {
+  send_openai_store: boolean | null;
+  service_tier: string | null;
+  reasoning_effort: ReasoningEffort | null;
+  temperature: number | null;
+  extra_headers: Record<string, string>;
+}
+
+export interface ModelConfigView {
+  config_id: string;
+  revision: number;
+  scope_kind: "global" | "project";
+  project_id: string | null;
+  display_name: string;
+  api_protocol: ApiProtocol;
+  base_url: string;
+  auth_mode: ModelAuthMode;
+  has_secret: boolean;
+  secret_version_id: string | null;
+  key_hint: string | null;
+  request_options: ModelRequestOptions;
+  models: CustomModelSpec[];
+  default_model_name: string;
+  price_revision: string;
+  enabled: boolean;
+  is_scope_default: boolean;
+  is_effective_default: boolean;
+  created_at: string;
+}
+
+export interface EffectiveModelSelection {
+  config_id: string;
+  revision: number;
+  scope_kind: "global" | "project";
+  project_id: string | null;
+  model_name: string;
+  reason: "project_explicit_default" | "project_latest_enabled" | "global_explicit_default"
+    | "global_latest_enabled";
+}
+
+export interface ModelConfigCatalogView {
+  schema_revision: "p2-model-config-r2";
+  project_id: string | null;
+  can_manage_global: boolean;
+  can_manage_project: boolean;
+  secret_store_ready: boolean;
+  project_configs: ModelConfigView[];
+  global_configs: ModelConfigView[];
+  effective_default: EffectiveModelSelection | null;
+  official_presets: CustomModelSpec[];
+}
+
+export interface ModelSecretReceipt {
+  secret_version_id: string;
+  scope_kind: "global" | "project";
+  project_id: string | null;
+  config_id: string;
+  key_hint: string;
+  status: "active" | "revoked";
+  created_at: string;
+}
+
+export interface ModelConfigTestResult {
+  ok: boolean;
+  code: string;
+  http_status: number | null;
+  latency_ms: number;
+  api_protocol: ApiProtocol;
+  model_found: boolean | null;
+  discovered_model_count: number | null;
+  resolved_model: string | null;
+  observed_service_tier: string | null;
+  message: string;
+}
+
+export interface ReworkIssueView {
+  issue_id: string;
+  task_id: string;
+  work_item_id: string;
+  owner_session_id: string | null;
+  source_kind: "review" | "verification" | "human_test";
+  source_id: string;
+  candidate_id: string;
+  candidate_commit: string;
+  title: string;
+  reason: string;
+  severity: "blocking" | "advisory";
+  path: string | null;
+  line: number | null;
+  check_ids: string[];
+  previous_issue_ids: string[];
+  state: "open" | "needs_review" | "resolved";
+  resolution: Json | null;
+}
+
+export interface TaskReworkView {
+  task_id: string;
+  issues: ReworkIssueView[];
+}
+
+export interface WorkspaceBindingView {
+  workspace_id: string;
+  project_id: string;
+  task_id: string;
+  work_item_id: string;
+  owner_user_id: string;
+  source_id: string;
+  source_revision: number;
+  base_commit: string;
+  workspace_revision: number;
+  write_generation: number;
+}
+
+export interface WorkspaceView {
+  workspace: {
+    schema_revision: string;
+    binding: WorkspaceBindingView;
+    binding_digest: string;
+    files: {
+      binding: WorkspaceBindingView;
+      operation_id: string;
+      storage_id: string;
+      manifest_digest: string;
+      file_count: number;
+      total_bytes: number;
+    } | null;
+    files_digest: string | null;
+    created_by_command_id: string;
+    authorization_decision_id: string;
+    created_at: string;
+  };
+  task_version: number;
+  control_revision: number;
+  input_validity_revision: number;
+  work_item_revision: number;
+  work_item_state: string;
+  pending_operation_ids: string[];
+}
+
+export interface WorkspaceHandoffRecord {
+  handoff_id: string;
+  workspace_id: string;
+  task_id: string;
+  human_user_id: string;
+  reason: string;
+  state: "handoff_pending" | "human_owned" | "return_pending" | "agent_owned";
+  baseline?: { snapshot?: Json } | null;
+  returned?: { snapshot?: Json } | null;
+  changes: Array<{ path: string; kind: "added" | "modified" | "deleted" }>;
+  created_at: string;
+}
+
+export interface DevelopmentEnvironmentView {
+  environment_id: string;
+  workspace_id: string;
+  binding: WorkspaceBindingView;
+  environment_revision: number;
+  state: "preparing" | "ready" | "suspended" | "failed" | "disposed";
+  pending_operation_ids: string[];
+  latest_observation: {
+    environment_id: string;
+    operation_id: string;
+    state: "preparing" | "ready" | "suspended" | "failed" | "disposed";
+    source_manifest_digest: string;
+    migration_revision: string;
+    data_revision: string;
+    data_generation: number;
+    failure_code: string | null;
+    runtime_fact?: { status: string; process_id: string | null } | null;
+    health_probe?: { outcome: string; path: string } | null;
+    ready_probe?: { outcome: string; path: string; observed_migration_revision: string | null } | null;
+    stop_fact?: { outcome: string } | null;
+  } | null;
+}

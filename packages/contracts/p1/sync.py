@@ -7,6 +7,7 @@ from pydantic import Field
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.identity_contracts import Action
+from packages.contracts.p1.delivery_records import DeploymentStatus
 from packages.contracts.p1.identity_contracts import ProjectView
 from packages.contracts.p1.task_results import TaskView
 
@@ -18,11 +19,13 @@ class SyncObject(Contract):
     object_id: Identifier
     digest: Digest
     revision: Revision = 0
+    binding_id: Identifier | None = None
     release_id: Identifier | None = None
     target_id: Identifier | None = None
     config_revision_id: Identifier | None = None
     operation_id: Identifier | None = None
     approved: bool = False
+    status: DeploymentStatus | None = None
 
 
 class SyncSnapshot(Contract):

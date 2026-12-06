@@ -24,7 +24,7 @@ class WorkspaceCheckGateway:
 
     def query(self, run_id, arguments):
         try:
-            query = WorkspaceCheck.model_validate(arguments)
+            query = arguments if isinstance(arguments, WorkspaceCheck) else WorkspaceCheck.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         try:

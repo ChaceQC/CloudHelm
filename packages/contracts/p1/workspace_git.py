@@ -192,6 +192,7 @@ class WorkspaceMutationSpec(WorkspaceReadSpec):
     expected_file: WorkspaceFile | None
     content: bytes | None = Field(default=None, strict=True, max_length=MAX_FILE_BYTES, exclude=True, repr=False)
     mode: Literal["100644", "100755"] | None = None
+    create_parents: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("path")
     @classmethod
@@ -203,7 +204,7 @@ class WorkspaceMutationSpec(WorkspaceReadSpec):
         if self.expected_file is not None and self.expected_file.path != self.path:
             raise ValueError("workspace_file_path_mismatch")
         if self.action == "delete":
-            if self.expected_file is None or self.content is not None or self.mode is not None:
+            if self.expected_file is None or self.content is not None or self.mode is not None or self.create_parents:
                 raise ValueError("workspace_delete_invalid")
         elif self.content is None or self.replacement == self.expected_file:
             raise ValueError("workspace_write_invalid_or_unchanged")
@@ -219,13 +220,16 @@ class WorkspaceMutationSpec(WorkspaceReadSpec):
 
 
 def workspace_mutation_digest(spec: WorkspaceMutationSpec) -> str:
-    return content_digest(rfc8785.dumps({
+    payload = {
         "schema_revision": "p1-workspace-file-operation-r1", "binding": spec.binding.model_dump(mode="json"),
         "materialization_operation_id": spec.materialization_operation_id, "action": spec.action, "path": spec.path,
         "expected_manifest_digest": spec.expected_manifest_digest,
         "expected_file": spec.expected_file.model_dump() if spec.expected_file else None,
         "replacement": spec.replacement.model_dump() if spec.replacement else None,
-    }))
+    }
+    if spec.create_parents:
+        payload["create_parents"] = True
+    return content_digest(rfc8785.dumps(payload))
 
 
 class WorkspaceChange(Contract):

@@ -15,6 +15,7 @@ from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
+from modules.workspaces.development_tables import workspace_development_environments as development_environments
 from modules.workspaces.operations import REQUEST_SCHEMAS, read_workspace_row
 from modules.workspaces.queries import query_workspace_operation_in_uow, read_physical_candidate_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -80,10 +81,16 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
 
 
 def load_interrupted_build_result_in_uow(uow, task, run, request, call):
-    if call.tool_name != "dispatch_tool" or "build.request" not in request.context.tool_names:
+    if "build.request" not in request.context.tool_names:
         return None
     arguments = call.args_as_dict()
-    if arguments.get("name") != "build.request":
+    if call.tool_name == "dispatch_tool":
+        if arguments.get("name") != "build.request":
+            return None
+        raw_query = arguments.get("arguments")
+    elif call.tool_name == "build_request":
+        raw_query = arguments.get("arguments", arguments)
+    else:
         return None
     incoming = request.runtime_input
     history_digest = incoming.committed_history.digest
@@ -99,7 +106,7 @@ def load_interrupted_build_result_in_uow(uow, task, run, request, call):
     actor = actor_for_command(uow, run["source_command_id"])
     if actor.principal != actor_for_command(uow, origin.source_command_id).principal:
         return None
-    query = BuildRequest.model_validate(arguments.get("arguments"))
+    query = BuildRequest.model_validate(raw_query)
     prefix = "agent-tool-" + _identity(origin.run_id, call.tool_call_id)
     key = prefix + "-" + _digest(["build.request", query.model_dump(mode="json")])[7:]
     previous = _previous(uow, actor, task, request, "build.request", query, prefix, key)
@@ -115,8 +122,9 @@ class WorkspaceBuildGateway:
         self.definition_loader, self.result_reader = definition_loader, result_reader
 
     def submit(self, run_id, tool_call_id, name, arguments):
+        schema = WORKSPACE_BUILD_SCHEMAS[name]
         try:
-            query = WORKSPACE_BUILD_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         try:
@@ -141,6 +149,13 @@ class WorkspaceBuildGateway:
                             or binding.project_id != task["project_id"] or binding.task_id != task["task_id"]
                             or binding.work_item_id != request.context.work_item_id):
                         raise TaskBoundaryError("agent_workspace_candidate_not_found", status_code=404)
+                    if previous is None:
+                        active_env = uow.connection.scalar(select(development_environments.c.environment_id).where(
+                            development_environments.c.workspace_id == query.workspace_id,
+                            development_environments.c.state != "disposed",
+                        ).limit(1))
+                        if active_env is not None:
+                            raise TaskBoundaryError("workspace_development_environment_must_be_disposed_before_build")
                 if previous is not None:
                     return previous
                 if name == "workspace.submit_candidate":
@@ -178,8 +193,9 @@ class WorkspaceBuildGateway:
             return {"status": "rejected", "code": error.code}
 
     def query(self, run_id, name, arguments):
+        schema = WORKSPACE_BUILD_SCHEMAS[name]
         try:
-            query = WORKSPACE_BUILD_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         try:

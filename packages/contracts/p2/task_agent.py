@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, field_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
@@ -10,6 +10,9 @@ from packages.contracts.p0.task_control_contracts import TaskState
 from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal, StartTaskRequest
 from packages.contracts.p1.task_results import WorkItemState
 
+from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
+from .model_usage import SafeIdentifier
+from .verification_agent import VerificationSetup
 from .work_item_capabilities import WorkItemCapabilities
 
 
@@ -26,9 +29,111 @@ class StartTaskAgentRequest(StartTaskRequest):
     work_item_id: Identifier
     session_id: Identifier | None = None
     expected_session_version: Revision = 0
+    model_config_id: SafeIdentifier | None = None
+    model_name: SafeIdentifier | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    service_tier: ServiceTier | None = None
     max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
-    max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=128000)
+    max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=1_000_000)
     per_request_cost_upper_bound: BudgetAmount | None = None
+    human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = Field(
+        default=None,
+        description="Optional human decision or follow-up guidance delivered to this Run as data only.",
+    )
+
+    @field_validator("human_message")
+    @classmethod
+    def check_human_message(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("agent_human_message_empty")
+        if "\x00" in trimmed:
+            raise ValueError("agent_human_message_invalid")
+        return trimmed
+
+
+class CancelAgentRunRequest(StartTaskRequest):
+    """Cancel one queued or running Agent Run without cancelling the owning Task."""
+
+    reason: Annotated[str, Field(strict=True, min_length=1, max_length=256)] | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def check_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed or "\x00" in trimmed:
+            raise ValueError("agent_cancel_reason_invalid")
+        return trimmed
+
+
+class CancelAgentRunResult(Contract):
+    command_id: Identifier
+    task_id: Identifier
+    session_id: Identifier | None = None
+    run_id: Identifier
+    code: Identifier
+    state: Literal["interrupted", "rejected"]
+
+
+class StartReviewAgentRequest(StartTaskRequest):
+    """Start or continue a read-only Reviewer Agent Session bound to a fixed candidate."""
+
+    work_item_id: Identifier
+    candidate_id: Identifier
+    verification_report_id: Identifier | None = None
+    session_id: Identifier | None = None
+    expected_session_version: Revision = 0
+    model_config_id: SafeIdentifier | None = None
+    model_name: SafeIdentifier | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    service_tier: ServiceTier | None = None
+    max_duration_seconds: int = Field(default=180, strict=True, ge=1, le=86400)
+    max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
+    per_request_cost_upper_bound: BudgetAmount | None = None
+    human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
+
+    @field_validator("human_message")
+    @classmethod
+    def check_human_message(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed or "\x00" in trimmed:
+            raise ValueError("agent_human_message_invalid")
+        return trimmed
+
+
+class StartVerificationAgentRequest(StartTaskRequest):
+    """Start or continue a Verifier Agent Session bound to a fixed candidate and controlled round."""
+
+    work_item_id: Identifier
+    candidate_id: Identifier
+    round_id: Identifier
+    setup: VerificationSetup | None = None
+    session_id: Identifier | None = None
+    expected_session_version: Revision = 0
+    model_config_id: SafeIdentifier | None = None
+    model_name: SafeIdentifier | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    service_tier: ServiceTier | None = None
+    max_duration_seconds: int = Field(default=300, strict=True, ge=1, le=86400)
+    max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
+    per_request_cost_upper_bound: BudgetAmount | None = None
+    human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
+
+    @field_validator("human_message")
+    @classmethod
+    def check_human_message(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed or "\x00" in trimmed:
+            raise ValueError("agent_human_message_invalid")
+        return trimmed
 
 
 class TaskAgentCommandResult(Contract):
@@ -60,9 +165,17 @@ class TaskAgentWorkItemSummary(Contract):
 
 
 class TaskAgentPolicySummary(Contract):
-    """Public limits from the latest Run policy, without model configuration."""
+    """Public limits and non-secret model binding from the latest Run policy."""
 
     role: Literal["coordinator", "developer", "verifier", "reviewer", "operator"]
+    model_config_id: Identifier
+    model_config_revision: Identifier
+    model_name: SafeIdentifier
+    api_protocol: ApiProtocol
+    pricing_basis: PricingBasis
+    pricing_currency: BudgetCurrency | None
+    reasoning_effort: ReasoningEffort | None
+    service_tier: ServiceTier | None
     max_duration_seconds: int = Field(strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
     per_request_cost_upper_bound: TaskAgentAmount
@@ -78,8 +191,11 @@ class TaskAgentRunSummary(Contract):
     created_at: UtcTimestamp
     started_at: UtcTimestamp | None
     deadline_at: UtcTimestamp | None
-    tool_protocol_revision: Literal["dispatch-r1", "named-r1", "named-r2"]
+    tool_protocol_revision: Literal[
+        "dispatch-r1", "named-r1", "named-r2", "named-r3", "named-review-r1", "named-verify-r1",
+    ]
     reason_code: Identifier | None
+    handoff_summary: Annotated[str, Field(max_length=280)] | None = None
 
 
 class TaskAgentSessionSummary(Contract):
@@ -149,12 +265,36 @@ class TaskAgentRequestSummary(Contract):
     state: Literal["observed", "unknown"] = Field(
         description="Whether a supplier observation exists; calculated cost may still be unknown.",
     )
+    service_tier: ServiceTier | None
     reserved_cost: TaskAgentAmount
     calculated_cost: TaskAgentAmount | None
     billed_amount: TaskAgentAmount | None
     billed_currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None
     observation_revision: Annotated[Revision, Field(ge=1)] | None
     reconciliation_evidence_ref: Identifier | None
+
+
+class TaskAgentHandoffFinding(Contract):
+    severity: Literal["blocking", "advisory"]
+    path: Annotated[str, Field(min_length=1, max_length=512)]
+    line: int = Field(strict=True, ge=1)
+    title: Annotated[str, Field(min_length=1, max_length=160)]
+    reason: Annotated[str, Field(min_length=1, max_length=1024)]
+
+
+class TaskAgentHandoffSummary(Contract):
+    """Bounded, redacted projection of the Run's structured handoff for human review."""
+
+    reason: Identifier
+    summary: Annotated[str, Field(min_length=1, max_length=2048)]
+    next_action: Annotated[str, Field(min_length=1, max_length=1024)]
+    candidate_operation_id: Identifier | None = None
+    report_id: Identifier | None = None
+    tool_calls: int | None = Field(default=None, strict=True, ge=0)
+    repeated_feedback_calls: int | None = Field(default=None, strict=True, ge=0)
+    max_no_progress_calls: int | None = Field(default=None, strict=True, ge=1)
+    findings: tuple[TaskAgentHandoffFinding, ...] = Field(default=(), max_length=32)
+    uncovered: tuple[Annotated[str, Field(max_length=256)], ...] = Field(default=(), max_length=16)
 
 
 class TaskAgentRunDetail(TaskAgentRunSummary):
@@ -172,4 +312,16 @@ class TaskAgentRunDetail(TaskAgentRunSummary):
         max_length=8, description="Registered delivery references from the Run's turn result.",
     )
     verification_report_id: Identifier | None
+    handoff: TaskAgentHandoffSummary | None = None
     truncated: bool
+
+
+class AgentRunEventPayload(Contract):
+    """Metadata-only public event payload for one Agent Run transition."""
+
+    run_id: Identifier
+    session_id: Identifier
+    task_id: Identifier
+    state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
+    outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None = None
+    reason_code: Identifier | None = None

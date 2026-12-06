@@ -1,84 +1,493 @@
+import { useMemo } from "react";
 import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
-import { Facts, Status } from "./ui";
+import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
+import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { serviceTierLabel } from "./lib/modelOptions";
+import type { AppNavigation } from "./lib/navigation";
+import { buildOperationJump } from "./lib/navigation";
+import { explainCode, RUN_OUTCOME_LABELS } from "./lib/status";
 
-const reference = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${ref.object_id} · 修订 ${ref.revision}`;
+const formatRef = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${ref.object_id} (r${ref.revision})`;
 const gateLabels = { none: "非门槛", start: "启动门槛", completion: "Task 完成门槛" };
 const toolLabels = { call: "调用", return: "返回", retry: "重试" };
 const unknownAmount = "unknown · 待核对";
 
-export function AgentWorkItemFacts({ item }: { item: AgentSummary["work_items"][number] }) {
-  const capabilities = item.capabilities;
+export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][number] }) {
+  const { capabilities } = item;
   const entries = [
-    ["managed_source", "受管源码"], ["build", "参照构建支持"],
-    ["formal_preview", "正式预览"], ["human_test", "人测"],
+    ["managed_source", "受管源码", "可用"],
+    ["build", "参照构建支持", "已登记"],
+    ["formal_preview", "正式预览", "可用"],
+    ["human_test", "人工测试", "可用"],
   ] as const;
-  return <details className="json">
-    <summary>{item.goal} · {item.state}</summary>
-    <Facts values={{ "工作项": item.work_item_id, "工作项修订": item.revision, "必需": item.required ? "是" : "否",
-      "所属 Session": item.owner_session_id, "阻塞原因": item.blocked_reason,
-      "允许跳过人测": capabilities.human_test_skip_allowed == null ? null : capabilities.human_test_skip_allowed ? "是" : "否" }}/>
-    {entries.map(([key, label]) => {
-      const capability = capabilities[key];
-      const availableLabel = key === "build" ? "已登记" : "可用";
-      const mutablePaths = key === "build" ? capabilities.build_candidate_mutable_paths : undefined;
-      return <div key={key}>
-        <strong>{label} · {capability.available ? availableLabel : "不可用"}</strong>
-        <Facts values={{ "原因": capability.reason, "适用规则": gateLabels[capability.gate_phase ?? "none"],
-          ...(capability.evidence_refs?.length && { "登记证据": capability.evidence_refs.map(reference).join("；") }),
-          ...(capability.runner_evidence_ref && { "Runner 能力证据": capability.runner_evidence_ref }),
-          ...(capability.policy_ref && { "策略": reference(capability.policy_ref) }) }}/>
-        {!!mutablePaths?.length && <>
-          <p className="muted">在前后端构建源码中，候选只可修改下列既有文件的内容。候选能否进入构建以预检为准。</p>
-          <ul>{mutablePaths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
-        </>}
-      </div>;
-    })}
-    {!!capabilities.prerequisites.length && <><h5>声明的前置证据</h5>
-      {capabilities.prerequisites.map(item => <Facts key={`${reference(item.subject_ref)}:${reference(item.evidence_ref)}`}
-        values={{ "依赖": reference(item.subject_ref), "所需证据": reference(item.evidence_ref) }}/>)}</>}
-  </details>;
+
+  const mutablePaths = capabilities.build_candidate_mutable_paths ?? [];
+  const declaredSuites = capabilities.declared_test_suites ?? [];
+  const declaredLints = capabilities.declared_lint_targets ?? [];
+  const hasDescriptorMeta = Boolean(
+    capabilities.project_descriptor_kind || declaredSuites.length > 0 || declaredLints.length > 0,
+  );
+  const hasEvidence = capabilities.prerequisites.length > 0
+    || entries.some(([k]) => {
+      const c = capabilities[k];
+      return !!c.evidence_refs?.length || !!c.runner_evidence_ref || !!c.policy_ref;
+    });
+
+  return (
+    <div className="ch-card-subtle">
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 13 }}>{item.goal}</strong>
+            <StatusBadge value={item.state} />
+            {item.required && <span className="ch-code-tag">必需工作项</span>}
+            {capabilities.project_descriptor_kind && (
+              <span className="ch-code-tag">工程描述：{capabilities.project_descriptor_kind}</span>
+            )}
+            {capabilities.human_test_skip_allowed != null && (
+              <span className="ch-code-tag">
+                人测跳过：{capabilities.human_test_skip_allowed ? "允许" : "不允许"}
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <IdChip value={item.work_item_id} label="工作项" />
+            <span className="ch-muted">r{item.revision}</span>
+            {item.owner_session_id && <IdChip value={item.owner_session_id} label="所属 Session" />}
+          </div>
+        </div>
+      </div>
+
+      {hasDescriptorMeta && (declaredSuites.length > 0 || declaredLints.length > 0) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 12 }}>
+          {declaredSuites.length > 0 && (
+            <>
+              <span className="ch-muted">声明测试套件：</span>
+              {declaredSuites.map(suite => <span className="ch-code-inline" key={`suite:${suite}`}>{suite}</span>)}
+            </>
+          )}
+          {declaredLints.length > 0 && (
+            <>
+              <span className="ch-muted" style={{ marginLeft: declaredSuites.length > 0 ? 6 : 0 }}>Lint 目标：</span>
+              {declaredLints.map(target => <span className="ch-code-inline" key={`lint:${target}`}>{target}</span>)}
+            </>
+          )}
+        </div>
+      )}
+
+      {item.blocked_reason && (
+        <Callout tone="warn" title={`阻塞原因：${explainCode(item.blocked_reason).title}`}>
+          {explainCode(item.blocked_reason).title !== item.blocked_reason && (
+            <span className="ch-code-tag">{item.blocked_reason}</span>
+          )}
+        </Callout>
+      )}
+
+      {/* 4-column Capability Matrix */}
+      <div className="ch-cap-matrix">
+        {entries.map(([key, title, okText]) => {
+          const cap = capabilities[key];
+          return (
+            <div className={`ch-cap-cell ${cap.available ? "available" : ""}`} key={key}>
+              <div className="ch-cap-head">
+                <span>{title}</span>
+                <span className={`ch-status ${cap.available ? "success" : "neutral"}`} style={{ height: 19, padding: "0 6px" }}>
+                  {cap.available ? <IconCheck size={10} /> : <IconInfo size={10} />}
+                  <span>{cap.available ? okText : "不可用"}</span>
+                </span>
+              </div>
+              <span className="ch-code-tag" style={{ alignSelf: "flex-start" }}>
+                {gateLabels[cap.gate_phase ?? "none"]}
+              </span>
+              <span className="ch-cap-reason">{cap.reason}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {mutablePaths.length > 0 && (
+        <details className="ch-disclosure">
+          <summary>
+            <span>参照构建允许候选修改的文件清单 ({mutablePaths.length} 项)</span>
+            <IconChevronDown size={13} />
+          </summary>
+          <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <p className="ch-muted">在前后端构建源码中，候选只可修改下列既有文件的内容。候选能否进入构建以预检为准。</p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {mutablePaths.map(path => <span className="ch-code-inline" key={path}>{path}</span>)}
+            </div>
+          </div>
+        </details>
+      )}
+
+      {hasEvidence && (
+        <details className="ch-disclosure">
+          <summary>
+            <span>查看前置证据与能力策略引用</span>
+            <IconChevronDown size={13} />
+          </summary>
+          <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {entries.map(([key, title]) => {
+              const cap = capabilities[key];
+              if (!cap.evidence_refs?.length && !cap.runner_evidence_ref && !cap.policy_ref) return null;
+              return (
+                <div key={key} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <strong style={{ fontSize: 12 }}>{title}</strong>
+                  <KeyValueGrid
+                    items={[
+                      ...(cap.evidence_refs?.length ? [{ label: "登记证据", value: cap.evidence_refs.map(formatRef).join("；") }] : []),
+                      ...(cap.runner_evidence_ref ? [{ label: "Runner 能力证据", value: <IdChip value={cap.runner_evidence_ref} /> }] : []),
+                      ...(cap.policy_ref ? [{ label: "策略引用", value: formatRef(cap.policy_ref) }] : []),
+                    ]}
+                  />
+                </div>
+              );
+            })}
+            {capabilities.prerequisites.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <strong style={{ fontSize: 12 }}>声明的前置证据 ({capabilities.prerequisites.length})</strong>
+                {capabilities.prerequisites.map(pre => (
+                  <div key={`${formatRef(pre.subject_ref)}:${formatRef(pre.evidence_ref)}`} className="ch-muted">
+                    {pre.kind} · {formatRef(pre.subject_ref)} → {formatRef(pre.evidence_ref)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
+      )}
+    </div>
+  );
 }
 
-export function AgentWaitFacts({ wait }: { wait: AgentSummary["waits"][number] }) {
-  return <div><strong>等待条件 · {wait.wait_condition_id}</strong> <Status value={wait.state}/>
-    <Facts values={{ "原 Run": wait.from_run_id, "原调用": wait.tool_call_id, "原操作": wait.operation_id,
-      "续接 Run": wait.continuation_run_id, "属于完成门槛": wait.required_for_completion ? "是" : "否" }}/>
-  </div>;
+export function AgentWaitCard({
+  wait,
+  taskId,
+  nav,
+}: {
+  wait: AgentSummary["waits"][number];
+  taskId: string;
+  nav: AppNavigation;
+}) {
+  return (
+    <div className="ch-blocker-card">
+      <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <strong style={{ fontSize: 13 }}>等待外部操作完成</strong>
+          <StatusBadge value={wait.state} />
+          {wait.required_for_completion && <span className="ch-code-tag">纳入完成门槛</span>}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <IdChip value={wait.wait_condition_id} label="等待" />
+          <IdChip value={wait.from_run_id} label="原 Run" />
+          <IdChip value={wait.tool_call_id} label="工具调用" />
+          {wait.continuation_run_id && <IdChip value={wait.continuation_run_id} label="续接 Run" />}
+        </div>
+      </div>
+      <div style={{ flexShrink: 0 }}>
+        <IdChip
+          value={wait.operation_id}
+          label="原操作"
+          onClick={() => nav.openOperation(buildOperationJump(wait.operation_id, { taskId }))}
+          jumpTitle="前往原操作查询核对该等待操作"
+        />
+      </div>
+    </div>
+  );
 }
 
-export function AgentRunFacts({ run, currency }: { run: AgentRunDetail; currency: string }) {
-  return <div>
-    {run.truncated && <p className="notice">Run 详情已截断，仅显示已返回的事实。</p>}
-    <Status value={run.state}/>
-    <Facts values={{ "工作项": `${run.work_item_id} · r${run.work_item_revision}`,
-      "Run 结果": run.outcome, "结果原因": run.reason_code, "输入集": reference(run.input_set_ref),
-      "工具协议": run.tool_protocol_revision, "请求次数": run.request_count,
-      "预留金额": `${run.reserved_cost} ${currency}`, "创建时间": run.created_at,
-      "开始时间": run.started_at, "截止时间": run.deadline_at }}/>
-    <h5>工具时间线</h5>
-    {!run.tool_timeline.length && <p className="muted">无工具事件。</p>}
-    {run.tool_timeline.map((event, index) => <div key={index}>
-      <strong>{toolLabels[event.kind]} · {event.tool_name}</strong>
-      <Facts values={{ "原调用": event.tool_call_id, "原 Run": event.call_run_id, "原操作": event.operation_id }}/>
-      {event.summary && <p>{event.summary}</p>}
-    </div>)}
-    <h5>模型请求</h5>
-    {!run.requests.length && <p className="muted">无模型请求记录。</p>}
-    {run.requests.map(request => <div key={request.request_record_id}>
-      <strong>{request.request_record_id}</strong> <Status value={request.state}/>
-      <Facts values={{ "预留金额": `${request.reserved_cost} ${currency}`,
-        "计算费用": request.calculated_cost === null ? unknownAmount : `${request.calculated_cost} ${currency}`,
-        "账单金额": request.billed_amount === null ? unknownAmount
-          : `${request.billed_amount} ${request.billed_currency ?? "（币种待核对）"}`,
-        "观察修订": request.observation_revision, "核对证据": request.reconciliation_evidence_ref }}/>
-    </div>)}
-    {run.waits.map(wait => <AgentWaitFacts key={wait.wait_condition_id} wait={wait}/>)}
-    {(run.operation_ids.length > 0 || run.evidence_refs.length > 0 || run.verification_report_id) && <>
-      <h5>操作与证据</h5><Facts values={{
-        ...(run.operation_ids.length > 0 && { "已关联操作": run.operation_ids.join("；") }),
-        ...(run.evidence_refs.length > 0 && { "登记证据": run.evidence_refs.map(reference).join("；") }),
-        ...(run.verification_report_id && { "验证报告": run.verification_report_id }),
-      }}/>
-    </>}
-  </div>;
+export function AgentRunDetailView({
+  run,
+  currency,
+  nav,
+}: {
+  run: AgentRunDetail;
+  currency: string;
+  nav: AppNavigation;
+}) {
+  // Group tool events by tool_call_id preserving chronological first-seen order
+  const groupedCalls = useMemo(() => {
+    const map = new Map<string, {
+      tool_call_id: string;
+      tool_name: string;
+      call_run_id: string;
+      events: AgentRunDetail["tool_timeline"];
+    }>();
+    for (const ev of run.tool_timeline) {
+      let group = map.get(ev.tool_call_id);
+      if (!group) {
+        group = { tool_call_id: ev.tool_call_id, tool_name: ev.tool_name, call_run_id: ev.call_run_id, events: [] };
+        map.set(ev.tool_call_id, group);
+      }
+      group.events.push(ev);
+    }
+    return [...map.values()];
+  }, [run.tool_timeline]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {run.truncated && (
+        <Callout tone="warn">Run 详情已截断，仅显示服务端返回范围内的工具事件与模型请求。</Callout>
+      )}
+
+      <KeyValueGrid
+        items={[
+          { label: "Run 状态", value: <StatusBadge value={run.state} /> },
+          { label: "推进结果", value: run.outcome ? (RUN_OUTCOME_LABELS[run.outcome] ?? run.outcome) : "—" },
+          {
+            label: "结果原因码",
+            value: run.reason_code ? (
+              <span title={run.reason_code}>
+                {explainCode(run.reason_code).title}
+                {explainCode(run.reason_code).title !== run.reason_code && (
+                  <> <span className="ch-code-tag">{run.reason_code}</span></>
+                )}
+              </span>
+            ) : "—",
+          },
+          { label: "工具协议", value: <span className="ch-code-inline">{run.tool_protocol_revision}</span> },
+          { label: "模型请求次数", value: <span className="ch-mono">{run.request_count}</span> },
+          { label: "本轮预留金额", value: <span className="ch-mono">{run.reserved_cost} {currency}</span> },
+          { label: "创建时间", value: <TimeText value={run.created_at} /> },
+          { label: "开始时间", value: <TimeText value={run.started_at} /> },
+          { label: "截止时间", value: <TimeText value={run.deadline_at} mode="countdown" /> },
+          { label: "输入集", value: <span className="ch-code-inline">{formatRef(run.input_set_ref)}</span> },
+        ]}
+      />
+
+      {/* Structured Agent Handoff / Summary / Review Findings */}
+      {run.handoff && (
+        <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 12 }}>Agent 汇报与交接说明</strong>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <span className="ch-code-tag" title={run.handoff.reason}>
+                {explainCode(run.handoff.reason).title}
+              </span>
+              {run.handoff.tool_calls != null && (
+                <span className="ch-code-tag">工具调用 {run.handoff.tool_calls} 次</span>
+              )}
+              {run.handoff.repeated_feedback_calls != null && run.handoff.repeated_feedback_calls > 0 && (
+                <span className="ch-code-tag">
+                  重复反馈 {run.handoff.repeated_feedback_calls}
+                  {run.handoff.max_no_progress_calls != null ? ` / ${run.handoff.max_no_progress_calls}` : ""}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13, lineHeight: 1.55 }}>
+            <div>
+              <span className="ch-muted" style={{ fontSize: 12 }}>结论摘要：</span>
+              <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{run.handoff.summary}</span>
+            </div>
+            <div>
+              <span className="ch-muted" style={{ fontSize: 12 }}>建议下一步：</span>
+              <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{run.handoff.next_action}</span>
+            </div>
+          </div>
+
+          {(run.handoff.candidate_operation_id || run.handoff.report_id) && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {run.handoff.candidate_operation_id && (
+                <IdChip
+                  value={run.handoff.candidate_operation_id}
+                  label="候选操作"
+                  onClick={() => nav.openOperation(buildOperationJump(run.handoff!.candidate_operation_id!, { taskId: run.task_id }))}
+                  jumpTitle="前往原操作查询查看候选冻结记录"
+                />
+              )}
+              {run.handoff.report_id && (
+                <IdChip
+                  value={run.handoff.report_id}
+                  label="验证报告"
+                  onClick={() => nav.openVerification(run.task_id, run.handoff!.report_id!)}
+                  jumpTitle="跳转到验证报告详情"
+                />
+              )}
+            </div>
+          )}
+
+          {run.handoff.findings && run.handoff.findings.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <strong style={{ fontSize: 12 }}>审查发现 ({run.handoff.findings.length})</strong>
+              {run.handoff.findings.map((finding, idx) => (
+                <div
+                  key={`${finding.path}:${finding.line}:${idx}`}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    border: "1px solid var(--border-subtle)",
+                    background: "var(--bg-surface)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <StatusBadge value={finding.severity} />
+                    <span className="ch-code-inline">{finding.path}:{finding.line}</span>
+                    <strong style={{ fontSize: 12 }}>{finding.title}</strong>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
+                    {finding.reason}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {run.handoff.uncovered && run.handoff.uncovered.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <strong style={{ fontSize: 12 }}>未覆盖说明 ({run.handoff.uncovered.length})</strong>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--text-secondary)" }}>
+                {run.handoff.uncovered.map((item, idx) => <li key={idx}>{item}</li>)}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Vertical Tool Timeline grouped by tool_call_id */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="ch-section-head">
+          <strong style={{ fontSize: 12 }}>工具调用时间线 ({groupedCalls.length} 次调用 / {run.tool_timeline.length} 条记录)</strong>
+        </div>
+        {groupedCalls.length === 0 ? (
+          <p className="ch-muted">本轮无工具调用事件。</p>
+        ) : (
+          <div className="ch-timeline">
+            {groupedCalls.map(group => {
+              const lastKind = group.events.at(-1)?.kind ?? "call";
+              const opId = group.events.find(e => e.operation_id)?.operation_id ?? null;
+              return (
+                <div className="ch-timeline-item" key={group.tool_call_id}>
+                  <span className={`ch-timeline-dot ${lastKind}`} />
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span className="ch-code-inline" style={{ fontWeight: 600 }}>{group.tool_name}</span>
+                      {group.events.map((ev, i) => (
+                        <span key={i} className="ch-code-tag">{toolLabels[ev.kind]}</span>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <IdChip value={group.tool_call_id} label="Call" />
+                      {opId && (
+                        <IdChip
+                          value={opId}
+                          label="Op"
+                          onClick={() => nav.openOperation(buildOperationJump(opId, { taskId: run.task_id }))}
+                          jumpTitle="跳转到原操作查询核对该工具操作"
+                        />
+                      )}
+                    </div>
+                  </div>
+                  {group.events.filter(ev => ev.summary).map((ev, i) => (
+                    <div key={i} style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                      <span className="ch-muted">[{toolLabels[ev.kind]}] </span>
+                      {explainCode(ev.summary!).title}
+                      {explainCode(ev.summary!).title !== ev.summary && (
+                        <> <span className="ch-code-tag">{ev.summary}</span></>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Model Requests Compact Table */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <strong style={{ fontSize: 12 }}>模型请求与费用明细 ({run.requests.length})</strong>
+        {run.requests.length === 0 ? (
+          <p className="ch-muted">本轮无模型请求记录。</p>
+        ) : (
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>请求记录</th>
+                  <th>状态</th>
+                  <th>实测档位</th>
+                  <th className="num">预留金额</th>
+                  <th className="num">计算费用</th>
+                  <th className="num">账单金额</th>
+                  <th>观察与核对</th>
+                </tr>
+              </thead>
+              <tbody>
+                {run.requests.map(req => (
+                  <tr key={req.request_record_id}>
+                    <td><IdChip value={req.request_record_id} /></td>
+                    <td><StatusBadge value={req.state} /></td>
+                    <td>
+                      {req.service_tier
+                        ? <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>
+                        : <span className="ch-muted">—</span>}
+                    </td>
+                    <td className="num">{req.reserved_cost} {currency}</td>
+                    <td className="num">
+                      {req.calculated_cost === null
+                        ? <span style={{ color: "var(--warn-fg)" }}>{unknownAmount}</span>
+                        : `${req.calculated_cost} ${currency}`}
+                    </td>
+                    <td className="num">
+                      {req.billed_amount === null
+                        ? <span className="ch-muted">{unknownAmount}</span>
+                        : `${req.billed_amount} ${req.billed_currency ?? "（币种待核对）"}`}
+                    </td>
+                    <td>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {req.observation_revision != null && <span className="ch-code-tag">r{req.observation_revision}</span>}
+                        {req.reconciliation_evidence_ref
+                          ? <IdChip value={req.reconciliation_evidence_ref} />
+                          : <span className="ch-muted">—</span>}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {run.waits.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <strong style={{ fontSize: 12 }}>本轮产生的等待 ({run.waits.length})</strong>
+          {run.waits.map(wait => <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={run.task_id} nav={nav} />)}
+        </div>
+      )}
+
+      {(run.operation_ids.length > 0 || run.evidence_refs.length > 0 || run.verification_report_id) && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <strong style={{ fontSize: 12 }}>关联操作与证据</strong>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {run.operation_ids.map(opId => (
+              <IdChip
+                key={opId}
+                value={opId}
+                label="Op"
+                onClick={() => nav.openOperation(buildOperationJump(opId, { taskId: run.task_id }))}
+                jumpTitle="前往原操作查询"
+              />
+            ))}
+            {run.verification_report_id && (
+              <IdChip
+                value={run.verification_report_id}
+                label="验证报告"
+                onClick={() => nav.openVerification(run.task_id, run.verification_report_id!)}
+                jumpTitle="跳转到验证报告标签查看正式验收结果"
+              />
+            )}
+            {run.evidence_refs.map(ref => (
+              <span className="ch-code-inline" key={`${ref.kind}:${ref.object_id}:${ref.revision}`}>{formatRef(ref)}</span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }

@@ -26,13 +26,13 @@ def _safe_info(info, device: int) -> None:
 
 
 @contextmanager
-def file_parent(files: int, path: str):
+def file_parent(files: int, path: str, *, create: bool = False):
     try:
         parts = workspace_path(path).split("/")
     except ValueError:
         raise WorkspaceFileError("workspace_path_invalid") from None
     if len(parts) > 1:
-        with directory_at(files, "/".join(parts[:-1])) as parent:
+        with directory_at(files, "/".join(parts[:-1]), create=create) as parent:
             yield parent, parts[-1]
     else:
         yield files, parts[0]
@@ -53,13 +53,18 @@ def _read_entry(parent: int, name: str, path: str):
         raise WorkspaceFileError("workspace_file_unavailable") from None
 
 
-def file_state(files: int, path: str):
-    with file_parent(files, path) as (parent, name):
-        try:
-            os.stat(name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
+def file_state(files: int, path: str, *, missing_parent_ok: bool = False):
+    try:
+        with file_parent(files, path) as (parent, name):
+            try:
+                os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return None, None
+            return _read_entry(parent, name, path)
+    except WorkspaceFileError as error:
+        if missing_parent_ok and error.code == "storage_path_unavailable":
             return None, None
-        return _read_entry(parent, name, path)
+        raise
 
 
 @dataclass(frozen=True)

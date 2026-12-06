@@ -1,17 +1,20 @@
 """Bounded observations of source in the current, locked workspace."""
 
+import fnmatch
 import json
 import os
+import re
 import stat
 from contextlib import nullcontext
 
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
+from packages.contracts.p1.project_descriptor import match_workspace_glob
 from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
 
 
-_FILE_LIMIT = 64 * 1024
+_FILE_LIMIT = 256 * 1024
 _TEXT_LIMIT = 8192
 _PAGE_LIMIT = 32 * 1024 - 256
 _SNIPPET_LIMIT = 240
@@ -118,11 +121,27 @@ def _read_file(files: int, request, observed, base: dict) -> dict:
             **_text_range(_safe_text(files, entry), request)}
 
 
+def _glob_matches(path: str, pattern: str | None) -> bool:
+    if not pattern:
+        return True
+    if "/" not in pattern:
+        return fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern)
+    return match_workspace_glob(path, pattern)
+
+
 def _search(files: int, request, observed, base: dict) -> dict:
     entries = observed.manifest.files
     if request.path and not any(entry.path == request.path for entry in entries):
         with directory_at(files, request.path):
             pass
+    case_sensitive = getattr(request, "case_sensitive", True)
+    use_regex = getattr(request, "regex", False)
+    glob_pattern = getattr(request, "glob", None)
+    pattern = None
+    if use_regex:
+        flags = 0 if case_sensitive else re.IGNORECASE
+        pattern = re.compile(request.query, flags)
+    needle = request.query if case_sensitive else request.query.casefold()
     result = {**base, "path": request.path, "offset": request.offset, "matches": [],
               "skipped_too_large": 0, "skipped_not_text": 0, "skipped_counts_complete": False,
               "truncated": True, "next_offset": request.offset}
@@ -130,6 +149,8 @@ def _search(files: int, request, observed, base: dict) -> dict:
     for entry in entries:
         if secret_context_path(entry.path) or (request.path and entry.path != request.path
                                               and not entry.path.startswith(request.path + "/")):
+            continue
+        if not _glob_matches(entry.path, glob_pattern):
             continue
         try:
             text = _safe_text(files, entry)
@@ -142,7 +163,12 @@ def _search(files: int, request, observed, base: dict) -> dict:
                 continue
             raise
         for line_number, line in enumerate(text.splitlines(), 1):
-            column = line.find(request.query)
+            if pattern is not None:
+                found = pattern.search(line)
+                column = found.start() if found is not None else -1
+            else:
+                haystack = line if case_sensitive else line.casefold()
+                column = haystack.find(needle)
             if column < 0:
                 continue
             if seen < request.offset:
@@ -174,4 +200,8 @@ def read_workspace_code(files: int, binding: WorkspaceBinding, name: str, reques
         return _read_file(files, request, observed, base)
     if name == "workspace.search":
         return _search(files, request, observed, base)
+    if name == "workspace.repo_map":
+        from .repo_map import build_repo_map
+
+        return build_repo_map(files, request, observed, base, safe_text_fn=_safe_text, append_page_fn=_append_page)
     raise WorkspaceFileError("workspace_code_tool_unknown")

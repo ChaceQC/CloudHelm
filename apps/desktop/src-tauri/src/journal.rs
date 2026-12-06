@@ -82,6 +82,26 @@ pub fn record(app: &AppHandle, account: &str, key: &str, command_id: &str, reply
     Ok(stored)
 }
 
+pub fn record_rejection(app: &AppHandle, account: &str, key: &str, code: &str, reply: &Reply) -> Result<Reply, String> {
+    let mut db = database(app)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| "command_journal_unavailable")?;
+    let value = serde_json::to_string(reply).map_err(|_| "command_journal_invalid")?;
+    let count = tx.execute("INSERT OR IGNORE INTO command_receipts(account,key,reply)
+        SELECT account,key,?3 FROM pending_commands WHERE account=?1 AND key=?2",
+        params![account, key, value]).map_err(|_| "command_journal_unavailable")?;
+    let stored: Option<String> = tx.query_row("SELECT reply FROM command_receipts WHERE account=?1 AND key=?2",
+        params![account, key], |row| row.get(0)).optional().map_err(|_| "command_journal_unavailable")?;
+    if count == 0 && stored.is_none() { return Err("original_command_unavailable".into()); }
+    let stored: Reply = serde_json::from_str(&stored.ok_or("command_journal_invalid")?)
+        .map_err(|_| "command_journal_invalid")?;
+    if crate::bridge::confirmed_rejection_code(&stored) != Some(code) {
+        return Err("original_receipt_conflict".into());
+    }
+    tx.commit().map_err(|_| "command_journal_unavailable")?;
+    Ok(stored)
+}
+
 pub fn settle(app: &AppHandle, account: &str, key: &str) -> Result<(), String> {
     let mut db = database(app)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

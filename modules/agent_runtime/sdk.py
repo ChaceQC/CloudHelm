@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -16,12 +17,13 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     ModelMessage, ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart, repair_messages,
 )
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
+from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import DevelopmentHandoff
 from packages.contracts.p2.verification_agent import VerificationHandoff
@@ -29,6 +31,72 @@ from packages.contracts.p2.verification_agent import VerificationHandoff
 RequestAdmission = Callable[[str, int], Awaitable[str]]
 ResponseRecorder = Callable[[str, dict[str, Any]], Awaitable[None]]
 MAX_REQUEST_BYTES = 1024 * 1024
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
+_SERVICE_TIER_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
+
+
+def _safe_identifier(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    return trimmed if _SAFE_ID_RE.fullmatch(trimmed) else None
+
+
+def _safe_service_tier(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized if _SERVICE_TIER_RE.fullmatch(normalized) else None
+
+
+def _safe_token_count(value: Any) -> int | None:
+    if type(value) is int and 0 <= value <= 9007199254740991:
+        return value
+    return None
+
+
+def _extract_usage_payload(response: httpx.Response, data: dict[str, Any]) -> dict[str, Any]:
+    """Extract normalized usage metadata across OpenAI Responses and Chat Completions."""
+    usage = data.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    input_details = usage.get("input_tokens_details")
+    input_details = input_details if isinstance(input_details, dict) else {}
+    prompt_details = usage.get("prompt_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+
+    input_tokens = _safe_token_count(usage.get("input_tokens"))
+    if input_tokens is None:
+        input_tokens = _safe_token_count(usage.get("prompt_tokens"))
+
+    output_tokens = _safe_token_count(usage.get("output_tokens"))
+    if output_tokens is None:
+        output_tokens = _safe_token_count(usage.get("completion_tokens"))
+
+    cached_input = _safe_token_count(input_details.get("cached_tokens"))
+    if cached_input is None:
+        cached_input = _safe_token_count(prompt_details.get("cached_tokens"))
+    if cached_input is None:
+        cached_input = _safe_token_count(usage.get("prompt_cache_hit_tokens"))
+
+    cache_write = _safe_token_count(input_details.get("cache_write_tokens"))
+    if cache_write is None:
+        cache_write = _safe_token_count(prompt_details.get("cache_write_tokens"))
+    if cache_write is None:
+        cache_write = _safe_token_count(usage.get("cache_creation_input_tokens"))
+
+    request_id = next(iter(response.headers.get_list("x-request-id", split_commas=True)), None)
+    return {
+        "provider_response_id": _safe_identifier(data.get("id")),
+        "provider_request_id": _safe_identifier(request_id),
+        "response_model": _safe_identifier(data.get("model")),
+        "service_tier": _safe_service_tier(data.get("service_tier")),
+        "usage": {
+            "input_tokens": input_tokens,
+            "cached_input_tokens": cached_input,
+            "cache_write_tokens": cache_write,
+            "output_tokens": output_tokens,
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -101,22 +169,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
                 data = parsed
         except (ValueError, UnicodeDecodeError):
             pass
-        usage = data.get("usage")
-        usage = usage if isinstance(usage, dict) else {}
-        input_details = usage.get("input_tokens_details")
-        input_details = input_details if isinstance(input_details, dict) else {}
-        payload = {
-            "provider_response_id": data.get("id"),
-            "provider_request_id": next(iter(response.headers.get_list("x-request-id", split_commas=True)), None),
-            "response_model": data.get("model"),
-            "service_tier": data.get("service_tier"),
-            "usage": {
-                "input_tokens": usage.get("input_tokens"),
-                "cached_input_tokens": input_details.get("cached_tokens"),
-                "cache_write_tokens": input_details.get("cache_write_tokens"),
-                "output_tokens": usage.get("output_tokens"),
-            },
-        }
+        payload = _extract_usage_payload(response, data)
         try:
             await self._record_response(record_id, payload)
         except Exception:
@@ -143,6 +196,8 @@ async def run_turn(
     model_name: str,
     base_url: str,
     api_key: SecretStr,
+    api_protocol: ApiProtocol = "openai_responses",
+    request_options: ModelRequestOptions | None = None,
     prompt: str | None,
     message_history: Sequence[ModelMessage],
     max_seconds: float,
@@ -181,14 +236,37 @@ async def run_turn(
             admitted = _AdmittedTransport(transport or httpx.AsyncHTTPTransport(), admit_request,
                                            record_response, stop_reason)
             async with httpx.AsyncClient(transport=admitted, follow_redirects=False) as http_client:
-                client = AsyncOpenAI(
-                    api_key=api_key.get_secret_value(),
-                    base_url=base_url,
-                    http_client=http_client,
-                    max_retries=2,
-                    timeout=None,
+                options = request_options or ModelRequestOptions()
+                client_kwargs: dict[str, Any] = {
+                    "api_key": api_key.get_secret_value(),
+                    "base_url": base_url,
+                    "http_client": http_client,
+                    "max_retries": 2,
+                    "timeout": None,
+                }
+                if options.extra_headers:
+                    client_kwargs["default_headers"] = dict(options.extra_headers)
+                client = AsyncOpenAI(**client_kwargs)
+                provider = OpenAIProvider(openai_client=client)
+                allow_parallel = bool(
+                    gateway is not None and gateway.protocol_revision != "dispatch-r1"
                 )
-                model = OpenAIResponsesModel(model_name, provider=OpenAIProvider(openai_client=client))
+                model_settings: dict[str, Any] = {
+                    "max_tokens": max_output_tokens,
+                    "parallel_tool_calls": allow_parallel,
+                }
+                if options.temperature is not None:
+                    model_settings["temperature"] = options.temperature
+                if options.reasoning_effort is not None:
+                    model_settings["openai_reasoning_effort"] = options.reasoning_effort
+                if options.service_tier is not None:
+                    model_settings["openai_service_tier"] = options.service_tier
+                if api_protocol == "openai_chat_completions":
+                    model = OpenAIChatModel(model_name, provider=provider)
+                else:
+                    model = OpenAIResponsesModel(model_name, provider=provider)
+                    if options.send_openai_store is not None:
+                        model_settings["openai_store"] = options.send_openai_store
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
                               output_type=[ReviewHandoff if reviewer else VerificationHandoff if verifier
                                            else DevelopmentHandoff if developer else str,
@@ -198,8 +276,7 @@ async def run_turn(
                         prompt,
                         message_history=message_history,
                         deferred_tool_results=deferred_results,
-                        model_settings={"max_tokens": max_output_tokens, "parallel_tool_calls": False,
-                                        "openai_store": False, "openai_service_tier": "default"},
+                        model_settings=model_settings,
                         usage_limits=UsageLimits(request_limit=None, output_tokens_limit=max_output_tokens),
                     )
                 return TurnOutput(tuple(result.new_messages()),

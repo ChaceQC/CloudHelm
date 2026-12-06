@@ -47,7 +47,12 @@ def _layer_files(archive, receipt, expected: dict) -> dict[str, bytes]:
 
 
 def _verify_image(store, receipt, runtime_checks: dict, source: inputs.VerifiedBackendSource) -> dict:
-    expected = {"app/" + name: source.receipt["files"][name]["sha256"] for name in inputs.RUNTIME_SOURCE}
+    runtime_names = tuple(
+        name for name in sorted(source.receipt["files"])
+        if name.startswith(("app/", "migrations/"))
+        or name in {"alembic.ini", "pyproject.toml", "uv.lock", ".python-version"}
+    )
+    expected = {"app/" + name: source.receipt["files"][name]["sha256"] for name in runtime_names}
     expected["backend-result.json"] = None
     with store.open_archive(receipt.storage_id) as stream, tarfile.open(fileobj=stream, mode="r:") as archive:
         configuration = json.load(archive.extractfile("blobs/sha256/" + receipt.config.digest[7:]))["config"]

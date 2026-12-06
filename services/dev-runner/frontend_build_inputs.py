@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from modules.artifacts.content_files import file_shape
 from packages.contracts.p1.npm_cache import INSTALL_OPTIONS, LOCK_DIGEST, PACKAGE_DIGEST
+from packages.contracts.p1.project_descriptor import ProjectDescriptor, is_path_mutable
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 from .toolchain import ProbeFailure
@@ -32,27 +33,52 @@ SOURCE_DIGESTS = {
 }
 
 
+_FRONTEND_ALWAYS_PROTECTED = frozenset({
+    "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "nginx.conf",
+})
+
+
 @dataclass(frozen=True)
 class VerifiedFrontendSource:
     inputs: Mapping[str, bytes]
     receipt: dict
 
     @classmethod
-    def from_inputs(cls, source_inputs: Mapping[str, bytes]):
+    def from_inputs(cls, source_inputs: Mapping[str, bytes], *, descriptor: ProjectDescriptor | None = None):
         inputs = dict(source_inputs)
-        receipt = verify_source(inputs, allow_candidate_changes=True)
+        receipt = verify_source(inputs, allow_candidate_changes=True, descriptor=descriptor)
         return cls(MappingProxyType(inputs), receipt)
 
 
 def verify_source(inputs: dict[str, bytes], expected_manifest_digest: str | None = None, *,
-                  allow_candidate_changes: bool = False) -> dict:
-    if (set(inputs) != set(SOURCE_DIGESTS) or any(not isinstance(raw, bytes)
-            or len(raw) > 128 * 1024 for raw in inputs.values())):
+                  allow_candidate_changes: bool = False, descriptor: ProjectDescriptor | None = None) -> dict:
+    if any(not isinstance(raw, bytes) or len(raw) > 128 * 1024 for raw in inputs.values()):
         raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
+    if descriptor is None:
+        if set(inputs) != set(SOURCE_DIGESTS):
+            raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
+    else:
+        if not _FRONTEND_ALWAYS_PROTECTED.issubset(inputs):
+            raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
+        for name in set(inputs) - set(SOURCE_DIGESTS):
+            if name in _FRONTEND_ALWAYS_PROTECTED or not is_path_mutable(f"frontend/{name}", descriptor):
+                raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
+        for name in set(SOURCE_DIGESTS) - set(inputs):
+            if name in _FRONTEND_ALWAYS_PROTECTED or not is_path_mutable(f"frontend/{name}", descriptor):
+                raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
     actual = {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}
-    if any(actual[name] != expected for name, expected in SOURCE_DIGESTS.items()
-           if not (allow_candidate_changes and f"frontend/{name}" in REFERENCE_BUILD_MUTABLE_PATHS)):
-        raise ProbeFailure("frontend_fixed_source_digest_mismatch")
+    for name, expected in SOURCE_DIGESTS.items():
+        if name not in actual:
+            continue
+        if actual[name] == expected:
+            continue
+        if not allow_candidate_changes:
+            raise ProbeFailure("frontend_fixed_source_digest_mismatch")
+        if descriptor is None:
+            if f"frontend/{name}" not in REFERENCE_BUILD_MUTABLE_PATHS:
+                raise ProbeFailure("frontend_fixed_source_digest_mismatch")
+        elif name in _FRONTEND_ALWAYS_PROTECTED or not is_path_mutable(f"frontend/{name}", descriptor):
+            raise ProbeFailure("frontend_fixed_source_digest_mismatch")
     files = {name: {"sha256": "sha256:" + actual[name], "bytes": len(inputs[name])}
              for name in sorted(inputs)}
     raw = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -103,14 +129,17 @@ def validate_recipe(recipe: bytes) -> None:
 def prepare_context(directory: Path, source: VerifiedFrontendSource, *, recipe: bytes) -> dict:
     context = directory / "context"
     context.mkdir(mode=0o700)
-    (context / "src").mkdir(mode=0o700)
     for name, raw in {**source.inputs, "Dockerfile": recipe}.items():
-        descriptor = os.open(context / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
+        target = context / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-    (context / "src").chmod(0o500)
+    for child in sorted(context.rglob("*"), reverse=True):
+        if child.is_dir():
+            child.chmod(0o500)
     context.chmod(0o500)
     return source.receipt | {"recipe_digest": "sha256:" + hashlib.sha256(recipe).hexdigest(),
         "recipe_variant": "fixed-notes-npm-offline-ignore-scripts-r2",

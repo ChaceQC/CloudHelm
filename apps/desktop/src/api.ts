@@ -18,6 +18,19 @@ export async function read<T>(generation: string, route: string): Promise<T> {
   return reply.body as T;
 }
 
+export async function submitSecret<T>(generation: string, route: string, body: Json): Promise<T> {
+  let reply: { status: number; body: Json };
+  try {
+    reply = await invoke<{ status: number; body: Json }>("hub_submit_secret", { generation, route, body });
+  } catch (error) {
+    throw new HubError(typeof error === "string" ? error : "hub_unavailable");
+  }
+  if (reply.status < 200 || reply.status >= 300) {
+    throw new HubError(String(reply.body?.code ?? "secret_submit_failed"), reply.status);
+  }
+  return reply.body as T;
+}
+
 export const objectPath = (project: string, kind: string, id: string) =>
   `/api/projects/${encodeURIComponent(project)}/${kind}/${encodeURIComponent(id)}`;
 export const taskPath = (id: string) => `/api/tasks/${encodeURIComponent(id)}`;

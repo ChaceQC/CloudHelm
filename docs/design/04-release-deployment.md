@@ -1,8 +1,8 @@
 # 04 Release 与远程部署
 
-> 文档版本：v4.7.3
+> 文档版本：v4.7.4
 > 对齐总体设计：v4.7
-> 修订日期：2026-12-03
+> 修订日期：2026-12-06
 > 状态：设计基线，待实现及专项验证。
 > 待验证重点：独立远程目标交付。
 
@@ -31,6 +31,8 @@ Compose 与薄扩展各自选定唯一权威位置，可在仓库或平台版本
 首条链路支持单目标、多服务、项目内网络、受管命名卷、环境配置引用、服务健康与固定镜像。源码 build 可供 Hub 受限构建使用，最终目标配置必须替换为已验证制品；目标禁止 build，归档模式禁止自动 pull。
 
 特权容器、Docker socket、设备直通、任意宿主 bind mount、host 网络和未经批准的外部共享资源默认拒绝。include/extends、复杂 profiles、外部文件与插值能力在 P0/P1 形成逐项兼容表；未支持的能力拒绝并指出位置，不能静默忽略。获准例外也须在同一解析与策略入口验证。
+
+在守住上述危险红线的前提下，受支持 Compose 子集允许声明高频安全运行字段：`depends_on`（`service_started` / `service_healthy`）、`read_only`、`tmpfs`（强制带 `size` 上限且禁止 `exec`/`suid`/`dev`）、`mem_limit`、`cpus`、`pids_limit`（作为共享宿主资源组硬限输入）、非 root `user`、`working_dir`、`entrypoint`、`dns_opt`、`stop_grace_period`、`stop_signal`、有界 `logging`（仅 `json-file` 且强制带 `max-size` / `max-file`）以及版本化只读内联 `configs`（内容摘要纳入 Release 与 InputSet，替代宿主 bind mount）。`x-cloudhelm.parameters` 支持类型化参数契约（`enum`、`string`、`integer`、`boolean`、`url` 及非敏感字段安全默认值）；第一阶段解析同时接受私有占位标记（`__CH_PARAMETER:...__` / `__CH_SECRET_REF:...__`）与受控 `${VAR}` 引用（仅当 `VAR` 已在 `x-cloudhelm` 显式同服务声明时放行，拒绝未声明变量、跨服务引用及宿主环境回退）。平台提供只读结构化预检（返回字段路径、原因与受控替代建议）和第一阶段受控编译器：将带 `build` 的受控源 Compose 自动编译为以固定 `@sha256:` 镜像、内部桥接网络和受管命名卷为核心的不可变 Release 规格，同时保持既有 `cloudhelm.p1.compose-r1` 历史 Release 的摘要完全兼容。
 
 第一阶段形成 Release：
 

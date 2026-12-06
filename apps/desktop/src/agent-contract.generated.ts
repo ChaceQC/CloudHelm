@@ -30,8 +30,9 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2";
+  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2" | "named-r3" | "named-review-r1" | "named-verify-r1";
   "reason_code": string | null;
+  "handoff_summary"?: string | null;
   "task_id": string;
   "session_id": string;
   "outcome": "tool_requests" | "waiting_condition" | "submitted" | "continue_required" | null;
@@ -42,6 +43,7 @@ type TaskAgentRunDetail = {
   "operation_ids": Array<string>;
   "evidence_refs": Array<EngineeringRef>;
   "verification_report_id": string | null;
+  "handoff"?: TaskAgentHandoffSummary | null;
   "truncated": boolean;
 };
 
@@ -104,12 +106,26 @@ type TaskAgentToolEvent = {
 type TaskAgentRequestSummary = {
   "request_record_id": string;
   "state": "observed" | "unknown";
+  "service_tier": string | null;
   "reserved_cost": string;
   "calculated_cost": string | null;
   "billed_amount": string | null;
   "billed_currency": string | null;
   "observation_revision": number | null;
   "reconciliation_evidence_ref": string | null;
+};
+
+type TaskAgentHandoffSummary = {
+  "reason": string;
+  "summary": string;
+  "next_action": string;
+  "candidate_operation_id"?: string | null;
+  "report_id"?: string | null;
+  "tool_calls"?: number | null;
+  "repeated_feedback_calls"?: number | null;
+  "max_no_progress_calls"?: number | null;
+  "findings"?: Array<TaskAgentHandoffFinding>;
+  "uncovered"?: Array<string>;
 };
 
 type WorkItemCapabilities = {
@@ -121,6 +137,9 @@ type WorkItemCapabilities = {
   "managed_source": WorkItemCapability;
   "build": WorkItemCapability;
   "build_candidate_mutable_paths"?: Array<string>;
+  "project_descriptor_kind"?: string | null;
+  "declared_test_suites"?: Array<string>;
+  "declared_lint_targets"?: Array<string>;
   "formal_preview": WorkItemCapability;
   "human_test": WorkItemCapability;
   "human_test_skip_allowed"?: boolean | null;
@@ -128,6 +147,14 @@ type WorkItemCapabilities = {
 
 type TaskAgentPolicySummary = {
   "role": "coordinator" | "developer" | "verifier" | "reviewer" | "operator";
+  "model_config_id": string;
+  "model_config_revision": string;
+  "model_name": string;
+  "api_protocol": "openai_responses" | "openai_chat_completions";
+  "pricing_basis": "custom" | "official_snapshot" | "free" | "unpriced";
+  "pricing_currency": "USD" | "CNY" | null;
+  "reasoning_effort": "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+  "service_tier": string | null;
   "max_duration_seconds": number;
   "max_output_tokens": number;
   "per_request_cost_upper_bound": string;
@@ -143,8 +170,17 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2";
+  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2" | "named-r3" | "named-review-r1" | "named-verify-r1";
   "reason_code": string | null;
+  "handoff_summary"?: string | null;
+};
+
+type TaskAgentHandoffFinding = {
+  "severity": "blocking" | "advisory";
+  "path": string;
+  "line": number;
+  "title": string;
+  "reason": string;
 };
 
 type WorkItemPrerequisite = {

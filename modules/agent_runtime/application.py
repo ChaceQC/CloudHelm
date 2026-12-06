@@ -17,6 +17,7 @@ from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.guards import read_task
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
+from modules.sync.events import append_event
 from modules.tool_gateway.gateway import ToolGateway
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import workspaces
@@ -24,22 +25,30 @@ from pydantic_ai.tools import DeferredToolResults
 from packages.contracts.p0.core_contracts import TurnResult
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.tool_protocol import NAMED_TOOL_PROTOCOLS, NAMED_WRITE_TOOL_PROTOCOL_REVISION
+from packages.contracts.p2.task_agent import AgentRunEventPayload
+from packages.contracts.p2.tool_protocol import (
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
+    NAMED_TOOL_PROTOCOL_REVISION, NAMED_VERIFY_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
+)
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
 from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS, WORKSPACE_ENVIRONMENT_WRITES
 from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS, WORKSPACE_BUILD_WRITES
 from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
+from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
 from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
+from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
+from .compose_tools import WorkspaceInspectGateway
 from .context import assemble_context, read_context_spec_in_uow
 from .development import DevelopmentLoop, resolve_candidate_handoff_in_uow
+from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
 from .source_context import safe_context_text
 from .operations import (
-    OperationGateway, load_deferred_results_in_uow, register_wait_in_uow,
-    resume_ready_waits_in_uow,
+    OperationGateway, load_deferred_results_in_uow, load_interrupted_tool_results_in_uow,
+    register_wait_in_uow, resume_ready_waits_in_uow,
 )
 from .registration import start_run
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
@@ -49,6 +58,7 @@ from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
 from .workspace_builds import WorkspaceBuildGateway, load_interrupted_build_result_in_uow
 from .workspace_checks import WorkspaceCheckGateway
+from .workspace_sandbox import WorkspaceSandboxGateway
 from .verification import (
     VerificationGateway, resolve_verification_handoff_in_uow, verification_handoff,
 )
@@ -58,12 +68,13 @@ EMPTY_HISTORY = "sha256:" + hashlib.sha256(b"[]").hexdigest()
 
 
 class AgentRuntimeApplication:
-    def __init__(self, engine, client, provider=None, *, source_loader=None, handoff_loader=None,
+    def __init__(self, engine, client, *, source_loader=None, handoff_loader=None,
                  workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
                  development_application=None, environment_log_reader=None,
                  build_definition_loader=None, build_result_reader=None, workspace_check_runner=None,
-                 candidate_reader=None, engineering_registration=None, preview_installation=None):
-        self.engine, self.client, self.provider = engine, client, provider
+                 workspace_sandbox_runner=None, candidate_reader=None,
+                 engineering_registration=None, preview_installation=None):
+        self.engine, self.client = engine, client
         self.source_loader = source_loader
         self.handoff_loader = handoff_loader
         self.workspace_reader = workspace_reader
@@ -71,25 +82,39 @@ class AgentRuntimeApplication:
         self.development_application, self.environment_log_reader = development_application, environment_log_reader
         self.build_definition_loader, self.build_result_reader = build_definition_loader, build_result_reader
         self.workspace_check_runner = workspace_check_runner
+        self.workspace_sandbox_runner = workspace_sandbox_runner
         self.candidate_reader = candidate_reader
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
 
     def start(self, source_command_id, request: RuntimeStartRequest):
-        if self.provider is None:
-            raise TaskBoundaryError("agent_provider_not_configured")
         self._require_named_tools(request.policy.tool_protocol_revision)
-        self.provider.check(request.policy)
+        with UnitOfWork(self.engine) as uow:
+            task = read_task(uow.connection, request.runtime_input.task_id)
+            binding = load_binding_for_policy(
+                uow.connection, request.policy, project_id=task["project_id"],
+                require_enabled=True,
+            )
+            self._validate_binding(binding, request.policy)
         return start_run(self.engine, self.client, source_command_id, request,
                          engineering_registration=self.engineering_registration,
                          preview_installation=self.preview_installation)
 
+    def _validate_binding(self, binding, policy):
+        if policy.max_output_tokens > binding.model.max_output_tokens:
+            raise TaskBoundaryError("agent_model_output_limit_exceeded")
+
     def _require_named_tools(self, protocol):
-        if protocol in NAMED_TOOL_PROTOCOLS and self.workspace_reader is None:
-            raise TaskBoundaryError("agent_workspace_reader_unavailable")
-        if protocol == NAMED_WRITE_TOOL_PROTOCOL_REVISION and (
+        if protocol in {NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION}:
+            if self.workspace_reader is None:
+                raise TaskBoundaryError("agent_workspace_reader_unavailable")
+        if protocol in {NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION} and (
             self.workspace_editor is None or self.stage_workspace_content is None
         ):
             raise TaskBoundaryError("agent_workspace_editor_unavailable")
+        if protocol in {NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_VERIFY_TOOL_PROTOCOL_REVISION} and self.candidate_reader is None:
+            raise TaskBoundaryError("agent_review_candidate_reader_unavailable"
+                                    if protocol == NAMED_REVIEW_TOOL_PROTOCOL_REVISION
+                                    else "agent_verification_candidate_reader_unavailable")
 
     def advance_session(self, run_id):
         """Called only by the registered DBOS step. Never return raw SDK errors."""
@@ -110,13 +135,14 @@ class AgentRuntimeApplication:
     async def _advance(self, run_id):
         admission = RuntimeAdmission(self.engine, run_id)
         request, goal, deadline = admission.begin()
-        if self.provider is None:
-            return self._finish(run_id, None, "agent_provider_not_configured")
         named = request.policy.tool_protocol_revision in NAMED_TOOL_PROTOCOLS
         self._require_named_tools(request.policy.tool_protocol_revision)
-        self.provider.check(request.policy)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
+            binding = load_binding_for_policy(
+                uow.connection, request.policy, project_id=task["project_id"],
+            )
+            self._validate_binding(binding, request.policy)
             spec = read_context_spec_in_uow(uow, task, run, request)
             deferred_results = load_deferred_results_in_uow(uow, run, request)
             history_ref = request.runtime_input.committed_history
@@ -133,15 +159,14 @@ class AgentRuntimeApplication:
                 history = ModelMessagesTypeAdapter.validate_json(raw)
             if deferred_results is None:
                 calls, returned_ids = tool_call_frontier(history)
-                if len(calls) == 1 and calls[0].tool_call_id not in returned_ids:
-                    result = load_interrupted_build_result_in_uow(uow, task, run, request, calls[0])
-                    if result is not None:
-                        deferred_results = {calls[0].tool_call_id: result}
+                recovered = load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returned_ids)
+                if recovered is not None:
+                    deferred_results = recovered
         context, prompt, instructions = assemble_context(
             spec, self.source_loader, self.handoff_loader, self.candidate_reader)
 
         async def task_read(arguments, tool_call_id):
-            if arguments:
+            if not named and arguments:
                 raise TaskBoundaryError("task_read_arguments_invalid")
             with UnitOfWork(self.engine) as uow:
                 task = read_task(uow.connection, request.runtime_input.task_id)
@@ -210,6 +235,20 @@ class AgentRuntimeApplication:
                 return checks.query(run_id, arguments)
 
             routes[name] = check_workspace
+        sandbox = WorkspaceSandboxGateway(self.engine, self.workspace_sandbox_runner)
+        sandbox_call = sandbox.execute_validated if named else sandbox.execute
+        for name in WORKSPACE_SANDBOX_SCHEMAS:
+            async def sandbox_tool(arguments, tool_call_id, route=name):
+                return sandbox_call(run_id, route, arguments)
+
+            routes[name] = sandbox_tool
+        inspector = WorkspaceInspectGateway(self.engine, self.workspace_reader)
+        inspect_call = inspector.query_validated if named else inspector.query
+        for name in WORKSPACE_INSPECT_SCHEMAS:
+            async def inspect_tool(arguments, tool_call_id, route=name):
+                return inspect_call(run_id, route, arguments)
+
+            routes[name] = inspect_tool
         verification = VerificationGateway(self.engine, Path(__file__).resolve().parents[2], self.candidate_reader)
         for name in VERIFICATION_TOOL_SCHEMAS:
             async def verify_candidate(arguments, tool_call_id, route=name):
@@ -239,8 +278,11 @@ class AgentRuntimeApplication:
                               protocol_revision=request.policy.tool_protocol_revision)
         failure = None
         try:
-            output = await run_turn(model_name=request.policy.model_name, base_url=self.provider.base_url,
-                api_key=self.provider.api_key(),
+            with UnitOfWork(self.engine) as uow:
+                api_key = resolve_worker_api_key(uow.connection, binding)
+            output = await run_turn(model_name=binding.model.model_id, base_url=binding.base_url,
+                api_key=api_key, api_protocol=binding.api_protocol,
+                request_options=effective_request_options(binding, request.policy),
                 prompt=prompt if request.runtime_input.deferred_results is None else None, message_history=history,
                 max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
                 max_output_tokens=request.policy.max_output_tokens,
@@ -253,17 +295,26 @@ class AgentRuntimeApplication:
         except RuntimeFailure as error:
             failure = error.code
             output = TurnOutput(error.messages, None, stop_reason=error.code)
-        raw = ModelMessagesTypeAdapter.dump_json([*history, *output.messages])
-        # Canonical local representation is the history content identity.
-        raw = json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        if len(raw) > 262144:
+        if output.deferred is None:
+            raw, effective_epoch, _ = compact_history_if_needed(
+                history, output.messages, epoch_id=request.policy.epoch_id,
+            )
+        else:
+            raw = ModelMessagesTypeAdapter.dump_json([*history, *output.messages])
+            raw = json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            effective_epoch = request.policy.epoch_id
+            if len(raw) > HISTORY_HARD_LIMIT_BYTES:
+                raw, effective_epoch, _ = compact_history_if_needed(
+                    history, output.messages, epoch_id=request.policy.epoch_id,
+                )
+        if len(raw) > HISTORY_HARD_LIMIT_BYTES:
             return self._finish(run_id, None, "agent_history_limit")
         handoff = (review_handoff(output.review, output.stop_reason) if reviewer else
                    verification_handoff(output.verification, output.stop_reason) if verifier else
                    loop.handoff(output.handoff, output.stop_reason))
-        return self._finish(run_id, raw, failure, output.deferred, handoff)
+        return self._finish(run_id, raw, failure, output.deferred, handoff, epoch_id=effective_epoch)
 
-    def _finish(self, run_id, history, failure, deferred=None, handoff=None):
+    def _finish(self, run_id, history, failure, deferred=None, handoff=None, *, epoch_id=None):
         with UnitOfWork(self.engine) as uow:
             stored = uow.connection.execute(select(agent_runs).where(
                 agent_runs.c.run_id == run_id)).mappings().one()
@@ -307,7 +358,8 @@ class AgentRuntimeApplication:
             if current and handoff is not None:
                 try:
                     with uow.connection.begin_nested():
-                        if (request.policy.tool_protocol_revision in NAMED_TOOL_PROTOCOLS
+                        if (request.policy.tool_protocol_revision in {
+                                NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION}
                                 and handoff["reason"] == "agent_candidate_ready"):
                             raise TaskBoundaryError("agent_tool_not_allowed")
                         resolve_candidate_handoff_in_uow(uow, run, request, handoff)
@@ -336,7 +388,7 @@ class AgentRuntimeApplication:
                 state=state))
             uow.connection.execute(update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
                 version=session["version"] + 1, state="idle" if current and not paused else "paused", history_key=key,
-                epoch_id=request.policy.epoch_id))
+                epoch_id=epoch_id or request.policy.epoch_id))
             waits = ()
             if current and deferred is not None:
                 try:
@@ -361,6 +413,12 @@ class AgentRuntimeApplication:
             if handoff is not None:
                 result["handoff"] = handoff
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
+            append_event(uow.connection, command_id=stored["source_command_id"], project_id=task["project_id"],
+                aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=run["request_count"] + 2,
+                event_id="agent-run-finished-" + run_id, event_type="agent_run.finished",
+                schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+                    run_id=run_id, session_id=session["session_id"], task_id=task["task_id"],
+                    state=state, outcome=turn.outcome, reason_code=turn.reason_code))
             if current and delivery_refs and (request.context.verification is not None or request.context.review is not None):
                 from modules.collaboration.rework import receive_run_feedback_in_uow
 

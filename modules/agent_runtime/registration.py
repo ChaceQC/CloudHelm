@@ -25,15 +25,19 @@ from modules.workspaces.tables import workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.tool_protocol import NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION
+from packages.contracts.p2.tool_protocol import (
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
+)
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
 from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
 from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
 from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
+from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
 from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .admission import check_new_run_budget
+from .compaction import epoch_family
 from .operation_tables import agent_operation_waits
 from .tables import agent_runs, agent_sessions
 from .work_item_capabilities import require_formal_preview_in_uow
@@ -119,7 +123,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         if workspace is None:
             raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
         workspace_read_spec_in_uow(uow, actor, workspace.workspace_id)
-    elif policy.tool_protocol_revision == NAMED_WRITE_TOOL_PROTOCOL_REVISION:
+    elif policy.tool_protocol_revision in {NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION}:
         if workspace is None:
             raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
         if item["owner_session_id"] != incoming.session_id:
@@ -148,11 +152,13 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
             agent_runs.c.session_id == incoming.session_id).order_by(agent_runs.c.created_at.desc()).limit(1))
         if previous is not None:
             old = RuntimeStartRequest.model_validate(previous)
-            if (old.policy.epoch_id, old.policy.model_config_id, old.policy.model_config_revision,
-                old.policy.model_name, old.policy.role, old.policy.instruction_revision,
+            if (epoch_family(old.policy.epoch_id), old.policy.model_config_id, old.policy.model_config_revision,
+                old.policy.model_name, old.policy.reasoning_effort, old.policy.service_tier,
+                old.policy.role, old.policy.instruction_revision,
                 old.policy.tool_protocol_revision, old.context.tool_names) != (
-                policy.epoch_id, policy.model_config_id, policy.model_config_revision,
-                policy.model_name, policy.role, policy.instruction_revision,
+                epoch_family(policy.epoch_id), policy.model_config_id, policy.model_config_revision,
+                policy.model_name, policy.reasoning_effort, policy.service_tier,
+                policy.role, policy.instruction_revision,
                 policy.tool_protocol_revision, request.context.tool_names):
                 raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
             old_verification, new_verification = old.context.verification, request.context.verification
@@ -242,7 +248,8 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     context = old.context.model_copy(update={"context_id": "context-" + suffix,
         "context_revision": "1", "run_id": run_id, "starting_history_ref": history,
         "work_item_revision": item["revision"], "permission_revision": authorization.envelope.permission_revision,
-        "work_item_spec": build_work_item_run_spec(uow.connection, item, inputs, workspace)})
+        "work_item_spec": build_work_item_run_spec(uow.connection, item, inputs, workspace),
+        "human_message": None})
     context_ref = EngineeringRef(kind="context", object_id=context.context_id, revision=context.context_revision,
         digest=contract_digest(context), digest_algorithm="sha256")
     deferred = EngineeringRef(kind="deferred_results", object_id=wait["wait_condition_id"], revision="1",
@@ -250,7 +257,8 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     incoming = old.runtime_input.model_copy(update={"run_id": run_id,
         "expected_session_version": session["version"], "context_package": context_ref,
         "committed_history": history, "pending_messages": None, "deferred_results": deferred})
-    request = RuntimeStartRequest(runtime_input=incoming, context=context, policy=old.policy)
+    policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
+    request = RuntimeStartRequest(runtime_input=incoming, context=context, policy=policy)
     enqueue_prepared_run_in_uow(uow, client, previous["source_command_id"], request)
     return run_id
 
@@ -276,7 +284,8 @@ def _check_context(uow, task, authorization, request, item, inputs, *, actor):
             or set(context.tool_names) - ({"task.read", "submit_operation", "query_operation", "await_operation"}
                                          | WORKSPACE_TOOL_SCHEMAS.keys() | WORKSPACE_EDIT_SCHEMAS.keys()
                                          | WORKSPACE_ENVIRONMENT_SCHEMAS.keys() | WORKSPACE_BUILD_SCHEMAS.keys()
-                                         | WORKSPACE_CHECK_SCHEMAS.keys() | VERIFICATION_TOOL_SCHEMAS.keys()
+                                         | WORKSPACE_CHECK_SCHEMAS.keys() | WORKSPACE_SANDBOX_SCHEMAS.keys()
+                                         | WORKSPACE_INSPECT_SCHEMAS.keys() | VERIFICATION_TOOL_SCHEMAS.keys()
                                          | REVIEW_TOOL_SCHEMAS.keys())
             or context.budget_currency != declaration.budget.currency
             or context.budget_limit > Decimal(declaration.budget.amount)

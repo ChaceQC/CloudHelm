@@ -86,8 +86,9 @@ class ReviewGateway:
         self.engine, self.reader = engine, reader
 
     def call(self, run_id, tool_call_id, name, arguments):
+        schema = REVIEW_TOOL_SCHEMAS[name]
         try:
-            query = REVIEW_TOOL_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_review_arguments_invalid"}
         try:

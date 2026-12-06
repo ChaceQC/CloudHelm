@@ -1,0 +1,169 @@
+import type { SVGProps } from "react";
+
+interface IconProps extends SVGProps<SVGSVGElement> {
+  size?: number;
+}
+
+function Base({ size = 15, children, ...props }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export const IconTasks = (p: IconProps) => (
+  <Base {...p}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M8 9h8M8 13h8M8 17h5" /></Base>
+);
+
+export const IconPlan = (p: IconProps) => (
+  <Base {...p}><path d="M12 2L4 5v6c0 5 3.4 9.6 8 11 4.6-1.4 8-6 8-11V5l-8-3z" /><path d="M9 12l2 2 4-4" /></Base>
+);
+
+export const IconPackage = (p: IconProps) => (
+  <Base {...p}><path d="M12 2l9 4.5v11L12 22l-9-4.5v-11L12 2z" /><path d="M12 11l9-4.5M12 11v11M12 11L3 6.5" /></Base>
+);
+
+export const IconSearch = (p: IconProps) => (
+  <Base {...p}><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" /></Base>
+);
+
+export const IconActivity = (p: IconProps) => (
+  <Base {...p}><polyline points="22 12 18 12 15 20 9 4 6 12 2 12" /></Base>
+);
+
+export const IconLink = (p: IconProps) => (
+  <Base {...p}><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93" /><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07" /></Base>
+);
+
+export const IconSun = (p: IconProps) => (
+  <Base {...p}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></Base>
+);
+
+export const IconMoon = (p: IconProps) => (
+  <Base {...p}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></Base>
+);
+
+export const IconRefresh = (p: IconProps) => (
+  <Base {...p}><path d="M21 12a9 9 0 1 1-2.64-6.36" /><polyline points="21 3 21 9 15 9" /></Base>
+);
+
+export const IconPlus = (p: IconProps) => (
+  <Base {...p}><path d="M12 5v14M5 12h14" /></Base>
+);
+
+export const IconCopy = (p: IconProps) => (
+  <Base {...p}><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></Base>
+);
+
+export const IconCheck = (p: IconProps) => (
+  <Base {...p}><polyline points="20 6 9 17 4 12" /></Base>
+);
+
+export const IconClose = (p: IconProps) => (
+  <Base {...p}><path d="M18 6L6 18M6 6l12 12" /></Base>
+);
+
+export const IconAlert = (p: IconProps) => (
+  <Base {...p}><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><path d="M12 9v4M12 17h.01" /></Base>
+);
+
+export const IconInfo = (p: IconProps) => (
+  <Base {...p}><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></Base>
+);
+
+export const IconChevronDown = (p: IconProps) => (
+  <Base {...p}><polyline points="6 9 12 15 18 9" /></Base>
+);
+
+export const IconChevronRight = (p: IconProps) => (
+  <Base {...p}><polyline points="9 18 15 12 9 6" /></Base>
+);
+
+export const IconArrowUpRight = (p: IconProps) => (
+  <Base {...p}><path d="M7 17L17 7M7 7h10v10" /></Base>
+);
+
+export const IconTerminal = (p: IconProps) => (
+  <Base {...p}><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></Base>
+);
+
+export const IconFolder = (p: IconProps) => (
+  <Base {...p}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" /></Base>
+);
+
+export const IconSidebar = (p: IconProps) => (
+  <Base {...p}><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" /></Base>
+);
+
+export const IconReceipt = (p: IconProps) => (
+  <Base {...p}><path d="M4 2v20l3-2 3 2 2-2 2 2 3-2 3 2V2H4z" /><path d="M8 7h8M8 11h8M8 15h5" /></Base>
+);
+
+export const IconPlay = (p: IconProps) => (
+  <Base {...p}><polygon points="6 4 20 12 6 20 6 4" /></Base>
+);
+
+export const IconEye = (p: IconProps) => (
+  <Base {...p}><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" /><circle cx="12" cy="12" r="3" /></Base>
+);
+
+export const IconDatabase = (p: IconProps) => (
+  <Base {...p}><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /></Base>
+);
+
+export const IconCpu = (p: IconProps) => (
+  <Base {...p}><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /></Base>
+);
+
+export const IconCode = (p: IconProps) => (
+  <Base {...p}><polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" /></Base>
+);
+
+export const IconGitMerge = (p: IconProps) => (
+  <Base {...p}>
+    <circle cx="18" cy="18" r="3" />
+    <circle cx="6" cy="6" r="3" />
+    <path d="M6 21V9a9 9 0 0 0 9 9" />
+  </Base>
+);
+
+export const IconFileCheck = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <path d="M9 15l2 2 4-4" />
+  </Base>
+);
+
+export const IconCheckCircle = (p: IconProps) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9 12l2 2 4-4" />
+  </Base>
+);
+
+export const IconSliders = (p: IconProps) => (
+  <Base {...p}>
+    <line x1="4" y1="21" x2="4" y2="14" />
+    <line x1="4" y1="10" x2="4" y2="3" />
+    <line x1="12" y1="21" x2="12" y2="12" />
+    <line x1="12" y1="8" x2="12" y2="3" />
+    <line x1="20" y1="21" x2="20" y2="16" />
+    <line x1="20" y1="12" x2="20" y2="3" />
+    <line x1="1" y1="14" x2="7" y2="14" />
+    <line x1="9" y1="8" x2="15" y2="8" />
+    <line x1="17" y1="16" x2="23" y2="16" />
+  </Base>
+);

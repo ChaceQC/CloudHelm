@@ -1,0 +1,412 @@
+import { useEffect, useRef, useState } from "react";
+import { codeOf, sessionChanged, taskPath } from "./api";
+import { IconCheck, IconCopy, IconFileCheck, IconRefresh, IconSearch } from "./components/Icons";
+import { MarkdownView } from "./components/MarkdownView";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
+import { shortenId } from "./lib/format";
+import type { AppNavigation, VerificationJumpTarget } from "./lib/navigation";
+import { explainCode } from "./lib/status";
+import type { FixedCandidateView, Task, VerificationView, WorkItem } from "./types";
+import type { Hub } from "./useHub";
+
+const PHASE_LABELS: Record<string, string> = {
+  baseline: "基线校验 (baseline)",
+  seed: "数据写入 (seed)",
+  "verify-persisted": "重启持久校验 (verify-persisted)",
+  "not-ready": "故障探针校验 (not-ready)",
+};
+
+export function VerificationPanel({
+  hub,
+  task,
+  jumpTarget,
+  nav,
+}: {
+  hub: Hub;
+  task: Task;
+  jumpTarget?: VerificationJumpTarget | null;
+  nav: AppNavigation;
+}) {
+  const [reportIdInput, setReportIdInput] = useState("");
+  const [view, setView] = useState<VerificationView | null>(null);
+  const [markdown, setMarkdown] = useState<string | null>(null);
+  const [candidate, setCandidate] = useState<FixedCandidateView | null>(null);
+  const [viewMode, setViewMode] = useState<"structured" | "markdown">("structured");
+  const [loading, setLoading] = useState(false);
+  const [loadingMd, setLoadingMd] = useState(false);
+  const [loadingCand, setLoadingCand] = useState(false);
+  const [error, setError] = useState("");
+  const [mdError, setMdError] = useState("");
+  const [candError, setCandError] = useState("");
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const [acceptTarget, setAcceptTarget] = useState<WorkItem | null>(null);
+  const lastNonce = useRef(0);
+
+  const canRead = !!hub.snapshot?.available_actions.includes("resource.read")
+    && !!hub.snapshot?.available_actions.includes("operation.query");
+  const closed = task.ordinary_progress_closed || !!task.cancellation;
+  const submittedWorkItems = task.work_items.filter(w => w.state === "submitted");
+
+  const loadReport = (rawId: string) => {
+    const clean = rawId.trim();
+    if (!clean) return;
+    setLoading(true);
+    setError("");
+    setMdError("");
+    setCandError("");
+    setView(null);
+    setMarkdown(null);
+    setCandidate(null);
+    setViewMode("structured");
+    void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(clean)}`).then(data => {
+      setView(data);
+      setHistory(prev => [clean, ...prev.filter(x => x !== clean)].slice(0, 10));
+    }).catch(reason => {
+      if (!sessionChanged(reason)) setError(codeOf(reason));
+    }).finally(() => setLoading(false));
+  };
+
+  const loadMarkdown = (reportId: string) => {
+    setViewMode("markdown");
+    if (markdown !== null) return;
+    setLoadingMd(true);
+    setMdError("");
+    void hub.query<{ markdown: string }>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(reportId)}/markdown`)
+      .then(data => setMarkdown(data.markdown))
+      .catch(reason => { if (!sessionChanged(reason)) setMdError(codeOf(reason)); })
+      .finally(() => setLoadingMd(false));
+  };
+
+  const loadCandidate = (candidateId: string) => {
+    setLoadingCand(true);
+    setCandError("");
+    void hub.query<FixedCandidateView>(`${taskPath(task.task_id)}/candidates/${encodeURIComponent(candidateId)}`)
+      .then(data => setCandidate(data))
+      .catch(reason => { if (!sessionChanged(reason)) setCandError(codeOf(reason)); })
+      .finally(() => setLoadingCand(false));
+  };
+
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.taskId !== task.task_id || jumpTarget.nonce === lastNonce.current) return;
+    lastNonce.current = jumpTarget.nonce;
+    if (jumpTarget.reportId) {
+      setReportIdInput(jumpTarget.reportId);
+      loadReport(jumpTarget.reportId);
+    }
+  }, [jumpTarget?.nonce, task.task_id]);
+
+  useEffect(() => {
+    if (!copiedMd) return;
+    const t = setTimeout(() => setCopiedMd(false), 1400);
+    return () => clearTimeout(t);
+  }, [copiedMd]);
+
+  const selectDisabledReason = hub.whyCannot("task.command")
+    ?? (closed ? "当前任务已关闭普通推进或已请求取消"
+      : !view ? "请先查询正式验收报告"
+        : !view.usable ? `当前报告不可用 (${view.reason_code})`
+          : view.report.evidence.result !== "passed" ? "仅全部通过 (passed) 的适用报告可选用" : undefined);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {!canRead && (
+        <Callout tone="warn">查询正式验收报告需要同时具备 `resource.read` 与原构建的 `operation.query` 权限。</Callout>
+      )}
+
+      <form
+        className="ch-card"
+        onSubmit={e => { e.preventDefault(); loadReport(reportIdInput); }}
+      >
+        <div className="ch-section-head">
+          <div>
+            <strong style={{ fontSize: 13 }}>查询正式验收报告</strong>
+            <p className="ch-muted">按报告 ID 读取不可变验收事实与权威中文可读 Markdown；可选用当前适用的通过报告。</p>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            className="ch-input ch-input-mono"
+            aria-label="正式验收报告 ID"
+            value={reportIdInput}
+            onChange={e => setReportIdInput(e.target.value)}
+            required
+            maxLength={160}
+            placeholder="输入 Report ID（例如 verification-...）"
+          />
+          <ActionButton type="submit" variant="primary" disabled={!canRead || loading || !reportIdInput.trim()}>
+            <IconSearch size={13} />
+            <span>{loading ? "查询中…" : "查询报告"}</span>
+          </ActionButton>
+        </div>
+        {history.length > 0 && (
+          <div className="ch-preset-row">
+            <span className="ch-muted" style={{ fontSize: 11, alignSelf: "center" }}>本会话查询：</span>
+            {history.map(id => (
+              <button
+                key={id}
+                type="button"
+                className={`ch-preset-btn ch-mono ${view?.report.report_id === id ? "active" : ""}`}
+                onClick={() => { setReportIdInput(id); loadReport(id); }}
+              >
+                {shortenId(id, 14, 6)}
+              </button>
+            ))}
+          </div>
+        )}
+      </form>
+
+      {error && <ErrorNotice code={error} prefix="查询正式验收报告失败" />}
+
+      {!view && !loading && !error && (
+        <EmptyState
+          icon={<IconFileCheck size={20} />}
+          title="尚未加载验收报告"
+          description="输入 Report ID 查询，或从合并队列审查、命令回执与完成报告中点击 Report ID 直接跳转至此。"
+        />
+      )}
+
+      {view && (
+        <>
+          <div className="ch-card">
+            <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <IdChip value={view.report.report_id} label="报告" />
+                <StatusBadge value={view.report.evidence.result} />
+                <StatusBadge value={view.applicability} />
+                <span className={`ch-valid-pill ${view.usable ? "ok" : "bad"}`}>
+                  {view.usable ? "当前可用" : `不可用 · ${explainCode(view.reason_code).title}`}
+                </span>
+              </div>
+
+              <div className="ch-btn-group">
+                <ActionButton
+                  size="sm"
+                  variant="primary"
+                  disabled={!hub.can("task.command") || !!selectDisabledReason}
+                  disabledReason={selectDisabledReason}
+                  onClick={() => {
+                    void hub.command(`${taskPath(task.task_id)}/verification-selection`, {
+                      expected_version: task.version,
+                      expected_control_revision: task.control_revision,
+                      expected_input_validity_revision: task.input_validity_revision,
+                      report_id: view.report.report_id,
+                    });
+                  }}
+                >
+                  选用为当前正式报告
+                </ActionButton>
+                {submittedWorkItems.length === 1 && (
+                  <ActionButton
+                    size="sm"
+                    disabled={!hub.can("task.command") || closed || !view.usable}
+                    disabledReason={selectDisabledReason}
+                    onClick={() => setAcceptTarget(submittedWorkItems[0])}
+                  >
+                    用此报告接受工作项
+                  </ActionButton>
+                )}
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  disabled={loading}
+                  onClick={() => loadReport(view.report.report_id)}
+                >
+                  <IconRefresh size={12} />
+                  <span>重查</span>
+                </button>
+              </div>
+            </div>
+
+            {!view.usable && (
+              <Callout tone="warn" title={`当前报告不可用于选用或完成：${view.reason_code}`}>
+                报告原始结论与历史证据保持不变；输入失效、上游变更或未覆盖全部必需检查时须重新完成正式验收。
+              </Callout>
+            )}
+
+            <div className="ch-stat-strip">
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">预期必需检查</span>
+                <span className="ch-stat-value ch-mono">{view.report.expected_check_ids.length}</span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">通过</span>
+                <span className="ch-stat-value ch-mono" style={{ color: "var(--success-fg)" }}>{view.report.passed_check_ids.length}</span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">失败</span>
+                <span className="ch-stat-value ch-mono" style={{ color: view.report.failed_check_ids.length ? "var(--danger-fg)" : undefined }}>
+                  {view.report.failed_check_ids.length}
+                </span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">缺失 / 完整性问题</span>
+                <span className="ch-stat-value ch-mono" style={{ color: (view.report.missing_check_ids.length + view.report.integrity_errors.length) ? "var(--warn-fg)" : undefined }}>
+                  {view.report.missing_check_ids.length} / {view.report.integrity_errors.length}
+                </span>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div className="ch-preset-row" role="tablist" aria-label="报告视图模式">
+                <button
+                  type="button"
+                  className={`ch-preset-btn ${viewMode === "structured" ? "active" : ""}`}
+                  onClick={() => setViewMode("structured")}
+                >
+                  结构化阶段事实
+                </button>
+                <button
+                  type="button"
+                  className={`ch-preset-btn ${viewMode === "markdown" ? "active" : ""}`}
+                  onClick={() => loadMarkdown(view.report.report_id)}
+                >
+                  权威可读 Markdown
+                </button>
+              </div>
+              {viewMode === "markdown" && markdown && (
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(markdown).then(() => setCopiedMd(true)).catch(() => {});
+                  }}
+                >
+                  {copiedMd ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                  <span>{copiedMd ? "已复制 Markdown" : "复制原始 Markdown"}</span>
+                </button>
+              )}
+            </div>
+
+            {viewMode === "structured" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <KeyValueGrid
+                  items={[
+                    { label: "固定候选", value: <IdChip value={view.report.candidate_id} /> },
+                    {
+                      label: "构建原操作",
+                      value: (
+                        <IdChip
+                          value={view.report.build_operation_id}
+                          onClick={() => nav.openOperation({
+                            kind: "build",
+                            ownerId: task.task_id,
+                            operationId: view.report.build_operation_id,
+                            autoQuery: true,
+                          })}
+                        />
+                      ),
+                    },
+                    { label: "验证轮次", value: <IdChip value={view.report.round_id} /> },
+                    { label: "候选源码提交", value: <IdChip value={view.report.source_ref.revision} /> },
+                    { label: "观察时间", value: <TimeText value={view.report.evidence.observed_at} /> },
+                    { label: "控制 / 输入修订", value: `r${view.report.control_revision} / r${view.report.input_validity_revision}` },
+                    { label: "资产包摘要", value: <IdChip value={view.report.asset_bundle_digest} /> },
+                    { label: "输入集摘要", value: <IdChip value={view.report.input_set.set_digest} /> },
+                  ]}
+                />
+
+                {view.report.integrity_errors.length > 0 && (
+                  <Callout tone="danger" title="证据完整性异常">
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                      {view.report.integrity_errors.map(err => <span className="ch-code-tag" key={err}>{err}</span>)}
+                    </div>
+                  </Callout>
+                )}
+
+                {view.report.phases.length > 0 && (
+                  <div className="ch-table-wrap">
+                    <table className="ch-table">
+                      <thead>
+                        <tr>
+                          <th>阶段</th>
+                          <th className="num">通过</th>
+                          <th className="num">失败</th>
+                          <th className="num">退出码</th>
+                          <th>完整性问题</th>
+                          <th>观察时间</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {view.report.phases.map(phase => (
+                          <tr key={phase.phase_id}>
+                            <td style={{ fontWeight: 500 }}>{PHASE_LABELS[phase.phase] ?? phase.phase}</td>
+                            <td className="num" style={{ color: "var(--success-fg)" }}>{phase.passed_check_ids.length}</td>
+                            <td className="num" style={{ color: phase.failed_check_ids.length ? "var(--danger-fg)" : undefined }}>
+                              {phase.failed_check_ids.length}
+                            </td>
+                            <td className="num">{phase.exit_code ?? "—"}</td>
+                            <td>
+                              {phase.integrity_errors.length > 0
+                                ? phase.integrity_errors.map(e => <span className="ch-code-tag" key={e}>{e}</span>)
+                                : <span className="ch-muted">无</span>}
+                            </td>
+                            <td><TimeText value={phase.observed_at} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Linked Fixed Candidate inspection */}
+                <div className="ch-card-subtle">
+                  <div className="ch-section-head">
+                    <span className="ch-field-label">关联固定候选核对</span>
+                    <button
+                      type="button"
+                      className="ch-btn ch-btn-sm"
+                      disabled={loadingCand}
+                      onClick={() => loadCandidate(view.report.candidate_id)}
+                    >
+                      {loadingCand ? "查询中…" : candidate ? "刷新候选事实" : "核对固定候选"}
+                    </button>
+                  </div>
+                  {candError && <ErrorNotice code={candError} prefix="读取固定候选失败" />}
+                  {candidate && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <KeyValueGrid
+                        items={[
+                          { label: "固定候选 ID", value: <IdChip value={candidate.record.candidate_id} /> },
+                          { label: "创建时间", value: <TimeText value={candidate.record.created_at} /> },
+                          { label: "验证环境引用", value: <IdChip value={candidate.record.environment_ref.object_id} /> },
+                          { label: "固定输入集摘要", value: <IdChip value={candidate.record.input_set.set_digest} /> },
+                        ]}
+                      />
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        {candidate.applicability.map((app, i) => (
+                          <span className="ch-code-tag" key={i}>
+                            证据 #{i + 1}：{app.applicability}{app.reason_code ? ` (${app.reason_code})` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <JsonDrawer value={view} title="查看完整正式验收报告 JSON" />
+              </div>
+            ) : (
+              <div>
+                {loadingMd && <p className="ch-muted">正在加载权威可读 Markdown 报告…</p>}
+                {mdError && <ErrorNotice code={mdError} prefix="读取可读 Markdown 失败" />}
+                {markdown !== null && <MarkdownView content={markdown} />}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {acceptTarget && (
+        <WorkItemAcceptModal
+          hub={hub}
+          task={task}
+          workItem={acceptTarget}
+          initialReport={view}
+          close={() => setAcceptTarget(null)}
+        />
+      )}
+    </div>
+  );
+}

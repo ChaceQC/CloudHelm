@@ -38,7 +38,9 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-新库的业务迁移目标是 `0023_d04_runner_channel`。`0022_d01_live_reservations` 为仍占用宿主资源的预留建立部分索引，`0023` 增加独立 Runner 的通道凭据、构建交接和反查留存三张表。初始化先登记安装和原操作身份，再按顺序执行业务迁移和 DBOS 初始化。工作流应用版本 `cloudhelm-hub/0.7.0` 与软件版本分别管理。[迁移 0022](../../database/migrations/versions/0022_d01_live_reservations.py) · [迁移 0023](../../database/migrations/versions/0023_d04_runner_channel.py) · [软件版本](../../pyproject.toml)
+新库的业务迁移目标是 `0024_p2_model_configs`。`0022_d01_live_reservations` 为仍占用宿主资源的预留建立部分索引，`0023` 增加独立 Runner 的通道凭据、构建交接和反查留存三张表，`0024` 增加全局与项目级自定义模型配置修订、默认指针、命令幂等及加密密钥版本表。初始化先登记安装和原操作身份，再按顺序执行业务迁移和 DBOS 初始化。工作流应用版本 `cloudhelm-hub/0.7.0` 与软件版本分别管理。[迁移 0022](../../database/migrations/versions/0022_d01_live_reservations.py) · [迁移 0023](../../database/migrations/versions/0023_d04_runner_channel.py) · [迁移 0024](../../database/migrations/versions/0024_p2_model_configs.py) · [软件版本](../../pyproject.toml)
+
+若启用在线加密保存自定义模型 API Key，须在 API 与 worker 环境中共同配置 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（指向当前服务用户私有的 `0600` 文件，32～4096 字节）；`cloudhelm_api` 仅具密文表写入与非密文元数据读取权限，解密只在 `cloudhelm_worker` 真实出站时执行。
 
 同版本的安装已是 `ready` 时，重复调用会返回已登记的基线。`initialize` 只用于首次准备和同版本核对；已有旧版本、来源不明、正在维护或恢复门禁关闭的安装会被拒绝。初始化中断后先查询状态；继续已登记的初始化时，将原操作 ID 传给 `initialize --operation-id`。固定 `0008` 快照只能在获授权的独立副本上按[受限维护说明](p1-delivery.md#31-独立恢复副本的受限维护)升级到 `0011`，副本仍不提供普通运行入口。
 

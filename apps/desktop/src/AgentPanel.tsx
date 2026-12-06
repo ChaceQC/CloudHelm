@@ -1,10 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
-import { AgentRunFacts, AgentWaitFacts, AgentWorkItemFacts } from "./AgentFacts";
+import { AgentRunDetailView, AgentWaitCard, AgentWorkItemCard } from "./AgentFacts";
+import { AgentSessionModal } from "./AgentSessionModal";
 import { codeOf, sessionChanged, taskPath } from "./api";
+import { AgentSpecialistAndRework } from "./components/AgentSpecialistAndRework";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { DiffViewer } from "./components/DiffViewer";
+import {
+  IconChevronDown, IconChevronRight, IconClose, IconCode, IconCpu,
+  IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders,
+} from "./components/Icons";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./components/Primitives";
+import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
+import { parseNumberSafe } from "./lib/format";
+import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
+import type { AppNavigation } from "./lib/navigation";
+import { ROLE_LABELS, statusInfo } from "./lib/status";
 import type { AgentDiff, Task } from "./types";
 import type { Hub } from "./useHub";
-import { Facts, Status } from "./ui";
 
 type QueryScope = { generation: Hub["generation"]; snapshot: Hub["snapshot"]; taskId: string };
 type QueryResult<T> = { scope: QueryScope; route: string; loading: boolean; value?: T; error?: string };
@@ -19,21 +32,22 @@ function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
   }, [scope]);
 
   const load = (route: string) => {
-    const request = ++sequence.current;
-    const isCurrent = () => currentScope.current === scope && sequence.current === request;
+    const req = ++sequence.current;
+    const isCurrent = () => currentScope.current === scope && sequence.current === req;
     setResult({ scope, route, loading: true });
     void query<T>(route, isCurrent).then(value => {
       if (isCurrent()) setResult({ scope, route, loading: false, value });
     }, reason => {
-      if (isCurrent()) setResult({ scope, route, loading: false,
-        error: sessionChanged(reason) ? undefined : codeOf(reason) });
+      if (isCurrent()) {
+        setResult({ scope, route, loading: false, error: sessionChanged(reason) ? undefined : codeOf(reason) });
+      }
     });
   };
   const close = () => { ++sequence.current; setResult(null); };
   return { load, close, current: result?.scope === scope ? result : null };
 }
 
-export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
+export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppNavigation }) {
   const { snapshot, generation } = hub;
   const taskId = task.task_id;
   const scope = useMemo(() => ({ generation, snapshot, taskId }), [generation, snapshot, task]);
@@ -43,6 +57,14 @@ export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
   const summary = useAgentQuery<AgentSummary>(scope, hub.query);
   const detail = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const diff = useAgentQuery<AgentDiff>(scope, hub.query);
+  const [launchOpen, setLaunchOpen] = useState(false);
+  const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">("sessions");
+  const [replySessionId, setReplySessionId] = useState<string | null>(null);
+  const [replyMessage, setReplyMessage] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<{ runId: string } | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+
   const route = taskPath(taskId);
   const summaryRoute = `${route}/agent-summary`;
   const runRoute = `${route}/agent-runs`;
@@ -50,111 +72,561 @@ export function AgentPanel({ hub, task }: { hub: Hub; task: Task }) {
   const currentAgent = summary.current?.value;
   const currentDiff = diff.current?.value;
   const currency = task.declaration.budget.currency;
-  const version = { expected_version: task.version, expected_control_revision: task.control_revision,
-    expected_input_validity_revision: task.input_validity_revision };
-  const canAdvance = hub.can("task.command") && hub.can("workspace.write") && currency === "USD"
+  const version = {
+    expected_version: task.version,
+    expected_control_revision: task.control_revision,
+    expected_input_validity_revision: task.input_validity_revision,
+  };
+
+  const canAdvance = hub.can("task.command") && hub.can("workspace.write")
+    && (currency === "USD" || currency === "CNY")
     && task.state === "active" && task.input_status === "valid"
     && !task.ordinary_progress_closed && !task.cancellation && !!currentAgent;
+
+  const advanceDisabledReason = hub.whyCannot("task.command")
+    ?? hub.whyCannot("workspace.write")
+    ?? (currency !== "USD" && currency !== "CNY" ? `当前不支持 ${currency} 预算币种的 Task`
+      : task.state !== "active" ? `当前任务为「${statusInfo(task.state).label}」，需处于进行中状态`
+        : task.input_status !== "valid" ? `当前输入状态为「${statusInfo(task.input_status).label}」，需确认有效后继续`
+          : task.ordinary_progress_closed || task.cancellation ? "当前任务已关闭普通推进或已请求取消"
+            : !currentAgent ? "正在加载 Agent 状态" : undefined);
 
   useEffect(() => {
     if (canQuery) summary.load(summaryRoute);
   }, [scope, canQuery]);
+
+  useEffect(() => {
+    if (!canAdvance) setLaunchOpen(false);
+  }, [canAdvance]);
+
   useEffect(() => {
     const after = lastSeenEvent.current;
     lastSeenEvent.current = hub.events[0]?.cursor ?? 0;
+    const newRunEvents = hub.events.filter(event => event.cursor > after && event.aggregate_kind === "agent_run");
+    if (!canQuery || newRunEvents.length === 0) return;
     const opened = detail.current?.route;
-    if (canQuery && opened && hub.events.some(event => event.cursor > after && event.aggregate_kind === "agent_run"
-        && `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) detail.load(opened);
+    if (opened && newRunEvents.some(event => `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) {
+      detail.load(opened);
+    }
+    const knownRunIds = new Set(currentAgent?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? []);
+    if (knownRunIds.size === 0 || newRunEvents.some(event => knownRunIds.has(event.aggregate_id))) {
+      summary.load(summaryRoute);
+    }
   }, [hub.events]);
 
-  return <section><div className="section-title"><h3>Agent 推进</h3>
-    <button type="button" disabled={!canQuery || summary.current?.loading} onClick={() => {
-      detail.close(); summary.load(summaryRoute);
-    }}>查询 Agent 状态</button></div>
-    {!canRead && <p className="muted">当前权限不能读取 Agent 操作结果。</p>}
-    {!snapshot?.available_actions.includes("workspace.write") && <p className="muted">开发推进需要项目工作区写入权限。</p>}
-    <p className="muted">命令回执表示已接收；Run 结果与 Task 完成分别判断。长操作等待后由服务端沿原操作续接。</p>
-    {currency !== "USD" && <p className="notice">当前模型与计费只支持 USD 预算的 Task。</p>}
-    {summary.current?.loading && <p className="muted">正在查询 Agent 状态…</p>}
-    {summary.current?.error && <p className="error">Agent 状态查询：{summary.current.error}</p>}
-    {currentAgent?.truncated && <p className="notice">Agent 摘要已截断，部分工作项、Session、Run 或等待可能未列出。</p>}
-    {currentAgent && <section><h4>可见工作项与能力</h4>
-      {!currentAgent.work_items.length && <p className="muted">当前没有可见工作项。</p>}
-      {currentAgent.work_items.map(item => <AgentWorkItemFacts key={item.work_item_id} item={item}/>)}
-    </section>}
-    <form onSubmit={e => {
-      e.preventDefault();
-      const form = new FormData(e.currentTarget);
-      hub.command(runRoute, { ...version, work_item_id: String(form.get("work_item")),
-        max_duration_seconds: Number(form.get("max_duration_seconds")),
-        max_output_tokens: Number(form.get("max_output_tokens")), per_request_cost_upper_bound: String(form.get("cost")) });
-    }}><h4>启动新 Session</h4>
-      <label>工作项<select name="work_item" defaultValue="" required>
-        <option value="" disabled>选择工作项</option>
-        {currentAgent?.work_items.map(item => <option key={item.work_item_id} value={item.work_item_id}>
-          {item.goal} · {item.state} · {item.work_item_id}</option>)}
-      </select></label>
-      <div className="form-row"><label>时长上限（秒）<input name="max_duration_seconds" type="number" min="1" max="86400" step="1" defaultValue="60" required/></label>
-        <label>输出 Token 上限<input name="max_output_tokens" type="number" min="1" max="128000" step="1" defaultValue="4096" required/></label></div>
-      <label>单次请求预留上限（{currency}）<input name="cost" defaultValue="0.1" required
-        inputMode="decimal" pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"/></label>
-      <p className="muted">每次请求的预留金额由你填写，实际准入仍受 Task 预算限制。</p>
-      <button className="primary" disabled={!canAdvance || !currentAgent?.work_items.length}>启动 Agent Run</button>
-    </form>
-    {currentAgent && <section><h4>已列 Run 的模型费用</h4><Facts values={{
-      "已知计算费用小计": currentAgent.fees.known_calculated_cost === null ? "暂无已知金额"
-        : `${currentAgent.fees.known_calculated_cost} ${currentAgent.fees.currency}`,
-      "费用未知的请求数": currentAgent.fees.unknown_request_count,
-      "未知请求的预留金额": `${currentAgent.fees.unknown_reserved_cost} ${currentAgent.fees.currency}`,
-    }}/></section>}
-    {!!currentAgent?.waits.length && <section><h4>Task 尚未续接的等待</h4>
-      {currentAgent.waits.map(wait => <AgentWaitFacts key={wait.wait_condition_id} wait={wait}/>)}
-    </section>}
-    {currentAgent && !currentAgent.sessions.length && <p className="muted">当前没有 Agent Session。</p>}
-    {currentAgent?.sessions.map(session => {
-      const { policy, work_item_id: workItemId } = session;
-      const waiting = currentAgent.waits.some(wait => session.runs.some(run => run.run_id === wait.from_run_id));
-      const active = ["queued", "running"].includes(session.state)
-        || session.runs.some(run => ["queued", "running"].includes(run.state));
-      return <div className="query-result" key={session.session_id}>
-        <div className="section-title"><h4>Session · {session.session_id}</h4><Status value={session.state}/></div>
-        <Facts values={{ "Session 版本": session.version, "工作项": workItemId,
-          ...(policy && { "角色": policy.role,
-            "时长上限": `${policy.max_duration_seconds} 秒`, "输出 Token 上限": policy.max_output_tokens,
-            "单次预留上限": `${policy.per_request_cost_upper_bound} ${currency}` }) }}/>
-        {waiting && <p className="notice">原等待尚未续接，服务端将在条件满足后处理。</p>}
-        {workItemId && <div className="actions">
-          <button type="button" disabled={!canAdvance || !policy || active || waiting} onClick={() => hub.command(runRoute, {
-            ...version, work_item_id: workItemId, session_id: session.session_id, expected_session_version: session.version,
-          })}>按原策略继续 Session</button>
-          <button type="button" disabled={!canQuery || diff.current?.loading}
-            onClick={() => diff.load(`${route}/agent-diff/${encodeURIComponent(workItemId)}`)}>查询该工作项差异</button>
-        </div>}
-        {session.runs.map(run => {
-          const path = `${runRoute}/${encodeURIComponent(run.run_id)}`;
-          const opened = detail.current?.route === path;
-          return <details className="json" key={run.run_id} open={opened}>
-            <summary onClick={e => {
-              e.preventDefault();
-              if (opened) detail.close();
-              else detail.load(path);
-            }}>Run · {run.run_id} · {run.state}</summary>
-            {opened && detail.current?.loading && <p className="muted">正在查询 Run 详情…</p>}
-            {opened && detail.current?.error && <p className="error">Run 详情查询：{detail.current.error}</p>}
-            {opened && detail.current?.value && <AgentRunFacts run={detail.current.value} currency={currency}/>}
-          </details>;
-        })}
-      </div>;
-    })}
-    {diff.current?.loading && <p className="muted">正在查询工作区差异…</p>}
-    {diff.current?.error && <p className="error">差异查询：{diff.current.error}</p>}
-    {currentDiff && <div><Facts values={{ "工作区": currentDiff.workspace_id, "工作项": currentDiff.work_item_id }}/>
-      {currentDiff.truncated && <p className="notice">差异列表已截断。</p>}
-      {!currentDiff.files.length && <p className="muted">本次查询没有返回文件差异。</p>}
-      {currentDiff.files.map(file => <details className="json" key={file.path}>
-        <summary>{file.path}{file.binary ? " · 二进制" : ""}{file.truncated ? " · 已截断" : ""}</summary>
-        {file.reason_code && <p>{file.reason_code}</p>}{file.patch !== null && <pre>{file.patch}</pre>}
-      </details>)}
-    </div>}
-  </section>;
+  const sessionResumeState = (session: AgentSummary["sessions"][number]) => {
+    const waiting = currentAgent?.waits.some(w => session.runs.some(r => r.run_id === w.from_run_id)) ?? false;
+    const active = ["queued", "running"].includes(session.state)
+      || session.runs.some(r => ["queued", "running"].includes(r.state));
+    const terminal = ["completed", "failed", "cancelled"].includes(session.state);
+    const nonDeveloper = !!session.policy && session.policy.role !== "developer";
+    const ok = !!session.work_item_id && !!session.policy && !nonDeveloper && !terminal && !active && !waiting;
+    return { waiting, active, terminal, nonDeveloper, ok };
+  };
+
+  // Identify latest resumable developer session for quick first-screen continue action
+  const resumableSession = useMemo(() => {
+    if (!currentAgent) return null;
+    return currentAgent.sessions.find(session => sessionResumeState(session).ok) ?? null;
+  }, [currentAgent]);
+
+  // Budget bar calculation (strictly separates known calculated vs unknown reserved!)
+  const budgetCap = parseNumberSafe(task.declaration.budget.amount);
+  const knownCost = parseNumberSafe(currentAgent?.fees.known_calculated_cost);
+  const unknownReserved = parseNumberSafe(currentAgent?.fees.unknown_reserved_cost);
+  const knownPct = budgetCap > 0 ? Math.min(100, (knownCost / budgetCap) * 100) : 0;
+  const unknownPct = budgetCap > 0 ? Math.min(100 - knownPct, (unknownReserved / budgetCap) * 100) : 0;
+
+  const canCancelRun = hub.can("task.command")
+    && task.state === "active"
+    && task.input_status === "valid"
+    && !task.ordinary_progress_closed
+    && !task.cancellation;
+
+  const confirmCancelRun = async () => {
+    if (!cancelTarget) return;
+    setCancelling(true);
+    const body: Record<string, unknown> = { ...version };
+    if (cancelReason.trim()) body.reason = cancelReason.trim();
+    const outcome = await hub.command(`${runRoute}/${encodeURIComponent(cancelTarget.runId)}/cancel`, body);
+    setCancelling(false);
+    if (outcome.ok) {
+      const targetPath = `${runRoute}/${encodeURIComponent(cancelTarget.runId)}`;
+      setCancelTarget(null);
+      setCancelReason("");
+      summary.load(summaryRoute);
+      if (detail.current?.route === targetPath) detail.load(targetPath);
+    }
+  };
+
+  const suggestedInputRef = detail.current?.value?.input_set_ref
+    ?? task.work_items.find(w => w.accepted_input_set_ref)?.accepted_input_set_ref
+    ?? null;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {/* First-screen Operational Posture & Budget Card */}
+      <div className="ch-budget-card">
+        <div className="ch-budget-top">
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <strong style={{ fontSize: 14 }}>Agent 运行态势与费用占账</strong>
+            <span className="ch-muted">
+              命令回执仅表示已接收，Run 成功不代表 Task 已完成；长操作等待由服务端沿原身份续接。
+            </span>
+          </div>
+          <div className="ch-btn-group">
+            {resumableSession && resumableSession.work_item_id && (
+              <ActionButton
+                variant="primary"
+                disabled={!canAdvance}
+                disabledReason={advanceDisabledReason}
+                onClick={() => {
+                  void hub.command(runRoute, {
+                    ...version,
+                    work_item_id: resumableSession.work_item_id,
+                    session_id: resumableSession.session_id,
+                    expected_session_version: resumableSession.version,
+                  });
+                }}
+              >
+                <IconPlay size={12} />
+                <span>继续推进</span>
+              </ActionButton>
+            )}
+            <ActionButton
+              variant={resumableSession ? "default" : "primary"}
+              disabled={!canAdvance || !currentAgent?.work_items.length}
+              disabledReason={advanceDisabledReason ?? (!currentAgent?.work_items.length ? "当前没有可见工作项" : undefined)}
+              onClick={() => setLaunchOpen(true)}
+            >
+              <IconPlus size={13} />
+              <span>启动新 Session</span>
+            </ActionButton>
+            <ActionButton onClick={() => nav.goPage("models")}>
+              <IconSliders size={13} />
+              <span>模型配置</span>
+            </ActionButton>
+            <ActionButton
+              disabled={!canQuery || summary.current?.loading}
+              disabledReason={!canRead ? "缺少 operation.query 或 resource.read 权限" : undefined}
+              onClick={() => { detail.close(); summary.load(summaryRoute); }}
+            >
+              <IconRefresh size={13} />
+              <span>{summary.current?.loading ? "查询中…" : "刷新状态"}</span>
+            </ActionButton>
+          </div>
+        </div>
+
+        <div className="ch-budget-bar" aria-label="Task 预算使用与预留分布">
+          <div className="ch-budget-seg-known" style={{ width: `${knownPct}%` }} />
+          <div className="ch-budget-seg-unknown" style={{ width: `${unknownPct}%` }} />
+        </div>
+
+        <div className="ch-budget-legend">
+          <span>
+            <span className="ch-legend-dot" style={{ background: "var(--accent)" }} />
+            已知计算费用小计（已列 Run）：
+            <strong className="ch-mono">
+              {currentAgent
+                ? currentAgent.fees.known_calculated_cost === null
+                  ? "暂无已知金额"
+                  : `${currentAgent.fees.known_calculated_cost} ${currentAgent.fees.currency}`
+                : "—"}
+            </strong>
+          </span>
+          <span>
+            <span className="ch-legend-dot" style={{ background: "var(--warn-dot)" }} />
+            未知费用请求预留：
+            <strong className="ch-mono">
+              {currentAgent
+                ? `${currentAgent.fees.unknown_reserved_cost} ${currentAgent.fees.currency}（${currentAgent.fees.unknown_request_count} 笔）`
+                : "—"}
+            </strong>
+          </span>
+          <span style={{ marginLeft: "auto" }}>
+            Task 预算上限：<strong className="ch-mono">{task.declaration.budget.amount} {currency}</strong>
+            {currentAgent?.truncated && (
+              <span className="ch-muted" style={{ marginLeft: 6 }}>（当前进度仅统计已列 Run，实际累计可能更高）</span>
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* Notices */}
+      {!canRead && <Callout tone="warn">当前会话缺少 `operation.query` 或 `resource.read` 权限，不能读取 Agent 状态。</Callout>}
+      {canRead && !snapshot?.available_actions.includes("workspace.write") && (
+        <Callout tone="info">当前为只读观察视图；启动或续接开发推进需要项目工作区写入权限 (`workspace.write`)。</Callout>
+      )}
+      {currency !== "USD" && currency !== "CNY" && (
+        <Callout tone="warn">当前模型与计费仅支持 USD/CNY 预算的 Task，当前任务币种为 {currency}。</Callout>
+      )}
+      {summary.current?.error && <ErrorNotice code={summary.current.error} prefix="Agent 状态查询失败" />}
+      {currentAgent?.truncated && (
+        <Callout tone="warn">Agent 摘要已截断，部分工作项、Session、Run 或等待可能未全部列出。</Callout>
+      )}
+
+      {/* Sub-view switcher */}
+      <div className="ch-btn-group" role="tablist" aria-label="Agent 子功能切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === "sessions"}
+          className={`ch-btn ch-btn-sm ${subTab === "sessions" ? "ch-btn-primary" : ""}`}
+          onClick={() => setSubTab("sessions")}
+        >
+          <IconCpu size={12} />
+          <span>开发会话与能力矩阵</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === "specialist"}
+          className={`ch-btn ch-btn-sm ${subTab === "specialist" ? "ch-btn-primary" : ""}`}
+          onClick={() => setSubTab("specialist")}
+        >
+          <IconEye size={12} />
+          <span>审查 / 验证与返工</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === "workspace"}
+          className={`ch-btn ch-btn-sm ${subTab === "workspace" ? "ch-btn-primary" : ""}`}
+          onClick={() => setSubTab("workspace")}
+        >
+          <IconFolder size={12} />
+          <span>工作区接管与开发环境</span>
+        </button>
+      </div>
+
+      {/* Uncontinued Waits */}
+      {subTab === "sessions" && currentAgent && currentAgent.waits.length > 0 && (
+        <section className="ch-section">
+          <div className="ch-section-head">
+            <h3 className="ch-section-title">尚未续接的等待 ({currentAgent.waits.length})</h3>
+          </div>
+          <div className="ch-blocker-list">
+            {currentAgent.waits.map(wait => (
+              <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={taskId} nav={nav} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Sessions & Runs */}
+      {subTab === "sessions" && currentAgent && (
+        <section className="ch-section">
+          <div className="ch-section-head">
+            <h3 className="ch-section-title">
+              <IconCpu size={15} />
+              <span>Agent Sessions ({currentAgent.sessions.length})</span>
+            </h3>
+            <span className="ch-muted">展开单条 Run 按需加载工具时间线与模型请求明细</span>
+          </div>
+
+          {currentAgent.sessions.length === 0 ? (
+            <EmptyState
+              icon={<IconCpu size={18} />}
+              title="尚未启动 Agent Session"
+              description="确认下方工作项能力后，点击「启动新 Session」开始首轮开发推进。"
+            />
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {currentAgent.sessions.map(session => {
+                const { policy, work_item_id: workItemId } = session;
+                const { waiting, active, terminal, nonDeveloper, ok: canResumeThis } = sessionResumeState(session);
+                const continueReason = advanceDisabledReason
+                  ?? (!policy ? "该 Session 无固定策略"
+                    : nonDeveloper ? `仅开发 (developer) 角色 Session 支持从此入口续接（当前角色：${ROLE_LABELS[policy.role] ?? policy.role}）`
+                      : terminal ? `该 Session 已处于终态（${statusInfo(session.state).label}），不可再续接`
+                        : active ? "该 Session 当前已有排队或运行中的 Run"
+                          : waiting ? "存在尚未续接的等待条件，需由服务端续接" : undefined);
+
+                return (
+                  <div className="ch-card" key={session.session_id}>
+                    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <IdChip value={session.session_id} label="Session" />
+                          <StatusBadge value={session.state} />
+                          <span className="ch-muted ch-tabular">v{session.version}</span>
+                          {workItemId && <IdChip value={workItemId} label="工作项" />}
+                        </div>
+                        {policy && (
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span className="ch-code-tag">角色：{ROLE_LABELS[policy.role] ?? policy.role}</span>
+                            <span className="ch-code-inline">{policy.model_name}</span>
+                            <span className="ch-code-tag">
+                              {policy.model_config_id} r{policy.model_config_revision}
+                            </span>
+                            <span className="ch-code-tag">
+                              {policy.api_protocol === "openai_chat_completions" ? "Chat 兼容" : "Responses"}
+                            </span>
+                            {policy.reasoning_effort && (
+                              <span className="ch-code-tag">推理：{reasoningEffortLabel(policy.reasoning_effort)}</span>
+                            )}
+                            {policy.service_tier && (
+                              <span className="ch-code-tag">档位：{serviceTierLabel(policy.service_tier)}</span>
+                            )}
+                            <span className="ch-code-tag">时长上限：{policy.max_duration_seconds}s</span>
+                            <span className="ch-code-tag">输出上限：{policy.max_output_tokens.toLocaleString()} tok</span>
+                            <span className="ch-code-tag">单次预留 ≤ {policy.per_request_cost_upper_bound} {currency}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {workItemId && (
+                        <div className="ch-btn-group">
+                          <ActionButton
+                            size="sm"
+                            variant="primary"
+                            disabled={!canAdvance || !canResumeThis}
+                            disabledReason={continueReason}
+                            onClick={() => {
+                              void hub.command(runRoute, {
+                                ...version,
+                                work_item_id: workItemId,
+                                session_id: session.session_id,
+                                expected_session_version: session.version,
+                              });
+                            }}
+                          >
+                            <IconPlay size={11} />
+                            <span>按原策略继续</span>
+                          </ActionButton>
+                          <ActionButton
+                            size="sm"
+                            disabled={!canAdvance || !canResumeThis}
+                            disabledReason={continueReason}
+                            onClick={() => {
+                              const next = replySessionId === session.session_id ? null : session.session_id;
+                              setReplySessionId(next);
+                              setReplyMessage("");
+                            }}
+                          >
+                            <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
+                          </ActionButton>
+                          <ActionButton
+                            size="sm"
+                            disabled={!canQuery || diff.current?.loading}
+                            onClick={() => diff.load(`${route}/agent-diff/${encodeURIComponent(workItemId)}`)}
+                          >
+                            <IconCode size={12} />
+                            <span>{diff.current?.loading ? "查询差异中…" : "工作区 Diff"}</span>
+                          </ActionButton>
+                        </div>
+                      )}
+                    </div>
+
+                    {workItemId && replySessionId === session.session_id && canResumeThis && (
+                      <form
+                        className="ch-card-subtle"
+                        style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                        onSubmit={e => {
+                          e.preventDefault();
+                          const trimmed = replyMessage.trim();
+                          if (!trimmed) return;
+                          void hub.command(runRoute, {
+                            ...version,
+                            work_item_id: workItemId,
+                            session_id: session.session_id,
+                            expected_session_version: session.version,
+                            human_message: trimmed,
+                          }).then(outcome => {
+                            if (outcome.ok) {
+                              setReplyMessage("");
+                              setReplySessionId(null);
+                              summary.load(summaryRoute);
+                            }
+                          });
+                        }}
+                      >
+                        <label className="ch-field">
+                          <span className="ch-field-label">向该 Session 传递人类决策或补充说明（≤ 4096 字）</span>
+                          <textarea
+                            className="ch-textarea"
+                            rows={2}
+                            maxLength={4096}
+                            placeholder="例如：采用方案 B，先补齐单元测试并运行 workspace.run_tests 后再冻结候选。"
+                            value={replyMessage}
+                            onChange={e => setReplyMessage(e.target.value)}
+                            required
+                          />
+                        </label>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                          <button type="button" className="ch-btn ch-btn-sm" onClick={() => setReplySessionId(null)}>取消</button>
+                          <ActionButton type="submit" size="sm" variant="primary" disabled={!canAdvance || !replyMessage.trim()}>
+                            <IconPlay size={11} />
+                            <span>发送并继续推进</span>
+                          </ActionButton>
+                        </div>
+                      </form>
+                    )}
+
+                    {waiting && (
+                      <Callout tone="warn">原等待条件尚未续接，服务端将在长操作满足条件后按原身份自动续接。</Callout>
+                    )}
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {session.runs.map(run => {
+                        const path = `${runRoute}/${encodeURIComponent(run.run_id)}`;
+                        const opened = detail.current?.route === path;
+                        const isLiveRun = run.state === "queued" || run.state === "running";
+                        return (
+                          <div className="ch-run-row" key={run.run_id}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <button
+                                type="button"
+                                className="ch-run-row-head"
+                                style={{ flex: 1 }}
+                                aria-expanded={opened}
+                                onClick={() => { if (opened) detail.close(); else detail.load(path); }}
+                              >
+                                <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, textAlign: "left" }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                                    {opened ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                                    <IdChip value={run.run_id} label="Run" />
+                                    <StatusBadge value={run.state} />
+                                    {run.reason_code && <span className="ch-code-tag">{run.reason_code}</span>}
+                                  </div>
+                                  {run.handoff_summary && (
+                                    <span
+                                      className="ch-muted"
+                                      style={{ fontSize: 12, paddingLeft: 21, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                      title={run.handoff_summary}
+                                    >
+                                      {run.handoff_summary}
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12, color: "var(--text-muted)", flexShrink: 0 }}>
+                                  <span className="ch-mono">{run.request_count} 次请求</span>
+                                  <span className="ch-mono">预留 {run.reserved_cost} {currency}</span>
+                                  <TimeText value={run.created_at} />
+                                </div>
+                              </button>
+                              {isLiveRun && (
+                                <ActionButton
+                                  size="sm"
+                                  variant="danger"
+                                  style={{ marginRight: 8, flexShrink: 0 }}
+                                  disabled={!canCancelRun}
+                                  disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不允许取消该 Run"}
+                                  onClick={() => { setCancelTarget({ runId: run.run_id }); setCancelReason(""); }}
+                                >
+                                  <IconClose size={11} />
+                                  <span>取消本轮</span>
+                                </ActionButton>
+                              )}
+                            </div>
+
+                            {opened && (
+                              <div className="ch-run-row-body">
+                                {detail.current?.loading && <p className="ch-muted">正在查询该轮工具时间线与模型请求…</p>}
+                                {detail.current?.error && <ErrorNotice code={detail.current.error} prefix="Run 详情查询失败" />}
+                                {detail.current?.value && <AgentRunDetailView run={detail.current.value} currency={currency} nav={nav} />}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Workspace Diff Viewer */}
+      {subTab === "sessions" && diff.current?.error && <ErrorNotice code={diff.current.error} prefix="工作区差异查询失败" />}
+      {subTab === "sessions" && currentDiff && <DiffViewer diff={currentDiff} onClose={diff.close} />}
+
+      {/* Work Item Capability Matrix */}
+      {subTab === "sessions" && currentAgent && (
+        <section className="ch-section">
+          <div className="ch-section-head">
+            <h3 className="ch-section-title">可见工作项与能力矩阵 ({currentAgent.work_items.length})</h3>
+          </div>
+          {currentAgent.work_items.length === 0 ? (
+            <p className="ch-muted">当前没有可见工作项。</p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {currentAgent.work_items.map(item => <AgentWorkItemCard key={item.work_item_id} item={item} />)}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Specialist Reviewer / Verifier & Rework Queue */}
+      {subTab === "specialist" && currentAgent && (
+        <AgentSpecialistAndRework
+          hub={hub}
+          task={task}
+          nav={nav}
+          agent={currentAgent}
+          version={version}
+          currency={currency}
+          onRunQueued={() => {
+            summary.load(summaryRoute);
+            setSubTab("sessions");
+          }}
+        />
+      )}
+
+      {/* Workspace Handoff & Development Environment */}
+      {subTab === "workspace" && (
+        <WorkspaceControlDrawer
+          hub={hub}
+          task={task}
+          nav={nav}
+          version={version}
+          suggestedWorkspaceId={currentDiff?.workspace_id ?? null}
+          suggestedInputSetRef={suggestedInputRef}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title="确认取消当前 Agent Run？"
+        description={(
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <p style={{ margin: 0 }}>
+              该操作仅将 Run <span className="ch-code-inline">{cancelTarget?.runId}</span> 标记为已中断，并将所属 Session 置为暂停，<strong>不会取消整个 Task</strong>。已发出的异步长操作（如构建）需在原操作视图核对物理结果。
+            </p>
+            <label className="ch-field">
+              <span className="ch-field-label">取消说明（可选，≤ 256 字）</span>
+              <input
+                className="ch-input"
+                maxLength={256}
+                placeholder="例如：方向偏离，先补充人类指示后继续"
+                value={cancelReason}
+                onChange={e => setCancelReason(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
+        confirmLabel="确认中断该 Run"
+        busy={cancelling}
+        onConfirm={() => void confirmCancelRun()}
+        onCancel={() => { if (!cancelling) setCancelTarget(null); }}
+      />
+
+      {launchOpen && currentAgent && (
+        <AgentSessionModal
+          hub={hub}
+          projectId={task.project_id}
+          runRoute={runRoute}
+          version={version}
+          currency={currency}
+          workItems={currentAgent.work_items}
+          canAdvance={canAdvance}
+          advanceDisabledReason={advanceDisabledReason}
+          onOpenModels={() => { setLaunchOpen(false); nav.goPage("models"); }}
+          onClose={() => setLaunchOpen(false)}
+        />
+      )}
+    </div>
+  );
 }

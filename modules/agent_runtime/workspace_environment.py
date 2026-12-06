@@ -42,8 +42,9 @@ class WorkspaceEnvironmentGateway:
         self.engine, self.application, self.log_reader = engine, application, log_reader
 
     def submit(self, run_id, tool_call_id, name, arguments):
+        schema = WORKSPACE_ENVIRONMENT_SCHEMAS[name]
         try:
-            query = WORKSPACE_ENVIRONMENT_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         try:
@@ -111,8 +112,9 @@ class WorkspaceEnvironmentGateway:
             return {"status": "rejected", "code": error.code}
 
     def query(self, run_id, name, arguments):
+        schema = WORKSPACE_ENVIRONMENT_SCHEMAS[name]
         try:
-            query = WORKSPACE_ENVIRONMENT_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         try:

@@ -87,3 +87,15 @@ class ReworkResolutionReceipt(Contract):
 class ReworkResolutionEvent(Contract):
     issue_id: Identifier
     resolution: dict[str, JsonValue]
+
+
+class ReworkIssueView(ReworkIssue):
+    """Projected rework issue state and latest resolution evidence."""
+
+    state: Literal["open", "needs_review", "resolved"]
+    resolution: dict[str, JsonValue] | None = None
+
+
+class TaskReworkView(Contract):
+    task_id: Identifier
+    issues: tuple[ReworkIssueView, ...] = Field(default=(), max_length=128)

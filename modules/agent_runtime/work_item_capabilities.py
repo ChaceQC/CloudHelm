@@ -24,6 +24,7 @@ from packages.contracts.p0.identity_contracts import Action
 from packages.contracts.p0.preview_contracts import check_client_route
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
@@ -235,5 +236,8 @@ def project_work_items_capabilities_in_uow(
             work_item_revision=item["revision"], authorization_revision=authorization_revision,
             prerequisites=requirements.prerequisites, managed_source=managed_source,
             build=build, build_candidate_mutable_paths=REFERENCE_BUILD_MUTABLE_PATHS if build.available else (),
+            project_descriptor_kind=REFERENCE_NOTES_DESCRIPTOR.project_kind,
+            declared_test_suites=tuple(s.suite_id for s in REFERENCE_NOTES_DESCRIPTOR.test_suites),
+            declared_lint_targets=tuple(t.target_id for t in REFERENCE_NOTES_DESCRIPTOR.lint_targets),
             formal_preview=item_preview, human_test=human_test, human_test_skip_allowed=skip_allowed))
     return tuple(projections)

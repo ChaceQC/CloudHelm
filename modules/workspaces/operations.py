@@ -77,6 +77,7 @@ def mutation_spec(intent, content):
             action=request.action, path=request.path, expected_manifest_digest=request.expected_manifest_digest,
             expected_file=request.expected_file, content=content,
             mode=request.replacement.mode if request.replacement else None,
+            create_parents=getattr(request, "create_parents", False),
         )
     except ValueError:
         raise WorkspaceError("workspace_mutation_content_mismatch") from None
@@ -103,13 +104,16 @@ def operation_request_digest(intent):
         from packages.contracts.p1.workspace_candidates import candidate_freeze_digest
 
         return candidate_freeze_digest(candidate_spec(intent))
-    return content_digest(rfc8785.dumps({
+    payload = {
         "schema_revision": "p1-workspace-file-operation-r1", "binding": result.binding.model_dump(mode="json"),
         "materialization_operation_id": intent.materialization_operation_id, "action": request.action,
         "path": request.path, "expected_manifest_digest": request.expected_manifest_digest,
         "expected_file": request.expected_file.model_dump() if request.expected_file else None,
         "replacement": request.replacement.model_dump() if request.replacement else None,
-    }))
+    }
+    if getattr(request, "create_parents", False):
+        payload["create_parents"] = True
+    return content_digest(rfc8785.dumps(payload))
 
 
 def read_workspace_operation(connection, operation_id):

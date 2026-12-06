@@ -7,6 +7,9 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
 from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
+from packages.contracts.p1.project_descriptor import (
+    DESCRIPTOR_FILENAME, ProjectDescriptor, parse_project_descriptor_bytes,
+)
 from packages.contracts.p1.workspace_git import content_digest
 
 from .backend_build_inputs import VerifiedBackendSource, _read_fixed
@@ -31,17 +34,21 @@ class PreparedBuild:
     frontend_recipe: bytes
 
 
-def split_sources(files: Mapping[str, bytes], prefix: str):
+def split_sources(files: Mapping[str, bytes], prefix: str, *, descriptor: ProjectDescriptor | None = None):
     selected = {name.removeprefix(prefix + "/"): raw for name, raw in files.items()
                 if name.startswith(prefix + "/")}
     if prefix == "frontend":
         # The registered source includes the original online build metadata.
-        # This explicit offline variant fixes it separately from its ten inputs.
-        if (set(selected) != set(SOURCE_DIGESTS) | set(FRONTEND_SOURCE_METADATA)
+        # This explicit offline variant fixes it separately from its inputs.
+        if (not set(FRONTEND_SOURCE_METADATA).issubset(selected)
                 or any(type(selected[name]) is not bytes or content_digest(selected[name])[7:] != digest
                        for name, digest in FRONTEND_SOURCE_METADATA.items())):
             raise WorkspaceFileError("build_frontend_source_metadata_mismatch")
-        return {name: selected[name] for name in SOURCE_DIGESTS}
+        if descriptor is None:
+            if set(selected) != set(SOURCE_DIGESTS) | set(FRONTEND_SOURCE_METADATA):
+                raise WorkspaceFileError("build_frontend_source_metadata_mismatch")
+            return {name: selected[name] for name in SOURCE_DIGESTS}
+        return {name: raw for name, raw in selected.items() if name not in FRONTEND_SOURCE_METADATA}
     return selected
 
 
@@ -59,9 +66,18 @@ def _reference(name, reference):
 
 def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) -> PreparedBuild:
     """Fix the definition from the same verified inputs the builders will use."""
-    backend = VerifiedBackendSource.from_inputs(split_sources(files, "backend"))
-    frontend = VerifiedFrontendSource.from_inputs(split_sources(files, "frontend"))
-    if "compose.yaml" not in files:
+    descriptor = None
+    if DESCRIPTOR_FILENAME in files:
+        if type(files[DESCRIPTOR_FILENAME]) is not bytes:
+            raise WorkspaceFileError("workspace_project_descriptor_invalid")
+        try:
+            descriptor = parse_project_descriptor_bytes(files[DESCRIPTOR_FILENAME])
+        except ValueError:
+            raise WorkspaceFileError("workspace_project_descriptor_invalid") from None
+    backend = VerifiedBackendSource.from_inputs(split_sources(files, "backend", descriptor=descriptor), descriptor=descriptor)
+    frontend = VerifiedFrontendSource.from_inputs(split_sources(files, "frontend", descriptor=descriptor), descriptor=descriptor)
+    compose_path = descriptor.compose_path if descriptor is not None else "compose.yaml"
+    if compose_path not in files:
         raise WorkspaceFileError("build_candidate_compose_missing")
 
     def candidate(path):
@@ -88,7 +104,7 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
         toolchain_refs=(toolchain,), base_image_refs=tuple(_reference(name, reference) for name, reference in (
             ("python-base", SOURCE_REFERENCE), ("node-base", BASES["node"]), ("nginx-base", BASES["nginx"]),
             ("postgres-dependency", POSTGRES_REFERENCE))),
-        descriptor=controlled("project-descriptor.json")[0], compose=candidate("compose.yaml"),
+        descriptor=controlled("project-descriptor.json")[0], compose=candidate(compose_path),
         runtime_contract_ref=runtime, config_schema=controlled("config.schema.json")[0],
         migrations=tuple(candidate(path) for path in sorted(files) if path.startswith("backend/migrations/")),
         acceptance_assets_ref=acceptance_ref,

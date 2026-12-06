@@ -4,7 +4,8 @@ import hashlib
 from datetime import UTC
 
 import rfc8785
-from pydantic_ai.exceptions import CallDeferred
+from pydantic import ValidationError
+from pydantic_ai.exceptions import CallDeferred, ToolFailed
 from sqlalchemy import insert, select, update
 
 from database.commands import commands, get_by_id
@@ -28,9 +29,11 @@ from modules.workspaces.operations import read_workspace_operation, read_workspa
 from modules.workspaces.queries import query_workspace_operation_in_uow
 from packages.contracts.p0.core_contracts import AcceptedReceipt
 from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentCommandResult
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
 from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from .admission import current_run
 from .operation_tables import agent_operation_waits
 from .registration import enqueue_wait_continuation_in_uow
@@ -275,3 +278,109 @@ def load_deferred_results_in_uow(uow, run, request):
     if _digest(values) != reference.digest:
         raise TaskBoundaryError("agent_deferred_results_digest_mismatch")
     return values
+
+
+_INTERRUPTED_WRITE_ACTIONS = frozenset({
+    "submit_operation", "workspace.create_file", "workspace.apply_patch", "workspace.delete_file",
+    "workspace.submit_candidate", "workspace.prepare_environment", "workspace.control_environment",
+})
+_INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
+    "task.read", "query_operation", "workspace.list_directory", "workspace.read_file",
+    "workspace.search", "workspace.status", "workspace.diff", "workspace.repo_map",
+    "workspace.environment_status", "workspace.environment_logs", "build.result",
+    "workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
+    "sandbox.exec", "compose.validate", "workspace.dependency_plan",
+    "candidate.list_directory", "candidate.read_file", "candidate.diff",
+    "review.evidence", "verification.result",
+})
+
+
+def _call_action(call) -> str | None:
+    if call.tool_name == "dispatch_tool":
+        try:
+            args = call.args_as_dict()
+        except Exception:
+            return None
+        name = args.get("name")
+        return name if isinstance(name, str) else None
+    return NAMED_TOOL_ACTIONS.get(call.tool_name)
+
+
+def _recover_write_command_in_uow(uow, actor, task, origin_run_id: str, tool_call_id: str, action: str):
+    prefix = "agent-tool-" + _identity(origin_run_id, tool_call_id)
+    previous_id = uow.connection.scalar(select(commands.c.command_id).where(
+        commands.c.idempotency_key.startswith(prefix),
+        commands.c.project_id == task["project_id"],
+        commands.c.resource_kind == "task",
+        commands.c.resource_id == task["task_id"],
+        commands.c.caller_kind == actor.principal.kind,
+        commands.c.subject_id == actor.principal.subject_id,
+        commands.c.delegator_id == actor.principal.delegator_id,
+    ).limit(1))
+    if previous_id is None:
+        return ToolFailed(f"tool_execution_interrupted: previous {action} call was not accepted")
+    previous = get_by_id(uow.connection, previous_id)
+    if action in {"workspace.prepare_environment", "workspace.control_environment"}:
+        from .workspace_environment import _development_receipt
+        try:
+            result = WorkspaceDevelopmentCommandResult.model_validate(previous.result)
+            return _development_receipt(result)
+        except ValidationError:
+            return ToolFailed(f"tool_execution_interrupted: previous {action} receipt unreadable")
+    try:
+        result = WorkspaceCommandResult.model_validate(previous.result)
+        return _receipt(result)
+    except ValidationError:
+        return ToolFailed(f"tool_execution_interrupted: previous {action} receipt unreadable")
+
+
+def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returned_ids):
+    """Reconcile dangling tool calls left by a failed, timed-out or cancelled prior Run."""
+    pending = [call for call in calls if call.tool_call_id not in returned_ids]
+    if not pending:
+        return None
+    from .workspace_builds import load_interrupted_build_result_in_uow
+
+    incoming = request.runtime_input
+    history_digest = incoming.committed_history.digest
+    origin = uow.connection.execute(select(agent_runs.c.run_id, agent_runs.c.source_command_id).where(
+        agent_runs.c.session_id == incoming.session_id,
+        agent_runs.c.state.in_(("failed", "interrupted", "succeeded")),
+        agent_runs.c.start_json["context"]["work_item_id"].astext == request.context.work_item_id,
+        agent_runs.c.start_json["runtime_input"]["committed_history"]["digest"].astext != history_digest,
+        agent_runs.c.result_json["turn"]["history_delta"]["digest"].astext == history_digest,
+    ).order_by(agent_runs.c.created_at.desc()).limit(1)).one_or_none()
+    if origin is None:
+        return None
+    actor = actor_for_command(uow, run["source_command_id"])
+    if actor.principal != actor_for_command(uow, origin.source_command_id).principal:
+        return None
+    resolved = {}
+    for call in pending:
+        action = _call_action(call)
+        if action == "build.request":
+            recovered = load_interrupted_build_result_in_uow(uow, task, run, request, call)
+            if recovered is None:
+                return None
+            resolved[call.tool_call_id] = recovered
+        elif action in _INTERRUPTED_WRITE_ACTIONS:
+            resolved[call.tool_call_id] = _recover_write_command_in_uow(
+                uow, actor, task, origin.run_id, call.tool_call_id, action,
+            )
+        elif action in _INTERRUPTED_READ_OR_CHECK_ACTIONS:
+            resolved[call.tool_call_id] = ToolFailed(
+                f"tool_execution_interrupted: previous {action} did not finish; retry if still needed"
+            )
+        elif action == "await_operation":
+            has_wait = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).where(
+                agent_operation_waits.c.from_run_id == origin.run_id,
+                agent_operation_waits.c.tool_call_id == call.tool_call_id,
+            ).limit(1))
+            if has_wait is not None:
+                return None
+            resolved[call.tool_call_id] = ToolFailed(
+                "tool_execution_interrupted: await did not register; query_operation before awaiting again"
+            )
+        else:
+            return None
+    return resolved if len(resolved) == len(pending) else None

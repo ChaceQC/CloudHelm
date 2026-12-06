@@ -31,6 +31,9 @@ class WorkItemCapabilities(Contract):
     build_candidate_mutable_paths: tuple[str, ...] = Field(
         default=(), description="Existing source files whose contents may change; candidate admission still requires preflight.",
     )
+    project_descriptor_kind: Identifier | None = None
+    declared_test_suites: tuple[Identifier, ...] = Field(default=(), max_length=16)
+    declared_lint_targets: tuple[Identifier, ...] = Field(default=(), max_length=16)
     formal_preview: WorkItemCapability
     human_test: WorkItemCapability
     human_test_skip_allowed: StrictBool | None = None

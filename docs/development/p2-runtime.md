@@ -8,11 +8,16 @@
 
 ## 启动与上下文
 
-模型端点、密钥和模型名是安装设置。在 WSL 的 worker 环境配置 `CLOUDHELM_AGENT_MODEL_KEY_FILE`；文件为当前服务用户所有的普通 UTF-8 文件，权限只允许该用户读写，最多 4096 字节。只填写实际密钥，不能提交或打印文件内容。`CLOUDHELM_AGENT_MODEL_BASE_URL` 指定 Responses 端点，默认官方 `/v1`。这两项只由 worker 读取，模型输入和 DBOS 参数不携带凭据或宿主文件路径。
+模型端点、协议、密钥、模型列表、推理强度、服务档位与单价全部通过版本化数据库配置（`0024_p2_model_configs`、`p2-model-config-r2`）动态管理，并按**项目级优先于全局**的顺序生效（无环境变量回退）：
 
-`CLOUDHELM_AGENT_MODEL_NAME` 指定模型名，默认 `gpt-6-luna`。API 和 worker 须设置为同一个值：API 把它固定进新 Session 的 RunPolicy，worker 在登记和推进 Run 前核对。名称以字母或数字开头，只含字母、数字和 `._:/-`，最长 160 字符。已设置但不合规时两个进程都拒绝启动，worker 输出 `agent_model_configuration_invalid`。两端不一致时 Run 以 `agent_model_configuration_unsupported` 结束，不改用其他模型。配置了密钥文件的 worker 在 `ready` 状态中带 `agent_model`，可据此核对。更换安装的模型后，原 Session 不能续接，须新建 Session。
+- **全局与项目级作用域及优先级**：通过 `GET/POST /api/model-configs`（全局，需至少拥有一个项目的所有者身份）与 `GET/POST /api/projects/{project_id}/model-configs`（项目级，需 `project.manage`）管理。未显式指定配置时，默认生效顺序固定为：**项目级显式默认 > 项目级最新已启用 > 全局显式默认 > 全局最新已启用**；尚无已启用配置时明确拒绝 `agent_model_configuration_not_configured`；严禁跨项目选用其他项目的私有配置。
+- **双协议与自定义 URL**：同时支持 `openai_responses`（`/responses`）与 `openai_chat_completions`（`/chat/completions` 兼容协议，适配 DeepSeek、百炼、智谱、OneAPI/NewAPI、OpenRouter、Ollama/vLLM 等）；允许配置 `https://` 与本机/局域网 `http://` 自定义 Base URL（拒绝内嵌凭据、query 与 fragment）及可选非敏感附加请求头。
+- **密钥加密与隔离**：在线录入/轮换 API Key 经专用端点 `POST /api/(projects/{project_id}/)model-configs/secrets` 写入，采用服务端主密钥文件 `CLOUDHELM_MODEL_SECRET_KEY_FILE` 经 AEAD（`hkdf-hmac-sha256-ctr-v1`）加密绑定 `(scope_kind, project_id, config_id, secret_version_id)` 后入库；不进入 `commands` 摘要、DBOS 参数、历史或桌面端 `commands.sqlite3`。`cloudhelm_api` 对密文列无 `SELECT` 权限，仅由 `cloudhelm_worker` 在出站边界即时解密；本地免密推理服务可选用 `auth_mode="none"`。
+- **多模型与分档位定价/币种**：每个配置可定义最多 64 个自定义模型及其上下文窗口、最大输出上限（最高 1,000,000）、响应模型名匹配策略（`exact`/`prefix`/`any`）、可选单模型默认 `default_reasoning_effort` 与 `default_service_tier`，以及定价口径（`custom` 自定义每百万 Token 单价、`official_snapshot` 官方 r2/r3 预设、`free` 0 费率或 `unpriced` 未定价）与可选 `service_tier_multipliers`（唯一档位定价表：留空表示不区分档位按 1× 计费；填写后仅表内档位参与预留缩放与自动计费，官方 `gpt-6-luna` 预设内置 `standard=1`，`gpt-6.2-sol` 预设内置 `standard=1` 与 `ultrafast=3`）。全链路同时支持 `USD` 与 `CNY` Task 预算（要求与模型定价币种一致，`free`/`unpriced` 兼容双币种），并可配置 `missing_cache_policy="flat_input_rate"` 使不返回缓存写入字段的兼容端点也能正常核算费用并释放多余预留。
+- **推理强度与服务档位（三级解析与不可变固定）**：支持完整 7 档 `reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）与标准/自定义 `service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 或合规自定义档位标识；其中 `ultrafast` 通常仅 OpenAI Responses API 支持）。新建单 Agent（开发/审查/验证）Session 时按 **显式启动参数 > 单模型默认 > Provider 配置默认** 解析生效值并显式固定到 `RunPolicy`；同一 Session 续接不可更改推理强度或服务档位（需新建 Session），等待自动续接继承原策略。`TaskAgentPolicySummary` 直接投影 `RunPolicy` 中的 `reasoning_effort` 与 `service_tier`，`TaskAgentRequestSummary` 回显每笔请求观察到的实际 `service_tier`。
+- **不可变修订**：每次修改生成新修订号，既有 Session 与历史请求继续绑定原 `(model_config_id, model_config_revision, model_name)` 与原 `price_revision`，修改配置无需重启 API 或 worker；切换模型、推理强度或服务档位需新建 Session。
 
-内部入口为 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)`。来源必须是已接受、可恢复真实调用者且当前仍具有该 Task 命令权限的持久命令；它不以匿名身份或调用方自报权限启动。模型配置标识为 `default-responses / 1`，模型名取上述安装设置；可选 `secret_version_ref` 只能指向同一受控配置和修订。
+内部入口为 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)`。来源必须是已接受、可恢复真实调用者且当前仍具有该 Task 命令权限的持久命令；它不以匿名身份或调用方自报权限启动。新 Session 的 `RunPolicy` 固定所选不可变 `(model_config_id, model_config_revision, model_name, reasoning_effort, service_tier)` 与可选 `secret_version_ref`（仅版本引用，不含明文或摘要）。
 
 `RuntimeStartRequest` 包含既有 `RuntimeInput`、受限 `ContextPackage` 与 `RunPolicy`。Context 只含当前 InputSet、工作项修订、需求/验收/源码等引用、选定文件摘要/行范围、工具和权限/预算快照；上下文引用的摘要必须与实际内容一致。初次历史引用以 Session ID 为 `object_id`，`revision` 为 `0`，内容摘要为 UTF-8 `[]` 的 SHA-256。后续使用返回的完整历史引用与新 Session 版本。
 
@@ -20,13 +25,17 @@
 
 ### Task 页面与 HTTP 入口
 
-在既有 Task 页先启动 Task，再选择工作项、填写单次请求预留上限、Run 时长和输出限制，点击“启动 Agent Run”。模型取安装设置，只支持 USD Task。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
+在既有 Task 页先启动 Task，再选择工作项、选用模型配置与模型（缺省按项目级优先于全局的生效默认解析）、填写单次请求预留上限、Run 时长和输出限制，点击“启动 Agent Run”。同时支持 `USD` 与 `CNY` Task（要求与所选模型定价币种一致，`free` / `unpriced` 兼容双币种）。开发推进需要当前 `task.command` 和工作区写入权限；项目 owner 默认不含 `workspace.write`，须由项目管理入口明确授予开发动作。工具仍分别执行 `workspace.write`、`candidate.submit`、`operation.query` 等当前授权，不因页面可启动而获得全部工具权限。
 
 |接口|行为|
 |---|---|
-|`POST /api/tasks/{task_id}/agent-runs`|`Idempotency-Key`、Task 三版本、`work_item_id`；新 Session 明确提供 `per_request_cost_upper_bound`，整轮时限和输出上限默认 60 秒和 4096 token。服务端装配真实当前 InputSet、需求/验收/源码、开发角色/工具和预算快照，不接受客户端自报权限、内部 Context 或成功事实|
-|`GET /api/tasks/{task_id}/agent-summary`|按当前 `resource.read`、`operation.query` 返回 Task 版本、工作项及能力、Session 版本、近期 Run、未收尾的 Agent 等待和费用摘要；不读取 SDK 历史|
-|`GET /api/tasks/{task_id}/agent-runs/{run_id}`|权限相同，先核对 Run 所属 Task。只取该轮所需的历史边界，返回终止原因、工具时间线、请求账本摘要、等待及 Operation/证据引用|
+|`POST /api/tasks/{task_id}/agent-runs`|`Idempotency-Key`、Task 三版本、`work_item_id`；新 Session 明确提供 `per_request_cost_upper_bound`，可选 `model_config_id`、`model_name`、`reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）、`service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 或自定义档位标识）与 `human_message`（人类决策/补充说明，≤ 4096 字，仅作为数据进入本轮上下文），整轮时限默认 60 秒、输出上限默认 4096（上限受所选模型配置约束，最高 1,000,000）。服务端装配真实当前 InputSet、需求/验收/源码、开发角色/工具和预算快照，不接受客户端自报权限、内部 Context 或成功事实|
+|`POST /api/tasks/{task_id}/agent-runs/{run_id}/cancel`|按当前 Task 三版本与 `task.command` 权限中断单条 `queued`/`running` Run 并将其所属 Session 置为 `paused`，不取消整个 Task；已受理的异步物理操作仍需按原 Operation 核对|
+|`POST /api/tasks/{task_id}/review-runs` / `verification-runs`|分别启动或续接只读审查（`named-review-r1`，5 工具，仅需 `task.command`+`resource.read`+`operation.query`）与受控验证（`named-verify-r1`，6 工具，另需 `fact.archive`）专家 Agent Session，绑定固定候选及可选报告/验证轮次，并同样支持可选 `reasoning_effort` 与 `service_tier`|
+|`GET /api/tasks/{task_id}/rework` 及 `POST .../rework/{receive,resolve}`|查询 Task 返工队列投影（`open`/`needs_review`/`resolved`），并按权限显式接收或凭新候选验证证据关闭返工条目|
+|`GET/POST /api/model-configs`、`.../secrets`、`.../test`（及项目级对应路径）|查询与维护全局/项目级版本化模型配置、默认指针、专用加密密钥登记与只读在线连通性探测（`/test` 支持 `GET /models` 及可选推理探测，推理探测透传 `reasoning_effort`/`service_tier`/`temperature`/`store` 并返回实测 `observed_service_tier`，不跟随重定向、不落命令日志或记录明文密钥）|
+|`GET /api/tasks/{task_id}/agent-summary`|按当前 `resource.read`、`operation.query` 返回 Task 版本、工作项及能力（含 `ProjectDescriptor` 声明的测试套件与 Lint 目标）、Session 版本、近期 Run（含 `handoff_summary` 预览）、未收尾的 Agent 等待和费用摘要；不读取 SDK 历史|
+|`GET /api/tasks/{task_id}/agent-runs/{run_id}`|权限相同，先核对 Run 所属 Task。只取该轮所需的历史边界，返回终止原因、结构化 `handoff`（摘要、下一步、关联候选/报告与审查发现/未覆盖项）、工具时间线、请求账本摘要、等待及 Operation/证据引用|
 |`GET /api/tasks/{task_id}/agent-diff/{work_item_id}`|按明确 Task/工作项读取其工作区相对物化基线的当前差异；读取前后复核授权与 binding。不是固定候选或验收证据|
 
 初次启动复用工作区创建服务，把缺失工作区绑定到所选现有工作项，不新增第二个工作项；`pending` 或仅因 `capability_not_enabled` 阻塞的初始项在当前命令中进入 running。来源仍须是受控真实工程输入；不把协议夹具升级成产品来源。命令回执、工作项/工作区、Session/Run、WorkflowBinding 与 DBOS 入队同事务提交，失败一起回滚。202 仅表示接受；API 不读取模型密钥或启动模型执行器，worker 配置缺失仍是实际失败。
@@ -35,9 +44,9 @@
 
 [B00 工作项规格](../implementation/b00-work-item-run.md)随新开发 Run 登记。启动和等待续接都要核对当前工作项与前置证据、适用权限和至少一次请求可用的费用额度；真实出站仍逐次预留费用。缺少已声明的产物、相符证明或仍就绪的必需环境时，不创建 Run。预览只有在工作项要求其支持时才阻塞启动；Task 的人测策略仍按完成门槛处理。
 
-若上次 Run 因构建工具异常退出，手动继续原 Session 时会按原调用身份核对构建受理记录。只对与失败历史匹配的单次 `build.request` 处理：已受理的返回原回执，确认未受理的返回工具失败。新 Run 同时接收本轮上下文及交还差异，不再执行旧构建。其他尚无确定结果的调用继续阻止推进。
+若上次 Run 因工具调用中断、超时或被人工取消而留下未配对调用，手动继续原 Session 时会泛化核对原调用结果：对 `build.request` 与全部受控写命令工具按原 Run/tool-call 幂等前缀回查是否已受理（已受理返回原回执，未受理返回 `ToolFailed`），对只读/检查工具及未登记的 `await_operation` 返回安全中断失败供模型按需重试。新 Run 同时接收本轮上下文、交还差异与可选人类回复 `human_message`，不再隐式重放旧写操作。
 
-新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮；客户端与 Hub 以 `p1-hub-api-r4` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
+新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮；客户端与 Hub 以 `p1-hub-api-r6` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
 
 摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计、未知请求数及其预留小计；没有已知计算费用时小计为 `null`。单轮明细最多返回 16 条工具事件、最近 12 条请求和 8 条等待，累计请求数仍反映整轮。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属的历史证据见 [C02 定向记录](../acceptance/c02.md)。
 
@@ -70,18 +79,18 @@ API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM
 
 |固定能力|当前支持|
 |---|---|
-|模型与协议|安装设置的模型，默认 `gpt-6-luna`；PydanticAI 2.55.0、Responses 文本。价格修订 r2 收录 `gpt-6-luna` 和 `gpt-6.2-sol`|
-|工具|默认 `dispatch-r1` 按角色授予：`task.read`、`submit_operation`、`query_operation`、`await_operation`，开发角色的工作区读取/编辑/diff、环境准备/控制/状态/实时日志、固定候选提交/构建/结果与固定检查（`workspace.check`），以及验证/审查角色的固定候选读取、受控阶段验证与只读审查证据工具；B02/B03 另通过内部试用协议 `named-r1`/`named-r2` 开放受限记名工具。全部工具逐次准入并顺序执行|
+|模型与协议|版本化全局/项目级自定义配置（项目级优先，无环境变量回退）；PydanticAI 2.55.0，支持 `openai_responses` 与 `openai_chat_completions` 兼容协议、完整 7 档 `reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）、标准及自定义 `service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 等）与 `temperature`。内置官方 r2/r3 预设（`gpt-6-luna`、`gpt-6.2-sol` 含 `ultrafast` 3x 倍率）并支持任意自定义模型、在线推理探测与 USD/CNY 单价及档位倍率|
+|工具|默认 `named-r3`（27 个开发记名工具，兼容既有 `dispatch-r1`/`named-r1`/`named-r2` 历史会话）及专家原生协议 `named-review-r1`（5 工具）、`named-verify-r1`（6 工具）：含 `task_read`、`submit_operation`、`query_operation`、`await_operation`，工作区目录/读取（256 KiB）/增强搜索（不区分大小写、glob、受限正则与 ReDoS 保护）/状态（`workspace_status`）/差异/轻量仓库地图（`workspace_repo_map`）、创建（128 KiB，支持可选 `create_parents`）/单或多处原子补丁（256 KiB）/删除，环境准备/控制/状态/实时日志，固定检查（`workspace_check`）与声明式沙箱测试/Lint/容器内 HTTP 探针/白名单只读命令，Compose 安全子集预检与依赖规划，固定候选提交/构建/结果，以及验证/审查角色的固定候选只读与受控阶段工具。非 `dispatch-r1` 协议对模型开启 `parallel_tool_calls=True`，网关仍按串行校验强制只读批次 ≤ 8 且写/提交/等待必须独立成批|
 |推进限制|整轮默认 60 秒，受预算、输出 token 和无进展门禁约束。真实 HTTP 请求体最多 1MiB。请求次数逐笔记录，不限制单轮推进|
 |重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入，按真实 HTTP 尝试登记|
-|流式/托管工具|关闭；不开放模型直连 shell、工作区或 MCP。带后台模式或缓存期限选项的请求在准入前拒绝|
+|流式/托管工具|关闭；不开放宿主 shell、控制面数据库直连或外部 MCP。`sandbox_exec` 仅限已隔离开发容器内以 argv 白名单直传执行且与正式验收严格分离。带后台模式或缓存期限选项的请求在准入前拒绝|
 |缓存与计费|仅按实际供应商 usage 计算；缺项保持 unknown；计算金额与有证据的账单金额分别保存|
 
 每次实际 HTTP 出站前重新检查 worker 运行门禁、真实来源权限、Task 普通推进资格、控制/输入修订、Session/Run、绝对截止时间和预算，并先持久登记唯一请求身份、正文摘要与保守费用占账。每次工具调用独立检查相同当前资格及工具白名单，历史成功和 Context 快照不授予下一次权限。
 
-保守预留按[价格修订 r2](../../packages/contracts/p0/official-model-prices-r2.json) 中该 Run 模型的全球 Standard 文本/用户函数费率计算。输入侧取长上下文的输入、缓存读取和缓存写入三项中最高的费率，乘以请求字节数加 8192；输出侧取长上下文输出费率乘以输出上限。未知缓存收益不抵扣。单次预留上限低于该值时，请求以 `model_reservation_bound_insufficient` 停止。同一 Session 的预留上限不可更改，新建 Session 时按可能出现的最大请求填写：256 KiB 历史加 64 KiB prompt、输出上限 4096 时，`gpt-6-luna` 约需 USD 0.09，`gpt-6.2-sol` 约需 USD 1.74。
+保守预留按当前 Run 绑定的不可变模型配置单价及生效 `service_tier` 倍率计算：`free` 费率下限为 0；`custom`/`official_snapshot` 取最高输入费率乘以请求字节数加 8192，加上输出费率乘以输出上限，并乘以生效档位倍率（`service_tier_multipliers` 为空时统一按 1×；非空时按表内倍率缩放，显式 `auto` 取表内最高倍率保守估算，未收录档位按未定价处理并由单次预留上限全额占账且计算费用保持 `unknown`）；未知缓存收益不抵扣。单次预留上限低于该值时，请求以 `model_reservation_bound_insufficient` 停止。同一 Session 的预留上限、模型配置、推理强度与服务档位均不可更改。
 
-价格表未收录的模型没有官方下限，计算费用保持 `null`，每笔未核对请求持续占用整笔预留。预算门禁依据这些预留占账，供应商实际费用仍未知。Task 和本 Run 预算均须足够，首链只支持 USD；兼容端点的实际账单未据此认定。
+标记为 `unpriced` 的模型没有价格下限，计算费用保持 `null`，每笔未核对请求持续占用整笔预留。预算门禁依据这些预留占账，供应商实际费用仍未知。Task 和本 Run 预算均须足够，支持 `USD` 与 `CNY`（定价币种须与 Task 预算币种一致）；兼容端点的实际账单仍须凭独立账单证据核对。
 
 ## 工程上下文加载
 
@@ -134,7 +143,9 @@ A05 在同一 Gateway 接通以下开发角色工具。创建和补丁必须携�
 |工具|输入与实际行为|
 |---|---|
 |`workspace.create_file`|`content_utf8` 为最多 64KiB 的 UTF-8 正文，允许空文件；`mode` 为 `100644`（默认）或 `100755`。目标须不存在，父目录须已存在；不隐式新增目录|
-|`workspace.apply_patch`|`expected_file_digest`、非空 `old_text` 和 `new_text`；从实际旧文件匹配摘要，仅当旧文本恰好出现一次（含重叠匹配）才精确替换，保留原 mode。旧/新正文及替换结果均限 64KiB，零匹配、多匹配、不变或非 UTF-8 文本明确拒绝|
+|`workspace.apply_patch`|`expected_file_digest`，支持单处 `old_text`/`new_text` 或最多 16 处顺序原子替换 `edits`；每处旧文本须恰好出现一次，保留原 mode。旧/新正文及替换结果均限 64KiB，任一零匹配、多匹配、不变或非 UTF-8 文本整批拒绝|
+|`workspace.delete_file`|`expected_file_digest`；核对当前文件精确摘要后走既有 `MutateWorkspaceFileRequest(action="delete")` 同事务入队删除，拒绝敏感路径或错摘要|
+|`workspace.repo_map`|按路径分页提取 Python AST（类/方法/函数签名）与 TS/JS 导出符号轮廓及文件摘要，自动跳过敏感路径与超限文件|
 |`workspace.diff`|`workspace_id`、相对 `path` 和可选 `expected_manifest_digest`；相对物化时的固定基线显示真实 diff，返回 binding、前后文件元数据、binary/truncated/reason_code。沿原文件服务输入限额，筛选后的 patch 最多 8KiB；这是当前观察，不是固定候选证据|
 
 Gateway 每次取得当前 Run、Task/工作项归属及 `workspace.write`/读取权限；编辑准备在原受管存储与根锁下读取并匹配版本、代次、manifest 和旧文件。内容在短命令事务外沿既有受控存储暂存；真正接受命令时再次检查当前 Run 与领域写入门禁，并在同一事务保存原变更意图和 DBOS 入队。实际执行继续使用原文件日志和发布路径，接管期间、旧 Run、旧版本或旧代次均无权覆盖当前文件。
@@ -206,6 +217,18 @@ A08 在新的开发角色 ContextPackage 中显式授予 `workspace.check`。参
 
 `notes-developer-check-r2` 将固定探针已读取的 `devmarker_status`、`devmarker_digest` 一并返回；它们不改变 health/ready/notes 的通过门槛。针对该接口的需求须另核对实际状态和期望正文摘要，不能仅据 `backend.http.status=passed` 宣称该需求通过。
 
+### 声明式沙箱工具与 Compose 预检（`named-r3`）
+
+新建开发 Session 默认采用全量原生记名协议 `named-r3`（27 个记名工具，含 `workspace_status`），且工作区读/检工具均在数据库短事务外执行磁盘读取并在释放锁后二次复核 Run 与 binding；在守住“无宿主 shell / 无控制面与秘密直连 / 正式验收独立隔离”的前提下开放以下声明式与容器内自测工具（项目可通过根目录 `cloudhelm.project.json` 覆盖默认 `REFERENCE_NOTES_DESCRIPTOR`，并联动构建输入可变路径校验与 `release_recipe.compile_release_runtime`）：
+
+|工具|安全边界与能力|
+|---|---|
+|`workspace_run_test` / `workspace_run_lint`|按 `ProjectDescriptor` 声明的测试套件（`pytest`/`unittest`/`vitest`/`npm_test`；默认参照描述符同时内置 `backend.unittest` 与 `backend.pytest`，`pytest` 自动追加 `-p no:cacheprovider -o cache_dir=/tmp/.pytest_cache` 适配只读挂载）与静态检查（`python_syntax`/`ruff`/`mypy`/`tsc`/`eslint`）在已隔离 `ready` 开发容器内直传 argv 执行；禁止 shell 元字符与路径越界，容器缺工具/缺模块时附带 `diagnostic_hint`|
+|`workspace_http_probe`|向 `ProjectDescriptor` 声明的本环境内部服务发起受限 HTTP 调试请求（禁止跨主机/外网、禁用 `Host`/`Authorization`/`Cookie` 注入、响应 ≤ 8KiB 并脱敏）|
+|`sandbox_exec`|仅限在已隔离 `ready` 开发容器内（断网、非 root `1000:1000`、只读根、无 Docker socket/秘密挂载、cgroup 硬限、最长 30 秒）以白名单 argv 直传执行诊断/工程命令；严格拦截 `sh`/`bash`/`curl`/`docker`/`sudo`、路径穿越、秘密路径和 `pip`/`npm` 联网装包，执行前后核验 `manifest_digest` 未变且输出截断脱敏。结果均标记 `evidence_scope="developer_self_check_only"`|
+|`compose_validate`|只读预检工作区 Compose 文件或草稿文本，支持扩充后的 r2 安全子集（`depends_on`、`read_only`、`tmpfs`、资源硬限、非 root `user`、只读内联 `configs`、有界 `logging`、五类类型化参数与受控 `${VAR}`），返回带字段路径和受控改写建议的结构化诊断|
+|`workspace_dependency_plan`|只读检查项目声明的依赖清单与锁文件摘要，引导通过受控离线缓存刷新流程更新依赖，避免在断网沙箱内盲跑包安装|
+
 ## 有界开发循环
 
 A09 复用同一个 PydanticAI `Agent.run` 和现有 Gateway 路由推进开发，不建立额外调度器或循环状态机。新建开发 Session 使用 `instruction_revision=agent-r2`；明确读取需求与调用关系、最小修改和 diff、刷新环境绑定、必要检查、按实际失败修复，以及固定候选后构建/读结果的顺序。工具未获授予时不能因指令获得权限。模型文字不代替执行结果，开发检查不产生正式验收结论。
@@ -226,7 +249,7 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 
 每次真实 HTTP 尝试前仍经过请求记录和当前门禁，普通工具也保留原准入；无进展在下一次请求前停止。延迟工具仍提交 `waiting_condition`，由原 Operation 结果事务触发新 Run，并校验原 tool-call ID；不使用模型轮询推进。交接只额外保存最近 4 条工具名、调用 ID 和结果摘要，实际正文沿原 SDK 历史保存。
 
-时间或输出用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB，Run 结果仍为 16KiB；超限仍明确失败，不提供无界归档或自动压缩。输出、时限和预算在运行时不会自行扩额。旧 `agent-r1` 保持原文本输出，停止时同样记录原因；原 Run 缺新增字段且原请求也未显式传入时按原字段形状核对摘要，同参返回原身份，异正文拒绝。既有 Session 不能切换 r1/r2，须新建 Session。
+时间或输出用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB（Run 结果 16KiB），并内置确定性、引用保留的历史压缩与自动 Epoch 递进（`modules/agent_runtime/compaction.py`，软阈值 196 KiB / 硬上限 256 KiB）：仅在落库前超软阈值时将较早轮次折叠为带 `cloudhelm_history_compaction_v1` 标记的确定性摘要消息（保留关键文件路径、Operation/Candidate/Report ID 与工具计数，不额外调用模型总结）并推进 `epoch_id`（同族 `:e1`/`:e2`），时间线查询继续兼容压缩前后的历史切片。输出、时限和预算在运行时不会自行扩额。旧 `agent-r1` 保持原文本输出，停止时同样记录原因；原 Run 缺新增字段且原请求也未显式传入时按原字段形状核对摘要，同参返回原身份，异正文拒绝。既有 Session 不能切换 r1/r2，须新建 Session。
 
 
 

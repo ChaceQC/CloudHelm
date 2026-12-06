@@ -5,10 +5,13 @@ from sqlalchemy import and_, func, select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGHT_CODES
-from packages.contracts.p2.task_agent import TaskAgentRunDetail
+from packages.contracts.p2.task_agent import (
+    TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
+)
 from packages.contracts.p2.tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION
 from .billing_tables import agent_model_request_results
 from .operation_tables import agent_operation_waits
+from .source_context import safe_context_text
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 from .task_queries import (
     _EMPTY_HISTORY, _tool_call_events, _tool_history_boundaries, _tool_history_messages, _tool_protocol_revision,
@@ -23,13 +26,72 @@ _EVIDENCE_LIMIT = 8
 
 _OPERATION_TOOLS = {
     "submit_operation", "query_operation", "await_operation", "workspace.create_file", "workspace.apply_patch",
-    "workspace.submit_candidate", "workspace.prepare_environment", "workspace.control_environment", "build.request",
+    "workspace.delete_file", "workspace.submit_candidate", "workspace.prepare_environment",
+    "workspace.control_environment", "build.request",
 }
 _RESULT_SUMMARIES = {
     "accepted": "operation_accepted", "registered": "operation_result_registered", "rejected": "tool_request_rejected",
     "unknown": "tool_result_unknown", "running": "operation_running", "succeeded": "operation_succeeded",
-    "failed": "operation_failed",
+    "failed": "operation_failed", "passed": "check_passed",
 }
+
+
+def _project_handoff(raw_handoff) -> TaskAgentHandoffSummary | None:
+    if not isinstance(raw_handoff, dict):
+        return None
+    reason = raw_handoff.get("reason")
+    summary = raw_handoff.get("summary")
+    next_action = raw_handoff.get("next_action")
+    if not (isinstance(reason, str) and reason and isinstance(summary, str) and summary
+            and isinstance(next_action, str) and next_action):
+        return None
+    findings = []
+    raw_findings = raw_handoff.get("findings")
+    if isinstance(raw_findings, list):
+        for item in raw_findings[:32]:
+            if not isinstance(item, dict):
+                continue
+            severity = item.get("severity")
+            path = item.get("path")
+            line = item.get("line")
+            title = item.get("title")
+            item_reason = item.get("reason")
+            if (severity in {"blocking", "advisory"} and isinstance(path, str) and path
+                    and type(line) is int and line >= 1
+                    and isinstance(title, str) and title and isinstance(item_reason, str) and item_reason):
+                findings.append(TaskAgentHandoffFinding(
+                    severity=severity,
+                    path=safe_context_text(path)[:512],
+                    line=line,
+                    title=safe_context_text(title)[:160],
+                    reason=safe_context_text(item_reason)[:1024],
+                ))
+    uncovered = []
+    raw_uncovered = raw_handoff.get("uncovered")
+    if isinstance(raw_uncovered, list):
+        for entry in raw_uncovered[:16]:
+            if isinstance(entry, str) and entry.strip():
+                uncovered.append(safe_context_text(entry.strip())[:256])
+    cand_op = raw_handoff.get("candidate_operation_id")
+    report_id = raw_handoff.get("report_id")
+    tool_calls = raw_handoff.get("tool_calls")
+    repeated = raw_handoff.get("repeated_feedback_calls")
+    max_no_progress = raw_handoff.get("max_no_progress_calls")
+    try:
+        return TaskAgentHandoffSummary(
+            reason=reason,
+            summary=safe_context_text(summary)[:2048],
+            next_action=safe_context_text(next_action)[:1024],
+            candidate_operation_id=cand_op if isinstance(cand_op, str) and 1 <= len(cand_op) <= 160 else None,
+            report_id=report_id if isinstance(report_id, str) and 1 <= len(report_id) <= 160 else None,
+            tool_calls=tool_calls if type(tool_calls) is int and tool_calls >= 0 else None,
+            repeated_feedback_calls=repeated if type(repeated) is int and repeated >= 0 else None,
+            max_no_progress_calls=max_no_progress if type(max_no_progress) is int and max_no_progress >= 1 else None,
+            findings=tuple(findings),
+            uncovered=tuple(uncovered),
+        )
+    except ValueError:
+        return None
 
 
 def _read_waits(connection, task_id, run, deferred_result):
@@ -58,6 +120,7 @@ def _read_requests(connection, run_id):
     rows = connection.execute(select(
         requests.c.request_record_id, requests.c.reserved_cost, observations.c.calculated_cost,
         observations.c.billed_amount, observations.c.billed_currency,
+        observations.c.result_json["service_tier"].astext.label("service_tier"),
         observations.c.revision.label("observation_revision"), observations.c.reconciliation_evidence_ref,
     ).select_from(requests.outerjoin(observations, and_(
         observations.c.request_record_id == requests.c.request_record_id, observations.c.revision == latest,
@@ -65,6 +128,7 @@ def _read_requests(connection, run_id):
         _REQUEST_LIMIT + 1)).mappings().all()
     return [{
         **row, "state": "observed" if row["observation_revision"] is not None else "unknown",
+        "service_tier": row["service_tier"] if isinstance(row["service_tier"], str) and row["service_tier"] else None,
         "reserved_cost": format(row["reserved_cost"], "f"),
         "calculated_cost": format(row["calculated_cost"], "f") if row["calculated_cost"] is not None else None,
         "billed_amount": format(row["billed_amount"], "f") if row["billed_amount"] is not None else None,
@@ -151,6 +215,8 @@ def query_agent_run_in_uow(uow, task, run_id):
     evidence = turn.get("delivery_refs", ())
     # Resolved handoff facts are written by the Runtime after checking domain ownership and applicability.
     handoff = result.get("handoff", {}) if evidence else {}
+    projected_handoff = _project_handoff(result.get("handoff"))
+    handoff_preview = projected_handoff.summary[:240] if projected_handoff is not None else None
     candidate, review = handoff.get("candidate", {}), handoff.get("review") or {}
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
         *(wait["operation_id"] for wait in waits[:_WAIT_LIMIT]),
@@ -161,10 +227,12 @@ def query_agent_run_in_uow(uow, task, run_id):
         work_item_revision=context["work_item_revision"], state=run["state"], request_count=run["request_count"],
         reserved_cost=format(run["reserved_cost"], "f"), created_at=run["created_at"],
         started_at=run["started_at"], deadline_at=run["deadline_at"], tool_protocol_revision=_tool_protocol_revision(run),
-        reason_code=turn.get("reason_code"), outcome=turn.get("outcome"), input_set_ref=incoming["input_set"],
+        reason_code=turn.get("reason_code"), handoff_summary=handoff_preview, outcome=turn.get("outcome"),
+        input_set_ref=incoming["input_set"],
         tool_timeline=events, requests=requests, waits=waits[:_WAIT_LIMIT], operation_ids=operations[:_OPERATION_LIMIT],
         evidence_refs=evidence[:_EVIDENCE_LIMIT], verification_report_id=(
             handoff.get("verification", {}).get("report_id") or review.get("verification_report_id")),
+        handoff=projected_handoff,
         truncated=(timeline_truncated or requests_truncated or len(waits) > _WAIT_LIMIT
                    or len(operations) > _OPERATION_LIMIT or len(evidence) > _EVIDENCE_LIMIT),
     )

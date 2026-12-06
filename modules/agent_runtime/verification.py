@@ -182,8 +182,9 @@ class VerificationGateway:
         self.application = VerificationApplication(engine, engine, repository)
 
     def call(self, run_id, tool_call_id, name, arguments):
+        schema = VERIFICATION_TOOL_SCHEMAS[name]
         try:
-            query = VERIFICATION_TOOL_SCHEMAS[name].model_validate(arguments)
+            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
         except ValidationError:
             return {"status": "rejected", "code": "agent_verification_arguments_invalid"}
         try:

@@ -1,0 +1,420 @@
+"""Public Task-facing commands for specialist Agent roles (reviewer/verifier) and single-Run cancel."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+from uuid import uuid4
+
+from sqlalchemy import select, update
+
+from database.commands import lock_and_get, save_result
+from database.readiness import assert_runtime_ready
+from database.uow import UnitOfWork
+from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.guards import check_ordinary_progress, task_resource
+from modules.collaboration.records import contract_digest
+from modules.collaboration.work_item_run import read_work_item_run_inputs
+from modules.identity.actors import validate_actor
+from modules.identity.authorization import authorize_current
+from modules.sync.events import append_event
+from packages.contracts.p0.core_contracts import RuntimeInput, TurnResult
+from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p2.review_agent import ReviewContext
+from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
+from packages.contracts.p2.task_agent import (
+    AgentRunEventPayload, CancelAgentRunRequest, CancelAgentRunResult,
+    StartReviewAgentRequest, StartVerificationAgentRequest, TaskAgentCommandResult,
+)
+from packages.contracts.p2.tool_protocol import (
+    NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, NAMED_VERIFY_TOOL_PROTOCOL_REVISION,
+)
+from packages.contracts.p2.verification_agent import VerificationContext
+from .admission import check_new_run_budget
+from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
+from .registration import enqueue_prepared_run_in_uow, lock_run_work_item
+from .review import read_review_evidence_in_uow
+from .source_context import safe_context_text
+from .tables import agent_runs, agent_sessions
+from .verification import load_verification_context_in_uow
+
+
+def cancel_agent_run(engine, actor, task_id: str, run_id: str, request: CancelAgentRunRequest, *, idempotency_key: str):
+    """Cancel one queued or running Run without cancelling the owning Task."""
+    validate_actor(actor)
+    with UnitOfWork(engine) as uow:
+        assert_runtime_ready(uow.connection, role="api")
+        task, authorization = lock_task_access(uow, actor, task_id, "task.command")
+        resource = task_resource(task)
+        intent = CommandIntent(
+            request_schema_revision="p2-task-agent-run-cancel-r1",
+            caller=actor.principal,
+            scope=resource.scope,
+            target=resource.target_scope,
+            action="task.command",
+            expected_resource_revision=request.expected_version,
+        )
+        envelope = CommandEnvelope(
+            **intent.model_dump(),
+            command_id=uuid4().hex,
+            idempotency_key=idempotency_key,
+            request_digest=request_digest(intent, request),
+        )
+        previous = lock_and_get(uow.connection, envelope)
+        if previous is not None:
+            return previous.status_code, CancelAgentRunResult.model_validate(previous.result)
+        context = TaskCommandContext(uow, actor, task, authorization, envelope)
+        try:
+            with uow.connection.begin_nested():
+                check_ordinary_progress(
+                    task,
+                    expected_version=request.expected_version,
+                    expected_control_revision=request.expected_control_revision,
+                    expected_input_validity_revision=request.expected_input_validity_revision,
+                )
+                run_row = uow.connection.execute(
+                    select(agent_runs).join(agent_sessions).where(
+                        agent_runs.c.run_id == run_id,
+                        agent_sessions.c.task_id == task_id,
+                    ).with_for_update()
+                ).mappings().one_or_none()
+                if run_row is None:
+                    raise TaskBoundaryError("agent_run_not_found", status_code=404)
+                session = uow.connection.execute(
+                    select(agent_sessions).where(
+                        agent_sessions.c.session_id == run_row["session_id"],
+                    ).with_for_update()
+                ).mappings().one()
+                if run_row["state"] not in {"queued", "running"}:
+                    raise TaskBoundaryError("agent_run_already_finished", status_code=409)
+                start = RuntimeStartRequest.model_validate(run_row["start_json"])
+                history_ref = EngineeringRef(
+                    kind="history",
+                    object_id=session["session_id"],
+                    revision=str(session["version"] + 1),
+                    digest=session["history_key"],
+                    digest_algorithm="sha256",
+                )
+                cancel_reason = safe_context_text(request.reason) if request.reason else "Cancelled by authorized operator."
+                turn = TurnResult(
+                    run_id=run_id,
+                    outcome="continue_required",
+                    history_delta=history_ref,
+                    request_records=(),
+                    wait_condition_refs=(),
+                    delivery_refs=(),
+                    reason_code="agent_run_cancelled",
+                )
+                run_result = {
+                    "state": "interrupted",
+                    "turn": turn.model_dump(mode="json"),
+                    "fenced_control_revision": task["control_revision"],
+                    "handoff": {
+                        "reason": "agent_run_cancelled",
+                        "summary": f"Run cancelled before completion: {cancel_reason}",
+                        "next_action": "Inspect any in-flight operations and continue or start a new Session when ready.",
+                        "candidate_operation_id": None,
+                    },
+                }
+                uow.connection.execute(
+                    update(agent_runs).where(agent_runs.c.run_id == run_id).values(
+                        state="interrupted",
+                        result_json=run_result,
+                    )
+                )
+                uow.connection.execute(
+                    update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
+                        version=session["version"] + 1,
+                        state="paused",
+                    )
+                )
+                update_task(context)
+                result = CancelAgentRunResult(
+                    command_id=envelope.command_id,
+                    task_id=task_id,
+                    session_id=session["session_id"],
+                    run_id=run_id,
+                    code="agent_run_cancelled",
+                    state="interrupted",
+                )
+                save_result(uow.connection, envelope, result, status_code=200, authorization=authorization.envelope)
+                append_event(
+                    uow.connection,
+                    command_id=envelope.command_id,
+                    project_id=task["project_id"],
+                    aggregate_kind="agent_run",
+                    aggregate_id=run_id,
+                    aggregate_version=run_row["request_count"] + 2,
+                    event_id="agent-run-finished-" + run_id,
+                    event_type="agent_run.finished",
+                    schema_version="p2-agent-run-event-r1",
+                    payload=AgentRunEventPayload(
+                        run_id=run_id,
+                        session_id=session["session_id"],
+                        task_id=task_id,
+                        state="interrupted",
+                        outcome="continue_required",
+                        reason_code="agent_run_cancelled",
+                    ),
+                )
+                return 200, result
+        except TaskBoundaryError as error:
+            result = CancelAgentRunResult(
+                command_id=envelope.command_id,
+                task_id=task_id,
+                run_id=run_id,
+                code=error.code,
+                state="rejected",
+            )
+            save_result(uow.connection, envelope, result, status_code=error.status_code, authorization=authorization.envelope)
+            return error.status_code, result
+
+
+def start_specialist_run(
+    engine,
+    client,
+    actor,
+    task_id: str,
+    request: StartReviewAgentRequest | StartVerificationAgentRequest,
+    *,
+    role: str,
+    idempotency_key: str,
+):
+    """Start or continue a bounded read-only Reviewer or controlled Verifier Agent Session."""
+    validate_actor(actor)
+    is_review = role == "reviewer"
+    protocol = NAMED_REVIEW_TOOL_PROTOCOL_REVISION if is_review else NAMED_VERIFY_TOOL_PROTOCOL_REVISION
+    schema = "p2-task-agent-review-start-r1" if is_review else "p2-task-agent-verify-start-r1"
+    with UnitOfWork(engine) as uow:
+        assert_runtime_ready(uow.connection, role="api")
+        task, authorization = lock_task_access(uow, actor, task_id, "task.command")
+        resource = task_resource(task)
+        intent = CommandIntent(
+            request_schema_revision=schema,
+            caller=actor.principal,
+            scope=resource.scope,
+            target=resource.target_scope,
+            action="task.command",
+            expected_resource_revision=request.expected_version,
+        )
+        envelope = CommandEnvelope(
+            **intent.model_dump(),
+            command_id=uuid4().hex,
+            idempotency_key=idempotency_key,
+            request_digest=request_digest(intent, request),
+        )
+        previous = lock_and_get(uow.connection, envelope)
+        if previous is not None:
+            return previous.status_code, TaskAgentCommandResult.model_validate(previous.result)
+        context = TaskCommandContext(uow, actor, task, authorization, envelope)
+        try:
+            with uow.connection.begin_nested():
+                check_ordinary_progress(
+                    task,
+                    expected_version=request.expected_version,
+                    expected_control_revision=request.expected_control_revision,
+                    expected_input_validity_revision=request.expected_input_validity_revision,
+                )
+                authorize_current(uow, actor, resource, "resource.read")
+                authorize_current(uow, actor, resource, "operation.query")
+                permission_scopes = ("task.command", "resource.read", "operation.query")
+                if not is_review:
+                    authorize_current(uow, actor, resource, "fact.archive")
+                    permission_scopes += ("fact.archive",)
+
+                item = lock_run_work_item(uow.connection, task_id, request.work_item_id, starting=True)
+                inputs = read_work_item_run_inputs(uow.connection, task, item)
+                input_ref, declaration = inputs.input_set_ref, inputs.declaration
+                session_id, version, history_key, policy, tools, binding = _specialist_session(
+                    uow, task, envelope.command_id, request, role=role, protocol=protocol,
+                )
+                check_new_run_budget(uow.connection, task, declaration.budget, policy, binding=binding)
+                update_task(context)
+
+                history = EngineeringRef(
+                    kind="history",
+                    object_id=session_id,
+                    revision=str(version),
+                    digest=history_key,
+                    digest_algorithm="sha256",
+                )
+                run_id = f"agent-{role}-" + envelope.command_id
+                human_message = safe_context_text(request.human_message) if request.human_message else None
+                review_ctx = (
+                    ReviewContext(candidate_id=request.candidate_id, verification_report_id=request.verification_report_id)
+                    if is_review else None
+                )
+                verify_ctx = (
+                    VerificationContext(candidate_id=request.candidate_id, round_id=request.round_id, setup=request.setup)
+                    if not is_review else None
+                )
+                package = ContextPackage(
+                    context_id="context-" + envelope.command_id,
+                    context_revision="1",
+                    run_id=run_id,
+                    input_set_ref=input_ref,
+                    work_item_id=item["work_item_id"],
+                    work_item_revision=item["revision"],
+                    requirement_ref=declaration.requirement_ref,
+                    acceptance_assets_ref=declaration.acceptance_assets_ref,
+                    source_ref=declaration.source_ref,
+                    baseline_commit=declaration.source_ref.revision,
+                    starting_history_ref=history,
+                    tool_names=tools,
+                    permission_revision=authorization.envelope.permission_revision,
+                    permission_scopes=permission_scopes,
+                    budget_limit=declaration.budget.amount,
+                    budget_currency=declaration.budget.currency,
+                    review=review_ctx,
+                    verification=verify_ctx,
+                    human_message=human_message,
+                )
+                incoming = RuntimeInput(
+                    task_id=task_id,
+                    session_id=session_id,
+                    run_id=run_id,
+                    expected_session_version=version,
+                    expected_task_control_revision=task["control_revision"],
+                    expected_input_validity_revision=task["input_validity_revision"],
+                    context_package=EngineeringRef(
+                        kind="context",
+                        object_id=package.context_id,
+                        revision="1",
+                        digest=contract_digest(package),
+                        digest_algorithm="sha256",
+                    ),
+                    input_set=input_ref,
+                    committed_history=history,
+                )
+                runtime_request = RuntimeStartRequest(runtime_input=incoming, context=package, policy=policy)
+                if is_review:
+                    read_review_evidence_in_uow(uow, actor, task, runtime_request)
+                else:
+                    load_verification_context_in_uow(uow, actor, task, runtime_request)
+
+                result = TaskAgentCommandResult(
+                    command_id=envelope.command_id,
+                    task_id=task_id,
+                    code="agent_run_queued",
+                    state="queued",
+                    session_id=session_id,
+                    run_id=run_id,
+                    workflow_id="agent-" + sha256(run_id.encode("utf-8")).hexdigest(),
+                )
+                save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
+                enqueue_prepared_run_in_uow(
+                    uow, client, envelope.command_id, runtime_request, new_session=request.session_id is None,
+                )
+                append_event(
+                    uow.connection,
+                    command_id=envelope.command_id,
+                    project_id=task["project_id"],
+                    aggregate_kind="task",
+                    aggregate_id=task_id,
+                    aggregate_version=context.task["version"],
+                    event_type="task.agent_run_queued",
+                    schema_version="p2-task-agent-event-r1",
+                    payload=result,
+                )
+                return 202, result
+        except TaskBoundaryError as error:
+            result = TaskAgentCommandResult(
+                command_id=envelope.command_id,
+                task_id=task_id,
+                code=error.code,
+                state="rejected",
+            )
+            save_result(uow.connection, envelope, result, status_code=error.status_code, authorization=authorization.envelope)
+            return error.status_code, result
+
+
+def _specialist_session(uow, task, command_id: str, request, *, role: str, protocol: str):
+    if request.session_id is not None:
+        session = uow.connection.execute(
+            select(agent_sessions).where(
+                agent_sessions.c.session_id == request.session_id,
+                agent_sessions.c.task_id == task["task_id"],
+            ).with_for_update()
+        ).mappings().one_or_none()
+        if session is None or session["version"] != request.expected_session_version:
+            raise TaskBoundaryError("agent_session_version_conflict")
+        active = uow.connection.scalar(
+            select(agent_runs.c.run_id).where(
+                agent_runs.c.session_id == session["session_id"],
+                agent_runs.c.state.in_(("queued", "running")),
+            ).limit(1)
+        )
+        if active is not None:
+            raise TaskBoundaryError("agent_session_has_active_run")
+        previous = uow.connection.scalar(
+            select(agent_runs.c.start_json).where(
+                agent_runs.c.session_id == session["session_id"],
+            ).order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc()).limit(1)
+        )
+        old = RuntimeStartRequest.model_validate(previous)
+        if old.policy.role != role or old.context.work_item_id != request.work_item_id:
+            raise TaskBoundaryError("agent_session_work_item_mismatch")
+        if (request.model_config_id is not None and request.model_config_id != old.policy.model_config_id) or (
+            request.model_name is not None and request.model_name != old.policy.model_name
+        ) or (
+            request.reasoning_effort is not None and request.reasoning_effort != old.policy.reasoning_effort
+        ) or (
+            request.service_tier is not None and request.service_tier != old.policy.service_tier
+        ):
+            raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
+        if role == "reviewer":
+            if (old.context.review is None
+                    or old.context.review.candidate_id != request.candidate_id
+                    or old.context.review.verification_report_id != request.verification_report_id):
+                raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
+        else:
+            if (old.context.verification is None
+                    or old.context.verification.candidate_id != request.candidate_id
+                    or old.context.verification.round_id != request.round_id):
+                raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
+        policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
+        binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
+        return session["session_id"], session["version"], session["history_key"], policy, old.context.tool_names, binding
+
+    if request.expected_session_version != 0 or request.per_request_cost_upper_bound is None:
+        raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
+    binding = resolve_selection_in_uow(
+        uow.connection,
+        task["project_id"],
+        model_config_id=request.model_config_id,
+        model_name=request.model_name,
+    )
+    if request.max_output_tokens > binding.model.max_output_tokens:
+        raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
+    secret_ref = (
+        EngineeringRef(
+            kind="secret_version",
+            object_id=binding.config_id,
+            revision=binding.secret_version_id,
+            authority="model-configs",
+        )
+        if binding.auth_mode == "secret_store" and binding.secret_version_id is not None
+        else None
+    )
+    effective_effort, effective_tier = resolve_effective_run_options(
+        binding,
+        reasoning_effort=request.reasoning_effort,
+        service_tier=request.service_tier,
+    )
+    policy = RunPolicy(
+        model_config_id=binding.config_id,
+        model_config_revision=binding.config_revision,
+        model_name=binding.model.model_id,
+        secret_version_ref=secret_ref,
+        reasoning_effort=effective_effort,
+        service_tier=effective_tier,
+        epoch_id=f"agent-{role}-r2",
+        role=role,
+        tool_protocol_revision=protocol,
+        max_duration_seconds=request.max_duration_seconds,
+        max_output_tokens=request.max_output_tokens,
+        per_request_cost_upper_bound=request.per_request_cost_upper_bound,
+    )
+    tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol])
+    return f"agent-{role}-session-" + command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

@@ -14,7 +14,9 @@ from modules.workspaces.operations import read_workspace_operation, read_workspa
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.workspace_requests import MutateWorkspaceFileRequest, WorkspaceCommandResult
-from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS, WorkspaceApplyPatch, WorkspaceCreateFile
+from packages.contracts.p2.workspace_edits import (
+    WORKSPACE_EDIT_SCHEMAS, WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile,
+)
 from .admission import current_run
 from .operations import _digest, _identity, _receipt
 
@@ -31,7 +33,7 @@ class WorkspaceEditGateway:
             return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
         return self.submit_validated(run_id, tool_call_id, name, query)
 
-    def submit_validated(self, run_id, tool_call_id, name, query: WorkspaceCreateFile | WorkspaceApplyPatch):
+    def submit_validated(self, run_id, tool_call_id, name, query: WorkspaceCreateFile | WorkspaceApplyPatch | WorkspaceDeleteFile):
         try:
             prefix = "agent-tool-" + _identity(run_id, tool_call_id)
             key = prefix + "-" + _digest([name, query.model_dump(mode="json")])[7:]
@@ -60,7 +62,8 @@ class WorkspaceEditGateway:
                         read_workspace_operation(uow.connection, result.operation_id)
                     return _receipt(result)
                 spec = workspace_read_spec_in_uow(uow, actor, query.workspace_id)
-                if self.prepare_edit is None or self.stage_content is None:
+                is_delete = name == "workspace.delete_file"
+                if self.prepare_edit is None or (not is_delete and self.stage_content is None):
                     raise TaskBoundaryError("agent_workspace_editor_unavailable")
                 before, replacement, content = self.prepare_edit(spec, name, query)
                 value = MutateWorkspaceFileRequest(expected_version=task["version"],
@@ -70,9 +73,11 @@ class WorkspaceEditGateway:
                     expected_workspace_revision=query.expected_workspace_revision,
                     expected_write_generation=query.expected_write_generation,
                     expected_manifest_digest=query.expected_manifest_digest,
-                    action="write", path=query.path, expected_file=before, replacement=replacement)
+                    action="delete" if is_delete else "write", path=query.path,
+                    expected_file=before, replacement=replacement,
+                    create_parents=bool(getattr(query, "create_parents", False)) and not is_delete)
             # Staging is inert storage, outside the short command transaction.
-            if self.stage_content(content) != replacement.content_digest:
+            if replacement is not None and self.stage_content(content) != replacement.content_digest:
                 raise WorkspaceFileError("workspace_mutation_content_mismatch")
             with UnitOfWork(self.engine) as uow:
                 current_run(uow, run_id)

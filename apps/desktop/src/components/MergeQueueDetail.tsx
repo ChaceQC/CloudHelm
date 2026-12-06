@@ -1,0 +1,364 @@
+import { useEffect, useState } from "react";
+import { codeOf, sessionChanged } from "../api";
+import type { AppNavigation } from "../lib/navigation";
+import { statusInfo } from "../lib/status";
+import type { MergeQueueView, Task } from "../types";
+import type { Hub } from "../useHub";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { IconGitMerge, IconRefresh } from "./Icons";
+import { MergeReviewSection } from "./MergeReviewSection";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+
+export function MergeQueueDetail({
+  hub,
+  entryId,
+  queueRank,
+  tasks,
+  nav,
+  onMutated,
+}: {
+  hub: Hub;
+  entryId: string;
+  queueRank: number | null;
+  tasks: Task[];
+  nav: AppNavigation;
+  onMutated: () => void;
+}) {
+  const [view, setView] = useState<MergeQueueView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [reportId, setReportId] = useState("");
+  const [conclusion, setConclusion] = useState<"approved" | "changes_requested">("approved");
+  const [reason, setReason] = useState("");
+  const [reviewError, setReviewError] = useState("");
+  const [confirmAction, setConfirmAction] = useState<"merge" | "withdraw" | null>(null);
+
+  const load = (id: string) => {
+    if (!id) return;
+    setLoading(true);
+    setError("");
+    void hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(id)}`).then(data => {
+      setView(data);
+      if (data.review?.verification_report_id) setReportId(data.review.verification_report_id);
+      else if (data.entry.verification_report_id) setReportId(data.entry.verification_report_id);
+    }).catch(reason => {
+      if (!sessionChanged(reason)) setError(codeOf(reason));
+    }).finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    setView(null);
+    setError("");
+    setReviewError("");
+    setReason("");
+    setReportId("");
+    setConfirmAction(null);
+    if (entryId) load(entryId);
+  }, [entryId, hub.snapshot?.cursor]);
+
+  if (!entryId) {
+    return (
+      <div className="ch-detail-pane">
+        <EmptyState
+          icon={<IconGitMerge size={20} />}
+          title="选择合并队列条目"
+          description="从左侧 FIFO 队列选择条目，或输入历史 Entry ID 核对已合入/撤回的集成尝试与人工审查事实。"
+        />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="ch-detail-pane">
+        <div className="ch-detail-scroll">
+          <ErrorNotice code={error} prefix="读取合并队列条目失败" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!view) {
+    return (
+      <div className="ch-detail-pane">
+        <EmptyState icon={<IconGitMerge size={20} />} title={loading ? "正在读取队列条目与尝试…" : "等待加载"} />
+      </div>
+    );
+  }
+
+  const { entry, attempt, review } = view;
+  const task = tasks.find(t => t.task_id === entry.task_id);
+  const taskRevs = task
+    ? {
+      expected_version: task.version,
+      expected_control_revision: task.control_revision,
+      expected_input_validity_revision: task.input_validity_revision,
+    }
+    : {
+      expected_version: entry.version,
+      expected_control_revision: entry.control_revision,
+      expected_input_validity_revision: entry.input_validity_revision,
+    };
+
+  const isHead = queueRank === 1;
+  const reviewMatchesCurrent = !!review && review.attempt_id === entry.attempt_id && review.conclusion === "approved";
+  const effectiveMergeReportId = reviewMatchesCurrent ? review.verification_report_id : reportId.trim();
+
+  const mergeDisabledReason = hub.whyCannot("candidate.submit")
+    ?? (!isHead ? "仅项目 FIFO 队列队首 (#1) 允许执行合入"
+      : entry.state !== "awaiting_evidence" ? `当前状态为「${statusInfo(entry.state).label}」，需处于待验证与审查态`
+        : !reviewMatchesCurrent ? "尚未对当前尝试取得 approved 人工审查结论"
+          : !effectiveMergeReportId ? "缺少绑定的正式验证报告 ID" : undefined);
+
+  const retryDisabledReason = hub.whyCannot("candidate.submit")
+    ?? (!["conflict", "awaiting_evidence", "queued"].includes(entry.state)
+      ? `当前状态「${statusInfo(entry.state).label}」不可发起重新集成` : undefined);
+
+  const withdrawDisabledReason = hub.whyCannot("candidate.submit")
+    ?? (["applying", "merged", "withdrawn"].includes(entry.state)
+      ? `当前状态「${statusInfo(entry.state).label}」不可撤回` : undefined);
+
+  const reconcileDisabledReason = hub.whyCannot("candidate.submit")
+    ?? (!["preparing", "applying"].includes(entry.state)
+      ? "仅准备中 (preparing) 或合入中 (applying) 条目需要核对原尝试" : undefined);
+
+  const reviewDisabledReason = hub.whyCannot("review.submit")
+    ?? (entry.state !== "awaiting_evidence" ? "仅待验证与审查 (awaiting_evidence) 状态可提交人工审查"
+      : !reportId.trim() ? "请先填写基于最终集成候选的正式验收报告 ID"
+        : !reason.trim() ? "请填写明确的审查理由" : undefined);
+
+  const runAdvance = async (action: "merge" | "retry" | "withdraw" | "reconcile") => {
+    const body: Record<string, unknown> = {
+      ...taskRevs,
+      attempt_id: entry.attempt_id,
+      action,
+    };
+    if (action === "merge") body.verification_report_id = effectiveMergeReportId;
+    const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/advance`, body);
+    if (outcome.ok) {
+      onMutated();
+      load(entry.entry_id);
+    }
+  };
+
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (reviewDisabledReason) return;
+    setReviewError("");
+    const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/review`, {
+      ...taskRevs,
+      attempt_id: entry.attempt_id,
+      verification_report_id: reportId.trim(),
+      conclusion,
+      reason: reason.trim(),
+    });
+    if (outcome.ok) {
+      setReason("");
+      onMutated();
+      load(entry.entry_id);
+    } else if (outcome.error) {
+      setReviewError(outcome.error);
+    }
+  };
+
+  return (
+    <article className="ch-detail-pane">
+      <div className="ch-detail-header no-tabs">
+        <div className="ch-detail-title-bar">
+          <div className="ch-detail-heading">
+            <h2 className="ch-detail-title">
+              <span>合并队列条目</span>
+              {queueRank !== null && <span className="ch-code-tag">{queueRank === 1 ? "#1 队首" : `队列 #${queueRank}`}</span>}
+              <StatusBadge value={entry.state} />
+            </h2>
+            <div className="ch-detail-subtitle">
+              <IdChip value={entry.entry_id} label="Entry" />
+              <IdChip
+                value={entry.task_id}
+                label="Task"
+                onClick={() => nav.openTask(entry.task_id)}
+                jumpTitle="跳转到所属任务详情"
+              />
+              <span className="ch-tabular">v{taskRevs.expected_version} · 控制 r{taskRevs.expected_control_revision} · 输入 r{taskRevs.expected_input_validity_revision}</span>
+            </div>
+          </div>
+
+          <div className="ch-btn-group">
+            <ActionButton
+              variant="primary"
+              size="sm"
+              disabled={!hub.can("candidate.submit") || !!mergeDisabledReason}
+              disabledReason={mergeDisabledReason}
+              onClick={() => setConfirmAction("merge")}
+            >
+              <IconGitMerge size={13} />
+              <span>执行合入</span>
+            </ActionButton>
+            {["preparing", "applying"].includes(entry.state) && (
+              <ActionButton
+                size="sm"
+                disabled={!hub.can("candidate.submit") || !!reconcileDisabledReason}
+                disabledReason={reconcileDisabledReason}
+                onClick={() => { void runAdvance("reconcile"); }}
+              >
+                核对原尝试
+              </ActionButton>
+            )}
+            {["conflict", "awaiting_evidence", "queued"].includes(entry.state) && (
+              <ActionButton
+                size="sm"
+                disabled={!hub.can("candidate.submit") || !!retryDisabledReason}
+                disabledReason={retryDisabledReason}
+                onClick={() => { void runAdvance("retry"); }}
+              >
+                重新集成
+              </ActionButton>
+            )}
+            {!["applying", "merged", "withdrawn"].includes(entry.state) && (
+              <ActionButton
+                size="sm"
+                variant="danger"
+                disabled={!hub.can("candidate.submit") || !!withdrawDisabledReason}
+                disabledReason={withdrawDisabledReason}
+                onClick={() => setConfirmAction("withdraw")}
+              >
+                撤回条目
+              </ActionButton>
+            )}
+            <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => load(entry.entry_id)}>
+              <IconRefresh size={12} />
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="ch-detail-scroll">
+        {task && (task.control_revision !== entry.control_revision || task.input_validity_revision !== entry.input_validity_revision) && (
+          <Callout tone="warn" title="当前 Task 修订已领先于此队列条目">
+            条目入队时绑定控制 r{entry.control_revision} / 输入 r{entry.input_validity_revision}，而当前 Task 为控制 r{task.control_revision} / 输入 r{task.input_validity_revision}；非撤回/核对操作将被服务端以输入过期拒绝。
+          </Callout>
+        )}
+
+        <KeyValueGrid
+          items={[
+            { label: "当前尝试 ID", value: <IdChip value={entry.attempt_id} /> },
+            { label: "原始候选 ID", value: <IdChip value={entry.candidate.candidate_id} /> },
+            { label: "原始候选提交", value: <IdChip value={entry.candidate.candidate_commit} /> },
+            { label: "所属工作项", value: <IdChip value={entry.candidate.work_item_id} /> },
+            { label: "入队时间", value: <TimeText value={entry.created_at} /> },
+            { label: "来源输入集", value: <IdChip value={entry.source_input_set_ref.object_id} /> },
+            {
+              label: "已绑定验证报告",
+              value: entry.verification_report_id ? (
+                <IdChip
+                  value={entry.verification_report_id}
+                  onClick={() => nav.openVerification(entry.task_id, entry.verification_report_id!)}
+                  jumpTitle="前往所属任务查看该正式验收报告"
+                />
+              ) : "尚未绑定",
+            },
+            { label: "合入命令 ID", value: <IdChip value={entry.apply_command_id} /> },
+          ]}
+        />
+
+        {/* Integration Attempt */}
+        <section className="ch-section">
+          <div className="ch-section-head">
+            <h3 className="ch-section-title">当前集成尝试 (IntegrationAttempt)</h3>
+            {attempt && <StatusBadge value={attempt.state} />}
+          </div>
+          {!attempt ? (
+            <p className="ch-muted">
+              {entry.state === "queued"
+                ? "当前处于排队等待状态，待前序队首收尾后由服务端自动开始三方合并准备。"
+                : "服务端尚未归档本尝试的三方合并结果，请稍后刷新或执行核对。"}
+            </p>
+          ) : attempt.state === "conflict" ? (
+            <Callout tone="danger" title={`三方合并发生冲突${attempt.reason_code ? ` (${attempt.reason_code})` : ""}`}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+                <span className="ch-muted">目标基线 {<IdChip value={attempt.base_commit} />} 与候选 {<IdChip value={attempt.candidate_commit} />} 存在冲突，目标分支未被修改。</span>
+                {attempt.conflict_paths.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {attempt.conflict_paths.map(p => <span className="ch-code-inline" key={p}>{p}</span>)}
+                  </div>
+                )}
+                {attempt.conflict_paths_truncated && (
+                  <span className="ch-muted" style={{ fontSize: 12 }}>冲突路径列表已达上限截断，请返工后重新固定候选入队或撤回此条目。</span>
+                )}
+              </div>
+            </Callout>
+          ) : (
+            <div className="ch-card-subtle">
+              <KeyValueGrid
+                items={[
+                  { label: "目标基线 SHA", value: <IdChip value={attempt.base_commit} /> },
+                  { label: "原始候选 SHA", value: <IdChip value={attempt.candidate_commit} /> },
+                  { label: "最终集成候选 ID", value: <IdChip value={attempt.snapshot?.candidate_id} /> },
+                  { label: "最终集成提交 SHA", value: <IdChip value={attempt.snapshot?.candidate_commit} /> },
+                ]}
+              />
+              <span className="ch-muted" style={{ fontSize: 12 }}>
+                正式构建、受控验收与人工审查必须严格绑定上述「最终集成候选」及其正式报告，原候选报告不可替代。
+              </span>
+            </div>
+          )}
+        </section>
+
+        {/* Independent Human Integration Review */}
+        <MergeReviewSection
+          hub={hub}
+          taskId={entry.task_id}
+          entryState={entry.state}
+          review={review}
+          reportId={reportId}
+          setReportId={setReportId}
+          conclusion={conclusion}
+          setConclusion={setConclusion}
+          reason={reason}
+          setReason={setReason}
+          reviewError={reviewError}
+          reviewDisabledReason={reviewDisabledReason}
+          onSubmit={handleReviewSubmit}
+          nav={nav}
+        />
+
+        <section className="ch-section">
+          <JsonDrawer value={view} title="查看完整合并队列与尝试原始事实 JSON" />
+        </section>
+      </div>
+
+      <ConfirmDialog
+        open={confirmAction === "merge"}
+        title="确认推进队首合入目标分支？"
+        confirmLabel="确认提交合入 (202)"
+        danger={false}
+        busy={hub.busy}
+        description={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>即将推进队列条目 <strong>{entry.entry_id}</strong> 合入项目受管目标分支。</p>
+            <p className="ch-muted">绑定尝试：{entry.attempt_id}</p>
+            <p className="ch-muted">绑定正式报告：{effectiveMergeReportId}</p>
+            <p className="ch-muted">HTTP 202 仅表示合入命令已受理，服务端将按旧 SHA 条件更新并复核全部前提，请以刷新后的最终状态为准。</p>
+          </div>
+        }
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => { setConfirmAction(null); void runAdvance("merge"); }}
+      />
+
+      <ConfirmDialog
+        open={confirmAction === "withdraw"}
+        title="确认撤回此合并队列条目？"
+        confirmLabel="确认撤回"
+        busy={hub.busy}
+        description={
+          <p style={{ margin: 0 }}>
+            撤回条目 <strong>{entry.entry_id}</strong> 后，项目队列将自动推进下一条排队条目；历史尝试与审查记录仍保留可查。
+          </p>
+        }
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => { setConfirmAction(null); void runAdvance("withdraw"); }}
+      />
+    </article>
+  );
+}

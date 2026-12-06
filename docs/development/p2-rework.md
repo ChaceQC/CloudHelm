@@ -1,6 +1,6 @@
 # 验证与审查反馈返工
 
-源码 `0.27.0` 复用原 Task/WorkItem、Session/Run、事件/outbox、工作区和固定候选，提供内部 `ReworkApplication`。没有新增数据库表、迁移、执行器或公开 HTTP 参数；当前只处理普通开发工作区候选，最终集成仍走[合并队列](p2-merge-queue.md)。
+源码 `0.27.0` 复用原 Task/WorkItem、Session/Run、事件/outbox、工作区和固定候选，提供 `ReworkApplication`；现已配套暴露只读查询 `GET /api/tasks/{task_id}/rework` 与受控写入 `POST /api/tasks/{task_id}/rework/{receive,resolve}` 供桌面端返工面板调用，不新增数据库表、迁移或执行器，全部业务门禁与只处理普通开发工作区候选的边界不变（最终集成仍走[合并队列](p2-merge-queue.md)）。
 
 ## 收件及开发继续
 

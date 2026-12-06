@@ -488,8 +488,8 @@
           },
           "archive_bytes": {
             "type": "integer",
-            "maximum": 2147483648,
-            "minimum": 1024,
+            "maximum": 2147483648.0,
+            "minimum": 1024.0,
             "title": "Archive Bytes"
           },
           "platform": {
@@ -676,6 +676,88 @@
         "title": "BuildFileInput",
         "description": "A relative file in the candidate or the controlled recipe bundle."
       },
+      "ComposeConfigMount": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source"
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^/[A-Za-z0-9][A-Za-z0-9._/-]*$",
+            "title": "Target"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "0400",
+              "0440",
+              "0444"
+            ],
+            "title": "Mode",
+            "default": "0444"
+          },
+          "read_only": {
+            "type": "boolean",
+            "const": true,
+            "title": "Read Only",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "target"
+        ],
+        "title": "ComposeConfigMount"
+      },
+      "ComposeConfigObject": {
+        "properties": {
+          "content_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Digest"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "content_utf8": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Content Utf8"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_digest",
+          "size_bytes",
+          "content_utf8"
+        ],
+        "title": "ComposeConfigObject"
+      },
+      "ComposeDependsOn": {
+        "properties": {
+          "condition": {
+            "type": "string",
+            "enum": [
+              "service_started",
+              "service_healthy"
+            ],
+            "title": "Condition",
+            "default": "service_started"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComposeDependsOn"
+      },
       "ComposeDeploymentPlan": {
         "properties": {
           "schema_revision": {
@@ -686,13 +768,19 @@
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r1",
+            "enum": [
+              "cloudhelm.p1.compose-r1",
+              "cloudhelm.p1.compose-r2"
+            ],
             "title": "Contract",
             "default": "cloudhelm.p1.compose-r1"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r1",
+            "enum": [
+              "p1-compose-parser-r1",
+              "p1-compose-parser-r2"
+            ],
             "title": "Parser Revision",
             "default": "p1-compose-parser-r1"
           },
@@ -753,6 +841,21 @@
             "type": "object",
             "maxProperties": 32,
             "title": "Volumes"
+          },
+          "configs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ComposeConfigObject"
+                },
+                "type": "object",
+                "maxProperties": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configs"
           }
         },
         "additionalProperties": false,
@@ -839,8 +942,8 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 100,
-                "minimum": 0
+                "maximum": 100.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -871,6 +974,34 @@
           "test"
         ],
         "title": "ComposeHealthcheck"
+      },
+      "ComposeLogging": {
+        "properties": {
+          "driver": {
+            "type": "string",
+            "const": "json-file",
+            "title": "Driver",
+            "default": "json-file"
+          },
+          "max_size": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,5}[kKmM]$",
+            "title": "Max Size"
+          },
+          "max_file": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max File"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_size",
+          "max_file"
+        ],
+        "title": "ComposeLogging"
       },
       "ComposeNetwork": {
         "properties": {
@@ -906,26 +1037,131 @@
           },
           "kind": {
             "type": "string",
-            "const": "enum",
+            "enum": [
+              "enum",
+              "string",
+              "integer",
+              "boolean",
+              "url"
+            ],
             "title": "Kind",
             "default": "enum"
           },
           "allowed_values": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "minItems": 1,
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 64,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Allowed Values"
+          },
+          "pattern": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pattern"
+          },
+          "min_length": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4096.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Length"
+          },
+          "max_length": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4096.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Length"
+          },
+          "min_value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Value"
+          },
+          "max_value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value"
+          },
+          "allowed_schemes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "http",
+                    "https"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Schemes"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "service",
-          "target",
-          "allowed_values"
+          "target"
         ],
         "title": "ComposeParameterSlot"
       },
@@ -938,14 +1174,14 @@
           },
           "published": {
             "type": "integer",
-            "maximum": 65535,
-            "minimum": 1,
+            "maximum": 65535.0,
+            "minimum": 1.0,
             "title": "Published"
           },
           "target": {
             "type": "integer",
-            "maximum": 65535,
-            "minimum": 1,
+            "maximum": 65535.0,
+            "minimum": 1.0,
             "title": "Target"
           },
           "protocol": {
@@ -974,13 +1210,19 @@
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r1",
+            "enum": [
+              "cloudhelm.p1.compose-r1",
+              "cloudhelm.p1.compose-r2"
+            ],
             "title": "Contract",
             "default": "cloudhelm.p1.compose-r1"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r1",
+            "enum": [
+              "p1-compose-parser-r1",
+              "p1-compose-parser-r2"
+            ],
             "title": "Parser Revision",
             "default": "p1-compose-parser-r1"
           },
@@ -1030,6 +1272,21 @@
             "type": "object",
             "maxProperties": 32,
             "title": "Volumes"
+          },
+          "configs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ComposeConfigObject"
+                },
+                "type": "object",
+                "maxProperties": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configs"
           },
           "parameter_contract": {
             "additionalProperties": {
@@ -1157,6 +1414,194 @@
                 "type": "null"
               }
             ]
+          },
+          "depends_on": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ComposeDependsOn"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depends On"
+          },
+          "read_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only"
+          },
+          "tmpfs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComposeTmpfsMount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmpfs"
+          },
+          "mem_limit_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 68719476736.0,
+                "minimum": 4194304.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mem Limit Bytes"
+          },
+          "cpus_millicores": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32000.0,
+                "minimum": 50.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus Millicores"
+          },
+          "pids_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65536.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pids Limit"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,9}(?::[1-9][0-9]{0,9})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          },
+          "working_dir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^/[A-Za-z0-9._/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Working Dir"
+          },
+          "entrypoint": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 64,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrypoint"
+          },
+          "dns_opt": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 16,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dns Opt"
+          },
+          "stop_grace_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Grace Period"
+          },
+          "stop_signal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "SIGTERM",
+                  "SIGINT",
+                  "SIGQUIT",
+                  "SIGHUP",
+                  "SIGUSR1",
+                  "SIGUSR2"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Signal"
+          },
+          "configs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ComposeConfigMount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configs"
+          },
+          "logging": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComposeLogging"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -1165,6 +1610,28 @@
           "image"
         ],
         "title": "ComposeService"
+      },
+      "ComposeTmpfsMount": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "pattern": "^/[A-Za-z0-9][A-Za-z0-9._/-]*$",
+            "title": "Target"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "maximum": 1073741824.0,
+            "minimum": 65536.0,
+            "title": "Size Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "size_bytes"
+        ],
+        "title": "ComposeTmpfsMount"
       },
       "ComposeVolume": {
         "properties": {
@@ -1251,14 +1718,14 @@
           },
           "authorization_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Authorization Revision"
           },
           "policy_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Policy Revision"
           },
           "approved_at": {
@@ -1342,8 +1809,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           },
           "platform": {
@@ -1400,8 +1867,8 @@
           },
           "max_runtime_seconds": {
             "type": "integer",
-            "maximum": 1860,
-            "minimum": 60,
+            "maximum": 1860.0,
+            "minimum": 60.0,
             "title": "Max Runtime Seconds"
           },
           "health_window_seconds": {
@@ -1412,14 +1879,14 @@
           },
           "policy_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Policy Revision"
           },
           "authorization_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Authorization Revision"
           },
           "required_approval_action": {
@@ -1643,8 +2110,8 @@
           },
           "revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Revision"
           },
           "configuration": {
@@ -1674,8 +2141,8 @@
         "properties": {
           "environment_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Environment Revision"
           },
           "release_id": {
@@ -1884,8 +2351,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           },
           "environment_execution_id": {
@@ -1908,14 +2375,14 @@
           },
           "control_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Control Revision"
           },
           "authorization_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Authorization Revision"
           },
           "predecessor_results_digest": {
@@ -2004,7 +2471,7 @@
           },
           "max_runtime_seconds": {
             "type": "integer",
-            "exclusiveMinimum": 0,
+            "exclusiveMinimum": 0.0,
             "title": "Max Runtime Seconds"
           },
           "stop_mode": {
@@ -2352,8 +2819,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           },
           "mapping_epoch": {
@@ -2405,8 +2872,8 @@
           },
           "environment_revision": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Environment Revision"
           }
         },
@@ -2518,8 +2985,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           }
         },
@@ -2605,8 +3072,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           },
           "status": {
@@ -2695,8 +3162,8 @@
           },
           "health_samples": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Health Samples",
             "default": 0
           }
@@ -2749,7 +3216,7 @@
           },
           "hub_sample_us": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Hub Sample Us"
           }
         },
@@ -2768,43 +3235,43 @@
         "properties": {
           "memory_mib": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Memory Mib",
             "default": 0
           },
           "cpu_millicores": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Cpu Millicores",
             "default": 0
           },
           "disk_bytes": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Disk Bytes",
             "default": 0
           },
           "pids": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Pids",
             "default": 0
           },
           "heavy_slots": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Heavy Slots",
             "default": 0
           },
           "preview_slots": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Preview Slots",
             "default": 0
           }
@@ -2862,14 +3329,14 @@
           },
           "issued_at": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Issued At"
           },
           "expires_at": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Expires At"
           }
         },
@@ -2921,8 +3388,8 @@
           },
           "generation": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Generation"
           },
           "reconciled": {
@@ -3026,38 +3493,38 @@
           },
           "sent_mono_us": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Sent Mono Us"
           },
           "received_mono_us": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Received Mono Us"
           },
           "hub_sample_us": {
             "type": "integer",
-            "maximum": 9007199254740991,
-            "minimum": 0,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
             "title": "Hub Sample Us"
           },
           "hub_sample_error_us": {
             "type": "integer",
-            "maximum": 10000,
-            "minimum": 1,
+            "maximum": 10000.0,
+            "minimum": 1.0,
             "title": "Hub Sample Error Us"
           },
           "local_read_error_us": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 1,
+            "maximum": 1000.0,
+            "minimum": 1.0,
             "title": "Local Read Error Us"
           },
           "relative_rate_ppm": {
             "type": "integer",
-            "maximum": 2000,
-            "minimum": 0,
+            "maximum": 2000.0,
+            "minimum": 0.0,
             "title": "Relative Rate Ppm"
           }
         },

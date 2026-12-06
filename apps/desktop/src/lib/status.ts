@@ -1,0 +1,530 @@
+export type Tone = "neutral" | "info" | "success" | "warn" | "danger";
+
+export interface StatusInfo {
+  label: string;
+  tone: Tone;
+}
+
+export const STATUS_META: Record<string, StatusInfo> = {
+  // Connection
+  disconnected: { label: "未连接", tone: "neutral" },
+  connecting: { label: "连接中", tone: "info" },
+  syncing: { label: "同步中", tone: "info" },
+  live: { label: "实时同步", tone: "success" },
+  offline: { label: "离线 · 只读", tone: "warn" },
+  revoked: { label: "权限已撤销", tone: "danger" },
+  incompatible: { label: "协议不兼容", tone: "danger" },
+
+  // Task & WorkItem
+  draft: { label: "草稿", tone: "neutral" },
+  active: { label: "进行中", tone: "info" },
+  paused: { label: "已暂停", tone: "warn" },
+  waiting_input: { label: "等待输入", tone: "warn" },
+  pending: { label: "待处理", tone: "neutral" },
+  ready: { label: "已就绪", tone: "info" },
+  running: { label: "推进中", tone: "info" },
+  blocked: { label: "已阻塞", tone: "warn" },
+  submitted: { label: "已提交", tone: "info" },
+  accepted: { label: "已接收", tone: "info" },
+  registered: { label: "已登记", tone: "success" },
+  completed: { label: "已完成", tone: "success" },
+  failed: { label: "失败", tone: "danger" },
+  cancelled: { label: "已取消", tone: "neutral" },
+  cancellation_requested: { label: "取消已请求", tone: "warn" },
+  suspended: { label: "已暂停", tone: "warn" },
+  disabled: { label: "已停用", tone: "neutral" },
+  disposed: { label: "已销毁", tone: "neutral" },
+  closed_unstarted: { label: "未启动已关闭", tone: "neutral" },
+  ended_reconciled: { label: "已核对结束", tone: "success" },
+  safely_stopped: { label: "已安全停止", tone: "neutral" },
+
+  // Input validity
+  valid: { label: "有效", tone: "success" },
+  needs_review: { label: "需复核", tone: "warn" },
+  superseded: { label: "已替代", tone: "neutral" },
+  open: { label: "待修复", tone: "warn" },
+  resolved: { label: "已关闭", tone: "success" },
+  blocking: { label: "阻塞", tone: "danger" },
+  advisory: { label: "建议", tone: "info" },
+  handoff_pending: { label: "接管冻结中", tone: "info" },
+  human_owned: { label: "人工接管中", tone: "warn" },
+  return_pending: { label: "交还采集锁中", tone: "info" },
+  agent_owned: { label: "已交还 Agent", tone: "success" },
+
+  // Agent Session, Run, Wait, Request
+  idle: { label: "空闲", tone: "neutral" },
+  queued: { label: "已排队", tone: "info" },
+  interrupted: { label: "已中断", tone: "warn" },
+  waiting: { label: "等待中", tone: "warn" },
+  satisfied: { label: "已满足", tone: "success" },
+  closed: { label: "已关闭", tone: "neutral" },
+  observed: { label: "已观察", tone: "success" },
+  unknown: { label: "unknown · 待核对", tone: "warn" },
+
+  // Human Test & Verification
+  preparing: { label: "准备中", tone: "info" },
+  awaiting_human: { label: "待人工进入", tone: "warn" },
+  testing: { label: "人工测试中", tone: "info" },
+  expired: { label: "已到期", tone: "neutral" },
+  passed: { label: "通过", tone: "success" },
+  changes_requested: { label: "需修改", tone: "warn" },
+  skipped: { label: "已跳过", tone: "neutral" },
+  not_run: { label: "未执行", tone: "neutral" },
+
+  // Merge Queue & Integration Review
+  awaiting_evidence: { label: "待验证与审查", tone: "warn" },
+  applying: { label: "合入中", tone: "info" },
+  merged: { label: "已合入", tone: "success" },
+  conflict: { label: "合并冲突", tone: "danger" },
+  withdrawn: { label: "已撤回", tone: "neutral" },
+  prepared: { label: "已准备集成候选", tone: "info" },
+  approved: { label: "审查通过", tone: "success" },
+
+  // Delivery & Deployment
+  approval_pending: { label: "待批准", tone: "warn" },
+  awaiting_remote_agent: { label: "待远端执行", tone: "info" },
+  execution_registered: { label: "执行已登记", tone: "info" },
+  needs_reconciliation: { label: "unknown · 待核对", tone: "warn" },
+  succeeded: { label: "执行成功", tone: "success" },
+  failed_known: { label: "已知失败", tone: "danger" },
+  closeout_pending: { label: "收尾待确认", tone: "warn" },
+  closed_retained: { label: "已收尾 · 磁盘保留", tone: "neutral" },
+
+  // Environment / Observation / Services
+  missing: { label: "尚无观察", tone: "neutral" },
+  current: { label: "观察最新", tone: "success" },
+  stale: { label: "观察过期", tone: "warn" },
+  stopped: { label: "已停止", tone: "neutral" },
+  effective: { label: "已确认撤销", tone: "success" },
+  effective_late: { label: "已确认 · 超时后完成", tone: "warn" },
+  pending_time_unknown: { label: "待确认 · 时间未知", tone: "warn" },
+  timed_out: { label: "待确认 · 已超时", tone: "danger" },
+};
+
+export function statusInfo(value: string): StatusInfo {
+  return STATUS_META[value] ?? { label: value, tone: "neutral" };
+}
+
+export const ROLE_LABELS: Record<string, string> = {
+  coordinator: "协调者",
+  developer: "开发",
+  verifier: "验证者",
+  reviewer: "审查者",
+  operator: "运维操作者",
+  tester: "测试者",
+  deployment_approver: "部署批准人",
+};
+
+export const RUN_OUTCOME_LABELS: Record<string, string> = {
+  tool_requests: "等待工具调用",
+  waiting_condition: "等待外部长操作",
+  submitted: "已提交工作项结果",
+  continue_required: "本轮达边界 · 待续接",
+};
+
+export const STEP_KIND_LABELS: Record<string, string> = {
+  artifact_prepare: "制品准备与加载",
+  runtime_input_check: "运行输入与环境核对",
+  database_migrate: "数据库迁移",
+  service_update: "服务更新与切换",
+  health_verify: "健康持续观察",
+  approved_compensation: "已核准补偿步骤",
+};
+
+export const STOP_MODE_LABELS: Record<string, string> = {
+  cancel_transfer_then_reconcile: "取消传输后核对原操作",
+  stop_read_only: "只读检查停止",
+  database_transaction_boundary: "按数据库事务边界收束",
+  reconcile_service_transition: "收束服务切换并核对实例",
+};
+
+export const FAILURE_POLICY_LABELS: Record<string, string> = {
+  stop_and_reconcile: "停止并核对（不自动回滚）",
+  approved_compensation: "按已批准补偿步骤处理",
+  wait_and_reconcile: "失联等待并核对原步骤",
+};
+
+export const ACTION_META: Record<string, { label: string; group: string }> = {
+  "resource.read": { label: "读取项目与资源事实", group: "只读查询" },
+  "operation.query": { label: "查询原操作与执行状态", group: "只读查询" },
+  "task.command": { label: "创建、启动与推进任务", group: "任务控制" },
+  "task.cancel": { label: "请求取消与取消核对", group: "任务控制" },
+  "operation.request": { label: "发起构建与工程操作", group: "工程执行" },
+  "operation.stop": { label: "请求停止运行中操作", group: "工程执行" },
+  "operation.reconcile": { label: "核对未知结果操作", group: "工程执行" },
+  "workspace.write": { label: "项目工作区写入权限", group: "工程执行" },
+  "candidate.submit": { label: "冻结与提交开发候选", group: "工程执行" },
+  "review.submit": { label: "提交审查与合入批准", group: "审查与人测" },
+  "human_test.enter": { label: "进入人工测试与隔离预览", group: "审查与人测" },
+  "human_test.pass": { label: "提交人工测试通过", group: "审查与人测" },
+  "human_test.request_changes": { label: "提交人工测试需修改", group: "审查与人测" },
+  "human_test.skip": { label: "按策略跳过人工测试", group: "审查与人测" },
+  "deployment.approve": { label: "批准固定部署计划", group: "发布交付" },
+  "project.manage": { label: "管理项目设置与角色", group: "项目管理" },
+  "fact.archive": { label: "归档晚到业务事实", group: "项目管理" },
+};
+
+export interface CodeExplanation {
+  title: string;
+  hint?: string;
+}
+
+const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
+  hub_url_invalid: {
+    title: "Hub 地址格式无效",
+    hint: "请输入完整地址，例如 https://hub.example.com 或 http://127.0.0.1:19080（不含路径和参数）。",
+  },
+  hub_https_or_explicit_loopback_required: {
+    title: "仅允许 HTTPS 或已勾选的本机 HTTP 地址",
+    hint: "若连接本机 WSL 回环服务（127.0.0.1 / [::1]），请先勾选「允许本机 HTTP 开发接口」。",
+  },
+  hub_unreachable: {
+    title: "无法连接到 Hub 服务",
+    hint: "请确认 Hub API 已启动、端口正确且本机网络可达。",
+  },
+  authentication_failed: {
+    title: "会话凭据认证失败或已过期",
+    hint: "请重新导入有效的会话凭据文件，或联系项目管理员重新签发。",
+  },
+  credential_not_available: {
+    title: "本机凭据存储中未找到该 Hub 的凭据",
+    hint: "首次连接请勾选「从本机文件导入会话凭据」。",
+  },
+  credential_import_cancelled: {
+    title: "已取消凭据文件选择",
+  },
+  credential_file_invalid: {
+    title: "凭据文件格式不符合要求",
+    hint: "请选择受控交付的纯文本会话令牌文件（32～100 字节可见 ASCII）。",
+  },
+  api_schema_not_supported: {
+    title: "Hub API 协议版本不兼容",
+    hint: "当前桌面端要求配对 p1-hub-api-r6，请检查 Hub 与客户端版本是否一致。",
+  },
+  access_revoked: {
+    title: "当前会话授权已被撤销或变更",
+    hint: "旧同步范围和预览窗口已清理，请重新连接以获取最新权限。",
+  },
+  snapshot_scope_too_large: {
+    title: "项目快照超出单次体积或对象上限",
+    hint: "Hub 拒绝截断快照，请按具体对象 ID 查询或联系管理员收敛项目规模。",
+  },
+  request_unconfirmed: {
+    title: "请求发送后未收到明确回执",
+    hint: "切勿盲目重新提交，请在顶部「原命令结果待确认」处使用原幂等键核对。",
+  },
+  command_unconfirmed: {
+    title: "命令结果尚未确认",
+    hint: "请使用原身份核对或重投，以服务端最终登记结果为准。",
+  },
+  json_object_required: {
+    title: "TaskDeclaration 必须是 JSON 对象（以 { 开头）",
+  },
+  capability_not_enabled: {
+    title: "所需平台能力尚未启用或未登记",
+    hint: "请检查工作项能力矩阵中的具体原因及前置证据。",
+  },
+  model_budget_exhausted: {
+    title: "Task 预算或单次预留额度不足",
+    hint: "请核对已知费用与未知预留金额；需要继续推进时需评估预算策略。",
+  },
+  model_reservation_bound_insufficient: {
+    title: "单次请求预留上限低于当前模型最坏情况费用下限",
+    hint: "请调高单次预留上限，或检查该模型自定义单价与输出上限设置。",
+  },
+  model_reservation_bound_exceeded: {
+    title: "已有请求实际用量或金额超出原预留上限，已阻断推进",
+    hint: "请先在 Run 明细核对超额请求记录后再决定后续处置。",
+  },
+  agent_budget_currency_unsupported: {
+    title: "当前所选模型计价币种与 Task 预算币种不匹配",
+    hint: "请选用同币种、免费或未定价模型配置，或在模型配置页调整该模型定价币种。",
+  },
+  agent_model_configuration_not_configured: {
+    title: "尚未配置任何已启用的模型配置",
+    hint: "请先前往「模型配置」创建并启用全局或项目级模型配置。",
+  },
+  agent_model_configuration_not_found: {
+    title: "未找到指定的模型配置",
+    hint: "请刷新模型配置目录，确认目标配置 ID 仍存在。",
+  },
+  agent_model_configuration_disabled: {
+    title: "所选模型配置已停用",
+    hint: "请先在「模型配置」中重新启用该配置，或改选其他已启用配置。",
+  },
+  agent_model_configuration_unsupported: {
+    title: "模型配置或模型名称不受当前作用域支持",
+    hint: "请确认所选模型属于当前项目或全局已启用配置，且模型名存在于该配置列表中。",
+  },
+  agent_model_output_limit_exceeded: {
+    title: "单轮输出 Token 上限超过所选模型配置上限",
+    hint: "请调小单轮输出上限，或在「模型配置」中调高该模型的最大输出 Token。",
+  },
+  agent_run_cancelled: {
+    title: "该轮 Agent Run 已被人工取消",
+    hint: "所属 Task 仍保持活动；核对在途操作后可随时继续推进或新开 Session。",
+  },
+  agent_run_already_finished: {
+    title: "该 Run 已结束，无需取消",
+  },
+  check_passed: {
+    title: "开发自测/静态检查通过（仅开发线索）",
+  },
+  model_probe_ok: {
+    title: "模型端点连通且认证通过",
+  },
+  model_probe_inference_ok: {
+    title: "模型端点推理探测成功",
+  },
+  model_probe_auth_failed: {
+    title: "模型端点认证失败",
+    hint: "请检查 API Key、认证方式或附加请求头。",
+  },
+  model_probe_timeout: {
+    title: "模型端点探测超时",
+    hint: "请检查 Base URL 可达性、代理或防火墙设置。",
+  },
+  model_probe_connection_failed: {
+    title: "无法连接目标模型端点",
+    hint: "请核对主机名、端口、协议（http/https）与 TLS 证书。",
+  },
+  agent_model_secret_unavailable: {
+    title: "模型配置绑定的加密 API Key 不可用或已吊销",
+    hint: "请在「模型配置」中为该配置重新录入并保存有效的 API Key。",
+  },
+  model_secret_master_key_not_configured: {
+    title: "服务端未配置模型密钥主加密文件",
+    hint: "请在 Hub API 与 Worker 运行环境中配置受保护的 CLOUDHELM_MODEL_SECRET_KEY_FILE（0600 权限，至少 32 字节），或选用免密模式。",
+  },
+  model_secret_master_key_invalid: {
+    title: "服务端模型密钥主加密文件无效或权限不合规",
+    hint: "请确认 CLOUDHELM_MODEL_SECRET_KEY_FILE 为属主私有（0600）、32～4096 字节的普通文件。",
+  },
+  model_secret_required: {
+    title: "该认证模式需要提供有效的 API Key",
+    hint: "请填写 API Key，或将认证方式切换为「免密（本地模型）」。",
+  },
+  model_secret_invalid_or_mismatch: {
+    title: "密钥版本引用无效或不属于当前配置作用域",
+    hint: "请重新输入 API Key 并保存。",
+  },
+  model_config_scope_conflict: {
+    title: "该配置 ID 已被另一作用域（全局或其它项目）占用",
+    hint: "请更换一个新的配置 ID（例如加项目前缀）。",
+  },
+  model_config_disabled_cannot_be_default: {
+    title: "已停用的配置不能设为默认配置",
+    hint: "请先勾选启用，再设为默认。",
+  },
+  deferred_results_required: {
+    title: "历史对话存在未闭合的工具调用结果",
+    hint: "需先核对原工具调用的权威执行结果，不能跳过历史直接续跑。",
+  },
+  reference_not_registered: {
+    title: "引用的需求、源码或验收资产尚未登记",
+    hint: "请先完成对应工程引用登记，再创建或推进 Task。",
+  },
+  reference_kind_mismatch: {
+    title: "引用对象类型与目标槽位不匹配",
+  },
+  version_conflict: {
+    title: "对象版本已变化（并发冲突）",
+    hint: "请刷新最新快照后基于当前版本重新操作。",
+  },
+  control_revision_conflict: {
+    title: "控制修订已变更",
+    hint: "可能已有取消、交权或核对操作生效，请刷新查看最新控制事实。",
+  },
+  input_needs_review: {
+    title: "当前输入已失效，待人工复核确认",
+    hint: "工作区交还或上游变化后需显式确认当前输入，方能继续推进。",
+  },
+  human_test_required: {
+    title: "策略要求完成人工测试门槛",
+    hint: "请进入「人工测试」标签选择固定候选并完成测试结论。",
+  },
+  verification_required: {
+    title: "缺少适用的正式验收报告",
+    hint: "请确认最新候选已完成正式验证且报告处于有效状态。",
+  },
+  backend_fixed_source_digest_mismatch: {
+    title: "后端候选改动超出了参照构建允许范围",
+    hint: "在工作项「参照构建支持」中可查看允许候选修改的既有文件清单。",
+  },
+  frontend_fixed_source_digest_mismatch: {
+    title: "前端候选改动超出了参照构建允许范围",
+    hint: "在工作项「参照构建支持」中可查看允许候选修改的既有文件清单。",
+  },
+  window_not_trusted: {
+    title: "当前窗口不在受信任桌面源内",
+    hint: "请通过 Windows 原生 CloudHelm Desktop 打开。",
+  },
+  route_not_allowed: {
+    title: "该路由未在桌面端受限白名单中放行",
+  },
+  session_changed: {
+    title: "连接会话已切换，旧请求已自动取消",
+  },
+  resource_revision_conflict: {
+    title: "对象业务版本已变更（并发冲突）",
+    hint: "请刷新最新快照后基于当前修订号重新提交。",
+  },
+  input_validity_revision_conflict: {
+    title: "输入有效性修订已变更",
+    hint: "请先刷新任务并核对当前有效输入状态。",
+  },
+  required_work_items_unaccepted: {
+    title: "仍有必需工作项尚未接受",
+    hint: "需先在合入与选用正式报告后，逐项执行工作项接受。",
+  },
+  required_acceptance_unsatisfied: {
+    title: "正式验收必需检查尚未全部满足",
+    hint: "请在「验证报告」标签确认已选用当前适用的全通过正式报告。",
+  },
+  writes_unsettled: {
+    title: "存在尚未收尾的写操作，阻止 Task 完成",
+    hint: "请先到「原操作查询」核对相关操作已进入终态或安全停止。",
+  },
+  human_test_gate_unresolved: {
+    title: "策略要求的人工测试门槛尚未通过",
+    hint: "请进入「人工测试」标签完成通过或按策略跳过结论。",
+  },
+  work_item_not_submitted: {
+    title: "该工作项尚未处于已提交状态",
+    hint: "仅 `submitted` 状态的工作项可以执行结果接受。",
+  },
+  work_item_acceptance_report_not_selected: {
+    title: "尚未选用该正式验收报告",
+    hint: "请先在「验证报告」标签执行「选用为当前正式验收报告」，再接受工作项。",
+  },
+  work_item_acceptance_evidence_not_current: {
+    title: "验收报告或合入证据已不再适用当前输入",
+    hint: "请核对合并队列已合入且输入未失效后再重新验收。",
+  },
+  rework_unresolved: {
+    title: "该工作项仍存在未解决的阻塞返工",
+    hint: "需修复返工问题并形成新候选与正式验证后才能接受。",
+  },
+  merge_entry_not_head: {
+    title: "仅项目队列队首条目允许执行合入",
+    hint: "项目采用严格 FIFO 集成，请等待前序队首完成合入或撤回。",
+  },
+  merge_original_candidate_required: {
+    title: "入队必须使用工作区固定的原始候选",
+    hint: "不能使用 `merge-attempt-` 产生的集成尝试候选重新入队。",
+  },
+  merge_candidate_not_fixed: {
+    title: "所选开发候选尚未固定或已不适用",
+    hint: "请核对原冻结操作已成功并属于当前有效输入。",
+  },
+  merge_inputs_not_current: {
+    title: "合并条目对应的 Task 输入已过期",
+    hint: "请核对当前 Task 输入修订，必要时撤回后基于新输入重新入队。",
+  },
+  integration_human_review_required: {
+    title: "当前状态不支持提交人工审查或需要人类身份",
+    hint: "仅 `awaiting_evidence` 状态且具备 `review.submit` 的人类主体可提交审查。",
+  },
+  integration_review_required: {
+    title: "缺少绑定当前尝试与报告的通过审查",
+    hint: "请先提交 `approved` 集成审查，且报告与尝试 ID 必须完全一致。",
+  },
+  merge_entry_not_reconcilable: {
+    title: "当前条目不处于可核对的准备或合入中状态",
+  },
+  release_build_not_verified: {
+    title: "源构建尚未成功或缺少内容/执行适用证据",
+    hint: "请先在原操作查询确认该构建状态为 `succeeded` 且证据适用。",
+  },
+  release_verification_incomplete: {
+    title: "发布验证证据未覆盖必需检查或缺少运行配置验证",
+    hint: "Release 须同时覆盖必需正式检查与准确配置的 `artifact_runtime` 证据。",
+  },
+  deployment_resources_out_of_bounds: {
+    title: "资源配额超出目标执行器容量或含非正数",
+    hint: "请核对内存、CPU、磁盘字节数和 PIDs 均大于 0 且不超过目标容量。",
+  },
+  replan_required: {
+    title: "环境起始状态与最新观察不一致，需要重新计划",
+    hint: "请刷新目标环境观察，基于最新 `environment_revision` 与状态摘要生成计划。",
+  },
+  first_installation_not_empty: {
+    title: "首次部署要求目标环境为空基线",
+    hint: "当前目标已有残留服务或数据库修订，请先核对环境状态。",
+  },
+  deployment_secret_reference_unavailable: {
+    title: "配置引用的 Secret 版本在目标环境中不可用",
+    hint: "请核对目标最近观察的 `available_secret_refs` 列表。",
+  },
+  deployment_start_deadline_invalid: {
+    title: "计划执行截止时间无效",
+    hint: "`start_before` 必须晚于服务端当前时间且不超过 24 小时。",
+  },
+  completion_report_not_available: {
+    title: "当前任务尚未生成完成报告",
+  },
+  full_source_commit_required: {
+    title: "源码提交修订必须是完整 commit SHA",
+    hint: "`source_ref.revision` 需为 40 位或 64 位小写十六进制完整提交哈希。",
+  },
+  request_schema_invalid: {
+    title: "请求参数结构或格式未通过校验",
+    hint: "请检查字段类型、必填项、修订号与哈希格式是否符合协议要求。",
+  },
+  deployment_configuration_mismatch: {
+    title: "所选配置修订不属于当前目标环境绑定",
+    hint: "请为该目标环境选择对应绑定的配置修订，或先为该环境创建新的配置修订。",
+  },
+  human_test_not_active: {
+    title: "当前人工测试轮次不处于活跃状态",
+    hint: "通过或需修改仅限活跃轮次；若策略允许跳过，可选择「跳过」并填写原因。",
+  },
+  human_test_assigned_tester_required: {
+    title: "仅本轮指定测试者可执行此操作",
+    hint: "请使用本轮指定的测试者账户登录，或由具备权限的人员取消后重开轮次。",
+  },
+  human_test_tester_unavailable: {
+    title: "指定的测试者账户不存在或未启用",
+    hint: "请输入处于启用状态的真实用户 ID (`tester_id`)。",
+  },
+  agent_session_work_item_mismatch: {
+    title: "该 Session 不能用于当前工作项或非开发角色续接",
+    hint: "仅 `developer` 角色的匹配工作项 Session 支持按原策略续接。",
+  },
+  agent_epoch_policy_change_requires_new_session: {
+    title: "切换模型、推理强度或服务档位需要新建 Session",
+    hint: "同一 Agent Session 内固定模型与推理/档位策略；如需更换请点击「启动新 Session」。",
+  },
+  agent_workspace_sandbox_unavailable: {
+    title: "当前安装未启用或暂不可用开发沙箱执行器",
+    hint: "请确认开发 Runner 与隔离环境已就绪后再运行沙箱测试、探针或受控命令。",
+  },
+  sandbox_exec_executable_not_allowed: {
+    title: "命令不在沙箱白名单内（禁止宿主 Shell 与危险命令）",
+    hint: "仅允许在隔离开发容器内以 argv 直传执行白名单工程命令。",
+  },
+  undeclared_controlled_variable: {
+    title: "Compose 中的 ${VAR} 未在 x-cloudhelm 中为当前服务显式声明",
+    hint: "请在 x-cloudhelm.parameters 或 x-cloudhelm.secret_refs 中补齐同服务声明，禁止读取宿主环境变量。",
+  },
+  workspace_project_descriptor_invalid: {
+    title: "cloudhelm.project.json 项目描述文件校验未通过",
+    hint: "请根据诊断信息核对 schema_revision 及各目标声明的必填字段，修正后重试。",
+  },
+  workspace_development_environment_must_be_disposed_before_build: {
+    title: "构建前须先销毁当前工作区的开发容器环境",
+    hint: "仅挂起（suspend）不会释放共享宿主重任务槽；请先执行 dispose 销毁开发环境，再提交候选构建。",
+  },
+};
+
+export function explainCode(raw: string): CodeExplanation {
+  const trimmed = raw.trim();
+  const baseCode = trimmed.split(" · ")[0].trim();
+  if (CODE_EXPLANATIONS[baseCode]) {
+    return CODE_EXPLANATIONS[baseCode];
+  }
+  if (trimmed.startsWith("SyntaxError")) {
+    return { title: "JSON 语法错误", hint: trimmed };
+  }
+  return { title: trimmed };
+}

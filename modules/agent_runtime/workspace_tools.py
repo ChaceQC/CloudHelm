@@ -36,6 +36,14 @@ class WorkspaceCodeGateway:
                 spec = workspace_read_spec_in_uow(uow, actor, query.workspace_id)
                 if self.reader is None:
                     raise TaskBoundaryError("agent_workspace_reader_unavailable")
-                return self.reader(spec, name, query)
+            try:
+                result = self.reader(spec, name, query)
+            finally:
+                with UnitOfWork(self.engine) as uow:
+                    task, _, run, _, _ = current_run(uow, run_id)
+                    actor = actor_for_command(uow, run["source_command_id"])
+                    if workspace_read_spec_in_uow(uow, actor, query.workspace_id) != spec:
+                        raise TaskBoundaryError("workspace_revision_conflict")
+            return result
         except (TaskBoundaryError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

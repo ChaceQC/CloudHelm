@@ -7,6 +7,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
 from modules.collaboration.queries import task_view
 from modules.collaboration.tables import tasks
+from modules.delivery.deployment_application import project_deployment_status
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_plans, environment_bindings, environment_configs, releases,
@@ -35,28 +36,40 @@ def task_views(uow, actor, project_id):
 
 def delivery_objects(connection, project_id):
     objects = []
+    env_rows = bounded(connection, select(environment_bindings).where(
+        environment_bindings.c.project_id == project_id).order_by(environment_bindings.c.binding_id))
+    bindings_by_id = {row["binding_id"]: row for row in env_rows}
     for kind, table, key in (
         ("release", releases, "release_id"), ("configuration", environment_configs, "config_revision_id"),
         ("environment", environment_bindings, "binding_id"), ("plan", deployment_plans, "plan_id"),
     ):
-        for row in bounded(connection, select(table).where(table.c.project_id == project_id).order_by(table.c[key])):
+        rows = env_rows if kind == "environment" else bounded(
+            connection, select(table).where(table.c.project_id == project_id).order_by(table.c[key]))
+        for row in rows:
             value = row["value_json"]
             extra = {}
             if kind == "plan":
-                # Decode through the immutable domain reader before projecting approval identity.
+                # Decode through the immutable domain reader before projecting approval and execution status.
                 plan = read_object(connection, project_id, "plan", row[key]).value
                 approval_row = connection.scalar(select(deployment_approvals.c.plan_id).where(
                     deployment_approvals.c.plan_id == row[key], deployment_approvals.c.project_id == project_id))
                 approval = read_object(connection, project_id, "approval", approval_row).value if approval_row else None
-                extra = dict(release_id=plan.release_id, target_id=plan.binding.target_id,
+                status = project_deployment_status(
+                    connection, project_id, plan, bindings_by_id.get(plan.binding.binding_id), approval)
+                extra = dict(binding_id=plan.binding.binding_id, release_id=plan.release_id,
+                             target_id=plan.binding.target_id,
                              config_revision_id=plan.configuration.configuration.config_revision_id,
-                             approved=approval is not None, operation_id=approval.operation_id if approval else None)
+                             approved=approval is not None, operation_id=approval.operation_id if approval else None,
+                             status=status)
             elif kind == "environment":
-                extra = dict(revision=row["environment_revision"], release_id=row["release_id"],
-                             config_revision_id=row["config_revision_id"], target_id=value["target_id"],
-                             operation_id=row["active_operation_id"])
+                extra = dict(binding_id=row["binding_id"], revision=row["environment_revision"],
+                             release_id=row["release_id"], config_revision_id=row["config_revision_id"],
+                             target_id=value["target_id"], operation_id=row["active_operation_id"])
             elif kind == "configuration":
-                extra = dict(revision=value["revision"])
+                binding_id = value.get("binding_id")
+                binding_row = bindings_by_id.get(binding_id) if binding_id else None
+                extra = dict(revision=value["revision"], binding_id=binding_id,
+                             target_id=binding_row["value_json"]["target_id"] if binding_row else None)
             objects.append(SyncObject(kind=kind, object_id=row[key], digest=row["digest"], **extra))
     return tuple(objects)
 

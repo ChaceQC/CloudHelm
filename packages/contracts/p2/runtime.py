@@ -9,6 +9,7 @@ from packages.contracts.p0.core_contracts import RuntimeInput
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.workspace_git import workspace_path
+from .model_configs import ReasoningEffort, ServiceTier
 from .review_agent import REVIEW_TOOL_SCHEMAS, ReviewContext
 from .tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS
 from .verification_agent import VERIFICATION_TOOL_SCHEMAS, VerificationContext
@@ -18,6 +19,7 @@ from .workspace_edits import WORKSPACE_EDIT_SCHEMAS
 from .workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
 from .workspace_builds import WORKSPACE_BUILD_SCHEMAS
 from .workspace_checks import WORKSPACE_CHECK_SCHEMAS
+from .workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 
 
 Amount = Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=8, allow_inf_nan=False)]
@@ -65,6 +67,9 @@ class ContextPackage(Contract):
     verification: VerificationContext | None = None
     review: ReviewContext | None = None
     work_item_spec: WorkItemRunSpec | None = Field(default=None, exclude_if=lambda value: value is None)
+    human_message: Annotated[str, Field(min_length=1, max_length=4096)] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def check_references(self):
@@ -106,9 +111,14 @@ class RunPolicy(Contract):
     epoch_id: Identifier
     role: Literal["coordinator", "developer", "verifier", "reviewer", "operator"] = "developer"
     instruction_revision: Literal["agent-r1", "agent-r2"] = "agent-r2"
-    tool_protocol_revision: Literal["dispatch-r1", "named-r1", "named-r2"] = Field(default=DISPATCH_TOOL_PROTOCOL_REVISION,
+    tool_protocol_revision: Literal[
+        "dispatch-r1", "named-r1", "named-r2", "named-r3", "named-review-r1", "named-verify-r1",
+    ] = Field(
+        default=DISPATCH_TOOL_PROTOCOL_REVISION,
         exclude_if=lambda revision: revision == DISPATCH_TOOL_PROTOCOL_REVISION)
     secret_version_ref: EngineeringRef | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    service_tier: ServiceTier | None = None
     max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
     max_no_progress_calls: int = Field(default=2, strict=True, ge=2, le=16)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
@@ -177,6 +187,7 @@ class RuntimeStartRequest(Contract):
         if self.policy.role != "developer" and (
                 {"submit_operation", *WORKSPACE_TOOL_SCHEMAS, *WORKSPACE_EDIT_SCHEMAS,
                  *WORKSPACE_ENVIRONMENT_SCHEMAS, *WORKSPACE_BUILD_SCHEMAS,
-                 *WORKSPACE_CHECK_SCHEMAS} & set(context.tool_names)):
+                 *WORKSPACE_CHECK_SCHEMAS, *WORKSPACE_SANDBOX_SCHEMAS,
+                 *WORKSPACE_INSPECT_SCHEMAS} & set(context.tool_names)):
             raise ValueError("agent_role_tool_not_allowed")
         return self

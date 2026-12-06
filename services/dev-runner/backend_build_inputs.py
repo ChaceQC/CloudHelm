@@ -13,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from modules.artifacts.content_files import file_shape
+from packages.contracts.p1.project_descriptor import ProjectDescriptor, is_path_mutable
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 from .python_dependencies import INPUT_DIGESTS, derived_project
@@ -42,15 +43,22 @@ RUNTIME_SOURCE = tuple(name for name in SOURCE_DIGESTS if name.startswith(("app/
     "alembic.ini", "pyproject.toml", "uv.lock", ".python-version")
 
 
+_BACKEND_ALWAYS_PROTECTED = frozenset({
+    ".dockerignore", "Dockerfile", "alembic.ini", "pyproject.toml", "uv.lock", ".python-version",
+})
+
+
 @dataclass(frozen=True)
 class VerifiedBackendSource:
     inputs: Mapping[str, bytes]
     receipt: dict
 
     @classmethod
-    def from_inputs(cls, source_inputs: Mapping[str, bytes]) -> VerifiedBackendSource:
+    def from_inputs(
+        cls, source_inputs: Mapping[str, bytes], *, descriptor: ProjectDescriptor | None = None,
+    ) -> VerifiedBackendSource:
         inputs = dict(source_inputs)
-        receipt = verify_source(inputs, allow_candidate_changes=True)
+        receipt = verify_source(inputs, allow_candidate_changes=True, descriptor=descriptor)
         return cls(MappingProxyType(inputs), receipt)
 
 
@@ -58,14 +66,40 @@ def digest(raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def verify_source(source_files: Mapping[str, bytes], *, allow_candidate_changes: bool = False) -> dict:
-    if (not isinstance(source_files, Mapping) or set(source_files) != set(SOURCE_DIGESTS)
+def verify_source(
+    source_files: Mapping[str, bytes],
+    *,
+    allow_candidate_changes: bool = False,
+    descriptor: ProjectDescriptor | None = None,
+) -> dict:
+    if (not isinstance(source_files, Mapping)
             or any(type(raw) is not bytes or len(raw) > MAX_SOURCE_FILE_BYTES for raw in source_files.values())):
         raise ProbeFailure("backend_source_members_or_bounds_mismatch")
+    if descriptor is None:
+        if set(source_files) != set(SOURCE_DIGESTS):
+            raise ProbeFailure("backend_source_members_or_bounds_mismatch")
+    else:
+        if not _BACKEND_ALWAYS_PROTECTED.issubset(source_files):
+            raise ProbeFailure("backend_source_members_or_bounds_mismatch")
+        for name in set(source_files) - set(SOURCE_DIGESTS):
+            if name in _BACKEND_ALWAYS_PROTECTED or not is_path_mutable(f"backend/{name}", descriptor):
+                raise ProbeFailure("backend_source_members_or_bounds_mismatch")
+        for name in set(SOURCE_DIGESTS) - set(source_files):
+            if name in _BACKEND_ALWAYS_PROTECTED or not is_path_mutable(f"backend/{name}", descriptor):
+                raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     actual = {name: digest(raw) for name, raw in source_files.items()}
-    if any(actual[name] != expected for name, expected in SOURCE_DIGESTS.items()
-           if not (allow_candidate_changes and f"backend/{name}" in REFERENCE_BUILD_MUTABLE_PATHS)):
-        raise ProbeFailure("backend_fixed_source_digest_mismatch")
+    for name, expected in SOURCE_DIGESTS.items():
+        if name not in actual:
+            continue
+        if actual[name] == expected:
+            continue
+        if not allow_candidate_changes:
+            raise ProbeFailure("backend_fixed_source_digest_mismatch")
+        if descriptor is None:
+            if f"backend/{name}" not in REFERENCE_BUILD_MUTABLE_PATHS:
+                raise ProbeFailure("backend_fixed_source_digest_mismatch")
+        elif name in _BACKEND_ALWAYS_PROTECTED or not is_path_mutable(f"backend/{name}", descriptor):
+            raise ProbeFailure("backend_fixed_source_digest_mismatch")
     files = {name: {"sha256": actual[name], "bytes": len(source_files[name])}
              for name in sorted(source_files)}
     manifest = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")

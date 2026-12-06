@@ -33,6 +33,7 @@ class FileIntent(Contract):
     old_proof: Fingerprint | None
     staged_proof: Fingerprint | None
     prepared_at: UtcTimestamp
+    create_parents: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def operation_name(operation_id: str) -> str:
@@ -121,16 +122,17 @@ def prepare(root: int, operation_id: str, spec, observation) -> FileIntent:
             before_manifest_digest=observation.digest, after_manifest_digest=content_digest(manifest_bytes(projected.files)),
             old_proof=observation.fingerprints.get(spec.path), staged_proof=staged,
             prepared_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            create_parents=getattr(spec, "create_parents", False),
         )
         write_record(operation, "intent.json", intent)
         return intent
 
 
 def publish(files: int, operation: int, intent: FileIntent):
-    current, proof = file_state(files, intent.path)
+    current, proof = file_state(files, intent.path, missing_parent_ok=intent.create_parents)
     if current != intent.before_file or proof != intent.old_proof:
         raise WorkspaceFileError("workspace_file_conflict")
-    with file_parent(files, intent.path) as (parent, name):
+    with file_parent(files, intent.path, create=intent.create_parents and intent.action == "write") as (parent, name):
         if intent.action == "delete":
             _rename(parent, name, operation, "removed")
         else:
@@ -152,7 +154,7 @@ def _same_inode(actual, expected) -> bool:
 def reconcile(files: int, operation: int, intent: FileIntent):
     """Observe only; old/unknown states never execute the original write again."""
     try:
-        current, proof = file_state(files, intent.path)
+        current, proof = file_state(files, intent.path, missing_parent_ok=intent.create_parents)
         retained, retained_proof = _retained(operation, "removed" if intent.action == "delete" else "payload", intent.path)
         if intent.action == "delete":
             applied = current is None and retained == intent.before_file and _same_inode(retained_proof, intent.old_proof)

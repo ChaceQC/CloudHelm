@@ -62,6 +62,14 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT UPDATE (human_conclusion_key) ON cloudhelm.task_inputs TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_sessions, cloudhelm.agent_runs TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (state) ON cloudhelm.agent_sessions TO {name}")
+            connection.exec_driver_sql(f"REVOKE SELECT ON cloudhelm.model_config_secrets FROM {name}")
+            connection.exec_driver_sql(
+                "GRANT SELECT (secret_version_id, scope_kind, project_id, config_id, key_hint, status, "
+                f"created_by_user_id, created_at), INSERT, UPDATE (status) ON cloudhelm.model_config_secrets TO {name}"
+            )
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.model_config_revisions TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT, UPDATE, DELETE ON cloudhelm.model_config_defaults TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.model_config_commands TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.sync_streams, cloudhelm.sync_dispatch_events TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (last_cursor) ON cloudhelm.sync_streams TO {name}")
         for table in (*IMMUTABLE_TABLES, *TASK_MUTABLE_TABLES, "outbox", "task_fact_sources"):

@@ -116,13 +116,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
         engineering = create_engineering_runtime(pools, client=client)
         application = TaskApplication(pools.normal, pools.control, client, build_control=engineering)
         from modules.agent_runtime.application import AgentRuntimeApplication
-        from modules.agent_runtime.provider import configured_provider
-        from modules.collaboration.errors import TaskBoundaryError
-        try:
-            provider = configured_provider()
-        except TaskBoundaryError as error:
-            raise WorkerRuntimeError(error.code) from None
-        agent_runtime = AgentRuntimeApplication(pools.normal, client, provider,
+        agent_runtime = AgentRuntimeApplication(pools.normal, client,
                                                source_loader=engineering.load_source_context,
                                                handoff_loader=engineering.load_handoff_context,
                                                workspace_reader=engineering.read_workspace_code,
@@ -133,6 +127,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
                                                build_definition_loader=engineering.build_definition,
                                                build_result_reader=engineering.read_build_result,
                                                workspace_check_runner=engineering._development.run_check,
+                                               workspace_sandbox_runner=engineering._development.run_sandbox_tool,
                                                candidate_reader=engineering.read_candidate_code,
                                                engineering_registration=engineering.registry.registration,
                                                preview_installation=engineering.preview_installation)
@@ -141,7 +136,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
         if not stop.is_set():
             emit_status("ready", installation_id=baseline.installation_id,
                         application_name=APPLICATION_NAME, application_version=APPLICATION_VERSION,
-                        pid=os.getpid(), **({"agent_model": provider.model_name} if provider else {}))
+                        pid=os.getpid())
             stop.wait()
         emit_status("shutdown_requested")
     finally:

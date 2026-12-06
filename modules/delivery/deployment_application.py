@@ -137,6 +137,33 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     return DeliveryHttpResult(status_code=status, body=result)
 
 
+def project_deployment_status(connection, project_id, plan_value, binding_row, approval):
+    status = "approval_pending" if approval is None else "awaiting_remote_agent"
+    if approval is not None and binding_row is not None and binding_row["active_operation_id"] == approval.operation_id:
+        status = "execution_registered"
+    if approval is not None:
+        closed = connection.scalar(select(deployment_closeouts.c.operation_id).where(
+            deployment_closeouts.c.operation_id == approval.operation_id,
+            deployment_closeouts.c.project_id == project_id))
+        receipt = connection.scalar(select(remote_closeouts.c.id).where(
+            remote_closeouts.c.id == approval.operation_id))
+        if closed is not None:
+            status = "closed_retained"
+        elif receipt is not None:
+            status = "closeout_pending"
+        else:
+            from modules.delivery.remote_store import step_results
+
+            results = step_results(connection, approval.operation_id)
+            if any(value.status == "unknown" for value in results.values()):
+                status = "needs_reconciliation"
+            elif any(value.status == "failed_known" for value in results.values()):
+                status = "failed_known"
+            elif all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan_value.steps):
+                status = "succeeded"
+    return status
+
+
 class DeliveryApplication:
     def __init__(self, engine, control_engine, *, enqueue_deployment):
         self.engine, self.control_engine, self.enqueue_deployment = engine, control_engine, enqueue_deployment
@@ -176,29 +203,7 @@ class DeliveryApplication:
             row, _ = lock_binding(uow.connection, project_id, plan.value.binding.binding_id)
             exists = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(deployment_approvals.c.plan_id == plan_id))
             approval = None if exists is None else read_object(uow.connection, project_id, "approval", plan_id).value
-            status = "approval_pending" if approval is None else "awaiting_remote_agent"
-            if approval is not None and row["active_operation_id"] == approval.operation_id:
-                status = "execution_registered"
-            if approval is not None:
-                closed = uow.connection.scalar(select(deployment_closeouts.c.operation_id).where(
-                    deployment_closeouts.c.operation_id == approval.operation_id,
-                    deployment_closeouts.c.project_id == project_id))
-                receipt = uow.connection.scalar(select(remote_closeouts.c.id).where(
-                    remote_closeouts.c.id == approval.operation_id))
-                if closed is not None:
-                    status = "closed_retained"
-                elif receipt is not None:
-                    status = "closeout_pending"
-                else:
-                    from modules.delivery.remote_store import step_results
-
-                    results = step_results(uow.connection, approval.operation_id)
-                    if any(value.status == "unknown" for value in results.values()):
-                        status = "needs_reconciliation"
-                    elif any(value.status == "failed_known" for value in results.values()):
-                        status = "failed_known"
-                    elif all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
-                        status = "succeeded"
+            status = project_deployment_status(uow.connection, project_id, plan.value, row, approval)
             return DeploymentView(plan=plan, approval=approval, operation_id=approval.operation_id if approval else None,
                 status=status, environment_revision=row["environment_revision"])
 

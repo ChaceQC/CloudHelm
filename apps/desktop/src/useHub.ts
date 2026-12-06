@@ -1,10 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { codeOf, HubError, objectPath, read, request, sessionChanged, taskPath } from "./api";
-import type { CommandReceipt, Connected, Connection, HubRequest, Identity, PendingCommand, Project, Reply, Snapshot, SyncEvent, SyncNotice, Task } from "./types";
+import { codeOf, HubError, objectPath, read, request, sessionChanged, submitSecret as apiSubmitSecret, taskPath } from "./api";
+import type { CommandReceipt, CommandRejection, Connected, Connection, HubRequest, Identity, PendingCommand, Project, Reply, Snapshot, SyncEvent, SyncNotice, Task } from "./types";
+
+import { ACTION_META } from "./lib/status";
 
 interface DisplayedReceipt { receipt: CommandReceipt; generation: string; epoch: number }
+interface DisplayedRejection { rejection: CommandRejection; generation: string; epoch: number }
+export interface ReceiptEntry { receipt: CommandReceipt; route: string; recordedAt: string }
+export interface CommandOutcome { ok: boolean; receipt?: CommandReceipt; error?: string }
 interface TaskChange { cursor: number; version: number }
 interface SyncScope {
   projectId: string; streamId: string; permissionRevision: number;
@@ -12,16 +17,21 @@ interface SyncScope {
   taskChanges: Map<string, TaskChange>; runVersions: Map<string, number>;
 }
 const EVENT_LIMIT = 100;
+const RECEIPT_HISTORY_LIMIT = 20;
 
 export function useHub() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsNextCursor, setProjectsNextCursor] = useState<string | null>(null);
+  const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [taskViews, setTaskViews] = useState(() => new Map<string, { cursor: number; task: Task }>());
   const [connection, setConnection] = useState<Connection>("disconnected");
   const [error, setError] = useState("");
   const [events, setEvents] = useState<SyncEvent[]>([]);
   const [displayedReceipt, setDisplayedReceipt] = useState<DisplayedReceipt | null>(null);
+  const [displayedRejection, setDisplayedRejection] = useState<DisplayedRejection | null>(null);
+  const [receiptHistory, setReceiptHistory] = useState<ReceiptEntry[]>([]);
   const [pending, setPending] = useState<PendingCommand[]>([]);
   const [busy, setBusy] = useState(false);
   const [renderedGeneration, setRenderedGeneration] = useState<string | null>(null);
@@ -53,12 +63,12 @@ export function useHub() {
     scope.current = null;
     snapshotReady.current = false;
     closePreviews();
-    setSnapshot(null); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null);
+    setSnapshot(null); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
   };
   const denied = (reason: unknown) => {
     if (reason instanceof HubError && [401, 403].includes(reason.status)) {
       ++epoch.current; active.current = null; running.current = false; setRenderedGeneration(null);
-      clearScope(); setBusy(false); setProjects([]); setPending([]); setConnection("revoked");
+      clearScope(); setBusy(false); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setConnection("revoked");
       return true;
     }
     return false;
@@ -194,6 +204,7 @@ export function useHub() {
         const task = value.taskChanges.get(id);
         if (event.aggregate_kind === "task" && task && (queued || event.schema_version === "p1-task-event-r1"
             || event.schema_version === "p2-work-item-accepted-event-r1"
+            || event.schema_version === "p2-workspace-handoff-input-r1"
             || (event.schema_version === "p2-verification-r1" && event.event_type === "verification.accepted"))) {
           // A new Run changes the Task projection even when the Task revision is unchanged.
           if (queued || event.aggregate_version > task.version) {
@@ -246,6 +257,19 @@ export function useHub() {
     });
   }, [displayedReceipt]);
 
+  useEffect(() => {
+    const shown = displayedRejection;
+    if (!shown || !matches(shown.generation, shown.epoch)) return;
+    const key = shown.rejection.idempotency_key;
+    void invoke("hub_ack", { generation: shown.generation, key }).then(() => {
+      if (matches(shown.generation, shown.epoch)) {
+        setPending(previous => previous.filter(item => item.idempotency_key !== key));
+      }
+    }).catch(reason => {
+      if (matches(shown.generation, shown.epoch)) setError(codeOf(reason) + " · 拒绝记录保留在本机");
+    });
+  }, [displayedRejection]);
+
   const selectProject = (id: string, generation = renderedGeneration) => {
     if (!id || !generation || generation !== active.current) return;
     if (id !== project.current) {
@@ -258,7 +282,7 @@ export function useHub() {
     const expected = ++epoch.current;
     active.current = null; running.current = false; setRenderedGeneration(null);
     project.current = ""; clearScope();
-    setBusy(false); setIdentity(null); setProjects([]); setPending([]); setError(""); setConnection("connecting");
+    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setError(""); setConnection("connecting");
     try {
       const generation = await transition(false);
       if (epoch.current !== expected) return;
@@ -268,10 +292,10 @@ export function useHub() {
       setRenderedGeneration(generation);
       setIdentity(connected.identity);
       await loadPending(generation, expected);
-      const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects");
+      const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects?limit=50");
       if (!matches(generation, expected)) return;
       setProjects(page.items);
-      if (page.next_cursor) setError("项目列表仅显示首批；可按项目 ID 打开其他项目");
+      setProjectsNextCursor(page.next_cursor);
       if (page.items[0]) selectProject(page.items[0].project_id, generation);
       else setConnection("live");
     } catch (reason) {
@@ -279,11 +303,33 @@ export function useHub() {
       setError(codeOf(reason)); if (!denied(reason)) setConnection("disconnected");
     }
   };
+  const loadMoreProjects = async () => {
+    const generation = renderedGeneration;
+    const expected = epoch.current;
+    const cursor = projectsNextCursor;
+    if (!generation || !cursor || loadingMoreProjects || !matches(generation, expected)) return;
+    setLoadingMoreProjects(true);
+    try {
+      const page = await read<{ items: Project[]; next_cursor: string | null }>(
+        generation, `/api/projects?after=${encodeURIComponent(cursor)}&limit=50`,
+      );
+      if (!matches(generation, expected)) return;
+      setProjects(previous => {
+        const seen = new Set(previous.map(item => item.project_id));
+        return [...previous, ...page.items.filter(item => !seen.has(item.project_id))];
+      });
+      setProjectsNextCursor(page.next_cursor);
+    } catch (reason) {
+      if (matches(generation, expected) && !denied(reason)) setError(codeOf(reason));
+    } finally {
+      if (matches(generation, expected)) setLoadingMoreProjects(false);
+    }
+  };
   const disconnect = async (forget = false) => {
     const expected = ++epoch.current;
     active.current = null; running.current = false; setRenderedGeneration(null); project.current = "";
     clearScope();
-    setBusy(false); setIdentity(null); setProjects([]); setPending([]); setConnection("disconnected");
+    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setConnection("disconnected");
     try { await transition(forget); }
     catch (reason) { if (epoch.current === expected) setError(codeOf(reason)); }
   };
@@ -319,63 +365,135 @@ export function useHub() {
       throw reason;
     }
   };
-  const execute = async (command: HubRequest, retry = false, owner = renderedGeneration) => {
+  const execute = async (command: HubRequest, retry = false, owner = renderedGeneration): Promise<CommandOutcome> => {
     const generation = owner;
     const expected = epoch.current;
     const key = command.idempotency_key;
-    if (!generation || !matches(generation, expected) || !key || running.current) return;
+    if (!generation || !matches(generation, expected) || !key || running.current) {
+      return { ok: false, error: running.current ? "当前有命令正在执行" : "session_changed" };
+    }
     running.current = true; setBusy(true); setDisplayedReceipt(null); setError("");
     setPending(previous => previous.some(item => item.idempotency_key === key)
       ? previous : [...previous, { ...command, generation }]);
     try {
       const result = retry ? await invoke<Reply>("hub_retry", { generation, key }) : await request(generation, command);
-      if (!matches(generation, expected)) return;
+      if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
       try { await loadPending(generation, expected); }
       catch (reason) {
-        if (!matches(generation, expected)) return;
+        if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
         setError(codeOf(reason) + " · 无法读取原命令日志");
       }
-      if (!matches(generation, expected)) return;
+      if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
+      if ("rejection" in result) {
+        const { rejection } = result;
+        if (rejection.status === 403 && rejection.code === "access_revoked") {
+          denied(new HubError(rejection.code, rejection.status));
+          return { ok: false, error: rejection.code };
+        }
+        setDisplayedRejection({ rejection, generation, epoch: expected });
+        setReceiptHistory(previous => [
+          {
+            receipt: {
+              command_id: "",
+              idempotency_key: rejection.idempotency_key,
+              status: rejection.status,
+              result: rejection.result,
+            },
+            route: command.route,
+            recordedAt: new Date().toISOString(),
+          },
+          ...previous.filter(item => item.receipt.idempotency_key !== rejection.idempotency_key),
+        ].slice(0, RECEIPT_HISTORY_LIMIT));
+        setError(rejection.code);
+        return { ok: false, error: rejection.code };
+      }
       if (!result.receipt) {
         const code = String(result.body.code ?? "command_unconfirmed");
         if (!denied(new HubError(code, result.status))) setError(`${code} · 原命令结果待核对`);
-        return;
+        return { ok: false, error: code };
       }
       setDisplayedReceipt({ receipt: result.receipt, generation, epoch: expected });
+      setReceiptHistory(previous => [
+        { receipt: result.receipt, route: command.route, recordedAt: new Date().toISOString() },
+        ...previous.filter(item => item.receipt.idempotency_key !== result.receipt.idempotency_key),
+      ].slice(0, RECEIPT_HISTORY_LIMIT));
       void refresh(project.current, generation);
+      const body = (result.receipt.result.task as Record<string, unknown> | undefined) ?? result.receipt.result;
+      const rejected = result.receipt.status >= 400;
+      return {
+        ok: !rejected,
+        receipt: result.receipt,
+        error: rejected ? String(body?.code ?? `HTTP ${result.receipt.status}`) : undefined,
+      };
     } catch (reason) {
-      if (!matches(generation, expected)) return;
+      if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
       let unresolved: boolean | undefined;
       try {
         const commands = await loadPending(generation, expected);
         unresolved = commands.some(item => item.idempotency_key === key);
       } catch {
-        if (!matches(generation, expected)) return;
+        if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
       }
-      if (!matches(generation, expected)) return;
-      setError(codeOf(reason) + (unresolved === undefined ? " · 无法读取原命令日志"
-        : unresolved ? " · 原命令结果待核对" : ""));
+      if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
+      const message = codeOf(reason) + (unresolved === undefined ? " · 无法读取原命令日志"
+        : unresolved ? " · 原命令结果待核对" : "");
+      setError(message);
+      return { ok: false, error: codeOf(reason) };
     } finally {
       if (matches(generation, expected)) { running.current = false; setBusy(false); }
     }
   };
-  const command = (route: string, body: Record<string, unknown>) => {
-    if (!renderedGeneration || renderedGeneration !== active.current || connection !== "live" || busy || running.current) return;
-    if (pending.some(p => p.route === route)) { setError("请先核对同一操作入口的原命令"); return; }
-    void execute({ method: "POST", route, body, idempotency_key: crypto.randomUUID() });
+  const command = (route: string, body: Record<string, unknown>): Promise<CommandOutcome> => {
+    if (!renderedGeneration || renderedGeneration !== active.current) return Promise.resolve({ ok: false, error: "session_changed" });
+    if (connection !== "live") return Promise.resolve({ ok: false, error: "离线只读状态，重连后恢复写入" });
+    if (busy || running.current) return Promise.resolve({ ok: false, error: "当前有命令正在执行" });
+    if (pending.some(p => p.route === route)) {
+      const msg = "请先核对同一操作入口的原命令";
+      setError(msg);
+      return Promise.resolve({ ok: false, error: msg });
+    }
+    return execute({ method: "POST", route, body, idempotency_key: crypto.randomUUID() });
+  };
+  const submitSecret = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
+    const generation = renderedGeneration;
+    const expected = epoch.current;
+    if (!generation || !matches(generation, expected)) throw new HubError("session_changed");
+    if (connection !== "live") throw new HubError("需保持实时连接状态才能写入");
+    try {
+      const result = await apiSubmitSecret<T>(generation, route, body);
+      if (!matches(generation, expected)) throw new HubError("session_changed");
+      return result;
+    } catch (reason) {
+      if (matches(generation, expected) && !sessionChanged(reason)) {
+        denied(reason);
+      }
+      throw reason;
+    }
   };
   const tasks = snapshot?.tasks.map(task => {
     const latest = taskViews.get(task.task_id)?.task;
     return latest && latest.version >= task.version ? latest : task;
   }) ?? [];
-  return { identity, projects, snapshot, tasks, connection, error, events, previewRevision,
-    receipt: displayedReceipt?.receipt ?? null, pending, busy,
-    connect, disconnect, selectProject, refresh, query, command, openPreview, closePreviews, generation: renderedGeneration,
+  const whyCannot = (action?: string): string | undefined => {
+    if (connection !== "live") return "需保持实时连接状态才能写入";
+    if (busy) return "当前有命令正在提交，请等待回执";
+    if (!snapshot) return "尚未加载项目快照";
+    if (action && !snapshot.available_actions.includes(action)) {
+      const label = ACTION_META[action]?.label ?? action;
+      return `缺少「${label}」权限 (${action})`;
+    }
+    return undefined;
+  };
+  return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, snapshot, tasks, connection, error, events, previewRevision,
+    receipt: displayedReceipt?.receipt ?? null, receiptHistory, pending, busy,
+    connect, disconnect, selectProject, refresh, query, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
+    clearError: () => setError(""),
     retry: (original: PendingCommand) => {
       if (!busy && connection === "live") void execute(original, true, original.generation);
     },
     writable: connection === "live" && !busy,
     can: (action: string) => connection === "live" && !busy && !!snapshot?.available_actions.includes(action),
+    whyCannot,
   };
 }
 

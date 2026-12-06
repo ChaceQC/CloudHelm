@@ -19,7 +19,7 @@ class DevelopmentLoop:
     def observe(self, name, arguments, tool_call_id, result):
         digest = _digest(result)
         feedback = result
-        if name == "workspace.check":
+        if name in {"workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe", "sandbox.exec"}:
             feedback = {key: value for key, value in result.items()
                         if key not in {"started_at", "finished_at", "evidence_digest"}}
         elif name == "query_operation":

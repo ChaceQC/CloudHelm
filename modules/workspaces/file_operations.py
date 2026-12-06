@@ -113,7 +113,8 @@ class WorkspaceFileService:
 
     def _abort(self, files, operation, intent):
         try:
-            if observe(files).digest == intent.before_manifest_digest and file_state(files, intent.path)[1] == intent.old_proof:
+            if (observe(files).digest == intent.before_manifest_digest
+                    and file_state(files, intent.path, missing_parent_ok=intent.create_parents)[1] == intent.old_proof):
                 journal.write_record(operation, "receipt.json", journal.receipt_for(intent, "not_applied"))
         except (WorkspaceFileError, OSError):
             pass  # An unconfirmed terminal record leaves the operation blocking.
@@ -130,8 +131,17 @@ class WorkspaceFileService:
             actual = next((entry for entry in current.manifest.files if entry.path == spec.path), None)
             if current.digest != spec.expected_manifest_digest or actual != spec.expected_file:
                 raise WorkspaceFileError("workspace_file_conflict")
-            with file_parent(files, spec.path):
-                pass  # Creating directories is deliberately a separate operation.
+            if spec.create_parents and spec.action == "write":
+                parts = spec.path.split("/")[:-1]
+                existing_files = {entry.path.casefold() for entry in current.manifest.files}
+                prefix = ""
+                for part in parts:
+                    prefix = f"{prefix}/{part}" if prefix else part
+                    if prefix.casefold() in existing_files:
+                        raise WorkspaceFileError("workspace_path_conflict")
+            else:
+                with file_parent(files, spec.path):
+                    pass  # Creating directories is opt-in via create_parents=True.
             if spec.path.split("/")[-1].casefold() in {".gitmodules", ".lfsconfig"}:
                 raise WorkspaceFileError("git_extension_unsupported")
             if spec.action == "write":

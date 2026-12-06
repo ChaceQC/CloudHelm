@@ -1,129 +1,433 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentPanel } from "./AgentPanel";
+import { taskPath } from "./api";
+import { CompletionReportView } from "./components/CompletionReportView";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks } from "./components/Icons";
+import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { HumanTestPanel } from "./HumanTestPanel";
-import { bodyOf, codeOf, objectPath, taskPath } from "./api";
+import type { AppNavigation, TaskTab, VerificationJumpTarget } from "./lib/navigation";
+import { buildOperationJump } from "./lib/navigation";
+import { explainCode, statusInfo } from "./lib/status";
+import type { Json, Task, WorkItem } from "./types";
 import type { Hub } from "./useHub";
-import type { Task } from "./types";
-import { Empty, Facts, JsonView, Status } from "./ui";
+import { VerificationPanel } from "./VerificationPanel";
 
-type TaskTab = "overview" | "agent" | "human_test";
+export type { TaskTab };
 
-export function CreateTask({ hub, close }: { hub: Hub; close: () => void }) {
-  const [mode, setMode] = useState("reference");
-  const [error, setError] = useState("");
-  const project = hub.snapshot?.project;
-  if (!project) return null;
-  return <div className="modal-backdrop"><form className="modal" onSubmit={e => {
-    e.preventDefault(); setError("");
-    const form = new FormData(e.currentTarget);
-    try {
-      const body = mode === "reference" ? {
-        expected_project_revision: project.revision, source_operation_id: String(form.get("source")),
-        title: String(form.get("title")), goal: String(form.get("goal")),
-        budget: { amount: String(form.get("budget")), currency: String(form.get("currency")) },
-      } : { expected_project_revision: project.revision, declaration: bodyOf(JSON.parse(String(form.get("declaration")))) };
-      hub.command(objectPath(project.project_id, mode === "reference" ? "reference-tasks" : "tasks", "").replace(/\/$/, ""), body);
-      close();
-    } catch (reason) { setError(codeOf(reason)); }
-  }}>
-    <div className="section-title"><h2>提交任务</h2><button type="button" onClick={close}>关闭</button></div>
-    <label>输入方式<select value={mode} onChange={e => setMode(e.target.value)}><option value="reference">已登记的参照源码</option><option value="declaration">完整 Task 声明</option></select></label>
-    {mode === "reference" ? <>
-      <label>已完成的源码导入 Operation ID<input name="source" required maxLength={160}/></label>
-      <label>任务标题<input name="title" required maxLength={160}/></label>
-      <label>目标<textarea name="goal" required maxLength={4096} rows={4}/></label>
-      <div className="form-row"><label>预算上限<input name="budget" defaultValue="1" required pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"/></label>
-        <label>币种<select name="currency"><option>USD</option><option>CNY</option></select></label></div>
-    </> : <label>TaskDeclaration JSON<textarea name="declaration" required rows={12} placeholder="使用已登记的 requirement、acceptance_assets、source 和 policy 引用"/></label>}
-    {error && <p className="error">{error}</p>}
-    <button className="primary" disabled={!hub.can("task.command")}>提交</button>
-  </form></div>;
-}
+export function TaskPanel({
+  hub,
+  task,
+  tabIntent,
+  verificationIntent,
+  nav,
+}: {
+  hub: Hub;
+  task?: Task;
+  tabIntent?: { tab: TaskTab; nonce: number } | null;
+  verificationIntent?: VerificationJumpTarget | null;
+  nav: AppNavigation;
+}) {
+  const [tab, setTab] = useState<TaskTab>(tabIntent?.tab ?? "overview");
+  const [cancelReason, setCancelReason] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmComplete, setConfirmComplete] = useState(false);
+  const [acceptingItem, setAcceptingItem] = useState<WorkItem | null>(null);
 
-export function TaskPanel({ hub, task }: { hub: Hub; task?: Task }) {
-  const [tab, setTab] = useState<TaskTab>("overview");
-  const [reason, setReason] = useState("");
-  if (!task) return <Empty>选择任务查看详情</Empty>;
-  const version = { expected_version: task.version, expected_control_revision: task.control_revision,
-    expected_input_validity_revision: task.input_validity_revision };
+  useEffect(() => {
+    if (tabIntent) setTab(tabIntent.tab);
+  }, [tabIntent?.nonce]);
+
+  if (!task) {
+    return (
+      <div className="ch-detail-pane">
+        <EmptyState icon={<IconTasks size={20} />} title="选择任务查看详情" description="在左侧任务列表选择一条任务，或点击「提交任务」创建新任务。" />
+      </div>
+    );
+  }
+
+  const version = {
+    expected_version: task.version,
+    expected_control_revision: task.control_revision,
+    expected_input_validity_revision: task.input_validity_revision,
+  };
   const closed = task.ordinary_progress_closed || !!task.cancellation;
+  const acceptedWorkItems = task.work_items.filter(w => w.state === "accepted").length;
+  const cancellation = task.cancellation as Json | null;
 
-  return <article className="detail">
-    <div className="section-title">
-      <h2>{task.declaration.title}</h2>
-      <Status value={task.state}/>
-    </div>
-    <p>{task.declaration.goal}</p>
-    <div className="actions">
-      <button className="primary" disabled={!hub.can("task.command") || closed || task.state !== "draft"}
-        onClick={() => hub.command(`${taskPath(task.task_id)}/start`, version)}>启动任务</button>
-      <button onClick={() => { void hub.refresh(); }} disabled={!hub.identity}>查询当前事实</button>
-      <button disabled={!hub.can(task.cancellation ? "task.cancel" : "task.command")}
-        onClick={() => hub.command(`${taskPath(task.task_id)}/reconcile`, {
-          expected_version: task.version, expected_control_revision: task.control_revision,
-          purpose: task.cancellation ? "cancellation" : "completion",
-        })}>核对控制事实</button>
-    </div>
+  const startDisabledReason = hub.whyCannot("task.command")
+    ?? (closed ? "当前任务已关闭普通推进或已请求取消" : task.state !== "draft" ? `当前任务状态为「${statusInfo(task.state).label}」，仅草稿态可启动` : undefined);
 
-    <div className="tabs" role="tablist" aria-label="任务详情视图">
-      <button type="button" role="tab" className="tab-btn" aria-selected={tab === "overview"}
-        onClick={() => setTab("overview")}>概览与控制</button>
-      <button type="button" role="tab" className="tab-btn" aria-selected={tab === "agent"}
-        onClick={() => setTab("agent")}>Agent 推进</button>
-      <button type="button" role="tab" className="tab-btn" aria-selected={tab === "human_test"}
-        onClick={() => setTab("human_test")}>人工测试</button>
-    </div>
+  const canCompleteState = task.state === "active" || task.state === "waiting_input";
+  const completeDisabledReason = hub.whyCannot("task.command")
+    ?? (closed ? "当前任务已关闭普通推进或已请求取消"
+      : !canCompleteState ? `当前任务状态为「${statusInfo(task.state).label}」，仅进行中或等待输入可申请完成`
+        : task.input_status !== "valid" ? `当前输入状态为「${statusInfo(task.input_status).label}」，需先复核有效` : undefined);
 
-    <div className="tab-panel" role="tabpanel">
-      {tab === "overview" && <>
-        <Facts values={{
-          "Task": task.task_id,
-          "业务版本": task.version,
-          "控制修订": task.control_revision,
-          "输入": `${task.input_status} · r${task.input_validity_revision}`,
-          "预算上限": `${task.declaration.budget.amount} ${task.declaration.budget.currency}`,
-          ...(task.completion_report_id && { "完成报告": task.completion_report_id }),
-        }}/>
-        {!!task.blockers.length && <section>
-          <h3>阻塞对象</h3>
-          {task.blockers.map((blocker, i) => (
-            <div className="blocker" key={i}>
-              <strong>{blocker.code}</strong>
-              <code>{blocker.object_kind} · {blocker.object_id ?? task.task_id}</code>
+  const reconcileAction = task.cancellation ? "task.cancel" : "task.command";
+  const reconcileDisabledReason = hub.whyCannot(reconcileAction);
+
+  const cancelDisabledReason = hub.whyCannot("task.cancel")
+    ?? (task.cancellation ? "已存在取消请求，请通过核对控制事实查看停止进度" : !cancelReason.trim() ? "请先填写取消原因" : undefined);
+
+  return (
+    <article className="ch-detail-pane">
+      <div className="ch-detail-header">
+        <div className="ch-detail-title-bar">
+          <div className="ch-detail-heading">
+            <h2 className="ch-detail-title">
+              <span>{task.declaration.title}</span>
+              <StatusBadge value={task.state} />
+            </h2>
+            <div className="ch-detail-subtitle">
+              <IdChip value={task.task_id} label="Task" />
+              <span className="ch-tabular">业务 v{task.version}</span>
+              <span>·</span>
+              <span className="ch-tabular">控制 r{task.control_revision}</span>
+              <span>·</span>
+              <span>输入 <StatusBadge value={task.input_status} /> r{task.input_validity_revision}</span>
             </div>
-          ))}
-        </section>}
-        {task.work_items.length > 0 && <section>
-          <h3>工作项</h3>
-          {task.work_items.map(item => (
-            <div className="work-item" key={item.work_item_id}>
-              <Status value={item.state}/>
-              <span>{item.goal}</span>
-            </div>
-          ))}
-        </section>}
-        {task.cancellation && (
-          <div className="notice">
-            取消已请求；停止与冲突占用以服务端核对事实为准。
-            <JsonView value={task.cancellation} title="取消事实"/>
           </div>
+
+          <div className="ch-btn-group">
+            {task.state === "draft" && (
+              <ActionButton
+                variant="primary"
+                disabled={!hub.can("task.command") || closed}
+                disabledReason={startDisabledReason}
+                onClick={() => { void hub.command(`${taskPath(task.task_id)}/start`, version); }}
+              >
+                <IconPlay size={12} />
+                <span>启动任务</span>
+              </ActionButton>
+            )}
+            {canCompleteState && !closed && (
+              <ActionButton
+                variant="primary"
+                disabled={!hub.can("task.command") || !!completeDisabledReason}
+                disabledReason={completeDisabledReason}
+                onClick={() => setConfirmComplete(true)}
+              >
+                <IconCheckCircle size={13} />
+                <span>完成任务</span>
+              </ActionButton>
+            )}
+            <ActionButton
+              disabled={!hub.can(reconcileAction)}
+              disabledReason={reconcileDisabledReason}
+              onClick={() => {
+                void hub.command(`${taskPath(task.task_id)}/reconcile`, {
+                  expected_version: task.version,
+                  expected_control_revision: task.control_revision,
+                  purpose: task.cancellation ? "cancellation" : "completion",
+                });
+              }}
+            >
+              核对控制事实
+            </ActionButton>
+            <ActionButton
+              disabled={!hub.identity}
+              onClick={() => { void hub.refresh(); }}
+              title="刷新项目快照与任务最新事实"
+            >
+              <IconRefresh size={13} />
+              <span>查询事实</span>
+            </ActionButton>
+          </div>
+        </div>
+
+        <div className="ch-tabs" role="tablist" aria-label="任务详情视图">
+          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "overview"} onClick={() => setTab("overview")}>
+            <span>概览与控制</span>
+            {task.blockers.length > 0 && <span className="ch-nav-badge warn">{task.blockers.length}</span>}
+          </button>
+          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "agent"} onClick={() => setTab("agent")}>
+            <span>Agent 推进</span>
+          </button>
+          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "verification"} onClick={() => setTab("verification")}>
+            <span>验证报告</span>
+          </button>
+          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "human_test"} onClick={() => setTab("human_test")}>
+            <span>人工测试</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="ch-detail-scroll" role="tabpanel">
+        {tab === "overview" && (
+          <>
+            <div className="ch-goal-box">{task.declaration.goal}</div>
+
+            <div className="ch-stat-strip">
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">预算上限</span>
+                <span className="ch-stat-value ch-mono">
+                  {task.declaration.budget.amount} {task.declaration.budget.currency}
+                </span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">工作项进度</span>
+                <span className="ch-stat-value">
+                  {task.work_items.length > 0 ? `${acceptedWorkItems} / ${task.work_items.length} 已接受` : "尚未拆解"}
+                </span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">阻塞项</span>
+                <span className="ch-stat-value" style={{ color: task.blockers.length > 0 ? "var(--warn-fg)" : "var(--success-fg)" }}>
+                  {task.blockers.length > 0 ? `${task.blockers.length} 项待解决` : "无阻塞"}
+                </span>
+              </div>
+              <div className="ch-stat-tile">
+                <span className="ch-stat-label">普通推进资格</span>
+                <span className="ch-stat-value">
+                  {task.ordinary_progress_closed ? "已关闭" : "开放"}
+                </span>
+              </div>
+            </div>
+
+            {task.completion_report_id && (
+              <CompletionReportView
+                hub={hub}
+                taskId={task.task_id}
+                reportId={task.completion_report_id}
+                nav={nav}
+              />
+            )}
+
+            {cancellation && (
+              <Callout tone="warn" title="取消已请求 · 停止与冲突占用以服务端核对事实为准">
+                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <KeyValueGrid
+                    items={[
+                      { label: "取消原因", value: String(cancellation.cancel_reason ?? "—") },
+                      { label: "请求时间", value: <TimeText value={cancellation.cancel_requested_at as string | undefined} /> },
+                      { label: "控制修订", value: cancellation.control_revision != null ? `r${String(cancellation.control_revision)}` : "—" },
+                      { label: "命令 ID", value: <IdChip value={cancellation.command_id as string | undefined} /> },
+                    ]}
+                  />
+                  <JsonDrawer value={cancellation} title="查看取消原始事实" />
+                </div>
+              </Callout>
+            )}
+
+            {task.blockers.length > 0 && (
+              <section className="ch-section">
+                <div className="ch-section-head">
+                  <h3 className="ch-section-title">
+                    <IconAlert size={15} style={{ color: "var(--warn-fg)" }} />
+                    <span>阻塞对象 ({task.blockers.length})</span>
+                  </h3>
+                  <span className="ch-muted">点击操作标识可直接核对原状态</span>
+                </div>
+                <div className="ch-blocker-list">
+                  {task.blockers.map((blocker, idx) => {
+                    const explained = explainCode(blocker.code);
+                    const targetId = blocker.object_id ?? task.task_id;
+                    const isOp = blocker.object_kind === "operation" && !!blocker.object_id;
+                    const isMerge = isOp && blocker.object_id!.startsWith("merge-entry-");
+                    return (
+                      <div className="ch-blocker-card" key={`${blocker.code}-${targetId}-${idx}`}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <strong style={{ color: "var(--warn-fg)" }}>{explained.title}</strong>
+                            {explained.title !== blocker.code && <span className="ch-code-tag">{blocker.code}</span>}
+                          </div>
+                          {explained.hint && <span className="ch-muted">{explained.hint}</span>}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          <span className="ch-muted" style={{ fontSize: 11 }}>{blocker.object_kind}</span>
+                          <IdChip
+                            value={targetId}
+                            onClick={isMerge
+                              ? () => nav.openMergeQueue(blocker.object_id!, task.task_id)
+                              : isOp
+                                ? () => nav.openOperation(buildOperationJump(blocker.object_id!, { taskId: task.task_id }))
+                                : undefined}
+                            jumpTitle={isMerge ? "前往合并队列查看该条目" : "跳转到原操作查询核对该阻塞操作"}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="ch-section">
+              <div className="ch-section-head">
+                <h3 className="ch-section-title">工作项 ({task.work_items.length})</h3>
+                <div className="ch-btn-group">
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openMergeQueue(undefined, task.task_id)}>
+                    <IconGitMerge size={12} />
+                    <span>合并队列</span>
+                  </button>
+                  {task.work_items.length > 0 && (
+                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTab("agent")}>
+                      进入 Agent 推进
+                    </button>
+                  )}
+                </div>
+              </div>
+              {task.work_items.length === 0 ? (
+                <p className="ch-muted">当前任务尚无工作项；草稿任务启动后由服务端初始化工作项。</p>
+              ) : (
+                <div className="ch-card" style={{ padding: 0, gap: 0 }}>
+                  {task.work_items.map(item => (
+                    <div className="ch-work-item-row" key={item.work_item_id}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <StatusBadge value={item.state} />
+                          <span className="ch-code-tag">{item.required === false ? "可选" : "必需"}</span>
+                          {item.revision != null && <span className="ch-muted ch-tabular" style={{ fontSize: 11 }}>r{item.revision}</span>}
+                          <span style={{ fontWeight: 500 }}>{item.goal}</span>
+                        </div>
+                        {(item.blocked_reason || item.accepted_input_set_ref) && (
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
+                            {item.blocked_reason && (
+                              <span className="ch-muted" style={{ color: "var(--warn-fg)" }}>
+                                阻塞：{explainCode(item.blocked_reason).title} ({item.blocked_reason})
+                              </span>
+                            )}
+                            {item.accepted_input_set_ref && (
+                              <IdChip value={item.accepted_input_set_ref.object_id} label="已接受 InputSet" />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="ch-btn-group" style={{ flexShrink: 0 }}>
+                        {item.state === "submitted" && !closed && (
+                          <ActionButton
+                            size="sm"
+                            variant="primary"
+                            disabled={!hub.can("task.command")}
+                            disabledReason={hub.whyCannot("task.command")}
+                            onClick={() => setAcceptingItem(item)}
+                          >
+                            接受工作项
+                          </ActionButton>
+                        )}
+                        <IdChip value={item.work_item_id} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {!task.ordinary_progress_closed && (
+              <section className="ch-section">
+                <details className="ch-danger-zone">
+                  <summary>
+                    <span>危险操作 · 请求取消任务</span>
+                    <IconChevronDown size={14} />
+                  </summary>
+                  <div className="ch-danger-zone-body">
+                    <p className="ch-muted">
+                      提交取消请求会递增控制修订并阻止普通推进；物理进程停止与冲突资源释放须以服务端核对结果为准，取消不等于回滚。
+                    </p>
+                    <form
+                      style={{ display: "flex", gap: 8, alignItems: "center" }}
+                      onSubmit={e => {
+                        e.preventDefault();
+                        if (!cancelDisabledReason) setConfirmCancel(true);
+                      }}
+                    >
+                      <input
+                        className="ch-input"
+                        aria-label="取消原因"
+                        value={cancelReason}
+                        maxLength={160}
+                        onChange={e => setCancelReason(e.target.value)}
+                        placeholder="请填写明确取消原因…"
+                        required
+                      />
+                      <ActionButton
+                        type="submit"
+                        variant="danger"
+                        disabled={!hub.can("task.cancel") || !cancelReason.trim() || !!task.cancellation}
+                        disabledReason={cancelDisabledReason}
+                      >
+                        请求取消
+                      </ActionButton>
+                    </form>
+                  </div>
+                </details>
+              </section>
+            )}
+
+            <section className="ch-section">
+              <JsonDrawer value={task} title="查看 Task 与输入原始事实 JSON" />
+            </section>
+          </>
         )}
-        {!task.ordinary_progress_closed && <form className="cancel" onSubmit={e => {
-          e.preventDefault(); hub.command(`${taskPath(task.task_id)}/cancel`, {
-            expected_version: task.version, expected_control_revision: task.control_revision, cancel_reason: reason.trim(),
-          });
-        }}>
-          <h3>请求取消</h3>
-          <div className="form-row">
-            <input aria-label="取消原因" value={reason} maxLength={160}
-              onChange={e => setReason(e.target.value)} placeholder="填写取消原因" required/>
-            <button className="danger" disabled={!hub.can("task.cancel") || !reason.trim() || !!task.cancellation}>请求取消</button>
+
+        {tab === "agent" && <AgentPanel hub={hub} task={task} nav={nav} />}
+        {tab === "verification" && <VerificationPanel hub={hub} task={task} jumpTarget={verificationIntent} nav={nav} />}
+        {tab === "human_test" && <HumanTestPanel hub={hub} task={task} nav={nav} />}
+      </div>
+
+      <ConfirmDialog
+        open={confirmComplete}
+        title="确认提交 Task 完成并生成完成报告？"
+        confirmLabel="确认提交完成"
+        danger={false}
+        busy={hub.busy}
+        description={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>
+              即将对任务 <strong>{task.declaration.title}</strong> 提交完成命令（业务 v{task.version} / 控制 r{task.control_revision} / 输入 r{task.input_validity_revision}）。
+            </p>
+            {task.blockers.length > 0 && (
+              <Callout tone="warn" title={`当前快照仍有 ${task.blockers.length} 项阻塞`}>
+                服务端会在原子事务中重新核对全部完成前提（必需工作项已接受、正式报告有效、人测策略满足、所有影响完成的写操作已收尾）；任一前提未满足将返回拒绝或阻塞，不会生成完成报告。
+              </Callout>
+            )}
+            <p className="ch-muted">
+              完成后将关闭普通推进资格并生成不可变完成报告；开发完成不代表已形成 Release 或已完成部署。
+            </p>
           </div>
-        </form>}
-        <JsonView value={task} title="Task 与输入事实"/>
-      </>}
-      {tab === "agent" && <AgentPanel hub={hub} task={task}/>}
-      {tab === "human_test" && <HumanTestPanel hub={hub} task={task}/>}
-    </div>
-  </article>;
+        }
+        onCancel={() => setConfirmComplete(false)}
+        onConfirm={() => {
+          setConfirmComplete(false);
+          void hub.command(`${taskPath(task.task_id)}/complete`, version);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmCancel}
+        title="确认请求取消此任务？"
+        confirmLabel="确认提交取消请求"
+        busy={hub.busy}
+        description={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>
+              即将对任务 <strong>{task.declaration.title}</strong> 提交取消请求（业务 v{task.version} / 控制 r{task.control_revision}）。
+            </p>
+            <p className="ch-muted">取消原因：{cancelReason.trim()}</p>
+            <p className="ch-muted">取消请求被受理后将关闭普通推进资格，但不会自动回滚或擅自释放未确认停止的物理资源。</p>
+          </div>
+        }
+        onCancel={() => setConfirmCancel(false)}
+        onConfirm={() => {
+          setConfirmCancel(false);
+          void hub.command(`${taskPath(task.task_id)}/cancel`, {
+            expected_version: task.version,
+            expected_control_revision: task.control_revision,
+            cancel_reason: cancelReason.trim(),
+          });
+        }}
+      />
+
+      {acceptingItem && (
+        <WorkItemAcceptModal
+          hub={hub}
+          task={task}
+          workItem={acceptingItem}
+          close={() => setAcceptingItem(null)}
+        />
+      )}
+    </article>
+  );
 }

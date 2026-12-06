@@ -1,9 +1,6 @@
-"""Per-request supplier observations and versioned official-price calculations."""
+"""Per-request supplier observations and versioned custom/snapshot price calculations."""
 
-import json
-from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 
 from pydantic import TypeAdapter
 from sqlalchemy import case, func, insert, select
@@ -12,16 +9,14 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
+from packages.contracts.p2.model_configs import (
+    CustomModelPricing, CustomModelSpec, normalize_pricing_service_tier,
+)
 from packages.contracts.p2.model_usage import ModelUsageResult, ModelUsageScope, SafeIdentifier
 from .billing_tables import agent_model_request_results
+from .model_config_store import effective_request_options, load_binding_for_policy
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
-
-_PRICE_DIR = Path(__file__).resolve().parents[2] / "packages/contracts/p0"
-_PRICE = json.loads((_PRICE_DIR / "official-model-prices-r2.json").read_text(encoding="utf-8"))
-_ULTRAFAST_PRICE = json.loads((_PRICE_DIR / "official-model-prices-r3.json").read_text(encoding="utf-8"))
-_ULTRAFAST_START = datetime.fromisoformat(_ULTRAFAST_PRICE["covered_window_utc"]["start_inclusive"])
-_ULTRAFAST_END = datetime.fromisoformat(_ULTRAFAST_PRICE["covered_window_utc"]["end_exclusive"])
 _EVIDENCE_REF = TypeAdapter(SafeIdentifier)
 
 
@@ -32,10 +27,10 @@ def _latest(column):
         .correlate(agent_model_requests).scalar_subquery())
 
 
-def model_request_cost():
-    """Known cost, or the reservation plus any larger known USD bill."""
+def model_request_cost(budget_currency: str = "USD"):
+    """Known cost, or the reservation plus any larger known bill in the Task currency."""
     currency = _latest(agent_model_request_results.c.billed_currency)
-    billed = func.coalesce(case((currency == "USD", _latest(
+    billed = func.coalesce(case((currency == budget_currency, _latest(
         agent_model_request_results.c.billed_amount))), 0)
     calculated = _latest(agent_model_request_results.c.calculated_cost)
     return case((calculated.is_(None), func.greatest(agent_model_requests.c.reserved_cost, billed)),
@@ -43,7 +38,7 @@ def model_request_cost():
 
 
 def model_request_unknown():
-    """Usage/official cost still needs reconciliation, even if a bill is known."""
+    """Usage/calculated cost still needs reconciliation, even if a bill is known."""
     return _latest(agent_model_request_results.c.calculated_cost).is_(None)
 
 
@@ -51,19 +46,68 @@ def model_request_bound_exceeded():
     return func.coalesce(_latest(agent_model_request_results.c.reservation_bound_exceeded), False)
 
 
-def minimum_reservation(model: str, body_bytes: int, max_output_tokens: int) -> Decimal | None:
-    """Worst-case official cost of one request, or None when the model has no versioned price.
+def _reservation_multiplier(pricing: CustomModelPricing, requested_tier: str | None) -> Decimal | None:
+    """Return conservative reservation multiplier for a model/tier, or None when unpriced."""
+    multipliers = pricing.service_tier_multipliers
+    if not multipliers:
+        return Decimal("1")
+    req_tier = normalize_pricing_service_tier(requested_tier)
+    if req_tier is None:
+        return Decimal(multipliers["standard"]) if "standard" in multipliers else None
+    if req_tier == "auto":
+        return max(Decimal(val) for val in multipliers.values())
+    if req_tier in multipliers:
+        return Decimal(multipliers[req_tier])
+    return None
 
-    Uses the largest long-context input rate for every request byte plus 8192 and the
-    long-context output rate for the output limit. No cache discount is assumed.
-    """
-    spec = _PRICE["models"].get(model)
-    if spec is None:
+
+def _observed_multiplier(
+    pricing: CustomModelPricing, observed_tier: str | None, requested_tier: str | None,
+) -> Decimal | None:
+    """Return exact billing multiplier for an observed response, or None when tier is unpriced."""
+    multipliers = pricing.service_tier_multipliers
+    if not multipliers:
+        return Decimal("1")
+    obs_tier = normalize_pricing_service_tier(observed_tier)
+    if obs_tier is not None:
+        return Decimal(multipliers[obs_tier]) if obs_tier in multipliers else None
+    req_tier = normalize_pricing_service_tier(requested_tier)
+    if pricing.missing_cache_policy == "strict" or req_tier == "auto":
         return None
-    rates = spec["rates_usd_per_million_tokens"]["long"]
-    input_rate = max(Decimal(rates[name]) for name in ("uncached_input", "cached_input", "cache_write"))
-    return (Decimal(body_bytes + 8192) * input_rate
-            + Decimal(max_output_tokens) * Decimal(rates["output"])) / Decimal(_PRICE["token_unit"])
+    if req_tier is not None and req_tier in multipliers:
+        return Decimal(multipliers[req_tier])
+    if req_tier is None and "standard" in multipliers:
+        return Decimal(multipliers["standard"])
+    return None
+
+
+def minimum_reservation(
+    model_spec: CustomModelSpec,
+    body_bytes: int,
+    max_output_tokens: int,
+    *,
+    service_tier: str | None = None,
+) -> Decimal | None:
+    """Worst-case cost of one request, or None when the model or service tier is unpriced."""
+    pricing = model_spec.pricing
+    if pricing.basis == "free":
+        return Decimal("0")
+    if pricing.basis == "unpriced":
+        return None
+    tier = pricing.long if pricing.long is not None else pricing.short
+    if tier is None:
+        return None
+    multiplier = _reservation_multiplier(pricing, service_tier)
+    if multiplier is None:
+        return None
+    input_rates = [Decimal(tier.input_rate)]
+    if tier.cached_input_rate is not None:
+        input_rates.append(Decimal(tier.cached_input_rate))
+    if tier.cache_write_rate is not None:
+        input_rates.append(Decimal(tier.cache_write_rate))
+    base = (Decimal(body_bytes + 8192) * max(input_rates)
+            + Decimal(max_output_tokens) * Decimal(tier.output_rate)) / Decimal(pricing.token_unit)
+    return base * multiplier
 
 
 def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsageResult:
@@ -86,46 +130,106 @@ def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsa
     return ModelUsageResult.model_validate(merged)
 
 
-def _observed_price(result: ModelUsageResult | None, requested_at: datetime) -> dict:
-    if (result is not None and result.service_tier == _ULTRAFAST_PRICE["service_tier"]
-            and result.response_model in _ULTRAFAST_PRICE["models"]
-            and result.provider_response_id is not None and result.provider_request_id is not None
-            and _ULTRAFAST_START <= requested_at < _ULTRAFAST_END):
-        return _ULTRAFAST_PRICE
-    return _PRICE
+def _model_matches(expected: str, observed: str | None, match_mode: str) -> bool:
+    if match_mode == "any":
+        return True
+    if observed is None:
+        return False
+    if match_mode == "exact":
+        return observed == expected
+    return (observed == expected or observed.startswith(expected + "-")
+            or observed.startswith(expected + ":") or observed.endswith("/" + expected))
 
 
-def _calculate(result: ModelUsageResult, start: dict, price: dict):
-    """Use the global text/function price basis of the admitted request."""
-    model = start["policy"]["model_name"]
+def _calculate_custom(
+    result: ModelUsageResult, start: dict, model_spec: CustomModelSpec, *, requested_tier: str | None = None,
+):
+    """Calculate cost using the pinned model spec from the immutable config revision."""
+    pricing = model_spec.pricing
     usage = result.usage
-    tier = _PRICE["service_tier"] if result.service_tier == "default" else result.service_tier
-    if (start["context"]["budget_currency"] != price["currency"]
-            or model not in price["models"] or result.response_model != model
-            or tier != price["service_tier"]
+    if pricing.basis == "unpriced":
+        return None, None
+    if pricing.basis == "free":
+        if usage is None or usage.input_tokens is None:
+            return None, None
+        details = {
+            "currency": start["context"]["budget_currency"],
+            "pricing_basis": "free",
+            "context_class": "short",
+            "service_tier": result.service_tier,
+            "amounts": {"uncached_input": "0", "cached_input": "0", "cache_write": "0", "output": "0"},
+        }
+        return details, Decimal("0")
+
+    model = start["policy"]["model_name"]
+    if (start["context"]["budget_currency"] != pricing.currency
+            or not _model_matches(model, result.response_model, model_spec.response_model_match)
             or usage is None or usage.input_tokens is None):
         return None, None
-    spec = price["models"][model]
-    if (usage.input_tokens > spec["context_window_tokens"]
-            or (price is _ULTRAFAST_PRICE and usage.input_tokens > spec["maximum_input_tokens"])
-            or (usage.output_tokens is not None and (
-                usage.output_tokens > spec["maximum_output_tokens"]
-                or usage.input_tokens + usage.output_tokens > spec["context_window_tokens"]))):
+    multiplier = _observed_multiplier(pricing, result.service_tier, requested_tier)
+    if multiplier is None:
         return None, None
-    context = "long" if usage.input_tokens > spec["long_context_threshold_tokens"] else "short"
-    rates = spec["rates_usd_per_million_tokens"][context]
-    uncached = None
-    if usage.cached_input_tokens is not None and usage.cache_write_tokens is not None:
-        uncached = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_tokens
-    token_counts = {"uncached_input": uncached, "cached_input": usage.cached_input_tokens,
-                    "cache_write": usage.cache_write_tokens, "output": usage.output_tokens}
-    amounts = {name: (Decimal(count) * Decimal(rates[name]) / Decimal(price["token_unit"])
-                      if count is not None else None) for name, count in token_counts.items()}
-    details = {"currency": price["currency"], "context_class": context,
-               "service_tier": price["service_tier"], "processing_mode": "global",
-               "other_charges_usd": "0", "other_charges_basis": "custom_function_tools_only",
-               "amounts": {name: str(amount) if amount is not None else None
-                           for name, amount in amounts.items()}}
+    if (usage.input_tokens > model_spec.context_window_tokens
+            or (usage.output_tokens is not None and (
+                usage.output_tokens > model_spec.max_output_tokens
+                or usage.input_tokens + usage.output_tokens > model_spec.context_window_tokens))):
+        return None, None
+
+    if (pricing.long_context_threshold_tokens is not None and pricing.long is not None
+            and usage.input_tokens > pricing.long_context_threshold_tokens):
+        context_class, tier_rates = "long", pricing.long
+    else:
+        context_class, tier_rates = "short", pricing.short
+    if tier_rates is None:
+        return None, None
+
+    unit = Decimal(pricing.token_unit)
+    if pricing.missing_cache_policy == "strict":
+        uncached = None
+        if usage.cached_input_tokens is not None and usage.cache_write_tokens is not None:
+            uncached = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_tokens
+            if uncached < 0:
+                return None, None
+        cached_rate = Decimal(tier_rates.cached_input_rate) if tier_rates.cached_input_rate is not None else None
+        write_rate = Decimal(tier_rates.cache_write_rate) if tier_rates.cache_write_rate is not None else None
+        amounts = {
+            "uncached_input": (Decimal(uncached) * Decimal(tier_rates.input_rate) * multiplier / unit) if uncached is not None else None,
+            "cached_input": (Decimal(usage.cached_input_tokens) * cached_rate * multiplier / unit)
+            if usage.cached_input_tokens is not None and cached_rate is not None else None,
+            "cache_write": (Decimal(usage.cache_write_tokens) * write_rate * multiplier / unit)
+            if usage.cache_write_tokens is not None and write_rate is not None else None,
+            "output": (Decimal(usage.output_tokens) * Decimal(tier_rates.output_rate) * multiplier / unit)
+            if usage.output_tokens is not None else None,
+        }
+    else:
+        cached_count = (usage.cached_input_tokens
+                        if usage.cached_input_tokens is not None and tier_rates.cached_input_rate is not None else 0)
+        write_count = (usage.cache_write_tokens
+                       if usage.cache_write_tokens is not None and tier_rates.cache_write_rate is not None else 0)
+        uncached = usage.input_tokens - cached_count - write_count
+        if uncached < 0:
+            return None, None
+        amounts = {
+            "uncached_input": Decimal(uncached) * Decimal(tier_rates.input_rate) * multiplier / unit,
+            "cached_input": (Decimal(cached_count) * Decimal(tier_rates.cached_input_rate) * multiplier / unit)
+            if cached_count and tier_rates.cached_input_rate is not None else Decimal("0"),
+            "cache_write": (Decimal(write_count) * Decimal(tier_rates.cache_write_rate) * multiplier / unit)
+            if write_count and tier_rates.cache_write_rate is not None else Decimal("0"),
+            "output": (Decimal(usage.output_tokens) * Decimal(tier_rates.output_rate) * multiplier / unit)
+            if usage.output_tokens is not None else None,
+        }
+
+    details = {
+        "currency": pricing.currency,
+        "pricing_basis": pricing.basis,
+        "missing_cache_policy": pricing.missing_cache_policy,
+        "context_class": context_class,
+        "service_tier": result.service_tier,
+        "service_tier_multiplier": str(multiplier),
+        "other_charges": "0",
+        "other_charges_basis": "custom_function_tools_only",
+        "amounts": {name: str(amount) if amount is not None else None for name, amount in amounts.items()},
+    }
     total = sum(amounts.values(), Decimal(0)) if all(value is not None for value in amounts.values()) else None
     return details, total
 
@@ -149,11 +253,10 @@ class RuntimeBilling:
         with UnitOfWork(self.engine) as uow:
             connection = uow.connection
             source = connection.execute(select(
-                agent_sessions.c.task_id, agent_sessions.c.session_id, agent_runs.c.run_id,
+                agent_sessions.c.task_id, tasks.c.project_id, agent_sessions.c.session_id, agent_runs.c.run_id,
                 agent_runs.c.start_json, agent_model_requests.c.body_bytes,
                 agent_model_requests.c.reserved_cost,
-                agent_model_requests.c.created_at.label("requested_at"),
-            ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
+            ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions).join(tasks)).where(
                 agent_model_requests.c.request_record_id == request_record_id)).mappings().one_or_none()
             if source is None:
                 raise TaskBoundaryError("model_request_not_found")
@@ -173,8 +276,6 @@ class RuntimeBilling:
                 agent_model_request_results.c.request_record_id == request_record_id,
             ).order_by(agent_model_request_results.c.revision.desc()).limit(1)).mappings().one_or_none()
             previous_revision = previous["price_revision"] if previous else None
-            if previous_revision not in (None, _PRICE["revision"], _ULTRAFAST_PRICE["revision"]):
-                raise TaskBoundaryError("model_price_revision_mismatch")
             if (previous and evidence_ref is not None and previous["reconciliation_evidence_ref"] is not None
                     and previous["reconciliation_evidence_ref"] != evidence_ref):
                 raise TaskBoundaryError("model_reconciliation_evidence_conflict")
@@ -185,30 +286,33 @@ class RuntimeBilling:
             if (previous and merged == old and
                     (evidence_ref is None or evidence_ref == previous["reconciliation_evidence_ref"])):
                 return
-            # Repricing an old result requires the original response identities and tier.
-            price = _observed_price(incoming if scope is None else old, source["requested_at"])
-            details, calculated = _calculate(merged, source["start_json"], price)
-            if previous is None and details is None:
-                price = _PRICE
-            if previous and previous_revision != price["revision"]:
-                if previous_revision != _PRICE["revision"] or previous["calculated_cost"] is not None:
-                    raise TaskBoundaryError("model_price_revision_mismatch")
-                if calculated is None:
-                    price, details = _PRICE, None
+
+            binding = load_binding_for_policy(
+                connection, source["start_json"]["policy"], project_id=source["project_id"],
+            )
+            if previous_revision not in (None, binding.price_revision):
+                raise TaskBoundaryError("model_price_revision_mismatch")
+            price_revision = binding.price_revision
+            eff_opts = effective_request_options(binding, source["start_json"]["policy"])
+            details, calculated = _calculate_custom(
+                merged, source["start_json"], binding.model, requested_tier=eff_opts.service_tier,
+            )
+
             if previous and previous["calculated_cost"] is not None and previous["calculated_cost"] != calculated:
                 raise TaskBoundaryError("model_result_conflict")
             usage = merged.usage
+            budget_currency = source["start_json"]["context"]["budget_currency"]
             exceeded = bool(previous and previous["reservation_bound_exceeded"])
             exceeded |= bool(usage and ((usage.input_tokens is not None
                 and usage.input_tokens > source["body_bytes"] + 8192)
                 or (usage.output_tokens is not None
                     and usage.output_tokens > source["start_json"]["policy"]["max_output_tokens"])))
             exceeded |= bool(calculated is not None and calculated > source["reserved_cost"])
-            exceeded |= bool(merged.billed_currency == "USD" and merged.billed_amount is not None
+            exceeded |= bool(merged.billed_currency == budget_currency and merged.billed_amount is not None
                              and merged.billed_amount > source["reserved_cost"])
             connection.execute(insert(agent_model_request_results).values(
                 request_record_id=request_record_id, revision=previous["revision"] + 1 if previous else 1,
-                result_json=merged.model_dump(mode="json"), price_revision=price["revision"],
+                result_json=merged.model_dump(mode="json"), price_revision=price_revision,
                 calculation_json=details, calculated_cost=calculated, billed_amount=merged.billed_amount,
                 billed_currency=merged.billed_currency, reservation_bound_exceeded=exceeded,
                 reconciliation_evidence_ref=evidence_ref or (previous["reconciliation_evidence_ref"] if previous else None),

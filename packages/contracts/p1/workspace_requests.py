@@ -53,6 +53,7 @@ class MutateWorkspaceFileRequest(WorkspaceVersionGuard):
     expected_manifest_digest: Digest
     expected_file: WorkspaceFile | None
     replacement: WorkspaceFile | None
+    create_parents: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("path")
     @classmethod
@@ -65,7 +66,7 @@ class MutateWorkspaceFileRequest(WorkspaceVersionGuard):
             if value is not None and value.path != self.path:
                 raise ValueError("workspace_file_path_mismatch")
         if self.action == "delete":
-            if self.expected_file is None or self.replacement is not None:
+            if self.expected_file is None or self.replacement is not None or self.create_parents:
                 raise ValueError("workspace_delete_invalid")
         elif self.replacement is None or self.replacement == self.expected_file:
             raise ValueError("workspace_write_invalid_or_unchanged")

@@ -6,10 +6,19 @@ import hashlib
 import rfc8785
 
 from modules.delivery.compose import parse_release_source
+from modules.delivery.compose_compiler import compile_source_compose_to_release
 from packages.contracts.p1.build_records import build_digest
 from packages.contracts.p1.workspace_git import content_digest
 
 RECIPE_REVISION = "reference-notes-archive-linux-amd64-r1"
+
+
+def compile_release_runtime(compose_source_text: str, artifacts, *, default_network: str = "application"):
+    """Compile a controlled source Compose (r2 subset with build blocks) into a digest-pinned ReleaseComposeSpec."""
+    built_images = {item.role: f"cloudhelm-{item.role}@{item.manifest_digest}" for item in artifacts}
+    return compile_source_compose_to_release(
+        compose_source_text, built_images, default_network=default_network,
+    ).release
 
 
 def parameter_contract_digest(runtime):

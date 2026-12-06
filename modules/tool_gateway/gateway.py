@@ -27,6 +27,10 @@ class ToolGateway:
         self._admit_tool = admit_tool
         self._protocol_revision = protocol_revision
 
+    @property
+    def protocol_revision(self) -> str:
+        return self._protocol_revision
+
     async def _invoke(self, name: str, arguments: Any, tool_call_id: str) -> Any:
         try:
             await self._admit_tool(name)
@@ -73,8 +77,10 @@ class ToolGateway:
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
             if len(calls) > 8 or len(calls) > 1 and any(
                 part.args_as_dict().get("name") in {"submit_operation", "await_operation",
-                    "workspace.create_file", "workspace.apply_patch", "workspace.prepare_environment",
-                    "workspace.control_environment", "workspace.submit_candidate", "build.request",
+                    "workspace.create_file", "workspace.apply_patch", "workspace.delete_file",
+                    "workspace.prepare_environment", "workspace.control_environment",
+                    "workspace.run_test", "workspace.run_lint", "workspace.http_probe", "sandbox.exec",
+                    "workspace.submit_candidate", "build.request",
                     "verification.run_phase", "verification.finalize"} for part in calls
             ):
                 raise ModelRetry("Submit, edit or await one operation in a separate tool batch; query batches allow at most 8 calls.")

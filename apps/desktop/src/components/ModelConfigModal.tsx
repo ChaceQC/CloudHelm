@@ -1,0 +1,611 @@
+import { useEffect, useState } from "react";
+import { codeOf } from "../api";
+import type {
+  ApiProtocol, CustomModelSpec, ModelConfigTestResult, ModelConfigView, ModelSecretReceipt, ReasoningEffort,
+} from "../types";
+import type { Hub } from "../useHub";
+import { IconClose, IconPlus } from "./Icons";
+import {
+  createEmptyModelDraft, draftToSpec, ModelItemEditor, parseTierMultipliers, specToDraft, type ModelDraft,
+} from "./ModelItemEditor";
+import { ActionButton, Callout, ErrorNotice } from "./Primitives";
+import { ReasoningEffortSelect, ServiceTierSelect } from "./ServiceTierField";
+
+const QUICK_TEMPLATES: { label: string; spec: CustomModelSpec }[] = [
+  {
+    label: "+ DeepSeek Chat (CNY)",
+    spec: {
+      model_id: "deepseek-chat",
+      display_name: "DeepSeek Chat",
+      context_window_tokens: 128000,
+      max_output_tokens: 8192,
+      response_model_match: "prefix",
+      default_reasoning_effort: null,
+      default_service_tier: null,
+      pricing: {
+        basis: "custom",
+        currency: "CNY",
+        token_unit: 1000000,
+        short: { input_rate: "2.0", output_rate: "8.0", cached_input_rate: "0.5", cache_write_rate: null },
+        long_context_threshold_tokens: null,
+        long: null,
+        missing_cache_policy: "flat_input_rate",
+        service_tier_multipliers: {},
+      },
+    },
+  },
+  {
+    label: "+ 本地免费模型 (0 费率)",
+    spec: {
+      model_id: "qwen2.5-coder:32b",
+      display_name: "本地 Ollama / vLLM 模型",
+      context_window_tokens: 131072,
+      max_output_tokens: 16384,
+      response_model_match: "any",
+      default_reasoning_effort: null,
+      default_service_tier: null,
+      pricing: {
+        basis: "free",
+        currency: "CNY",
+        token_unit: 1000000,
+        short: null,
+        long_context_threshold_tokens: null,
+        long: null,
+        missing_cache_policy: "flat_input_rate",
+        service_tier_multipliers: {},
+      },
+    },
+  },
+];
+
+export function ModelConfigModal({
+  hub,
+  scopeKind,
+  projectId,
+  projectName,
+  existing,
+  secretStoreReady,
+  officialPresets,
+  onSaved,
+  onClose,
+}: {
+  hub: Hub;
+  scopeKind: "global" | "project";
+  projectId: string | null;
+  projectName: string | null;
+  existing: ModelConfigView | null;
+  secretStoreReady: boolean;
+  officialPresets: CustomModelSpec[];
+  onSaved: () => void;
+  onClose: () => void;
+}) {
+  const isEdit = existing !== null;
+  const [configId, setConfigId] = useState(existing?.config_id ?? "");
+  const [displayName, setDisplayName] = useState(existing?.display_name ?? "");
+  const [apiProtocol, setApiProtocol] = useState<ApiProtocol>(existing?.api_protocol ?? "openai_chat_completions");
+  const [baseUrl, setBaseUrl] = useState(existing?.base_url ?? "https://api.openai.com/v1");
+  const [authMode, setAuthMode] = useState<"secret_store" | "none">(
+    existing?.auth_mode === "none" ? "none" : "secret_store",
+  );
+  const [apiKey, setApiKey] = useState("");
+  const [sendStore, setSendStore] = useState<"omit" | "false" | "true">(
+    existing?.request_options.send_openai_store === false
+      ? "false"
+      : existing?.request_options.send_openai_store === true
+        ? "true"
+        : "omit",
+  );
+  const [serviceTier, setServiceTier] = useState(existing?.request_options.service_tier ?? "");
+  const [reasoningEffort, setReasoningEffort] = useState<"" | ReasoningEffort>(
+    existing?.request_options.reasoning_effort ?? "",
+  );
+  const [temperature, setTemperature] = useState(
+    existing?.request_options.temperature != null ? String(existing.request_options.temperature) : "",
+  );
+  const [extraHeadersText, setExtraHeadersText] = useState(
+    existing && Object.keys(existing.request_options.extra_headers).length > 0
+      ? JSON.stringify(existing.request_options.extra_headers, null, 2)
+      : "",
+  );
+  const [verifyInference, setVerifyInference] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ModelConfigTestResult | null>(null);
+  const [models, setModels] = useState<ModelDraft[]>(() =>
+    existing
+      ? existing.models.map((spec, idx) => specToDraft(spec, `m-${idx}`))
+      : [createEmptyModelDraft("m-0")],
+  );
+  const [defaultModelKey, setDefaultModelKey] = useState<string>(() => {
+    if (!existing) return "m-0";
+    const idx = existing.models.findIndex(item => item.model_id === existing.default_model_name);
+    return `m-${idx >= 0 ? idx : 0}`;
+  });
+  const [enabled, setEnabled] = useState(existing?.enabled ?? true);
+  const [setAsDefault, setSetAsDefault] = useState(existing?.is_scope_default ?? !isEdit);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [submitting, onClose]);
+
+  const addModel = (spec?: CustomModelSpec) => {
+    const nextKey = `m-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+    const nextDraft = spec ? specToDraft(spec, nextKey) : createEmptyModelDraft(nextKey);
+    setModels(prev => {
+      const onlyEmpty = prev.length === 1 && !prev[0].model_id.trim();
+      if (onlyEmpty && spec) {
+        setDefaultModelKey(nextKey);
+        return [nextDraft];
+      }
+      return [...prev, nextDraft];
+    });
+  };
+
+  const parseExtraHeaders = (): { ok: true; value: Record<string, string> } | { ok: false; error: string } => {
+    const extraHeaders: Record<string, string> = {};
+    if (!extraHeadersText.trim()) return { ok: true, value: extraHeaders };
+    try {
+      const parsed = JSON.parse(extraHeadersText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false, error: "自定义请求头必须是 JSON 对象" };
+      }
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v !== "string") return { ok: false, error: `请求头 ${k} 的值必须为字符串` };
+        extraHeaders[k] = v;
+      }
+      return { ok: true, value: extraHeaders };
+    } catch (reason) {
+      return { ok: false, error: `自定义请求头 JSON 无效：${codeOf(reason)}` };
+    }
+  };
+
+  const buildRequestOptions = (
+    extraHeaders: Record<string, string>,
+    override?: { reasoningEffort?: "" | ReasoningEffort; serviceTier?: string },
+  ) => {
+    const parsedTemp = temperature.trim() === "" ? null : Number(temperature.trim());
+    const effTier = (override?.serviceTier ?? serviceTier).trim().toLowerCase() || null;
+    const effEffort = (override?.reasoningEffort ?? reasoningEffort) || null;
+    return {
+      send_openai_store: sendStore === "omit" ? null : sendStore === "true",
+      service_tier: effTier,
+      reasoning_effort: effEffort,
+      temperature: parsedTemp !== null && Number.isFinite(parsedTemp) ? parsedTemp : null,
+      extra_headers: extraHeaders,
+    };
+  };
+
+  const handleTestConnectivity = async () => {
+    setError("");
+    setTestResult(null);
+    const hdr = parseExtraHeaders();
+    if (!hdr.ok) {
+      setError(hdr.error);
+      return;
+    }
+    const defaultDraft = models.find(item => item.key === defaultModelKey) ?? models[0];
+    const targetModel = defaultDraft?.model_id.trim() || null;
+    if (verifyInference && !targetModel) {
+      setError("发送推理探测前请先填写默认模型 ID");
+      return;
+    }
+    const probeEffort = defaultDraft?.default_reasoning_effort || reasoningEffort;
+    const probeTier = (defaultDraft?.default_service_tier || serviceTier).trim().toLowerCase();
+    if (probeTier && !/^[a-z0-9_-]{1,48}$/.test(probeTier)) {
+      setError("服务档位标识仅允许小写字母、数字、下划线或短横线");
+      return;
+    }
+    const baseRoute = scopeKind === "project" && projectId
+      ? `/api/projects/${encodeURIComponent(projectId)}/model-configs`
+      : "/api/model-configs";
+    setTesting(true);
+    try {
+      const result = await hub.submitSecret<ModelConfigTestResult>(`${baseRoute}/test`, {
+        api_protocol: apiProtocol,
+        base_url: baseUrl.trim(),
+        auth_mode: authMode,
+        api_key: authMode === "secret_store" && apiKey.trim() ? apiKey.trim() : null,
+        model_name: targetModel,
+        request_options: buildRequestOptions(hdr.value, {
+          reasoningEffort: probeEffort,
+          serviceTier: probeTier,
+        }),
+        verify_inference: verifyInference,
+        timeout_seconds: 10,
+      });
+      setTestResult(result);
+    } catch (reason) {
+      setError(codeOf(reason));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+
+    const trimmedConfigId = configId.trim();
+    if (!trimmedConfigId) {
+      setError("请填写配置 ID");
+      return;
+    }
+
+    const hdr = parseExtraHeaders();
+    if (!hdr.ok) {
+      setError(hdr.error);
+      return;
+    }
+    const extraHeaders = hdr.value;
+    if (temperature.trim() !== "") {
+      const val = Number(temperature.trim());
+      if (!Number.isFinite(val) || val < 0 || val > 2) {
+        setError("temperature 须在 0.0～2.0 之间");
+        return;
+      }
+    }
+    if (serviceTier.trim() && !/^[a-z0-9_-]{1,48}$/.test(serviceTier.trim().toLowerCase())) {
+      setError("配置级服务档位标识仅允许小写字母、数字、下划线或短横线");
+      return;
+    }
+    for (const draft of models) {
+      if (draft.default_service_tier.trim() && !/^[a-z0-9_-]{1,48}$/.test(draft.default_service_tier.trim().toLowerCase())) {
+        setError(`模型「${draft.model_id || "未命名"}」的默认服务档位标识无效`);
+        return;
+      }
+      if (draft.pricing_basis === "custom" || draft.pricing_basis === "official_snapshot") {
+        const parsed = parseTierMultipliers(draft.service_tier_multipliers_text);
+        if (!parsed.ok) {
+          setError(`模型「${draft.model_id || "未命名"}」：${parsed.error}`);
+          return;
+        }
+      }
+    }
+
+    const specs = models.map(draftToSpec);
+    if (specs.some(item => !item.model_id)) {
+      setError("每个模型条目都必须填写有效的模型 ID");
+      return;
+    }
+    const defaultDraft = models.find(item => item.key === defaultModelKey) ?? models[0];
+    const defaultModelName = defaultDraft.model_id.trim();
+
+    const baseRoute = scopeKind === "project" && projectId
+      ? `/api/projects/${encodeURIComponent(projectId)}/model-configs`
+      : "/api/model-configs";
+
+    setSubmitting(true);
+    try {
+      let secretVersionId: string | null = null;
+      if (authMode === "secret_store") {
+        const trimmedKey = apiKey.trim();
+        if (trimmedKey) {
+          // Dedicated secret route bypasses commands.sqlite3 on desktop.
+          const receipt = await hub.submitSecret<ModelSecretReceipt>(`${baseRoute}/secrets`, {
+            config_id: trimmedConfigId,
+            api_key: trimmedKey,
+          });
+          secretVersionId = receipt.secret_version_id;
+          setApiKey("");
+        } else if (existing?.auth_mode === "secret_store" && existing.secret_version_id) {
+          secretVersionId = existing.secret_version_id;
+        } else {
+          setError("model_secret_required");
+          setSubmitting(false);
+          return;
+        }
+      }
+
+      const outcome = await hub.command(baseRoute, {
+        config_id: trimmedConfigId,
+        expected_revision: existing ? existing.revision : null,
+        display_name: displayName.trim(),
+        api_protocol: apiProtocol,
+        base_url: baseUrl.trim(),
+        auth_mode: authMode,
+        secret_version_id: authMode === "secret_store" ? secretVersionId : null,
+        request_options: buildRequestOptions(extraHeaders),
+        models: specs,
+        default_model_name: defaultModelName,
+        enabled,
+        set_as_default: enabled && setAsDefault,
+      });
+      setSubmitting(false);
+      if (outcome.ok) {
+        onSaved();
+        onClose();
+      } else if (outcome.error) {
+        setError(outcome.error);
+      }
+    } catch (reason) {
+      setSubmitting(false);
+      setError(codeOf(reason));
+    }
+  };
+
+  return (
+    <div
+      className="ch-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ch-model-config-title"
+      onClick={e => { if (e.target === e.currentTarget && !submitting) onClose(); }}
+    >
+      <form className="ch-modal" style={{ maxWidth: 760 }} onSubmit={handleSubmit}>
+        <div className="ch-modal-head">
+          <div>
+            <h2 id="ch-model-config-title" className="ch-modal-title">
+              {isEdit ? `发布新修订 · ${existing.display_name}` : "新建自定义模型配置"}
+            </h2>
+            <span className="ch-field-hint">
+              作用域：{scopeKind === "project" ? `项目级（${projectName ?? projectId} · 优先于全局）` : "全局（所有项目默认继承）"}
+              {isEdit ? ` · 当前修订 r${existing.revision}` : ""}
+            </span>
+          </div>
+          <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClose} disabled={submitting} aria-label="关闭">
+            <IconClose size={15} />
+          </button>
+        </div>
+
+        <div className="ch-modal-body">
+          <div className="ch-form-row">
+            <label className="ch-field">
+              <span className="ch-field-label">配置 ID（小写字母/数字/._-）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={configId}
+                onChange={e => setConfigId(e.target.value)}
+                required
+                disabled={isEdit}
+                pattern="[a-z0-9][a-z0-9._-]{0,79}"
+                placeholder="例如 deepseek-prod 或 local-ollama"
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">显示名称</span>
+              <input
+                className="ch-input"
+                value={displayName}
+                onChange={e => setDisplayName(e.target.value)}
+                required
+                maxLength={160}
+                placeholder="例如 DeepSeek 官方接口"
+              />
+            </label>
+          </div>
+
+          <div className="ch-form-row">
+            <label className="ch-field">
+              <span className="ch-field-label">调用协议</span>
+              <select
+                className="ch-select"
+                value={apiProtocol}
+                onChange={e => setApiProtocol(e.target.value as ApiProtocol)}
+              >
+                <option value="openai_chat_completions">OpenAI Chat Completions 兼容（/chat/completions，推荐）</option>
+                <option value="openai_responses">OpenAI Responses API（/responses）</option>
+              </select>
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">认证方式</span>
+              <select
+                className="ch-select"
+                value={authMode}
+                onChange={e => setAuthMode(e.target.value as "secret_store" | "none")}
+              >
+                <option value="secret_store">受控加密存储 API Key</option>
+                <option value="none">免密（本地 Ollama / vLLM）</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="ch-field">
+            <span className="ch-field-label">自定义 Base URL</span>
+            <input
+              className="ch-input ch-input-mono"
+              value={baseUrl}
+              onChange={e => setBaseUrl(e.target.value)}
+              required
+              maxLength={512}
+              placeholder="例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
+            />
+            <span className="ch-field-hint">支持 https:// 公网或自定义中转端点，也支持 http:// 本机/局域网模型服务；禁止内嵌用户名密码与查询参数。</span>
+          </label>
+
+          {authMode === "secret_store" && (
+            <label className="ch-field">
+              <span className="ch-field-label">
+                <span>API Key（经独立加密通道提交，不落本机 SQLite 且永不回显）</span>
+              </span>
+              <input
+                className="ch-input ch-input-mono"
+                type="password"
+                autoComplete="off"
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                required={!isEdit || existing?.auth_mode !== "secret_store"}
+                placeholder={
+                  existing?.auth_mode === "secret_store" && existing.key_hint
+                    ? `留空则沿用当前已存密钥（${existing.key_hint}），填写则轮换为新版本`
+                    : "粘贴供应商或中转站 API Key"
+                }
+              />
+              {!secretStoreReady && (
+                <Callout tone="warn">
+                  当前服务端尚未配置 <code>CLOUDHELM_MODEL_SECRET_KEY_FILE</code>，保存加密 Key 将被拒绝；请先在 Hub API 与 Worker 配置该主密钥文件，或改用免密模式。
+                </Callout>
+              )}
+            </label>
+          )}
+
+          <div className="ch-section" style={{ gap: 10 }}>
+            <div className="ch-section-head" style={{ flexWrap: "wrap", gap: 6 }}>
+              <strong style={{ fontSize: 13 }}>自定义模型与价格列表 ({models.length})</strong>
+              <div className="ch-preset-row">
+                {officialPresets.map(preset => (
+                  <button
+                    key={preset.model_id}
+                    type="button"
+                    className="ch-preset-btn"
+                    onClick={() => addModel(preset)}
+                  >
+                    + 官方 {preset.model_id}
+                  </button>
+                ))}
+                {QUICK_TEMPLATES.map(tpl => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    className="ch-preset-btn"
+                    onClick={() => addModel(tpl.spec)}
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+                <button type="button" className="ch-btn ch-btn-sm" onClick={() => addModel()}>
+                  <IconPlus size={12} />
+                  <span>新增空白模型</span>
+                </button>
+              </div>
+            </div>
+
+            {models.map((draft, idx) => (
+              <ModelItemEditor
+                key={draft.key}
+                draft={draft}
+                index={idx}
+                apiProtocol={apiProtocol}
+                isDefault={draft.key === defaultModelKey}
+                canRemove={models.length > 1}
+                onChange={next => setModels(prev => prev.map(item => (item.key === draft.key ? next : item)))}
+                onSetDefault={() => setDefaultModelKey(draft.key)}
+                onRemove={() => {
+                  setModels(prev => {
+                    const remaining = prev.filter(item => item.key !== draft.key);
+                    if (draft.key === defaultModelKey && remaining[0]) {
+                      setDefaultModelKey(remaining[0].key);
+                    }
+                    return remaining;
+                  });
+                }}
+              />
+            ))}
+          </div>
+
+          <details className="ch-disclosure">
+            <summary><span>高级兼容选项（可选：推理强度 / temperature / service_tier / store / 自定义请求头）</span></summary>
+            <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="ch-form-row">
+                <ReasoningEffortSelect
+                  label="配置级默认推理强度 `reasoning_effort`（可选）"
+                  value={reasoningEffort}
+                  onChange={setReasoningEffort}
+                  emptyLabel="不发送（使用模型默认）"
+                />
+                <label className="ch-field">
+                  <span className="ch-field-label">采样温度 `temperature`（0.0～2.0，可选）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={temperature}
+                    onChange={e => setTemperature(e.target.value)}
+                    placeholder="留空不发送"
+                  />
+                </label>
+              </div>
+              <div className="ch-form-row">
+                <label className="ch-field">
+                  <span className="ch-field-label">Responses 协议 `store` 参数</span>
+                  <select className="ch-select" value={sendStore} onChange={e => setSendStore(e.target.value as "omit" | "false" | "true")}>
+                    <option value="omit">不发送（最大兼容，推荐）</option>
+                    <option value="false">显式发送 false</option>
+                    <option value="true">显式发送 true</option>
+                  </select>
+                </label>
+                <ServiceTierSelect
+                  label="配置级默认服务档位 `service_tier`（可选）"
+                  value={serviceTier}
+                  onChange={setServiceTier}
+                  apiProtocol={apiProtocol}
+                  emptyLabel="不发送（最大兼容）"
+                />
+              </div>
+              <label className="ch-field">
+                <span className="ch-field-label">附加非敏感请求头（JSON 对象，禁止 Authorization/Cookie）</span>
+                <textarea
+                  className="ch-textarea ch-input-mono"
+                  rows={3}
+                  value={extraHeadersText}
+                  onChange={e => setExtraHeadersText(e.target.value)}
+                  placeholder='例如 {"HTTP-Referer": "https://example.com", "X-Title": "CloudHelm"}'
+                />
+              </label>
+            </div>
+          </details>
+
+          <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={verifyInference}
+                  onChange={e => setVerifyInference(e.target.checked)}
+                />
+                <span>同时发送最小推理探测（验证协议、默认模型及推理强度/服务档位，否则仅 GET /models）</span>
+              </label>
+              <ActionButton
+                type="button"
+                size="sm"
+                disabled={testing || submitting || !baseUrl.trim()}
+                onClick={() => void handleTestConnectivity()}
+              >
+                <span>{testing ? "探测中…" : "测试连通性"}</span>
+              </ActionButton>
+            </div>
+            {testResult && (
+              <Callout
+                tone={testResult.ok ? "info" : "warn"}
+                title={`${testResult.ok ? "连通成功" : "探测未通过"} · ${testResult.latency_ms}ms${testResult.http_status ? ` · HTTP ${testResult.http_status}` : ""}${testResult.observed_service_tier ? ` · 档位 ${testResult.observed_service_tier}` : ""}`}
+              >
+                <span>{testResult.message}</span>
+              </Callout>
+            )}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap", fontSize: 13 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+              <span>启用该配置</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={enabled && setAsDefault}
+                disabled={!enabled}
+                onChange={e => setSetAsDefault(e.target.checked)}
+              />
+              <span>设为{scopeKind === "project" ? "本项目" : "全局"}默认配置</span>
+            </label>
+          </div>
+
+          {error && <ErrorNotice code={error} prefix="保存失败" />}
+        </div>
+
+        <div className="ch-modal-foot">
+          <button type="button" className="ch-btn" onClick={onClose} disabled={submitting}>取消</button>
+          <ActionButton type="submit" variant="primary" disabled={submitting}>
+            <span>{submitting ? "正在保存…" : isEdit ? "发布新修订" : "创建配置"}</span>
+          </ActionButton>
+        </div>
+      </form>
+    </div>
+  );
+}

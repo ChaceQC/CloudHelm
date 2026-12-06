@@ -95,12 +95,41 @@ class EngineeringRuntime:
     def read_workspace_code(self, spec, name, query):
         from modules.agent_runtime.code_reading import read_workspace_code
         from modules.agent_runtime.code_editing import prepare_workspace_edit
+        from modules.agent_runtime.compose_tools import inspect_workspace_tool
         from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
+        from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS
 
         if name == "workspace.diff":
             from .engineering_context import read_workspace_diff
 
             return read_workspace_diff(self, spec, query)
+        if name == "workspace.status":
+            from modules.agent_runtime.source_context import secret_context_path
+
+            with self.registry.admit(0) as storage:
+                service = WorkspaceFileService(storage.workspace_root, None, lambda _: spec)
+                try:
+                    status = service.status(spec.materialization_operation_id, getattr(query, "paths", ()))
+                finally:
+                    service.close()
+            if (query.expected_manifest_digest is not None
+                    and query.expected_manifest_digest != status.current_manifest_digest):
+                raise WorkspaceFileError("workspace_manifest_mismatch")
+            changes = [
+                item.model_dump(mode="json")
+                for item in status.changes
+                if not secret_context_path(item.path)
+            ]
+            return {
+                "binding": status.binding.model_dump(mode="json"),
+                "manifest_digest": status.current_manifest_digest,
+                "initial_manifest_digest": status.initial_manifest_digest,
+                "file_count": status.file_count,
+                "change_count": len(changes),
+                "changes": changes,
+                "changes_truncated": status.changes_truncated,
+                "unresolved_operations": status.unresolved_operations,
+            }
 
         with self.registry.admit(0) as storage:
             service = WorkspaceFileService(storage.workspace_root, None, lambda _: spec)
@@ -108,6 +137,8 @@ class EngineeringRuntime:
                 with service.open_read(spec.materialization_operation_id) as (files, binding):
                     if name in WORKSPACE_EDIT_SCHEMAS:
                         return prepare_workspace_edit(files, binding, name, query)
+                    if name in WORKSPACE_INSPECT_SCHEMAS:
+                        return inspect_workspace_tool(files, binding, name, query)
                     return read_workspace_code(files, binding, name, query)
             finally:
                 service.close()

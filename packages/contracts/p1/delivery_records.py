@@ -194,14 +194,17 @@ class DeploymentPreflight(Contract):
     grants_start_permission: Literal[False] = False
 
 
+DeploymentStatus = Literal[
+    "approval_pending", "awaiting_remote_agent", "execution_registered", "needs_reconciliation",
+    "failed_known", "succeeded", "closeout_pending", "closed_retained",
+]
+
+
 class DeploymentView(Contract):
     plan: DeliveryObject
     approval: DeploymentApproval | None
     operation_id: Identifier | None
-    status: Literal[
-        "approval_pending", "awaiting_remote_agent", "execution_registered", "needs_reconciliation",
-        "failed_known", "succeeded", "closeout_pending", "closed_retained",
-    ]
+    status: DeploymentStatus
     environment_revision: Revision
 
 

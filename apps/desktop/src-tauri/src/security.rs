@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r4";
+pub const API_SCHEMA: &str = "p1-hub-api-r6";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -56,37 +56,182 @@ pub fn import_credential() -> Result<String, String> {
     Ok(token.to_owned())
 }
 
-pub fn route_allowed(method: &str, route: &str) -> bool {
-    if route.len() > 4096 || route.contains(['?', '#', '\\']) { return false; }
+fn is_safe_segment(part: &str) -> bool {
+    !part.is_empty() && part.chars().count() <= 160 && !matches!(part, "." | "..")
+        && !part.chars().any(|c| c.is_control() || "/\\?#%".contains(c))
+}
+
+fn decode_route_parts(route: &str) -> Option<Vec<String>> {
+    if route.len() > 4096 || route.contains(['?', '#', '\\']) { return None; }
     let decoded: Result<Vec<_>, _> = route.split('/').map(|part|
         percent_encoding::percent_decode_str(part).decode_utf8().map(|v| v.into_owned())).collect();
-    let Ok(decoded) = decoded else { return false; };
+    let decoded = decoded.ok()?;
+    if decoded.iter().skip(1).any(|p| !is_safe_segment(p)) { return None; }
+    Some(decoded)
+}
+
+fn projects_page_route_allowed(route: &str) -> bool {
+    let Some(query) = route.strip_prefix("/api/projects?") else { return false; };
+    if route.len() > 512 || query.is_empty() || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_after, mut seen_limit) = (false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "after" if !seen_after => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_after = true;
+            }
+            "limit" if !seen_limit => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=100).contains(&limit) { return false; }
+                seen_limit = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn is_markdown_route(method: &str, route: &str) -> bool {
+    let Some(decoded) = decode_route_parts(route) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
-    if parts.iter().skip(1).any(|p| p.is_empty() || p.chars().count() > 160 || matches!(*p, "." | "..")
-        || p.chars().any(|c| c.is_control() || "/\\?#%".contains(c))) { return false; }
+    matches!((method, parts.as_slice()), ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]))
+}
+
+pub fn is_secret_route(method: &str, route: &str) -> bool {
+    let Some(decoded) = decode_route_parts(route) else { return false; };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    matches!(
+        (method, parts.as_slice()),
+        ("POST", ["", "api", "model-configs", "secrets" | "test"])
+            | ("POST", ["", "api", "projects", _, "model-configs", "secrets" | "test"])
+    )
+}
+
+pub fn route_allowed(method: &str, route: &str) -> bool {
+    if method == "GET" && route.starts_with("/api/projects?") {
+        return projects_page_route_allowed(route);
+    }
+    let Some(decoded) = decode_route_parts(route) else { return false; };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
     match (method, parts.as_slice()) {
-        ("GET", ["", "api", "auth", "me"] | ["", "api", "projects"]) => true,
+        ("GET", ["", "api", "auth", "me"] | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
         ("GET", ["", "api", "projects", _]) => true,
-        ("GET", ["", "api", "projects", _, "snapshot"]) => true,
+        ("GET", ["", "api", "projects", _, kind]) => matches!(*kind, "snapshot" | "merge-queue" | "model-configs"),
         ("GET", ["", "api", "tasks", _]) => true,
-        ("GET", ["", "api", "tasks", _, "agent-summary"]) => true,
-        ("GET", ["", "api", "tasks", _, "agent-runs", _]) => true,
-        ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind, "human-tests" | "human-test-options"),
-        ("GET", ["", "api", kind, _]) => matches!(*kind, "human-tests" | "preview-environments"),
-        ("GET", ["", "api", "tasks", _, "agent-diff", _]) => true,
+        ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
+            "agent-summary" | "rework" | "human-tests" | "human-test-options" | "completion-report"),
+        ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
+            "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates"),
+        ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
+        ("GET", ["", "api", kind, _]) => matches!(*kind,
+            "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "releases" | "environments" | "environment-configurations" | "source-imports"),
-        ("GET", ["", "api", "workspaces", _, "operations", _]) => true,
+        ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
-        ("GET", ["", "api", "tasks", _, "builds", _]) => true,
+        ("POST", ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "tasks" | "reference-tasks" | "releases" | "environments"),
-        ("POST", ["", "api", "tasks", _, action]) => matches!(*action, "start" | "cancel" | "reconcile" | "agent-runs" | "human-tests"),
+            "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"),
+        ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
+        ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
+            "start" | "cancel" | "reconcile" | "complete" | "agent-runs" | "review-runs"
+            | "verification-runs" | "human-tests" | "merge-queue" | "verification-selection"
+            | "candidates" | "builds"),
+        ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
+        ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
+        ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
+        ("POST", ["", "api", "workspaces", _, action]) => matches!(*action,
+            "handoffs" | "files" | "materialize" | "candidates" | "development-environments"),
+        ("POST", ["", "api", "workspaces", _, "handoffs", _, "confirm-input"]) => true,
+        ("POST", ["", "api", "development-environments", _, action]) => matches!(*action,
+            "suspend" | "resume" | "reset-data" | "dispose"),
+        ("POST", ["", "api", "merge-queue", _, action]) => matches!(*action, "review" | "advance"),
         ("POST", ["", "api", "human-tests", _, action]) => matches!(*action,
             "ready" | "conclusion" | "activity" | "renew" | "yield" | "cancel"),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
             matches!(*action, "configurations" | "deployment-plans"),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_markdown_route, is_secret_route, route_allowed};
+
+    #[test]
+    fn allows_p3_routes_and_rejects_traversal_or_unknown() {
+        for (method, route) in [
+            ("GET", "/api/model-configs"),
+            ("POST", "/api/model-configs"),
+            ("POST", "/api/model-configs/default"),
+            ("GET", "/api/projects/p1/model-configs"),
+            ("POST", "/api/projects/p1/model-configs"),
+            ("POST", "/api/projects/p1/model-configs/default"),
+            ("GET", "/api/projects/p1/merge-queue"),
+            ("GET", "/api/merge-queue/merge-entry-1"),
+            ("POST", "/api/tasks/t1/merge-queue"),
+            ("POST", "/api/merge-queue/merge-entry-1/review"),
+            ("POST", "/api/merge-queue/merge-entry-1/advance"),
+            ("GET", "/api/tasks/t1/verifications/rep-1"),
+            ("GET", "/api/tasks/t1/verifications/rep-1/markdown"),
+            ("POST", "/api/tasks/t1/verification-selection"),
+            ("GET", "/api/tasks/t1/candidates/fixed-candidate-1"),
+            ("POST", "/api/tasks/t1/work-items/accept"),
+            ("POST", "/api/tasks/t1/complete"),
+            ("GET", "/api/tasks/t1/completion-report"),
+            ("POST", "/api/projects/p1/releases"),
+            ("POST", "/api/projects/p1/environments"),
+            ("POST", "/api/projects/p1/environments/b1/configurations"),
+            ("POST", "/api/projects/p1/environments/b1/deployment-plans"),
+            ("POST", "/api/tasks/t1/review-runs"),
+            ("POST", "/api/tasks/t1/verification-runs"),
+            ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
+            ("GET", "/api/tasks/t1/rework"),
+            ("POST", "/api/tasks/t1/rework/receive"),
+            ("POST", "/api/tasks/t1/rework/resolve"),
+            ("GET", "/api/workspaces/ws-1"),
+            ("POST", "/api/workspaces/ws-1/handoffs"),
+            ("GET", "/api/workspaces/ws-1/handoffs/ho-1"),
+            ("POST", "/api/workspaces/ws-1/handoffs/ho-1/confirm-input"),
+            ("POST", "/api/workspaces/ws-1/files"),
+            ("POST", "/api/workspaces/ws-1/development-environments"),
+            ("GET", "/api/development-environments/dev-1"),
+            ("POST", "/api/development-environments/dev-1/suspend"),
+            ("POST", "/api/development-environments/dev-1/resume"),
+            ("POST", "/api/development-environments/dev-1/reset-data"),
+            ("POST", "/api/development-environments/dev-1/dispose"),
+        ] {
+            assert!(route_allowed(method, route), "expected allowed: {method} {route}");
+        }
+        assert!(is_secret_route("POST", "/api/model-configs/secrets"));
+        assert!(is_secret_route("POST", "/api/model-configs/test"));
+        assert!(is_secret_route("POST", "/api/projects/p1/model-configs/secrets"));
+        assert!(is_secret_route("POST", "/api/projects/p1/model-configs/test"));
+        assert!(!is_secret_route("GET", "/api/model-configs/secrets"));
+        assert!(!is_secret_route("POST", "/api/projects/../model-configs/secrets"));
+        assert!(!route_allowed("POST", "/api/model-configs/secrets"));
+        assert!(!route_allowed("POST", "/api/model-configs/test"));
+        assert!(!route_allowed("POST", "/api/projects/p1/model-configs/secrets"));
+        assert!(!route_allowed("POST", "/api/projects/p1/model-configs/test"));
+        assert!(is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1/markdown"));
+        assert!(!is_markdown_route("POST", "/api/tasks/t1/verifications/rep-1/markdown"));
+        assert!(!is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1"));
+        assert!(!route_allowed("GET", "/api/tasks/t1/verifications/../other/markdown"));
+        assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/preflight"));
+        assert!(!route_allowed("DELETE", "/api/tasks/t1"));
+        assert!(route_allowed("GET", "/api/projects?after=proj-050&limit=50"));
+        assert!(route_allowed("GET", "/api/projects?after=proj-050"));
+        assert!(route_allowed("GET", "/api/projects?limit=100"));
+        assert!(!route_allowed("GET", "/api/projects?"));
+        assert!(!route_allowed("GET", "/api/projects?limit=0"));
+        assert!(!route_allowed("GET", "/api/projects?limit=101"));
+        assert!(!route_allowed("GET", "/api/projects?after=p1&after=p2"));
+        assert!(!route_allowed("GET", "/api/projects?after=..&limit=10"));
+        assert!(!route_allowed("GET", "/api/projects?foo=bar"));
+        assert!(!route_allowed("GET", "/api/tasks/t1?after=x"));
     }
 }

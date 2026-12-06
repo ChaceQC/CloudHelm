@@ -17,7 +17,9 @@ from packages.contracts.p2.task_agent import (
 )
 from packages.contracts.p2.tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION
 from .billing_tables import agent_model_request_results
+from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits
+from .source_context import safe_context_text
 from .tables import agent_model_requests, agent_runs, agent_sessions
 from .work_item_capabilities import project_work_items_capabilities_in_uow
 
@@ -32,7 +34,9 @@ def _amount(value: Decimal) -> str:
     return canonical_decimal(format(value, "f"))
 
 
-def _read_sessions(connection: Connection, task_id: str) -> tuple[tuple[TaskAgentSessionSummary, ...], bool]:
+def _read_sessions(
+    connection: Connection, task_id: str, project_id: str,
+) -> tuple[tuple[TaskAgentSessionSummary, ...], bool]:
     session = agent_sessions.c
     rows = connection.execute(select(session.session_id, session.version, session.state).where(
         session.task_id == task_id,
@@ -52,7 +56,13 @@ def _read_sessions(connection: Connection, task_id: str) -> tuple[tuple[TaskAgen
         func.coalesce(policy["tool_protocol_revision"].astext, DISPATCH_TOOL_PROTOCOL_REVISION)
         .label("tool_protocol_revision"),
         run.result_json["turn"]["reason_code"].astext.label("reason_code"),
+        run.result_json["handoff"]["summary"].astext.label("handoff_summary"),
         func.coalesce(policy["role"].astext, "developer").label("role"),
+        policy["model_config_id"].astext.label("model_config_id"),
+        policy["model_config_revision"].astext.label("model_config_revision"),
+        policy["model_name"].astext.label("model_name"),
+        policy["reasoning_effort"].astext.label("reasoning_effort"),
+        policy["service_tier"].astext.label("service_tier"),
         policy["max_duration_seconds"].as_integer().label("max_duration_seconds"),
         policy["max_output_tokens"].as_integer().label("max_output_tokens"),
         policy["per_request_cost_upper_bound"].astext.label("per_request_cost_upper_bound"),
@@ -64,24 +74,58 @@ def _read_sessions(connection: Connection, task_id: str) -> tuple[tuple[TaskAgen
     ).order_by(recent.c.created_at.desc(), recent.c.run_id.desc())).mappings():
         by_session[row["session_id"]].append(row)
 
+    binding_cache: dict[tuple[str, str, str], tuple[str, str, str | None]] = {}
+
+    def _model_meta(row: Mapping[str, Any]) -> tuple[str, str, str | None]:
+        key = (row["model_config_id"], row["model_config_revision"], row["model_name"])
+        if key not in binding_cache:
+            binding = load_binding_for_policy(
+                connection,
+                {"model_config_id": key[0], "model_config_revision": key[1], "model_name": key[2]},
+                project_id=project_id,
+            )
+            pricing = binding.model.pricing
+            currency = pricing.currency if pricing.basis in {"custom", "official_snapshot"} else None
+            binding_cache[key] = (binding.api_protocol, pricing.basis, currency)
+        return binding_cache[key]
+
     sessions = []
     for session_row in rows:
         run_rows = by_session[session_row["session_id"]]
         truncated |= len(run_rows) > _RUN_LIMIT
         latest = run_rows[0] if run_rows else None
+        if latest is not None:
+            api_protocol, pricing_basis, pricing_currency = _model_meta(latest)
+            policy_summary = TaskAgentPolicySummary(
+                role=latest["role"],
+                model_config_id=latest["model_config_id"],
+                model_config_revision=latest["model_config_revision"],
+                model_name=latest["model_name"],
+                api_protocol=api_protocol,
+                pricing_basis=pricing_basis,
+                pricing_currency=pricing_currency,
+                reasoning_effort=latest["reasoning_effort"],
+                service_tier=latest["service_tier"],
+                max_duration_seconds=latest["max_duration_seconds"],
+                max_output_tokens=latest["max_output_tokens"],
+                per_request_cost_upper_bound=_amount(Decimal(latest["per_request_cost_upper_bound"])),
+            )
+        else:
+            policy_summary = None
         sessions.append(TaskAgentSessionSummary(
             session_id=session_row["session_id"], version=session_row["version"], state=session_row["state"],
             work_item_id=latest["work_item_id"] if latest is not None else None,
-            policy=TaskAgentPolicySummary(
-                role=latest["role"], max_duration_seconds=latest["max_duration_seconds"],
-                max_output_tokens=latest["max_output_tokens"],
-                per_request_cost_upper_bound=_amount(Decimal(latest["per_request_cost_upper_bound"])),
-            ) if latest is not None else None,
+            policy=policy_summary,
             runs=tuple(TaskAgentRunSummary(
                 run_id=row["run_id"], work_item_id=row["work_item_id"], work_item_revision=row["work_item_revision"],
                 state=row["state"], request_count=row["request_count"], reserved_cost=format(row["reserved_cost"], "f"),
                 created_at=row["created_at"], started_at=row["started_at"], deadline_at=row["deadline_at"],
                 tool_protocol_revision=row["tool_protocol_revision"], reason_code=row["reason_code"],
+                handoff_summary=(
+                    safe_context_text(row["handoff_summary"])[:240]
+                    if isinstance(row["handoff_summary"], str) and row["handoff_summary"]
+                    else None
+                ),
             ) for row in run_rows[:_RUN_LIMIT]),
         ))
     return tuple(sessions), truncated
@@ -124,7 +168,7 @@ def query_agent_summary_in_uow(
     capabilities = project_work_items_capabilities_in_uow(uow, actor, task, items,
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
         preview_installation=preview_installation)
-    sessions, sessions_truncated = _read_sessions(connection, task_id)
+    sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
     waits = connection.execute(select(
         wait.wait_condition_id, wait.from_run_id, wait.tool_call_id, wait.operation_id, condition.state,

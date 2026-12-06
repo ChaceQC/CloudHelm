@@ -10,9 +10,10 @@ from database.readiness import assert_runtime_ready
 from database.settings import DatabaseSettings, load_database_settings
 from database.uow import UnitOfWork
 from modules.projects.commands import ProjectApplication
-from modules.agent_runtime.provider import configured_model_name
+from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.task_entry import TaskAgentApplication
 from modules.agent_runtime.task_files import read_task_workspace_diff
+from modules.collaboration.rework import ReworkApplication
 from modules.execution.application import ResourceApplication
 from modules.integration.candidates import FixedCandidateApplication
 from modules.integration.verification import VerificationApplication
@@ -59,7 +60,9 @@ class ApiRuntime:
     verification_impacts: VerificationImpactApplication
     handoffs: WorkspaceHandoffApplication
     merges: MergeQueueApplication
+    rework: ReworkApplication
     agents: TaskAgentApplication
+    model_configs: ModelConfigApplication
     previews: PreviewAccessApplication
     preview_environments: PreviewEnvironmentApplication
     human_tests: object
@@ -145,11 +148,12 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
                 enqueue_operation=engineering_enqueuer(client, "workspace")),
             merges=MergeQueueApplication(pools.normal, pools.control,
                 enqueue_operation=engineering_enqueuer(client, "integration")),
+            rework=ReworkApplication(pools.normal),
             agents=TaskAgentApplication(pools.normal, pools.control, client,
                 diff_reader=lambda spec: read_task_workspace_diff(pools.control, spec),
                 engineering_registration=engineering_registry.load_registration(),
-                preview_installation=preview_environments.installation,
-                model_name=configured_model_name()),
+                preview_installation=preview_environments.installation),
+            model_configs=ModelConfigApplication(pools.normal, pools.control),
             previews=previews, preview_environments=preview_environments,
             human_tests=human_test_application(pools.normal, pools.control, preview_environments),
         )

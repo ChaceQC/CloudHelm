@@ -1,0 +1,320 @@
+import { shortenId } from "../lib/format";
+import { explainCode } from "../lib/status";
+import { kindNames } from "../ObjectPanel";
+import type { DeliveryObject, Task } from "../types";
+import type { Hub } from "../useHub";
+import { IconPackage, IconPlan, IconPlus, IconSearch, IconTasks } from "./Icons";
+import { ActionButton, EmptyState, StatusBadge } from "./Primitives";
+
+export type TaskFilter = "all" | "active" | "blocked" | "draft" | "done";
+export type PlanFilter = "all" | "pending" | "approved";
+export type ObjectFilter = "all" | "release" | "configuration" | "environment";
+
+export function TaskListPane({
+  hub,
+  allCount,
+  blockedCount,
+  tasks,
+  selectedId,
+  search,
+  filter,
+  onSearch,
+  onFilter,
+  onSelect,
+  onCreate,
+}: {
+  hub: Hub;
+  allCount: number;
+  blockedCount: number;
+  tasks: Task[];
+  selectedId?: string;
+  search: string;
+  filter: TaskFilter;
+  onSearch: (val: string) => void;
+  onFilter: (val: TaskFilter) => void;
+  onSelect: (id: string) => void;
+  onCreate: () => void;
+}) {
+  return (
+    <section className="ch-list-pane" aria-label="任务列表">
+      <div className="ch-list-header">
+        <div className="ch-list-title-row">
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <h1 className="ch-list-title">任务</h1>
+            <span className="ch-list-count">{tasks.length}/{allCount}</span>
+          </div>
+          <ActionButton
+            variant="primary"
+            size="sm"
+            disabled={!hub.can("task.command")}
+            disabledReason={hub.whyCannot("task.command")}
+            onClick={onCreate}
+          >
+            <IconPlus size={13} />
+            <span>提交任务</span>
+          </ActionButton>
+        </div>
+
+        <div className="ch-search-box">
+          <IconSearch size={13} />
+          <input
+            className="ch-search-input"
+            aria-label="搜索任务"
+            value={search}
+            onChange={e => onSearch(e.target.value)}
+            placeholder="搜索标题或 Task ID…"
+          />
+        </div>
+
+        <div className="ch-filter-chips" role="group" aria-label="按任务状态筛选">
+          {([
+            ["all", `全部 ${allCount}`],
+            ["active", "进行中"],
+            ["blocked", `阻塞 ${blockedCount}`],
+            ["draft", "草稿"],
+            ["done", "已结束"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`ch-filter-chip ${filter === key ? "active" : ""}`}
+              onClick={() => onFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ch-list-scroll">
+        {tasks.map(task => (
+          <button
+            type="button"
+            key={task.task_id}
+            className={`ch-list-row ${selectedId === task.task_id ? "selected" : ""}`}
+            onClick={() => onSelect(task.task_id)}
+          >
+            <div className="ch-row-top">
+              <span className="ch-row-title">{task.declaration.title}</span>
+              <StatusBadge value={task.state} />
+            </div>
+            <div className="ch-row-meta">
+              <span className="ch-row-sub ch-mono">{shortenId(task.task_id, 10, 5)}</span>
+              <span className="ch-tabular">v{task.version} · r{task.input_validity_revision}</span>
+            </div>
+            {task.blockers.length > 0 && (
+              <div className="ch-row-meta" style={{ color: "var(--warn-fg)" }}>
+                <span className="ch-row-sub">
+                  阻塞 ({task.blockers.length})：{explainCode(task.blockers[0].code).title}
+                </span>
+              </div>
+            )}
+          </button>
+        ))}
+        {tasks.length === 0 && (
+          <EmptyState
+            icon={<IconTasks size={18} />}
+            title={allCount === 0 ? "暂无任务" : "无匹配任务"}
+            description={allCount === 0 ? "点击上方「提交任务」创建新任务。" : "尝试切换状态筛选或清空搜索关键词。"}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function PlanListPane({
+  hub,
+  allCount,
+  pendingCount,
+  plans,
+  selectedId,
+  search,
+  filter,
+  onSearch,
+  onFilter,
+  onSelect,
+  onCreate,
+}: {
+  hub: Hub;
+  allCount: number;
+  pendingCount: number;
+  plans: DeliveryObject[];
+  selectedId?: string;
+  search: string;
+  filter: PlanFilter;
+  onSearch: (val: string) => void;
+  onFilter: (val: PlanFilter) => void;
+  onSelect: (id: string) => void;
+  onCreate: () => void;
+}) {
+  return (
+    <section className="ch-list-pane" aria-label="部署计划列表">
+      <div className="ch-list-header">
+        <div className="ch-list-title-row">
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <h1 className="ch-list-title">部署批准</h1>
+            <span className="ch-list-count">{plans.length}/{allCount}</span>
+          </div>
+          <ActionButton
+            variant="primary"
+            size="sm"
+            disabled={!hub.can("project.manage")}
+            disabledReason={hub.whyCannot("project.manage")}
+            onClick={onCreate}
+          >
+            <IconPlus size={13} />
+            <span>新建计划</span>
+          </ActionButton>
+        </div>
+        <div className="ch-search-box">
+          <IconSearch size={13} />
+          <input
+            className="ch-search-input"
+            aria-label="搜索部署计划"
+            value={search}
+            onChange={e => onSearch(e.target.value)}
+            placeholder="搜索目标或 Plan ID…"
+          />
+        </div>
+        <div className="ch-filter-chips">
+          {([
+            ["all", `全部 ${allCount}`],
+            ["pending", `待批准 ${pendingCount}`],
+            ["approved", "已批准"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`ch-filter-chip ${filter === key ? "active" : ""}`}
+              onClick={() => onFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ch-list-scroll">
+        {plans.map(plan => (
+          <button
+            type="button"
+            key={plan.object_id}
+            className={`ch-list-row ${selectedId === plan.object_id ? "selected" : ""}`}
+            onClick={() => onSelect(plan.object_id)}
+          >
+            <div className="ch-row-top">
+              <span className="ch-row-title">{plan.target_id ?? "未指定目标"}</span>
+              <StatusBadge value={plan.status ?? (plan.approved ? "awaiting_remote_agent" : "approval_pending")} />
+            </div>
+            <div className="ch-row-meta">
+              <span className="ch-mono">{shortenId(plan.object_id, 12, 6)}</span>
+              <span>r{plan.revision}</span>
+            </div>
+            {plan.operation_id && (
+              <div className="ch-row-meta">
+                <span className="ch-mono">Op: {shortenId(plan.operation_id, 10, 5)}</span>
+              </div>
+            )}
+          </button>
+        ))}
+        {plans.length === 0 && <EmptyState icon={<IconPlan size={18} />} title="暂无部署计划" />}
+      </div>
+    </section>
+  );
+}
+
+export function ObjectListPane({
+  hub,
+  allCount,
+  objects,
+  selectedId,
+  search,
+  filter,
+  onSearch,
+  onFilter,
+  onSelect,
+  onCreate,
+}: {
+  hub: Hub;
+  allCount: number;
+  objects: DeliveryObject[];
+  selectedId?: string;
+  search: string;
+  filter: ObjectFilter;
+  onSearch: (val: string) => void;
+  onFilter: (val: ObjectFilter) => void;
+  onSelect: (id: string) => void;
+  onCreate: () => void;
+}) {
+  return (
+    <section className="ch-list-pane" aria-label="交付对象列表">
+      <div className="ch-list-header">
+        <div className="ch-list-title-row">
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <h1 className="ch-list-title">交付对象</h1>
+            <span className="ch-list-count">{objects.length}/{allCount}</span>
+          </div>
+          <ActionButton
+            variant="primary"
+            size="sm"
+            disabled={!hub.can("project.manage")}
+            disabledReason={hub.whyCannot("project.manage")}
+            onClick={onCreate}
+          >
+            <IconPlus size={13} />
+            <span>新建对象</span>
+          </ActionButton>
+        </div>
+        <div className="ch-search-box">
+          <IconSearch size={13} />
+          <input
+            className="ch-search-input"
+            aria-label="搜索交付对象"
+            value={search}
+            onChange={e => onSearch(e.target.value)}
+            placeholder="搜索对象 ID 或目标…"
+          />
+        </div>
+        <div className="ch-filter-chips">
+          {([
+            ["all", "全部"],
+            ["release", "Release"],
+            ["configuration", "配置修订"],
+            ["environment", "环境"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`ch-filter-chip ${filter === key ? "active" : ""}`}
+              onClick={() => onFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ch-list-scroll">
+        {objects.map(obj => (
+          <button
+            type="button"
+            key={obj.object_id}
+            className={`ch-list-row ${selectedId === obj.object_id ? "selected" : ""}`}
+            onClick={() => onSelect(obj.object_id)}
+          >
+            <div className="ch-row-top">
+              <span className="ch-row-title">{kindNames[obj.kind]}</span>
+              <span className="ch-muted ch-tabular">r{obj.revision}</span>
+            </div>
+            <div className="ch-row-meta">
+              <span className="ch-mono">{shortenId(obj.object_id, 12, 6)}</span>
+              {obj.target_id && <span>{obj.target_id}</span>}
+            </div>
+          </button>
+        ))}
+        {objects.length === 0 && <EmptyState icon={<IconPackage size={18} />} title="暂无交付对象" />}
+      </div>
+    </section>
+  );
+}

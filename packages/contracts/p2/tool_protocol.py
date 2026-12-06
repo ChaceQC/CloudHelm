@@ -4,13 +4,51 @@ from dataclasses import dataclass
 from typing import Literal
 
 from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p2.workspace_edits import WorkspaceCreateFile
-from packages.contracts.p2.workspace_tools import WorkspaceReadFile
+from packages.contracts.p2.review_agent import CandidateDiff, ReviewEvidence
+from packages.contracts.p2.verification_agent import (
+    CandidateListDirectory,
+    CandidateReadFile,
+    VerificationFinalize,
+    VerificationQuery,
+    VerificationRunPhase,
+)
+from packages.contracts.p2.workspace_builds import BuildRequest, BuildResult, WorkspaceSubmitCandidate
+from packages.contracts.p2.workspace_checks import WorkspaceCheck
+from packages.contracts.p2.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
+from packages.contracts.p2.workspace_environment import (
+    WorkspaceControlEnvironment,
+    WorkspaceEnvironmentLogs,
+    WorkspaceEnvironmentStatus,
+    WorkspacePrepareEnvironment,
+)
+from packages.contracts.p2.workspace_sandbox import (
+    ComposeValidate,
+    SandboxExec,
+    WorkspaceDependencyPlan,
+    WorkspaceHttpProbe,
+    WorkspaceRunLint,
+    WorkspaceRunTest,
+)
+from packages.contracts.p2.workspace_tools import (
+    WorkspaceDiff,
+    WorkspaceListDirectory,
+    WorkspaceReadFile,
+    WorkspaceRepoMap,
+    WorkspaceSearch,
+    WorkspaceStatusQuery,
+)
 
 
 DISPATCH_TOOL_PROTOCOL_REVISION = "dispatch-r1"
 NAMED_TOOL_PROTOCOL_REVISION = "named-r1"
 NAMED_WRITE_TOOL_PROTOCOL_REVISION = "named-r2"
+NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r3"
+NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
+NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
+
+
+class TaskReadRequest(Contract):
+    """Read current Task and WorkItem goal, workspace ID and human handoff summary."""
 
 
 class WorkspaceOperationSubmit(Contract):
@@ -28,7 +66,7 @@ class NamedToolDeclaration:
     action: str
     model_name: str
     parameters: type[Contract]
-    role: Literal["developer"]
+    role: Literal["developer", "reviewer", "verifier"]
     read_only: bool
     description: str | None = None
 
@@ -39,7 +77,93 @@ NAMED_WORKSPACE_READ_FILE = NamedToolDeclaration(
     parameters=WorkspaceReadFile,
     role="developer",
     read_only=True,
+    description="Read a bounded UTF-8 line range from one workspace file.",
 )
+
+NAMED_FULL_DEVELOPER_TOOLS: tuple[NamedToolDeclaration, ...] = (
+    NamedToolDeclaration("task.read", "task_read", TaskReadRequest, role="developer", read_only=True,
+                         description="Read the current Task state, work item goal, workspace ID and human changes."),
+    NamedToolDeclaration("submit_operation", "submit_operation", WorkspaceOperationSubmit, role="developer", read_only=False,
+                         description="Materialize the workspace from the registered Git base commit."),
+    NamedToolDeclaration("query_operation", "query_operation", OperationLookup, role="developer", read_only=True,
+                         description="Check the status and any confirmed result of an existing operation."),
+    NamedToolDeclaration("await_operation", "await_operation", OperationLookup, role="developer", read_only=False,
+                         description="Wait for a confirmed result when an existing operation blocks the next step."),
+    NamedToolDeclaration("workspace.list_directory", "workspace_list_directory", WorkspaceListDirectory, role="developer", read_only=True,
+                         description="List direct children of a workspace directory."),
+    NAMED_WORKSPACE_READ_FILE,
+    NamedToolDeclaration("workspace.search", "workspace_search", WorkspaceSearch, role="developer", read_only=True,
+                         description="Search workspace text by literal or bounded regex, optionally filtered by glob or case_sensitive."),
+    NamedToolDeclaration("workspace.status", "workspace_status", WorkspaceStatusQuery, role="developer", read_only=True,
+                         description="List workspace files added, modified or deleted relative to the materialized base commit."),
+    NamedToolDeclaration("workspace.diff", "workspace_diff", WorkspaceDiff, role="developer", read_only=True,
+                         description="View a unified diff of one workspace file against the materialized base commit."),
+    NamedToolDeclaration("workspace.repo_map", "workspace_repo_map", WorkspaceRepoMap, role="developer", read_only=True,
+                         description="Inspect a bounded repository symbol map (Python AST & TS/JS exports) with file digests."),
+    NamedToolDeclaration("workspace.create_file", "workspace_create_file", WorkspaceCreateFile, role="developer", read_only=False,
+                         description="Create one new UTF-8 file; set create_parents=true to safely create missing parent directories."),
+    NamedToolDeclaration("workspace.apply_patch", "workspace_apply_patch", WorkspaceApplyPatch, role="developer", read_only=False,
+                         description="Apply one or up to 16 sequential unique literal replacements atomically to one file."),
+    NamedToolDeclaration("workspace.delete_file", "workspace_delete_file", WorkspaceDeleteFile, role="developer", read_only=False,
+                         description="Delete one existing workspace file matching its exact digest."),
+    NamedToolDeclaration("workspace.prepare_environment", "workspace_prepare_environment", WorkspacePrepareEnvironment, role="developer", read_only=False,
+                         description="Prepare the isolated development sandbox environment for this workspace."),
+    NamedToolDeclaration("workspace.control_environment", "workspace_control_environment", WorkspaceControlEnvironment, role="developer", read_only=False,
+                         description="Suspend, resume or dispose the workspace development environment."),
+    NamedToolDeclaration("workspace.environment_status", "workspace_environment_status", WorkspaceEnvironmentStatus, role="developer", read_only=True,
+                         description="Read the current development environment status and revisions."),
+    NamedToolDeclaration("workspace.environment_logs", "workspace_environment_logs", WorkspaceEnvironmentLogs, role="developer", read_only=True,
+                         description="Read bounded, redacted logs from a declared development container service."),
+    NamedToolDeclaration("workspace.check", "workspace_check", WorkspaceCheck, role="developer", read_only=True,
+                         description="Run a fixed read-only backend syntax or HTTP check inside the ready sandbox."),
+    NamedToolDeclaration("workspace.run_test", "workspace_run_test", WorkspaceRunTest, role="developer", read_only=False,
+                         description="Run a project-declared test suite (e.g. unittest/pytest/vitest) inside the isolated sandbox container."),
+    NamedToolDeclaration("workspace.run_lint", "workspace_run_lint", WorkspaceRunLint, role="developer", read_only=False,
+                         description="Run a project-declared static check / lint target inside the isolated sandbox container."),
+    NamedToolDeclaration("workspace.http_probe", "workspace_http_probe", WorkspaceHttpProbe, role="developer", read_only=False,
+                         description="Send a bounded HTTP probe request to a declared service inside the isolated sandbox."),
+    NamedToolDeclaration("sandbox.exec", "sandbox_exec", SandboxExec, role="developer", read_only=False,
+                         description="Execute one allowlisted argv command directly inside the isolated development container (never host shell)."),
+    NamedToolDeclaration("compose.validate", "compose_validate", ComposeValidate, role="developer", read_only=True,
+                         description="Validate a Compose file or draft against CloudHelm's safe subset and return fix suggestions."),
+    NamedToolDeclaration("workspace.dependency_plan", "workspace_dependency_plan", WorkspaceDependencyPlan, role="developer", read_only=True,
+                         description="Inspect declared dependency manifests/lockfiles for controlled offline cache updates."),
+    NamedToolDeclaration("workspace.submit_candidate", "workspace_submit_candidate", WorkspaceSubmitCandidate, role="developer", read_only=False,
+                         description="Freeze the current workspace snapshot into an immutable candidate."),
+    NamedToolDeclaration("build.request", "build_request", BuildRequest, role="developer", read_only=False,
+                         description="Request an immutable container build for a frozen candidate."),
+    NamedToolDeclaration("build.result", "build_result", BuildResult, role="developer", read_only=True,
+                         description="Inspect the status, artifacts and bounded diagnostics of a build operation."),
+)
+
+NAMED_REVIEW_TOOLS: tuple[NamedToolDeclaration, ...] = (
+    NamedToolDeclaration("task.read", "task_read", TaskReadRequest, role="reviewer", read_only=True,
+                         description="Read current Task state and work item goal."),
+    NamedToolDeclaration("candidate.list_directory", "candidate_list_directory", CandidateListDirectory, role="reviewer", read_only=True,
+                         description="List direct children of a fixed candidate directory."),
+    NamedToolDeclaration("candidate.read_file", "candidate_read_file", CandidateReadFile, role="reviewer", read_only=True,
+                         description="Read a bounded UTF-8 range from a fixed candidate file."),
+    NamedToolDeclaration("candidate.diff", "candidate_diff", CandidateDiff, role="reviewer", read_only=True,
+                         description="View paginated diffs of the fixed candidate against its parent commit."),
+    NamedToolDeclaration("review.evidence", "review_evidence", ReviewEvidence, role="reviewer", read_only=True,
+                         description="Read server-bound build and verification evidence references for the fixed candidate."),
+)
+
+NAMED_VERIFY_TOOLS: tuple[NamedToolDeclaration, ...] = (
+    NamedToolDeclaration("task.read", "task_read", TaskReadRequest, role="verifier", read_only=True,
+                         description="Read current Task state and work item goal."),
+    NamedToolDeclaration("candidate.list_directory", "candidate_list_directory", CandidateListDirectory, role="verifier", read_only=True,
+                         description="List direct children of a fixed candidate directory."),
+    NamedToolDeclaration("candidate.read_file", "candidate_read_file", CandidateReadFile, role="verifier", read_only=True,
+                         description="Read a bounded UTF-8 range from a fixed candidate file."),
+    NamedToolDeclaration("verification.run_phase", "verification_run_phase", VerificationRunPhase, role="verifier", read_only=False,
+                         description="Execute the server-prepared formal verification phase on the fixed candidate."),
+    NamedToolDeclaration("verification.finalize", "verification_finalize", VerificationFinalize, role="verifier", read_only=False,
+                         description="Finalize the recorded phases into an immutable verification report."),
+    NamedToolDeclaration("verification.result", "verification_result", VerificationQuery, role="verifier", read_only=True,
+                         description="Query an existing verification report for this candidate and round."),
+)
+
 NAMED_TOOL_PROTOCOLS = {
     NAMED_TOOL_PROTOCOL_REVISION: (NAMED_WORKSPACE_READ_FILE,),
     NAMED_WRITE_TOOL_PROTOCOL_REVISION: (
@@ -55,6 +179,9 @@ NAMED_TOOL_PROTOCOLS = {
                              role="developer", read_only=False,
                              description="Wait for a confirmed result when an existing operation blocks the next step."),
     ),
+    NAMED_FULL_TOOL_PROTOCOL_REVISION: NAMED_FULL_DEVELOPER_TOOLS,
+    NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
+    NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,
 }
 
 # Also recognizes the await_operation call in B01's fixed named-r1 history.

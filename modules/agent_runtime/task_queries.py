@@ -2,11 +2,12 @@
 
 from hashlib import sha256
 
-from pydantic_ai.messages import ModelMessagesTypeAdapter, RetryPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
 from packages.contracts.p2.tool_protocol import (
     DISPATCH_TOOL_PROTOCOL_REVISION, NAMED_TOOL_ACTIONS, NAMED_TOOL_PROTOCOLS,
 )
+from .compaction import COMPACTION_MARKER
 
 
 _EMPTY_HISTORY = "sha256:" + sha256(b"[]").hexdigest()
@@ -29,9 +30,18 @@ def _tool_history_messages(session_id, boundaries, histories):
     start, end = boundaries
     previous = [] if start == _EMPTY_HISTORY else histories.get((session_id, start))
     history = histories.get((session_id, end))
-    if previous is None or history is None or history[:len(previous)] != previous:
+    if previous is None or history is None:
         return [], 0, True
-    return ModelMessagesTypeAdapter.validate_python(history), len(previous), False
+    if history[:len(previous)] == previous:
+        return ModelMessagesTypeAdapter.validate_python(history), len(previous), False
+    # Handle controlled epoch compaction where older turns were folded into a leading checkpoint.
+    parsed = ModelMessagesTypeAdapter.validate_python(history)
+    if (parsed and hasattr(parsed[0], "parts") and parsed[0].parts
+            and isinstance(parsed[0].parts[0], UserPromptPart)
+            and isinstance(parsed[0].parts[0].content, str)
+            and COMPACTION_MARKER in parsed[0].parts[0].content):
+        return parsed, 1, True
+    return [], 0, True
 
 
 def _tool_call_events(run_id, messages, previous_count, permitted, continuation_wait, *, dispatch=False):
