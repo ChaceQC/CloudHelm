@@ -81,8 +81,10 @@ type TaskAgentFeeSummary = {
   "scope": "listed_runs";
   "currency": "USD" | "CNY";
   "known_calculated_cost": string | null;
+  "known_billed_cost"?: string | null;
   "unknown_request_count": number;
   "unknown_reserved_cost": string;
+  "effective_budget_cost"?: string;
 };
 
 type EngineeringRef = {

@@ -1,8 +1,8 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：123
+> 计划修订：124
 > 建立日期：2026-10-13（Asia/Shanghai）
-> 修订日期：2026-12-03（Asia/Shanghai）
+> 修订日期：2026-12-07（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前入口是 G01f；普通部署计时采用 [D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)的新规则，D04c 独立 Runner 另行验证。
 > 计划性质：完整产品 P0～P6 的实施分解；开放工作包以当前入口为准，实际执行结果在进度和验收资产记录。
 
@@ -247,6 +247,25 @@ G01a 的实测结论见 [G01a 定向记录](docs/acceptance/g01a.md)。按[架�
 | G01e 合入与完成 | 有权人类针对当前尝试和正式报告作出批准后，队列复核并合入；核对必需项与在途写入，完成并以原命令重投核对报告。 |
 | G01f 普通部署计时修订 | 经项目所有者明确决定，Hub 与 Remote Agent 改用 Linux 单调计时和当前在线样本，移除逐台硬件证明门槛及旧格式实现。同步时间域契约和同版切换说明；定向核对默认入口、过期、超窗及旧许可拒绝。增量投入待估。 |
 | G01f 独立交付 | 以新绑定、独立存储和已批准的准确部署计划，在可用目标核对迁移、服务更新和健康窗口；缺目标或许可时单独列明支持限制。 |
+
+#### G01f 配套修复：Git 导入、SSH 初装与独立交付
+
+本轮依据 [D02 操作结果与核对](docs/design/02-execution-recovery.md#3-状态与结果)、[D04 §9.1、§9.5](docs/design/04-release-deployment.md#91-首批交付项目迁移模式与结果查询契约)及 [D05 凭据边界](docs/design/05-security-sync-operations.md#3-凭据版本与秘密材料)。新增投入待估。每项由一个独立小任务代理执行，主会话同步契约、集成并核对证据；共享文件串行，先完成上游验证再移交。原 G01f 中断部署只以原 `operation_id` 核对收尾。以下 8 项一律使用隔离输入和隔离目标，原操作未知期间不得对原目标发起第二笔部署。
+
+| 工作包 | 根因与改动范围 | 验收标准及环境 |
+| --- | --- | --- |
+| G01f-1 导入边界（A） | `bridge.rs` 的 `validate()` 未在 `journal::prepare` 前拦截外部 Git URL；`source_requests.py` 的 `ImportGitSourceRequest` 和 `git_url_import.py` 的 Git 协议仍允许内嵌凭据或宿主路径。两端只受理无内嵌凭据的 HTTPS URL，既有参照导入单独保持。 | Windows 原生桥及 WSL Hub API 拒绝带占位标记的凭据 URL 和宿主绝对路径；SQLite/PostgreSQL 无标记。合法 HTTPS 和参照提交仍可受理。 |
+| G01f-2 贯通登记（A，依赖 1） | `source_import_tables.py` 的 `request_binding` / `spec_binding` 仅识别参照输入。在 `0025` 后追加兼容迁移并同步新库目标；补通 `engineering_runtime.py` 的 `source_import`、`ExternalGitSourceImporter` 和 `finish_import()`。 | WSL 隔离 PostgreSQL 验证空库及带旧参照记录的 `0025` 升级；实际 API 受理后由 Worker 拉取隔离 Git 库并登记，SHA 等于目标引用。 |
+| G01f-3 失败与更正（A，依赖 2） | `SourceImportView` 没有失败态，表和 `source_commands.py` 阻塞所有后续请求。记录确认失败未发布的稳定原因，保留未知；只对未确认失败的导入实施项目唯一性，保持旧键幂等。 | WSL 同一项目的缺失分支查询为确认失败，旧键仍返回同一操作；更正后用新键登记成功，失败历史原样保留。 |
+| G01f-4 sudo 输入（B） | `ssh_transport.py` 的 `SshSession.run_bash()` 用密码管道占用脚本 stdin。独立完成权限认证，再经同一受保护 SSH 通道交给 Bash 完整脚本。 | 隔离 Linux SSH：正密码和免密均执行完整脚本，错误密码明确失败且脚本未启动。 |
+| G01f-5 实际资源组（B，可与 4 并行） | `ssh_bootstrap.py` 拼接单层 cgroup，和 systemd 的嵌套 slice 不同。查询 `ControlGroup` 写入 `remote.json`；`resources.py` 核对两个进程归属、CPU/内存/PID 上限。 | 隔离 Linux 目标完成 SSH 初装和首次部署资源准入；记录实际组路径及硬上限验证。 |
+| G01f-6 换代身份（B，依赖 4、5） | `reconcile_executor()` 只更新 Hub；缺旧进程停止、冲突操作与中断重投的门禁。以同一安装锁住启动资格，远端按准确下一代次切换并读取当前进程身份，`target_facts.py` 原子登记实测值。 | 隔离 Linux：换代后正常认证轮询；在途部署时两端不变；远端已切换而 Hub 未提交后重提只完成原换代。 |
+| G01f-7 连续迁移（C） | `BuildDefinition` 和 `engineering_definition.py` 缺迁移父子关系；`deployment_planning.py` 按文件名推断迁移头，`Backend.validate()` 固定起点。构建固定线性链，Hub 规划和批准核对起点与唯一头，远端按实际数据库修订增量执行。 | WSL 拒绝多头和断链输入；在隔离目标连续完成 `0002 → 0003 → 0004`，逐次核对实际修订和健康窗口。 |
+| G01f-8 归档续传与复用（C，与 7 独立） | `archives.py` 遇断流即退出，只凭本地镜像跳过归档核验。由 `archive_worker.py` 透传同一步骤期限，使用 `Range` 有界重试，按完整归档、镜像和回执证据复用或核对。 | 隔离 Linux：原许可内断流 Range 续传并通过摘要核验；完成回执后中断可查回成功且不重复加载；移除证据后重新下载并验证。 |
+
+A 组按 1 → 2 → 3 串行、一起交付；B 组 4 与 5 通过后才进入 6（5、6 共用 `ssh_bootstrap.py`）；C 组 7、8 使用独立的端口、数据目录及操作身份。后端和迁移在 WSL 验证；Windows 验证 Tauri 桥。需要独立 Linux 目标、凭据或许可的实测由交付验证负责人单独安排，不能用本机脚本结果替代。
+
+本轮配套实现与定向核对见 [G01f 配套修复进度](PROJECT_PROGRESS.md#2026-12-07g01f-配套修复git-导入ssh-初装与独立交付)。下一项是固定独立测试环境的 `0003`、`0004` Release 及其验证证据，逐次形成准确批准、实际部署和健康窗口。已中断的原 G01f 部署继续按原操作核对。
 
 原 Task 按策略不设正式人测门槛。G01c 暂停时须处理原安装复用 E07d 构建存储的问题；按[全新安装边界](docs/architecture/2026-11-19-agent-architecture-detailed-design.md#11-全新安装与旧架构退役)，新 Runner 不跳过、删除或接管旧安装账本。交权、快照、续接、构建门禁和独立目标预检的实际结果见 [G01 取证](docs/acceptance/g01.md)。
 

@@ -6,6 +6,7 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from modules.agent_runtime.source_context import safe_context_text
 from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentSpec
@@ -32,6 +33,31 @@ from .workspace_development_source import observe_workspace_source
 MAX_OUTPUT_CHARS = 8192
 MAX_HTTP_RESPONSE_BYTES = 8192
 _BARE_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pou]_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{16,})")
+
+_TIMED_EXEC_SCRIPT = r'''import json, os, signal, subprocess, sys
+timeout_s = float(sys.argv[1])
+marker = sys.argv[2]
+argv = json.loads(sys.argv[3])
+proc = subprocess.Popen(argv, start_new_session=True)
+try:
+    sys.exit(proc.wait(timeout=timeout_s))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+    sys.stderr.write("\n" + marker + "\n")
+    sys.stderr.flush()
+    sys.exit(124)
+'''
 
 _HTTP_PROBE_SCRIPT = r'''import json, sys, urllib.error, urllib.request
 payload = json.loads(sys.argv[1])
@@ -112,7 +138,11 @@ def resolve_test_argv(query: WorkspaceRunTest, descriptor: ProjectDescriptor) ->
         if query.filter_expr:
             argv.extend(["-k", query.filter_expr])
     elif suite.runner == "python_unittest":
-        if target in {".", "tests"} or "/" not in target and not target.endswith(".py"):
+        is_dir_target = (
+            target == "."
+            or (not target.endswith(".py") and ("/" in target or "." not in target))
+        )
+        if is_dir_target:
             argv = ["/environment/bin/python", "-B", "-E", "-s", "-m", "unittest", "discover", "-s", target]
         else:
             argv = ["/environment/bin/python", "-B", "-E", "-s", "-m", "unittest", target]
@@ -140,9 +170,9 @@ def resolve_lint_argv(query: WorkspaceRunLint, descriptor: ProjectDescriptor) ->
     if target.runner == "python_syntax":
         return "/workspace", ("/environment/bin/python", "-B", "-I", "-c", SYNTAX_CHECK), timeout
     if target.runner == "ruff":
-        return _container_workdir(target.working_dir), ("/environment/bin/python", "-B", "-I", "-m", "ruff", "check", *normalized), timeout
+        return _container_workdir(target.working_dir), ("/environment/bin/python", "-B", "-E", "-s", "-m", "ruff", "check", *normalized), timeout
     if target.runner == "mypy":
-        return _container_workdir(target.working_dir), ("/environment/bin/python", "-B", "-I", "-m", "mypy", *normalized), timeout
+        return _container_workdir(target.working_dir), ("/environment/bin/python", "-B", "-E", "-s", "-m", "mypy", *normalized), timeout
     if target.runner == "tsc":
         return _container_workdir(target.working_dir), ("npx", "tsc", "--noEmit"), timeout
     return _container_workdir(target.working_dir), ("npx", "eslint", *normalized), timeout
@@ -211,21 +241,33 @@ def _exec_in_ready_container(controller, spec, query, *, tool_name: str, prepare
         runtime = controller._runtime(environment_spec, prepare_id)
         runtime._open_runtime_directories(storage, create=False)
         client = runtime._make_client(create=False)
+        timeout_marker = f"__cloudhelm_sandbox_timeout_{uuid4().hex}__"
+        supervised_argv = (
+            "/environment/bin/python", "-B", "-I", "-c", _TIMED_EXEC_SCRIPT,
+            str(timeout), timeout_marker, json.dumps(list(argv), ensure_ascii=True),
+        )
+        timed_out = False
         try:
             process = client.run(
-                "exec", "-w", workdir, readers[0].container_id, *argv,
-                timeout=timeout, required=False,
+                "exec", "-w", workdir, readers[0].container_id, *supervised_argv,
+                timeout=timeout + 5, required=False,
             )
         except ProbeFailure as error:
             if error.category != "probe_docker_command_timeout":
                 raise
             process = None
+            timed_out = True
         after = observe_workspace_source(storage, spec.binding)
         if after.manifest_digest != source.manifest_digest:
             raise ProbeFailure("workspace_check_source_changed")
-        exit_code = None if process is None else process.returncode
-        stdout_text, stdout_truncated = _truncate_text(None if process is None else process.stdout)
-        stderr_text, stderr_truncated = _truncate_text(None if process is None else process.stderr)
+        raw_stdout = None if process is None else process.stdout
+        raw_stderr = None if process is None else process.stderr
+        if process is not None and process.returncode == 124 and raw_stderr and timeout_marker in raw_stderr:
+            timed_out = True
+            raw_stderr = raw_stderr.replace(timeout_marker, "").rstrip("\n")
+        exit_code = None if (process is None or timed_out) else process.returncode
+        stdout_text, stdout_truncated = _truncate_text(raw_stdout)
+        stderr_text, stderr_truncated = _truncate_text(raw_stderr)
         diagnostic_hint = None
         if exit_code not in (None, 0):
             combined_err = (stderr_text + "\n" + stdout_text).lower()
@@ -241,7 +283,7 @@ def _exec_in_ready_container(controller, spec, query, *, tool_name: str, prepare
                     "Check workspace_dependency_plan or use standard-library unittest / workspace_check."
                 )
         result = {
-            "status": "passed" if exit_code == 0 else ("unknown" if process is None else "failed"),
+            "status": "passed" if exit_code == 0 else ("unknown" if timed_out else "failed"),
             "tool": tool_name,
             "evidence_scope": "developer_self_check_only",
             "binding": spec.binding.model_dump(mode="json"),
@@ -250,7 +292,7 @@ def _exec_in_ready_container(controller, spec, query, *, tool_name: str, prepare
             "container_id": readers[0].container_id,
             "working_dir": workdir,
             "exit_code": exit_code,
-            "timed_out": process is None,
+            "timed_out": timed_out,
             "stdout": stdout_text,
             "stderr": stderr_text,
             "stdout_truncated": stdout_truncated,
@@ -259,9 +301,14 @@ def _exec_in_ready_container(controller, spec, query, *, tool_name: str, prepare
             "finished_at": datetime.now(UTC).isoformat(),
             **({"diagnostic_hint": diagnostic_hint} if diagnostic_hint is not None else {}),
         }
-        encoded = json.dumps(result, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
-        result["evidence_digest"] = content_digest(encoded)
-        return result
+        return _seal_sandbox_evidence(result)
+
+
+def _seal_sandbox_evidence(result: dict) -> dict:
+    payload = {k: v for k, v in result.items() if k != "evidence_digest"}
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+    result["evidence_digest"] = content_digest(encoded)
+    return result
 
 
 def run_workspace_sandbox_tool(controller, spec, name: str, query) -> dict:
@@ -291,7 +338,10 @@ def run_workspace_sandbox_tool(controller, spec, name: str, query) -> dict:
                 body_text, body_truncated = _truncate_text(parsed.get("body"))
                 raw["response_body"] = body_text
                 raw["response_truncated"] = bool(parsed.get("truncated")) or body_truncated
+                raw["stdout"] = ""
+                raw["stdout_truncated"] = False
             except ValueError:
                 raw["status"] = "unknown"
+            return _seal_sandbox_evidence(raw)
         return raw
     raise ProbeFailure("workspace_sandbox_tool_unknown")

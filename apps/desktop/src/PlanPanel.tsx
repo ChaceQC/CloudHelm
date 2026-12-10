@@ -6,7 +6,7 @@ import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, Key
 import { formatLocalTime, formatUtcTime } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
 import { FAILURE_POLICY_LABELS } from "./lib/status";
-import type { Deployment, Json } from "./types";
+import type { Deployment, DeploymentPreflight, Json } from "./types";
 import type { Hub } from "./useHub";
 
 export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav: AppNavigation }) {
@@ -16,6 +16,12 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const [expires, setExpires] = useState("");
   const [copiedDigest, setCopiedDigest] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [preflighting, setPreflighting] = useState(false);
+  const [preflightResult, setPreflightResult] = useState<DeploymentPreflight | null>(null);
+  const [preflightError, setPreflightError] = useState("");
+  const [closeoutDigest, setCloseoutDigest] = useState("");
+  const [closingOut, setClosingOut] = useState(false);
+  const [closeoutError, setCloseoutError] = useState("");
   const projectId = hub.snapshot?.project.project_id ?? "";
   const cursor = hub.snapshot?.cursor;
   const captured = hub.snapshot?.captured_at;
@@ -28,6 +34,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   useEffect(() => {
     let active = true;
     setValue(null); setConfirmed(false); setError("");
+    setPreflightResult(null); setPreflightError(""); setCloseoutError("");
     if (!planId || !projectId) return;
     void hub.query<Deployment>(objectPath(projectId, "deployment-plans", planId)).then(next => {
       if (!active) return;
@@ -279,6 +286,91 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
             </Callout>
           )}
         </section>
+
+        {value.approval && (
+          <section className="ch-section">
+            <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+              <h3 className="ch-section-title">部署预检与异常收尾</h3>
+              <ActionButton
+                size="sm"
+                disabled={preflighting || !hub.generation}
+                onClick={() => {
+                  setPreflighting(true);
+                  setPreflightError("");
+                  setPreflightResult(null);
+                  void hub.postRead<DeploymentPreflight>(
+                    `${objectPath(projectId, "deployment-plans", value.plan.object_id)}/preflight`,
+                    { plan_digest: value.plan.digest },
+                  ).then(
+                    res => { setPreflightResult(res); setPreflighting(false); },
+                    reason => {
+                      setPreflighting(false);
+                      if (!sessionChanged(reason)) setPreflightError(codeOf(reason));
+                    },
+                  );
+                }}
+              >
+                {preflighting ? "正在执行预检…" : "执行部署预检 (Preflight)"}
+              </ActionButton>
+            </div>
+
+            {preflightResult && (
+              <Callout tone="success" title="部署预检通过 (ready_for_remote_handoff)">
+                检测时间：<TimeText value={preflightResult.checked_at} />；关联操作 <IdChip value={preflightResult.operation_id} />。
+                预检为只读核验（`grants_start_permission: false`），实际启动仍由远端节点在线拉取并逐步获取许可。
+              </Callout>
+            )}
+            {preflightError && <ErrorNotice code={preflightError} prefix="部署预检未通过" />}
+
+            {["needs_reconciliation", "closeout_pending", "execution_registered"].includes(value.status) && (
+              <form
+                className="ch-card"
+                onSubmit={async e => {
+                  e.preventDefault();
+                  if (!closeoutDigest.trim()) return;
+                  setCloseoutError("");
+                  setClosingOut(true);
+                  const outcome = await hub.command(
+                    `${objectPath(projectId, "deployment-plans", value.plan.object_id)}/closeout`,
+                    {
+                      plan_digest: value.plan.digest,
+                      receipt_digest: closeoutDigest.trim(),
+                    },
+                  );
+                  setClosingOut(false);
+                  if (outcome.ok) setCloseoutDigest("");
+                  else if (outcome.error) setCloseoutError(outcome.error);
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <strong style={{ fontSize: 13 }}>提交异常部署受控收尾 (Closeout)</strong>
+                  <span className="ch-muted">
+                    适用于归档阶段超时或失联中断后的收尾确认（含非首次安装保留原服务基线），核验远端收尾回执摘要并释放环境操作锁。
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={closeoutDigest}
+                    onChange={e => setCloseoutDigest(e.target.value)}
+                    placeholder="远端回执摘要 sha256:..."
+                    required
+                  />
+                  <ActionButton
+                    type="submit"
+                    size="sm"
+                    variant="danger"
+                    disabled={closingOut || !hub.can("operation.reconcile") || !closeoutDigest.trim()}
+                    disabledReason={hub.whyCannot("operation.reconcile")}
+                  >
+                    {closingOut ? "正在收尾…" : "提交受控收尾"}
+                  </ActionButton>
+                </div>
+                {closeoutError && <ErrorNotice code={closeoutError} prefix="提交异常收尾失败" />}
+              </form>
+            )}
+          </section>
+        )}
 
         <section className="ch-section">
           <JsonDrawer value={value} title="查看完整计划与执行原始事实 JSON" />

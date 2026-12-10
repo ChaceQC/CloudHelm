@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from modules.artifacts.content_files import ArtifactRoot, directory_at, publish_directory, regular_at
 from modules.artifacts.errors import ArtifactContentError
+from modules.platform_paths import state_path
 from modules.workspaces.safe_paths import exists_at
 from packages.contracts.p1.npm_cache import NODE_IMAGE
 from packages.contracts.p1.workspace_git import content_digest
@@ -27,7 +28,7 @@ from .toolchain import DOCKER, DockerClient, ProbeFailure, private_directory, sa
 
 NGINX_IMAGE = "nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
 BASES = {"node": NODE_IMAGE, "nginx": NGINX_IMAGE}
-FRONTEND_IMAGE_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/engineering-seeds/frontend-images")
+FRONTEND_IMAGE_ROOT = state_path("engineering-seeds", "frontend-images")
 AMD64 = {"os": "linux", "architecture": "amd64"}
 LAYOUT_VERSION = b'{"imageLayoutVersion":"1.0.0"}\n'
 MAX_EXPORT_BYTES = 384 * 1024**2

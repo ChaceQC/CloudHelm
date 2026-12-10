@@ -5,11 +5,12 @@ from pydantic import ValidationError
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import actor_for_command
+from modules.identity.errors import IdentityError
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS, WorkspaceToolRequest
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 
 
 class WorkspaceCodeGateway:
@@ -45,5 +46,7 @@ class WorkspaceCodeGateway:
                     if workspace_read_spec_in_uow(uow, actor, query.workspace_id) != spec:
                         raise TaskBoundaryError("workspace_revision_conflict")
             return result
-        except (TaskBoundaryError, WorkspaceFileError) as error:
+        except RunDisqualified:
+            raise
+        except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

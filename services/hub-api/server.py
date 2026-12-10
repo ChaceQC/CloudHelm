@@ -2,12 +2,28 @@
 
 import argparse
 from contextlib import contextmanager
+import errno
+import json
 import os
+import re
 import socket
 import stat
 import sys
 
 from modules.identity.credential_files import _open_private_directory, validate_destination
+
+_SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _safe_error_code(error: Exception) -> str:
+    if isinstance(error, OSError):
+        if error.errno == errno.EADDRINUSE:
+            return "api_port_in_use"
+        if error.errno == errno.EACCES:
+            return "api_listen_permission_denied"
+        return "api_server_failed"
+    code = str(error)
+    return code if _SAFE_CODE.fullmatch(code) else "api_server_failed"
 
 
 class ServerArgumentParser(argparse.ArgumentParser):
@@ -72,20 +88,30 @@ def main(argv: list[str] | None = None) -> int:
             "access_log": False, "proxy_headers": False, "server_header": False,
             "log_level": "warning", "lifespan": "on", "timeout_graceful_shutdown": 10,
         }
-        if arguments.uds:
-            with private_socket(arguments.uds) as listener:
-                server = PreviewServer(uvicorn.Config(create_app(), uds=arguments.uds, **settings))
-                server.run(sockets=[listener])
-        else:
-            server = PreviewServer(uvicorn.Config(
-                create_app(), host="127.0.0.1", port=arguments.dev_loopback_port, **settings,
-            ))
-            server.run()
+        app = create_app()
+        try:
+            if arguments.uds:
+                with private_socket(arguments.uds) as listener:
+                    server = PreviewServer(uvicorn.Config(app, uds=arguments.uds, **settings))
+                    server.run(sockets=[listener])
+            else:
+                server = PreviewServer(uvicorn.Config(
+                    app, host="127.0.0.1", port=arguments.dev_loopback_port, **settings,
+                ))
+                server.run()
+        except SystemExit as exit_signal:
+            code = getattr(app.state, "startup_error_code", None)
+            if isinstance(code, str) and _SAFE_CODE.fullmatch(code):
+                raise ValueError(code) from None
+            if exit_signal.code not in (None, 0):
+                raise ValueError("api_startup_failed") from None
+            return 0
         if not server.started:
-            raise ValueError("api_startup_failed")
+            code = getattr(app.state, "startup_error_code", None)
+            raise ValueError(code if isinstance(code, str) and _SAFE_CODE.fullmatch(code) else "api_startup_failed")
         return 0
     except ImportError:
         print('{"code":"api_runtime_dependency_unavailable"}', file=sys.stderr)
-    except Exception:
-        print('{"code":"api_server_failed"}', file=sys.stderr)
+    except Exception as error:
+        print(json.dumps({"code": _safe_error_code(error)}, separators=(",", ":")), file=sys.stderr)
     return 2

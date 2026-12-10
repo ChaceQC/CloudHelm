@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ToolFailed
 from sqlalchemy import select
 
-from database.commands import CommandConflict
+from database.commands import CommandConflict, commands, get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
@@ -33,7 +34,7 @@ from packages.contracts.p2.verification import (
 from packages.contracts.p2.verification_agent import (
     VERIFICATION_TOOL_SCHEMAS,
 )
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 from .source_context import safe_context_text
 
 
@@ -176,6 +177,65 @@ def verification_handoff(output, stop_reason):
     }
 
 
+def load_interrupted_verification_result_in_uow(uow, actor, task, request, call, action: str):
+    """Reconcile interrupted verification.run_phase / verification.finalize calls without re-running unknown phases."""
+    binding = request.context.verification
+    if binding is None or action not in request.context.tool_names:
+        return None
+    if action == "verification.run_phase":
+        try:
+            raw_args = call.args_as_dict()
+        except Exception:
+            return ToolFailed("tool_execution_interrupted: previous verification.run_phase arguments unreadable")
+        if call.tool_name == "dispatch_tool":
+            raw_query = raw_args.get("arguments")
+        else:
+            raw_query = raw_args.get("arguments", raw_args)
+        phase_name = raw_query.get("phase") if isinstance(raw_query, dict) else None
+        if not isinstance(phase_name, str) or not phase_name:
+            return ToolFailed("tool_execution_interrupted: previous verification.run_phase arguments invalid")
+        started = uow.connection.execute(select(event_log).where(
+            event_log.c.project_id == task["project_id"],
+            event_log.c.event_type == "verification.phase_started",
+            event_log.c.payload["candidate_id"].astext == binding.candidate_id,
+            event_log.c.payload["round_id"].astext == binding.round_id,
+            event_log.c.payload["phase"].astext == phase_name,
+        ).order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc()).limit(1)).mappings().one_or_none()
+        if started is None:
+            return ToolFailed(
+                f"tool_execution_interrupted: previous verification.run_phase ({phase_name}) did not start; retry if still needed"
+            )
+        phase = _event(
+            uow.connection, started["event_id"].removesuffix("-intent"),
+            "verification.phase_finished", VerificationPhase,
+        )
+        if phase is None:
+            return {"status": "unknown", "code": "verification_phase_outcome_unknown"}
+        return phase.model_dump(mode="json")
+
+    if action == "verification.finalize":
+        identity = "\n".join((request.runtime_input.session_id, binding.candidate_id, binding.round_id, "finalize"))
+        key = "agent-verification-" + sha256(identity.encode("utf-8")).hexdigest()
+        previous_id = uow.connection.scalar(select(commands.c.command_id).where(
+            commands.c.idempotency_key == key,
+            commands.c.project_id == task["project_id"],
+            commands.c.resource_kind == "task",
+            commands.c.resource_id == task["task_id"],
+            commands.c.caller_kind == actor.principal.kind,
+            commands.c.subject_id == actor.principal.subject_id,
+            commands.c.delegator_id == actor.principal.delegator_id,
+        ).limit(1))
+        if previous_id is None:
+            return ToolFailed("tool_execution_interrupted: previous verification.finalize did not commit; retry if still needed")
+        previous = get_by_id(uow.connection, previous_id)
+        report_id = previous.result.get("report_id") if isinstance(previous.result, dict) else None
+        if not isinstance(report_id, str) or not report_id:
+            return ToolFailed("tool_execution_interrupted: previous verification.finalize receipt unreadable")
+        view = verification_view(uow.connection, task, report_id)
+        return verification_summary(view)
+    return None
+
+
 class VerificationGateway:
     def __init__(self, engine, repository, reader):
         self.engine, self.repository, self.reader = engine, repository, reader
@@ -257,6 +317,8 @@ class VerificationGateway:
                 return phase.model_dump(mode="json")
             publication = self.application.generate_report(actor, task["task_id"], final_request, idempotency_key=key)
             return verification_summary(publication.view, human_summary=publication.summary)
+        except RunDisqualified:
+            raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "unknown" if error.code == "verification_phase_outcome_unknown" else "rejected",
                     "code": error.code}

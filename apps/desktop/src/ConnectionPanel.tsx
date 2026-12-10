@@ -6,6 +6,21 @@ import { ACTION_META } from "./lib/status";
 import type { Hub } from "./useHub";
 
 const RECENT_HUBS_KEY = "cloudhelm-recent-hubs";
+const DEV_LOOPBACK_KEY = "cloudhelm-dev-loopback";
+const IMPORT_CRED_KEY = "cloudhelm-import-credential";
+
+function loadBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch { /* ignore */ }
+  return fallback;
+}
+
+function saveBoolPref(key: string, value: boolean): void {
+  try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* ignore */ }
+}
 
 function loadRecentHubs(): string[] {
   try {
@@ -40,9 +55,18 @@ export function ConnectionPanel({
 }) {
   const [recentHubs, setRecentHubs] = useState<string[]>(loadRecentHubs);
   const [base, setBase] = useState(() => recentHubs[0] ?? "http://127.0.0.1:19080");
-  const [dev, setDev] = useState(false);
-  const [importCredential, setImport] = useState(true);
+  const [dev, setDevState] = useState(() => loadBoolPref(DEV_LOOPBACK_KEY, false));
+  const [importCredential, setImportState] = useState(() => loadBoolPref(IMPORT_CRED_KEY, true));
   const [confirmForget, setConfirmForget] = useState(false);
+
+  const setDev = (next: boolean) => {
+    setDevState(next);
+    saveBoolPref(DEV_LOOPBACK_KEY, next);
+  };
+  const setImport = (next: boolean) => {
+    setImportState(next);
+    saveBoolPref(IMPORT_CRED_KEY, next);
+  };
 
   const needsLoopbackOptIn = isLoopbackHttp(base) && !dev;
   const connecting = hub.connection === "connecting";
@@ -162,7 +186,7 @@ export function ConnectionPanel({
               <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
               <div>
                 <h1 className="ch-list-title" style={{ fontSize: 16 }}>连接 CloudHelm Hub</h1>
-                <span className="ch-muted">配对协议 p1-hub-api-r4 · 同步协议 p1-sync-r1</span>
+                <span className="ch-muted">配对协议 p1-hub-api-r9 · 同步协议 p1-sync-r1</span>
               </div>
             </div>
             <StatusBadge value={hub.connection} />
@@ -201,7 +225,7 @@ export function ConnectionPanel({
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r4</span>
+              <span className="ch-code-tag">p1-hub-api-r9</span>
             </div>
             <KeyValueGrid
               items={[
@@ -219,6 +243,54 @@ export function ConnectionPanel({
               ]}
             />
           </section>
+
+          {hub.stackHealth && (
+            <section className="ch-card">
+              <div className="ch-section-head">
+                <h2 className="ch-section-title">Hub 运行底座健康态势</h2>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <StatusBadge value={hub.stackHealth.status} />
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
+                    重检
+                  </button>
+                </div>
+              </div>
+              <KeyValueGrid
+                items={[
+                  {
+                    label: "数据库基线",
+                    value: hub.stackHealth.database.ready
+                      ? `就绪 · ${hub.stackHealth.database.business_revision ?? "—"} (${hub.stackHealth.database.application_version ?? "—"})`
+                      : "未就绪",
+                  },
+                  {
+                    label: "后台 Worker",
+                    value: <StatusBadge value={hub.stackHealth.worker.online ? "online" : "stopped"} label={hub.stackHealth.worker.online ? "在线" : `离线 (${hub.stackHealth.worker.detail})`} />,
+                  },
+                  {
+                    label: "本机资源宿主 (ResourceHost)",
+                    value: !hub.stackHealth.resource_host.configured
+                      ? "未配置"
+                      : hub.stackHealth.resource_host.reachable ? "已连通" : "不可达",
+                  },
+                  {
+                    label: "工程执行器",
+                    value: hub.stackHealth.engineering_registered ? "已注册" : "未注册（仅基础管理）",
+                  },
+                  {
+                    label: "远端节点心跳",
+                    value: `共 ${hub.stackHealth.remote_channel.target_count} 台 · 在线 ${hub.stackHealth.remote_channel.online_target_count} · 过期 ${hub.stackHealth.remote_channel.stale_target_count}`,
+                  },
+                  { label: "探测时间", value: <TimeText value={hub.stackHealth.checked_at} /> },
+                ]}
+              />
+              {hub.stackHealth.warnings.length > 0 && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {hub.stackHealth.warnings.map(code => <span className="ch-code-tag" key={code}>{code}</span>)}
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="ch-card">
             <div className="ch-section-head">

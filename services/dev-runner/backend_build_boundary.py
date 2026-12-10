@@ -9,9 +9,11 @@ from .buildkit_container import (
     PIDS_LIMIT, ProductBuildBoundary, SHM_BYTES, SOCKET, STATE_BYTES, TEMP_BYTES,
 )
 
+from modules.platform_paths import state_path
+
 METHOD = "p1-backend-offline-build-r1"
 SCOPE = "p1-backend-offline-build"
-RUNTIME_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/backend-build-check")
+RUNTIME_ROOT = state_path("backend-build-check")
 WALL_SECONDS = 420
 
 

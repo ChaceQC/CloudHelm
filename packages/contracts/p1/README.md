@@ -23,7 +23,8 @@
 |`compose_contracts.py`|`p1-compose-parser-r1` 的受限 Compose Release、环境配置和 DeploymentPlan 结构；只保存参数契约与 secret 版本引用，不保存 secret 值或授予部署权限|
 |`delivery_records.py`、`delivery_requests.py`|`p1-release-manifest-r1`、`p1-environment-config-r1`、`p1-deployment-plan-r1`、人类批准与可信目标观察；运行验证用现有 Candidate EvidenceMetadata 的 fact_digest 固定构建/归档/测试配置。实际入口及边界见[交付说明](../../../docs/development/p1-delivery.md)|
 |`workspace_development_requests.py`|可变 Workspace 环境的申请、休眠、恢复、数据重建、处置与操作查询；公共请求不提交 Runner 就绪事实|
-|`hub-openapi.json`|由实际 FastAPI factory 导出的 `p1-hub-api-r4` HTTP 结构快照；Agent 统计实际请求数，启动与策略不接受次数上限。摘要与单轮明细分开查询，人测选项仅提供可测候选和测试者，准确环境另行查询|
+|`hub-openapi.json`|由实际 FastAPI factory 导出的 `p1-hub-api-r9` HTTP 结构快照；Git 导入查询包含确认失败态，SSH 受控换代绑定原安装和代次，构建定义可固定迁移链。继续提供底座健康视图、项目、源码、验证环境、验收报告及交付对象列表，保留模型配置、专家/返工路由与 Agent Run 有限展示流（`p2-agent-stream-r1`）|
+|`stack_health.py`、`remote_bootstrap.py`|无秘密只读底座健康投影（数据库、Worker 进程锁探活、ResourceHost、远端目标心跳）与 SSH 探测/自动引导安装/重启后受控换代契约（秘密字段采用 `SecretStr`，仅用于专用不落盘秘密路由）|
 |`runner_channel.py`、`runner-openapi.json`|独立开发 Runner 的执行器通道 `runner/v1`：宿主池绑定、构建交接、当前资格、资源回执、反查及源码和归档传输；见[独立 Runner 说明](../../../docs/development/p1-independent-runner.md)|
 |`remote_delivery.py`、`remote-openapi.json`|执行器认证通道的完整计划、样本、具名许可及步骤事实；默认启动关闭，边界见 [Remote Agent 说明](../../../docs/development/p1-remote-agent.md)|
 |`closeout_contracts.py`|`p1-archive-closeout-r1` 的首装进入运行前封闭/停止/保留回执及唯一人类收尾事实；仅按原身份核对，不将步骤 unknown 改成成功|

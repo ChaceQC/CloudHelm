@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { bodyOf, codeOf, objectPath } from "./api";
 import { IconCheck, IconClose, IconCode } from "./components/Icons";
 import { ActionButton, ErrorNotice } from "./components/Primitives";
+import { SourceImportSelector } from "./components/SourceImportSelector";
 import type { Hub } from "./useHub";
 
 const DECLARATION_TEMPLATE = JSON.stringify({
@@ -166,17 +167,13 @@ export function CreateTaskModal({ hub, close }: { hub: Hub; close: () => void })
 
           {mode === "reference" ? (
             <>
-              <label className="ch-field">
-                <span className="ch-field-label">已完成的源码导入 Operation ID</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  value={sourceId}
-                  onChange={e => setSourceId(e.target.value)}
-                  required
-                  maxLength={160}
-                  placeholder="例如 source-import-..."
-                />
-              </label>
+              <SourceImportSelector
+                hub={hub}
+                projectId={project.project_id}
+                projectRevision={project.revision}
+                sourceId={sourceId}
+                onChangeSourceId={setSourceId}
+              />
 
               <label className="ch-field">
                 <span className="ch-field-label">任务标题</span>

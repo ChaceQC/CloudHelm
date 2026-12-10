@@ -106,7 +106,7 @@ def _cleanup(directory: Path, *, remove_layout: bool) -> dict:
 
 def build_backend(client, operation_id: str, directory: Path, seed_root: Path,
                   expected_seed_manifest_digest: str, *, source: inputs.VerifiedBackendSource, recipe: bytes,
-                  source_ref: str, content_store) -> dict:
+                  source_ref: str, content_store, expected_migration_head: str) -> dict:
     """The composition root supplies preflight candidate and recipe bytes and holds admission.
 
     Physical observations and stop evidence are returned to the owner of BuildRun;
@@ -143,7 +143,7 @@ def build_backend(client, operation_id: str, directory: Path, seed_root: Path,
             result["toolchain"]["reference"], time.monotonic(), seed_root)
         probe.create()
         result["limits"] = probe.observe_boundary()
-        result["output"] = probe.build(manifest, input_key=input_key)
+        result["output"] = probe.build(manifest, input_key=input_key, expected_migration_head=expected_migration_head)
         output = result["output"]
         if output["runtime_check_cached"] or len(output["runtime_checks"]) != 1:
             raise ProbeFailure("backend_first_build_execution_not_observed")

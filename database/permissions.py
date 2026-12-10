@@ -61,7 +61,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
         if role == "api":
             connection.exec_driver_sql(f"GRANT UPDATE (human_conclusion_key) ON cloudhelm.task_inputs TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_sessions, cloudhelm.agent_runs TO {name}")
-            connection.exec_driver_sql(f"GRANT UPDATE (state) ON cloudhelm.agent_sessions TO {name}")
+            connection.exec_driver_sql(f"GRANT UPDATE (state, version) ON cloudhelm.agent_sessions TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (state, result_json, cancel_requested_at, cancel_reason) ON cloudhelm.agent_runs TO {name}"
+            )
             connection.exec_driver_sql(f"REVOKE SELECT ON cloudhelm.model_config_secrets FROM {name}")
             connection.exec_driver_sql(
                 "GRANT SELECT (secret_version_id, scope_kind, project_id, config_id, key_hint, status, "
@@ -90,9 +93,13 @@ def apply_runtime_permissions(connection: Connection) -> None:
         for table in WORKSPACE_INSERTS[role]:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
         if role == "worker":
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (failure_code, failed_at) ON cloudhelm.project_source_imports TO {name}"
+            )
             for table in ("agent_sessions", "agent_runs", "agent_operation_waits"):
                 connection.exec_driver_sql(f"GRANT INSERT, UPDATE ON cloudhelm.{table} TO {name}")
-            for table in ("agent_histories", "agent_model_requests", "agent_model_request_results"):
+            for table in ("agent_histories", "agent_model_requests", "agent_model_request_results",
+                          "agent_run_stream_chunks"):
                 connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (lock_revision) ON cloudhelm.delivery_remote_credentials TO {name}")
             connection.exec_driver_sql(
@@ -124,7 +131,15 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"ON cloudhelm.resource_reservations TO {name}"
             )
         if role == "api":
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.projects, cloudhelm.project_policies TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.role_bindings TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (registration_json, digest, executor_reconciliation) "
+                f"ON cloudhelm.delivery_targets TO {name}"
+            )
+            connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (revoked) ON cloudhelm.delivery_remote_credentials TO {name}"
+            )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_bindings TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.deployment_closeouts TO {name}")
             connection.exec_driver_sql(

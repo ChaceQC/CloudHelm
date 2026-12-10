@@ -10,7 +10,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
 from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
-from modules.delivery.target_facts import fresh_target
+from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
 from modules.integration.validity import require_release_verification
 from packages.contracts.p0.permit_contracts import (
     GRANT_LIFETIME_US, MAX_SAMPLE_AGE_US, ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US,
@@ -42,8 +42,12 @@ def verify_mapping(connection, credential, request, clock):
 
 
 def issue_permit(uow, credential, request, clock):
-    current = verify_mapping(uow.connection, credential, request, clock)
     context, plan, approval = approved_operation(uow, credential, request.operation_id)
+    installation_id = credential["installation_id"]
+    lock_target_execution(uow.connection, installation_id)
+    if target_reconciliation_pending(uow.connection, installation_id):
+        raise TaskBoundaryError("remote_execution_gate_closed")
+    current = verify_mapping(uow.connection, credential, request, clock)
     if request.plan_digest != plan.digest:
         raise TaskBoundaryError("remote_plan_digest_mismatch")
     steps = plan.value.steps

@@ -14,6 +14,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
+from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.resource_contracts import ResourceRequest
 from packages.contracts.p1.resource_protocol import Backend
@@ -79,13 +80,15 @@ def _handle(runners, connection, stream):
     return {"status": "ok", "receipt": None if receipt is None else receipt.model_dump(mode="json")}
 
 
-def serve_runners(runners, path=SOCKET, *, owner=0):
+def serve_runners(runners, path=None, *, owner=0):
     """Serve the bounded line protocol to the socket owner and the service UID only."""
+    socket_path = resource_control_socket() if path is None else path
+    service_uid, service_gid = runtime_uid(), runtime_gid()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(path)
-        identity = os.lstat(path)
-        os.chown(path, owner, 1000)
-        os.chmod(path, 0o660)
+        listener.bind(socket_path)
+        identity = os.lstat(socket_path)
+        os.chown(socket_path, owner, service_gid)
+        os.chmod(socket_path, 0o660)
         listener.listen(8)
         try:
             while True:
@@ -94,7 +97,7 @@ def serve_runners(runners, path=SOCKET, *, owner=0):
                     connection.settimeout(50)
                     try:
                         credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-                        if struct.unpack("3i", credentials)[1] not in {owner, 1000}:
+                        if struct.unpack("3i", credentials)[1] not in {owner, service_uid}:
                             raise ValueError("resource_host_peer_rejected")
                         with connection.makefile("rb") as stream:
                             response = _handle(runners, connection, stream)
@@ -105,10 +108,10 @@ def serve_runners(runners, path=SOCKET, *, owner=0):
                     except OSError:
                         pass  # A lost reply does not stop the host or erase its durable receipt.
         finally:
-            current = os.lstat(path)
+            current = os.lstat(socket_path)
             if stat.S_ISSOCK(current.st_mode) and (current.st_dev, current.st_ino) == (
                     identity.st_dev, identity.st_ino):
-                os.unlink(path)
+                os.unlink(socket_path)
 
 
 def serve_independent(configuration):

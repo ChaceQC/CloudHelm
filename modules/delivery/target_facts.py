@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass, field
 from datetime import timedelta
+from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import assert_schema_ready, require_maintenance_role
@@ -12,7 +13,9 @@ from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p1.delivery_records import TargetObservation, TargetRegistration
+from packages.contracts.p1.remote_bootstrap import RemoteReconcileExecutorResult
 
 _TARGET_PROOF = object()
 
@@ -54,9 +57,10 @@ def _verified(proof, schema):
     return proof.value
 
 
-def register_target(uow, project_id, proof):
+def register_target(uow, project_id, proof, *, allow_api_bootstrap: bool = False):
     require_transaction(uow.connection)
-    require_maintenance_role(uow.connection)
+    if not allow_api_bootstrap:
+        require_maintenance_role(uow.connection)
     value = _verified(proof, TargetRegistration)
     digest = delivery_digest(value)
     uow.connection.execute(insert(delivery_targets).values(
@@ -69,12 +73,140 @@ def register_target(uow, project_id, proof):
     return digest
 
 
+class ExecutorReconcileSelection(Contract):
+    installation_id: Identifier
+    generation: Revision
+    host_key_sha256: str
+    restart_service_if_stopped: bool
+
+
+class ExecutorReconcileIntent(Contract):
+    selection: ExecutorReconcileSelection
+    previous_executor_instance: Identifier
+    next_generation: Revision
+
+
+class ExecutorStartup(Contract):
+    target_id: Identifier
+    installation_id: Identifier
+    executor_instance: Identifier
+    generation: Revision
+
+
+class _CompletedReconciliation(Contract):
+    intent: ExecutorReconcileIntent
+    result: RemoteReconcileExecutorResult
+
+
+class _ExecutorReconciliation(Contract):
+    pending: ExecutorReconcileIntent | None = None
+    completed: _CompletedReconciliation | None = None
+
+
+def lock_target_execution(connection, installation_id):
+    """Serialize fresh permit commits with fencing for this physical installation."""
+    require_transaction(connection)
+    key = int.from_bytes(sha256(("cloudhelm:delivery-executor:" + installation_id).encode("utf-8")).digest()[:8],
+                         "big", signed=True)
+    connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
+def target_reconciliation_pending(connection, installation_id):
+    target = delivery_targets.c
+    pending = select(target.target_id).where(target.installation_id == installation_id,
+        target.executor_reconciliation["pending"].astext.is_not(None))
+    return connection.scalar(select(pending.exists()))
+
+
+def _completed_reconciliation(state, selection):
+    if state.completed is not None and state.completed.intent.selection.generation == selection.generation:
+        if state.completed.intent.selection != selection:
+            raise TaskBoundaryError("target_executor_reconciliation_request_conflict")
+        return state.completed.result
+    return None
+
+
+def replay_target_executor_reconciliation(connection, project_id, target_id, selection):
+    row = _read_target_row(connection, project_id, target_id, selection.installation_id, status_code=404)
+    state = _ExecutorReconciliation.model_validate(row["executor_reconciliation"] or {})
+    if result := _completed_reconciliation(state, selection):
+        return result
+    if _target_registration(row).generation != selection.generation:
+        raise TaskBoundaryError("target_executor_replacement_mismatch")
+    if state.pending is not None and state.pending.selection != selection:
+        raise TaskBoundaryError("target_executor_reconciliation_request_conflict")
+    _require_idle_bindings(connection, selection.installation_id)
+
+
+def _require_idle_bindings(connection, installation_id):
+    bindings = environment_bindings.c
+    active = select(bindings.binding_id).where(bindings.value_json["installation_id"].astext == installation_id,
+        bindings.active_operation_id.is_not(None))
+    if connection.scalar(select(active.exists())):
+        raise TaskBoundaryError("target_executor_replacement_active_operation_pending")
+
+
+def begin_target_executor_reconciliation(connection, project_id, target_id, selection):
+    """Fix the next generation and commit the fence before changing the target."""
+    lock_target_execution(connection, selection.installation_id)
+    row = _read_target_row(connection, project_id, target_id, selection.installation_id)
+    current = _target_registration(row)
+    state = _ExecutorReconciliation.model_validate(row["executor_reconciliation"] or {})
+    if result := _completed_reconciliation(state, selection):
+        return result
+    if current.generation != selection.generation:
+        raise TaskBoundaryError("target_executor_replacement_mismatch")
+    _require_idle_bindings(connection, current.installation_id)
+    if state.pending is not None:
+        if state.pending.selection != selection:
+            raise TaskBoundaryError("target_executor_reconciliation_request_conflict")
+        return state.pending
+    if target_reconciliation_pending(connection, current.installation_id):
+        raise TaskBoundaryError("target_executor_reconciliation_pending")
+    if current.generation == 9007199254740991:
+        raise TaskBoundaryError("target_executor_generation_exhausted")
+    intent = ExecutorReconcileIntent(selection=selection, previous_executor_instance=current.executor_instance,
+        next_generation=current.generation + 1)
+    pending = state.model_copy(update={"pending": intent})
+    connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
+        delivery_targets.c.target_id == target_id).values(executor_reconciliation=pending.model_dump(mode="json")))
+    return intent
+
+
+def complete_target_executor_reconciliation(connection, project_id, target_id, intent, observed):
+    selection = intent.selection
+    lock_target_execution(connection, selection.installation_id)
+    row = _read_target_row(connection, project_id, target_id, selection.installation_id)
+    current = _target_registration(row)
+    state = _ExecutorReconciliation.model_validate(row["executor_reconciliation"] or {})
+    if result := _completed_reconciliation(state, selection):
+        return result
+    if (state.pending != intent or current.generation != selection.generation
+            or current.executor_instance != intent.previous_executor_instance
+            or (observed.target_id, observed.installation_id, observed.generation) != (
+                current.target_id, current.installation_id, intent.next_generation)
+            or observed.executor_instance == current.executor_instance):
+        raise TaskBoundaryError("target_executor_replacement_mismatch")
+    updated = current.model_copy(update={"executor_instance": observed.executor_instance, "generation": observed.generation})
+    result = RemoteReconcileExecutorResult(target_id=target_id, installation_id=current.installation_id,
+        previous_executor_instance=current.executor_instance, executor_instance=observed.executor_instance,
+        generation=observed.generation, reconciled_at=connection.scalar(select(func.clock_timestamp())))
+    completed = _ExecutorReconciliation(completed=_CompletedReconciliation(intent=intent, result=result))
+    connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
+        delivery_targets.c.target_id == target_id).values(registration_json=updated.model_dump(mode="json"),
+            digest=delivery_digest(updated), executor_reconciliation=completed.model_dump(mode="json")))
+    return result
+
+
 def replace_unplanned_target_executor(uow, project_id, previous_instance, proof):
     """Maintenance only: probe the new executor after confirming the old one stopped."""
     require_transaction(uow.connection)
     require_maintenance_role(uow.connection)
     value = _verified(proof, TargetRegistration)
     connection = uow.connection
+    lock_target_execution(connection, value.installation_id)
+    if target_reconciliation_pending(connection, value.installation_id):
+        raise TaskBoundaryError("target_executor_reconciliation_pending")
     target = delivery_targets.c
     identity = (target.project_id == project_id, target.target_id == value.target_id,
                 target.installation_id == value.installation_id)
@@ -101,18 +233,26 @@ def replace_unplanned_target_executor(uow, project_id, previous_instance, proof)
     return digest
 
 
-def read_target(connection, project_id, target_id, installation_id):
+def _read_target_row(connection, project_id, target_id, installation_id, *, status_code=409):
     row = connection.execute(select(delivery_targets).where(
         delivery_targets.c.project_id == project_id, delivery_targets.c.target_id == target_id,
         delivery_targets.c.installation_id == installation_id,
     )).mappings().one_or_none()
     if row is None:
-        raise TaskBoundaryError("delivery_target_unavailable")
+        raise TaskBoundaryError("delivery_target_unavailable", status_code=status_code)
+    return row
+
+
+def _target_registration(row):
     value = TargetRegistration.model_validate(row["registration_json"])
-    if (value.target_id != target_id or value.installation_id != installation_id
+    if (value.target_id != row["target_id"] or value.installation_id != row["installation_id"]
             or delivery_digest(value) != row["digest"]):
         raise TaskBoundaryError("delivery_target_invalid")
     return value
+
+
+def read_target(connection, project_id, target_id, installation_id):
+    return _target_registration(_read_target_row(connection, project_id, target_id, installation_id))
 
 
 def register_observation(uow, project_id, proof):

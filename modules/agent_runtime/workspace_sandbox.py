@@ -15,7 +15,7 @@ from modules.workspaces.operations import pending_workspace_operations, read_wor
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p2.workspace_sandbox import WORKSPACE_SANDBOX_SCHEMAS
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 
 
 class WorkspaceSandboxGateway:
@@ -89,5 +89,7 @@ class WorkspaceSandboxGateway:
                     except Exception:
                         raise TaskBoundaryError("agent_workspace_sandbox_unavailable") from None
             return result
+        except RunDisqualified:
+            raise
         except (TaskBoundaryError, WorkspaceFileError, IdentityError) as error:
             return {"status": "rejected", "code": error.code}

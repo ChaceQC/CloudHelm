@@ -1,29 +1,71 @@
-"""Read-only, non-persisted connectivity probe for custom OpenAI-compatible model endpoints."""
+"""Read-only, non-persisted streaming connectivity probe for OpenAI-compatible model endpoints."""
 
 from __future__ import annotations
 
-import re
+import ipaddress
+import json
+import socket
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
-from packages.contracts.p2.model_configs import ModelConfigTestResult, TestModelConfigRequest
+from packages.contracts.p2.model_configs import (
+    ModelConfigTestResult,
+    TestModelConfigRequest,
+    is_forbidden_endpoint_ip,
+    is_private_or_loopback_ip,
+)
+from .sse_parser import MAX_SSE_EVENT_BYTES, SSEUsageAccumulator, is_sse_content_type, safe_identifier
 
-_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
-_SAFE_TIER_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
+MAX_MODELS_RESPONSE_BYTES = 1024 * 1024
 
 
-def _safe_model_id(value: object) -> str | None:
-    if isinstance(value, str) and _SAFE_MODEL_RE.fullmatch(value.strip()):
-        return value.strip()
-    return None
+def _check_probe_target(
+    base_url: str,
+    *,
+    allow_private_endpoints: bool,
+    resolve_dns: bool,
+) -> tuple[str, str] | None:
+    """Validate target host against metadata/link-local and (when disallowed) private/loopback SSRF."""
+    parts = urlsplit(base_url)
+    host = (parts.hostname or "").strip().rstrip(".")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    if not host:
+        return "model_probe_target_forbidden", "目标模型端点主机名为空，已拒绝探测。"
+    lowered = host.casefold()
+    if lowered in {"metadata.google.internal", "metadata.goog"}:
+        return "model_probe_target_forbidden", "目标地址属于受禁止的云元数据域名，已拒绝探测。"
+    if not allow_private_endpoints and (lowered == "localhost" or lowered.endswith(".localhost")):
+        return (
+            "model_probe_target_forbidden",
+            "项目级探测默认禁止访问本机或内网地址；如需允许请在服务端启用 CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1。",
+        )
 
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    try:
+        addresses.append(ipaddress.ip_address(host))
+    except ValueError:
+        if resolve_dns:
+            try:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except OSError:
+                return None
+            for info in infos:
+                addr_str = info[4][0]
+                try:
+                    addresses.append(ipaddress.ip_address(addr_str.split("%", 1)[0]))
+                except ValueError:
+                    continue
 
-def _safe_service_tier(value: object) -> str | None:
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if _SAFE_TIER_RE.fullmatch(normalized):
-            return normalized
+    for ip in addresses:
+        if is_forbidden_endpoint_ip(ip):
+            return "model_probe_target_forbidden", "目标地址解析到受禁止的云元数据、链路本地或保留网段，已拒绝探测。"
+        if not allow_private_endpoints and is_private_or_loopback_ip(ip):
+            return (
+                "model_probe_target_forbidden",
+                "项目级探测默认禁止访问本机或内网地址；如需允许请在服务端启用 CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1。",
+            )
     return None
 
 
@@ -31,8 +73,24 @@ def probe_model_endpoint(
     request: TestModelConfigRequest,
     *,
     transport: httpx.BaseTransport | None = None,
+    allow_private_endpoints: bool = True,
 ) -> ModelConfigTestResult:
-    """Test endpoint reachability, authentication and optional 1-token inference without logging secrets."""
+    """Test endpoint reachability, authentication and optional streaming inference without logging secrets."""
+    target_err = _check_probe_target(
+        request.base_url,
+        allow_private_endpoints=allow_private_endpoints,
+        resolve_dns=transport is None,
+    )
+    if target_err is not None:
+        code, message = target_err
+        return ModelConfigTestResult(
+            ok=False,
+            code=code,
+            latency_ms=0,
+            api_protocol=request.api_protocol,
+            message=message,
+        )
+
     headers: dict[str, str] = {"Accept": "application/json"}
     if request.request_options.extra_headers:
         headers.update(request.request_options.extra_headers)
@@ -86,37 +144,52 @@ def _probe_models_list(
     started: float,
 ) -> ModelConfigTestResult:
     url = request.base_url.rstrip("/") + "/models"
-    resp = client.get(url, headers=headers)
+    with client.stream("GET", url, headers=headers) as resp:
+        status_code = resp.status_code
+        if status_code in (401, 403):
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_auth_failed",
+                http_status=status_code,
+                latency_ms=_elapsed_ms(started),
+                api_protocol=request.api_protocol,
+                message=f"端点拒绝认证（HTTP {status_code}），请检查 API Key 或附加请求头。",
+            )
+        if status_code >= 400:
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_http_error",
+                http_status=status_code,
+                latency_ms=_elapsed_ms(started),
+                api_protocol=request.api_protocol,
+                message=f"GET /models 返回 HTTP {status_code}；部分兼容网关不支持 /models，可勾选「发送流式推理探测」。",
+            )
+        chunks: list[bytes] = []
+        total_bytes = 0
+        for chunk in resp.iter_bytes():
+            total_bytes += len(chunk)
+            if total_bytes > MAX_MODELS_RESPONSE_BYTES:
+                return ModelConfigTestResult(
+                    ok=False,
+                    code="model_probe_response_too_large",
+                    http_status=status_code,
+                    latency_ms=_elapsed_ms(started),
+                    api_protocol=request.api_protocol,
+                    message="GET /models 响应体超过 1 MiB 安全上限，已中止读取。",
+                )
+            chunks.append(chunk)
     latency = _elapsed_ms(started)
-    if resp.status_code in (401, 403):
-        return ModelConfigTestResult(
-            ok=False,
-            code="model_probe_auth_failed",
-            http_status=resp.status_code,
-            latency_ms=latency,
-            api_protocol=request.api_protocol,
-            message=f"端点拒绝认证（HTTP {resp.status_code}），请检查 API Key 或附加请求头。",
-        )
-    if resp.status_code >= 400:
-        return ModelConfigTestResult(
-            ok=False,
-            code="model_probe_http_error",
-            http_status=resp.status_code,
-            latency_ms=latency,
-            api_protocol=request.api_protocol,
-            message=f"GET /models 返回 HTTP {resp.status_code}；部分兼容网关不支持 /models，可勾选「发送 1-token 推理探测」。",
-        )
     discovered: list[str] = []
     try:
-        parsed = resp.json()
+        parsed = json.loads(b"".join(chunks).decode("utf-8"))
         data = parsed.get("data") if isinstance(parsed, dict) else None
         if isinstance(data, list):
             for entry in data:
                 if isinstance(entry, dict):
-                    mid = _safe_model_id(entry.get("id"))
+                    mid = safe_identifier(entry.get("id"))
                     if mid:
                         discovered.append(mid)
-    except ValueError:
+    except (ValueError, UnicodeDecodeError):
         pass
     model_found = None
     if request.model_name is not None and discovered:
@@ -132,7 +205,7 @@ def _probe_models_list(
     return ModelConfigTestResult(
         ok=True,
         code="model_probe_ok",
-        http_status=resp.status_code,
+        http_status=status_code,
         latency_ms=latency,
         api_protocol=request.api_protocol,
         model_found=model_found,
@@ -156,10 +229,15 @@ def _probe_inference(
             "model": request.model_name,
             "input": "ping",
             "max_output_tokens": 16,
-            "store": False if opts.send_openai_store is None else opts.send_openai_store,
+            "stream": True,
         }
+        if opts.send_openai_store is not None:
+            body["store"] = opts.send_openai_store
         if opts.reasoning_effort is not None:
-            body["reasoning"] = {"effort": opts.reasoning_effort}
+            reasoning_cfg: dict[str, object] = {"effort": opts.reasoning_effort}
+            if opts.reasoning_effort != "none":
+                reasoning_cfg["summary"] = "auto"
+            body["reasoning"] = reasoning_cfg
         if opts.service_tier is not None:
             body["service_tier"] = opts.service_tier
         if opts.temperature is not None:
@@ -170,7 +248,8 @@ def _probe_inference(
             "model": request.model_name,
             "messages": [{"role": "user", "content": "ping"}],
             "max_tokens": 16 if opts.reasoning_effort is not None else 8,
-            "stream": False,
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if opts.reasoning_effort is not None:
             body["reasoning_effort"] = opts.reasoning_effort
@@ -178,47 +257,80 @@ def _probe_inference(
             body["service_tier"] = opts.service_tier
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
-    resp = client.post(url, headers={**headers, "Content-Type": "application/json"}, json=body)
-    latency = _elapsed_ms(started)
-    if resp.status_code in (401, 403):
-        return ModelConfigTestResult(
-            ok=False,
-            code="model_probe_auth_failed",
-            http_status=resp.status_code,
-            latency_ms=latency,
-            api_protocol=request.api_protocol,
-            message=f"推理探测认证失败（HTTP {resp.status_code}）。",
-        )
-    if resp.status_code >= 400:
+
+    req_headers = {**headers, "Accept": "text/event-stream", "Content-Type": "application/json"}
+    with client.stream("POST", url, headers=req_headers, json=body) as resp:
+        if resp.status_code in (401, 403):
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_auth_failed",
+                http_status=resp.status_code,
+                latency_ms=_elapsed_ms(started),
+                api_protocol=request.api_protocol,
+                message=f"流式推理探测认证失败（HTTP {resp.status_code}）。",
+            )
+        if resp.status_code >= 400:
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_inference_failed",
+                http_status=resp.status_code,
+                latency_ms=_elapsed_ms(started),
+                api_protocol=request.api_protocol,
+                message=(
+                    f"协议 {request.api_protocol} 流式推理探测返回 HTTP {resp.status_code}，"
+                    "请核对模型 ID、协议类型、推理强度或服务档位是否受该端点支持。"
+                ),
+            )
+        if not is_sse_content_type(resp.headers):
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_streaming_unsupported",
+                http_status=resp.status_code,
+                latency_ms=_elapsed_ms(started),
+                api_protocol=request.api_protocol,
+                message="端点未返回 text/event-stream 流式响应；当前单 Agent 要求支持 SSE 流式推理。",
+            )
+        accumulator = SSEUsageAccumulator()
+        total_bytes = 0
+        for chunk in resp.iter_bytes():
+            total_bytes += len(chunk)
+            if total_bytes > MAX_SSE_EVENT_BYTES:
+                break
+            accumulator.feed(chunk)
+        accumulator.finish()
+        latency = _elapsed_ms(started)
+        status_code = resp.status_code
+
+    if accumulator.saw_error:
+        code_note = f"（{accumulator.error_code}）" if accumulator.error_code else ""
         return ModelConfigTestResult(
             ok=False,
             code="model_probe_inference_failed",
-            http_status=resp.status_code,
+            http_status=status_code,
             latency_ms=latency,
             api_protocol=request.api_protocol,
-            message=(
-                f"协议 {request.api_protocol} 推理探测返回 HTTP {resp.status_code}，"
-                "请核对模型 ID、协议类型、推理强度或服务档位是否受该端点支持。"
-            ),
+            message=f"流式响应返回上游错误事件{code_note}，请核对模型 ID、协议类型、额度或参数配置。",
         )
-    resolved_model = None
-    observed_tier = None
-    try:
-        parsed = resp.json()
-        if isinstance(parsed, dict):
-            resolved_model = _safe_model_id(parsed.get("model"))
-            observed_tier = _safe_service_tier(parsed.get("service_tier"))
-    except ValueError:
-        pass
+    if not accumulator.saw_event:
+        return ModelConfigTestResult(
+            ok=False,
+            code="model_probe_streaming_unsupported",
+            http_status=status_code,
+            latency_ms=latency,
+            api_protocol=request.api_protocol,
+            message="未在流式响应中解析到有效的 SSE 事件帧，请检查端点兼容性。",
+        )
+    resolved_model = accumulator.response_model
+    observed_tier = accumulator.service_tier
     tier_note = f"，服务档位：{observed_tier}" if observed_tier else ""
     return ModelConfigTestResult(
         ok=True,
         code="model_probe_inference_ok",
-        http_status=resp.status_code,
+        http_status=status_code,
         latency_ms=latency,
         api_protocol=request.api_protocol,
         model_found=True,
         resolved_model=resolved_model or request.model_name,
         observed_service_tier=observed_tier,
-        message=f"推理探测成功（HTTP {resp.status_code}，返回模型：{resolved_model or request.model_name}{tier_note}）。",
+        message=f"流式推理探测成功（HTTP {status_code}，返回模型：{resolved_model or request.model_name}{tier_note}）。",
     )

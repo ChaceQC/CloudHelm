@@ -117,6 +117,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
         application = TaskApplication(pools.normal, pools.control, client, build_control=engineering)
         from modules.agent_runtime.application import AgentRuntimeApplication
         agent_runtime = AgentRuntimeApplication(pools.normal, client,
+                                               control_engine=pools.control,
                                                source_loader=engineering.load_source_context,
                                                handoff_loader=engineering.load_handoff_context,
                                                workspace_reader=engineering.read_workspace_code,

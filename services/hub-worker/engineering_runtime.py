@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.projects.source_commands import SourceImportApplication
+from modules.projects.source_operations import SourceImportAlreadyFailed
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.candidate_freeze import CandidateFreezeController
@@ -201,7 +202,30 @@ class EngineeringRuntime:
             git.close()
 
     def source_import(self, operation_id):
+        from modules.workspaces.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter
+
         with self.registry.admit(64 * 1024**2) as storage:
+            try:
+                spec = self._source_spec(operation_id)
+            except SourceImportAlreadyFailed as error:
+                return _result(operation_id, "failed", str(error))
+            if isinstance(spec, ExternalGitImportSpec):
+                importer = ExternalGitSourceImporter(storage.git_root, self._source_spec)
+                try:
+                    try:
+                        status = importer.import_repository(operation_id)
+                    except WorkspaceFileError as error:
+                        return _result(operation_id, "unknown", error.code)
+                    if status.state == "failed":
+                        code = self.sources.finish_failed_git_import(operation_id, importer)
+                        return _result(operation_id, "failed", code)
+                    if status.state != "published":
+                        return _result(operation_id, "unknown", status.reason_code or "source_import_unsettled")
+                    registered = self.sources.finish_import(operation_id, importer)
+                    return _result(operation_id, "registered", "source_import_registered",
+                                   registration=registered.model_dump(mode="json"))
+                finally:
+                    importer.close()
             importer = ReferenceSourceImporter(storage.git_root, registry_module.REPOSITORY, self._source_spec)
             try:
                 status = importer.query(operation_id)

@@ -36,7 +36,10 @@ delivery_targets = Table("delivery_targets", metadata,
     Column("installation_id", String(160), nullable=False),
     Column("registration_json", JSONB, nullable=False),
     Column("digest", String(71), nullable=False),
+    Column("executor_reconciliation", JSONB),
     CheckConstraint("octet_length(registration_json::text) <= 16384", name="bounded_registration"),
+    CheckConstraint("jsonb_typeof(executor_reconciliation) = 'object' "
+                    "AND octet_length(executor_reconciliation::text) <= 4096", name="bounded_executor_reconciliation"),
 )
 
 environment_bindings = Table("environment_bindings", metadata,

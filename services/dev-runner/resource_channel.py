@@ -3,9 +3,10 @@
 import json
 import socket
 
+from modules.platform_paths import resource_control_socket
 from packages.contracts.p1.resource_protocol import ExecutorReceipt
 
-SOCKET = "/run/cloudhelm-resource-control.sock"
+SOCKET = resource_control_socket()
 MAX_MESSAGE = 65536
 
 
@@ -20,7 +21,7 @@ class ResourceChannel:
             request["network_id"] = network_id
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(45)
-            connection.connect(SOCKET)
+            connection.connect(resource_control_socket())
             connection.sendall(json.dumps(request, separators=(",", ":")).encode("utf-8") + b"\n")
             data = bytearray()
             while not data.endswith(b"\n"):

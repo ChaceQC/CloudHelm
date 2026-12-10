@@ -65,8 +65,12 @@ def accept_remote_closeout(uow, credential, receipt):
             raise TaskBoundaryError("remote_message_identity_conflict")
         return {"digest": digest, "status": "received"}
     state = plan.value.expected_state
-    if (state.environment_revision != 0 or state.release_id is not None or state.config_revision_id is not None
-            or state.services or state.database_revision is not None or state.unregistered_resources
+    first_install_invalid = (
+        state.environment_revision == 0
+        and (state.release_id is not None or state.config_revision_id is not None
+             or bool(state.services) or state.database_revision is not None)
+    )
+    if (first_install_invalid or state.unregistered_resources
             or plan.value.expected_state_digest != delivery_digest(state)
             or not any(step.step_id == "artifact_prepare" and step.kind == "artifact_prepare" for step in plan.value.steps)
             or plan.value.step_inputs["artifact_prepare"].get("delivery_mode") != "archive"
@@ -145,11 +149,13 @@ def close_deployment(context, plan_id, request):
         environment_revision=revision["environment_revision"], closed_by_user_id=context.actor.principal.subject_id,
         closed_at=connection.scalar(select(func.clock_timestamp())))
     result = write_object(context, "closeout", approval.operation_id, value)
+    restored_release = None if plan.value.expected_state.environment_revision == 0 else plan.value.expected_state.release_id
+    restored_config = None if plan.value.expected_state.environment_revision == 0 else plan.value.expected_state.config_revision_id
     changed = connection.execute(update(environment_bindings).where(
         environment_bindings.c.binding_id == binding.binding_id,
         environment_bindings.c.active_operation_id == approval.operation_id,
         environment_bindings.c.environment_revision == revision["environment_revision"],
-    ).values(active_operation_id=None, release_id=None, config_revision_id=None))
+    ).values(active_operation_id=None, release_id=restored_release, config_revision_id=restored_config))
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
     return result

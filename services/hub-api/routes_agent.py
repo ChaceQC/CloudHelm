@@ -1,8 +1,17 @@
 """Task-facing commands keep model execution in the existing worker queue."""
 
-from fastapi import APIRouter, Depends, Request
-from starlette.responses import JSONResponse
+import asyncio
+import json
+from typing import Annotated
 
+from fastapi import APIRouter, Depends, Query, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse, StreamingResponse
+
+from database.uow import DatabaseFailure
+from modules.agent_runtime.stream_store import MAX_STREAM_CHUNKS, STREAM_READ_BATCH_LIMIT
+from modules.collaboration.errors import TaskBoundaryError
+from modules.identity.errors import IdentityError
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p2.rework import (
     ReceiveReworkRequest, ResolveReworkRequest, ReworkIssueView,
@@ -70,9 +79,89 @@ def query_agent_summary(request: Request, task_id: Identifier, actor: ControlAct
     return get_runtime(request).agents.summary(actor, task_id)
 
 
+def _sse_frame(event: str, value: dict) -> str:
+    return "event: " + event + "\ndata: " + json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n\n"
+
+
 @router.get("/{task_id}/agent-runs/{run_id}", response_model=TaskAgentRunDetail)
 def query_agent_run(request: Request, task_id: Identifier, run_id: Identifier, actor: ControlActor):
     return get_runtime(request).agents.run_detail(actor, task_id, run_id)
+
+
+@router.get(
+    "/{task_id}/agent-runs/{run_id}/stream",
+    name="agent.run_stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {"text/event-stream": {}},
+            "description": "p2-agent-stream-r1 finite live display SSE stream (non-authoritative)",
+        },
+    },
+)
+async def stream_agent_run(
+    request: Request,
+    task_id: Identifier,
+    run_id: Identifier,
+    actor: ControlActor,
+    after: Annotated[int, Query(ge=0, le=MAX_STREAM_CHUNKS)] = 0,
+):
+    agents = get_runtime(request).agents
+    # Validate auth and Run ownership before sending SSE headers so callers get 401/403/404.
+    first_status, first_chunks = await run_in_threadpool(
+        agents.stream_batch, actor, task_id, run_id, after=after,
+    )
+
+    async def generate():
+        status, chunks = first_status, first_chunks
+        cursor = status.cursor
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 25
+        last_status_at = loop.time()
+        last_signature = (status.state, status.request_count, cursor)
+        for chunk in chunks:
+            yield _sse_frame("chunk", chunk.model_dump(mode="json"))
+        yield _sse_frame("status", status.model_dump(mode="json"))
+        if status.state in {"succeeded", "failed", "interrupted"} and len(chunks) < STREAM_READ_BATCH_LIMIT:
+            yield _sse_frame("done", status.model_dump(mode="json"))
+            return
+        while True:
+            now = loop.time()
+            if now >= deadline or await request.is_disconnected():
+                return
+            if len(chunks) < STREAM_READ_BATCH_LIMIT:
+                await asyncio.sleep(0.25)
+            try:
+                status, chunks = await run_in_threadpool(
+                    agents.stream_batch, actor, task_id, run_id, after=cursor,
+                )
+            except IdentityError:
+                yield _sse_frame("access_revoked", {"code": "authorization_changed"})
+                return
+            except TaskBoundaryError as error:
+                yield _sse_frame("unavailable", {"code": error.code})
+                return
+            except DatabaseFailure:
+                yield _sse_frame("unavailable", {"code": "stream_unavailable"})
+                return
+            cursor = status.cursor
+            for chunk in chunks:
+                yield _sse_frame("chunk", chunk.model_dump(mode="json"))
+            sig = (status.state, status.request_count, cursor)
+            now = loop.time()
+            if sig != last_signature or (now - last_status_at) >= 5.0:
+                yield _sse_frame("status", status.model_dump(mode="json"))
+                last_signature = sig
+                last_status_at = now
+            if status.state in {"succeeded", "failed", "interrupted"} and len(chunks) < STREAM_READ_BATCH_LIMIT:
+                yield _sse_frame("done", status.model_dump(mode="json"))
+                return
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/{task_id}/agent-diff/{work_item_id}", response_model=TaskAgentDiff)

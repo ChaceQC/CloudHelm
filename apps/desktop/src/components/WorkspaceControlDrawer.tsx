@@ -504,6 +504,27 @@ export function WorkspaceControlDrawer({
           </ActionButton>
         </div>
 
+        {devEnv && devEnv.state !== "disposed" && (
+          <Callout
+            tone="warn"
+            title="构建前提醒：当前工作区开发环境尚未销毁"
+            action={
+              <ActionButton
+                size="sm"
+                variant="danger"
+                disabled={!hub.can("task.command") || !guardFields}
+                disabledReason={hub.whyCannot("task.command") ?? (!guardFields ? "请先加载工作区与输入集" : undefined)}
+                onClick={() => void controlDevEnv("dispose")}
+              >
+                一键销毁以释放构建槽
+              </ActionButton>
+            }
+          >
+            仅挂起（suspend）不会释放共享宿主重任务槽；发起候选构建前须先执行销毁（dispose），否则服务端将返回
+            {" "}<code>workspace_development_environment_must_be_disposed_before_build</code>。
+          </Callout>
+        )}
+
         {envError && <ErrorNotice code={envError} prefix="开发环境操作失败" />}
 
         {devEnv && (

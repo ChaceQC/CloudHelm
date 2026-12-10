@@ -421,6 +421,22 @@
             }
           },
           {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Range"
+            }
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -532,7 +548,10 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-build-definition-r1",
+            "enum": [
+              "p1-build-definition-r1",
+              "p1-build-definition-r2"
+            ],
             "title": "Schema Revision",
             "default": "p1-build-definition-r1"
           },
@@ -598,6 +617,22 @@
             "maxItems": 128,
             "minItems": 1,
             "title": "Migrations"
+          },
+          "migration_chain": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MigrationRevision"
+                },
+                "type": "array",
+                "maxItems": 128,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Chain"
           },
           "acceptance_assets_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
@@ -2268,6 +2303,45 @@
         ],
         "title": "InputSet"
       },
+      "MigrationRevision": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]{1,32}$",
+            "title": "Revision"
+          },
+          "down_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_]{1,32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Down Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "digest",
+          "revision",
+          "down_revision"
+        ],
+        "title": "MigrationRevision"
+      },
       "ObservedService": {
         "properties": {
           "manifest_digest": {
@@ -2598,8 +2672,8 @@
               "$ref": "#/components/schemas/BuildArtifactRecord"
             },
             "type": "array",
-            "maxItems": 3,
-            "minItems": 3,
+            "maxItems": 16,
+            "minItems": 1,
             "title": "Artifacts"
           },
           "runtime": {

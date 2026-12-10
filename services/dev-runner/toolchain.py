@@ -14,11 +14,12 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from modules.execution.docker_endpoint import socket_path
+from modules.platform_paths import state_path
 
 TOOLCHAIN_TAG = "moby/buildkit:v0.34.0-rootless"
 TOOLCHAIN_DIGEST = "sha256:f9fad9251904053271e79f96b918e67f0750f34cd621f439b0c341b66ca31359"
 PLATFORM = "linux/amd64"
-RUNTIME_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/runner-probe")
+RUNTIME_ROOT = state_path("runner-probe")
 DOCKER = "/usr/bin/docker"
 
 _REGISTRY_READ = """

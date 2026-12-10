@@ -1,4 +1,4 @@
-"""The single supported notes build definition, fixed from actual input bytes."""
+"""Fix the supported build recipe and migration chain from actual input bytes."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
 from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
+from packages.contracts.p1.migration_chain import is_revision_script, read_migration_revision
 from packages.contracts.p1.project_descriptor import (
     DESCRIPTOR_FILENAME, ProjectDescriptor, parse_project_descriptor_bytes,
 )
@@ -98,8 +99,7 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
     backend_recipe_input, backend_recipe = controlled("backend.offline.Dockerfile")
     frontend_recipe_input, frontend_recipe = controlled("frontend.offline.Dockerfile")
     validate_recipe(frontend_recipe)
-    definition = BuildDefinition(
-        recipes=(backend_recipe_input, frontend_recipe_input),
+    fixed = dict(recipes=(backend_recipe_input, frontend_recipe_input),
         locks=tuple(candidate(path) for path in ("backend/uv.lock", "frontend/package-lock.json")),
         toolchain_refs=(toolchain,), base_image_refs=tuple(_reference(name, reference) for name, reference in (
             ("python-base", SOURCE_REFERENCE), ("node-base", BASES["node"]), ("nginx-base", BASES["nginx"]),
@@ -107,8 +107,16 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
         descriptor=controlled("project-descriptor.json")[0], compose=candidate(compose_path),
         runtime_contract_ref=runtime, config_schema=controlled("config.schema.json")[0],
         migrations=tuple(candidate(path) for path in sorted(files) if path.startswith("backend/migrations/")),
-        acceptance_assets_ref=acceptance_ref,
-    )
+        acceptance_assets_ref=acceptance_ref)
+    if descriptor is None:
+        definition = BuildDefinition(**fixed)
+    else:
+        try:
+            chain = tuple(read_migration_revision(item.path, files[item.path])
+                          for item in fixed["migrations"] if is_revision_script(item.path))
+            definition = BuildDefinition(schema_revision="p1-build-definition-r2", migration_chain=chain, **fixed)
+        except (SyntaxError, ValueError):
+            raise WorkspaceFileError("build_migration_chain_unsupported") from None
     return PreparedBuild(definition, backend, frontend, backend_recipe, frontend_recipe)
 
 

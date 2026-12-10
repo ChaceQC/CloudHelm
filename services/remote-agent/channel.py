@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -43,7 +44,7 @@ _HUB_ERROR_ACTIONS = {
             "controlled_verification_required", "verification_not_applicable", "project_integration_required",
             "project_integration_not_accepted",
             "remote_observation_stale", "target_observation_stale", "target_observation_missing", "target_state_unknown",
-            "replan_required",
+            "replan_required", "target_executor_reconciliation_pending",
         ),
         "reconnect": ("remote_channel_unavailable", "remote_artifact_store_unavailable"),
         "check_protocol": ("remote_tls_required",),
@@ -193,22 +194,45 @@ class Channel:
         return self.post("observations", RemoteObservationRequest(observation=observation),
             expected_receipt={"digest": delivery_digest(observation)})
 
-    def download(self, operation, artifact, output):
-        count = 0
+    def download(self, operation, artifact, output, *, resume_offset, work_deadline):
+        remaining = work_deadline - time.monotonic()
+        if remaining <= 0:
+            raise RemoteError("remote_archive_deadline_exceeded")
+        headers = self._headers()
+        if resume_offset:
+            headers["Range"] = f"bytes={resume_offset}-"
+        count = resume_offset
         try:
             with self.client.stream("GET", f"/remote/v1/artifacts/{operation}/{artifact.storage_id}",
-                    headers=self._headers()) as response:
-                if response.status_code != 200:
-                    _reject_response(response)
+                    headers=headers, timeout=httpx.Timeout(min(30, remaining), read=min(60, remaining))) as response:
                 _require_identity(response)
-                for block in response.iter_bytes(65536):
+                content_range = response.headers.get("content-range")
+                if resume_offset and response.status_code == 206:
+                    if content_range != f"bytes {resume_offset}-{artifact.archive_bytes - 1}/{artifact.archive_bytes}":
+                        raise RemoteChannelError("remote_response_invalid")
+                elif response.status_code == 200:
+                    if content_range is not None:
+                        raise RemoteChannelError("remote_response_invalid")
+                    count = 0
+                else:
+                    _reject_response(response)
+                length = response.headers.get("content-length")
+                if length is not None and length != str(artifact.archive_bytes - count):
+                    raise RemoteChannelError("remote_response_invalid")
+                if resume_offset and count == 0:
+                    # A server may ignore Range; a 200 always describes the complete body.
+                    output.seek(0)
+                    output.truncate()
+                for block in response.iter_raw():
+                    if time.monotonic() >= work_deadline:
+                        raise RemoteError("remote_archive_deadline_exceeded")
                     count += len(block)
                     if count > artifact.archive_bytes:
                         raise RemoteChannelError("remote_archive_bound_exceeded")
                     output.write(block)
             if count != artifact.archive_bytes:
                 raise RemoteChannelError("remote_archive_incomplete")
-        except httpx.HTTPError:
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError):
             raise RemoteChannelError("remote_archive_transfer_unknown") from None
 
     def close(self):

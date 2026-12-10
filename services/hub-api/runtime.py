@@ -1,18 +1,19 @@
 """API-only startup: bounded pools and a client, never a workflow runtime."""
 
 from dataclasses import dataclass, field
+import re
 from uuid import uuid4
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from database.connection import BusinessPools, create_business_pools
-from database.readiness import assert_runtime_ready
-from database.settings import DatabaseSettings, load_database_settings
-from database.uow import UnitOfWork
+from database.readiness import DatabaseNotReady, assert_runtime_ready
+from database.settings import DatabaseConfigurationError, DatabaseSettings, load_database_settings
+from database.uow import DatabaseFailure, UnitOfWork
 from modules.projects.commands import ProjectApplication
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.task_entry import TaskAgentApplication
-from modules.agent_runtime.task_files import read_task_workspace_diff
+from modules.agent_runtime.task_files import read_task_workspace_descriptor, read_task_workspace_diff
 from modules.collaboration.rework import ReworkApplication
 from modules.execution.application import ResourceApplication
 from modules.integration.candidates import FixedCandidateApplication
@@ -26,6 +27,7 @@ from modules.workspaces.preview_environments import PreviewEnvironmentApplicatio
 from modules.workspaces.preview_timing import PreviewClock
 from packages.contracts.p0.preview_contracts import PreviewProxyIdentity
 from modules.delivery.deployment_application import DeliveryApplication
+from modules.delivery.ssh_bootstrap import RemoteBootstrapApplication
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
 if TYPE_CHECKING:
@@ -36,6 +38,17 @@ if TYPE_CHECKING:
     from modules.projects.source_commands import SourceImportApplication
     from modules.workspaces.application import WorkspaceApplication
     from modules.workspaces.development_application import WorkspaceDevelopmentApplication
+
+
+_SAFE_STARTUP_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _classify_startup_error(error: Exception) -> str:
+    if isinstance(error, (ApiStartupError, DatabaseConfigurationError, DatabaseNotReady, DatabaseFailure, ValueError)):
+        code = str(error)
+        if _SAFE_STARTUP_CODE.fullmatch(code):
+            return code
+    return "api_startup_failed"
 
 
 class ApiStartupError(RuntimeError):
@@ -55,6 +68,7 @@ class ApiRuntime:
     development: "WorkspaceDevelopmentApplication"
     resources: ResourceApplication
     delivery: DeliveryApplication
+    remote_bootstrap: RemoteBootstrapApplication
     candidates: FixedCandidateApplication
     verifications: VerificationApplication
     verification_impacts: VerificationImpactApplication
@@ -141,6 +155,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             resources=ResourceApplication(pools.normal, pools.control),
             delivery=DeliveryApplication(pools.normal, pools.control,
                 enqueue_deployment=engineering_enqueuer(client, "deployment")),
+            remote_bootstrap=RemoteBootstrapApplication(pools.normal, pools.control),
             candidates=FixedCandidateApplication(pools.normal, pools.control),
             verifications=VerificationApplication(pools.normal, pools.control, Path(__file__).resolve().parents[2]),
             verification_impacts=VerificationImpactApplication(pools.normal),
@@ -151,15 +166,17 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             rework=ReworkApplication(pools.normal),
             agents=TaskAgentApplication(pools.normal, pools.control, client,
                 diff_reader=lambda spec: read_task_workspace_diff(pools.control, spec),
+                descriptor_reader=read_task_workspace_descriptor,
                 engineering_registration=engineering_registry.load_registration(),
                 preview_installation=preview_environments.installation),
             model_configs=ModelConfigApplication(pools.normal, pools.control),
             previews=previews, preview_environments=preview_environments,
             human_tests=human_test_application(pools.normal, pools.control, preview_environments),
         )
-    except Exception:
+    except Exception as error:
+        code = _classify_startup_error(error)
         try:
             _cleanup(pools, client)
         except Exception:
             pass
-        raise ApiStartupError("api_startup_failed") from None
+        raise ApiStartupError(code) from None

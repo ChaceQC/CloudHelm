@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 
 from pydantic_ai.messages import ModelMessagesTypeAdapter
@@ -15,6 +14,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.guards import read_task
+from modules.collaboration.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
 from modules.sync.events import append_event
@@ -52,11 +52,12 @@ from .operations import (
 )
 from .registration import start_run
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
+from .stream_store import AgentRunStreamWriter
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 from .workspace_tools import WorkspaceCodeGateway
 from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
-from .workspace_builds import WorkspaceBuildGateway, load_interrupted_build_result_in_uow
+from .workspace_builds import WorkspaceBuildGateway
 from .workspace_checks import WorkspaceCheckGateway
 from .workspace_sandbox import WorkspaceSandboxGateway
 from .verification import (
@@ -68,13 +69,14 @@ EMPTY_HISTORY = "sha256:" + hashlib.sha256(b"[]").hexdigest()
 
 
 class AgentRuntimeApplication:
-    def __init__(self, engine, client, *, source_loader=None, handoff_loader=None,
+    def __init__(self, engine, client, *, control_engine=None, source_loader=None, handoff_loader=None,
                  workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
                  development_application=None, environment_log_reader=None,
                  build_definition_loader=None, build_result_reader=None, workspace_check_runner=None,
                  workspace_sandbox_runner=None, candidate_reader=None,
                  engineering_registration=None, preview_installation=None):
         self.engine, self.client = engine, client
+        self.control_engine = control_engine or engine
         self.source_loader = source_loader
         self.handoff_loader = handoff_loader
         self.workspace_reader = workspace_reader
@@ -115,6 +117,48 @@ class AgentRuntimeApplication:
             raise TaskBoundaryError("agent_review_candidate_reader_unavailable"
                                     if protocol == NAMED_REVIEW_TOOL_PROTOCOL_REVISION
                                     else "agent_verification_candidate_reader_unavailable")
+
+    def _check_cancellation_sync(
+        self,
+        run_id: str,
+        task_id: str,
+        expected_control_revision: int,
+        expected_input_validity_revision: int,
+    ) -> str | None:
+        with UnitOfWork(self.control_engine) as uow:
+            run_row = uow.connection.execute(
+                select(agent_runs.c.state, agent_runs.c.cancel_requested_at).where(
+                    agent_runs.c.run_id == run_id,
+                )
+            ).mappings().one_or_none()
+            if run_row is None:
+                return "agent_run_not_current"
+            if run_row["cancel_requested_at"] is not None:
+                return "agent_run_cancelled"
+            if run_row["state"] not in {"queued", "running"}:
+                return "agent_run_not_current"
+            task_row = uow.connection.execute(
+                select(
+                    tasks_table.c.state,
+                    tasks_table.c.ordinary_progress_closed,
+                    tasks_table.c.cancel_requested_at,
+                    tasks_table.c.input_status,
+                    tasks_table.c.control_revision,
+                    tasks_table.c.input_validity_revision,
+                ).where(tasks_table.c.task_id == task_id)
+            ).mappings().one_or_none()
+            if task_row is None:
+                return "agent_run_not_current"
+            if (
+                task_row["state"] != "active"
+                or task_row["ordinary_progress_closed"]
+                or task_row["cancel_requested_at"] is not None
+                or task_row["input_status"] != "valid"
+                or task_row["control_revision"] != expected_control_revision
+                or task_row["input_validity_revision"] != expected_input_validity_revision
+            ):
+                return "agent_result_requires_review"
+        return None
 
     def advance_session(self, run_id):
         """Called only by the registered DBOS step. Never return raw SDK errors."""
@@ -277,24 +321,77 @@ class AgentRuntimeApplication:
         gateway = ToolGateway({name: routes[name] for name in request.context.tool_names}, admission.tool,
                               protocol_revision=request.policy.tool_protocol_revision)
         failure = None
+        stream_writer = AgentRunStreamWriter(self.control_engine, run_id)
+        eff_opts = effective_request_options(binding, request.policy)
+        request_seq = 0
+        cancel_event = asyncio.Event()
+        cancel_reason_holder: list[str | None] = [None]
+
+        def combined_stop_reason() -> str | None:
+            if cancel_reason_holder[0] is not None:
+                return cancel_reason_holder[0]
+            return loop.stop_reason() if developer else None
+
+        async def _watch_cancellation() -> None:
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.4)
+                try:
+                    reason = await asyncio.to_thread(
+                        self._check_cancellation_sync,
+                        run_id,
+                        request.runtime_input.task_id,
+                        request.runtime_input.expected_task_control_revision,
+                        request.runtime_input.expected_input_validity_revision,
+                    )
+                except Exception:
+                    continue
+                if reason is not None:
+                    cancel_reason_holder[0] = reason
+                    cancel_event.set()
+                    return
+
+        async def admit_with_stream(body_digest: str, body_bytes: int) -> str:
+            nonlocal request_seq
+            record_id = await admission.model_request(body_digest, body_bytes, read_spec=spec)
+            request_seq += 1
+            await stream_writer.emit_request_started(
+                request_sequence=request_seq,
+                request_record_id=record_id,
+                model_name=binding.model.model_id,
+                api_protocol=binding.api_protocol,
+                reasoning_effort=eff_opts.reasoning_effort,
+                service_tier=eff_opts.service_tier,
+            )
+            return record_id
+
+        watcher_task = asyncio.create_task(_watch_cancellation())
         try:
             with UnitOfWork(self.engine) as uow:
                 api_key = resolve_worker_api_key(uow.connection, binding)
             output = await run_turn(model_name=binding.model.model_id, base_url=binding.base_url,
                 api_key=api_key, api_protocol=binding.api_protocol,
-                request_options=effective_request_options(binding, request.policy),
+                request_options=eff_opts,
                 prompt=prompt if request.runtime_input.deferred_results is None else None, message_history=history,
                 max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
                 max_output_tokens=request.policy.max_output_tokens,
-                admit_request=partial(admission.model_request, read_spec=spec),
+                admit_request=admit_with_stream,
                 record_response=RuntimeBilling(self.engine).record, gateway=gateway,
                 instructions=instructions,
                 developer=developer, verifier=verifier, reviewer=reviewer,
-                stop_reason=loop.stop_reason if developer else None,
-                deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None)
+                stop_reason=combined_stop_reason,
+                cancel_event=cancel_event,
+                deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
+                on_stream_event=stream_writer.emit)
         except RuntimeFailure as error:
             failure = error.code
             output = TurnOutput(error.messages, None, stop_reason=error.code)
+        finally:
+            watcher_task.cancel()
+            try:
+                await watcher_task
+            except asyncio.CancelledError:
+                pass
+            await stream_writer.close()
         if output.deferred is None:
             raw, effective_epoch, _ = compact_history_if_needed(
                 history, output.messages, epoch_id=request.policy.epoch_id,
@@ -332,7 +429,13 @@ class AgentRuntimeApplication:
                 agent_runs.c.run_id == run_id).with_for_update()).mappings().one()
             if run["result_json"] is not None:
                 return run["result_json"]
-            current = (authorized and task["state"] == "active" and not task["ordinary_progress_closed"]
+            run_cancelled = (
+                run.get("cancel_requested_at") is not None
+                or failure == "agent_run_cancelled"
+                or (handoff is not None and handoff.get("reason") == "agent_run_cancelled")
+            )
+            current = (not run_cancelled and authorized and task["state"] == "active"
+                and not task["ordinary_progress_closed"]
                 and task["cancel_requested_at"] is None and task["input_status"] == "valid"
                 and task["control_revision"] == request.runtime_input.expected_task_control_revision
                 and task["input_validity_revision"] == request.runtime_input.expected_input_validity_revision)
@@ -353,7 +456,17 @@ class AgentRuntimeApplication:
                 .order_by(agent_model_requests.c.request_sequence.desc()).limit(12)))
             reference = EngineeringRef(kind="history", object_id=session["session_id"], revision=str(session["version"] + 1),
                 digest=key, digest_algorithm="sha256")
-            if not current and handoff is not None:
+            if run_cancelled:
+                cancel_note = run.get("cancel_reason") or "Cancelled by authorized operator."
+                handoff = {
+                    **(handoff if isinstance(handoff, dict) else {}),
+                    "reason": "agent_run_cancelled",
+                    "summary": f"Run cancelled before completion: {safe_context_text(cancel_note)}",
+                    "next_action": "Inspect committed history and any in-flight operations before continuing.",
+                    **({"report_id": None} if request.context.verification else
+                       {"review": None} if request.context.review else {"candidate_operation_id": None}),
+                }
+            elif not current and handoff is not None:
                 handoff = {**handoff, "reason": "agent_result_requires_review"}
             if current and handoff is not None:
                 try:
@@ -379,11 +492,11 @@ class AgentRuntimeApplication:
                         "agent-verification-r1" if request.context.verification else "agent-development-r1",
                     authority="agent-runtime",
                     digest=_digest(handoff), digest_algorithm="sha256"),)
-            paused = failure is not None or handoff is not None and handoff["reason"] not in {
+            paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
                 "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded"}
-            state = "failed" if failure else ("succeeded" if current else "interrupted")
+            state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
             uow.connection.execute(update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
@@ -405,9 +518,9 @@ class AgentRuntimeApplication:
             turn = TurnResult(run_id=run_id, outcome="waiting_condition" if waits else
                 "submitted" if delivery_refs else "continue_required",
                 history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
-                reason_code=failure or ("agent_operation_waiting" if waits else
+                reason_code="agent_run_cancelled" if run_cancelled else (failure or ("agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else
-                    "agent_turn_committed" if current else "agent_result_requires_review"))
+                    "agent_turn_committed" if current else "agent_result_requires_review")))
             result = {"state": state, "turn": turn.model_dump(mode="json"),
                       "fenced_control_revision": task["control_revision"]}
             if handoff is not None:

@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import type { AppPage } from "../lib/navigation";
 import {
-  IconActivity, IconGitMerge, IconLink, IconPackage, IconPlan, IconSearch, IconSidebar, IconSliders, IconTasks,
+  IconActivity, IconGitMerge, IconLink, IconPackage, IconPlan, IconSearch, IconServer, IconSidebar, IconSliders, IconTasks, IconUsers,
 } from "./Icons";
 
 interface NavItem {
@@ -68,11 +68,13 @@ export function Sidebar({
           badgeTone: "warn",
         },
         { key: "delivery", label: "交付对象", icon: IconPackage },
+        { key: "targets", label: "远端节点", icon: IconServer },
       ],
     },
     {
       title: "诊断核对",
       items: [
+        { key: "members", label: "成员权限", icon: IconUsers },
         { key: "operations", label: "原操作查询", icon: IconSearch },
         { key: "events", label: "业务事件", icon: IconActivity },
         { key: "connection", label: "连接与会话", icon: IconLink },

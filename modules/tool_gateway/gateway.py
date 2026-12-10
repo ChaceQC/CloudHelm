@@ -34,13 +34,22 @@ class ToolGateway:
     async def _invoke(self, name: str, arguments: Any, tool_call_id: str) -> Any:
         try:
             await self._admit_tool(name)
-        except Exception:
+        except Exception as error:
+            if getattr(error, "_stop_run", False) and getattr(error, "code", None) in {
+                "agent_run_cancelled", "agent_run_deadline_exceeded",
+            }:
+                raise GatewayFailure(error.code) from None
             raise GatewayFailure("tool_admission_denied") from None
         try:
             return await self._routes[name](arguments, tool_call_id)
-        except (CallDeferred, ModelRetry):
+        except (CallDeferred, ModelRetry, GatewayFailure):
             raise
-        except Exception:
+        except Exception as error:
+            if getattr(error, "_stop_run", False):
+                code = getattr(error, "code", None)
+                if code in {"agent_run_cancelled", "agent_run_deadline_exceeded"}:
+                    raise GatewayFailure(code) from None
+                raise GatewayFailure("tool_admission_denied") from None
             raise GatewayFailure("tool_execution_failed") from None
 
     def tools(self) -> list[Tool[Any]]:

@@ -7,7 +7,9 @@ import os
 import stat
 from pathlib import Path
 
-_LOCK_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/worker-locks")
+from modules.platform_paths import state_path
+
+_LOCK_ROOT = state_path("worker-locks")
 _PROCESS_LOCK_FDS: list[int] = []
 
 
@@ -23,15 +25,16 @@ def acquire_worker_process_lock(installation_id: str) -> None:
         raise WorkerProcessLockError("worker_installation_identity_invalid")
     import fcntl
 
+    lock_root = state_path("worker-locks")
     descriptor: int | None = None
     try:
-        _LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-        root_state = _LOCK_ROOT.stat()
-        if _LOCK_ROOT.is_symlink() or root_state.st_uid != os.getuid() or root_state.st_mode & 0o077:
+        lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        root_state = lock_root.stat()
+        if lock_root.is_symlink() or root_state.st_uid != os.getuid() or root_state.st_mode & 0o077:
             raise WorkerProcessLockError("worker_lock_directory_not_private")
         name = hashlib.sha256(installation_id.encode("utf-8")).hexdigest() + ".lock"
         flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
-        descriptor = os.open(_LOCK_ROOT / name, flags, 0o600)
+        descriptor = os.open(lock_root / name, flags, 0o600)
         file_state = os.fstat(descriptor)
         if (not stat.S_ISREG(file_state.st_mode) or file_state.st_uid != os.getuid()
                 or file_state.st_mode & 0o077):

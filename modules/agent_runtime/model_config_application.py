@@ -417,6 +417,13 @@ class ModelConfigApplication:
         self, actor: AuthenticatedActor, request: TestModelConfigRequest, *, project_id: str | None = None,
     ) -> ModelConfigTestResult:
         """Verify management permission in a short transaction, then probe endpoint outside DB locks."""
+        import os
+
         with UnitOfWork(self.control_engine) as uow:
             _require_scope_manage(uow, actor, project_id)
-        return probe_model_endpoint(request)
+        env_flag = os.environ.get("CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS")
+        if project_id is not None:
+            allow_private = env_flag == "1"
+        else:
+            allow_private = env_flag != "0"
+        return probe_model_endpoint(request, allow_private_endpoints=allow_private)

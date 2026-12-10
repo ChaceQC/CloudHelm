@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import ipaddress
 import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -68,6 +69,28 @@ _FORBIDDEN_HEADERS = frozenset({
     "api-key",
 })
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_AWS_IPV6_METADATA = ipaddress.ip_address("fd00:ec2::254")
+
+
+def is_forbidden_endpoint_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True for link-local, cloud metadata, multicast, unspecified, or reserved IPs."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NETWORK:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip == _AWS_IPV6_METADATA:
+        return True
+    return False
+
+
+def is_private_or_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True for loopback or private LAN addresses (RFC1918 / ULA)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_private
 
 
 def normalize_base_url(value: str) -> str:
@@ -85,6 +108,15 @@ def normalize_base_url(value: str) -> str:
         _ = parts.port
     except ValueError as exc:
         raise ValueError("model_base_url_invalid") from exc
+    host = parts.hostname.strip().rstrip(".")
+    if host.casefold() in {"metadata.google.internal", "metadata.goog"}:
+        raise ValueError("model_base_url_forbidden")
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and is_forbidden_endpoint_ip(literal_ip):
+        raise ValueError("model_base_url_forbidden")
     return raw.rstrip("/")
 
 

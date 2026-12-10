@@ -30,12 +30,13 @@
 |接口|行为|
 |---|---|
 |`POST /api/tasks/{task_id}/agent-runs`|`Idempotency-Key`、Task 三版本、`work_item_id`；新 Session 明确提供 `per_request_cost_upper_bound`，可选 `model_config_id`、`model_name`、`reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）、`service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 或自定义档位标识）与 `human_message`（人类决策/补充说明，≤ 4096 字，仅作为数据进入本轮上下文），整轮时限默认 60 秒、输出上限默认 4096（上限受所选模型配置约束，最高 1,000,000）。服务端装配真实当前 InputSet、需求/验收/源码、开发角色/工具和预算快照，不接受客户端自报权限、内部 Context 或成功事实|
-|`POST /api/tasks/{task_id}/agent-runs/{run_id}/cancel`|按当前 Task 三版本与 `task.command` 权限中断单条 `queued`/`running` Run 并将其所属 Session 置为 `paused`，不取消整个 Task；已受理的异步物理操作仍需按原 Operation 核对|
-|`POST /api/tasks/{task_id}/review-runs` / `verification-runs`|分别启动或续接只读审查（`named-review-r1`，5 工具，仅需 `task.command`+`resource.read`+`operation.query`）与受控验证（`named-verify-r1`，6 工具，另需 `fact.archive`）专家 Agent Session，绑定固定候选及可选报告/验证轮次，并同样支持可选 `reasoning_effort` 与 `service_tier`|
+|`POST /api/tasks/{task_id}/agent-runs/{run_id}/cancel`|按当前 Task 三版本与 `task.command` 权限取消单条 `queued`/`running` Run，不取消整个 Task：`queued` 立即转入 `interrupted`（HTTP 200）并尽力取消 DBOS workflow；`running` 登记持久取消标记并返回 `cancel_requested`（HTTP 202），保持活动锁直至在途 Worker 停止并提交已完成历史与请求记录后转入 `interrupted` 并暂停 Session；已受理的异步物理操作仍需按原 Operation 核对|
+|`POST /api/tasks/{task_id}/review-runs` / `verification-runs`|分别启动或续接只读审查（`named-review-r1`，5 工具，仅需 `task.command`+`resource.read`+`operation.query`）与受控验证（`named-verify-r1`，6 工具，另需 `fact.archive`，支持可选 `setup` 准备阶段）专家 Agent Session，绑定固定候选及可选报告/验证轮次，并同样支持可选 `reasoning_effort` 与 `service_tier`|
 |`GET /api/tasks/{task_id}/rework` 及 `POST .../rework/{receive,resolve}`|查询 Task 返工队列投影（`open`/`needs_review`/`resolved`），并按权限显式接收或凭新候选验证证据关闭返工条目|
-|`GET/POST /api/model-configs`、`.../secrets`、`.../test`（及项目级对应路径）|查询与维护全局/项目级版本化模型配置、默认指针、专用加密密钥登记与只读在线连通性探测（`/test` 支持 `GET /models` 及可选推理探测，推理探测透传 `reasoning_effort`/`service_tier`/`temperature`/`store` 并返回实测 `observed_service_tier`，不跟随重定向、不落命令日志或记录明文密钥）|
-|`GET /api/tasks/{task_id}/agent-summary`|按当前 `resource.read`、`operation.query` 返回 Task 版本、工作项及能力（含 `ProjectDescriptor` 声明的测试套件与 Lint 目标）、Session 版本、近期 Run（含 `handoff_summary` 预览）、未收尾的 Agent 等待和费用摘要；不读取 SDK 历史|
+|`GET/POST /api/model-configs`、`.../secrets`、`.../test`（及项目级对应路径）|查询与维护全局/项目级版本化模型配置、默认指针、专用加密密钥登记与只读在线连通性探测（`/test` 支持 `GET /models`（响应体上限 1 MiB）及可选流式推理探测，推理探测以 `stream=true` 透传 `reasoning_effort`/`service_tier`/`temperature`/`store` 并识别 SSE 错误事件与实测 `observed_service_tier`，永久拒绝云元数据/链路本地/保留地址，项目级探测默认禁止本机/内网地址除非显式设置 `CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1`，不跟随重定向、不落命令日志或记录明文密钥）|
+|`GET /api/tasks/{task_id}/agent-summary`|按当前 `resource.read`、`operation.query` 返回 Task 版本、工作项及能力（优先读取物化工作区 `cloudhelm.project.json`，缺省回退参照描述符）、Session 版本、近期 Run（含 `handoff_summary` 预览）、未收尾的 Agent 等待和费用摘要；不读取 SDK 历史|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}`|权限相同，先核对 Run 所属 Task。只取该轮所需的历史边界，返回终止原因、结构化 `handoff`（摘要、下一步、关联候选/报告与审查发现/未覆盖项）、工具时间线、请求账本摘要、等待及 Operation/证据引用|
+|`GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0`|权限相同，按 `p2-agent-stream-r1` 以有限 25 秒 SSE 推送该轮脱敏、有界（最多 512 帧）的实时展示增量（流式请求启动、思考摘要、输出文本、工具调用/返回状态与结束信号）；轮询间隔 250ms 且不跨等待持有数据库连接，仅作实时观察，不驱动权威业务状态|
 |`GET /api/tasks/{task_id}/agent-diff/{work_item_id}`|按明确 Task/工作项读取其工作区相对物化基线的当前差异；读取前后复核授权与 binding。不是固定候选或验收证据|
 
 初次启动复用工作区创建服务，把缺失工作区绑定到所选现有工作项，不新增第二个工作项；`pending` 或仅因 `capability_not_enabled` 阻塞的初始项在当前命令中进入 running。来源仍须是受控真实工程输入；不把协议夹具升级成产品来源。命令回执、工作项/工作区、Session/Run、WorkflowBinding 与 DBOS 入队同事务提交，失败一起回滚。202 仅表示接受；API 不读取模型密钥或启动模型执行器，worker 配置缺失仍是实际失败。
@@ -44,11 +45,11 @@
 
 [B00 工作项规格](../implementation/b00-work-item-run.md)随新开发 Run 登记。启动和等待续接都要核对当前工作项与前置证据、适用权限和至少一次请求可用的费用额度；真实出站仍逐次预留费用。缺少已声明的产物、相符证明或仍就绪的必需环境时，不创建 Run。预览只有在工作项要求其支持时才阻塞启动；Task 的人测策略仍按完成门槛处理。
 
-若上次 Run 因工具调用中断、超时或被人工取消而留下未配对调用，手动继续原 Session 时会泛化核对原调用结果：对 `build.request` 与全部受控写命令工具按原 Run/tool-call 幂等前缀回查是否已受理（已受理返回原回执，未受理返回 `ToolFailed`），对只读/检查工具及未登记的 `await_operation` 返回安全中断失败供模型按需重试。新 Run 同时接收本轮上下文、交还差异与可选人类回复 `human_message`，不再隐式重放旧写操作。
+若上次 Run 因工具调用中断、超时或被人工取消而留下未配对调用，手动继续原 Session 时会泛化核对原调用结果：对 `build.request` 与全部受控写命令工具按原 Run/tool-call 幂等前缀回查是否已受理（已受理返回原回执，未受理返回 `ToolFailed`），对 `verification.run_phase` / `verification.finalize` 按原事件与幂等记录核对（已启动但未结束的验证阶段保持 `verification_phase_outcome_unknown` 不自动重跑），对只读/检查工具及未登记的 `await_operation` 返回安全中断失败供模型按需重试。新 Run 同时接收本轮上下文、交还差异与可选人类回复 `human_message`，不再隐式重放旧写操作。
 
-新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮；客户端与 Hub 以 `p1-hub-api-r6` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
+新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮并订阅有限展示 SSE 流；客户端与 Hub 以 `p1-hub-api-r9` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
 
-摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计、未知请求数及其预留小计；没有已知计算费用时小计为 `null`。单轮明细最多返回 16 条工具事件、最近 12 条请求和 8 条等待，累计请求数仍反映整轮。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属的历史证据见 [C02 定向记录](../acceptance/c02.md)。
+摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计（`known_calculated_cost`）、同币种已核对账单小计（`known_billed_cost`）、未知请求数及其预留小计（`unknown_reserved_cost`），以及与准入扣账同口径的保守占账合计（`effective_budget_cost`）；没有已知计算费用或账单时各自小计为 `null`。单轮明细最多返回 16 条工具事件、最近 12 条请求和 8 条等待，累计请求数仍反映整轮。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属的历史证据见 [C02 定向记录](../acceptance/c02.md)。
 
 [B01 历史方法](../acceptance/b01.md)中的旧聚合探针绑定原交付提交 `d160e0322d88b27daf0b376ff97a1d3df0fb324b`，复核时从该版本取回运行。
 
@@ -83,7 +84,7 @@ API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM
 |工具|默认 `named-r3`（27 个开发记名工具，兼容既有 `dispatch-r1`/`named-r1`/`named-r2` 历史会话）及专家原生协议 `named-review-r1`（5 工具）、`named-verify-r1`（6 工具）：含 `task_read`、`submit_operation`、`query_operation`、`await_operation`，工作区目录/读取（256 KiB）/增强搜索（不区分大小写、glob、受限正则与 ReDoS 保护）/状态（`workspace_status`）/差异/轻量仓库地图（`workspace_repo_map`）、创建（128 KiB，支持可选 `create_parents`）/单或多处原子补丁（256 KiB）/删除，环境准备/控制/状态/实时日志，固定检查（`workspace_check`）与声明式沙箱测试/Lint/容器内 HTTP 探针/白名单只读命令，Compose 安全子集预检与依赖规划，固定候选提交/构建/结果，以及验证/审查角色的固定候选只读与受控阶段工具。非 `dispatch-r1` 协议对模型开启 `parallel_tool_calls=True`，网关仍按串行校验强制只读批次 ≤ 8 且写/提交/等待必须独立成批|
 |推进限制|整轮默认 60 秒，受预算、输出 token 和无进展门禁约束。真实 HTTP 请求体最多 1MiB。请求次数逐笔记录，不限制单轮推进|
 |重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入，按真实 HTTP 尝试登记|
-|流式/托管工具|关闭；不开放宿主 shell、控制面数据库直连或外部 MCP。`sandbox_exec` 仅限已隔离开发容器内以 argv 白名单直传执行且与正式验收严格分离。带后台模式或缓存期限选项的请求在准入前拒绝|
+|流式/托管工具|上游模型调用与推理探测均强制使用 SSE 流式模式（`stream=true`；Responses 与 Chat Completions 双协议实时透传，后者启用 `stream_options.include_usage=true`），流中断产生的 `interrupted` 半截响应不进入已提交历史；Worker 同步将脱敏合并后的实时展示增量写入 `agent_run_stream_chunks`（上限 512 帧），由 Hub API 经有限 SSE 推送给 Desktop 观察（不驱动业务状态）。不开放托管工具、宿主 shell、控制面数据库直连或外部 MCP；`sandbox_exec` 仅限已隔离开发容器内以 argv 白名单直传执行且与正式验收严格分离；带非流式、后台模式或缓存期限选项的模型请求在准入前拒绝|
 |缓存与计费|仅按实际供应商 usage 计算；缺项保持 unknown；计算金额与有证据的账单金额分别保存|
 
 每次实际 HTTP 出站前重新检查 worker 运行门禁、真实来源权限、Task 普通推进资格、控制/输入修订、Session/Run、绝对截止时间和预算，并先持久登记唯一请求身份、正文摘要与保守费用占账。每次工具调用独立检查相同当前资格及工具白名单，历史成功和 Context 快照不授予下一次权限。

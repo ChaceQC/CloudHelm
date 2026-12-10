@@ -62,7 +62,7 @@ class BackendBuildRuntime(BackendBuildBoundary):
         self._observe_processes()
         return output
 
-    def build(self, base_manifest_digest: str, *, input_key: str) -> dict:
+    def build(self, base_manifest_digest: str, *, input_key: str, expected_migration_head: str) -> dict:
         """Inputs/context are fixed by the admitted internal caller before create()."""
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", input_key):
             raise ProbeFailure("backend_build_input_key_invalid")
@@ -77,7 +77,7 @@ class BackendBuildRuntime(BackendBuildBoundary):
             raise ProbeFailure("backend_runtime_check_execution_or_cache_not_observed")
         if checks and (checks[0].get("build_input_key") != input_key
                        or checks[0].get("python") != "3.12.13"
-                       or checks[0].get("migration_head") != "0002_add_updated_at_index"
+                       or checks[0].get("migration_head") != expected_migration_head
                        or any(checks[0].get(name) is not True for name in (
                            "backend_imported", "database_unconfigured", "no_ipv4_routes", "control_paths_absent"))):
             raise ProbeFailure("backend_runtime_check_mismatch")
@@ -140,9 +140,11 @@ class BackendBuildRuntime(BackendBuildBoundary):
 
 
 def build_backend(client, operation_id, directory, seed_root, expected_seed_manifest_digest, *,
-                  source: VerifiedBackendSource, recipe: bytes, source_ref, content_store) -> dict:
+                  source: VerifiedBackendSource, recipe: bytes, source_ref, content_store,
+                  expected_migration_head: str) -> dict:
     """Synchronous trusted-runner entry point; never reads implicit worktree inputs."""
     from .backend_build_service import build_backend as execute
 
     return execute(client, operation_id, directory, seed_root, expected_seed_manifest_digest,
-                   source=source, recipe=recipe, source_ref=source_ref, content_store=content_store)
+                   source=source, recipe=recipe, source_ref=source_ref, content_store=content_store,
+                   expected_migration_head=expected_migration_head)

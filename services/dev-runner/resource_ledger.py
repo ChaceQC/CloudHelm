@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from modules.platform_paths import state_path
 from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
 
-ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/resources")
+ROOT = state_path("resources")
 
 
 def observed_host_id():

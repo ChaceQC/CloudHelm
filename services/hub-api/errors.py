@@ -48,7 +48,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(TaskBoundaryError)
     async def task_error(request: Request, error: TaskBoundaryError):
-        status = error.status_code if error.status_code in {403, 404, 409, 422} else 500
+        status = error.status_code if error.status_code in {403, 404, 409, 422, 503} else 500
         identifiers = error.object_ids if status in {409, 422} and hasattr(request.state, "actor") else ()
         return error_response(error.code, status, object_ids=identifiers)
 

@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import model_validator
 
+from modules.platform_paths import state_path
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
 
@@ -21,7 +22,7 @@ from .development_storage_pin import pin_reference
 REGISTRY_ENV = "CLOUDHELM_ENGINEERING_REGISTRY_FILE"
 SCOPE = "cloudhelm-wsl-controlled-development-r1"
 REPOSITORY = Path(__file__).resolve().parents[2]
-NPM_DOWNLOAD_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/engineering-seeds/npm")
+NPM_DOWNLOAD_ROOT = state_path("engineering-seeds", "npm")
 
 
 class EngineeringRegistryError(ValueError):
@@ -68,6 +69,8 @@ def load_registration(path: str | os.PathLike[str] | None = None) -> Engineering
         if identity(after) != identity(before) or len(raw) != before.st_size:
             raise EngineeringRegistryError("engineering_registry_changed")
         return EngineeringRegistration.model_validate_json(raw)
+    except EngineeringRegistryError:
+        raise
     except (OSError, ValueError):
         raise EngineeringRegistryError("engineering_registry_invalid_or_unavailable") from None
     finally:

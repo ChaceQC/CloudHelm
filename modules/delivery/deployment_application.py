@@ -15,7 +15,10 @@ from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts
+from modules.delivery.deployment_tables import (
+    delivery_targets, deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
+    releases, target_observations,
+)
 from modules.delivery.environment_commands import create_config, create_environment
 from modules.delivery.release_commands import create_release
 from modules.delivery.remote_tables import remote_closeouts
@@ -25,7 +28,11 @@ from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_records import DeploymentView, EnvironmentView
+from packages.contracts.p1.delivery_records import (
+    DeliveryObjectListView, DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
+    EnvironmentView, TargetRegistration,
+)
+from packages.contracts.p1.remote_bootstrap import TargetListItemView, TargetListView
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest,
     CreateEnvironmentRequest, CreateReleaseRequest, DeliveryCommandBody, DeliveryCommandResult, DeliveryHttpResult,
@@ -215,3 +222,125 @@ class DeliveryApplication:
             context = delivery_context(uow, actor, project_id, "deployment.approve",
                 additional_user_ids=(owner,) if owner else ())
             return approved_preflight(context, plan_id, request.plan_digest)
+
+    def list_targets(self, actor, project_id: str) -> TargetListView:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            now = uow.connection.scalar(select(func.clock_timestamp()))
+            target_rows = uow.connection.execute(
+                select(delivery_targets)
+                .where(delivery_targets.c.project_id == project_id)
+                .order_by(delivery_targets.c.target_id.asc())
+                .limit(128)
+            ).mappings().all()
+            binding_rows = uow.connection.execute(
+                select(environment_bindings)
+                .where(environment_bindings.c.project_id == project_id)
+            ).mappings().all()
+            bindings_by_target: dict[tuple[str, str], list[dict]] = {}
+            for row in binding_rows:
+                val = EnvironmentBinding.model_validate(row["value_json"])
+                bindings_by_target.setdefault((val.target_id, val.installation_id), []).append(dict(row))
+
+            items: list[TargetListItemView] = []
+            for row in target_rows:
+                reg = TargetRegistration.model_validate(row["registration_json"])
+                matched = bindings_by_target.get((reg.target_id, reg.installation_id), [])
+                binding_ids = [b["binding_id"] for b in matched]
+                active_ops = sum(1 for b in matched if b["active_operation_id"] is not None)
+                last_obs = None
+                if binding_ids:
+                    last_obs = uow.connection.scalar(
+                        select(func.max(target_observations.c.observed_at))
+                        .where(target_observations.c.binding_id.in_(binding_ids))
+                    )
+                if last_obs is None:
+                    hb = "never_observed"
+                elif last_obs <= now < last_obs + timedelta(seconds=60):
+                    hb = "online"
+                else:
+                    hb = "stale"
+                items.append(TargetListItemView(
+                    target_id=reg.target_id,
+                    installation_id=reg.installation_id,
+                    executor_instance=reg.executor_instance,
+                    generation=reg.generation,
+                    platform=reg.platform,
+                    docker_identity_kind=reg.docker_identity_kind,
+                    supported_steps=reg.supported_steps,
+                    capacity=reg.capacity,
+                    binding_count=len(matched),
+                    active_operation_count=active_ops,
+                    heartbeat_status=hb,
+                    last_observed_at=last_obs,
+                ))
+            return TargetListView(items=tuple(items))
+
+    def list_releases(self, actor, project_id: str) -> DeliveryObjectListView:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            ids = uow.connection.execute(
+                select(releases.c.release_id)
+                .where(releases.c.project_id == project_id)
+                .order_by(releases.c.created_at.desc(), releases.c.release_id.desc())
+                .limit(128)
+            ).scalars().all()
+            return DeliveryObjectListView(items=tuple(
+                read_object(uow.connection, project_id, "release", item_id) for item_id in ids
+            ))
+
+    def list_environments(self, actor, project_id: str) -> EnvironmentListView:
+        from modules.delivery.release_recipe import delivery_digest
+        from modules.delivery.target_facts import latest_observation
+
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            rows = uow.connection.execute(
+                select(environment_bindings)
+                .where(environment_bindings.c.project_id == project_id)
+                .order_by(environment_bindings.c.environment_id.asc())
+                .limit(128)
+            ).mappings().all()
+            now = uow.connection.scalar(select(func.clock_timestamp()))
+            items: list[EnvironmentView] = []
+            for row in rows:
+                value = EnvironmentBinding.model_validate(row["value_json"])
+                observation = latest_observation(uow.connection, value)
+                state = "missing"
+                if observation is not None:
+                    state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"
+                    if not observation.reconciled:
+                        state = "unknown"
+                items.append(EnvironmentView(
+                    object_id=row["binding_id"], digest=delivery_digest(value), value=value,
+                    environment_revision=row["environment_revision"], config_revision=row["config_revision"],
+                    active_operation_id=row["active_operation_id"], observation=observation,
+                    observation_state_digest=delivery_digest(observation.state) if observation else None,
+                    observation_status=state,
+                ))
+            return EnvironmentListView(items=tuple(items))
+
+    def list_deployments(self, actor, project_id: str) -> DeploymentListView:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            plan_ids = uow.connection.execute(
+                select(deployment_plans.c.plan_id)
+                .where(deployment_plans.c.project_id == project_id)
+                .order_by(deployment_plans.c.created_at.desc(), deployment_plans.c.plan_id.desc())
+                .limit(128)
+            ).scalars().all()
+            items: list[DeploymentView] = []
+            for plan_id in plan_ids:
+                plan = read_object(uow.connection, project_id, "plan", plan_id)
+                row, _ = lock_binding(uow.connection, project_id, plan.value.binding.binding_id)
+                exists = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
+                    deployment_approvals.c.plan_id == plan_id
+                ))
+                approval = None if exists is None else read_object(uow.connection, project_id, "approval", plan_id).value
+                status = project_deployment_status(uow.connection, project_id, plan.value, row, approval)
+                items.append(DeploymentView(
+                    plan=plan, approval=approval,
+                    operation_id=approval.operation_id if approval else None,
+                    status=status, environment_revision=row["environment_revision"],
+                ))
+            return DeploymentListView(items=tuple(items))

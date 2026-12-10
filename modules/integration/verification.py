@@ -24,8 +24,8 @@ from packages.contracts.p0.engineering_contracts import EvidenceRecord, InputSet
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.task_facts import EvidenceMetadata, RegisteredReference, SourceMetadata
 from packages.contracts.p2.verification import (
-    VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationPhase, VerificationPhaseRequest, VerificationReport,
-    VerificationSelection,
+    VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
+    VerificationPhaseRequest, VerificationReport, VerificationSelection, VerificationSummaryItem,
 )
 
 
@@ -275,3 +275,40 @@ class VerificationApplication:
             view = verification_view(uow.connection, task, report_id)
             _operation_access(uow, actor, task, view.report.build_operation_id)
             return view
+
+    def list_reports(self, actor, task_id) -> VerificationListView:
+        from modules.integration.validity import verification_view
+
+        with UnitOfWork(self.control_engine) as uow:
+            task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+            rows = uow.connection.execute(
+                select(event_log.c.event_id, event_log.c.payload)
+                .where(
+                    event_log.c.project_id == task["project_id"],
+                    event_log.c.event_type == "verification.reported",
+                    event_log.c.payload["task_id"].astext == task_id,
+                )
+                .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
+                .limit(128)
+            ).mappings().all()
+            items: list[VerificationSummaryItem] = []
+            for row in rows:
+                try:
+                    view = verification_view(uow.connection, task, row["event_id"])
+                    _operation_access(uow, actor, task, view.report.build_operation_id)
+                except TaskBoundaryError:
+                    continue
+                items.append(VerificationSummaryItem(
+                    report_id=view.report.report_id,
+                    candidate_id=view.report.candidate_id,
+                    round_id=view.report.round_id,
+                    result=view.report.evidence.result,
+                    applicability=view.applicability,
+                    usable=view.usable,
+                    reason_code=view.reason_code,
+                    evidence_ref=view.evidence_ref,
+                    passed_count=len(view.report.passed_check_ids),
+                    failed_count=len(view.report.failed_check_ids),
+                    observed_at=view.report.evidence.observed_at,
+                ))
+            return VerificationListView(items=tuple(items))

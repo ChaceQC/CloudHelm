@@ -47,7 +47,7 @@ def mount(instance: int, storage_id: str) -> dict:
         os.close(target)
     data = os.open("data", storage.DIRECTORY_FLAGS, dir_fd=instance)
     try:
-        os.fchown(data, storage.UID, storage.UID)
+        os.fchown(data, storage.UID, storage.GID)
         os.fchmod(data, 0o700)
         registration = storage.registration_at(instance, storage_id)
         for purpose in registration.allowed_purposes:
@@ -120,7 +120,7 @@ def create_instance(capacity_bytes: int, *, fixture: bool = False, purposes=DEVE
         if capacity_bytes + HOST_SAFETY_BYTES > host.f_bavail * host.f_frsize:
             raise storage.DevelopmentStorageError("storage_host_capacity_or_safety_unavailable")
         os.mkdir(storage_id, 0o700, dir_fd=root)
-        os.chown(storage_id, storage.UID, storage.UID, dir_fd=root, follow_symlinks=False)
+        os.chown(storage_id, storage.UID, storage.GID, dir_fd=root, follow_symlinks=False)
         instance = storage.directory_at(root, storage_id)
         target = storage.directory_at(instance, "data", create=True)
         os.close(target)
@@ -138,6 +138,7 @@ def create_instance(capacity_bytes: int, *, fixture: bool = False, purposes=DEVE
                 method_revision="p1-development-storage-r3" if managed_docker else "p1-development-storage-r2",
                 managed_docker=managed_docker,
                 instance_revision=uuid.uuid4().hex, filesystem_uuid=filesystem_uuid,
+                owner_uid=storage.UID,
                 backing_file_bytes=capacity_bytes, backing_device=state.st_dev,
                 backing_inode=state.st_ino, created_at=datetime.now(timezone.utc),
                 scope="local_development_fixture_only" if fixture else "local_controlled_development",
@@ -272,8 +273,9 @@ def verify_fixture(observe_cross_call: bool = False, *, controlled_pool: bool = 
                 cleaned = True
             result = subprocess.run([sys.executable, "-m", "scripts.p1.probe_development_storage", phase, storage_id],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                user=storage.UID, group=storage.UID, extra_groups=(), timeout=30, check=False,
-                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
+                user=storage.UID, group=storage.GID, extra_groups=(), timeout=30, check=False,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                     **({k: os.environ[k] for k in ("CLOUDHELM_STATE_ROOT", "CLOUDHELM_RUNTIME_UID", "CLOUDHELM_RUNTIME_GID") if k in os.environ})})
             payload = json.loads(result.stdout)
             if result.returncode:
                 raise storage.DevelopmentStorageError(payload.get("failure", "storage_fixture_probe_failed"))

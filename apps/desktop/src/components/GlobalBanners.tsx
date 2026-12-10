@@ -84,7 +84,23 @@ export function GlobalBanners({
           <div className="ch-banner-body">
             <IconAlert size={14} />
             <strong>协议版本不兼容</strong>
-            <span>当前桌面端要求配对 p1-hub-api-r4 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
+            <span>当前桌面端要求配对 p1-hub-api-r9 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
+          </div>
+        </div>
+      )}
+
+      {hub.identity && hub.stackHealth && !hub.stackHealth.worker.online && (
+        <div className="ch-banner warn" role="status">
+          <div className="ch-banner-body">
+            <IconAlert size={14} />
+            <strong>后台 Hub Worker 当前未在线</strong>
+            <span className="ch-code-tag">{hub.stackHealth.worker.detail}</span>
+            <span>源码导入、Agent 推进与工程构建受理后将停留排队态；请先在 WSL 启动 Worker（如 `./scripts/cloudhelm.sh up`）。</span>
+          </div>
+          <div className="ch-banner-actions">
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
+              重检底座
+            </button>
           </div>
         </div>
       )}

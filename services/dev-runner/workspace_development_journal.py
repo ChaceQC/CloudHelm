@@ -126,6 +126,9 @@ def _storage_root(storage) -> Path:
 
 
 def _write_atomic(parent: int, name: str, value: dict) -> None:
+    from modules.platform_paths import runtime_gid, runtime_uid
+
+    service_uid, service_gid = runtime_uid(), runtime_gid()
     payload = _json_bytes(value)
     stage = ".journal-stage-" + uuid.uuid4().hex
     descriptor = -1
@@ -133,9 +136,9 @@ def _write_atomic(parent: int, name: str, value: dict) -> None:
         descriptor = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o600, dir_fd=parent)
         if os.getuid() == 0:
-            os.fchown(descriptor, 1000, 1000)
+            os.fchown(descriptor, service_uid, service_gid)
         state = os.fstat(descriptor)
-        if (not stat.S_ISREG(state.st_mode) or state.st_uid != 1000 or state.st_mode & 0o077
+        if (not stat.S_ISREG(state.st_mode) or state.st_uid != service_uid or state.st_mode & 0o077
                 or state.st_nlink != 1):
             raise WorkspaceDevelopmentJournalError("workspace_development_journal_file_unsafe")
         remaining = memoryview(payload)
@@ -254,13 +257,16 @@ class WorkspaceDevelopmentJournal:
                 if create:
                     raise WorkspaceDevelopmentJournalError("workspace_development_journal_unavailable") from None
             if root is not None:
+                from modules.platform_paths import runtime_gid, runtime_uid
+
+                service_uid, service_gid = runtime_uid(), runtime_gid()
                 if create:
                     if os.getuid() == 0:
-                        os.fchown(root, 1000, 1000)
+                        os.fchown(root, service_uid, service_gid)
                     os.fchmod(root, 0o700)
                 state = os.fstat(root)
                 if (state.st_dev != os.fstat(self.storage.admission.directory_fd).st_dev
-                        or state.st_uid != 1000 or state.st_mode & 0o077):
+                        or state.st_uid != service_uid or state.st_mode & 0o077):
                     raise WorkspaceDevelopmentJournalError("workspace_development_journal_storage_mismatch")
         except WorkspaceDevelopmentJournalError:
             if root is not None:
@@ -293,11 +299,14 @@ class WorkspaceDevelopmentJournal:
                 lock = os.open(lock_name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                                dir_fd=root)
                 try:
+                    from modules.platform_paths import runtime_gid, runtime_uid
+
+                    service_uid, service_gid = runtime_uid(), runtime_gid()
                     if os.getuid() == 0:
-                        os.fchown(lock, 1000, 1000)
+                        os.fchown(lock, service_uid, service_gid)
                     os.fchmod(lock, 0o600)
                     lock_state = os.fstat(lock)
-                    if (not stat.S_ISREG(lock_state.st_mode) or lock_state.st_uid != 1000
+                    if (not stat.S_ISREG(lock_state.st_mode) or lock_state.st_uid != service_uid
                             or lock_state.st_mode & 0o077 or lock_state.st_nlink != 1):
                         raise WorkspaceDevelopmentJournalError("workspace_development_journal_lock_unsafe")
                     fcntl.flock(lock, fcntl.LOCK_EX)

@@ -13,15 +13,17 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from modules.platform_paths import runtime_gid, runtime_uid, state_path
 from packages.contracts.p1.development_storage import (
     DevelopmentStorageRef, DevelopmentStorageRegistration, DevelopmentStorageSnapshot, StoragePurpose,
 )
 
-ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/development-storage")
+ROOT = state_path("development-storage")
 METHOD = "p1-development-storage-r2"
 FIXTURE_BYTES = 32 * 1024**2
 SAFETY_BYTES = 1024**2
-UID = 1000
+UID = runtime_uid()
+GID = runtime_gid()
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 PURPOSE_DIRECTORIES = {"git": "git", "workspace": "workspace", "candidate": "workspace",
                        "cache": "cache", "archive": "archive", "fixture": "fixture"}
@@ -42,7 +44,7 @@ def directory_at(parent: int, name: str, *, create: bool = False, private: bool 
             pass
     descriptor = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
     if created:
-        os.fchown(descriptor, UID, UID)
+        os.fchown(descriptor, UID, GID)
     state = os.fstat(descriptor)
     if state.st_uid not in ((UID,) if private else (0, UID)) or state.st_mode & (0o077 if private else 0o022):
         os.close(descriptor)
@@ -69,7 +71,7 @@ def regular_at(parent: int, name: str, *, flags: int = os.O_RDONLY, create: bool
     descriptor = os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
                          | (os.O_CREAT | os.O_EXCL if create else 0), 0o600, dir_fd=parent)
     if create and os.getuid() == 0:
-        os.fchown(descriptor, UID, UID)
+        os.fchown(descriptor, UID, GID)
     state = os.fstat(descriptor)
     if (not stat.S_ISREG(state.st_mode) or state.st_uid != UID or state.st_mode & 0o077
             or state.st_nlink != 1):

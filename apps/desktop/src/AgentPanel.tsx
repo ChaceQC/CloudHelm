@@ -3,6 +3,7 @@ import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
 import { AgentRunDetailView, AgentWaitCard, AgentWorkItemCard } from "./AgentFacts";
 import { AgentSessionModal } from "./AgentSessionModal";
 import { codeOf, sessionChanged, taskPath } from "./api";
+import { AgentRunLiveStream } from "./components/AgentRunLiveStream";
 import { AgentSpecialistAndRework } from "./components/AgentSpecialistAndRework";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DiffViewer } from "./components/DiffViewer";
@@ -19,7 +20,12 @@ import { ROLE_LABELS, statusInfo } from "./lib/status";
 import type { AgentDiff, Task } from "./types";
 import type { Hub } from "./useHub";
 
-type QueryScope = { generation: Hub["generation"]; snapshot: Hub["snapshot"]; taskId: string };
+type QueryScope = {
+  generation: Hub["generation"];
+  projectId: string | null;
+  permissionRevision: number | null;
+  taskId: string;
+};
 type QueryResult<T> = { scope: QueryScope; route: string; loading: boolean; value?: T; error?: string };
 
 function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
@@ -34,7 +40,12 @@ function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
   const load = (route: string) => {
     const req = ++sequence.current;
     const isCurrent = () => currentScope.current === scope && sequence.current === req;
-    setResult({ scope, route, loading: true });
+    setResult(prev => ({
+      scope,
+      route,
+      loading: true,
+      value: prev?.scope === scope && prev.route === route ? prev.value : undefined,
+    }));
     void query<T>(route, isCurrent).then(value => {
       if (isCurrent()) setResult({ scope, route, loading: false, value });
     }, reason => {
@@ -50,7 +61,12 @@ function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
 export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppNavigation }) {
   const { snapshot, generation } = hub;
   const taskId = task.task_id;
-  const scope = useMemo(() => ({ generation, snapshot, taskId }), [generation, snapshot, task]);
+  const projectId = snapshot?.project.project_id ?? null;
+  const permissionRevision = snapshot?.project.permission_revision ?? null;
+  const scope = useMemo(
+    () => ({ generation, projectId, permissionRevision, taskId }),
+    [generation, projectId, permissionRevision, taskId],
+  );
   const canRead = !!snapshot?.available_actions.includes("operation.query")
     && snapshot.available_actions.includes("resource.read");
   const canQuery = !!generation && canRead;
@@ -59,6 +75,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const diff = useAgentQuery<AgentDiff>(scope, hub.query);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">("sessions");
+  const [specialistResume, setSpecialistResume] = useState<{ role: "reviewer" | "verifier"; sessionId: string } | null>(null);
   const [replySessionId, setReplySessionId] = useState<string | null>(null);
   const [replyMessage, setReplyMessage] = useState("");
   const [cancelTarget, setCancelTarget] = useState<{ runId: string } | null>(null);
@@ -93,7 +110,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
 
   useEffect(() => {
     if (canQuery) summary.load(summaryRoute);
-  }, [scope, canQuery]);
+  }, [scope, canQuery, task.version, task.control_revision, task.input_validity_revision]);
 
   useEffect(() => {
     if (!canAdvance) setLaunchOpen(false);
@@ -102,14 +119,25 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   useEffect(() => {
     const after = lastSeenEvent.current;
     lastSeenEvent.current = hub.events[0]?.cursor ?? 0;
-    const newRunEvents = hub.events.filter(event => event.cursor > after && event.aggregate_kind === "agent_run");
-    if (!canQuery || newRunEvents.length === 0) return;
+    const freshEvents = hub.events.filter(event => event.cursor > after);
+    if (!canQuery || freshEvents.length === 0) return;
+    const newRunEvents = freshEvents.filter(event => event.aggregate_kind === "agent_run");
+    const taskQueuedForMe = freshEvents.some(
+      event => event.aggregate_kind === "task"
+        && event.aggregate_id === taskId
+        && event.event_type === "task.agent_run_queued",
+    );
     const opened = detail.current?.route;
     if (opened && newRunEvents.some(event => `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) {
       detail.load(opened);
     }
     const knownRunIds = new Set(currentAgent?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? []);
-    if (knownRunIds.size === 0 || newRunEvents.some(event => knownRunIds.has(event.aggregate_id))) {
+    const hasPendingWaits = (currentAgent?.waits.length ?? 0) > 0;
+    const runEventRelevant = newRunEvents.some(
+      event => knownRunIds.has(event.aggregate_id)
+        || (hasPendingWaits && event.aggregate_id.startsWith("agent-cont-")),
+    );
+    if (taskQueuedForMe || (newRunEvents.length > 0 && (knownRunIds.size === 0 || runEventRelevant))) {
       summary.load(summaryRoute);
     }
   }, [hub.events]);
@@ -121,7 +149,10 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     const terminal = ["completed", "failed", "cancelled"].includes(session.state);
     const nonDeveloper = !!session.policy && session.policy.role !== "developer";
     const ok = !!session.work_item_id && !!session.policy && !nonDeveloper && !terminal && !active && !waiting;
-    return { waiting, active, terminal, nonDeveloper, ok };
+    const specialistResumable = !!session.work_item_id
+      && (session.policy?.role === "reviewer" || session.policy?.role === "verifier")
+      && !terminal && !active && !waiting;
+    return { waiting, active, terminal, nonDeveloper, ok, specialistResumable };
   };
 
   // Identify latest resumable developer session for quick first-screen continue action
@@ -130,11 +161,14 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     return currentAgent.sessions.find(session => sessionResumeState(session).ok) ?? null;
   }, [currentAgent]);
 
-  // Budget bar calculation (strictly separates known calculated vs unknown reserved!)
+  // Budget bar calculation: separates calculated/billed vs unknown reserved while matching backend admission total
   const budgetCap = parseNumberSafe(task.declaration.budget.amount);
   const knownCost = parseNumberSafe(currentAgent?.fees.known_calculated_cost);
+  const knownBilled = parseNumberSafe(currentAgent?.fees.known_billed_cost);
   const unknownReserved = parseNumberSafe(currentAgent?.fees.unknown_reserved_cost);
-  const knownPct = budgetCap > 0 ? Math.min(100, (knownCost / budgetCap) * 100) : 0;
+  const effectiveBudgetCost = parseNumberSafe(currentAgent?.fees.effective_budget_cost);
+  const conservativeKnown = Math.max(knownCost, effectiveBudgetCost - unknownReserved);
+  const knownPct = budgetCap > 0 ? Math.min(100, (conservativeKnown / budgetCap) * 100) : 0;
   const unknownPct = budgetCap > 0 ? Math.min(100 - knownPct, (unknownReserved / budgetCap) * 100) : 0;
 
   const canCancelRun = hub.can("task.command")
@@ -209,7 +243,10 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <ActionButton
               disabled={!canQuery || summary.current?.loading}
               disabledReason={!canRead ? "缺少 operation.query 或 resource.read 权限" : undefined}
-              onClick={() => { detail.close(); summary.load(summaryRoute); }}
+              onClick={() => {
+                summary.load(summaryRoute);
+                if (detail.current?.route) detail.load(detail.current.route);
+              }}
             >
               <IconRefresh size={13} />
               <span>{summary.current?.loading ? "查询中…" : "刷新状态"}</span>
@@ -234,6 +271,17 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                 : "—"}
             </strong>
           </span>
+          {currentAgent?.fees.known_billed_cost != null && (
+            <span>
+              已核对账单金额：
+              <strong className="ch-mono">
+                {currentAgent.fees.known_billed_cost} {currentAgent.fees.currency}
+              </strong>
+              {knownBilled > knownCost && (
+                <span className="ch-muted">（按准入较高值占账 {currentAgent.fees.effective_budget_cost} {currentAgent.fees.currency}）</span>
+              )}
+            </span>
+          )}
           <span>
             <span className="ch-legend-dot" style={{ background: "var(--warn-dot)" }} />
             未知费用请求预留：
@@ -334,10 +382,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {currentAgent.sessions.map(session => {
                 const { policy, work_item_id: workItemId } = session;
-                const { waiting, active, terminal, nonDeveloper, ok: canResumeThis } = sessionResumeState(session);
+                const {
+                  waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable,
+                } = sessionResumeState(session);
                 const continueReason = advanceDisabledReason
                   ?? (!policy ? "该 Session 无固定策略"
-                    : nonDeveloper ? `仅开发 (developer) 角色 Session 支持从此入口续接（当前角色：${ROLE_LABELS[policy.role] ?? policy.role}）`
+                    : nonDeveloper ? `请前往「审查 / 验证与返工」标签续接 ${ROLE_LABELS[policy.role] ?? policy.role} Session`
                       : terminal ? `该 Session 已处于终态（${statusInfo(session.state).label}），不可再续接`
                         : active ? "该 Session 当前已有排队或运行中的 Run"
                           : waiting ? "存在尚未续接的等待条件，需由服务端续接" : undefined);
@@ -377,35 +427,53 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
 
                       {workItemId && (
                         <div className="ch-btn-group">
-                          <ActionButton
-                            size="sm"
-                            variant="primary"
-                            disabled={!canAdvance || !canResumeThis}
-                            disabledReason={continueReason}
-                            onClick={() => {
-                              void hub.command(runRoute, {
-                                ...version,
-                                work_item_id: workItemId,
-                                session_id: session.session_id,
-                                expected_session_version: session.version,
-                              });
-                            }}
-                          >
-                            <IconPlay size={11} />
-                            <span>按原策略继续</span>
-                          </ActionButton>
-                          <ActionButton
-                            size="sm"
-                            disabled={!canAdvance || !canResumeThis}
-                            disabledReason={continueReason}
-                            onClick={() => {
-                              const next = replySessionId === session.session_id ? null : session.session_id;
-                              setReplySessionId(next);
-                              setReplyMessage("");
-                            }}
-                          >
-                            <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
-                          </ActionButton>
+                          {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
+                            <ActionButton
+                              size="sm"
+                              variant="primary"
+                              disabled={!canCancelRun}
+                              disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不允许续接"}
+                              onClick={() => {
+                                setSpecialistResume({ role: policy.role as "reviewer" | "verifier", sessionId: session.session_id });
+                                setSubTab("specialist");
+                              }}
+                            >
+                              <IconPlay size={11} />
+                              <span>前往续接{ROLE_LABELS[policy.role] ?? policy.role}</span>
+                            </ActionButton>
+                          ) : (
+                            <>
+                              <ActionButton
+                                size="sm"
+                                variant="primary"
+                                disabled={!canAdvance || !canResumeThis}
+                                disabledReason={continueReason}
+                                onClick={() => {
+                                  void hub.command(runRoute, {
+                                    ...version,
+                                    work_item_id: workItemId,
+                                    session_id: session.session_id,
+                                    expected_session_version: session.version,
+                                  });
+                                }}
+                              >
+                                <IconPlay size={11} />
+                                <span>按原策略继续</span>
+                              </ActionButton>
+                              <ActionButton
+                                size="sm"
+                                disabled={!canAdvance || !canResumeThis}
+                                disabledReason={continueReason}
+                                onClick={() => {
+                                  const next = replySessionId === session.session_id ? null : session.session_id;
+                                  setReplySessionId(next);
+                                  setReplyMessage("");
+                                }}
+                              >
+                                <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
+                              </ActionButton>
+                            </>
+                          )}
                           <ActionButton
                             size="sm"
                             disabled={!canQuery || diff.current?.loading}
@@ -487,6 +555,9 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                     {opened ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
                                     <IdChip value={run.run_id} label="Run" />
                                     <StatusBadge value={run.state} />
+                                    {run.state === "running" && (
+                                      <span className="ch-code-tag" style={{ color: "var(--accent)" }}>流式运行中 · 展开查看</span>
+                                    )}
                                     {run.reason_code && <span className="ch-code-tag">{run.reason_code}</span>}
                                   </div>
                                   {run.handoff_summary && (
@@ -522,7 +593,22 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
 
                             {opened && (
                               <div className="ch-run-row-body">
-                                {detail.current?.loading && <p className="ch-muted">正在查询该轮工具时间线与模型请求…</p>}
+                                <AgentRunLiveStream
+                                  generation={generation}
+                                  taskId={taskId}
+                                  runId={run.run_id}
+                                  runState={run.state}
+                                  nav={nav}
+                                  onTerminal={() => {
+                                    if (canQuery) {
+                                      summary.load(summaryRoute);
+                                      detail.load(path);
+                                    }
+                                  }}
+                                />
+                                {detail.current?.loading && !detail.current?.value && (
+                                  <p className="ch-muted">正在查询该轮工具时间线与模型请求…</p>
+                                )}
                                 {detail.current?.error && <ErrorNotice code={detail.current.error} prefix="Run 详情查询失败" />}
                                 {detail.current?.value && <AgentRunDetailView run={detail.current.value} currency={currency} nav={nav} />}
                               </div>
@@ -568,7 +654,10 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           agent={currentAgent}
           version={version}
           currency={currency}
+          initialResumeTarget={specialistResume}
+          onClearResumeTarget={() => setSpecialistResume(null)}
           onRunQueued={() => {
+            setSpecialistResume(null);
             summary.load(summaryRoute);
             setSubTab("sessions");
           }}
@@ -593,7 +682,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         description={(
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0 }}>
-              该操作仅将 Run <span className="ch-code-inline">{cancelTarget?.runId}</span> 标记为已中断，并将所属 Session 置为暂停，<strong>不会取消整个 Task</strong>。已发出的异步长操作（如构建）需在原操作视图核对物理结果。
+              该操作仅取消 Run <span className="ch-code-inline">{cancelTarget?.runId}</span>，<strong>不会取消整个 Task</strong>。排队中 Run 将立即中断；运行中 Run 会发出持久取消请求，待在途 Worker 停止并提交已完成历史与计费记录后进入 <code>interrupted</code>，再释放 Session 并发锁。已发出的异步长操作需在原操作视图核对物理结果。
             </p>
             <label className="ch-field">
               <span className="ch-field-label">取消说明（可选，≤ 256 字）</span>

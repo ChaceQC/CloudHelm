@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import rfc8785
 from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
@@ -10,10 +11,12 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task, require_ordinary_progress, task_resource
-from modules.collaboration.records import read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs
+from modules.collaboration.records import (
+    contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
+)
+from modules.collaboration.tables import task_fact_sources, task_inputs, task_reference_records
 from modules.delivery.queries import build_view, read_build_intent
-from modules.identity.actors import AuthoritativeResource
+from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.sync.events import append_event
@@ -23,11 +26,12 @@ from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceApplicability, InputSet, input_set_digest
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.build_records import build_digest
-from packages.contracts.p1.task_facts import EnvironmentMetadata
+from packages.contracts.p1.task_facts import EnvironmentMetadata, MethodMetadata, RegisteredReference, TaskFactSource
 from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
 from packages.contracts.p2.candidates import (
     CANDIDATE_SCHEMA, CandidateEvidenceLink, FixCandidateCommandResult, FixCandidateHttpResult,
     FixCandidateRequest, FixedCandidateRecord, FixedCandidateView,
+    RegisterVerificationEnvironmentRequest, VerificationEnvironmentListView, VerificationEnvironmentView,
 )
 
 
@@ -199,3 +203,99 @@ class FixedCandidateApplication:
                 reason_code="exact_fixed_inputs" if current else "task_inputs_or_control_changed",
             ) for item in record.evidence)
             return FixedCandidateView(record=record, applicability=applicability)
+
+    def list_environments(self, actor, project_id: str) -> VerificationEnvironmentListView:
+        validate_actor(actor)
+        with UnitOfWork(self.control_engine) as uow:
+            authorize_current(uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read")
+            rows = uow.connection.execute(
+                select(task_reference_records)
+                .where(
+                    task_reference_records.c.project_id == project_id,
+                    task_reference_records.c.record_kind == "environment",
+                )
+                .order_by(task_reference_records.c.registered_at.desc(), task_reference_records.c.object_id.desc())
+                .limit(128)
+            ).mappings().all()
+            items: list[VerificationEnvironmentView] = []
+            for row in rows:
+                record = RegisteredReference.model_validate(row["record_json"])
+                if isinstance(record.metadata, EnvironmentMetadata):
+                    items.append(VerificationEnvironmentView(
+                        reference=record.reference,
+                        description=record.metadata.description,
+                        support_scope=record.metadata.support_scope,
+                        source_id=record.source_id,
+                        observed_at_utc=record.observed_at_utc,
+                    ))
+            return VerificationEnvironmentListView(items=tuple(items))
+
+    def register_environment(
+        self, actor, project_id: str, request: RegisterVerificationEnvironmentRequest, *, idempotency_key: str,
+    ) -> VerificationEnvironmentView:
+        validate_actor(actor)
+        if not isinstance(actor, AuthenticatedActor):
+            raise TaskBoundaryError("verification_environment_requires_human", status_code=403)
+        with UnitOfWork(self.engine) as uow:
+            resource = AuthoritativeResource(project_id, "project", project_id)
+            manage_auth = authorize_current(uow, actor, resource, "project.manage")
+            archive_auth = authorize_current(uow, actor, resource, "fact.archive")
+            intent = CommandIntent(
+                request_schema_revision="p2-verification-env-register-r1", caller=actor.principal,
+                scope=resource.scope, target=resource.target_scope, action="fact.archive",
+                expected_resource_revision=archive_auth.envelope.resource_revision,
+            )
+            envelope = CommandEnvelope(
+                **intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
+                request_digest=request_digest(intent, request),
+            )
+            existing = lock_and_get(uow.connection, envelope)
+            if existing is not None:
+                return VerificationEnvironmentView.model_validate(existing.result)
+            source_id = f"integration-env-source-{actor.principal.subject_id}"
+            has_source = uow.connection.scalar(select(task_fact_sources.c.source_id).where(
+                task_fact_sources.c.project_id == project_id,
+                task_fact_sources.c.source_id == source_id,
+            ))
+            if has_source is None:
+                method_meta = MethodMetadata(description="Controlled verification environment registration via Hub API.")
+                register_fact_source(
+                    uow.connection,
+                    TaskFactSource(
+                        project_id=project_id, source_id=source_id,
+                        producer_domain="integration", authority="integration",
+                        purpose="product", principal=actor.principal,
+                        method_ref=EngineeringRef(
+                            kind="method",
+                            object_id="verification-environment-registration",
+                            revision="1",
+                            authority="integration",
+                            digest=contract_digest(method_meta),
+                            digest_algorithm="sha256",
+                        ),
+                    ),
+                    authorization=manage_auth.envelope,
+                )
+            metadata = EnvironmentMetadata(
+                description=request.description,
+                support_scope=request.support_scope,
+            )
+            source_bytes = rfc8785.dumps(metadata.model_dump(mode="json"))
+            digest = contract_digest(metadata)
+            ref = EngineeringRef(
+                kind="environment", object_id=request.environment_id, revision=request.revision,
+                authority="integration", digest=digest, digest_algorithm="sha256",
+            )
+            now = datetime.now(UTC)
+            reg_id = f"env-reg-{envelope.command_id}"
+            record = RegisteredReference(
+                project_id=project_id, registration_id=reg_id, source_id=source_id,
+                source_record_id=reg_id, reference=ref, metadata=metadata, observed_at_utc=now,
+            )
+            register_reference(uow.connection, record, source_bytes=source_bytes, authorization=archive_auth.envelope)
+            view = VerificationEnvironmentView(
+                reference=ref, description=metadata.description, support_scope=metadata.support_scope,
+                source_id=source_id, observed_at_utc=now,
+            )
+            save_result(uow.connection, envelope, view, status_code=201, authorization=archive_auth.envelope)
+            return view

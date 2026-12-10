@@ -9,6 +9,7 @@ from modules.agent_runtime.source_context import secret_context_path
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose_compiler import validate_compose_source
 from modules.identity.actors import actor_for_command
+from modules.identity.errors import IdentityError
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
@@ -26,7 +27,7 @@ from packages.contracts.p2.workspace_sandbox import (
     ComposeValidate,
     WorkspaceDependencyPlan,
 )
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 
 
 def _read_optional_file(files: int, observed, path: str, limit: int = 65536) -> tuple[bytes | None, str | None]:
@@ -145,5 +146,7 @@ class WorkspaceInspectGateway:
                     if workspace_read_spec_in_uow(uow, actor, query.workspace_id) != spec:
                         raise TaskBoundaryError("workspace_revision_conflict")
             return result
-        except (TaskBoundaryError, WorkspaceFileError) as error:
+        except RunDisqualified:
+            raise
+        except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

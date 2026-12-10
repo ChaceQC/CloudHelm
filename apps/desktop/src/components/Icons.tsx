@@ -167,3 +167,21 @@ export const IconSliders = (p: IconProps) => (
     <line x1="17" y1="16" x2="23" y2="16" />
   </Base>
 );
+
+export const IconServer = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="2" y="3" width="20" height="8" rx="2" />
+    <rect x="2" y="13" width="20" height="8" rx="2" />
+    <line x1="6" y1="7" x2="6.01" y2="7" />
+    <line x1="6" y1="17" x2="6.01" y2="17" />
+  </Base>
+);
+
+export const IconUsers = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </Base>
+);

@@ -31,7 +31,7 @@ class DevelopmentStorageRegistration(Contract):
     storage_id: StorageId
     instance_revision: InstanceRevision
     filesystem_uuid: Annotated[str, Field(pattern=r"^[a-f0-9-]{36}$")]
-    owner_uid: Literal[1000] = 1000
+    owner_uid: Annotated[int, Field(ge=1000, le=65534, strict=True)] = 1000
     backing_file_bytes: Annotated[int, Field(ge=MIN_STORAGE_BYTES, le=MAX_STORAGE_BYTES, strict=True)]
     backing_device: Bytes
     backing_inode: Bytes

@@ -1,0 +1,56 @@
+# Controlled persistent PostgreSQL template for CloudHelm runtime stacks (L1/L2/L3).
+# Managed by scripts/cloudhelm_stack.py; do not reuse test fixture infra/p1/compose.yaml.
+services:
+  postgres:
+    image: postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cloudhelm
+      POSTGRES_USER: cloudhelm_bootstrap_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - bootstrap_password
+    ports:
+      - "${CLOUDHELM_PG_BIND_HOST:-127.0.0.1}:${CLOUDHELM_PG_PORT:?}:5432"
+    command:
+      - postgres
+      - -c
+      - max_connections=48
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_statement=none
+      - -c
+      - log_min_error_statement=panic
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudhelm_bootstrap_admin -d cloudhelm"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
+    read_only: true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 192
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /var/run/postgresql:size=16777216
+      - /tmp:size=16777216
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    logging:
+      driver: local
+      options:
+        max-size: 2m
+        max-file: "3"
+
+secrets:
+  bootstrap_password:
+    file: "${CLOUDHELM_RUNTIME_SECRETS_DIR:?}/bootstrap_password"
+
+volumes:
+  postgres-data:

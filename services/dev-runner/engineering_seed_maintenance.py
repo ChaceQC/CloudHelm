@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from modules.artifacts.errors import ArtifactContentError
+from modules.platform_paths import runtime_uid, state_path
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.npm_cache import npm_seed_id
 
@@ -20,7 +21,7 @@ from .npm_download_io import NpmDownloadError
 from .npm_downloads import NpmDownloadStore
 from .toolchain import ProbeFailure, private_directory
 
-LEGACY_NPM_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/npm-download-seed")
+LEGACY_NPM_ROOT = state_path("npm-download-seed")
 LEGACY_NPM_MANIFEST = "sha256:1763287887271b7713a4d0764739b73bf592d37b6cab85535546d0b3f15c98d0"
 
 
@@ -92,8 +93,8 @@ def main(argv=None):
     commands.add_parser("verify-frontend-images", help="Verify both fixed frontend image layouts offline")
     arguments = parser.parse_args(argv)
     try:
-        if sys.platform != "linux" or os.getuid() != 1000:
-            raise ProbeFailure("engineering_seed_trusted_linux_uid_1000_required")
+        if sys.platform != "linux" or os.getuid() != runtime_uid():
+            raise ProbeFailure("engineering_seed_trusted_linux_service_uid_required")
         if arguments.action == "prepare":
             result = prepare()
         elif arguments.action == "verify":

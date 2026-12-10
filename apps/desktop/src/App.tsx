@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { CreateDeliveryModal, type DeliveryCreateKind } from "./components/CreateDeliveryModal";
 import { CreatePlanModal } from "./components/CreatePlanModal";
+import { CreateProjectModal } from "./components/CreateProjectModal";
 import { GlobalBanners, type PreviewCloseoutFact } from "./components/GlobalBanners";
 import { IconLink } from "./components/Icons";
 import { ObjectListPane, PlanListPane, TaskListPane, type ObjectFilter, type PlanFilter, type TaskFilter } from "./components/ListPanes";
@@ -19,6 +20,8 @@ import { ModelConfigPanel } from "./ModelConfigPanel";
 import { ObjectPanel, kindNames } from "./ObjectPanel";
 import { OperationPanel } from "./OperationPanel";
 import { PlanPanel } from "./PlanPanel";
+import { ProjectMembersPanel } from "./ProjectMembersPanel";
+import { RemoteTargetsPanel } from "./RemoteTargetsPanel";
 import { TaskPanel } from "./TaskPanel";
 import { useHub } from "./useHub";
 import "./styles/tokens.css";
@@ -62,7 +65,12 @@ export default function App() {
   const [objSearch, setObjSearch] = useState("");
   const [objFilter, setObjFilter] = useState<ObjectFilter>("all");
   const [creating, setCreating] = useState(false);
-  const [deliveryModal, setDeliveryModal] = useState<{ kind: DeliveryCreateKind; bindingId?: string } | null>(null);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [deliveryModal, setDeliveryModal] = useState<{
+    kind: DeliveryCreateKind;
+    bindingId?: string;
+    target?: { targetId: string; installationId: string };
+  } | null>(null);
   const [planModal, setPlanModal] = useState<{ bindingId?: string } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -208,6 +216,7 @@ export default function App() {
           onToggleTheme={toggleTheme}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenConnection={() => setPage("connection")}
+          onCreateProject={() => setCreateProjectOpen(true)}
         />
 
         <GlobalBanners
@@ -226,11 +235,21 @@ export default function App() {
             <EmptyState
               icon={<IconLink size={20} />}
               title="等待项目快照"
-              description="请在左上角项目切换器中选择已授权项目，或按项目 ID 打开。"
+              description="请在左上角项目切换器中选择已授权项目、按项目 ID 打开，或直接新建项目。"
               action={
-                <button type="button" className="ch-btn ch-btn-primary" onClick={() => setPage("connection")}>
-                  查看连接与会话
-                </button>
+                <div className="ch-btn-group">
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-primary"
+                    disabled={hub.connection !== "live" || hub.busy}
+                    onClick={() => setCreateProjectOpen(true)}
+                  >
+                    新建项目
+                  </button>
+                  <button type="button" className="ch-btn" onClick={() => setPage("connection")}>
+                    查看连接与会话
+                  </button>
+                </div>
               }
             />
           ) : page === "tasks" ? (
@@ -278,6 +297,20 @@ export default function App() {
                 onCreatePlanForEnv={bindingId => setPlanModal({ bindingId })}
               />
             </div>
+          ) : page === "targets" ? (
+            <RemoteTargetsPanel
+              key={scopeKey}
+              hub={hub}
+              onCreateEnvForTarget={target => {
+                setPage("delivery");
+                setDeliveryModal({
+                  kind: "environment",
+                  target: { targetId: target.target_id, installationId: target.installation_id },
+                });
+              }}
+            />
+          ) : page === "members" ? (
+            <ProjectMembersPanel key={scopeKey} hub={hub} />
           ) : page === "operations" ? (
             <OperationPanel key={scopeKey} hub={hub} taskId={selectedTask?.task_id ?? ""} jumpTarget={opJump} nav={nav} />
           ) : (
@@ -307,12 +340,14 @@ export default function App() {
       </div>
 
       {creating && <CreateTaskModal hub={hub} close={() => setCreating(false)} />}
+      {createProjectOpen && <CreateProjectModal hub={hub} close={() => setCreateProjectOpen(false)} />}
       {deliveryModal && (
         <CreateDeliveryModal
           hub={hub}
           objects={objects}
           initialKind={deliveryModal.kind}
           initialBindingId={deliveryModal.bindingId}
+          initialTarget={deliveryModal.target}
           close={() => setDeliveryModal(null)}
         />
       )}

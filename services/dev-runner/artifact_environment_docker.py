@@ -80,7 +80,9 @@ def command(arguments: list[str], *, input_bytes: bytes | None = None, stdin=Non
 
 
 def docker(*arguments: str, **kwargs):
-    directory = Path("/home/cloudhelm/.local/state/cloudhelm/artifact-public-docker")
+    from modules.platform_paths import state_path
+
+    directory = state_path("artifact-public-docker")
     private_directory(directory)
     if (directory / "config.json").exists():
         raise ProbeFailure("artifact_environment_public_docker_config_not_empty")

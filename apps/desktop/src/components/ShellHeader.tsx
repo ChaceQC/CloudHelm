@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Hub } from "../useHub";
 import { shortenId } from "../lib/format";
 import {
-  IconCheck, IconChevronDown, IconFolder, IconMoon, IconRefresh, IconSearch, IconSun,
+  IconCheck, IconChevronDown, IconFolder, IconMoon, IconPlus, IconRefresh, IconSearch, IconSun,
 } from "./Icons";
 import { StatusBadge } from "./Primitives";
 
@@ -12,12 +12,14 @@ export function ShellHeader({
   onToggleTheme,
   onOpenPalette,
   onOpenConnection,
+  onCreateProject,
 }: {
   hub: Hub;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onOpenConnection: () => void;
+  onCreateProject: () => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [projectInput, setProjectInput] = useState("");
@@ -132,6 +134,21 @@ export function ShellHeader({
                   </button>
                 </div>
               </form>
+              <div style={{ padding: "8px 8px 4px", borderTop: "1px solid var(--border-subtle)" }}>
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm ch-btn-primary"
+                  style={{ width: "100%" }}
+                  disabled={hub.connection !== "live" || hub.busy}
+                  onClick={() => {
+                    setPickerOpen(false);
+                    onCreateProject();
+                  }}
+                >
+                  <IconPlus size={12} />
+                  <span>新建项目</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -149,6 +166,24 @@ export function ShellHeader({
       </div>
 
       <div className="ch-topbar-right">
+        {hub.stackHealth && (
+          <button
+            type="button"
+            className="ch-conn-pill"
+            onClick={onOpenConnection}
+            title={`底座：${hub.stackHealth.status} · Worker ${hub.stackHealth.worker.online ? "在线" : "离线"} · 远端在线 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`}
+          >
+            <StatusBadge
+              value={hub.stackHealth.worker.online ? hub.stackHealth.status : "degraded"}
+              label={
+                hub.stackHealth.worker.online
+                  ? `Worker 在线 · 远端 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`
+                  : "Worker 离线"
+              }
+            />
+          </button>
+        )}
+
         <button
           type="button"
           className="ch-conn-pill"

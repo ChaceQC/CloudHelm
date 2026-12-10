@@ -380,3 +380,236 @@ export interface DevelopmentEnvironmentView {
     stop_fact?: { outcome: string } | null;
   } | null;
 }
+
+export type AgentRunStreamChunkKind =
+  | "request_started"
+  | "thinking_delta"
+  | "text_delta"
+  | "tool_call"
+  | "tool_result"
+  | "handoff_started"
+  | "truncated";
+
+export interface AgentRunStreamChunk {
+  schema_revision: "p2-agent-stream-r1";
+  run_id: string;
+  seq: number;
+  kind: AgentRunStreamChunkKind;
+  created_at: string;
+  request_sequence?: number | null;
+  request_record_id?: string | null;
+  model_name?: string | null;
+  api_protocol?: ApiProtocol | null;
+  reasoning_effort?: ReasoningEffort | null;
+  service_tier?: string | null;
+  text?: string | null;
+  tool_call_id?: string | null;
+  tool_name?: string | null;
+  tool_status?: "streaming" | "executing" | "returned" | "retry" | "deferred" | null;
+  operation_id?: string | null;
+  summary?: string | null;
+}
+
+export interface AgentRunStreamStatus {
+  schema_revision: "p2-agent-stream-r1";
+  run_id: string;
+  state: "queued" | "running" | "succeeded" | "failed" | "interrupted";
+  request_count: number;
+  cursor: number;
+}
+
+export interface AgentRunStreamNotice {
+  subscription_id: string;
+  kind: "chunk" | "status" | "done" | "end" | "access_revoked" | "unavailable" | "not_found" | "incompatible" | "offline" | "reset";
+  data: unknown;
+}
+
+export interface StackHealthView {
+  status: "healthy" | "degraded";
+  checked_at: string;
+  database: {
+    ready: boolean;
+    installation_id: string | null;
+    business_revision: string | null;
+    application_version: string | null;
+  };
+  worker: {
+    online: boolean;
+    detail: "lock_active" | "lock_not_held" | "lock_unavailable" | "unsupported_platform";
+  };
+  resource_host: {
+    configured: boolean;
+    reachable: boolean;
+  };
+  remote_channel: {
+    target_count: number;
+    online_target_count: number;
+    stale_target_count: number;
+  };
+  engineering_registered: boolean;
+  warnings: string[];
+}
+
+export type MemberRole = "developer" | "reviewer" | "tester" | "deployment_approver";
+
+export interface RoleBindingView {
+  binding_id: string;
+  project_id: string;
+  user_id: string;
+  role: MemberRole;
+  actions: string[];
+  revision: number;
+  revoked: boolean;
+}
+
+export interface RoleBindingPage {
+  items: RoleBindingView[];
+  next_cursor: string | null;
+}
+
+export interface SourceImportView {
+  operation_id: string;
+  command_id: string;
+  state: "accepted" | "registered" | "failed";
+  code: "source_import_awaiting_executor" | "source_import_registered" | "git_import_fetch_failed";
+  source: {
+    project_id: string;
+    source_id: string;
+    revision: number;
+    commit_sha?: string | null;
+    [key: string]: unknown;
+  };
+  request_digest: string;
+  accepted_project_revision: number;
+  accepted_at: string;
+  registration: {
+    operation_id: string;
+    source_record: {
+      source: Json;
+      commit_sha: string;
+      tree_digest?: string;
+    };
+    [key: string]: unknown;
+  } | null;
+}
+
+export interface SourceImportListView {
+  items: SourceImportView[];
+}
+
+export interface VerificationEnvironmentView {
+  reference: EngineeringRef;
+  description: string;
+  support_scope: string[];
+  source_id: string;
+  observed_at_utc: string;
+}
+
+export interface VerificationEnvironmentListView {
+  items: VerificationEnvironmentView[];
+}
+
+export interface VerificationSummaryItem {
+  report_id: string;
+  candidate_id: string;
+  round_id: string;
+  result: "passed" | "failed" | "inconclusive" | "not_run";
+  applicability: "valid" | "needs_review";
+  usable: boolean;
+  reason_code: string;
+  evidence_ref: EngineeringRef;
+  passed_count: number;
+  failed_count: number;
+  observed_at: string;
+}
+
+export interface VerificationListView {
+  items: VerificationSummaryItem[];
+}
+
+export interface ResourceVector {
+  memory_mib: number;
+  cpu_millicores: number;
+  disk_bytes: number;
+  pids: number;
+}
+
+export interface TargetListItemView {
+  target_id: string;
+  installation_id: string;
+  executor_instance: string;
+  generation: number;
+  platform: "linux/amd64";
+  docker_identity_kind: "oci_config" | "oci_manifest";
+  supported_steps: string[];
+  capacity: ResourceVector;
+  binding_count: number;
+  active_operation_count: number;
+  heartbeat_status: "online" | "stale" | "never_observed";
+  last_observed_at: string | null;
+}
+
+export interface TargetListView {
+  items: TargetListItemView[];
+}
+
+export interface SshSystemProbe {
+  os_pretty_name: string;
+  arch: string;
+  cgroup_v2: boolean;
+  systemd_active: boolean;
+  dockerd_present: boolean;
+  iptables_present: boolean;
+  python3_present: boolean;
+  uv_present: boolean;
+  privilege_mode: "root" | "sudo_nopasswd" | "sudo_password" | "unprivileged";
+  free_disk_bytes: number;
+}
+
+export interface SshProbeResult {
+  host: string;
+  port: number;
+  host_key_type: string;
+  host_key_sha256: string;
+  fingerprint_verified: boolean;
+  system_probe: SshSystemProbe | null;
+}
+
+export interface RemoteBootstrapStepStatus {
+  step: string;
+  status: "ok" | "skipped" | "failed";
+  detail: string;
+}
+
+export interface RemoteBootstrapResult {
+  target_id: string;
+  installation_id: string;
+  executor_instance: string;
+  generation: number;
+  connection_mode: "direct_https" | "ssh_reverse_tunnel";
+  hub_url_configured: string;
+  service_unit: string;
+  docker_unit: string;
+  slice_unit: string;
+  tunnel_pid: number | null;
+  steps: RemoteBootstrapStepStatus[];
+  registration: Json;
+}
+
+export interface RemoteReconcileExecutorResult {
+  target_id: string;
+  installation_id: string;
+  previous_executor_instance: string;
+  executor_instance: string;
+  generation: number;
+  reconciled_at: string;
+}
+
+export interface DeploymentPreflight {
+  plan_id: string;
+  operation_id: string;
+  plan_digest: string;
+  checked_at: string;
+  status: "ready_for_remote_handoff";
+  grants_start_permission: false;
+}

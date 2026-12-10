@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import Any, Literal
 
@@ -150,9 +151,55 @@ class SandboxExec(_SandboxEnvironmentGuard):
             raise ValueError("sandbox_exec_executable_not_allowed")
         if exe in {"python", "python3"}:
             _validate_python_argv(values[1:])
-        elif exe in {"npm", "npx"}:
+        elif exe in {"node", "npm", "npx"}:
             _validate_node_argv(exe, values[1:])
         return values
+
+
+_PYTHON_INLINE_FORBIDDEN_MODULES = frozenset({
+    "subprocess", "socket", "ctypes", "pty", "fcntl", "signal", "multiprocessing",
+    "urllib", "http", "ftplib", "smtplib", "telnetlib", "xmlrpc",
+    "importlib", "runpy", "code", "builtins", "shutil", "webbrowser", "ssl", "asyncio",
+})
+_PYTHON_INLINE_FORBIDDEN_CALLS = frozenset({
+    "__import__", "eval", "exec", "compile", "breakpoint", "input",
+})
+_PYTHON_INLINE_FORBIDDEN_ATTRS = frozenset({
+    "system", "popen", "execv", "execve", "execl", "execle", "execlp", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnv", "spawnve", "fork", "forkpty", "kill", "killpg",
+    "remove", "unlink", "rmdir", "removedirs", "rmtree", "__subclasses__", "__globals__",
+    "__builtins__", "__import__",
+})
+_PYTHON_INLINE_FORBIDDEN_PATH_PREFIXES = ("/run", "/etc", "/proc", "/var/run", "/root", "/home")
+_NODE_FORBIDDEN_FLAGS = frozenset({
+    "-e", "--eval", "-p", "--print", "-r", "--require", "--import",
+    "-i", "--interactive", "--loader", "--experimental-loader",
+})
+
+
+def _validate_python_inline(snippet: str) -> None:
+    try:
+        tree = ast.parse(snippet, mode="exec")
+    except SyntaxError:
+        raise ValueError("sandbox_exec_python_inline_invalid") from None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in _PYTHON_INLINE_FORBIDDEN_MODULES:
+                    raise ValueError("sandbox_exec_python_inline_forbidden")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in _PYTHON_INLINE_FORBIDDEN_MODULES:
+                raise ValueError("sandbox_exec_python_inline_forbidden")
+        elif isinstance(node, ast.Name) and node.id in _PYTHON_INLINE_FORBIDDEN_CALLS:
+            raise ValueError("sandbox_exec_python_inline_forbidden")
+        elif isinstance(node, ast.Attribute) and node.attr in _PYTHON_INLINE_FORBIDDEN_ATTRS:
+            raise ValueError("sandbox_exec_python_inline_forbidden")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value.strip().lower()
+            if any(val.startswith(prefix) for prefix in _PYTHON_INLINE_FORBIDDEN_PATH_PREFIXES):
+                raise ValueError("sandbox_exec_python_inline_forbidden")
 
 
 def _validate_python_argv(args: tuple[str, ...]) -> None:
@@ -167,10 +214,7 @@ def _validate_python_argv(args: tuple[str, ...]) -> None:
     elif first == "-c":
         if len(args) != 2:
             raise ValueError("sandbox_exec_python_inline_invalid")
-        snippet = args[1]
-        for forbidden in ("subprocess", "os.system", "os.popen", "socket", "shutil.rmtree", "open('/run", 'open("/run'):
-            if forbidden in snippet:
-                raise ValueError("sandbox_exec_python_inline_forbidden")
+        _validate_python_inline(args[1])
     elif first.startswith("-"):
         if first not in {"--version", "-V"}:
             raise ValueError("sandbox_exec_python_flag_not_allowed")
@@ -181,7 +225,22 @@ def _validate_python_argv(args: tuple[str, ...]) -> None:
 def _validate_node_argv(exe: str, args: tuple[str, ...]) -> None:
     if not args:
         raise ValueError("sandbox_exec_node_args_required")
-    if exe == "npm":
+    if exe == "node":
+        first = args[0]
+        if first in {"--version", "-v"} and len(args) == 1:
+            return
+        for item in args:
+            lowered = item.lower()
+            if lowered in _NODE_FORBIDDEN_FLAGS or lowered.startswith((
+                "--eval=", "--print=", "--require=", "--import=", "--inspect", "--loader=", "--experimental-loader=",
+            )):
+                raise ValueError("sandbox_exec_node_flag_not_allowed")
+        if first.startswith("-"):
+            raise ValueError("sandbox_exec_node_flag_not_allowed")
+        if not first.endswith((".js", ".mjs", ".cjs")):
+            raise ValueError("sandbox_exec_node_script_required")
+        workspace_path(first)
+    elif exe == "npm":
         if args[0] not in {"run", "test", "ls", "list", "--version"}:
             raise ValueError("sandbox_exec_npm_subcommand_not_allowed")
     elif exe == "npx":

@@ -1,13 +1,20 @@
-"""Archive delivery commands/queries; target receipts have no public writer."""
+"""Archive delivery commands/queries and controlled one-shot SSH target onboarding."""
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.delivery_records import DeliveryObject, DeploymentPreflight, DeploymentView, EnvironmentView
+from packages.contracts.p1.delivery_records import (
+    DeliveryObject, DeliveryObjectListView, DeploymentListView, DeploymentPreflight, DeploymentView,
+    EnvironmentListView, EnvironmentView,
+)
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CheckDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest,
     CreateEnvironmentConfigRequest, CreateEnvironmentRequest, CreateReleaseRequest, DeliveryCommandResult,
+)
+from packages.contracts.p1.remote_bootstrap import (
+    RemoteBootstrapRequest, RemoteBootstrapResult, RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
+    SshProbeRequest, SshProbeResult, TargetListView,
 )
 from .auth import get_runtime
 from .requests import strict_body
@@ -22,6 +29,36 @@ def _command(request, actor, project_id, body, idempotency_key, target_id=None):
     return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
 
 
+@router.get("/targets", response_model=TargetListView, name="delivery.targets.list")
+def list_targets(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_targets(actor, project_id)
+
+
+@router.post("/targets/ssh-probe", response_model=SshProbeResult, name="delivery.targets.ssh_probe")
+def ssh_probe(request: Request, project_id: Identifier, actor: ControlActor,
+              body: SshProbeRequest = Depends(strict_body(SshProbeRequest))):
+    return get_runtime(request).remote_bootstrap.probe(actor, project_id, body)
+
+
+@router.post("/targets/bootstrap-ssh", response_model=RemoteBootstrapResult, status_code=201,
+             name="delivery.targets.bootstrap_ssh")
+def bootstrap_ssh(request: Request, project_id: Identifier, actor: NormalActor,
+                  body: RemoteBootstrapRequest = Depends(strict_body(RemoteBootstrapRequest))):
+    return get_runtime(request).remote_bootstrap.bootstrap(actor, project_id, body)
+
+
+@router.post("/targets/{target_id}/reconcile-executor", response_model=RemoteReconcileExecutorResult,
+             name="delivery.targets.reconcile_executor")
+def reconcile_executor(request: Request, project_id: Identifier, target_id: Identifier, actor: NormalActor,
+                       body: RemoteReconcileExecutorRequest = Depends(strict_body(RemoteReconcileExecutorRequest))):
+    return get_runtime(request).remote_bootstrap.reconcile_executor(actor, project_id, target_id, body)
+
+
+@router.get("/releases", response_model=DeliveryObjectListView, name="delivery.releases.list")
+def list_releases(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_releases(actor, project_id)
+
+
 @router.post("/releases", response_model=DeliveryCommandResult, status_code=201, name="delivery.release.create")
 def create_release(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                    body: CreateReleaseRequest = Depends(strict_body(CreateReleaseRequest))):
@@ -31,6 +68,11 @@ def create_release(request: Request, project_id: Identifier, actor: NormalActor,
 @router.get("/releases/{release_id}", response_model=DeliveryObject, name="delivery.release.query")
 def release(request: Request, project_id: Identifier, release_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.query(actor, project_id, "release", release_id)
+
+
+@router.get("/environments", response_model=EnvironmentListView, name="delivery.environments.list")
+def list_environments(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_environments(actor, project_id)
 
 
 @router.post("/environments", response_model=DeliveryCommandResult, status_code=201, name="delivery.environment.create")
@@ -55,6 +97,11 @@ def create_config(request: Request, project_id: Identifier, binding_id: Identifi
 @router.get("/environment-configurations/{config_id}", response_model=DeliveryObject, name="delivery.configuration.query")
 def configuration(request: Request, project_id: Identifier, config_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.query(actor, project_id, "configuration", config_id)
+
+
+@router.get("/deployment-plans", response_model=DeploymentListView, name="delivery.plans.list")
+def list_plans(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_deployments(actor, project_id)
 
 
 @router.post("/environments/{binding_id}/deployment-plans", response_model=DeliveryCommandResult, status_code=201,

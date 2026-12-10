@@ -60,6 +60,19 @@ class CreateProjectRequest(Contract):
     name: str = Field(min_length=1, max_length=160)
 
 
+class CreateProjectApiRequest(Contract):
+    project_id: Identifier
+    name: str = Field(min_length=1, max_length=160)
+    grant_owner_developer: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def nonblank_project_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("project_name_required")
+        return value.strip()
+
+
 class IssueSessionRequest(Contract):
     user_id: Identifier
     credential_file: str = Field(min_length=1, max_length=4096)

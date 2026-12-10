@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r6";
+pub const API_SCHEMA: &str = "p1-hub-api-r9";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -107,6 +107,34 @@ pub fn is_secret_route(method: &str, route: &str) -> bool {
         (method, parts.as_slice()),
         ("POST", ["", "api", "model-configs", "secrets" | "test"])
             | ("POST", ["", "api", "projects", _, "model-configs", "secrets" | "test"])
+            | ("POST", ["", "api", "projects", _, "targets", "ssh-probe" | "bootstrap-ssh"])
+            | ("POST", ["", "api", "projects", _, "targets", _, "reconcile-executor"])
+    )
+}
+
+pub fn secret_route_limits(route: &str) -> (usize, Duration) {
+    let Some(decoded) = decode_route_parts(route) else {
+        return (16384, Duration::from_secs(20));
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["", "api", "projects", _, "targets", "bootstrap-ssh"]
+        | ["", "api", "projects", _, "targets", _, "reconcile-executor"] => {
+            (65536, Duration::from_secs(300))
+        }
+        ["", "api", "projects", _, "targets", "ssh-probe"] => {
+            (65536, Duration::from_secs(60))
+        }
+        _ => (16384, Duration::from_secs(20)),
+    }
+}
+
+pub fn is_readonly_post(method: &str, route: &str) -> bool {
+    let Some(decoded) = decode_route_parts(route) else { return false; };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    matches!(
+        (method, parts.as_slice()),
+        ("POST", ["", "api", "projects", _, "deployment-plans", _, "preflight"])
     )
 }
 
@@ -117,12 +145,17 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
     let Some(decoded) = decode_route_parts(route) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
     match (method, parts.as_slice()) {
-        ("GET", ["", "api", "auth", "me"] | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
+        ("GET", ["", "api", "auth", "me"] | ["", "api", "health", "stack"]
+            | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
         ("GET", ["", "api", "projects", _]) => true,
-        ("GET", ["", "api", "projects", _, kind]) => matches!(*kind, "snapshot" | "merge-queue" | "model-configs"),
+        ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
+            "snapshot" | "merge-queue" | "model-configs" | "role-bindings"
+            | "source-imports" | "targets" | "releases" | "environments"
+            | "deployment-plans" | "verification-environments"),
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
-            "agent-summary" | "rework" | "human-tests" | "human-test-options" | "completion-report"),
+            "agent-summary" | "rework" | "human-tests" | "human-test-options"
+            | "completion-report" | "verifications"),
         ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
             "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates"),
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
@@ -132,9 +165,11 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "deployment-plans" | "releases" | "environments" | "environment-configurations" | "source-imports"),
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
-        ("POST", ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
+        ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"),
+            "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"
+            | "role-bindings" | "source-imports" | "git-source-imports" | "verification-environments"),
+        ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
             "start" | "cancel" | "reconcile" | "complete" | "agent-runs" | "review-runs"
@@ -151,7 +186,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "merge-queue", _, action]) => matches!(*action, "review" | "advance"),
         ("POST", ["", "api", "human-tests", _, action]) => matches!(*action,
             "ready" | "conclusion" | "activity" | "renew" | "yield" | "cancel"),
-        ("POST", ["", "api", "projects", _, "deployment-plans", _, "approvals"]) => true,
+        ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
+            matches!(*action, "approvals" | "preflight" | "closeout"),
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
             matches!(*action, "configurations" | "deployment-plans"),
         _ => false,
@@ -160,11 +196,27 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_markdown_route, is_secret_route, route_allowed};
+    use super::{is_markdown_route, is_readonly_post, is_secret_route, route_allowed, secret_route_limits};
+    use std::time::Duration;
 
     #[test]
     fn allows_p3_routes_and_rejects_traversal_or_unknown() {
         for (method, route) in [
+            ("GET", "/api/health/stack"),
+            ("POST", "/api/projects"),
+            ("GET", "/api/projects/p1/role-bindings"),
+            ("POST", "/api/projects/p1/role-bindings"),
+            ("POST", "/api/projects/p1/role-bindings/revoke"),
+            ("GET", "/api/projects/p1/source-imports"),
+            ("POST", "/api/projects/p1/source-imports"),
+            ("POST", "/api/projects/p1/git-source-imports"),
+            ("GET", "/api/projects/p1/targets"),
+            ("GET", "/api/projects/p1/releases"),
+            ("GET", "/api/projects/p1/environments"),
+            ("GET", "/api/projects/p1/deployment-plans"),
+            ("GET", "/api/projects/p1/verification-environments"),
+            ("POST", "/api/projects/p1/verification-environments"),
+            ("GET", "/api/tasks/t1/verifications"),
             ("GET", "/api/model-configs"),
             ("POST", "/api/model-configs"),
             ("POST", "/api/model-configs/default"),
@@ -187,6 +239,8 @@ mod tests {
             ("POST", "/api/projects/p1/environments"),
             ("POST", "/api/projects/p1/environments/b1/configurations"),
             ("POST", "/api/projects/p1/environments/b1/deployment-plans"),
+            ("POST", "/api/projects/p1/deployment-plans/pl1/preflight"),
+            ("POST", "/api/projects/p1/deployment-plans/pl1/closeout"),
             ("POST", "/api/tasks/t1/review-runs"),
             ("POST", "/api/tasks/t1/verification-runs"),
             ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
@@ -211,17 +265,30 @@ mod tests {
         assert!(is_secret_route("POST", "/api/model-configs/test"));
         assert!(is_secret_route("POST", "/api/projects/p1/model-configs/secrets"));
         assert!(is_secret_route("POST", "/api/projects/p1/model-configs/test"));
+        assert!(is_secret_route("POST", "/api/projects/p1/targets/ssh-probe"));
+        assert!(is_secret_route("POST", "/api/projects/p1/targets/bootstrap-ssh"));
+        assert!(is_secret_route("POST", "/api/projects/p1/targets/tgt-1/reconcile-executor"));
         assert!(!is_secret_route("GET", "/api/model-configs/secrets"));
         assert!(!is_secret_route("POST", "/api/projects/../model-configs/secrets"));
+        assert!(!is_secret_route("POST", "/api/projects/../targets/bootstrap-ssh"));
         assert!(!route_allowed("POST", "/api/model-configs/secrets"));
         assert!(!route_allowed("POST", "/api/model-configs/test"));
         assert!(!route_allowed("POST", "/api/projects/p1/model-configs/secrets"));
         assert!(!route_allowed("POST", "/api/projects/p1/model-configs/test"));
+        assert!(!route_allowed("POST", "/api/projects/p1/targets/ssh-probe"));
+        assert!(!route_allowed("POST", "/api/projects/p1/targets/bootstrap-ssh"));
+        assert!(!route_allowed("POST", "/api/projects/p1/targets/tgt-1/reconcile-executor"));
+        assert_eq!(secret_route_limits("/api/projects/p1/targets/bootstrap-ssh"), (65536, Duration::from_secs(300)));
+        assert_eq!(secret_route_limits("/api/projects/p1/targets/tgt-1/reconcile-executor"), (65536, Duration::from_secs(300)));
+        assert_eq!(secret_route_limits("/api/projects/p1/targets/ssh-probe"), (65536, Duration::from_secs(60)));
+        assert_eq!(secret_route_limits("/api/model-configs/secrets"), (16384, Duration::from_secs(20)));
+        assert!(is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/preflight"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/closeout"));
         assert!(is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1/markdown"));
         assert!(!is_markdown_route("POST", "/api/tasks/t1/verifications/rep-1/markdown"));
         assert!(!is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1"));
         assert!(!route_allowed("GET", "/api/tasks/t1/verifications/../other/markdown"));
-        assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/preflight"));
+        assert!(!route_allowed("POST", "/api/projects/p1/verification-impacts"));
         assert!(!route_allowed("DELETE", "/api/tasks/t1"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050&limit=50"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050"));

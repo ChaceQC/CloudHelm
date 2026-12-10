@@ -2,25 +2,29 @@
 
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Engine
 
 from database.commands import lock_and_get, save_result
+from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.identity.actors import Actor, AuthoritativeResource, validate_actor
+from modules.identity.actors import Actor, AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import ManagementRejection
+from modules.identity.errors import IdentityError, ManagementRejection
 from modules.identity.grants import (
     MAX_REVISION, binding_target_user, grant_project_role, revoke_project_role,
 )
 from modules.identity.locking import lock_current_subject
+from modules.identity.policy import POLICY_REVISION, ROLE_ACTIONS
 from modules.identity.tables import project_policies
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, ResourceScope, request_digest
+from packages.contracts.p0.identity_contracts import (
+    AuthorizationEnvelope, CommandEnvelope, CommandIntent, ResourceScope, request_digest,
+)
 from packages.contracts.p1.identity_contracts import ProjectView
 from packages.contracts.p1.identity_requests import (
-    GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
+    CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
 )
 from packages.contracts.p1.identity_results import ProjectChangedEvent, ProjectCommandResult, ProjectHttpResult
 
@@ -98,6 +102,77 @@ def _apply(uow: UnitOfWork, project, request: ProjectRequest):
 class ProjectApplication:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
+
+    def create_project(
+        self, actor: Actor, request: CreateProjectApiRequest, *, idempotency_key: str
+    ) -> ProjectHttpResult:
+        if type(request) is not CreateProjectApiRequest:
+            raise ValueError("project_request_schema_invalid")
+        validate_actor(actor)
+        if not isinstance(actor, AuthenticatedActor):
+            raise IdentityError("authentication_failed")
+        with UnitOfWork(self.engine) as uow:
+            lock_current_subject(uow, actor)
+            assert_schema_ready(uow.connection)
+            scope = ResourceScope(project_id=request.project_id, resource_kind="project", resource_id=request.project_id)
+            intent = CommandIntent(
+                request_schema_revision="p1-project-create-r1", caller=actor.principal,
+                scope=scope, target=scope, action="project.manage", expected_resource_revision=1,
+            )
+            envelope = CommandEnvelope(
+                **intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
+                request_digest=request_digest(intent, request),
+            )
+            existing_cmd = lock_and_get(uow.connection, envelope)
+            if existing_cmd is not None:
+                return ProjectHttpResult(
+                    status_code=existing_cmd.status_code,
+                    body=ProjectCommandResult.model_validate(existing_cmd.result),
+                )
+            existing = uow.connection.execute(select(projects).where(
+                projects.c.project_id == request.project_id,
+            ).with_for_update()).mappings().one_or_none()
+            if existing is not None:
+                from modules.collaboration.errors import TaskBoundaryError
+
+                raise TaskBoundaryError("project_already_exists", status_code=409)
+            owner_user_id = actor.principal.subject_id
+            uow.connection.execute(insert(projects).values(
+                project_id=request.project_id, owner_user_id=owner_user_id, name=request.name, revision=1,
+            ))
+            uow.connection.execute(insert(project_policies).values(
+                project_id=request.project_id, authorization_revision=1, policy_revision=POLICY_REVISION,
+            ))
+            resource = AuthoritativeResource(request.project_id, "project", request.project_id)
+            authorization = authorize_current(uow, actor, resource, "project.manage")
+            authorize_current(uow, actor, resource, "resource.read")
+            binding = None
+            if request.grant_owner_developer:
+                grant_req = GrantProjectRoleRequest(
+                    expected_project_revision=1,
+                    expected_permission_revision=1,
+                    user_id=owner_user_id,
+                    role="developer",
+                    actions=tuple(sorted(ROLE_ACTIONS["developer"])),
+                )
+                binding, _ = grant_project_role(uow, request.project_id, grant_req)
+                uow.connection.execute(update(projects).where(
+                    projects.c.project_id == request.project_id,
+                ).values(revision=2))
+            view = _projection(uow, request.project_id)
+            result = ProjectCommandResult(
+                command_id=envelope.command_id, project_id=request.project_id,
+                outcome="created", code="project_created", project=view, role_binding=binding,
+            )
+            append_event(
+                uow.connection, command_id=envelope.command_id, project_id=request.project_id,
+                aggregate_kind="project", aggregate_id=request.project_id,
+                aggregate_version=view.revision, event_type="project.created",
+                schema_version="p1-project-event-r1",
+                payload=ProjectChangedEvent(project=view, change="created", role_binding=binding),
+            )
+            save_result(uow.connection, envelope, result, status_code=201, authorization=authorization.envelope)
+            return ProjectHttpResult(status_code=201, body=result)
 
     def rename(self, actor: Actor, project_id: str, request: RenameProjectRequest, *, idempotency_key: str) -> ProjectHttpResult:
         return self._execute(actor, project_id, request, RenameProjectRequest, idempotency_key)

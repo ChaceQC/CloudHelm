@@ -118,7 +118,9 @@ def _check_physical(registration, proxy_cgroup):
         raise ValueError("resource_preview_managed_storage_required")
     memory = next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
                   if line.startswith("MemAvailable:"))
-    data = Path("/home/cloudhelm/.local/state/cloudhelm/development-storage") / reference.storage_id / "data"
+    from . import development_storage
+
+    data = development_storage.ROOT / reference.storage_id / "data"
     filesystem = os.statvfs(data)
     if (memory < (PREVIEW_ENVELOPE.memory_mib + 128) * 1024
             or len(os.sched_getaffinity(0)) * 1000 < PREVIEW_ENVELOPE.cpu_millicores

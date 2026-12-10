@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 
 from .deadline import parent_death_signal
 
@@ -12,18 +13,22 @@ def main():
     from . import archive_receipts, archives
     from .channel import Channel, RemoteChannelError
     from .docker_io import Docker
-    from .ledger import private_directory
+    from .ledger import RemoteError, private_directory
     from .resources import Resources
 
     request = json.loads(sys.stdin.buffer.read(2_000_001))
     deployment = RemotePlan.model_validate(request["deployment"])
+    work_deadline = request["work_deadline"]
     channel = Channel(**request["channel"])
     try:
         docker = Docker(**request["docker"])
         resources = Resources(docker, **request["resources"])
         directory = private_directory(request["directory"])
         facts = archives.prepare(channel, docker, deployment, directory,
-            check_resources=lambda: resources.verify(deployment.plan.configuration.resources))
+            check_resources=lambda: resources.verify(deployment.plan.configuration.resources),
+            work_deadline=work_deadline, previous_completion=request["previous_completion"])
+        if time.monotonic() >= work_deadline:
+            raise RemoteError("remote_archive_deadline_exceeded")
         archive_receipts.record_completed(deployment, directory, facts)
         result = {"ok": True, "value": facts}
     except RemoteChannelError as error:

@@ -12,11 +12,13 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.metadata import BUSINESS_SCHEMA
-from database.tables import BUSINESS_REVISION, POSTGRESQL_VERSION_NUM, runtime_baseline
+from database.tables import (
+    BUSINESS_REVISION, POSTGRESQL_VERSION_NUM, is_supported_postgresql_version, runtime_baseline,
+)
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, DBOS_SDK_VERSION
 
 ROLE_NAMES = {"api": "cloudhelm_api", "worker": "cloudhelm_worker", "migrator": "cloudhelm_migrator"}
-ROLE_CONNECTION_LIMITS = {"api": 6, "worker": 10, "migrator": 4}
+ROLE_CONNECTION_LIMITS = {"api": 6, "worker": 16, "migrator": 4}
 
 
 class DatabaseNotReady(RuntimeError):
@@ -51,9 +53,12 @@ def assert_schema_ready(connection: Connection) -> RuntimeBaseline:
         expected = {
             "business_revision": BUSINESS_REVISION, "application_name": APPLICATION_NAME,
             "application_version": APPLICATION_VERSION, "dbos_sdk_version": DBOS_SDK_VERSION,
-            "dbos_schema": DBOS_SCHEMA, "postgresql_version_num": POSTGRESQL_VERSION_NUM,
+            "dbos_schema": DBOS_SCHEMA,
         }
-        if any(row[key] != value for key, value in expected.items()) or version("dbos") != DBOS_SDK_VERSION:
+        baseline_pg = int(row["postgresql_version_num"])
+        if (any(row[key] != value for key, value in expected.items())
+                or version("dbos") != DBOS_SDK_VERSION
+                or not is_supported_postgresql_version(baseline_pg)):
             raise DatabaseNotReady("database_baseline_incompatible")
         context = MigrationContext.configure(connection, opts={"version_table_schema": BUSINESS_SCHEMA})
         if context.get_current_heads() != (BUSINESS_REVISION,):
@@ -61,7 +66,7 @@ def assert_schema_ready(connection: Connection) -> RuntimeBaseline:
         if not inspect(connection).has_schema(DBOS_SCHEMA):
             raise DatabaseNotReady("dbos_schema_missing")
         actual = int(connection.scalar(text("SHOW server_version_num")))
-        if actual != POSTGRESQL_VERSION_NUM:
+        if not is_supported_postgresql_version(actual) or actual < baseline_pg:
             raise DatabaseNotReady("postgresql_version_mismatch")
         return RuntimeBaseline(**{key: row[key] for key in RuntimeBaseline.__dataclass_fields__})
     except SQLAlchemyError:
@@ -78,9 +83,10 @@ def assert_runtime_ready(
         "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, "
         "rolbypassrls, rolconnlimit FROM pg_roles WHERE rolname = current_user"
     )).mappings().one()
+    limit = int(row["rolconnlimit"])
     if row["rolname"] != ROLE_NAMES[role] or any(row[key] for key in (
         "rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls"
-    )) or row["rolconnlimit"] != ROLE_CONNECTION_LIMITS[role]:
+    )) or not 1 <= limit <= ROLE_CONNECTION_LIMITS[role]:
         raise DatabaseNotReady("runtime_role_unrestricted")
     can_create = connection.scalar(text(
         "SELECT has_database_privilege(current_user, current_database(), 'CREATE') "

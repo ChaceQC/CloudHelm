@@ -20,6 +20,7 @@ from modules.execution.cli import LocalRunnerConfiguration, read_registration_fi
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.identity.cli import SafeArgumentParser
+from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.resource_protocol import BACKEND, STORAGE_BACKEND
 from .resource_channel import MAX_MESSAGE, SOCKET
@@ -56,7 +57,8 @@ def boundary_for(configuration, ledger):
 
 @contextmanager
 def _host_lock():
-    descriptor = os.open(SOCKET + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    socket_path = resource_control_socket()
+    descriptor = os.open(socket_path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         state = os.fstat(descriptor)
         if not stat.S_ISREG(state.st_mode) or state.st_uid != 0 or state.st_nlink != 1 or state.st_mode & 0o077:
@@ -65,19 +67,19 @@ def _host_lock():
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("resource_host_already_running") from None
-        if os.path.lexists(SOCKET):
-            previous = os.lstat(SOCKET)
+        if os.path.lexists(socket_path):
+            previous = os.lstat(socket_path)
             if not stat.S_ISSOCK(previous.st_mode) or previous.st_uid != 0:
                 raise ValueError("resource_host_socket_identity_mismatch")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
                 probe.settimeout(1)
                 try:
-                    probe.connect(SOCKET)
+                    probe.connect(socket_path)
                 except ConnectionRefusedError:
-                    current = os.lstat(SOCKET)
+                    current = os.lstat(socket_path)
                     if (current.st_dev, current.st_ino) != (previous.st_dev, previous.st_ino):
                         raise ValueError("resource_host_socket_changed")
-                    os.unlink(SOCKET)
+                    os.unlink(socket_path)
                 else:
                     raise ValueError("resource_host_socket_has_live_listener")
         yield
@@ -99,11 +101,13 @@ def serve(configuration, application):
 
 
 def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
+    socket_path = resource_control_socket()
+    service_uid, service_gid = runtime_uid(), runtime_gid()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(SOCKET)
-        identity = os.lstat(SOCKET)
-        os.chown(SOCKET, 0, 1000)
-        os.chmod(SOCKET, 0o660)
+        listener.bind(socket_path)
+        identity = os.lstat(socket_path)
+        os.chown(socket_path, 0, service_gid)
+        os.chmod(socket_path, 0o660)
         listener.listen(8)
         try:
             while True:
@@ -112,7 +116,7 @@ def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
                     connection.settimeout(50)
                     try:
                         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                        if uid not in {0, 1000}:
+                        if uid not in {0, service_uid}:
                             raise ValueError("resource_host_peer_rejected")
                         with connection.makefile("rb") as stream:
                             raw = stream.readline(MAX_MESSAGE + 1)
@@ -153,9 +157,9 @@ def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
                     except OSError:
                         pass  # A lost reply does not stop the host or erase its durable receipt.
         finally:
-            current = os.lstat(SOCKET)
+            current = os.lstat(socket_path)
             if stat.S_ISSOCK(current.st_mode) and (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
-                os.unlink(SOCKET)
+                os.unlink(socket_path)
 
 
 def main():

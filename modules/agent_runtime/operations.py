@@ -339,6 +339,7 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
     pending = [call for call in calls if call.tool_call_id not in returned_ids]
     if not pending:
         return None
+    from .verification import load_interrupted_verification_result_in_uow
     from .workspace_builds import load_interrupted_build_result_in_uow
 
     incoming = request.runtime_input
@@ -359,7 +360,12 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
     for call in pending:
         action = _call_action(call)
         if action == "build.request":
-            recovered = load_interrupted_build_result_in_uow(uow, task, run, request, call)
+            recovered = load_interrupted_build_result_in_uow(uow, task, run, request, call, origin=origin)
+            if recovered is None:
+                return None
+            resolved[call.tool_call_id] = recovered
+        elif action in {"verification.run_phase", "verification.finalize"}:
+            recovered = load_interrupted_verification_result_in_uow(uow, actor, task, request, call, action)
             if recovered is None:
                 return None
             resolved[call.tool_call_id] = recovered

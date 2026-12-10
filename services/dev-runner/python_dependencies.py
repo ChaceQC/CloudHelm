@@ -22,6 +22,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from modules.artifacts.content_files import publish_directory
+from modules.platform_paths import state_path
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, read_regular
 
 from .offline_images import SOURCE_DIGEST
@@ -31,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "examples/standalone-project/backend"
 WHEEL_MANIFEST = ROOT / "infra/p1/reference-build/python-wheels.linux-amd64.r1.json"
 WHEEL_MANIFEST_DIGEST = "sha256:d5d189d0ac6ab6d77cf5cc7579441a66e9df9e8f52d9222bdeb2eaa1022e1f11"
-CACHE_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/python-dependency-seeds")
+CACHE_ROOT = state_path("python-dependency-seeds")
 UV_FILENAME = "uv-0.11.29-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
 UV_WHEEL = {"filename": UV_FILENAME, "name": "uv", "version": "0.11.29",
     "url": "https://files.pythonhosted.org/packages/0d/28/3fa1c2061d588184840e3e4ab17e6d318c744bb2fcb15ddb0c29b5bc0bb3/" + UV_FILENAME,

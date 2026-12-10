@@ -13,7 +13,8 @@ from packages.contracts.p1.build_records import BuildView
 from packages.contracts.p1.build_requests import BuildCommandResult, RequestBuildRequest
 from packages.contracts.p1.reference_requests import CreateReferenceTaskRequest, ReferenceTaskResult
 from packages.contracts.p1.source_requests import (
-    ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportView,
+    ImportGitSourceRequest, ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportListView,
+    SourceImportView,
 )
 from packages.contracts.p1.workspace_records import PhysicalCandidateRecord
 from packages.contracts.p1.workspace_uploads import WorkspaceMutationUpload
@@ -21,9 +22,13 @@ from packages.contracts.p1.workspace_requests import (
     CreateWorkspaceRequest, MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest,
     WorkspaceCommandResult, WorkspaceView,
 )
-from packages.contracts.p2.candidates import FixCandidateCommandResult, FixCandidateRequest, FixedCandidateView
+from packages.contracts.p2.candidates import (
+    FixCandidateCommandResult, FixCandidateRequest, FixedCandidateView,
+    RegisterVerificationEnvironmentRequest, VerificationEnvironmentListView, VerificationEnvironmentView,
+)
 from packages.contracts.p2.verification import (
-    AcceptVerificationRequest, DependencyImpactRequest, DependencyImpactResult, VerificationSelection, VerificationView,
+    AcceptVerificationRequest, DependencyImpactRequest, DependencyImpactResult,
+    VerificationListView, VerificationSelection, VerificationView,
 )
 from packages.contracts.p2.handoffs import (
     WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffInputConfirmationResult,
@@ -49,6 +54,11 @@ def _command_errors(model):
     return {status: {"model": model | ApiErrorResponse} for status in (409, 422)}
 
 
+@router.get("/projects/{project_id}/source-imports", response_model=SourceImportListView)
+def list_source_imports(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).sources.list_imports(actor, project_id)
+
+
 @router.post("/projects/{project_id}/source-imports", response_model=SourceImportCommandResult, status_code=202,
              responses=_command_errors(SourceImportCommandResult))
 def import_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
@@ -57,9 +67,30 @@ def import_source(request: Request, project_id: Identifier, actor: NormalActor, 
                                                                   idempotency_key=idempotency_key))
 
 
+@router.post("/projects/{project_id}/git-source-imports", response_model=SourceImportCommandResult, status_code=202,
+             responses=_command_errors(SourceImportCommandResult))
+def import_git_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                      body: ImportGitSourceRequest = Depends(strict_body(ImportGitSourceRequest))):
+    return _response(get_runtime(request).sources.import_git_repository(actor, project_id, body,
+                                                                       idempotency_key=idempotency_key))
+
+
 @router.get("/projects/{project_id}/source-imports/{operation_id}", response_model=SourceImportView)
 def source_status(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor):
     return get_runtime(request).sources.query(actor, project_id, operation_id)
+
+
+@router.get("/projects/{project_id}/verification-environments", response_model=VerificationEnvironmentListView)
+def list_verification_environments(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).candidates.list_environments(actor, project_id)
+
+
+@router.post("/projects/{project_id}/verification-environments", response_model=VerificationEnvironmentView, status_code=201)
+def register_verification_environment(
+    request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+    body: RegisterVerificationEnvironmentRequest = Depends(strict_body(RegisterVerificationEnvironmentRequest)),
+):
+    return get_runtime(request).candidates.register_environment(actor, project_id, body, idempotency_key=idempotency_key)
 
 
 @router.post("/projects/{project_id}/reference-tasks", response_model=ReferenceTaskResult, status_code=201)
@@ -166,6 +197,11 @@ def fix_candidate(request: Request, task_id: Identifier, actor: NormalActor, ide
 @router.get("/tasks/{task_id}/candidates/{candidate_id}", response_model=FixedCandidateView)
 def fixed_candidate_status(request: Request, task_id: Identifier, candidate_id: Identifier, actor: ControlActor):
     return get_runtime(request).candidates.query(actor, task_id, candidate_id)
+
+
+@router.get("/tasks/{task_id}/verifications", response_model=VerificationListView)
+def list_verifications(request: Request, task_id: Identifier, actor: ControlActor):
+    return get_runtime(request).verifications.list_reports(actor, task_id)
 
 
 @router.get("/tasks/{task_id}/verifications/{report_id}", response_model=VerificationView)

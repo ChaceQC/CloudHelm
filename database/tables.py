@@ -6,8 +6,16 @@ from sqlalchemy import (
 
 from database.metadata import metadata
 
-BUSINESS_REVISION = "0024_p2_model_configs"
-POSTGRESQL_VERSION_NUM = 160013
+BUSINESS_REVISION = "0027_delivery_executor_reconcile"
+POSTGRESQL_MAJOR_VERSION = 16
+POSTGRESQL_MIN_VERSION_NUM = 160013
+POSTGRESQL_MAX_VERSION_NUM_EXCLUSIVE = 170000
+POSTGRESQL_VERSION_NUM = POSTGRESQL_MIN_VERSION_NUM
+
+
+def is_supported_postgresql_version(version_num: int) -> bool:
+    """Allow PostgreSQL 16.13+ patch releases within major version 16."""
+    return POSTGRESQL_MIN_VERSION_NUM <= version_num < POSTGRESQL_MAX_VERSION_NUM_EXCLUSIVE
 
 runtime_baseline = Table(
     "runtime_baseline", metadata,

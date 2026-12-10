@@ -1,6 +1,7 @@
 """Interpret the committed SDK history for one Agent Run."""
 
 from hashlib import sha256
+import json
 
 from pydantic_ai.messages import ModelMessagesTypeAdapter, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
@@ -40,7 +41,24 @@ def _tool_history_messages(session_id, boundaries, histories):
             and isinstance(parsed[0].parts[0], UserPromptPart)
             and isinstance(parsed[0].parts[0].content, str)
             and COMPACTION_MARKER in parsed[0].parts[0].content):
-        return parsed, 1, True
+        kept_previous = None
+        try:
+            payload = json.loads(parsed[0].parts[0].content)
+            if isinstance(payload, dict):
+                value = payload.get("kept_previous_message_count")
+                if type(value) is int and 0 <= value < len(parsed):
+                    kept_previous = value
+        except ValueError:
+            kept_previous = None
+        if kept_previous is None and previous:
+            # Legacy checkpoint without kept_previous_message_count: match longest suffix of previous.
+            max_overlap = min(len(previous), len(history) - 1)
+            kept_previous = 0
+            for k in range(max_overlap, 0, -1):
+                if history[1:1 + k] == previous[-k:]:
+                    kept_previous = k
+                    break
+        return parsed, 1 + (kept_previous or 0), True
     return [], 0, True
 
 

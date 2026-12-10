@@ -13,6 +13,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_ordinary_progress
 from modules.identity.actors import actor_for_command
+from modules.identity.errors import IdentityError
 from modules.sync.events import append_event
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
@@ -30,40 +31,57 @@ from .model_config_store import ResolvedModelBinding, effective_request_options,
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
 
+class RunDisqualified(TaskBoundaryError):
+    """Current Run is no longer live/authorized/fenced and must stop immediately."""
+
+    _stop_run = True
+
+
 def current_run(uow, run_id):
     """Identity/policy -> Task -> Session/Run, in the existing lock order."""
     assert_runtime_ready(uow.connection, role="worker")
     source, start = uow.connection.execute(select(agent_runs.c.source_command_id, agent_runs.c.start_json).where(
         agent_runs.c.run_id == run_id)).one()
-    actor = actor_for_command(uow, source)
     request = RuntimeStartRequest.model_validate(start)
     incoming = request.runtime_input
-    task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
+    try:
+        actor = actor_for_command(uow, source)
+        task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
+    except IdentityError as error:
+        raise RunDisqualified(error.code, status_code=error.status_code) from None
     if request.context.permission_revision != authorization.envelope.permission_revision:
-        raise TaskBoundaryError("agent_context_permission_changed")
-    check_ordinary_progress(task, expected_version=task["version"],
-        expected_control_revision=incoming.expected_task_control_revision,
-        expected_input_validity_revision=incoming.expected_input_validity_revision)
+        raise RunDisqualified("agent_context_permission_changed")
+    try:
+        check_ordinary_progress(task, expected_version=task["version"],
+            expected_control_revision=incoming.expected_task_control_revision,
+            expected_input_validity_revision=incoming.expected_input_validity_revision)
+    except TaskBoundaryError as error:
+        raise RunDisqualified(error.code, status_code=error.status_code) from None
     from modules.workspaces.handoff_gates import require_agent_workspace
 
     if request.context.verification is None and request.context.review is None:
-        require_agent_workspace(uow.connection, incoming.task_id, request.context.work_item_id)
+        try:
+            require_agent_workspace(uow.connection, incoming.task_id, request.context.work_item_id)
+        except TaskBoundaryError as error:
+            raise RunDisqualified(error.code, status_code=error.status_code) from None
     exceeded = uow.connection.scalar(select(exists(select(1).select_from(
         agent_model_requests.join(agent_runs).join(agent_sessions)).where(
         agent_sessions.c.task_id == incoming.task_id, model_request_bound_exceeded()))))
     if exceeded:
-        raise TaskBoundaryError("model_reservation_bound_exceeded")
+        raise RunDisqualified("model_reservation_bound_exceeded")
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == incoming.session_id).with_for_update()).mappings().one()
     run = uow.connection.execute(select(agent_runs).where(
         agent_runs.c.run_id == run_id).with_for_update()).mappings().one()
+    if run.get("cancel_requested_at") is not None:
+        raise RunDisqualified("agent_run_cancelled")
     if (session["version"] != incoming.expected_session_version
             or session["history_key"] != incoming.committed_history.digest
             or session["task_id"] != incoming.task_id or run["state"] not in {"queued", "running"}):
-        raise TaskBoundaryError("agent_run_not_current")
+        raise RunDisqualified("agent_run_not_current")
     now = uow.connection.scalar(select(func.clock_timestamp()))
     if run["deadline_at"] is not None and now >= run["deadline_at"]:
-        raise TaskBoundaryError("agent_run_deadline_exceeded")
+        raise RunDisqualified("agent_run_deadline_exceeded")
     return task, session, run, request, now
 
 

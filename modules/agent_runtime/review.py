@@ -12,7 +12,7 @@ from modules.integration.candidates import _ref
 from modules.integration.validity import verification_view
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 from .context import safe_context_value
 from .source_context import secret_context_path
 from .verification import read_bound_candidate_page, read_verification_candidate_in_uow, verification_summary
@@ -101,5 +101,7 @@ class ReviewGateway:
                 actor = actor_for_command(uow, run["source_command_id"])
                 _, _, facts = read_review_evidence_in_uow(uow, actor, task, request)
                 return safe_context_value(facts)
+        except RunDisqualified:
+            raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

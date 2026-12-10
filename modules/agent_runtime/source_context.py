@@ -14,14 +14,127 @@ _PRIVATE_KEY = re.compile(
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.IGNORECASE,
 )
 _URL_CREDENTIALS = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^\s/\"'<>]+@", re.IGNORECASE)
-_ASSIGNMENT = re.compile(
-    r"(?<![\w.-])[\"']?(?=[\w.-]*(?:secret|token|password|passwd|credential|"
-    r"api[_-]?key|private[_-]?key|authorization))[a-z_][\w.-]*[\"']?[ \t]*[:=][ \t]*",
+BARE_SECRET_TOKEN_RE = re.compile(
+    r"(?:\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{12,}"
+    r"|\bsk-[A-Za-z0-9_-]{12,}"
+    r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"|\bglpat-[A-Za-z0-9_-]{16,}"
+    r"|\bAIza[0-9A-Za-z_-]{20,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
     re.IGNORECASE,
 )
+_ASSIGNMENT = re.compile(
+    r"(?<![\w.-])[\"']?(?P<key>(?=[\w.-]*(?:secret|token|password|passwd|credential|"
+    r"api[_-]?key|private[_-]?key|access[_-]?key|authorization))[a-z_][\w.-]*)[\"']?[ \t]*(?P<op>[:=])[ \t]*",
+    re.IGNORECASE,
+)
+_NON_SECRET_KEY_SUFFIXES = (
+    "_tokens", "_count", "_unit", "_limit", "_length", "_revision", "_id", "_ids",
+    "_ref", "_refs", "_name", "_path", "_file", "_env", "_mode", "_ready", "_status",
+    "_type", "_kind", "_header", "_headers", "_algorithm", "_policy", "_field",
+    "_required", "_enabled", "_hint", "_mask", "_digest", "_envelope", "_label", "_title",
+    "_summary", "_error", "_code", "_url", "_uri", "_endpoint", "_scope", "_version",
+)
+_NON_SECRET_KEY_PREFIXES = ("has_", "is_", "allow_", "require_", "max_", "min_", "num_", "total_")
+_SAFE_QUOTED_LITERALS = frozenset({
+    "", "[redacted]", "redacted", "***", "string", "password", "secret", "token",
+    "secret_store", "authorization", "none", "null", "true", "false",
+})
+_TYPE_OR_CODE_WORDS = frozenset({
+    "str", "string", "int", "integer", "float", "number", "bool", "boolean", "bytes",
+    "any", "unknown", "void", "never", "object", "dict", "list", "tuple", "set",
+    "none", "null", "undefined", "true", "false", "secretstr", "identifier", "safeidentifier",
+    "optional", "annotated", "literal", "union", "field", "column", "mapped",
+})
+_QUOTED_VALUE = re.compile(r"""^(?P<quote>["'])(?P<inner>(?:\\.|(?!(?P=quote)).)*)(?P=quote)""")
+_PLACEHOLDER_LITERAL = re.compile(r"^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|<[^<>]{1,64}>|\*{3,}|x{4,})$", re.IGNORECASE)
+_ENV_UNQUOTED_VALUE = re.compile(r"^[A-Za-z0-9._~+/=!@#$%^&*:-]{6,}$")
+_PLAIN_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_PART = re.compile(
     r"(?:^|[._-])(?:credentials?|secrets?|password|passwd|tokens?|private[_-]?keys?)(?:[._-]|$)"
 )
+_SOURCE_CODE_EXTENSIONS = (
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".css", ".scss", ".less", ".html", ".htm", ".vue", ".svelte",
+    ".rs", ".go", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs",
+    ".rb", ".php", ".sql", ".md", ".rst",
+)
+
+
+def _is_secret_bearing_key(key: str) -> bool:
+    normalized = key.casefold().replace("-", "_")
+    if normalized in {"tokens", "max_tokens", "prompt_tokens", "completion_tokens", "input_tokens", "output_tokens"}:
+        return False
+    if normalized.startswith(_NON_SECRET_KEY_PREFIXES) or normalized.endswith(_NON_SECRET_KEY_SUFFIXES):
+        return False
+    return True
+
+
+def _is_secret_quoted_literal(inner: str) -> bool:
+    stripped = inner.strip()
+    if stripped.casefold() in _SAFE_QUOTED_LITERALS:
+        return False
+    if _PLACEHOLDER_LITERAL.fullmatch(stripped):
+        return False
+    return True
+
+
+def _redact_assignment_line(body: str) -> tuple[str, bool]:
+    """Return possibly redacted line and whether a YAML block-scalar continuation started."""
+    for match in _ASSIGNMENT.finditer(body):
+        key = match.group("key")
+        if not _is_secret_bearing_key(key):
+            continue
+        rhs = body[match.end():]
+        stripped = rhs.strip()
+        if not stripped:
+            continue
+        if match.group("op") == ":" and re.fullmatch(r"[|>][+-]?", stripped.split("#", 1)[0].strip()):
+            return body[:match.end()] + _REDACTED, True
+
+        quoted = _QUOTED_VALUE.match(stripped)
+        if quoted:
+            if _is_secret_quoted_literal(quoted.group("inner")):
+                return body[:match.end()] + _REDACTED, False
+            continue
+
+        # Handle typed declarations with a hardcoded literal default, e.g. `password: str = "s3cr3t"`.
+        if match.group("op") == ":" and "=" in stripped:
+            eq_idx = body.find("=", match.end())
+            if eq_idx != -1:
+                after_eq = body[eq_idx + 1:].strip()
+                q_default = _QUOTED_VALUE.match(after_eq)
+                if q_default and _is_secret_quoted_literal(q_default.group("inner")):
+                    prefix_end = eq_idx + 1 + (len(body[eq_idx + 1:]) - len(body[eq_idx + 1:].lstrip(" \t")))
+                    return body[:prefix_end] + _REDACTED, False
+            continue
+
+        # Ignore code constructs: containers, comments, expressions, function calls, attribute lookups, types.
+        head = stripped.split("#", 1)[0].split("//", 1)[0].strip().rstrip(",;)}")
+        if not head or head[0] in "{[(<$" or head.startswith("${"):
+            continue
+        first_token = re.split(r"[\s|,\[\]()=?:;]+", head, maxsplit=1)[0].casefold()
+        if first_token in _TYPE_OR_CODE_WORDS:
+            continue
+        if "(" in head or "." in head or "[" in head or "=>" in head:
+            continue
+        if _PLAIN_IDENTIFIER.fullmatch(head):
+            # Inside code expressions (e.g. `func(password=raw_pw)` or indented code), plain identifiers are variables.
+            prefix_before_key = body[:match.start()].strip()
+            if prefix_before_key or match.group("op") == "=" and (" " in body[match.start():match.end()]):
+                continue
+            # Top-level unquoted `KEY=value` or `password: value` with digits/high-entropy chars is treated as a secret;
+            # plain lowercase words without digits (e.g. prose/enums) are left alone.
+            if not any(ch.isdigit() for ch in head):
+                continue
+        if _ENV_UNQUOTED_VALUE.fullmatch(head) and not _PLACEHOLDER_LITERAL.fullmatch(head):
+            if head.isdigit():
+                continue
+            return body[:match.end()] + _REDACTED, False
+    return body, False
 
 
 def safe_context_text(text: str) -> str:
@@ -30,6 +143,7 @@ def safe_context_text(text: str) -> str:
         lambda match: _REDACTED + "".join(char for char in match.group() if char in _LINE_BREAKS), text,
     )
     text = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
+    text = BARE_SECRET_TOKEN_RE.sub(_REDACTED, text)
     result = []
     continuation_indent = None
     continuation_first = False
@@ -47,27 +161,28 @@ def safe_context_text(text: str) -> str:
                     if indent <= continuation_indent:
                         continuation_indent = None
                 continue
-        match = _ASSIGNMENT.search(body)
-        if match:
-            value = body[match.end():].split("#", 1)[0].strip()
-            if not value or re.fullmatch(r"[|>][+-]?", value):
-                continuation_indent = indent
-                continuation_first = True
-            body = body[:match.end()] + _REDACTED
-        result.append(body + ending)
+        redacted_body, starts_block = _redact_assignment_line(body)
+        if starts_block:
+            continuation_indent = indent
+            continuation_first = True
+        result.append(redacted_body + ending)
     return "".join(result)
 
 
 def secret_context_path(path: str) -> bool:
     parts = path.casefold().split("/")
-    return any(
-        part.startswith(".env")
-        or part in {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
-        or part.startswith(("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"))
-        or part.endswith((".pem", ".key", ".p12", ".pfx", ".ppk", ".der", ".jks", ".keystore", ".keytab"))
-        or _SECRET_PART.search(part)
-        for part in parts
-    )
+    leaf = parts[-1] if parts else ""
+    for part in parts:
+        if (
+            part.startswith(".env")
+            or part in {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
+            or part.startswith(("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"))
+            or part.endswith((".pem", ".key", ".p12", ".pfx", ".ppk", ".der", ".jks", ".keystore", ".keytab"))
+        ):
+            return True
+    if leaf.endswith(_SOURCE_CODE_EXTENSIONS):
+        return False
+    return any(_SECRET_PART.search(part) for part in parts)
 
 
 def read_source_context(git, source: RegisteredGitSource, commit: str, reads) -> dict:

@@ -76,7 +76,7 @@ class CancelAgentRunResult(Contract):
     session_id: Identifier | None = None
     run_id: Identifier
     code: Identifier
-    state: Literal["interrupted", "rejected"]
+    state: Literal["interrupted", "cancel_requested", "rejected"]
 
 
 class StartReviewAgentRequest(StartTaskRequest):
@@ -218,16 +218,24 @@ class TaskAgentWait(Contract):
 
 
 class TaskAgentFeeSummary(Contract):
-    """Latest usage calculations for the listed Runs, excluding supplier bills."""
+    """Latest usage calculations, same-currency supplier bills, and conservative budget total for listed Runs."""
 
     scope: Literal["listed_runs"]
     currency: Literal["USD", "CNY"]
     known_calculated_cost: TaskAgentTotalAmount | None = Field(
         description="Sum of known calculated amounts; null when none are known.",
     )
+    known_billed_cost: TaskAgentTotalAmount | None = Field(
+        default=None,
+        description="Sum of recorded supplier billed amounts in the Task currency; null when none are known.",
+    )
     unknown_request_count: int = Field(strict=True, ge=0)
     unknown_reserved_cost: TaskAgentTotalAmount = Field(
         description="Total reserved cost for requests whose calculated cost is unknown.",
+    )
+    effective_budget_cost: TaskAgentTotalAmount = Field(
+        default="0",
+        description="Conservative budget charge matching admission accounting: sum of greatest(calculated or reserved, same-currency billed).",
     )
 
 
@@ -325,3 +333,48 @@ class AgentRunEventPayload(Contract):
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None = None
     reason_code: Identifier | None = None
+
+
+AGENT_RUN_STREAM_SCHEMA_REVISION = "p2-agent-stream-r1"
+
+AgentRunStreamChunkKind = Literal[
+    "request_started",
+    "thinking_delta",
+    "text_delta",
+    "tool_call",
+    "tool_result",
+    "handoff_started",
+    "truncated",
+]
+
+
+class AgentRunStreamChunk(Contract):
+    """Bounded, redacted ephemeral display chunk from an Agent Run SSE stream (non-authoritative)."""
+
+    schema_revision: Literal["p2-agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
+    run_id: Identifier
+    seq: int = Field(strict=True, ge=1, le=512)
+    kind: AgentRunStreamChunkKind
+    created_at: UtcTimestamp
+    request_sequence: int | None = Field(default=None, strict=True, ge=1)
+    request_record_id: Identifier | None = None
+    model_name: SafeIdentifier | None = None
+    api_protocol: ApiProtocol | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    service_tier: ServiceTier | None = None
+    text: Annotated[str, Field(max_length=2048)] | None = None
+    tool_call_id: Identifier | None = None
+    tool_name: Identifier | None = None
+    tool_status: Literal["streaming", "executing", "returned", "retry", "deferred"] | None = None
+    operation_id: Identifier | None = None
+    summary: Annotated[str, Field(max_length=512)] | None = None
+
+
+class AgentRunStreamStatus(Contract):
+    """Live state heartbeat or terminal close frame on the Agent Run display SSE stream."""
+
+    schema_revision: Literal["p2-agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
+    run_id: Identifier
+    state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
+    request_count: int = Field(strict=True, ge=0)
+    cursor: int = Field(strict=True, ge=0, le=512)

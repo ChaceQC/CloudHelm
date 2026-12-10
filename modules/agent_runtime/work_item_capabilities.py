@@ -24,7 +24,7 @@ from packages.contracts.p0.identity_contracts import Action
 from packages.contracts.p0.preview_contracts import check_client_route
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
+from packages.contracts.p1.project_descriptor import ProjectDescriptor, REFERENCE_NOTES_DESCRIPTOR
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
@@ -187,16 +187,18 @@ def project_work_item_capabilities_in_uow(
     uow: UnitOfWork, actor: Actor, task: Mapping[str, Any], item: Mapping[str, Any], *,
     authorization_revision: int, engineering_registration: _EngineeringRegistration | None,
     preview_installation: PreviewInstallation | None,
+    descriptors: Mapping[str, ProjectDescriptor] | None = None,
 ) -> WorkItemCapabilities:
     return project_work_items_capabilities_in_uow(uow, actor, task, (item,),
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
-        preview_installation=preview_installation)[0]
+        preview_installation=preview_installation, descriptors=descriptors)[0]
 
 
 def project_work_items_capabilities_in_uow(
     uow: UnitOfWork, actor: Actor, task: Mapping[str, Any], items: Sequence[Mapping[str, Any]], *,
     authorization_revision: int, engineering_registration: _EngineeringRegistration | None,
     preview_installation: PreviewInstallation | None,
+    descriptors: Mapping[str, ProjectDescriptor] | None = None,
 ) -> tuple[WorkItemCapabilities, ...]:
     """Caller holds current Task read access; domain commands still reauthorize every action."""
     if not items:
@@ -228,6 +230,11 @@ def project_work_items_capabilities_in_uow(
     )
     projections = []
     for item, requirements in item_requirements:
+        descriptor = (descriptors or {}).get(item["work_item_id"]) or REFERENCE_NOTES_DESCRIPTOR
+        mutable_paths = (
+            descriptor.mutable_path_globs or REFERENCE_BUILD_MUTABLE_PATHS
+            if build.available else ()
+        )
         preview_phase = ("start" if requirements.formal_preview_required else
                          "completion" if human_required and not skip_allowed else "none")
         item_preview = preview.model_copy(update={"gate_phase": preview_phase,
@@ -235,9 +242,9 @@ def project_work_items_capabilities_in_uow(
         projections.append(WorkItemCapabilities(task_id=task["task_id"], work_item_id=item["work_item_id"],
             work_item_revision=item["revision"], authorization_revision=authorization_revision,
             prerequisites=requirements.prerequisites, managed_source=managed_source,
-            build=build, build_candidate_mutable_paths=REFERENCE_BUILD_MUTABLE_PATHS if build.available else (),
-            project_descriptor_kind=REFERENCE_NOTES_DESCRIPTOR.project_kind,
-            declared_test_suites=tuple(s.suite_id for s in REFERENCE_NOTES_DESCRIPTOR.test_suites),
-            declared_lint_targets=tuple(t.target_id for t in REFERENCE_NOTES_DESCRIPTOR.lint_targets),
+            build=build, build_candidate_mutable_paths=mutable_paths,
+            project_descriptor_kind=descriptor.project_kind,
+            declared_test_suites=tuple(s.suite_id for s in descriptor.test_suites),
+            declared_lint_targets=tuple(t.target_id for t in descriptor.lint_targets),
             formal_preview=item_preview, human_test=human_test, human_test_skip_allowed=skip_allowed))
     return tuple(projections)

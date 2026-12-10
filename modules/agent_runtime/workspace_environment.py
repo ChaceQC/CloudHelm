@@ -8,6 +8,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import actor_for_command
+from modules.identity.errors import IdentityError
 from modules.workspaces.development_queries import (
     query_development_environment_in_uow, query_development_operation_in_uow,
     read_development_environment,
@@ -23,7 +24,7 @@ from packages.contracts.p1.workspace_development_requests import (
     WorkspaceDevelopmentCommandResult,
 )
 from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity
 
 
@@ -108,7 +109,9 @@ class WorkspaceEnvironmentGateway:
             else:
                 result = self.application.control(actor, query.environment_id, value, key, admit=admit)
             return _development_receipt(result.body)
-        except (TaskBoundaryError, WorkspaceFileError) as error:
+        except RunDisqualified:
+            raise
+        except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}
 
     def query(self, run_id, name, arguments):
@@ -154,5 +157,7 @@ class WorkspaceEnvironmentGateway:
                 with UnitOfWork(self.engine) as uow:
                     current_run(uow, run_id)
             return logs
-        except (TaskBoundaryError, WorkspaceFileError) as error:
+        except RunDisqualified:
+            raise
+        except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

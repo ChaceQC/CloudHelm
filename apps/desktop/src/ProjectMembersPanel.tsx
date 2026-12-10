@@ -1,0 +1,252 @@
+import { useEffect, useState } from "react";
+import { codeOf, sessionChanged } from "./api";
+import { IconPlus, IconRefresh, IconUsers } from "./components/Icons";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge } from "./components/Primitives";
+import { ACTION_META, ROLE_LABELS } from "./lib/status";
+import type { MemberRole, RoleBindingPage, RoleBindingView } from "./types";
+import type { Hub } from "./useHub";
+
+const ROLE_ALLOWED_ACTIONS: Record<MemberRole, string[]> = {
+  developer: [
+    "resource.read", "task.command", "task.cancel", "operation.request",
+    "operation.query", "operation.stop", "operation.reconcile", "fact.archive",
+    "workspace.write", "candidate.submit",
+  ],
+  reviewer: ["resource.read", "review.submit"],
+  tester: ["human_test.enter", "human_test.pass", "human_test.request_changes", "human_test.skip"],
+  deployment_approver: ["resource.read", "deployment.approve"],
+};
+
+export function ProjectMembersPanel({ hub }: { hub: Hub }) {
+  const project = hub.snapshot?.project;
+  const [items, setItems] = useState<RoleBindingView[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [userId, setUserId] = useState(hub.identity?.user_id ?? "");
+  const [role, setRole] = useState<MemberRole>("developer");
+  const [selectedActions, setSelectedActions] = useState<string[]>(() => [...ROLE_ALLOWED_ACTIONS.developer]);
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState("");
+
+  const loadRoles = () => {
+    if (!project || !hub.generation) return;
+    setLoading(true);
+    setError("");
+    void hub.query<RoleBindingPage>(`/api/projects/${encodeURIComponent(project.project_id)}/role-bindings`).then(
+      page => { setItems(page.items); setLoading(false); },
+      reason => {
+        setLoading(false);
+        if (!sessionChanged(reason)) setError(codeOf(reason));
+      },
+    );
+  };
+
+  useEffect(() => {
+    if (project?.project_id) loadRoles();
+  }, [project?.project_id, project?.permission_revision, hub.generation]);
+
+  if (!project) return null;
+
+  const canManage = hub.can("project.manage");
+  const manageDisabledReason = hub.whyCannot("project.manage");
+  const allowedActions = ROLE_ALLOWED_ACTIONS[role];
+
+  const handleRoleChange = (nextRole: MemberRole) => {
+    setRole(nextRole);
+    setSelectedActions([...ROLE_ALLOWED_ACTIONS[nextRole]]);
+  };
+
+  const toggleAction = (action: string) => {
+    setSelectedActions(prev =>
+      prev.includes(action) ? prev.filter(item => item !== action) : [...prev, action],
+    );
+  };
+
+  const handleGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage || !userId.trim() || selectedActions.length === 0) return;
+    setActionError("");
+    setSubmitting(true);
+    const outcome = await hub.command(`/api/projects/${encodeURIComponent(project.project_id)}/role-bindings`, {
+      expected_project_revision: project.revision,
+      expected_permission_revision: project.permission_revision,
+      user_id: userId.trim(),
+      role,
+      actions: selectedActions,
+    });
+    setSubmitting(false);
+    if (outcome.ok) loadRoles();
+    else if (outcome.error) setActionError(outcome.error);
+  };
+
+  const handleRevoke = async (binding: RoleBindingView) => {
+    if (!canManage) return;
+    setActionError("");
+    setSubmitting(true);
+    const outcome = await hub.command(`/api/projects/${encodeURIComponent(project.project_id)}/role-bindings/revoke`, {
+      expected_project_revision: project.revision,
+      expected_permission_revision: project.permission_revision,
+      binding_id: binding.binding_id,
+    });
+    setSubmitting(false);
+    if (outcome.ok) loadRoles();
+    else if (outcome.error) setActionError(outcome.error);
+  };
+
+  const activeItems = items.filter(b => !b.revoked);
+  const revokedItems = items.filter(b => b.revoked);
+
+  return (
+    <div className="ch-single-pane">
+      <div className="ch-section-head">
+        <div>
+          <h1 className="ch-list-title" style={{ fontSize: 16 }}>项目成员与角色权限</h1>
+          <p className="ch-muted">
+            项目 {project.name} · 业务修订 r{project.revision} · 权限修订 r{project.permission_revision}。
+            授予或撤销角色将递增权限修订并刷新实时同步作用域。
+          </p>
+        </div>
+        <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={loadRoles}>
+          <IconRefresh size={13} />
+          <span>{loading ? "查询中…" : "刷新列表"}</span>
+        </button>
+      </div>
+
+      {!hub.snapshot?.available_actions.includes("project.manage") && (
+        <Callout tone="info">当前账户无 `project.manage` 权限，仅可查看已有角色绑定；需要项目 Owner 执行授权与撤销。</Callout>
+      )}
+
+      <form className="ch-card" onSubmit={handleGrant}>
+        <div className="ch-section-head">
+          <h2 className="ch-section-title">
+            <IconPlus size={14} />
+            <span>授予成员角色与动作</span>
+          </h2>
+          {hub.identity && (
+            <button
+              type="button"
+              className="ch-preset-btn"
+              onClick={() => setUserId(hub.identity!.user_id)}
+            >
+              填入当前登录人 ({hub.identity.user_id})
+            </button>
+          )}
+        </div>
+
+        <div className="ch-form-row">
+          <label className="ch-field">
+            <span className="ch-field-label">目标用户 ID (`user_id`)</span>
+            <input
+              className="ch-input ch-input-mono"
+              value={userId}
+              onChange={e => setUserId(e.target.value)}
+              required
+              maxLength={128}
+              placeholder="例如 owner / demo-owner / dev-alice"
+            />
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">角色 (`role`)</span>
+            <select
+              className="ch-select"
+              value={role}
+              onChange={e => handleRoleChange(e.target.value as MemberRole)}
+            >
+              {(["developer", "reviewer", "tester", "deployment_approver"] as const).map(r => (
+                <option key={r} value={r}>{ROLE_LABELS[r] ?? r} ({r})</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="ch-field">
+          <div className="ch-field-label">
+            <span>授予动作清单（已自动限定在该角色允许边界内，当前选中 {selectedActions.length} 项）</span>
+            <button type="button" className="ch-preset-btn" onClick={() => setSelectedActions([...allowedActions])}>
+              全选该角色推荐动作
+            </button>
+          </div>
+          <div className="ch-perm-grid">
+            {allowedActions.map(action => {
+              const checked = selectedActions.includes(action);
+              return (
+                <label className="ch-perm-item" key={action} style={{ cursor: "pointer", flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <input type="checkbox" checked={checked} onChange={() => toggleAction(action)} />
+                  <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                    <span className="ch-perm-name">{ACTION_META[action]?.label ?? action}</span>
+                    <span className="ch-perm-code">{action}</span>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {actionError && <ErrorNotice code={actionError} prefix="角色权限变更失败" />}
+
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <ActionButton
+            type="submit"
+            variant="primary"
+            disabled={submitting || !canManage || !userId.trim() || selectedActions.length === 0}
+            disabledReason={manageDisabledReason ?? (selectedActions.length === 0 ? "请至少勾选一项授予动作" : undefined)}
+          >
+            {submitting ? "正在提交授权…" : "授予角色绑定"}
+          </ActionButton>
+        </div>
+      </form>
+
+      {error && <ErrorNotice code={error} prefix="读取角色绑定失败" />}
+
+      <section className="ch-section">
+        <div className="ch-section-head">
+          <h2 className="ch-section-title">
+            <IconUsers size={15} />
+            <span>有效角色绑定 ({activeItems.length})</span>
+          </h2>
+          {revokedItems.length > 0 && <span className="ch-muted">另有 {revokedItems.length} 条已撤销记录</span>}
+        </div>
+
+        {items.length === 0 && !loading ? (
+          <EmptyState
+            icon={<IconUsers size={18} />}
+            title="暂无角色绑定"
+            description="项目 Owner 默认持有项目管理权限；如需亲自执行工作区写入、构建、审查或人工测试，请在上方为自己授予对应角色。"
+          />
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {items.map(binding => (
+              <div className="ch-card" key={binding.binding_id} style={{ opacity: binding.revoked ? 0.65 : 1 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong className="ch-mono">{binding.user_id}</strong>
+                    <span className="ch-code-tag">{ROLE_LABELS[binding.role] ?? binding.role} ({binding.role})</span>
+                    <StatusBadge value={binding.revoked ? "disabled" : "active"} label={binding.revoked ? "已撤销" : "生效中"} />
+                    <IdChip value={binding.binding_id} label="绑定" />
+                    <span className="ch-muted ch-mono">r{binding.revision}</span>
+                  </div>
+                  {!binding.revoked && (
+                    <ActionButton
+                      size="sm"
+                      variant="danger"
+                      disabled={submitting || !canManage}
+                      disabledReason={manageDisabledReason}
+                      onClick={() => void handleRevoke(binding)}
+                    >
+                      撤销绑定
+                    </ActionButton>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {binding.actions.map(act => (
+                    <span className="ch-code-tag" key={act} title={ACTION_META[act]?.label ?? act}>{act}</span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

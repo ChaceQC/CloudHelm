@@ -8,6 +8,9 @@ from pathlib import Path
 from .ledger import RemoteError
 
 
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
 class Resources:
     def __init__(self, docker, *, mount_root, cgroup_path, cgroup_parent, daemon_pid_file,
                  closeout_docker_root=None, closeout_daemon_unit=None):
@@ -36,33 +39,43 @@ class Resources:
             raise RemoteError("remote_network_forwarding_unavailable")
 
     def verify(self, requested):
-        if not self.mount.is_mount() or not self.group.is_relative_to(Path("/sys/fs/cgroup")):
+        if (not self.mount.is_mount() or self.group == _CGROUP_ROOT
+                or not self.group.is_relative_to(_CGROUP_ROOT) or not (self.group / "cgroup.controllers").is_file()):
             raise RemoteError("remote_dedicated_resource_boundary_required")
         disk = os.statvfs(self.mount)
         if disk.f_blocks * disk.f_frsize > requested.disk_bytes:
             raise RemoteError("remote_disk_hard_limit_exceeds_reservation")
-        cpu = (self.group / "cpu.max").read_text(encoding="utf-8").strip().split()
-        memory = (self.group / "memory.max").read_text(encoding="utf-8").strip()
-        pids = (self.group / "pids.max").read_text(encoding="utf-8").strip()
-        if (len(cpu) != 2 or cpu[0] == "max" or int(cpu[0]) * 1000 > requested.cpu_millicores * int(cpu[1])
-                or memory == "max" or int(memory) > requested.memory_mib * 1024**2
-                or pids == "max" or int(pids) > requested.pids):
+        try:
+            quota, period = map(int, (self.group / "cpu.max").read_text(encoding="utf-8").split())
+            memory = int((self.group / "memory.max").read_text(encoding="utf-8"))
+            pids = int((self.group / "pids.max").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise RemoteError("remote_kernel_limit_exceeds_reservation") from None
+        if (period <= 0 or not 0 < quota * 1000 <= requested.cpu_millicores * period
+                or not 0 <= memory <= requested.memory_mib * 1024**2 or not 0 <= pids <= requested.pids):
             raise RemoteError("remote_kernel_limit_exceeds_reservation")
         info = self.docker.api("GET", "/info")
         if self.parent != self.group.name or not self.parent.endswith(".slice") or info["CgroupDriver"] != "systemd":
             raise RemoteError("remote_cgroup_parent_mismatch")
         if not Path(info["DockerRootDir"]).resolve().is_relative_to(self.mount):
             raise RemoteError("remote_docker_storage_outside_admitted_filesystem")
-        # Agent and its child commands must already belong to the admitted group.
-        membership = Path("/proc/self/cgroup").read_text(encoding="utf-8")
-        relative = str(self.group.relative_to("/sys/fs/cgroup"))
-        expected_group = "0::/" + relative
-        if not any(line == expected_group or line.startswith(expected_group + "/") for line in membership.splitlines()):
-            raise RemoteError("remote_executor_outside_admitted_group")
-        pid = int(self.daemon_pid_file.read_text(encoding="utf-8").strip())
-        daemon_group = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8")
-        if (Path(f"/proc/{pid}/exe").resolve().name != "dockerd" or not any(
-                line == expected_group or line.startswith(expected_group + "/") for line in daemon_group.splitlines())):
+
+        try:
+            pid = int(self.daemon_pid_file.read_text(encoding="utf-8"))
+            daemon = Path("/proc") / str(pid)
+            executable = (daemon / "exe").readlink().name
+        except (OSError, ValueError):
+            raise RemoteError("remote_daemon_outside_admitted_group") from None
+        if executable != "dockerd":
             raise RemoteError("remote_daemon_outside_admitted_group")
-        return {"cpu_max": " ".join(cpu), "memory_max": memory, "pids_max": pids,
+        expected_group = "0::/" + self.group.relative_to(_CGROUP_ROOT).as_posix()
+        for process, outside in ((Path("/proc/self"), "remote_executor_outside_admitted_group"),
+                (daemon, "remote_daemon_outside_admitted_group")):
+            try:
+                membership = (process / "cgroup").read_text(encoding="utf-8").splitlines()
+            except OSError:
+                raise RemoteError(outside) from None
+            if not any(line == expected_group or line.startswith(expected_group + "/") for line in membership):
+                raise RemoteError(outside)
+        return {"cpu_max": f"{quota} {period}", "memory_max": str(memory), "pids_max": str(pids),
             "filesystem_bytes": disk.f_blocks * disk.f_frsize, "available_bytes": disk.f_bavail * disk.f_frsize}

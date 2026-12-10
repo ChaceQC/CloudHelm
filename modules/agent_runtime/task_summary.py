@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, cast, func, select, true
+from sqlalchemy import BigInteger, case, cast, func, select, true
 from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
@@ -138,24 +138,44 @@ def _read_fees(connection: Connection, task: Mapping[str, Any], run_ids: list[st
     ).scalar_subquery()
     request, observation = agent_model_requests.c, agent_model_request_results.c
     requests = select(request.request_record_id, request.reserved_cost).where(request.run_id.in_(run_ids)).subquery()
-    latest = select(observation.calculated_cost).where(
+    latest = select(
+        observation.calculated_cost,
+        observation.billed_amount,
+        observation.billed_currency,
+    ).where(
         observation.request_record_id == requests.c.request_record_id,
     ).order_by(observation.revision.desc()).limit(1).lateral("latest_observation")
     unknown = latest.c.calculated_cost.is_(None)
+    same_currency_billed = case((latest.c.billed_currency == currency, latest.c.billed_amount), else_=None)
+    billed_or_zero = func.coalesce(same_currency_billed, 0)
+    effective_per_request = case(
+        (unknown, func.greatest(requests.c.reserved_cost, billed_or_zero)),
+        else_=func.greatest(latest.c.calculated_cost, billed_or_zero),
+    )
     row = connection.execute(select(
-        currency.label("currency"), func.sum(latest.c.calculated_cost).label("known_calculated_cost"),
+        currency.label("currency"),
+        func.sum(latest.c.calculated_cost).label("known_calculated_cost"),
+        func.sum(same_currency_billed).label("known_billed_cost"),
         func.count().filter(unknown).label("unknown_request_count"),
         func.coalesce(func.sum(requests.c.reserved_cost).filter(unknown), 0).label("unknown_reserved_cost"),
+        func.coalesce(func.sum(effective_per_request), 0).label("effective_budget_cost"),
     ).select_from(requests.outerjoin(latest, true()))).mappings().one()
     known = row["known_calculated_cost"]
-    return TaskAgentFeeSummary(scope="listed_runs", currency=row["currency"],
+    known_billed = row["known_billed_cost"]
+    return TaskAgentFeeSummary(
+        scope="listed_runs",
+        currency=row["currency"],
         known_calculated_cost=_amount(known) if known is not None else None,
-        unknown_request_count=row["unknown_request_count"], unknown_reserved_cost=_amount(row["unknown_reserved_cost"]))
+        known_billed_cost=_amount(known_billed) if known_billed is not None else None,
+        unknown_request_count=row["unknown_request_count"],
+        unknown_reserved_cost=_amount(row["unknown_reserved_cost"]),
+        effective_budget_cost=_amount(row["effective_budget_cost"]),
+    )
 
 
 def query_agent_summary_in_uow(
     uow: UnitOfWork, actor: Actor, task: Mapping[str, Any], *, authorization_revision: int,
-    engineering_registration, preview_installation,
+    engineering_registration, preview_installation, descriptors=None,
 ) -> TaskAgentSummary:
     """Project only persisted facts; the caller authorizes Task and operation reads."""
     connection, task_id = uow.connection, task["task_id"]
@@ -167,7 +187,7 @@ def query_agent_summary_in_uow(
     items = item_rows[:_WORK_ITEM_LIMIT]
     capabilities = project_work_items_capabilities_in_uow(uow, actor, task, items,
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
-        preview_installation=preview_installation)
+        preview_installation=preview_installation, descriptors=descriptors)
     sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
     waits = connection.execute(select(

@@ -4,15 +4,26 @@ import hashlib
 import re
 
 from pydantic import SecretStr
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 
 from database.readiness import assert_schema_ready, require_maintenance_role
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.remote_tables import remote_credentials
 
 
-def enroll_remote(uow, *, credential_id, project_id, target_id, installation_id, token: SecretStr, expires_at):
-    require_maintenance_role(uow.connection)
+def enroll_remote(
+    uow, *, credential_id, project_id, target_id, installation_id, token: SecretStr, expires_at,
+    allow_api_bootstrap: bool = False, revoke_previous: bool = False,
+):
+    if not allow_api_bootstrap:
+        require_maintenance_role(uow.connection)
+    if revoke_previous:
+        uow.connection.execute(update(remote_credentials).where(
+            remote_credentials.c.project_id == project_id,
+            remote_credentials.c.target_id == target_id,
+            remote_credentials.c.installation_id == installation_id,
+            remote_credentials.c.revoked.is_(False),
+        ).values(revoked=True))
     digest = _digest(token)
     uow.connection.execute(insert(remote_credentials).values(credential_id=credential_id, project_id=project_id,
         target_id=target_id, installation_id=installation_id, token_digest=digest, expires_at=expires_at))

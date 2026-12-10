@@ -20,8 +20,8 @@
 |`POST /remote/v1/sample`|绑定 nonce、两端身份、通道和纪元的原始样本；同 nonce 重投不生成新鲜样本|
 |`POST /remote/v1/permits`|重查当前批准/权限/原设备凭据、时间、前序事实、实际状态和资源，签发具名许可|
 |`POST /remote/v1/results`|追加步骤投影、业务事件和 Outbox；未知保留 active 绑定|
-|`POST /remote/v1/closeouts`|当前安装通道追加原身份封闭/停止/磁盘保留回执；人类确认前不释放 Hub 绑定|
-|`GET /remote/v1/artifacts/{operation}/{storage_id}`|仅流式传输原计划内的已验证归档，不接受宿主路径|
+| `POST /remote/v1/closeouts` | 当前安装通道追加原身份封闭/停止/磁盘保留回执（支持首次安装及非首次安装 `environment_revision >= 1` 仅归档阶段中断受控收尾）；人类确认前不释放 Hub 绑定 |
+| `GET /remote/v1/artifacts/{operation}/{storage_id}` | 仅流式传输原计划内的已验证归档，支持标准 HTTP `Range` 断点续传（`206 Partial Content` / `416` 越界拒绝），不接受宿主路径 |
 
 执行器使用独立 `chra1_` 不透明 token，不能混用人类 DeviceSession。维护角色通过 `enroll_remote` 登记
 摘要、项目/目标/安装、期限与撤销状态；token 值只放目标私有文件。worker 只有凭据锁列的更新权，
@@ -45,18 +45,30 @@ HTTP 200 的观察、步骤结果和封闭回执均须匹配提交摘要。步�
 
 常驻进程首次等待目标或实例登记时，每轮只查绑定并保留已打印的实例标识。已批准计划过期或等待原执行核对时，常驻进程显示 `waiting_authorization`，继续轮询后续可用计划。写请求遭拒且需要维护者介入时，进程输出动作后退出。`--once` 始终只推进一轮。
 
-## 2. 维护与启动
+## 2. 维护、SSH 自动引导与重启换代
 
-先按 [Hub 入口](p1-hub.md) 准备同版新隔离库；`initialize` 不升级旧安装。
-维护配置 `CLOUDHELM_REMOTE_ARTIFACT_ROOT` 指向满足 ArtifactStore 所有权/私有权限的真实归档存储，
-未配置时归档入口不可用。通过现有 TLS 入口接入以下 Hub facade，禁止直接暴露 loopback 调试方式：
+先按 [Hub 入口](p1-hub.md) 准备同版库或通过 `./scripts/cloudhelm.sh up`（`CLOUDHELM_PROFILE=L3`）拉起含 `remote_http` 的运行栈；旧安装可使用 `python -m database.manage upgrade` 受控线性升级。
+维护配置 `CLOUDHELM_REMOTE_ARTIFACT_ROOT` 指向满足 ArtifactStore 所有权/私有权限的真实归档存储，未配置时归档入口不可用。
+
+独立打包、查询目标与重启换代维护 CLI 位于 [`modules/delivery/remote_cli.py`](../../modules/delivery/remote_cli.py)：
+
+```bash
+uv run --locked --offline --no-sync python -m modules.delivery.remote_cli build-bundle
+uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-targets --project-id <project_id>
+```
+
+具备 `project.manage` 权限的用户可在 Windows Desktop「远端节点」页或经专用秘密路由探测并初装目标（`POST /api/projects/{id}/targets/ssh-probe`、`POST /api/projects/{id}/targets/bootstrap-ssh`）。Hub 打包 `remote-agent`，核对 SHA-256 主机指纹，经系统 `ssh`/`scp` 安装有界存储、systemd slice、专属 `dockerd` 和 `0600` 配置。支持直连 HTTPS 和受限 SSH 反向隧道。SSH 只用于获准的引导及维护，日常执行经 `/remote/v1`。
+
+Remote Agent 进程重启后，使用同版 Agent 和 `POST /api/projects/{id}/targets/{target_id}/reconcile-executor`。请求绑定已登记的 `expected_installation_id`、`expected_generation` 和核验过的主机指纹。Hub 拒绝未收尾操作，并在换代中暂停该目标领取新步骤；远端确认旧进程已停，写入固定下一代次并从当前 systemd 进程核对代次和实例，Hub 据此一起登记。远端已切换而 Hub 尚未登记时，用原安装、原代次和相同请求重提；只核对该次切换。旧包不能提供当前进程的换代证据时，先更新同版 Agent。CLI 的 `build-bundle` 和 `list-targets` 供准备及查询。
+
+手动启动 `remote_http` facade（`modules.delivery.remote_http:create_app` 已收敛为单 `control` 连接池，不建额外 `normal` 池）：
 
 ```bash
 uv run --locked --offline --no-sync uvicorn modules.delivery.remote_http:create_app \
   --factory --host 127.0.0.1 --port 58110 --no-access-log
 ```
 
-目标需要锁定的 Python 3.12 工程环境、Docker Engine、systemd/cgroup v2、专属有界文件系统和私有凭据文件。
+目标需要锁定的 Python 3.12 工程环境、Docker Engine、systemd/cgroup v2、专属有界文件系统和私有凭据文件。SSH 引导用独立通道完成 sudo 认证，安装脚本从原标准输入执行；错误密码会在脚本启动前失败。安装保存 systemd 实际分配的 `ControlGroup`，部署准入核对 Agent、专属 `dockerd` 及有限的 CPU、内存和 PID 上限。
 SSH 只承担获授权引导/诊断，不成为日常通道。目标配置为服务 UID 所有的 `0600` 普通文件，拒绝符号链接。
 以下仅为结构示例，容量与路径不构成实际预留证明；真实秘密经独立受控通道提供：
 
@@ -111,10 +123,12 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
 
 同一常驻进程向 Hub 上报步骤结果时若失去确认，下一轮会先按原 Operation 补报本地账本中的步骤。即使 Hub 已收齐结果、普通轮询中已看不到该计划，也能完成本地账本。若进程已重启，维护者从原批准记录取得 Operation ID，使用上述 `--reconcile-operation` 命令核对。迁移得到 `unknown` 时，先查交付库中的原操作、实际修订和后置条件，再处理之后的步骤。
 
-`0.8.2` 的归档准备使用独立 Linux 进程组和计划内的步骤总时限，覆盖下载、OCI 核验/解包、classic 转换、
+归档准备使用独立 Linux 进程组和计划内的步骤总时限，覆盖下载、OCI 核验/解包、classic 转换、
 Docker CLI 调用及完成凭据写入；持续缓慢响应不刷新截止窗口。子进程独立重建 HTTP 客户端和资源配置，
 与主进程的时钟看门狗线程及既有计时器分离。截止时终止本地进程组并等待退出，保留部分归档和原步骤意图；
 Docker daemon 的结果仍须核对，内核不可中断 I/O 也可能延迟本地退出，不能据此提前报告安全停止。
+
+传输中断时，同一步骤在原截止前按短退避从已确认的本地字节偏移发送 `Range`，每个归档最多请求三次。归档收齐后核对整个 SHA-256、OCI 内容和层。新操作可从同一绑定最近一次成功部署的回执和归档核对后复用字节，并保留自己的归档证据。只有归档及专属 Docker 镜像的身份、平台和层均匹配时，才可跳过加载。缺少归档证据时重新下载并核验。
 
 受监督归档执行器仅在全部物理调用成功后落盘绑定原 Operation、计划及步骤摘要的完成凭据。
 `Backend.query` 对归档及镜像执行只读核验，缺凭据、部分文件、身份不符或 daemon 不可查询时保持 unknown，
@@ -191,10 +205,8 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:58112:<WSL_ETH0_IP>:58111 <已�
 执行器从 Manifest/配置重新构造配方和全部步骤输入，任何偏离或未知类型/版本都拒绝。
 受限 Compose 规格映射为固定 Docker Engine 请求，不接受任意宿主 shell，也不扩大字段支持。
 
-- 归档实际校验 archive/manifest/config/platform、解压层字节与并存空间；classic 模式受控转换，containerd
-  模式保留 manifest 身份；加载后核对 loaded image ID 和 RootFS diff_ids，禁止 pull/build。
-- 只解析声明参数与 secret 版本引用；便签库为 `reference_notes`，应用角色 `reference_app` 与迁移 owner 分离。
-  秘密仅执行层私下注入，不进计划、SQLite、事件、日志或回报。
+- 归档在下载前优先核查专属 `dockerd` 本地是否已存在精确匹配 `manifest_digest`/`config_digest` 的镜像（命中直接 `docker tag` 复用跳过重复传输与解包）；未命中时支持 `.tar.part` 经 HTTP `Range` 断点续传并全量校验 archive/manifest/config/platform、解压层字节与并存空间；classic 模式受控转换，containerd 模式保留 manifest 身份；加载后核对 loaded image ID 和 RootFS diff_ids，禁止 pull/build。
+- 只解析声明参数与 secret 版本引用；动态按 Release 推导服务角色集、启动/探针顺序与线性 Alembic 迁移链（支持 PostgreSQL 16.13+ 及自定义 `0003_*` 等增量修订；参照项目继续强制核验 `notes` 表与索引约束）。秘密仅执行层私下注入，不进计划、SQLite、事件、日志或回报。
 - 固定 PostgreSQL 16.13、Alembic 1.20.0 和已审查脚本，按实例取得原身份 session advisory lock；
   DDL、版本和成功账本单事务提交。锁等待 5 秒、语句 300 秒、步骤 600 秒，固定 schema/data/application 三组后置。
 - 服务更新只操作 namespace 内的具名服务/网络/卷，保留明确硬限、日志限额和 `unless-stopped`；

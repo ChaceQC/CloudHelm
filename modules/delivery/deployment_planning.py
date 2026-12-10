@@ -13,13 +13,36 @@ from modules.delivery.release_recipe import delivery_digest, parameter_contract_
 from modules.delivery.target_facts import fresh_target
 from packages.contracts.p0.permit_contracts import PlanStep, STEP_LIMITS
 from packages.contracts.p1.delivery_records import DeploymentPlan
+from packages.contracts.p1.migration_chain import REFERENCE_HEAD
 
-MIGRATION_REVISION = "0002_add_updated_at_index"
 STEP_KINDS = ("artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify")
+
+
+def _release_migrations(manifest):
+    try:
+        return manifest.definition.deployment_migrations()
+    except ValueError:
+        raise TaskBoundaryError("deployment_migration_chain_required", status_code=422) from None
+
+
+def derive_service_order(roles: set[str]) -> list[str]:
+    priority = {"postgres": 0, "database": 0, "db": 0, "redis": 1, "backend": 2, "api": 2, "frontend": 3}
+    return sorted(roles, key=lambda name: (priority.get(name, 5), name))
+
+
+def _derive_http_probes(order: list[str], target_revision: str) -> list[dict]:
+    probes: list[dict] = []
+    if "backend" in order:
+        probes += [{"service": "backend", "path": path, "expected_status": 200} for path in ("/health", "/ready")]
+    if "frontend" in order:
+        frontend_paths = ("/", "/api/notes") if target_revision == REFERENCE_HEAD else ("/",)
+        probes += [{"service": "frontend", "path": path, "expected_status": 200} for path in frontend_paths]
+    return probes
 
 
 def check_baseline(connection, project_id, row, observation):
     state = observation.state
+    applied_migrations = ()
     if (state.environment_revision != row["environment_revision"] or state.release_id != row["release_id"]
             or state.config_revision_id != row["config_revision_id"] or state.unregistered_resources):
         raise TaskBoundaryError("replan_required")
@@ -47,7 +70,9 @@ def check_baseline(connection, project_id, row, observation):
         if row["release_id"] is None or row["config_revision_id"] is None:
             raise TaskBoundaryError("replan_required")
         current = read_object(connection, project_id, "release", row["release_id"]).value
-        if set(state.services) != {item.role for item in current.artifacts} or state.database_revision != MIGRATION_REVISION:
+        applied_migrations = _release_migrations(current)
+        if (set(state.services) != {item.role for item in current.artifacts}
+                or state.database_revision != applied_migrations[-1].revision):
             raise TaskBoundaryError("replan_required")
         for item in current.artifacts:
             service = state.services[item.role]
@@ -57,12 +82,20 @@ def check_baseline(connection, project_id, row, observation):
                 raise TaskBoundaryError("replan_required")
     if row["active_operation_id"] is not None:
         raise TaskBoundaryError("environment_execution_pending")
+    return applied_migrations
 
 
-def plan_steps(manifest, binding, config, normalized, state, target):
+def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=()):
     artifacts = {item.role: item for item in manifest.artifacts}
+    order = derive_service_order(set(artifacts))
+    chain = _release_migrations(manifest)
+    if (chain[:len(applied_migrations)] != applied_migrations
+            or (state.database_revision is not None and all(item.revision != state.database_revision for item in chain))):
+        raise TaskBoundaryError("deployment_migration_baseline_incompatible")
+    target_revision = chain[-1].revision
     local_tags = {role: f"cloudhelm/{binding.namespace}/{role}:{item.config_digest[7:]}"
                   for role, item in artifacts.items()}
+    downtime_services = [role for role in order if role not in {"postgres", "database", "db"}]
     inputs = {
         "artifact_prepare": {"delivery_mode": "archive", "artifacts": [item.model_dump(mode="json") for item in manifest.artifacts],
             "local_tags": local_tags, "verify": ["archive_sha256", "config_digest", "platform", "loaded_image_id"],
@@ -74,11 +107,12 @@ def plan_steps(manifest, binding, config, normalized, state, target):
             "local_tags": local_tags, "resources": config.resources.model_dump(mode="json"),
             "resource_scope": "all_processes_and_writable_storage", "secret_refs": config.configuration.secret_refs,
             "networks": list(normalized.networks), "volumes": list(normalized.volumes)},
-        "database_migrate": {"backend_artifact": artifacts["backend"].model_dump(mode="json"),
-            "postgres_artifact": artifacts["postgres"].model_dump(mode="json"),
+        "database_migrate": {"backend_artifact": artifacts["backend"].model_dump(mode="json") if "backend" in artifacts else None,
+            "postgres_artifact": artifacts["postgres"].model_dump(mode="json") if "postgres" in artifacts else None,
             "migration_files": [item.model_dump(mode="json") for item in manifest.definition.migrations],
-            "expected_database_revision": state.database_revision, "target_database_revision": MIGRATION_REVISION,
-            "command": ["alembic", "upgrade", MIGRATION_REVISION], "database_identity": "reference_owner",
+            "expected_database_revision": state.database_revision, "target_database_revision": target_revision,
+            "command": ["alembic", "upgrade", target_revision],
+            "database_identity": "reference_owner",
             "application_identity": "reference_app", "on_unknown": "query_original_operation",
             "automatic_rollback": False},
         "service_update": {"namespace": binding.namespace, "spec_digest": normalized.plan_digest,
@@ -86,14 +120,15 @@ def plan_steps(manifest, binding, config, normalized, state, target):
             "expected_loaded_image_ids": {role: item.manifest_digest if target.docker_identity_kind == "oci_manifest"
                 else item.config_digest for role, item in artifacts.items()},
             "expected_config_digests": {role: item.config_digest for role, item in artifacts.items()},
-            "order": ["postgres", "backend", "frontend"], "downtime_services": ["backend", "frontend"],
+            "order": order, "downtime_services": downtime_services,
             "pull": "never", "build": False},
-        "health_verify": {"window_seconds": 30, "required_services": ["postgres", "backend", "frontend"],
-            "database_revision": MIGRATION_REVISION,
-            "http_probes": [{"service": "backend", "path": path, "expected_status": 200} for path in ("/health", "/ready")]
-                + [{"service": "frontend", "path": path, "expected_status": 200} for path in ("/", "/api/notes")],
+        "health_verify": {"window_seconds": 30, "required_services": order,
+            "database_revision": target_revision,
+            "http_probes": _derive_http_probes(order, target_revision),
             "on_failure": "stop_and_reconcile"},
     }
+    if manifest.definition.migration_chain is not None:
+        inputs["database_migrate"]["migration_chain"] = [item.model_dump(mode="json") for item in chain]
     steps, previous = [], {"initial_state_digest": delivery_digest(state)}
     for kind in STEP_KINDS:
         post = {"required_fact": kind + "_verified", "subject_digest": delivery_digest(inputs[kind])}
@@ -117,7 +152,7 @@ def create_plan(context, binding_id, request):
     if config.binding_id != binding_id or config.parameter_contract_digest != parameter_contract_digest(release.value.runtime):
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
     target, observed, now = fresh_target(connection, binding)
-    check_baseline(connection, context.project_id, row, observed)
+    applied_migrations = check_baseline(connection, context.project_id, row, observed)
     if (request.expected_environment_revision != row["environment_revision"]
             or request.expected_state_digest != delivery_digest(observed.state)):
         raise TaskBoundaryError("replan_required")
@@ -129,7 +164,8 @@ def create_plan(context, binding_id, request):
     if not set(STEP_KINDS) <= set(target.supported_steps):
         raise TaskBoundaryError("deployment_step_unsupported")
     normalized = bind_environment_config(release.value.runtime, config.configuration)
-    steps, inputs = plan_steps(release.value, binding, config, normalized, observed.state, target)
+    steps, inputs = plan_steps(release.value, binding, config, normalized, observed.state, target,
+        applied_migrations=applied_migrations)
     if inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
         raise TaskBoundaryError("deployment_archive_space_insufficient")
     # The id is derived before adding itself; its entire final payload has a separate digest.

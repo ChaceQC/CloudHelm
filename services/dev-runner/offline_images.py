@@ -15,6 +15,7 @@ from pathlib import Path
 
 from modules.artifacts.content_files import ArtifactRoot, regular_at
 from modules.artifacts.errors import ArtifactContentError
+from modules.platform_paths import state_path
 from modules.workspaces.safe_paths import exists_at
 
 from .toolchain import DockerClient, DOCKER, ProbeFailure, safe_diagnostic
@@ -22,7 +23,7 @@ from .toolchain import DockerClient, DOCKER, ProbeFailure, safe_diagnostic
 SOURCE_TAG = "python:3.12.13-slim-bookworm"
 SOURCE_DIGEST = "sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2"
 SOURCE_REFERENCE = SOURCE_TAG + "@" + SOURCE_DIGEST
-PYTHON_INDEX_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/engineering-seeds/python-base-index")
+PYTHON_INDEX_ROOT = state_path("engineering-seeds", "python-base-index")
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 OCI_INDEX = "application/vnd.oci.image.index.v1+json"

@@ -40,6 +40,8 @@ agent_runs = Table(
     Column("reserved_cost", Numeric(28, 12), nullable=False, server_default="0"),
     Column("started_at", DateTime(timezone=True)),
     Column("deadline_at", DateTime(timezone=True)),
+    Column("cancel_requested_at", DateTime(timezone=True)),
+    Column("cancel_reason", String(256)),
     Column("result_json", JSONB(none_as_null=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("state IN ('queued', 'running', 'succeeded', 'failed', 'interrupted')", name="state"),
@@ -74,4 +76,19 @@ agent_histories = Table(
     Column("value_json", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("octet_length(value_json::text) <= 262144", name="value_bounded"),
+)
+
+agent_run_stream_chunks = Table(
+    "agent_run_stream_chunks", metadata,
+    Column("run_id", String(160), ForeignKey("cloudhelm.agent_runs.run_id"), primary_key=True),
+    Column("seq", Integer, primary_key=True),
+    Column("kind", String(32), nullable=False),
+    Column("payload_json", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("seq BETWEEN 1 AND 512", name="seq_bounded"),
+    CheckConstraint(
+        "kind IN ('request_started', 'thinking_delta', 'text_delta', 'tool_call', 'tool_result', 'handoff_started', 'truncated')",
+        name="kind",
+    ),
+    CheckConstraint("octet_length(payload_json::text) <= 4096", name="payload_bounded"),
 )

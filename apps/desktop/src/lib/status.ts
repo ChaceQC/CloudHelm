@@ -31,6 +31,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   failed: { label: "失败", tone: "danger" },
   cancelled: { label: "已取消", tone: "neutral" },
   cancellation_requested: { label: "取消已请求", tone: "warn" },
+  cancel_requested: { label: "取消已请求", tone: "warn" },
   suspended: { label: "已暂停", tone: "warn" },
   disabled: { label: "已停用", tone: "neutral" },
   disposed: { label: "已销毁", tone: "neutral" },
@@ -95,6 +96,11 @@ export const STATUS_META: Record<string, StatusInfo> = {
   current: { label: "观察最新", tone: "success" },
   stale: { label: "观察过期", tone: "warn" },
   stopped: { label: "已停止", tone: "neutral" },
+  healthy: { label: "底座健康", tone: "success" },
+  degraded: { label: "底座降级", tone: "warn" },
+  online: { label: "在线", tone: "success" },
+  never_observed: { label: "尚未心跳", tone: "neutral" },
+  inconclusive: { label: "结论未定", tone: "warn" },
   effective: { label: "已确认撤销", tone: "success" },
   effective_late: { label: "已确认 · 超时后完成", tone: "warn" },
   pending_time_unknown: { label: "待确认 · 时间未知", tone: "warn" },
@@ -199,7 +205,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r6，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r9，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -264,8 +270,16 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "该轮 Agent Run 已被人工取消",
     hint: "所属 Task 仍保持活动；核对在途操作后可随时继续推进或新开 Session。",
   },
+  agent_run_cancel_requested: {
+    title: "已受理该 Run 取消请求，正在等待在途 Worker 安全收尾",
+    hint: "Worker 停止并提交已完成历史与请求记录后将自动转入 interrupted 并释放 Session 并发锁。",
+  },
   agent_run_already_finished: {
     title: "该 Run 已结束，无需取消",
+  },
+  agent_session_policy_change_requires_new_session: {
+    title: "修改时长上限、输出上限或单次预留上限需要新建 Session",
+    hint: "同一 Agent Session 内保持初始运行策略不变；如需调整请启动新 Session。",
   },
   check_passed: {
     title: "开发自测/静态检查通过（仅开发线索）",
@@ -274,7 +288,33 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "模型端点连通且认证通过",
   },
   model_probe_inference_ok: {
-    title: "模型端点推理探测成功",
+    title: "模型端点流式推理探测成功",
+  },
+  model_probe_inference_failed: {
+    title: "模型端点流式推理探测失败",
+    hint: "上游返回错误状态或 SSE 错误事件，请检查模型 ID、协议、额度、推理强度或服务档位。",
+  },
+  model_probe_streaming_unsupported: {
+    title: "模型端点不支持 SSE 流式推理",
+    hint: "当前单 Agent 要求上游端点支持 text/event-stream 流式响应，请核对网关配置或协议类型。",
+  },
+  model_probe_target_forbidden: {
+    title: "模型端点目标地址受 SSRF 安全策略禁止",
+    hint: "禁止访问云元数据与链路本地网段；项目级探测默认禁止本机/内网地址（需服务端显式开启）。",
+  },
+  model_probe_response_too_large: {
+    title: "模型列表响应体超过 1 MiB 安全上限",
+    hint: "请检查 Base URL 是否指向合规 OpenAI 兼容端点，或勾选「发送流式推理探测」。",
+  },
+  model_base_url_forbidden: {
+    title: "Base URL 指向受禁止的云元数据或保留地址",
+  },
+  sandbox_exec_node_flag_not_allowed: {
+    title: "沙箱禁止传入内联执行或调试参数（如 node -e / --require / --inspect）",
+    hint: "仅允许执行工作区内的受控 .js/.mjs/.cjs 脚本或查看版本。",
+  },
+  sandbox_exec_node_script_required: {
+    title: "沙箱 node 仅允许运行工作区内的 .js/.mjs/.cjs 脚本文件",
   },
   model_probe_auth_failed: {
     title: "模型端点认证失败",
@@ -514,6 +554,96 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   workspace_development_environment_must_be_disposed_before_build: {
     title: "构建前须先销毁当前工作区的开发容器环境",
     hint: "仅挂起（suspend）不会释放共享宿主重任务槽；请先执行 dispose 销毁开发环境，再提交候选构建。",
+  },
+  hub_worker_offline: {
+    title: "后台 Hub Worker 当前未在线",
+    hint: "请先启动 hub-worker（如执行 ./scripts/cloudhelm.sh up），否则异步任务将保持排队。",
+  },
+  project_already_exists: {
+    title: "该项目 ID 已存在",
+    hint: "请更换唯一的项目标识（例如加日期或业务后缀）。",
+  },
+  git_repository_url_invalid: {
+    title: "Git 仓库地址不合法或协议不受支持",
+    hint: "请填写无需认证的 HTTPS Git 地址，去掉登录凭据、查询参数和片段。",
+  },
+  git_ref_invalid: {
+    title: "Git 分支或引用名称无效",
+    hint: "仅允许字母、数字及 . _ / -，禁止以 - 开头或包含 ..。",
+  },
+  git_import_fetch_failed: {
+    title: "Git 拉取失败，未发布源码",
+    hint: "确认仓库可直接通过 HTTPS 读取且分支存在后，重新提交导入。",
+  },
+  ssh_host_invalid: {
+    title: "远端 SSH 主机地址格式无效",
+  },
+  ssh_private_key_required: {
+    title: "私钥认证模式需要提供有效 SSH 私钥内容",
+  },
+  ssh_password_required: {
+    title: "密码认证模式需要提供 SSH 登录密码",
+  },
+  ssh_host_key_mismatch: {
+    title: "远端主机 SSH 指纹与确认值不匹配（已中止防中间人攻击）",
+    hint: "请重新执行主机指纹探测并核对目标服务器真实密钥指纹。",
+  },
+  ssh_keyscan_failed: {
+    title: "无法获取远端主机 SSH 公钥指纹",
+    hint: "请检查目标主机 IP、端口、防火墙与 sshd 服务状态。",
+  },
+  ssh_timeout: {
+    title: "SSH 连接或远端引导执行超时",
+    hint: "请检查远端网络连通性、apt/uv 安装速度及磁盘空间，然后复核目标节点状态。",
+  },
+  remote_ssh_bootstrap_failed: {
+    title: "远端节点自动引导安装未完成",
+    hint: "请确认目标机满足 Linux amd64、systemd + cgroup v2、root 或有效 sudo 权限以及充足磁盘空间。",
+  },
+  direct_https_hub_url_required: {
+    title: "直连模式需要提供 https:// 开头的 Hub 远端通道地址",
+  },
+  existing_mount_root_required: {
+    title: "复用已有挂载目录模式需要提供以 / 开头的绝对路径",
+  },
+  remote_disk_bytes_too_small: {
+    title: "远端存储磁盘配额不得小于 128 MiB",
+  },
+  target_executor_replacement_active_operation_pending: {
+    title: "该远端目标存在未收尾的在途部署操作，禁止直接换代重登记",
+    hint: "请先对在途部署计划执行核对或异常收尾（Closeout），再执行重启后换代。",
+  },
+  target_executor_reconciliation_pending: {
+    title: "该目标正在核对换代",
+    hint: "使用原安装、原代次和相同请求重试。",
+  },
+  target_executor_reconciliation_request_conflict: {
+    title: "当前输入与原换代请求不一致",
+    hint: "继续原换代时，使用原主机指纹和重启选项。",
+  },
+  target_executor_replacement_mismatch: {
+    title: "目标安装或代次已变化",
+    hint: "核对当前登记的目标身份，再决定是否需要发起换代。",
+  },
+  remote_executor_reconcile_ledger_busy: {
+    title: "远端账本仍有未收尾的执行",
+    hint: "先核对原部署操作，再重试换代。",
+  },
+  remote_executor_reconcile_agent_upgrade_required: {
+    title: "远端 Agent 需要更新",
+    hint: "安装与 Hub 配套的 Agent 版本后再重试换代。",
+  },
+  remote_executor_stale: {
+    title: "远端执行器实例或代次已过期（可能发生过重启）",
+    hint: "请前往「远端节点」页面执行「重启后换代核对」，重新采集 executor_instance 并递增代次。",
+  },
+  source_import_not_registered: {
+    title: "所选源码导入尚未完成登记",
+    hint: "请确认后台 Hub Worker 在线，待源码状态变为「已登记 (registered)」后再提交任务。",
+  },
+  ready_for_remote_handoff: {
+    title: "部署预检通过，具备远端执行条件",
+    hint: "预检不发放启动许可；Remote Agent 轮询拉取后将在线按步申请许可执行。",
   },
 };
 

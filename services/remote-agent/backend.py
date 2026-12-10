@@ -5,12 +5,15 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
+from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import STEP_KINDS, plan_steps
 from modules.delivery.release_recipe import archive_runtime, delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentState
+from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
 from packages.contracts.p1.remote_delivery import RemotePlan
 from . import archive_receipts, archives, containers, observations
 from .channel import read_private
@@ -32,11 +35,13 @@ class Backend:
         plan = deployment.plan
         expected = bind_environment_config(archive_runtime(deployment.manifest.artifacts), plan.configuration.configuration)
         if (expected != plan.normalized_spec or tuple(s.kind for s in plan.steps) != STEP_KINDS
-                or tuple(s.step_id for s in plan.steps) != STEP_KINDS
-                or plan.expected_state.database_revision not in (None, "0002_add_updated_at_index")):
+                or tuple(s.step_id for s in plan.steps) != STEP_KINDS):
             raise RemoteError("remote_recipe_unsupported")
-        steps, inputs = plan_steps(deployment.manifest, plan.binding, plan.configuration,
-            expected, plan.expected_state, plan)
+        try:
+            steps, inputs = plan_steps(deployment.manifest, plan.binding, plan.configuration,
+                expected, plan.expected_state, plan)
+        except TaskBoundaryError as error:
+            raise RemoteError(error.code) from None
         if steps != plan.steps or inputs != plan.step_inputs:
             raise RemoteError("remote_step_recipe_mismatch")
         self.current = deployment
@@ -115,9 +120,23 @@ class Backend:
         return {"status": "unknown"}
 
     def _artifacts(self, deployment, step):
+        work_deadline = time.monotonic() + step.max_runtime_seconds
         directory = self.directory / deployment.operation_id
+        binding = deployment.plan.binding
+        row = self.ledger.db.execute(
+            "SELECT id, digest, payload FROM operations WHERE binding=? AND status='succeeded' AND id!=? "
+            "ORDER BY rowid DESC LIMIT 1", (binding.binding_id, deployment.operation_id)).fetchone()
+        previous_completion = None
+        if row is not None:
+            try:
+                previous = RemotePlan.model_validate_json(row["payload"])
+                if (previous.operation_id == row["id"] and previous.plan_digest == row["digest"]
+                        and previous.plan.binding == binding):
+                    previous_completion = archive_receipts.completion_record(previous)
+            except (ValidationError, RemoteError):
+                pass
         facts = archives.prepare_bounded(self.channel, self.docker, deployment, directory,
-            resources=self.resources, max_runtime_seconds=step.max_runtime_seconds)
+            resources=self.resources, work_deadline=work_deadline, previous_completion=previous_completion)
         return {"status": "succeeded", "archives": facts}
 
     def _inputs(self, deployment, step):
@@ -149,13 +168,21 @@ class Backend:
         from . import migration
 
         plan = deployment.plan
+        try:
+            chain = deployment.manifest.definition.deployment_migrations()
+        except ValueError:
+            if not query_only:
+                raise
+            # Legacy dynamic operations still allow a read of their original database ledger.
+            chain = ()
         application_url = make_url(self._environment(deployment, "backend")["DATABASE_URL"])
         owner = self._environment(deployment, "postgres")
         url = application_url.set(username="reference_owner", password=owner["POSTGRES_PASSWORD"])
         request = {"operation_id": deployment.operation_id, "input_digest": step.input_digest,
             "installation_id": plan.binding.installation_id, "database_instance_id": plan.binding.namespace + "-postgres",
-            "migration_files": {item.path.removeprefix("backend/"): item.digest for item in deployment.manifest.definition.migrations
-                if item.path.startswith("backend/migrations/versions/")},
+            "target_database_revision": plan.step_inputs["database_migrate"]["target_database_revision"],
+            "migration_chain": [item.model_dump(mode="json") for item in chain],
+            "reference_schema": chain == REFERENCE_CHAIN,
             "query_only": query_only, "expected_revision": plan.expected_state.database_revision,
             "application_password": application_url.password}
         script = Path(migration.__file__).read_text(encoding="utf-8")
@@ -210,8 +237,11 @@ class Backend:
             actual = self.docker.inspect(namespace + "-" + role)
             if not actual["State"]["Running"]:
                 raise RemoteError("remote_health_failed")
-        for path in ("/health", "/ready"):
-            code = "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000" + path + "',timeout=2); assert r.status==200"
-            self.docker.command("exec", namespace + "-backend", "python", "-c", code)
-        for path in ("/", "/api/notes"):
-            self.docker.command("exec", namespace + "-frontend", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1" + path)
+        for probe in deployment.plan.step_inputs["health_verify"]["http_probes"]:
+            if probe["service"] == "backend":
+                code = "import sys, urllib.request; assert urllib.request.urlopen(sys.argv[1], timeout=2).status == int(sys.argv[2])"
+                self.docker.command("exec", namespace + "-backend", "python", "-c", code,
+                    "http://127.0.0.1:8000" + probe["path"], str(probe["expected_status"]))
+            else:
+                self.docker.command("exec", namespace + "-frontend", "wget", "-q", "-O", "/dev/null",
+                    "http://127.0.0.1" + probe["path"])

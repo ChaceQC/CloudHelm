@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from collections import Counter
@@ -9,7 +10,7 @@ from collections.abc import Sequence
 
 from pydantic_ai.messages import (
     ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse,
-    RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart,
+    RetryPromptPart, ThinkingPart, ToolCallPart, ToolReturnPart, UserPromptPart,
 )
 
 from .source_context import safe_context_text
@@ -39,28 +40,70 @@ def canonical_history_bytes(messages: Sequence[ModelMessage]) -> bytes:
     return json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def _is_turn_boundary(message: ModelMessage) -> bool:
-    if not isinstance(message, ModelRequest):
-        return False
-    return not any(isinstance(part, (ToolReturnPart, RetryPromptPart)) for part in message.parts)
+def _is_tool_return_request(message: ModelMessage) -> bool:
+    return isinstance(message, ModelRequest) and any(
+        isinstance(part, (ToolReturnPart, RetryPromptPart)) for part in message.parts
+    )
 
 
-def _group_turns(messages: Sequence[ModelMessage]) -> list[list[ModelMessage]]:
-    """Group messages into indivisible tool-call / tool-return safe turn blocks."""
-    groups: list[list[ModelMessage]] = []
+def _group_atomic_steps(
+    messages: Sequence[ModelMessage],
+    history_len: int,
+) -> list[tuple[list[ModelMessage], int]]:
+    """Group combined messages into atomic tool-call / tool-return safe blocks.
+
+    Each entry is ``(block_messages, history_message_count)`` so callers know exactly how many
+    kept messages originated from prior Runs and can never split a ToolReturnPart from its
+    preceding ToolCallPart across the history/new_messages boundary.
+    """
+    blocks: list[tuple[list[ModelMessage], int]] = []
     current: list[ModelMessage] = []
-    for msg in messages:
-        if _is_turn_boundary(msg) and current:
-            groups.append(current)
-            current = [msg]
-        else:
+    current_hist = 0
+    for idx, msg in enumerate(messages):
+        from_hist = 1 if idx < history_len else 0
+        if _is_tool_return_request(msg) and current:
             current.append(msg)
+            current_hist += from_hist
+        else:
+            if current:
+                blocks.append((current, current_hist))
+            current = [msg]
+            current_hist = from_hist
     if current:
-        groups.append(current)
-    return groups
+        blocks.append((current, current_hist))
+    return blocks
 
 
-def _extract_compact_summary(dropped: Sequence[ModelMessage], *, previous_epoch: str, new_epoch: str) -> str:
+def _pending_tool_call_ids(messages: Sequence[ModelMessage]) -> set[str]:
+    pending: set[str] = set()
+    for msg in messages:
+        if isinstance(msg, ModelResponse):
+            for part in msg.parts:
+                if isinstance(part, ToolCallPart) and part.tool_call_id:
+                    pending.add(part.tool_call_id)
+        elif isinstance(msg, ModelRequest):
+            for part in msg.parts:
+                if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id:
+                    pending.discard(part.tool_call_id)
+    return pending
+
+
+def _block_has_pending(block: Sequence[ModelMessage], pending_call_ids: set[str]) -> bool:
+    if not pending_call_ids:
+        return False
+    return any(
+        isinstance(part, ToolCallPart) and part.tool_call_id in pending_call_ids
+        for msg in block if isinstance(msg, ModelResponse) for part in msg.parts
+    )
+
+
+def _extract_compact_summary(
+    dropped: Sequence[ModelMessage],
+    *,
+    previous_epoch: str,
+    new_epoch: str,
+    kept_previous_message_count: int = 0,
+) -> str:
     tool_counts: Counter[str] = Counter()
     operations: list[str] = []
     candidates: list[str] = []
@@ -109,6 +152,7 @@ def _extract_compact_summary(dropped: Sequence[ModelMessage], *, previous_epoch:
         "previous_epoch": previous_epoch,
         "epoch_id": new_epoch,
         "dropped_message_count": len(dropped),
+        "kept_previous_message_count": kept_previous_message_count,
         "note": (
             "Earlier tool payloads were deterministically compacted to stay within the 256 KiB history bound. "
             "Authoritative requirements, acceptance rules, workspace state and evidence must be read from the "
@@ -125,35 +169,125 @@ def _extract_compact_summary(dropped: Sequence[ModelMessage], *, previous_epoch:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _trim_large_tool_returns(messages: Sequence[ModelMessage], max_content_chars: int = 2048) -> list[ModelMessage]:
+_COMPACT_ARG_KEYS = (
+    "workspace_id", "path", "operation_id", "candidate_id", "environment_id",
+    "report_id", "suite_id", "target_id", "service", "action", "phase",
+    "expected_workspace_revision", "expected_write_generation", "expected_manifest_digest",
+)
+
+
+def _compact_tool_call_args(part: ToolCallPart, max_args_bytes: int) -> ToolCallPart:
+    raw = part.args
+    if raw is None:
+        return part
+    raw_bytes = len(raw.encode("utf-8")) if isinstance(raw, str) else len(
+        json.dumps(raw, ensure_ascii=False, default=str).encode("utf-8")
+    )
+    if raw_bytes <= max_args_bytes:
+        return part
+    try:
+        parsed = part.args_as_dict()
+    except Exception:
+        parsed = {}
+    if part.tool_name == "dispatch_tool" and isinstance(parsed, dict):
+        inner = parsed.get("arguments")
+        kept_inner = {"_compacted": True}
+        if isinstance(inner, dict):
+            for key in _COMPACT_ARG_KEYS:
+                if key in inner and isinstance(inner[key], (str, int, bool)):
+                    kept_inner[key] = inner[key]
+        compact: dict[str, object] = {"name": parsed.get("name"), "arguments": kept_inner}
+    else:
+        compact = {"_compacted": True}
+        if isinstance(parsed, dict):
+            for key in _COMPACT_ARG_KEYS:
+                if key in parsed and isinstance(parsed[key], (str, int, bool)):
+                    compact[key] = parsed[key]
+    return dataclasses.replace(part, args=compact, provider_details=None)
+
+
+def _trim_verbose_messages(
+    messages: Sequence[ModelMessage],
+    *,
+    pending_call_ids: set[str],
+    max_content_bytes: int = 1024,
+    max_args_bytes: int = 1024,
+) -> list[ModelMessage]:
     trimmed: list[ModelMessage] = []
     for msg in messages:
-        if not isinstance(msg, ModelRequest):
-            trimmed.append(msg)
+        if isinstance(msg, ModelRequest):
+            changed = False
+            new_parts = []
+            for part in msg.parts:
+                if isinstance(part, ToolReturnPart):
+                    serialized = json.dumps(part.content, ensure_ascii=False, default=str).encode("utf-8")
+                    if len(serialized) > max_content_bytes:
+                        summary: dict[str, object] = {"compacted": True, "tool_name": part.tool_name}
+                        if isinstance(part.content, dict):
+                            for key in ("status", "state", "code", "operation_id", "candidate_id",
+                                        "environment_id", "report_id", "manifest_digest", "path", "exit_code"):
+                                if key in part.content:
+                                    summary[key] = part.content[key]
+                        new_parts.append(ToolReturnPart(
+                            tool_name=part.tool_name,
+                            content=summary,
+                            tool_call_id=part.tool_call_id,
+                            timestamp=part.timestamp,
+                        ))
+                        changed = True
+                        continue
+                new_parts.append(part)
+            trimmed.append(ModelRequest(parts=new_parts, instructions=msg.instructions) if changed else msg)
             continue
-        changed = False
-        new_parts = []
-        for part in msg.parts:
-            if isinstance(part, ToolReturnPart):
-                serialized = json.dumps(part.content, ensure_ascii=False, default=str)
-                if len(serialized) > max_content_chars:
-                    summary = {"compacted": True, "tool_name": part.tool_name}
-                    if isinstance(part.content, dict):
-                        for key in ("status", "state", "code", "operation_id", "candidate_id",
-                                    "environment_id", "report_id", "manifest_digest", "path", "exit_code"):
-                            if key in part.content:
-                                summary[key] = part.content[key]
-                    new_parts.append(ToolReturnPart(
-                        tool_name=part.tool_name,
-                        content=summary,
-                        tool_call_id=part.tool_call_id,
-                        timestamp=part.timestamp,
-                    ))
-                    changed = True
-                    continue
-            new_parts.append(part)
-        trimmed.append(ModelRequest(parts=new_parts, instructions=msg.instructions) if changed else msg)
+        if isinstance(msg, ModelResponse):
+            changed = False
+            new_parts = []
+            has_non_thinking = any(not isinstance(p, ThinkingPart) for p in msg.parts)
+            for part in msg.parts:
+                if isinstance(part, ToolCallPart) and part.tool_call_id not in pending_call_ids:
+                    compacted_part = _compact_tool_call_args(part, max_args_bytes)
+                    if compacted_part is not part:
+                        changed = True
+                    new_parts.append(compacted_part)
+                elif isinstance(part, ThinkingPart):
+                    too_large = (
+                        bool(part.signature)
+                        or bool(part.provider_details)
+                        or len((part.content or "").encode("utf-8")) > max_content_bytes
+                    )
+                    if too_large:
+                        changed = True
+                        if not has_non_thinking:
+                            new_parts.append(ThinkingPart(content=safe_context_text(part.content or "")[:256]))
+                        continue
+                    new_parts.append(part)
+                else:
+                    new_parts.append(part)
+            trimmed.append(dataclasses.replace(msg, parts=new_parts) if changed else msg)
+            continue
+        trimmed.append(msg)
     return trimmed
+
+
+def _build_candidate(
+    dropped: Sequence[ModelMessage],
+    kept: Sequence[ModelMessage],
+    *,
+    epoch_id: str,
+    new_epoch: str,
+    kept_previous_message_count: int,
+) -> list[ModelMessage]:
+    if not dropped:
+        return list(kept)
+    checkpoint = ModelRequest(parts=[UserPromptPart(
+        content=_extract_compact_summary(
+            dropped,
+            previous_epoch=epoch_id,
+            new_epoch=new_epoch,
+            kept_previous_message_count=kept_previous_message_count,
+        ),
+    )])
+    return [checkpoint, *kept]
 
 
 def compact_history_if_needed(
@@ -166,8 +300,9 @@ def compact_history_if_needed(
 ) -> tuple[bytes, str, bool]:
     """Return canonical history bytes, effective epoch_id, and whether compaction ran.
 
-    Compaction preserves the current Run's new messages intact whenever possible and folds
-    older committed turns into a deterministic, redacted checkpoint message.
+    Never splits a ToolReturnPart from its preceding ToolCallPart across the history boundary,
+    preserves pending/unreturned tool calls verbatim, and trims verbose tool returns, returned
+    tool-call arguments, and bulky reasoning payloads when needed to stay under the 256 KiB bound.
     """
     combined = [*history, *new_messages]
     raw = canonical_history_bytes(combined)
@@ -175,28 +310,80 @@ def compact_history_if_needed(
         return raw, epoch_id, False
 
     new_epoch = next_epoch_id(epoch_id)
-    old_groups = _group_turns(history)
-    # Try keeping progressively fewer older turn groups while keeping current Run messages whole.
-    for keep_old_groups in range(max(len(old_groups) - 1, 0), -1, -1):
-        dropped = [msg for grp in old_groups[:len(old_groups) - keep_old_groups] for msg in grp]
-        kept_old = [msg for grp in old_groups[len(old_groups) - keep_old_groups:] for msg in grp]
-        if not dropped:
-            continue
-        checkpoint = ModelRequest(parts=[UserPromptPart(
-            content=_extract_compact_summary(dropped, previous_epoch=epoch_id, new_epoch=new_epoch),
-        )])
-        candidate = [checkpoint, *kept_old, *new_messages]
+    pending_ids = _pending_tool_call_ids(combined)
+    blocks = _group_atomic_steps(combined, len(history))
+
+    # First block containing any message from new_messages (or containing a pending call).
+    new_start_block = len(blocks)
+    consumed = 0
+    for idx, (blk, _) in enumerate(blocks):
+        if consumed + len(blk) > len(history) or _block_has_pending(blk, pending_ids):
+            new_start_block = idx
+            break
+        consumed += len(blk)
+
+    # Tier 1: drop oldest complete historical blocks while keeping the current Run's messages
+    # (plus any paired history ToolCallPart block) intact.
+    for drop_blocks in range(1, new_start_block + 1):
+        dropped = [msg for blk, _ in blocks[:drop_blocks] for msg in blk]
+        kept_blocks = blocks[drop_blocks:]
+        kept = [msg for blk, _ in kept_blocks for msg in blk]
+        kept_hist_count = sum(hc for _, hc in kept_blocks)
+        candidate = _build_candidate(
+            dropped, kept, epoch_id=epoch_id, new_epoch=new_epoch,
+            kept_previous_message_count=kept_hist_count,
+        )
         candidate_raw = canonical_history_bytes(candidate)
         if len(candidate_raw) <= soft_limit:
             return candidate_raw, new_epoch, True
 
-    # Fallback: also trim verbose tool-return payloads in the kept tail while preserving call/return pairing.
-    checkpoint = ModelRequest(parts=[UserPromptPart(
-        content=_extract_compact_summary(history, previous_epoch=epoch_id, new_epoch=new_epoch),
-    )])
-    trimmed_tail = _trim_large_tool_returns(new_messages, max_content_chars=1024)
-    candidate = [checkpoint, *trimmed_tail] if history else trimmed_tail
-    candidate_raw = canonical_history_bytes(candidate)
-    if len(candidate_raw) <= hard_limit:
-        return candidate_raw, new_epoch, True
-    return candidate_raw, new_epoch, True
+    # Tier 2: drop all purely older blocks (preserving any paired history block!) and trim
+    # verbose ToolReturnPart contents, already-returned ToolCallPart args, and bulky ThinkingParts.
+    base_dropped = [msg for blk, _ in blocks[:new_start_block] for msg in blk]
+    tail_blocks = blocks[new_start_block:]
+    tail_messages = [msg for blk, _ in tail_blocks for msg in blk]
+    tail_hist_count = sum(hc for _, hc in tail_blocks)
+    best_raw = raw
+    for limit_bytes in (1024, 256):
+        trimmed_tail = _trim_verbose_messages(
+            tail_messages,
+            pending_call_ids=pending_ids,
+            max_content_bytes=limit_bytes,
+            max_args_bytes=limit_bytes,
+        )
+        candidate = _build_candidate(
+            base_dropped, trimmed_tail, epoch_id=epoch_id, new_epoch=new_epoch,
+            kept_previous_message_count=tail_hist_count,
+        )
+        candidate_raw = canonical_history_bytes(candidate)
+        if len(candidate_raw) < len(best_raw):
+            best_raw = candidate_raw
+        if len(candidate_raw) <= soft_limit:
+            return candidate_raw, new_epoch, True
+
+    # Tier 3: even a single Run with many steps exceeded the bound; fold oldest completed
+    # blocks from the tail too while never dropping the final block or any pending-call block.
+    for extra_drop in range(1, len(tail_blocks)):
+        if _block_has_pending(tail_blocks[extra_drop - 1][0], pending_ids):
+            break
+        dropped = base_dropped + [msg for blk, _ in tail_blocks[:extra_drop] for msg in blk]
+        remaining_blocks = tail_blocks[extra_drop:]
+        remaining_msgs = [msg for blk, _ in remaining_blocks for msg in blk]
+        remaining_hist = sum(hc for _, hc in remaining_blocks)
+        trimmed = _trim_verbose_messages(
+            remaining_msgs,
+            pending_call_ids=pending_ids,
+            max_content_bytes=256,
+            max_args_bytes=256,
+        )
+        candidate = _build_candidate(
+            dropped, trimmed, epoch_id=epoch_id, new_epoch=new_epoch,
+            kept_previous_message_count=remaining_hist,
+        )
+        candidate_raw = canonical_history_bytes(candidate)
+        if len(candidate_raw) < len(best_raw):
+            best_raw = candidate_raw
+        if len(candidate_raw) <= soft_limit:
+            return candidate_raw, new_epoch, True
+
+    return best_raw, new_epoch, True

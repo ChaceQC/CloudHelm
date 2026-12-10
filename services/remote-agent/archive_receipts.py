@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import re
 import tarfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,21 +17,24 @@ from .ledger import RemoteError
 
 _RECEIPT = "artifact-prepare-completed.json"
 _MAX_RECEIPT = 65536
-_STORAGE = re.compile(r"oci-[0-9a-f]{64}\Z")
 
 
-def _operation_directory(deployment, directory):
-    operation = deployment.operation_id
+@contextmanager
+def operation_directory(operation, directory):
     if (not operation or operation in {".", ".."} or "/" in operation or "\\" in operation
             or "\0" in operation or Path(directory).name != operation):
         raise RemoteError("remote_archive_directory_invalid")
     # Opens every component with O_NOFOLLOW and checks the existing private final directory.
     # Unlike private_directory this never creates a missing directory.
-    return _directory(str(directory))
+    descriptor = _directory(str(directory))
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
 
 
 @contextmanager
-def _private_file(directory_fd, name, limit):
+def private_file(directory_fd, name, limit):
     # regular_at pins the inode before opening it for I/O, rejects symlinks,
     # special files and hardlinks, and detects file changes across the read.
     with regular_at(directory_fd, name, limit) as stream:
@@ -43,7 +45,7 @@ def _private_file(directory_fd, name, limit):
             raise RemoteError("remote_archive_file_not_private")
 
 
-def _completion(deployment):
+def completion_record(deployment):
     steps = [step for step in deployment.plan.steps
              if step.step_id == "artifact_prepare" and step.kind == "artifact_prepare"]
     artifacts = deployment.manifest.artifacts
@@ -58,17 +60,22 @@ def _encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 
+def verify_receipt(directory_fd, completion):
+    with private_file(directory_fd, _RECEIPT, _MAX_RECEIPT) as stream:
+        if stream.read(_MAX_RECEIPT + 1) != _encoded(completion):
+            raise RemoteError("remote_archive_completion_binding_invalid")
+
+
 def record_completed(deployment, directory, facts):
     """Called inside the supervised worker after all physical preparation returned success."""
-    expected = _completion(deployment)
+    expected = completion_record(deployment)
     if facts != expected["archives"]:
         raise RemoteError("remote_archive_completion_binding_invalid")
     data = _encoded(expected)
     if len(data) > _MAX_RECEIPT:
         raise RemoteError("remote_archive_completion_binding_invalid")
     try:
-        directory_fd = _operation_directory(deployment, directory)
-        try:
+        with operation_directory(deployment.operation_id, directory) as directory_fd:
             temporary = ".artifact-prepare-" + uuid4().hex + ".tmp"
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=directory_fd)
@@ -81,67 +88,50 @@ def record_completed(deployment, directory, facts):
             os.link(temporary, _RECEIPT, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
             os.unlink(temporary, dir_fd=directory_fd)
             os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
     except (OSError, ValueError) as error:
         raise RemoteError("remote_archive_receipt_unresolved") from error
 
 
-def _archive_layers(directory_fd, artifact):
-    if not _STORAGE.fullmatch(artifact.storage_id):
-        raise RemoteError("remote_archive_identity_invalid")
+def verify_archive(stream, artifact):
     limits = ArtifactLimits()
-    with _private_file(directory_fd, artifact.storage_id + ".tar", limits.max_archive_bytes) as stream:
-        content = inspect_oci_archive(stream, limits)
-        if (content.storage_id != artifact.storage_id or content.archive_digest != artifact.archive_digest
-                or content.archive_bytes != artifact.archive_bytes or content.platform != artifact.platform
-                or content.manifest.digest != artifact.manifest_digest or content.config.digest != artifact.config_digest
-                or content.image_id != artifact.image_id or artifact_content_ref(content) != artifact.content_ref):
-            raise RemoteError("remote_archive_content_mismatch")
-        stream.seek(0)
-        with tarfile.open(fileobj=stream, mode="r:") as archive:
-            source = archive.extractfile("blobs/sha256/" + artifact.config_digest[7:])
-            if source is None:
-                raise RemoteError("remote_archive_content_mismatch")
-            with source:
-                raw = source.read(limits.max_json_bytes + 1)
-        if (len(raw) > limits.max_json_bytes
-                or "sha256:" + hashlib.sha256(raw).hexdigest() != artifact.config_digest):
-            raise RemoteError("remote_archive_content_mismatch")
-        return json.loads(raw)["rootfs"]["diff_ids"]
+    content = inspect_oci_archive(stream, limits)
+    if (content.storage_id != artifact.storage_id or content.archive_digest != artifact.archive_digest
+            or content.archive_bytes != artifact.archive_bytes or content.platform != artifact.platform
+            or content.manifest.digest != artifact.manifest_digest or content.config.digest != artifact.config_digest
+            or content.image_id != artifact.image_id or artifact_content_ref(content) != artifact.content_ref):
+        raise RemoteError("remote_archive_content_mismatch")
+    with tarfile.open(fileobj=stream, mode="r:") as archive:
+        with archive.extractfile("blobs/sha256/" + artifact.config_digest[7:]) as source:
+            raw = source.read(limits.max_json_bytes + 1)
+    if (len(raw) > limits.max_json_bytes
+            or "sha256:" + hashlib.sha256(raw).hexdigest() != artifact.config_digest):
+        raise RemoteError("remote_archive_content_mismatch")
+    return content.layers, json.loads(raw)["rootfs"]["diff_ids"]
 
 
-def _check_image(docker, deployment, artifact, layers):
-    tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
-    tag = tags[artifact.role]
-    identity = deployment.plan.docker_identity_kind
-    if identity not in {"oci_manifest", "oci_config"} or artifact.platform != "linux/amd64":
-        raise RemoteError("remote_archive_identity_invalid")
-    expected = artifact.manifest_digest if identity == "oci_manifest" else artifact.config_digest
-    actual = docker.api("GET", "/images/" + quote(tag, safe="") + "/json")
-    if (not isinstance(actual, dict) or actual.get("Id") != expected or actual.get("Os") != "linux"
-            or actual.get("Architecture") != "amd64" or actual.get("RootFS", {}).get("Layers") != layers):
-        raise RemoteError("remote_loaded_image_identity_mismatch")
+def matches_image(docker, reference, expected, layers):
+    actual = docker.api("GET", "/images/" + quote(reference, safe="") + "/json")
+    return (isinstance(actual, dict) and actual.get("Id") == expected and actual.get("Os") == "linux"
+        and actual.get("Architecture") == "amd64" and (actual.get("RootFS") or {}).get("Layers") == layers)
 
 
 def query_completed(docker, deployment, directory):
     """Only observe the original operation; absence or ambiguity always remains unknown."""
     try:
-        completion = _completion(deployment)
-        directory_fd = _operation_directory(deployment, directory)
-        try:
-            with _private_file(directory_fd, _RECEIPT, _MAX_RECEIPT) as stream:
-                if stream.read(_MAX_RECEIPT + 1) != _encoded(completion):
-                    return {"status": "unknown"}
-            artifacts = deployment.manifest.artifacts
-            if set(deployment.plan.step_inputs["artifact_prepare"]["local_tags"]) != set(completion["archives"]):
+        completion = completion_record(deployment)
+        with operation_directory(deployment.operation_id, directory) as directory_fd:
+            verify_receipt(directory_fd, completion)
+            tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
+            if set(tags) != set(completion["archives"]):
                 return {"status": "unknown"}
-            for artifact in artifacts:
-                layers = _archive_layers(directory_fd, artifact)
-                _check_image(docker, deployment, artifact, layers)
+            for artifact in deployment.manifest.artifacts:
+                with private_file(directory_fd, artifact.storage_id + ".tar", artifact.archive_bytes) as stream:
+                    _, layers = verify_archive(stream, artifact)
+                expected = (artifact.manifest_digest if deployment.plan.docker_identity_kind == "oci_manifest"
+                            else artifact.config_digest)
+                if not matches_image(docker, tags[artifact.role], expected, layers):
+                    return {"status": "unknown"}
             return {"status": "succeeded", "archives": completion["archives"]}
-        finally:
-            os.close(directory_fd)
     except Exception:
         # Do not disclose paths, daemon output or file content in a reconciliation result.
         return {"status": "unknown"}

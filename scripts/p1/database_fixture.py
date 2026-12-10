@@ -24,9 +24,10 @@ from database.maintenance import initialize_database
 from database.permissions import DBOS_RUNTIME_ROLE
 from database.readiness import ROLE_CONNECTION_LIMITS, ROLE_NAMES, RuntimeBaseline
 from database.settings import DatabaseRole, DatabaseSettings, load_database_settings
+from modules.platform_paths import state_path
 
 _ROOT = Path(__file__).resolve().parents[2]
-_RUNTIME_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/p1-fixtures")
+_RUNTIME_ROOT = state_path("p1-fixtures")
 _COMPOSE = _ROOT / "infra/p1/compose.yaml"
 _DOCKER_SOCKET = "unix:///var/run/docker.sock"
 
@@ -62,15 +63,16 @@ def _private_file(path: Path, value: str) -> None:
 
 
 def _runtime_directory() -> Path:
-    if os.environ.get("WSL_DISTRO_NAME") != "Ubuntu-24.04" or os.name != "posix":
-        raise DatabaseFixtureError("fixture_requires_wsl_ubuntu_24_04")
+    if os.name != "posix":
+        raise DatabaseFixtureError("fixture_requires_linux_posix")
     if not Path("/var/run/docker.sock").is_socket():
         raise DatabaseFixtureError("local_docker_socket_required")
-    _RUNTIME_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    state = _RUNTIME_ROOT.stat()
+    root = state_path("p1-fixtures")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state = root.stat()
     if state.st_uid != os.getuid() or state.st_mode & 0o077:
         raise DatabaseFixtureError("fixture_runtime_permissions_invalid")
-    return Path(tempfile.mkdtemp(prefix="instance-", dir=_RUNTIME_ROOT))
+    return Path(tempfile.mkdtemp(prefix="instance-", dir=root))
 
 
 def _check_port(port: int) -> None:
@@ -172,7 +174,7 @@ def _bootstrap_roles(fixture: DatabaseFixture, password: SecretStr) -> None:
 
 def _remove_runtime(directory: Path) -> None:
     resolved = directory.resolve()
-    root = _RUNTIME_ROOT.resolve()
+    root = state_path("p1-fixtures").resolve()
     if resolved.parent != root or not resolved.name.startswith("instance-"):
         raise DatabaseFixtureError("fixture_cleanup_path_invalid")
     shutil.rmtree(resolved)

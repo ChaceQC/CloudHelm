@@ -20,6 +20,7 @@ pub struct SessionState { pub generation: u64, pub current: Option<Session> }
 pub struct HubState {
     pub session: Mutex<SessionState>,
     pub stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    pub agent_stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -81,6 +82,25 @@ pub fn replace_stream(state: &HubState, generation: &str,
     Ok(())
 }
 
+pub fn replace_agent_stream(state: &HubState, generation: &str,
+                            handle: tauri::async_runtime::JoinHandle<()>) -> Result<(), String> {
+    let guard = state.session.lock().map_err(|_| "session_unavailable")?;
+    if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
+        handle.abort();
+        return Err("session_changed".into());
+    }
+    let mut stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(previous) = stream.replace(handle) { previous.abort(); }
+    Ok(())
+}
+
+pub fn clear_agent_stream(state: &HubState) -> Result<(), String> {
+    let _guard = state.session.lock().map_err(|_| "session_unavailable")?;
+    let mut stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(previous) = stream.take() { previous.abort(); }
+    Ok(())
+}
+
 pub async fn bounded_reply(response: reqwest::Response) -> Result<Reply, String> {
     bounded_reply_with_mode(response, false).await
 }
@@ -118,6 +138,8 @@ pub fn hub_transition(window: WebviewWindow, state: State<'_, HubState>, forget:
     let current = guard.current.take();
     let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
     if let Some(handle) = stream.take() { handle.abort(); }
+    let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(handle) = agent_stream.take() { handle.abort(); }
     if forget {
         if let Some(current) = current {
             security::entry(&current.base)?.delete_credential().map_err(|_| "credential_delete_failed")?;
@@ -162,18 +184,41 @@ pub async fn hub_connect(window: WebviewWindow, state: State<'_, HubState>, gene
     Ok(Connected { identity: reply.body, generation })
 }
 
-fn validate(request: &HubRequest) -> Result<Option<(&str, &Value)>, String> {
+enum ValidatedPost<'a> {
+    None,
+    Readonly(&'a Value),
+    Command(&'a str, &'a Value),
+}
+
+fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
     if !security::route_allowed(&request.method, &request.route) { return Err("route_not_allowed".into()); }
-    if request.method != "POST" { return Ok(None); }
-    let key = request.idempotency_key.as_deref().ok_or("idempotency_key_required")?;
-    if key.is_empty() || key.len() > 160 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("idempotency_key_invalid".into());
-    }
+    if request.method != "POST" { return Ok(ValidatedPost::None); }
     let body = request.body.as_ref().ok_or("command_body_required")?;
     if serde_json::to_vec(body).map_err(|_| "command_invalid")?.len() > 65536 {
         return Err("command_too_large".into());
     }
-    Ok(Some((key, body)))
+    if security::is_readonly_post(&request.method, &request.route) {
+        return Ok(ValidatedPost::Readonly(body));
+    }
+    let action = request.route.rsplit('/').next().unwrap_or_default();
+    if percent_encoding::percent_decode_str(action).eq("git-source-imports".bytes()) {
+        let value = body.get("repository_url").and_then(Value::as_str).ok_or("git_repository_url_invalid")?;
+        let rest = value.strip_prefix("https://").ok_or("git_repository_url_invalid")?;
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') || value.chars().count() > 1024
+            || value.contains(['\\', '?', '#']) || value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            || value.match_indices('%').any(|(i, _)| !value.as_bytes().get(i + 1..i + 3)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)))
+            || reqwest::Url::parse(value).is_err()
+        {
+            return Err("git_repository_url_invalid".into());
+        }
+    }
+    let key = request.idempotency_key.as_deref().ok_or("idempotency_key_required")?;
+    if key.is_empty() || key.len() > 160 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("idempotency_key_invalid".into());
+    }
+    Ok(ValidatedPost::Command(key, body))
 }
 
 pub fn registered_command_id(reply: &Reply) -> Option<&str> {
@@ -183,6 +228,10 @@ pub fn registered_command_id(reply: &Reply) -> Option<&str> {
         .or_else(|| if reply.status == 201 {
             reply.body.get("review_id").and_then(Value::as_str)
                 .and_then(|id| id.strip_prefix("merge-review-"))
+                .or_else(|| {
+                    reply.body.pointer("/reference/object_id").and_then(Value::as_str)
+                        .and_then(|_| reply.body.get("source_id").and_then(Value::as_str))
+                })
         } else { None })
         .filter(|id| !id.is_empty())
 }
@@ -209,18 +258,26 @@ pub fn confirmed_rejection_code(reply: &Reply) -> Option<&str> {
 }
 
 async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &HubRequest,
-              post: Option<(&str, &Value)>) -> Result<HubReply, String> {
+              post: ValidatedPost<'_>) -> Result<HubReply, String> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
     let mut builder = session.client.request(method, format!("{}{}", session.base, request.route))
         .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", API_SCHEMA).timeout(Duration::from_secs(15));
-    if let Some((key, body)) = post {
-        builder = builder.header("Idempotency-Key", key).json(body);
-    }
+    let command_key = match post {
+        ValidatedPost::None => None,
+        ValidatedPost::Readonly(body) => {
+            builder = builder.json(body);
+            None
+        }
+        ValidatedPost::Command(key, body) => {
+            builder = builder.header("Idempotency-Key", key).json(body);
+            Some(key)
+        }
+    };
     selected_session(state, &session.generation)?;
     let response = builder.send().await.map_err(|_| "request_unconfirmed")?;
     let allow_markdown = security::is_markdown_route(&request.method, &request.route);
     let reply = bounded_reply_with_mode(response, allow_markdown).await?;
-    let result = if let Some((key, command_id)) = post.and_then(|(key, _)| {
+    let result = if let Some((key, command_id)) = command_key.and_then(|key| {
         registered_command_id(&reply).map(|id| (key, id))
     }) {
         let stored = crate::journal::record(app, &session.account, key, command_id, &reply)?;
@@ -228,7 +285,7 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
             command_id: command_id.to_owned(), idempotency_key: key.to_owned(),
             status: stored.status, result: stored.body,
         } }
-    } else if let Some((key, code)) = post.and_then(|(key, _)| {
+    } else if let Some((key, code)) = command_key.and_then(|key| {
         confirmed_rejection_code(&reply).map(|c| (key, c))
     }) {
         let stored = crate::journal::record_rejection(app, &session.account, key, code, &reply)?;
@@ -249,7 +306,9 @@ pub async fn hub_request(window: WebviewWindow, app: AppHandle, state: State<'_,
     security::trusted(&window)?;
     let current = selected_session(&state, &generation)?;
     let post = validate(&request)?;
-    if let Some((key, _)) = post { crate::journal::prepare(&app, &current.account, &request, key)?; }
+    if let ValidatedPost::Command(key, _) = post {
+        crate::journal::prepare(&app, &current.account, &request, key)?;
+    }
     send(&app, &state, &current, &request, post).await
 }
 
@@ -284,16 +343,28 @@ pub async fn hub_submit_secret(
     if !security::is_secret_route("POST", &route) {
         return Err("route_not_allowed".into());
     }
-    if serde_json::to_vec(&body).map_err(|_| "command_invalid")?.len() > 16384 {
+    let (max_bytes, timeout) = security::secret_route_limits(&route);
+    if serde_json::to_vec(&body).map_err(|_| "command_invalid")?.len() > max_bytes {
         return Err("command_too_large".into());
     }
     let session = selected_session(&state, &generation)?;
-    // Deliberately bypasses commands.sqlite3 so plaintext API keys never touch local disk.
-    let response = session.client
+    let long_client = if timeout > Duration::from_secs(30) {
+        Some(reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(timeout)
+            .build()
+            .map_err(|_| "hub_client_unavailable")?)
+    } else {
+        None
+    };
+    let client = long_client.as_ref().unwrap_or(&session.client);
+    // Deliberately bypasses commands.sqlite3 so plaintext API keys and SSH secrets never touch local disk.
+    let response = client
         .post(format!("{}{}", session.base, route))
         .bearer_auth(&session.token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-        .timeout(Duration::from_secs(20))
+        .timeout(timeout)
         .json(&body)
         .send()
         .await
@@ -314,8 +385,36 @@ pub fn hub_ack(window: WebviewWindow, app: AppHandle, state: State<'_, HubState>
 
 #[cfg(test)]
 mod tests {
-    use super::{confirmed_rejection_code, registered_command_id, Reply};
+    use super::{confirmed_rejection_code, registered_command_id, validate, HubRequest, Reply, ValidatedPost};
     use serde_json::json;
+
+    #[test]
+    fn rejects_unsafe_git_imports_before_journal_preparation() {
+        let mut request = HubRequest {
+            method: "POST".into(), route: "/api/projects/p1/git-source-imports".into(),
+            body: None, idempotency_key: Some("import-key".into()),
+        };
+        for invalid in [
+            "https://TEST_MARKER_NO_SECRET@git.example.test/repo.git",
+            "https://user:TEST_MARKER_NO_SECRET@git.example.test/repo.git",
+            "https://@git.example.test/repo.git", "https://git.example.test/repo?TEST_MARKER_NO_SECRET",
+            "https://git.example.test/repo#TEST_MARKER_NO_SECRET", "https://git.example.test:99999/repo",
+            "https:///git.example.test/repo", "https://git.example.test/bad%zz", "https://git.example.test\\repo",
+            "https://git.example.test/repo\n", "http://localhost/repo", "ssh://git.example.test/repo",
+            "git@git.example.test:repo", "file:///var/tmp/repo", "/var/tmp/repo", "C:\\temp\\repo",
+        ] {
+            request.body = Some(json!({ "expected_project_revision": 1, "repository_url": invalid }));
+            assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
+        }
+        request.route = "/api/projects/p1/%67it-source-imports".into();
+        assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
+        request.body = Some(json!({ "expected_project_revision": 1, "repository_url": "https://git.example.test/repo.git" }));
+        assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+
+        request.route = "/api/projects/p1/source-imports".into();
+        request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "p0-reference-input-set-r1" }));
+        assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+    }
 
     #[test]
     fn extracts_registered_command_ids_strictly() {

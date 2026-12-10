@@ -88,6 +88,11 @@ export function ModelConfigModal({
     existing?.auth_mode === "none" ? "none" : "secret_store",
   );
   const [apiKey, setApiKey] = useState("");
+  const [stagedSecret, setStagedSecret] = useState<{
+    configId: string;
+    secretVersionId: string;
+    keyHint: string;
+  } | null>(null);
   const [sendStore, setSendStore] = useState<"omit" | "false" | "true">(
     existing?.request_options.send_openai_store === false
       ? "false"
@@ -183,6 +188,21 @@ export function ModelConfigModal({
   const handleTestConnectivity = async () => {
     setError("");
     setTestResult(null);
+    if (authMode === "secret_store" && !apiKey.trim()) {
+      setTestResult({
+        ok: false,
+        code: "model_test_api_key_required",
+        http_status: null,
+        latency_ms: 0,
+        api_protocol: apiProtocol,
+        model_found: null,
+        discovered_model_count: null,
+        resolved_model: null,
+        observed_service_tier: null,
+        message: "请在上方临时粘贴当前 API Key 后再点击测试连通性；已存加密密钥仅由 Worker 解密，Hub API 探针不读取已存密文，输入的 Key 不会落盘。",
+      });
+      return;
+    }
     const hdr = parseExtraHeaders();
     if (!hdr.ok) {
       setError(hdr.error);
@@ -291,7 +311,15 @@ export function ModelConfigModal({
             api_key: trimmedKey,
           });
           secretVersionId = receipt.secret_version_id;
+          setStagedSecret({
+            configId: trimmedConfigId,
+            secretVersionId: receipt.secret_version_id,
+            keyHint: receipt.key_hint,
+          });
           setApiKey("");
+        } else if (stagedSecret && stagedSecret.configId === trimmedConfigId) {
+          // Reuse secret version staged in an earlier failed upsert without creating orphan rows.
+          secretVersionId = stagedSecret.secretVersionId;
         } else if (existing?.auth_mode === "secret_store" && existing.secret_version_id) {
           secretVersionId = existing.secret_version_id;
         } else {
@@ -317,6 +345,7 @@ export function ModelConfigModal({
       });
       setSubmitting(false);
       if (outcome.ok) {
+        setStagedSecret(null);
         onSaved();
         onClose();
       } else if (outcome.error) {
@@ -359,7 +388,10 @@ export function ModelConfigModal({
               <input
                 className="ch-input ch-input-mono"
                 value={configId}
-                onChange={e => setConfigId(e.target.value)}
+                onChange={e => {
+                  setConfigId(e.target.value);
+                  if (stagedSecret && stagedSecret.configId !== e.target.value.trim()) setStagedSecret(null);
+                }}
                 required
                 disabled={isEdit}
                 pattern="[a-z0-9][a-z0-9._-]{0,79}"
@@ -428,13 +460,23 @@ export function ModelConfigModal({
                 autoComplete="off"
                 value={apiKey}
                 onChange={e => setApiKey(e.target.value)}
-                required={!isEdit || existing?.auth_mode !== "secret_store"}
+                required={
+                  !(stagedSecret && stagedSecret.configId === configId.trim())
+                  && (!isEdit || existing?.auth_mode !== "secret_store")
+                }
                 placeholder={
-                  existing?.auth_mode === "secret_store" && existing.key_hint
-                    ? `留空则沿用当前已存密钥（${existing.key_hint}），填写则轮换为新版本`
-                    : "粘贴供应商或中转站 API Key"
+                  stagedSecret && stagedSecret.configId === configId.trim()
+                    ? `已暂存本次加密密钥（${stagedSecret.keyHint}），留空可直接重试保存`
+                    : existing?.auth_mode === "secret_store" && existing.key_hint
+                      ? `留空则沿用当前已存密钥（${existing.key_hint}），填写则轮换为新版本`
+                      : "粘贴供应商或中转站 API Key"
                 }
               />
+              {stagedSecret && stagedSecret.configId === configId.trim() && (
+                <span className="ch-field-hint">
+                  新密钥已加密暂存（{stagedSecret.keyHint}）；修正表单后直接重试保存将复用该版本，不产生多余密钥。
+                </span>
+              )}
               {!secretStoreReady && (
                 <Callout tone="warn">
                   当前服务端尚未配置 <code>CLOUDHELM_MODEL_SECRET_KEY_FILE</code>，保存加密 Key 将被拒绝；请先在 Hub API 与 Worker 配置该主密钥文件，或改用免密模式。
@@ -559,12 +601,17 @@ export function ModelConfigModal({
                   checked={verifyInference}
                   onChange={e => setVerifyInference(e.target.checked)}
                 />
-                <span>同时发送最小推理探测（验证协议、默认模型及推理强度/服务档位，否则仅 GET /models）</span>
+                <span>同时发送最小流式推理探测（验证 SSE 流式协议、默认模型及推理强度/服务档位，否则仅 GET /models）</span>
               </label>
               <ActionButton
                 type="button"
                 size="sm"
-                disabled={testing || submitting || !baseUrl.trim()}
+                disabled={testing || submitting || !baseUrl.trim() || (authMode === "secret_store" && !apiKey.trim())}
+                disabledReason={
+                  authMode === "secret_store" && !apiKey.trim()
+                    ? "请先在上方临时填入当前 API Key（已存密文仅由 Worker 解密，探针不读取已存密钥）"
+                    : undefined
+                }
                 onClick={() => void handleTestConnectivity()}
               >
                 <span>{testing ? "探测中…" : "测试连通性"}</span>

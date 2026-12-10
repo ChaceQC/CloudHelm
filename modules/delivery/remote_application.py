@@ -21,7 +21,7 @@ from modules.delivery.remote_permits import issue_permit
 from modules.delivery.remote_store import approved_operation, package_plan, save_projection, step_results
 from modules.delivery.remote_tables import remote_closeouts, remote_grants, remote_results, remote_samples
 from modules.delivery.target_facts import (
-    collect_target_observation, read_target, register_observation,
+    collect_target_observation, lock_target_execution, read_target, register_observation, target_reconciliation_pending,
 )
 from modules.identity.tables import project_policies
 from modules.sync.events import append_event
@@ -83,6 +83,8 @@ class RemoteApplication:
             target = read_target(uow.connection, credential["project_id"], credential["target_id"], credential["installation_id"])
             if request.executor_instance != target.executor_instance or request.generation != target.generation:
                 raise TaskBoundaryError("remote_executor_stale")
+            if target_reconciliation_pending(uow.connection, target.installation_id):
+                return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
             approvals, plans, bindings = deployment_approvals.c, deployment_plans.c, environment_bindings.c
             approval, plan = approvals.value_json, plans.value_json
             operation_id = approval["operation_id"].astext
@@ -130,6 +132,9 @@ class RemoteApplication:
                         continue
                     if row["active_operation_id"] != operation:
                         approved_preflight(context, plan.object_id, plan.digest)
+                    lock_target_execution(uow.connection, target.installation_id)
+                    if target_reconciliation_pending(uow.connection, target.installation_id):
+                        return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
                     return RemotePollResult(status="ready", code="original_operation", deployment=package_plan(uow.connection, plan, approval))
                 except TaskBoundaryError as error:
                     if error.code != "remote_target_scope_mismatch" and not operation_closed(uow.connection, operation):
@@ -248,10 +253,12 @@ def validate_result(plan, result, grant):
         return
     if result.state.unregistered_resources:
         raise TaskBoundaryError("remote_result_unreconciled_resources")
+    expected_db_revision = plan.value.step_inputs.get("database_migrate", {}).get("target_database_revision")
+    expected_services = set(plan.value.step_inputs.get("health_verify", {}).get("required_services", ()))
     if step.kind == "database_migrate" and (
         result.database_operation_id != result.operation_id or result.database_input_digest != step.input_digest
         or set(result.database_postchecks) != {"schema_integrity", "data_integrity", "application_probe"}
-        or result.state.database_revision != "0002_add_updated_at_index"
+        or result.state.database_revision != expected_db_revision
     ):
         raise TaskBoundaryError("remote_database_evidence_incomplete")
     if step.kind == "health_verify":
@@ -261,8 +268,8 @@ def validate_result(plan, result, grant):
                 or result.state.environment_revision != plan.value.expected_state.environment_revision + 1
                 or result.state.release_id != plan.value.release_id
                 or result.state.config_revision_id != plan.value.configuration.configuration.config_revision_id
-                or result.state.database_revision != "0002_add_updated_at_index"
-                or set(result.state.services) != {"postgres", "backend", "frontend"}
+                or result.state.database_revision != expected_db_revision
+                or set(result.state.services) != expected_services
                 or any(service.state != "running" for service in result.state.services.values())):
             raise TaskBoundaryError("remote_health_window_incomplete")
         inputs = plan.value.step_inputs["service_update"]

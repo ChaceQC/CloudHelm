@@ -1,4 +1,4 @@
-export type AppPage = "tasks" | "merge_queue" | "plans" | "delivery" | "models" | "operations" | "events" | "connection";
+export type AppPage = "tasks" | "merge_queue" | "plans" | "delivery" | "targets" | "models" | "members" | "operations" | "events" | "connection";
 
 export type TaskTab = "overview" | "agent" | "verification" | "human_test";
 

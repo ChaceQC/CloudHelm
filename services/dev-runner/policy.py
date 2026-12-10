@@ -6,14 +6,15 @@ import fcntl
 import os
 import stat
 
+from modules.platform_paths import runtime_uid
 from .toolchain import ProbeFailure, RUNTIME_ROOT, private_directory
 
 _LOCK_DESCRIPTORS: list[int] = []
 
 
 def acquire_probe_lock() -> None:
-    if os.name != "posix" or os.getuid() != 1000:
-        raise ProbeFailure("probe_requires_registered_wsl_uid_1000")
+    if os.name != "posix" or os.getuid() != runtime_uid():
+        raise ProbeFailure("probe_requires_registered_linux_service_uid")
     private_directory(RUNTIME_ROOT)
     descriptor = os.open(RUNTIME_ROOT / "execution.lock",
                          os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)

@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { bodyOf, codeOf, objectPath } from "../api";
-import type { DeliveryObject, Json } from "../types";
+import { bodyOf, codeOf, objectPath, taskPath } from "../api";
+import { shortenId } from "../lib/format";
+import type {
+  DeliveryObject, Json, TargetListItemView, TargetListView, VerificationListView, VerificationSummaryItem, VerificationView,
+} from "../types";
 import type { Hub } from "../useHub";
 import { DeliveryConfigFields, type ParamSlotSpec } from "./DeliveryConfigFields";
 import { IconCheck, IconClose, IconCode } from "./Icons";
-import { ActionButton, Callout, ErrorNotice } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, StatusBadge } from "./Primitives";
 
 export type DeliveryCreateKind = "release" | "environment" | "configuration";
 
@@ -34,12 +37,14 @@ export function CreateDeliveryModal({
   objects,
   initialKind = "release",
   initialBindingId,
+  initialTarget,
   close,
 }: {
   hub: Hub;
   objects: DeliveryObject[];
   initialKind?: DeliveryCreateKind;
   initialBindingId?: string;
+  initialTarget?: { targetId: string; installationId: string };
   close: () => void;
 }) {
   const project = hub.snapshot?.project;
@@ -57,11 +62,14 @@ export function CreateDeliveryModal({
   const [verCfgId, setVerCfgId] = useState("verify-cfg-r1");
   const [verParamsText, setVerParamsText] = useState("{}");
   const [verSecretsText, setVerSecretsText] = useState("{}");
+  const [helperTaskId, setHelperTaskId] = useState(() => hub.tasks[0]?.task_id ?? "");
+  const [taskVerifications, setTaskVerifications] = useState<VerificationSummaryItem[]>([]);
 
   // Environment form
   const [envId, setEnvId] = useState("");
-  const [targetId, setTargetId] = useState("");
-  const [installId, setInstallId] = useState("");
+  const [targetId, setTargetId] = useState(initialTarget?.targetId ?? "");
+  const [installId, setInstallId] = useState(initialTarget?.installationId ?? "");
+  const [registeredTargets, setRegisteredTargets] = useState<TargetListItemView[]>([]);
 
   // Configuration form
   const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.object_id || "");
@@ -88,6 +96,52 @@ export function CreateDeliveryModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [submitting, close]);
+
+  useEffect(() => {
+    if (kind !== "environment" || !project) return;
+    let active = true;
+    void hub.query<TargetListView>(`/api/projects/${encodeURIComponent(project.project_id)}/targets`).then(data => {
+      if (!active) return;
+      setRegisteredTargets(data.items);
+      if (!targetId && !installId && data.items.length > 0) {
+        setTargetId(data.items[0].target_id);
+        setInstallId(data.items[0].installation_id);
+      }
+    }).catch(() => { if (active) setRegisteredTargets([]); });
+    return () => { active = false; };
+  }, [kind, project?.project_id]);
+
+  useEffect(() => {
+    if (kind !== "release" || !helperTaskId) { setTaskVerifications([]); return; }
+    let active = true;
+    void hub.query<VerificationListView>(`${taskPath(helperTaskId)}/verifications`).then(data => {
+      if (active) setTaskVerifications(data.items);
+    }).catch(() => { if (active) setTaskVerifications([]); });
+    return () => { active = false; };
+  }, [kind, helperTaskId]);
+
+  const appendVerificationRef = (item: VerificationSummaryItem) => {
+    let existing: unknown[] = [];
+    if (verRefsText.trim()) {
+      try {
+        const parsed = JSON.parse(verRefsText);
+        if (Array.isArray(parsed)) existing = parsed;
+      } catch { /* replace invalid draft */ }
+    }
+    const already = existing.some(
+      entry => typeof entry === "object" && entry !== null
+        && (entry as Record<string, unknown>).object_id === item.evidence_ref.object_id,
+    );
+    const next = already ? existing : [...existing, item.evidence_ref];
+    setVerRefsText(JSON.stringify(next, null, 2));
+    if (!buildOpId && helperTaskId) {
+      void hub.query<VerificationView>(
+        `${taskPath(helperTaskId)}/verifications/${encodeURIComponent(item.report_id)}`,
+      ).then(detail => {
+        if (detail.report.build_operation_id) setBuildOpId(detail.report.build_operation_id);
+      }).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (kind !== "configuration" || !project || !bindingId) { setEnvDetail(null); return; }
@@ -262,6 +316,44 @@ export function CreateDeliveryModal({
                     <span>填入示例骨架</span>
                   </button>
                 </div>
+                {hub.tasks.length > 0 && (
+                  <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span className="ch-muted" style={{ fontSize: 12 }}>从任务验收报告一键装配：</span>
+                      <select
+                        className="ch-select"
+                        style={{ flex: 1, minWidth: 180 }}
+                        value={helperTaskId}
+                        onChange={e => setHelperTaskId(e.target.value)}
+                      >
+                        {hub.tasks.map(t => (
+                          <option key={t.task_id} value={t.task_id}>
+                            {t.declaration.title} ({shortenId(t.task_id, 10, 4)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {taskVerifications.length > 0 ? (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {taskVerifications.map(item => (
+                          <button
+                            key={item.report_id}
+                            type="button"
+                            className="ch-preset-btn"
+                            onClick={() => appendVerificationRef(item)}
+                            title={`追加 ${item.evidence_ref.object_id} 并尝试回填 build_operation_id`}
+                          >
+                            <StatusBadge value={item.result} />
+                            <span className="ch-mono">{shortenId(item.report_id, 12, 5)}</span>
+                            <span>+ 填入</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="ch-field-hint">该任务尚无已登记的正式验收报告。</span>
+                    )}
+                  </div>
+                )}
                 <textarea className="ch-textarea ch-input-mono" rows={6} spellCheck={false} value={verRefsText} onChange={e => setVerRefsText(e.target.value)} required placeholder="粘贴包含必需正式检查及 artifact_runtime 证据的 EngineeringRef 数组" />
                 {refsValid && (
                   <span className={`ch-valid-pill ${refsValid.ok ? "ok" : "bad"}`}>
@@ -292,6 +384,29 @@ export function CreateDeliveryModal({
           {kind === "environment" && (
             <>
               <Callout tone="info">将项目逻辑环境绑定到已受控登记的远端目标与安装标识；已有环境不能静默改绑。</Callout>
+              {registeredTargets.length > 0 && (
+                <label className="ch-field">
+                  <span className="ch-field-label">从已登记远端节点选择（自动回填目标 ID 与安装标识）</span>
+                  <select
+                    className="ch-select ch-input-mono"
+                    value={targetId}
+                    onChange={e => {
+                      const picked = registeredTargets.find(t => t.target_id === e.target.value);
+                      if (picked) {
+                        setTargetId(picked.target_id);
+                        setInstallId(picked.installation_id);
+                      }
+                    }}
+                  >
+                    <option value="">— 选择远端目标节点 —</option>
+                    {registeredTargets.map(t => (
+                      <option key={t.target_id} value={t.target_id}>
+                        {t.target_id} · gen {t.generation} · {t.heartbeat_status} ({shortenId(t.installation_id, 12, 4)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="ch-field">
                 <span className="ch-field-label">逻辑环境 ID (`environment_id`)</span>
                 <input className="ch-input ch-input-mono" value={envId} onChange={e => setEnvId(e.target.value)} required maxLength={160} placeholder="例如 staging / prod-notes" />

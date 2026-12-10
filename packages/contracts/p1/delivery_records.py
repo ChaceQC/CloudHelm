@@ -30,7 +30,7 @@ class ReleaseManifest(Contract):
     definition: BuildDefinition
     variant: Literal["reference-notes-archive-linux-amd64-r1"] = ARCHIVE_VARIANT
     variant_digest: Digest
-    artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=3, max_length=3)
+    artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     runtime: ComposeReleaseSpec
     build_observation_id: Identifier
     build_method_ref: EngineeringRef
@@ -39,7 +39,10 @@ class ReleaseManifest(Contract):
 
     @model_validator(mode="after")
     def complete_artifacts(self):
-        if {item.role for item in self.artifacts} != {"backend", "frontend", "postgres"}:
+        roles = [item.role for item in self.artifacts]
+        if len(set(roles)) != len(roles):
+            raise ValueError("release_artifact_roles_duplicate")
+        if self.variant == ARCHIVE_VARIANT and set(roles) != {"backend", "frontend", "postgres"}:
             raise ValueError("release_artifact_roles_incomplete")
         return self
 
@@ -220,3 +223,15 @@ class DeploymentRegisteredEvent(Contract):
     plan_id: Identifier
     plan_digest: Digest
     environment_revision: Revision
+
+
+class DeliveryObjectListView(Contract):
+    items: tuple[DeliveryObject, ...] = Field(default=(), max_length=128)
+
+
+class EnvironmentListView(Contract):
+    items: tuple[EnvironmentView, ...] = Field(default=(), max_length=128)
+
+
+class DeploymentListView(Contract):
+    items: tuple[DeploymentView, ...] = Field(default=(), max_length=128)

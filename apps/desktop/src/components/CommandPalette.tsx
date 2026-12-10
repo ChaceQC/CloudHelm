@@ -21,6 +21,8 @@ const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
   { page: "models", title: "模型配置", subtitle: "管理全局与项目级自定义 URL、密钥、协议、模型与价格" },
   { page: "plans", title: "部署批准", subtitle: "创建与审阅固定部署计划并提交批准" },
   { page: "delivery", title: "交付对象", subtitle: "创建与查看 Release、配置修订与环境观察" },
+  { page: "targets", title: "远端节点", subtitle: "管理远端目标、通过 SSH 一键引导安装 Remote Agent 与重启换代" },
+  { page: "members", title: "成员权限", subtitle: "查看项目角色绑定并授予或撤销 developer/reviewer/tester/部署批准权限" },
   { page: "operations", title: "原操作查询", subtitle: "按原身份核对构建、工作区、开发环境或部署" },
   { page: "events", title: "业务事件", subtitle: "当前同步流游标与已提交事件" },
   { page: "connection", title: "连接与会话", subtitle: "管理 Hub 连接、凭据与已获授权限" },

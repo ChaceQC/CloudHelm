@@ -17,6 +17,7 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
+from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
@@ -25,6 +26,7 @@ from modules.workspaces.tables import workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
 )
@@ -259,7 +261,44 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
         "committed_history": history, "pending_messages": None, "deferred_results": deferred})
     policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
     request = RuntimeStartRequest(runtime_input=incoming, context=context, policy=policy)
-    enqueue_prepared_run_in_uow(uow, client, previous["source_command_id"], request)
+    workflow_id = enqueue_prepared_run_in_uow(uow, client, previous["source_command_id"], request)
+    append_event(
+        uow.connection,
+        command_id=previous["source_command_id"],
+        project_id=task["project_id"],
+        aggregate_kind="task",
+        aggregate_id=task["task_id"],
+        aggregate_version=task["version"],
+        event_id="task-agent-cont-queued-" + run_id,
+        event_type="task.agent_run_queued",
+        schema_version="p2-task-agent-event-r1",
+        payload=TaskAgentCommandResult(
+            command_id=previous["source_command_id"],
+            task_id=task["task_id"],
+            code="agent_run_queued",
+            state="queued",
+            session_id=session["session_id"],
+            run_id=run_id,
+            workflow_id=workflow_id,
+        ),
+    )
+    append_event(
+        uow.connection,
+        command_id=previous["source_command_id"],
+        project_id=task["project_id"],
+        aggregate_kind="agent_run",
+        aggregate_id=run_id,
+        aggregate_version=0,
+        event_id="agent-run-queued-" + run_id,
+        event_type="agent_run.queued",
+        schema_version="p2-agent-run-event-r1",
+        payload=AgentRunEventPayload(
+            run_id=run_id,
+            session_id=session["session_id"],
+            task_id=task["task_id"],
+            state="queued",
+        ),
+    )
     return run_id
 
 

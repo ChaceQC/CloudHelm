@@ -5,7 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_runtime_ready
@@ -40,9 +40,15 @@ from .tables import agent_runs, agent_sessions
 from .verification import load_verification_context_in_uow
 
 
-def cancel_agent_run(engine, actor, task_id: str, run_id: str, request: CancelAgentRunRequest, *, idempotency_key: str):
-    """Cancel one queued or running Run without cancelling the owning Task."""
+def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: CancelAgentRunRequest, *, idempotency_key: str):
+    """Cancel one queued or running Run without cancelling the owning Task.
+
+    Queued runs transition immediately to interrupted (and best-effort cancel their DBOS workflow).
+    Running runs record a durable cancel request while retaining active session exclusivity until
+    the in-flight worker stops and commits any completed tool history and model request records.
+    """
     validate_actor(actor)
+    queued_workflow_to_cancel: str | None = None
     with UnitOfWork(engine) as uow:
         assert_runtime_ready(uow.connection, role="api")
         task, authorization = lock_task_access(uow, actor, task_id, "task.command")
@@ -73,92 +79,124 @@ def cancel_agent_run(engine, actor, task_id: str, run_id: str, request: CancelAg
                     expected_control_revision=request.expected_control_revision,
                     expected_input_validity_revision=request.expected_input_validity_revision,
                 )
-                run_row = uow.connection.execute(
-                    select(agent_runs).join(agent_sessions).where(
+                session_id = uow.connection.scalar(
+                    select(agent_runs.c.session_id).join(agent_sessions).where(
                         agent_runs.c.run_id == run_id,
                         agent_sessions.c.task_id == task_id,
-                    ).with_for_update()
-                ).mappings().one_or_none()
-                if run_row is None:
+                    )
+                )
+                if session_id is None:
                     raise TaskBoundaryError("agent_run_not_found", status_code=404)
+                # Keep the same lock order as admission.current_run: tasks -> agent_sessions -> agent_runs.
                 session = uow.connection.execute(
                     select(agent_sessions).where(
-                        agent_sessions.c.session_id == run_row["session_id"],
+                        agent_sessions.c.session_id == session_id,
+                    ).with_for_update()
+                ).mappings().one()
+                run_row = uow.connection.execute(
+                    select(agent_runs).where(
+                        agent_runs.c.run_id == run_id,
                     ).with_for_update()
                 ).mappings().one()
                 if run_row["state"] not in {"queued", "running"}:
                     raise TaskBoundaryError("agent_run_already_finished", status_code=409)
-                start = RuntimeStartRequest.model_validate(run_row["start_json"])
-                history_ref = EngineeringRef(
-                    kind="history",
-                    object_id=session["session_id"],
-                    revision=str(session["version"] + 1),
-                    digest=session["history_key"],
-                    digest_algorithm="sha256",
+                cancel_reason = (
+                    safe_context_text(request.reason)[:256]
+                    if request.reason else "Cancelled by authorized operator."
                 )
-                cancel_reason = safe_context_text(request.reason) if request.reason else "Cancelled by authorized operator."
-                turn = TurnResult(
-                    run_id=run_id,
-                    outcome="continue_required",
-                    history_delta=history_ref,
-                    request_records=(),
-                    wait_condition_refs=(),
-                    delivery_refs=(),
-                    reason_code="agent_run_cancelled",
-                )
-                run_result = {
-                    "state": "interrupted",
-                    "turn": turn.model_dump(mode="json"),
-                    "fenced_control_revision": task["control_revision"],
-                    "handoff": {
-                        "reason": "agent_run_cancelled",
-                        "summary": f"Run cancelled before completion: {cancel_reason}",
-                        "next_action": "Inspect any in-flight operations and continue or start a new Session when ready.",
-                        "candidate_operation_id": None,
-                    },
-                }
-                uow.connection.execute(
-                    update(agent_runs).where(agent_runs.c.run_id == run_id).values(
-                        state="interrupted",
-                        result_json=run_result,
+                if run_row["state"] == "queued":
+                    history_ref = EngineeringRef(
+                        kind="history",
+                        object_id=session["session_id"],
+                        revision=str(session["version"] + 1),
+                        digest=session["history_key"],
+                        digest_algorithm="sha256",
                     )
-                )
-                uow.connection.execute(
-                    update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
-                        version=session["version"] + 1,
-                        state="paused",
-                    )
-                )
-                update_task(context)
-                result = CancelAgentRunResult(
-                    command_id=envelope.command_id,
-                    task_id=task_id,
-                    session_id=session["session_id"],
-                    run_id=run_id,
-                    code="agent_run_cancelled",
-                    state="interrupted",
-                )
-                save_result(uow.connection, envelope, result, status_code=200, authorization=authorization.envelope)
-                append_event(
-                    uow.connection,
-                    command_id=envelope.command_id,
-                    project_id=task["project_id"],
-                    aggregate_kind="agent_run",
-                    aggregate_id=run_id,
-                    aggregate_version=run_row["request_count"] + 2,
-                    event_id="agent-run-finished-" + run_id,
-                    event_type="agent_run.finished",
-                    schema_version="p2-agent-run-event-r1",
-                    payload=AgentRunEventPayload(
+                    turn = TurnResult(
                         run_id=run_id,
-                        session_id=session["session_id"],
-                        task_id=task_id,
-                        state="interrupted",
                         outcome="continue_required",
+                        history_delta=history_ref,
+                        request_records=(),
+                        wait_condition_refs=(),
+                        delivery_refs=(),
                         reason_code="agent_run_cancelled",
-                    ),
-                )
-                return 200, result
+                    )
+                    run_result = {
+                        "state": "interrupted",
+                        "turn": turn.model_dump(mode="json"),
+                        "fenced_control_revision": task["control_revision"],
+                        "handoff": {
+                            "reason": "agent_run_cancelled",
+                            "summary": f"Run cancelled before start: {cancel_reason}",
+                            "next_action": "Inspect any prior operations and continue or start a new Session when ready.",
+                            "candidate_operation_id": None,
+                        },
+                    }
+                    uow.connection.execute(
+                        update(agent_runs).where(agent_runs.c.run_id == run_id).values(
+                            state="interrupted",
+                            cancel_requested_at=func.coalesce(agent_runs.c.cancel_requested_at, func.clock_timestamp()),
+                            cancel_reason=cancel_reason,
+                            result_json=run_result,
+                        )
+                    )
+                    uow.connection.execute(
+                        update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
+                            version=session["version"] + 1,
+                            state="paused",
+                        )
+                    )
+                    update_task(context)
+                    result = CancelAgentRunResult(
+                        command_id=envelope.command_id,
+                        task_id=task_id,
+                        session_id=session["session_id"],
+                        run_id=run_id,
+                        code="agent_run_cancelled",
+                        state="interrupted",
+                    )
+                    save_result(uow.connection, envelope, result, status_code=200, authorization=authorization.envelope)
+                    append_event(
+                        uow.connection,
+                        command_id=envelope.command_id,
+                        project_id=task["project_id"],
+                        aggregate_kind="agent_run",
+                        aggregate_id=run_id,
+                        aggregate_version=run_row["request_count"] + 2,
+                        event_id="agent-run-finished-" + run_id,
+                        event_type="agent_run.finished",
+                        schema_version="p2-agent-run-event-r1",
+                        payload=AgentRunEventPayload(
+                            run_id=run_id,
+                            session_id=session["session_id"],
+                            task_id=task_id,
+                            state="interrupted",
+                            outcome="continue_required",
+                            reason_code="agent_run_cancelled",
+                        ),
+                    )
+                    queued_workflow_to_cancel = run_row["workflow_id"]
+                    status_code = 200
+                else:
+                    # Run is actively executing: record durable cancellation intent and keep the
+                    # active session constraint held until the worker physically stops and commits history.
+                    uow.connection.execute(
+                        update(agent_runs).where(agent_runs.c.run_id == run_id).values(
+                            cancel_requested_at=func.coalesce(agent_runs.c.cancel_requested_at, func.clock_timestamp()),
+                            cancel_reason=cancel_reason,
+                        )
+                    )
+                    update_task(context)
+                    result = CancelAgentRunResult(
+                        command_id=envelope.command_id,
+                        task_id=task_id,
+                        session_id=session["session_id"],
+                        run_id=run_id,
+                        code="agent_run_cancel_requested",
+                        state="cancel_requested",
+                    )
+                    save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
+                    status_code = 202
         except TaskBoundaryError as error:
             result = CancelAgentRunResult(
                 command_id=envelope.command_id,
@@ -169,6 +207,13 @@ def cancel_agent_run(engine, actor, task_id: str, run_id: str, request: CancelAg
             )
             save_result(uow.connection, envelope, result, status_code=error.status_code, authorization=authorization.envelope)
             return error.status_code, result
+
+    if queued_workflow_to_cancel is not None and client is not None and hasattr(client, "cancel_workflow"):
+        try:
+            client.cancel_workflow(queued_workflow_to_cancel)
+        except Exception:
+            pass
+    return status_code, result
 
 
 def start_specialist_run(
@@ -363,6 +408,8 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
             request.service_tier is not None and request.service_tier != old.policy.service_tier
         ):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
+        if {"max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
+            raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         if role == "reviewer":
             if (old.context.review is None
                     or old.context.review.candidate_id != request.candidate_id

@@ -10,9 +10,11 @@ from .buildkit_container import (
 )
 from .frontend_images import frontend_layout_path
 
+from modules.platform_paths import state_path
+
 METHOD = "p1-frontend-offline-build-r2"
 SCOPE = "p1-frontend-offline-build"
-RUNTIME_ROOT = Path("/home/cloudhelm/.local/state/cloudhelm/frontend-build-check")
+RUNTIME_ROOT = state_path("frontend-build-check")
 WALL_SECONDS = 360
 
 

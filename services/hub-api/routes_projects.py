@@ -1,4 +1,4 @@
-"""Existing project reads and management; creation remains a maintenance operation."""
+"""Project creation, reads and management under authenticated human authority."""
 
 from typing import Annotated
 
@@ -11,7 +11,9 @@ from modules.identity.grants import list_project_roles
 from modules.projects.queries import get_project, list_projects
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.identity_contracts import ProjectPage, ProjectView, RoleBindingPage
-from packages.contracts.p1.identity_requests import GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest
+from packages.contracts.p1.identity_requests import (
+    CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
+)
 from packages.contracts.p1.identity_results import ProjectCommandResult
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
@@ -21,6 +23,14 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 NormalActor = Annotated[AuthenticatedActor, Depends(normal_actor)]
 ControlActor = Annotated[AuthenticatedActor, Depends(control_actor)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
+
+
+@router.post("", response_model=ProjectCommandResult, status_code=201, name="projects.create",
+             responses={409: {"model": ProjectCommandResult | ApiErrorResponse}})
+def project_create(request: Request, actor: NormalActor, idempotency_key: IdempotencyKey,
+                   body: CreateProjectApiRequest = Depends(strict_body(CreateProjectApiRequest))):
+    result = get_runtime(request).projects.create_project(actor, body, idempotency_key=idempotency_key)
+    return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
 
 
 @router.get("", response_model=ProjectPage, name="projects.list")

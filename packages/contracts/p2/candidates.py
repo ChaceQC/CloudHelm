@@ -98,3 +98,22 @@ class FixCandidateHttpResult(Contract):
 class FixedCandidateView(Contract):
     record: FixedCandidateRecord
     applicability: tuple[EvidenceApplicability, ...] = Field(min_length=3, max_length=3)
+
+
+class RegisterVerificationEnvironmentRequest(Contract):
+    environment_id: Identifier
+    revision: Identifier = "r1"
+    description: str = Field(min_length=1, max_length=400)
+    support_scope: tuple[Identifier, ...] = Field(default=("wsl_isolated_candidate",), min_length=1, max_length=16)
+
+
+class VerificationEnvironmentView(Contract):
+    reference: EngineeringRef
+    description: str
+    support_scope: tuple[Identifier, ...]
+    source_id: Identifier
+    observed_at_utc: UtcTimestamp
+
+
+class VerificationEnvironmentListView(Contract):
+    items: tuple[VerificationEnvironmentView, ...] = Field(default=(), max_length=128)

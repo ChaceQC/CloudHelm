@@ -10,7 +10,7 @@ from sqlalchemy import inspect, select
 
 from database.archive_maintenance import prepare_archive_maintenance
 from database.connection import create_engine_from_settings
-from database.maintenance import MaintenanceError, initialize_database
+from database.maintenance import MaintenanceError, initialize_database, upgrade_database
 from database.readiness import DatabaseNotReady, assert_schema_ready, require_maintenance_role
 from database.settings import DatabaseConfigurationError, DatabaseSettings, load_database_settings
 from database.tables import runtime_baseline
@@ -37,7 +37,7 @@ def _status(settings: DatabaseSettings) -> dict[str, object]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="CloudHelm controlled database maintenance")
-    parser.add_argument("action", choices=("initialize", "status", "prepare-archive-closeout"))
+    parser.add_argument("action", choices=("initialize", "upgrade", "status", "prepare-archive-closeout"))
     parser.add_argument("--operation-id", help="Stable original operation identity")
     parser.add_argument("--expected-installation-id", help="Original Hub installation identity")
     parser.add_argument("--snapshot-digest", help="SHA-256 digest of the fixed original snapshot")
@@ -53,6 +53,15 @@ def main() -> int:
         if args.action == "initialize":
             baseline = initialize_database(settings, operation_id=args.operation_id)
             result = {"status": "ready", **asdict(baseline)}
+        elif args.action == "upgrade":
+            upgraded = upgrade_database(settings, operation_id=args.operation_id)
+            result = {
+                "status": "ready",
+                "upgraded": upgraded.upgraded,
+                "previous_business_revision": upgraded.previous_business_revision,
+                "previous_application_version": upgraded.previous_application_version,
+                **asdict(upgraded.baseline),
+            }
         elif args.action == "prepare-archive-closeout":
             scope = prepare_archive_maintenance(
                 settings, expected_installation_id=args.expected_installation_id,

@@ -7,7 +7,7 @@ import os
 import json
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr
 
 from modules.collaboration.errors import TaskBoundaryError
@@ -32,22 +32,22 @@ def _invalid_number(value):
 def create_app(application=None):
     @asynccontextmanager
     async def lifespan(app):
-        pools = None
+        engine = None
         if app.state.remote is None:
-            from database.connection import create_business_pools
+            from database.connection import create_engine_from_settings
             from database.settings import load_database_settings
             from modules.delivery.remote_application import RemoteApplication
             from modules.artifacts.content_store import ArtifactStore
 
-            pools = create_business_pools(load_database_settings("worker"))
+            engine = create_engine_from_settings(load_database_settings("worker"), purpose="control")
             artifact_root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
             store = ArtifactStore(artifact_root) if artifact_root else None
-            app.state.remote = RemoteApplication(pools.control, artifact_store=store)
+            app.state.remote = RemoteApplication(engine, artifact_store=store)
         try:
             yield
         finally:
-            if pools is not None:
-                pools.dispose()
+            if engine is not None:
+                engine.dispose()
 
     app = FastAPI(title="CloudHelm Remote Agent channel", version="0.7.0", lifespan=lifespan,
         docs_url=None, redoc_url=None, debug=False)
@@ -128,11 +128,49 @@ def create_app(application=None):
             yield stream
 
     @app.get("/remote/v1/artifacts/{operation}/{storage_id}")
-    def artifact(stream: BinaryIO = Depends(artifact_stream, scope="request")):
+    def artifact(
+        stream: BinaryIO = Depends(artifact_stream, scope="request"),
+        range_header: str | None = Header(default=None, alias="Range"),
+    ):
+        total_size = os.fstat(stream.fileno()).st_size
+        start = 0
+        end = total_size - 1
+        status_code = 200
+        headers = {"Accept-Ranges": "bytes"}
+
+        if range_header is not None:
+            raw = range_header.strip()
+            if not raw.startswith("bytes=") or "," in raw:
+                return JSONResponse({"code": "remote_request_invalid"}, status_code=416,
+                                    headers={"Content-Range": f"bytes */{total_size}"})
+            spec = raw[6:].strip()
+            if "-" not in spec:
+                return JSONResponse({"code": "remote_request_invalid"}, status_code=416,
+                                    headers={"Content-Range": f"bytes */{total_size}"})
+            start_s, end_s = spec.split("-", 1)
+            if not start_s.isdigit() or (end_s and not end_s.isdigit()):
+                return JSONResponse({"code": "remote_request_invalid"}, status_code=416,
+                                    headers={"Content-Range": f"bytes */{total_size}"})
+            start = int(start_s)
+            end = min(int(end_s), total_size - 1) if end_s else total_size - 1
+            if total_size == 0 or start < 0 or start >= total_size or end < start:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{total_size}"})
+            stream.seek(start)
+            status_code = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{total_size}"
+
+        remaining_total = max(0, end - start + 1) if total_size > 0 else 0
+        headers["Content-Length"] = str(remaining_total)
+
         def chunks():
-            while block := stream.read(65536):
+            left = remaining_total
+            while left > 0:
+                block = stream.read(min(65536, left))
+                if not block:
+                    break
+                left -= len(block)
                 yield block
 
-        return StreamingResponse(chunks(), media_type="application/octet-stream")
+        return StreamingResponse(chunks(), status_code=status_code, media_type="application/octet-stream", headers=headers)
 
     return app

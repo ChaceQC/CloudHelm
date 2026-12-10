@@ -25,7 +25,7 @@ from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildComm
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p1.workspace_requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
 from packages.contracts.p2.workspace_builds import BuildRequest, WORKSPACE_BUILD_SCHEMAS
-from .admission import current_run
+from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity, _receipt
 from .tables import agent_runs
 
@@ -80,10 +80,13 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
     return _build_receipt(result)
 
 
-def load_interrupted_build_result_in_uow(uow, task, run, request, call):
+def load_interrupted_build_result_in_uow(uow, task, run, request, call, *, origin=None):
     if "build.request" not in request.context.tool_names:
         return None
-    arguments = call.args_as_dict()
+    try:
+        arguments = call.args_as_dict()
+    except Exception:
+        return ToolFailed("tool_execution_interrupted: previous build request arguments unreadable")
     if call.tool_name == "dispatch_tool":
         if arguments.get("name") != "build.request":
             return None
@@ -94,26 +97,30 @@ def load_interrupted_build_result_in_uow(uow, task, run, request, call):
         return None
     incoming = request.runtime_input
     history_digest = incoming.committed_history.digest
-    origin = uow.connection.execute(select(agent_runs.c.run_id, agent_runs.c.source_command_id).where(
-        agent_runs.c.session_id == incoming.session_id, agent_runs.c.state == "failed",
-        agent_runs.c.start_json["context"]["work_item_id"].astext == request.context.work_item_id,
-        agent_runs.c.start_json["runtime_input"]["committed_history"]["digest"].astext != history_digest,
-        agent_runs.c.result_json["turn"]["history_delta"]["digest"].astext == history_digest,
-        agent_runs.c.result_json["turn"]["reason_code"].astext == "tool_execution_failed",
-    )).one_or_none()
+    if origin is None:
+        origin = uow.connection.execute(select(agent_runs.c.run_id, agent_runs.c.source_command_id).where(
+            agent_runs.c.session_id == incoming.session_id,
+            agent_runs.c.state.in_(("failed", "interrupted", "succeeded")),
+            agent_runs.c.start_json["context"]["work_item_id"].astext == request.context.work_item_id,
+            agent_runs.c.start_json["runtime_input"]["committed_history"]["digest"].astext != history_digest,
+            agent_runs.c.result_json["turn"]["history_delta"]["digest"].astext == history_digest,
+        ).order_by(agent_runs.c.created_at.desc()).limit(1)).one_or_none()
     if origin is None:
         return None
     actor = actor_for_command(uow, run["source_command_id"])
     if actor.principal != actor_for_command(uow, origin.source_command_id).principal:
         return None
-    query = BuildRequest.model_validate(raw_query)
+    try:
+        query = BuildRequest.model_validate(raw_query)
+    except ValidationError:
+        return ToolFailed("tool_execution_interrupted: previous build request arguments invalid")
     prefix = "agent-tool-" + _identity(origin.run_id, call.tool_call_id)
     key = prefix + "-" + _digest(["build.request", query.model_dump(mode="json")])[7:]
     previous = _previous(uow, actor, task, request, "build.request", query, prefix, key)
     if previous is not None:
         return previous
     # Acceptance and command receipt commit together, before any build execution.
-    return ToolFailed("tool_execution_failed: the previous build request was not accepted")
+    return ToolFailed("tool_execution_interrupted: the previous build request was not accepted")
 
 
 class WorkspaceBuildGateway:
@@ -189,6 +196,8 @@ class WorkspaceBuildGateway:
                 result = accept_build(uow, actor, task["task_id"], value, idempotency_key=key,
                     enqueue_operation=build_enqueuer(self.client))
                 return _build_receipt(result.body)
+        except RunDisqualified:
+            raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}
 
@@ -221,5 +230,7 @@ class WorkspaceBuildGateway:
                 with UnitOfWork(self.engine) as uow:
                     current_run(uow, run_id)
             return {"build": view, "diagnostics": diagnostics}
+        except RunDisqualified:
+            raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}

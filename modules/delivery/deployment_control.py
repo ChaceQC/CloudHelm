@@ -6,7 +6,7 @@ from database.readiness import assert_schema_ready
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.compose import bind_environment_config
-from modules.delivery.deployment_planning import STEP_KINDS, check_baseline
+from modules.delivery.deployment_planning import STEP_KINDS, check_baseline, plan_steps
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
 from modules.delivery.environment_commands import check_resources
@@ -24,7 +24,7 @@ def validate_preflight(context, plan_object):
     connection, plan = context.uow.connection, plan_object.value
     row, binding = lock_binding(connection, context.project_id, plan.binding.binding_id)
     target, observation, now = fresh_target(connection, binding)
-    check_baseline(connection, context.project_id, row, observation)
+    applied_migrations = check_baseline(connection, context.project_id, row, observation)
     if binding != plan.binding or observation.state != plan.expected_state:
         raise TaskBoundaryError("replan_required")
     if (plan.expected_state_digest != delivery_digest(observation.state)
@@ -43,6 +43,10 @@ def validate_preflight(context, plan_object):
     if (release.digest != plan.manifest_digest or release.value.variant_digest != plan.variant_digest
             or configuration != plan.configuration
             or bind_environment_config(release.value.runtime, configuration.configuration) != plan.normalized_spec):
+        raise TaskBoundaryError("deployment_plan_binding_invalid")
+    steps, inputs = plan_steps(release.value, binding, configuration, plan.normalized_spec, observation.state, target,
+        applied_migrations=applied_migrations)
+    if steps != plan.steps or inputs != plan.step_inputs:
         raise TaskBoundaryError("deployment_plan_binding_invalid")
     if not set(configuration.configuration.secret_refs.values()) <= set(observation.available_secret_refs):
         raise TaskBoundaryError("deployment_secret_reference_unavailable")

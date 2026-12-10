@@ -1,10 +1,9 @@
-"""Ephemeral PydanticAI turn with admission at each actual HTTP attempt."""
+"""Ephemeral streaming PydanticAI turn with admission at each actual HTTP attempt."""
 
 import asyncio
 import hashlib
 import json
-import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +14,23 @@ from pydantic import SecretStr
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, capture_run_messages
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
-    ModelMessage, ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart, repair_messages,
+    DeferredToolRequestsEvent,
+    FunctionToolCallEvent,
+    FunctionToolResultEvent,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    PartDeltaEvent,
+    PartEndEvent,
+    PartStartEvent,
+    RetryPromptPart,
+    TextPart,
+    TextPartDelta,
+    ThinkingPart,
+    ThinkingPartDelta,
+    ToolCallPart,
+    ToolReturnPart,
+    repair_messages,
 )
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -26,77 +41,15 @@ from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import DevelopmentHandoff
+from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from packages.contracts.p2.verification_agent import VerificationHandoff
+from .sse_parser import SSEUsageAccumulator, extract_usage_from_json, is_sse_content_type
+from .task_run_detail import _tool_return_summary
 
 RequestAdmission = Callable[[str, int], Awaitable[str]]
 ResponseRecorder = Callable[[str, dict[str, Any]], Awaitable[None]]
+StreamEventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 MAX_REQUEST_BYTES = 1024 * 1024
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
-_SERVICE_TIER_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
-
-
-def _safe_identifier(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    trimmed = value.strip()
-    return trimmed if _SAFE_ID_RE.fullmatch(trimmed) else None
-
-
-def _safe_service_tier(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip().lower()
-    return normalized if _SERVICE_TIER_RE.fullmatch(normalized) else None
-
-
-def _safe_token_count(value: Any) -> int | None:
-    if type(value) is int and 0 <= value <= 9007199254740991:
-        return value
-    return None
-
-
-def _extract_usage_payload(response: httpx.Response, data: dict[str, Any]) -> dict[str, Any]:
-    """Extract normalized usage metadata across OpenAI Responses and Chat Completions."""
-    usage = data.get("usage")
-    usage = usage if isinstance(usage, dict) else {}
-    input_details = usage.get("input_tokens_details")
-    input_details = input_details if isinstance(input_details, dict) else {}
-    prompt_details = usage.get("prompt_tokens_details")
-    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
-
-    input_tokens = _safe_token_count(usage.get("input_tokens"))
-    if input_tokens is None:
-        input_tokens = _safe_token_count(usage.get("prompt_tokens"))
-
-    output_tokens = _safe_token_count(usage.get("output_tokens"))
-    if output_tokens is None:
-        output_tokens = _safe_token_count(usage.get("completion_tokens"))
-
-    cached_input = _safe_token_count(input_details.get("cached_tokens"))
-    if cached_input is None:
-        cached_input = _safe_token_count(prompt_details.get("cached_tokens"))
-    if cached_input is None:
-        cached_input = _safe_token_count(usage.get("prompt_cache_hit_tokens"))
-
-    cache_write = _safe_token_count(input_details.get("cache_write_tokens"))
-    if cache_write is None:
-        cache_write = _safe_token_count(prompt_details.get("cache_write_tokens"))
-    if cache_write is None:
-        cache_write = _safe_token_count(usage.get("cache_creation_input_tokens"))
-
-    request_id = next(iter(response.headers.get_list("x-request-id", split_commas=True)), None)
-    return {
-        "provider_response_id": _safe_identifier(data.get("id")),
-        "provider_request_id": _safe_identifier(request_id),
-        "response_model": _safe_identifier(data.get("model")),
-        "service_tier": _safe_service_tier(data.get("service_tier")),
-        "usage": {
-            "input_tokens": input_tokens,
-            "cached_input_tokens": cached_input,
-            "cache_write_tokens": cache_write,
-            "output_tokens": output_tokens,
-        },
-    }
 
 
 @dataclass(frozen=True)
@@ -118,6 +71,87 @@ class RuntimeFailure(Exception):
 
 class _RuntimeStop(Exception):
     pass
+
+
+class _ObservedSSEStream(httpx.AsyncByteStream):
+    """Pass raw SSE chunks immediately while observing billing metadata and recording on close."""
+
+    def __init__(
+        self,
+        inner: httpx.AsyncByteStream,
+        *,
+        headers: httpx.Headers,
+        record_id: str,
+        record_response: ResponseRecorder,
+        stop_reason: Callable[[], str | None] | None,
+    ) -> None:
+        self._inner = inner
+        self._headers = headers
+        self._record_id = record_id
+        self._record_response = record_response
+        self._stop_reason = stop_reason
+        self._accumulator = SSEUsageAccumulator()
+        self._finalized = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._inner:
+            if self._stop_reason is not None and (reason := self._stop_reason()):
+                raise _RuntimeStop(reason)
+            self._accumulator.feed(chunk)
+            if self._accumulator.saw_terminal and not self._finalized:
+                await self._finalize(strict=True)
+            yield chunk
+        if not self._finalized:
+            await self._finalize(strict=True)
+
+    async def aclose(self) -> None:
+        try:
+            await self._inner.aclose()
+        finally:
+            if not self._finalized:
+                await self._finalize(strict=False)
+
+    async def _finalize(self, *, strict: bool) -> None:
+        if self._finalized:
+            return
+        self._finalized = True
+        self._accumulator.finish()
+        if not strict and not self._accumulator.has_observation(self._headers):
+            return
+        payload = self._accumulator.extract_payload(self._headers)
+        if strict:
+            try:
+                await self._record_response(self._record_id, payload)
+            except Exception:
+                raise RuntimeFailure("response_record_failed") from None
+            return
+        task = asyncio.create_task(self._record_response(self._record_id, payload))
+        cancelled = False
+        try:
+            while not task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+                    break
+                except asyncio.CancelledError:
+                    cancelled = True
+                except TimeoutError:
+                    task.cancel()
+                    try:
+                        await task
+                    except BaseException:
+                        pass
+                    break
+                except Exception:
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 class _AdmittedTransport(httpx.AsyncBaseTransport):
@@ -142,9 +176,9 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         if request.method != "POST":
             raise RuntimeFailure("unsupported_model_request")
         body = json.loads(raw)
-        # Streaming, hosted tools, background windows and a selected cache lifetime
-        # are outside the versioned price basis used for reservation and cost.
-        if (body.get("stream") or body.get("background")
+        # Strict streaming only; hosted tools, background windows and custom cache
+        # lifetimes stay outside the versioned price basis used for reservation and cost.
+        if (body.get("stream") is not True or body.get("background")
                 or any(body.get(name) is not None for name in ("prompt_cache_options", "prompt_cache_retention"))
                 or any(tool.get("type") != "function" for tool in body.get("tools", []))):
             raise RuntimeFailure("unsupported_model_request")
@@ -156,25 +190,43 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         except Exception:
             raise _RuntimeStop("request_admission_denied") from None
         response = await self._inner.handle_async_request(request)
-        try:
-            await response.aread()
-        except BaseException:
-            await response.aclose()
-            raise
+        if response.status_code >= 400 or not is_sse_content_type(response.headers):
+            try:
+                await response.aread()
+            except BaseException:
+                await response.aclose()
+                raise
+            data: dict[str, Any] = {}
+            try:
+                parsed = response.json()
+                if isinstance(parsed, dict):
+                    data = parsed
+            except (ValueError, UnicodeDecodeError):
+                pass
+            payload = extract_usage_from_json(response.headers, data)
+            try:
+                await self._record_response(record_id, payload)
+            except Exception:
+                raise RuntimeFailure("response_record_failed") from None
+            if response.status_code < 400:
+                await response.aclose()
+                raise RuntimeFailure("unsupported_model_request")
+            return response
 
-        data: dict[str, Any] = {}
-        try:
-            parsed = response.json()
-            if isinstance(parsed, dict):
-                data = parsed
-        except (ValueError, UnicodeDecodeError):
-            pass
-        payload = _extract_usage_payload(response, data)
-        try:
-            await self._record_response(record_id, payload)
-        except Exception:
-            raise RuntimeFailure("response_record_failed") from None
-        return response
+        wrapped = _ObservedSSEStream(
+            response.stream,
+            headers=response.headers,
+            record_id=record_id,
+            record_response=self._record_response,
+            stop_reason=self._stop_reason,
+        )
+        return httpx.Response(
+            status_code=response.status_code,
+            headers=response.headers,
+            stream=wrapped,
+            extensions=response.extensions,
+            request=request,
+        )
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -189,6 +241,130 @@ def tool_call_frontier(message_history: Sequence[ModelMessage]) -> tuple[list[To
             returned_ids.update(part.tool_call_id for part in message.parts
                 if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id)
     return [], returned_ids
+
+
+def _committed_messages(captured: Sequence[ModelMessage], history_length: int) -> tuple[ModelMessage, ...]:
+    """Never commit half-streamed interrupted responses into authoritative Session history."""
+    return tuple(
+        msg for msg in captured[history_length:]
+        if not (isinstance(msg, ModelResponse) and getattr(msg, "state", "complete") != "complete")
+    )
+
+
+async def _emit_safe(callback: StreamEventCallback | None, event: dict[str, Any]) -> None:
+    if callback is None:
+        return
+    try:
+        await callback(event)
+    except Exception:
+        pass
+
+
+def _resolve_stream_tool_action(
+    tool_name: str,
+    *,
+    tool_call_id: str | None = None,
+    args: Any = None,
+    call_actions: dict[str, str] | None = None,
+) -> str:
+    if tool_name == "dispatch_tool":
+        if isinstance(args, Mapping):
+            inner = args.get("name")
+            if isinstance(inner, str) and inner:
+                if call_actions is not None and tool_call_id:
+                    call_actions[tool_call_id] = inner
+                return inner
+        if call_actions is not None and tool_call_id and tool_call_id in call_actions:
+            return call_actions[tool_call_id]
+        return "dispatch_tool"
+    action = NAMED_TOOL_ACTIONS.get(tool_name, tool_name)
+    if call_actions is not None and tool_call_id:
+        call_actions[tool_call_id] = action
+    return action
+
+
+def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = None) -> dict[str, Any] | None:
+    if isinstance(event, PartStartEvent):
+        part = event.part
+        if isinstance(part, ThinkingPart) and part.content:
+            return {"kind": "thinking_delta", "text": part.content}
+        if isinstance(part, TextPart) and part.content:
+            return {"kind": "text_delta", "text": part.content}
+        if isinstance(part, ToolCallPart):
+            if part.tool_name == "final_result":
+                return {"kind": "handoff_started"}
+            action = _resolve_stream_tool_action(
+                part.tool_name, tool_call_id=part.tool_call_id, call_actions=call_actions,
+            )
+            return {
+                "kind": "tool_call",
+                "tool_call_id": part.tool_call_id,
+                "tool_name": action,
+                "tool_status": "streaming",
+            }
+        return None
+    if isinstance(event, PartDeltaEvent):
+        delta = event.delta
+        if isinstance(delta, ThinkingPartDelta) and delta.content_delta:
+            return {"kind": "thinking_delta", "text": delta.content_delta}
+        if isinstance(delta, TextPartDelta) and delta.content_delta:
+            return {"kind": "text_delta", "text": delta.content_delta}
+        return None
+    if isinstance(event, PartEndEvent):
+        if isinstance(event.part, (ThinkingPart, TextPart)):
+            return {"kind": "flush"}
+        return None
+    if isinstance(event, FunctionToolCallEvent):
+        part = event.part
+        parsed_args = None
+        if part.tool_name == "dispatch_tool":
+            try:
+                parsed_args = part.args_as_dict()
+            except Exception:
+                parsed_args = None
+        action = _resolve_stream_tool_action(
+            part.tool_name, tool_call_id=part.tool_call_id, args=parsed_args, call_actions=call_actions,
+        )
+        return {
+            "kind": "tool_call",
+            "tool_call_id": part.tool_call_id,
+            "tool_name": action,
+            "tool_status": "executing",
+        }
+    if isinstance(event, FunctionToolResultEvent):
+        result = event.part
+        if isinstance(result, ToolReturnPart):
+            action = _resolve_stream_tool_action(
+                result.tool_name, tool_call_id=result.tool_call_id, call_actions=call_actions,
+            )
+            summary, operation_id = _tool_return_summary(action, result.content)
+            return {
+                "kind": "tool_result",
+                "tool_call_id": result.tool_call_id,
+                "tool_name": action,
+                "tool_status": "returned",
+                "operation_id": operation_id,
+                "summary": summary,
+            }
+        if isinstance(result, RetryPromptPart):
+            action = _resolve_stream_tool_action(
+                result.tool_name, tool_call_id=result.tool_call_id, call_actions=call_actions,
+            )
+            return {
+                "kind": "tool_result",
+                "tool_call_id": result.tool_call_id,
+                "tool_name": action,
+                "tool_status": "retry",
+                "summary": "tool_arguments_retry",
+            }
+        return None
+    if isinstance(event, DeferredToolRequestsEvent):
+        return {
+            "kind": "tool_result",
+            "tool_status": "deferred",
+            "summary": "agent_operation_waiting",
+        }
+    return None
 
 
 async def run_turn(
@@ -210,8 +386,10 @@ async def run_turn(
     instructions: str | None = None,
     developer: bool = False,
     stop_reason: Callable[[], str | None] | None = None,
+    cancel_event: asyncio.Event | None = None,
     verifier: bool = False,
     reviewer: bool = False,
+    on_stream_event: StreamEventCallback | None = None,
 ) -> TurnOutput:
     """Inputs and history live only in memory; persistence belongs to the caller."""
     captured: list[ModelMessage] = []
@@ -229,8 +407,6 @@ async def run_turn(
                 raise RuntimeFailure("deferred_results_incomplete")
         elif pending_ids:
             raise RuntimeFailure("deferred_results_required")
-        # Agent.run cleans the history before capture, which can merge adjacent requests.
-        # Use the same public cleanup only to locate the new-message boundary.
         history_length = len(repair_messages(message_history, repair_last_response=False))
         async with asyncio.timeout(max_seconds):
             admitted = _AdmittedTransport(transport or httpx.AsyncHTTPTransport(), admit_request,
@@ -265,39 +441,90 @@ async def run_turn(
                     model = OpenAIChatModel(model_name, provider=provider)
                 else:
                     model = OpenAIResponsesModel(model_name, provider=provider)
+                    if options.reasoning_effort is not None and options.reasoning_effort != "none":
+                        model_settings["openai_reasoning_summary"] = "auto"
                     if options.send_openai_store is not None:
                         model_settings["openai_store"] = options.send_openai_store
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
                               output_type=[ReviewHandoff if reviewer else VerificationHandoff if verifier
                                            else DevelopmentHandoff if developer else str,
                                            DeferredToolRequests])
+
+                call_actions: dict[str, str] = {}
+
+                async def _handle_stream_events(_ctx, event_stream) -> None:
+                    async for ev in event_stream:
+                        if stop_reason is not None and (reason := stop_reason()):
+                            raise _RuntimeStop(reason)
+                        try:
+                            translated = _translate_stream_event(ev, call_actions)
+                        except Exception:
+                            translated = None
+                        if translated is not None:
+                            await _emit_safe(on_stream_event, translated)
+
                 with capture_run_messages() as captured:
-                    result = await agent.run(
+                    coro = agent.run(
                         prompt,
                         message_history=message_history,
                         deferred_tool_results=deferred_results,
                         model_settings=model_settings,
                         usage_limits=UsageLimits(request_limit=None, output_tokens_limit=max_output_tokens),
+                        event_stream_handler=_handle_stream_events,
                     )
+                    if cancel_event is None:
+                        result = await coro
+                    else:
+                        run_task = asyncio.create_task(coro)
+                        cancel_task = asyncio.create_task(cancel_event.wait())
+                        try:
+                            done, _ = await asyncio.wait(
+                                (run_task, cancel_task),
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if run_task in done:
+                                result = run_task.result()
+                            else:
+                                run_task.cancel()
+                                try:
+                                    await run_task
+                                except asyncio.CancelledError:
+                                    pass
+                                except (_RuntimeStop, TimeoutError, GatewayFailure, UsageLimitExceeded, RuntimeFailure):
+                                    pass
+                                reason = (stop_reason() if stop_reason is not None else None) or "agent_run_cancelled"
+                                raise _RuntimeStop(reason)
+                        finally:
+                            cancel_task.cancel()
+                            try:
+                                await cancel_task
+                            except asyncio.CancelledError:
+                                pass
+                            if not run_task.done():
+                                run_task.cancel()
+                                try:
+                                    await run_task
+                                except BaseException:
+                                    pass
                 return TurnOutput(tuple(result.new_messages()),
                                   result.output if isinstance(result.output, DeferredToolRequests) else None,
                                   handoff=result.output if isinstance(result.output, DevelopmentHandoff) else None,
                                   verification=result.output if isinstance(result.output, VerificationHandoff) else None,
                                   review=result.output if isinstance(result.output, ReviewHandoff) else None)
     except TimeoutError:
-        return TurnOutput(tuple(captured[history_length:]), None, stop_reason="turn_timeout")
+        return TurnOutput(_committed_messages(captured, history_length), None, stop_reason="turn_timeout")
     except _RuntimeStop as error:
-        return TurnOutput(tuple(captured[history_length:]), None, stop_reason=str(error))
+        return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=str(error))
     except GatewayFailure as error:
         code = str(error)
-        if code == "tool_admission_denied":
-            return TurnOutput(tuple(captured[history_length:]), None, stop_reason=code)
+        if code in {"tool_admission_denied", "agent_run_cancelled", "agent_run_deadline_exceeded"}:
+            return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=code)
     except UsageLimitExceeded:
         reason = stop_reason() if stop_reason is not None else None
-        return TurnOutput(tuple(captured[history_length:]), None, stop_reason=reason or "turn_limit_reached")
+        return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=reason or "turn_limit_reached")
     except RuntimeFailure as error:
         code = error.code
     except Exception:
         code = "model_request_failed"
     # Raise outside the handler so provider, callback, and history exceptions are not chained.
-    raise RuntimeFailure(code, captured[history_length:])
+    raise RuntimeFailure(code, _committed_messages(captured, history_length))

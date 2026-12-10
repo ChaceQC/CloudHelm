@@ -215,7 +215,8 @@ class ControlledBuildRunner:
                 if role == "backend":
                     report = build_backend(client, operation, directory, seeds["python_root"],
                         seeds["python_manifest"], source=prepared.backend, recipe=prepared.backend_recipe,
-                        source_ref=self.record.fixed_inputs.candidate.candidate_commit, content_store=content)
+                        source_ref=self.record.fixed_inputs.candidate.candidate_commit, content_store=content,
+                        expected_migration_head=prepared.definition.deployment_migrations()[-1].revision)
                 else:
                     report = build_frontend(client, operation, directory, seeds["npm_root"],
                         seeds["npm_manifest"], source_inputs=prepared.frontend, recipe=prepared.frontend_recipe,

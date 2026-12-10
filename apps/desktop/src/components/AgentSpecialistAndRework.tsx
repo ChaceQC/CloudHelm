@@ -19,6 +19,23 @@ const SOURCE_LABELS: Record<ReworkIssueView["source_kind"], string> = {
   human_test: "人工测试",
 };
 
+type VerificationPhaseName = "baseline" | "seed" | "verify-persisted" | "not-ready";
+const VERIFICATION_PHASES: { value: VerificationPhaseName; label: string }[] = [
+  { value: "baseline", label: "baseline（基线空库）" },
+  { value: "seed", label: "seed（写入种子）" },
+  { value: "verify-persisted", label: "verify-persisted（重启后持久化核验）" },
+  { value: "not-ready", label: "not-ready（失联/未就绪探针）" },
+];
+const LOOPBACK_URL_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]+)\/?$/i;
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+
+function isValidVerificationBaseUrl(value: string): boolean {
+  const m = LOOPBACK_URL_RE.exec(value.trim());
+  if (!m) return false;
+  const port = Number(m[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 export function AgentSpecialistAndRework({
   hub,
   task,
@@ -26,6 +43,8 @@ export function AgentSpecialistAndRework({
   agent,
   version,
   currency,
+  initialResumeTarget,
+  onClearResumeTarget,
   onRunQueued,
 }: {
   hub: Hub;
@@ -38,6 +57,8 @@ export function AgentSpecialistAndRework({
     expected_input_validity_revision: number;
   };
   currency: string;
+  initialResumeTarget?: { role: "reviewer" | "verifier"; sessionId: string } | null;
+  onClearResumeTarget?: () => void;
   onRunQueued: () => void;
 }) {
   const route = taskPath(task.task_id);
@@ -51,11 +72,19 @@ export function AgentSpecialistAndRework({
     && !task.cancellation;
 
   // Specialist launch state
-  const [role, setRole] = useState<"reviewer" | "verifier">("reviewer");
+  const [role, setRole] = useState<"reviewer" | "verifier">(initialResumeTarget?.role ?? "reviewer");
+  const [resumeSessionId, setResumeSessionId] = useState(initialResumeTarget?.sessionId ?? "");
   const [workItemId, setWorkItemId] = useState(agent.work_items[0]?.work_item_id ?? "");
   const [candidateId, setCandidateId] = useState("");
   const [verificationReportId, setVerificationReportId] = useState("");
   const [roundId, setRoundId] = useState("verify-round-1");
+  const [includeSetup, setIncludeSetup] = useState(true);
+  const [setupPhase, setSetupPhase] = useState<VerificationPhaseName>("baseline");
+  const [setupBaseUrl, setSetupBaseUrl] = useState("http://127.0.0.1:58080");
+  const [setupEvidenceId, setSetupEvidenceId] = useState("");
+  const [setupEvidenceRevision, setSetupEvidenceRevision] = useState("1");
+  const [setupEvidenceAuthority, setSetupEvidenceAuthority] = useState("");
+  const [setupEvidenceDigest, setSetupEvidenceDigest] = useState("");
   const [maxDuration, setMaxDuration] = useState(180);
   const [maxTokens, setMaxTokens] = useState(8192);
   const [perRequestCost, setPerRequestCost] = useState("2.0");
@@ -80,6 +109,37 @@ export function AgentSpecialistAndRework({
   const [resolveReviewRunId, setResolveReviewRunId] = useState("");
   const [resolveHumanSessionId, setResolveHumanSessionId] = useState("");
   const [resolveError, setResolveError] = useState("");
+
+  useEffect(() => {
+    if (initialResumeTarget) {
+      setRole(initialResumeTarget.role);
+      setResumeSessionId(initialResumeTarget.sessionId);
+    }
+  }, [initialResumeTarget?.role, initialResumeTarget?.sessionId]);
+
+  const resumableRoleSessions = useMemo(
+    () => agent.sessions.filter(s => {
+      if (s.policy?.role !== role || !s.work_item_id) return false;
+      const active = ["queued", "running"].includes(s.state)
+        || s.runs.some(r => ["queued", "running"].includes(r.state));
+      const terminal = ["completed", "failed", "cancelled"].includes(s.state);
+      const waiting = agent.waits.some(w => s.runs.some(r => r.run_id === w.from_run_id));
+      return !active && !terminal && !waiting;
+    }),
+    [agent.sessions, agent.waits, role],
+  );
+
+  const selectedResumeSession = useMemo(
+    () => resumableRoleSessions.find(s => s.session_id === resumeSessionId) ?? null,
+    [resumableRoleSessions, resumeSessionId],
+  );
+  const isContinuing = selectedResumeSession !== null;
+
+  useEffect(() => {
+    if (selectedResumeSession?.work_item_id) {
+      setWorkItemId(selectedResumeSession.work_item_id);
+    }
+  }, [selectedResumeSession?.session_id, selectedResumeSession?.work_item_id]);
 
   useEffect(() => {
     if (!workItemId && agent.work_items[0]) {
@@ -134,6 +194,30 @@ export function AgentSpecialistAndRework({
   const modelDefaults = effectiveModelDefaults(selectedConfig, selectedModel);
   const trimmedServiceTier = serviceTier.trim().toLowerCase();
   const serviceTierInvalid = Boolean(trimmedServiceTier && !/^[a-z0-9_-]{1,48}$/.test(trimmedServiceTier));
+  const maxOutputLimit = selectedModel?.max_output_tokens ?? 1000000;
+  const currencyMismatch = Boolean(
+    !isContinuing
+    && selectedModel
+    && (selectedModel.pricing.basis === "custom" || selectedModel.pricing.basis === "official_snapshot")
+    && selectedModel.pricing.currency !== currency,
+  );
+  const maxTokensExceeded = !isContinuing && (maxTokens < 1 || maxTokens > maxOutputLimit);
+
+  useEffect(() => {
+    if (!selectedModel || isContinuing) return;
+    if (maxTokens > selectedModel.max_output_tokens) {
+      setMaxTokens(selectedModel.max_output_tokens);
+    }
+    if (selectedModel.pricing.basis === "free" && perRequestCost === "2.0") {
+      setPerRequestCost("0");
+    }
+  }, [selectedModel?.model_id, selectedModel?.max_output_tokens, selectedModel?.pricing.basis, isContinuing]);
+
+  const setupBaseUrlInvalid = role === "verifier" && includeSetup && !isValidVerificationBaseUrl(setupBaseUrl);
+  const setupEvidenceMissing = role === "verifier" && includeSetup && (!setupEvidenceId.trim() || !setupEvidenceRevision.trim());
+  const setupDigestInvalid = Boolean(
+    role === "verifier" && includeSetup && setupEvidenceDigest.trim() && !SHA256_DIGEST_RE.test(setupEvidenceDigest.trim()),
+  );
 
   const reviewRunOptions = useMemo(
     () => agent.sessions
@@ -146,19 +230,23 @@ export function AgentSpecialistAndRework({
     && canRead
     && (role === "reviewer" || hub.can("fact.archive"))
     && taskProgressOpen
-    && Boolean(selectedConfig && selectedModel)
-    && !serviceTierInvalid
+    && (isContinuing || (Boolean(selectedConfig && selectedModel) && !serviceTierInvalid && !currencyMismatch && !maxTokensExceeded))
     && Boolean(workItemId && candidateId.trim())
-    && (role === "reviewer" || Boolean(roundId.trim()));
+    && (role === "reviewer" || (Boolean(roundId.trim()) && !setupBaseUrlInvalid && !setupEvidenceMissing && !setupDigestInvalid));
 
   const launchDisabledReason = hub.whyCannot("task.command")
     ?? (!canRead ? "缺少 resource.read 或 operation.query 权限" : undefined)
     ?? (role === "verifier" ? hub.whyCannot("fact.archive") : undefined)
     ?? (!taskProgressOpen ? "当前 Task 不处于可推进状态（需进行中、输入有效且未关闭）" : undefined)
-    ?? (!selectedConfig || !selectedModel ? "尚无已启用的项目级或全局模型配置" : undefined)
-    ?? (serviceTierInvalid ? "自定义服务档位标识格式无效" : undefined)
+    ?? (!isContinuing && (!selectedConfig || !selectedModel) ? "尚无已启用的项目级或全局模型配置" : undefined)
+    ?? (currencyMismatch ? `所选模型计价币种 (${selectedModel?.pricing.currency}) 与 Task 预算币种 (${currency}) 不一致` : undefined)
+    ?? (maxTokensExceeded ? `输出 Token 上限须在 1～${maxOutputLimit.toLocaleString()} 之间` : undefined)
+    ?? (!isContinuing && serviceTierInvalid ? "自定义服务档位标识格式无效" : undefined)
     ?? (!candidateId.trim() ? "请先填写已固定的 candidate_id" : undefined)
-    ?? (role === "verifier" && !roundId.trim() ? "请填写验证轮次 round_id" : undefined);
+    ?? (role === "verifier" && !roundId.trim() ? "请填写验证轮次 round_id" : undefined)
+    ?? (setupBaseUrlInvalid ? "验证服务 base_url 须为本机回环地址，如 http://127.0.0.1:58080" : undefined)
+    ?? (setupEvidenceMissing ? "请填写 setup_evidence_ref 的证据对象 ID 与修订号" : undefined)
+    ?? (setupDigestInvalid ? "setup_evidence_ref.digest 须为 sha256:<64位小写十六进制>" : undefined);
 
   const submitSpecialist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,22 +255,42 @@ export function AgentSpecialistAndRework({
     setLaunching(true);
     const body: Record<string, unknown> = {
       ...version,
-      work_item_id: workItemId,
+      work_item_id: isContinuing ? selectedResumeSession.work_item_id : workItemId,
       candidate_id: candidateId.trim(),
-      max_duration_seconds: maxDuration,
-      max_output_tokens: maxTokens,
-      per_request_cost_upper_bound: perRequestCost.trim(),
     };
+    if (isContinuing) {
+      body.session_id = selectedResumeSession.session_id;
+      body.expected_session_version = selectedResumeSession.version;
+    } else {
+      body.max_duration_seconds = maxDuration;
+      body.max_output_tokens = maxTokens;
+      body.per_request_cost_upper_bound = perRequestCost.trim();
+      if (selectedConfig) body.model_config_id = selectedConfig.config_id;
+      if (selectedModel) body.model_name = selectedModel.model_id;
+      if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+      if (trimmedServiceTier) body.service_tier = trimmedServiceTier;
+    }
     if (role === "reviewer" && verificationReportId.trim()) {
       body.verification_report_id = verificationReportId.trim();
     }
     if (role === "verifier") {
       body.round_id = roundId.trim();
+      if (includeSetup) {
+        const trimmedDigest = setupEvidenceDigest.trim();
+        const trimmedAuthority = setupEvidenceAuthority.trim();
+        body.setup = {
+          phase: setupPhase,
+          base_url: setupBaseUrl.trim(),
+          setup_evidence_ref: {
+            kind: "evidence",
+            object_id: setupEvidenceId.trim(),
+            revision: setupEvidenceRevision.trim(),
+            ...(trimmedAuthority ? { authority: trimmedAuthority } : {}),
+            ...(trimmedDigest ? { digest: trimmedDigest, digest_algorithm: "sha256" } : {}),
+          },
+        };
+      }
     }
-    if (selectedConfig) body.model_config_id = selectedConfig.config_id;
-    if (selectedModel) body.model_name = selectedModel.model_id;
-    if (reasoningEffort) body.reasoning_effort = reasoningEffort;
-    if (trimmedServiceTier) body.service_tier = trimmedServiceTier;
     if (humanMessage.trim()) body.human_message = humanMessage.trim();
 
     const targetRoute = role === "reviewer" ? `${route}/review-runs` : `${route}/verification-runs`;
@@ -190,6 +298,8 @@ export function AgentSpecialistAndRework({
     setLaunching(false);
     if (outcome.ok) {
       setHumanMessage("");
+      setResumeSessionId("");
+      onClearResumeTarget?.();
       onRunQueued();
     } else if (outcome.error) {
       setLaunchError(outcome.error);
@@ -255,7 +365,7 @@ export function AgentSpecialistAndRework({
             <button
               type="button"
               className={`ch-btn ch-btn-sm ${role === "reviewer" ? "ch-btn-primary" : ""}`}
-              onClick={() => { setRole("reviewer"); setMaxDuration(180); }}
+              onClick={() => { setRole("reviewer"); setResumeSessionId(""); setMaxDuration(180); onClearResumeTarget?.(); }}
             >
               <IconEye size={12} />
               <span>{ROLE_LABELS.reviewer}</span>
@@ -263,7 +373,7 @@ export function AgentSpecialistAndRework({
             <button
               type="button"
               className={`ch-btn ch-btn-sm ${role === "verifier" ? "ch-btn-primary" : ""}`}
-              onClick={() => { setRole("verifier"); setMaxDuration(300); }}
+              onClick={() => { setRole("verifier"); setResumeSessionId(""); setMaxDuration(300); onClearResumeTarget?.(); }}
             >
               <IconFileCheck size={12} />
               <span>{ROLE_LABELS.verifier}</span>
@@ -271,10 +381,42 @@ export function AgentSpecialistAndRework({
           </div>
         </div>
 
+        {resumableRoleSessions.length > 0 && (
+          <label className="ch-field">
+            <span className="ch-field-label">Session 启动方式（支持续接已有{ROLE_LABELS[role]} Session）</span>
+            <select
+              className="ch-select"
+              value={selectedResumeSession?.session_id ?? ""}
+              onChange={e => {
+                setResumeSessionId(e.target.value);
+                if (!e.target.value) onClearResumeTarget?.();
+              }}
+            >
+              <option value="">新建 {ROLE_LABELS[role]} Session</option>
+              {resumableRoleSessions.map(s => (
+                <option key={s.session_id} value={s.session_id}>
+                  续接 {shortenId(s.session_id, 14, 6)}（v{s.version} · {statusInfo(s.state).label} · {s.policy?.model_name ?? ""}）
+                </option>
+              ))}
+            </select>
+            {isContinuing && (
+              <span className="ch-field-hint">
+                续接将沿用原 Session 的模型与预算策略，须填写原绑定的 candidate_id{role === "verifier" ? " 与 round_id（可切换下一阶段的 setup）" : "（及原关联验证报告 ID）"}。
+              </span>
+            )}
+          </label>
+        )}
+
         <div className="ch-form-row">
           <label className="ch-field">
             <span className="ch-field-label">目标工作项</span>
-            <select className="ch-select" value={workItemId} onChange={e => setWorkItemId(e.target.value)} required>
+            <select
+              className="ch-select"
+              value={workItemId}
+              onChange={e => setWorkItemId(e.target.value)}
+              disabled={isContinuing}
+              required
+            >
               {agent.work_items.map(item => (
                 <option key={item.work_item_id} value={item.work_item_id}>
                   {item.goal}（{statusInfo(item.state).label} · {shortenId(item.work_item_id, 10, 4)}）
@@ -288,13 +430,13 @@ export function AgentSpecialistAndRework({
               className="ch-input ch-input-mono"
               value={candidateId}
               onChange={e => setCandidateId(e.target.value)}
-              placeholder="例如 candidate-..."
+              placeholder="例如 fixed-candidate-..."
               required
             />
           </label>
         </div>
 
-        <div className="ch-form-row-3">
+        <div className={isContinuing ? "ch-form-row" : "ch-form-row-3"}>
           {role === "reviewer" ? (
             <label className="ch-field">
               <span className="ch-field-label">关联验证报告 ID（可选）</span>
@@ -317,65 +459,160 @@ export function AgentSpecialistAndRework({
               />
             </label>
           )}
-          <label className="ch-field">
-            <span className="ch-field-label">模型配置</span>
-            <select
-              className="ch-select"
-              value={selectedConfig?.config_id ?? ""}
-              onChange={e => {
-                const next = availableConfigs.find(c => c.config_id === e.target.value);
-                setSelectedConfigId(e.target.value);
-                if (next) setSelectedModelName(next.default_model_name);
-              }}
-            >
-              {availableConfigs.map(cfg => (
-                <option key={cfg.config_id} value={cfg.config_id}>{cfg.display_name}</option>
-              ))}
-            </select>
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">模型</span>
-            <select className="ch-select" value={selectedModel?.model_id ?? ""} onChange={e => setSelectedModelName(e.target.value)}>
-              {(selectedConfig?.models ?? []).map(m => (
-                <option key={m.model_id} value={m.model_id}>{m.display_name || m.model_id}</option>
-              ))}
-            </select>
-          </label>
+          {!isContinuing && (
+            <>
+              <label className="ch-field">
+                <span className="ch-field-label">模型配置</span>
+                <select
+                  className="ch-select"
+                  value={selectedConfig?.config_id ?? ""}
+                  onChange={e => {
+                    const next = availableConfigs.find(c => c.config_id === e.target.value);
+                    setSelectedConfigId(e.target.value);
+                    if (next) setSelectedModelName(next.default_model_name);
+                  }}
+                >
+                  {availableConfigs.map(cfg => (
+                    <option key={cfg.config_id} value={cfg.config_id}>{cfg.display_name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">模型</span>
+                <select className="ch-select" value={selectedModel?.model_id ?? ""} onChange={e => setSelectedModelName(e.target.value)}>
+                  {(selectedConfig?.models ?? []).map(m => (
+                    <option key={m.model_id} value={m.model_id}>{m.display_name || m.model_id}</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
         </div>
 
-        <div className="ch-form-row">
-          <ReasoningEffortSelect
-            label="推理强度（Reasoning Effort）"
-            value={reasoningEffort}
-            onChange={setReasoningEffort}
-            emptyLabel={`跟随默认（当前：${reasoningEffortLabel(modelDefaults.reasoningEffort)}）`}
-          />
-          <ServiceTierSelect
-            label="服务档位（Service Tier）"
-            value={serviceTier}
-            onChange={setServiceTier}
-            apiProtocol={selectedConfig?.api_protocol}
-            emptyLabel={`跟随默认（当前：${serviceTierLabel(modelDefaults.serviceTier)}）`}
-          />
-        </div>
+        {role === "verifier" && (
+          <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={includeSetup}
+                onChange={e => setIncludeSetup(e.target.checked)}
+              />
+              <span>附加受控验证阶段准备信息（`setup`，执行 `verification.run_phase` 必需；仅汇总报告时可取消勾选）</span>
+            </label>
+            {includeSetup && (
+              <>
+                <div className="ch-form-row">
+                  <label className="ch-field">
+                    <span className="ch-field-label">准备阶段 (`setup.phase`)</span>
+                    <select
+                      className="ch-select"
+                      value={setupPhase}
+                      onChange={e => setSetupPhase(e.target.value as VerificationPhaseName)}
+                    >
+                      {VERIFICATION_PHASES.map(p => (
+                        <option key={p.value} value={p.value}>{p.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="ch-field">
+                    <span className="ch-field-label">受控目标回环地址 (`setup.base_url`)</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={setupBaseUrl}
+                      onChange={e => setSetupBaseUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:58080"
+                      required
+                    />
+                  </label>
+                </div>
+                <div className="ch-form-row-3">
+                  <label className="ch-field">
+                    <span className="ch-field-label">准备证据 ID (`setup_evidence_ref.object_id`)</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={setupEvidenceId}
+                      onChange={e => setSetupEvidenceId(e.target.value)}
+                      placeholder="例如 env-setup-ev-1"
+                      required
+                    />
+                  </label>
+                  <label className="ch-field">
+                    <span className="ch-field-label">证据修订 (`revision`)</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={setupEvidenceRevision}
+                      onChange={e => setSetupEvidenceRevision(e.target.value)}
+                      placeholder="1"
+                      required
+                    />
+                  </label>
+                  <label className="ch-field">
+                    <span className="ch-field-label">证据来源 (`authority`，可选)</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={setupEvidenceAuthority}
+                      onChange={e => setSetupEvidenceAuthority(e.target.value)}
+                      placeholder="可留空"
+                    />
+                  </label>
+                </div>
+                <label className="ch-field">
+                  <span className="ch-field-label">证据摘要 (`digest`，可选 `sha256:...`)</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={setupEvidenceDigest}
+                    onChange={e => setSetupEvidenceDigest(e.target.value)}
+                    placeholder="sha256:..."
+                  />
+                </label>
+              </>
+            )}
+          </div>
+        )}
 
-        <div className="ch-form-row-3">
-          <label className="ch-field">
-            <span className="ch-field-label">时长上限（秒）</span>
-            <input className="ch-input ch-input-mono" type="number" min={1} max={86400} value={maxDuration}
-              onChange={e => setMaxDuration(Number(e.target.value))} required />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">输出 Token 上限</span>
-            <input className="ch-input ch-input-mono" type="number" min={1} max={1000000} value={maxTokens}
-              onChange={e => setMaxTokens(Number(e.target.value))} required />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">单次预留上限（{currency}）</span>
-            <input className="ch-input ch-input-mono" value={perRequestCost}
-              onChange={e => setPerRequestCost(e.target.value)} required />
-          </label>
-        </div>
+        {!isContinuing && (
+          <>
+            <div className="ch-form-row">
+              <ReasoningEffortSelect
+                label="推理强度（Reasoning Effort）"
+                value={reasoningEffort}
+                onChange={setReasoningEffort}
+                emptyLabel={`跟随默认（当前：${reasoningEffortLabel(modelDefaults.reasoningEffort)}）`}
+              />
+              <ServiceTierSelect
+                label="服务档位（Service Tier）"
+                value={serviceTier}
+                onChange={setServiceTier}
+                apiProtocol={selectedConfig?.api_protocol}
+                emptyLabel={`跟随默认（当前：${serviceTierLabel(modelDefaults.serviceTier)}）`}
+              />
+            </div>
+
+            <div className="ch-form-row-3">
+              <label className="ch-field">
+                <span className="ch-field-label">时长上限（秒）</span>
+                <input className="ch-input ch-input-mono" type="number" min={1} max={86400} value={maxDuration}
+                  onChange={e => setMaxDuration(Number(e.target.value))} required />
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">输出 Token 上限（≤ {maxOutputLimit.toLocaleString()}）</span>
+                <input className="ch-input ch-input-mono" type="number" min={1} max={maxOutputLimit} value={maxTokens}
+                  onChange={e => setMaxTokens(Number(e.target.value))} required />
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">单次预留上限（{currency}）</span>
+                <input className="ch-input ch-input-mono" value={perRequestCost}
+                  onChange={e => setPerRequestCost(e.target.value)} required />
+              </label>
+            </div>
+
+            {currencyMismatch && (
+              <Callout tone="warn">
+                所选模型计价币种（{selectedModel?.pricing.currency}）与当前 Task 预算币种（{currency}）不一致，请改选同币种、免费或未定价模型。
+              </Callout>
+            )}
+          </>
+        )}
 
         <label className="ch-field">
           <span className="ch-field-label">审查 / 验证补充关注点（可选）</span>
@@ -393,7 +630,13 @@ export function AgentSpecialistAndRework({
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
           <ActionButton type="submit" variant="primary" disabled={launching || !canLaunchSpecialist} disabledReason={launchDisabledReason}>
             <IconPlay size={12} />
-            <span>{launching ? "提交中…" : role === "reviewer" ? "启动只读审查 Run" : "启动受控验证 Run"}</span>
+            <span>
+              {launching
+                ? "提交中…"
+                : isContinuing
+                  ? `续接${ROLE_LABELS[role]} Session`
+                  : role === "reviewer" ? "启动只读审查 Run" : "启动受控验证 Run"}
+            </span>
           </ActionButton>
         </div>
       </form>

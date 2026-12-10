@@ -70,8 +70,11 @@ def closeout(ledger, registration, operation_id, resource_config):
         if (len(lineage) != 1 or lineage[0][0] != binding.installation_id
                 or registration.installation_id != binding.installation_id or registration.target_id != binding.target_id):
             raise RemoteError("remote_original_target_mismatch")
-        if (plan.expected_state != EnvironmentState(environment_revision=0)
+        if (plan.expected_state.unregistered_resources
                 or plan.expected_state_digest != delivery_digest(plan.expected_state)):
+            raise RemoteError("remote_closeout_scope_invalid")
+        is_first_install = plan.expected_state.environment_revision == 0
+        if is_first_install and plan.expected_state != EnvironmentState(environment_revision=0):
             raise RemoteError("remote_closeout_scope_invalid")
         fence = {"operation_id": operation_id, "plan_digest": deployment.plan_digest,
             "binding_id": binding.binding_id, "target_id": binding.target_id, "installation_id": binding.installation_id,
@@ -89,8 +92,12 @@ def closeout(ledger, registration, operation_id, resource_config):
                 if current["status"] != "active":
                     raise RemoteError("remote_closeout_scope_invalid")
                 baseline = ledger.db.execute("SELECT value FROM environments WHERE binding=?", (binding.binding_id,)).fetchone()
-                if baseline is not None and EnvironmentState.model_validate_json(baseline[0]) != plan.expected_state:
-                    raise RemoteError("remote_closeout_scope_invalid")
+                if is_first_install:
+                    if baseline is not None and EnvironmentState.model_validate_json(baseline[0]) != plan.expected_state:
+                        raise RemoteError("remote_closeout_scope_invalid")
+                else:
+                    if baseline is None or EnvironmentState.model_validate_json(baseline[0]) != plan.expected_state:
+                        raise RemoteError("remote_closeout_scope_invalid")
                 _facts(ledger.db, deployment)
                 ledger.db.execute("UPDATE grants SET closed=1 WHERE operation=?", (operation_id,))
                 facts = _facts(ledger.db, deployment)
@@ -109,11 +116,24 @@ def closeout(ledger, registration, operation_id, resource_config):
             unit = config.pop("closeout_daemon_unit")
             unrelated_socket = config.pop("closeout_unrelated_docker_socket", None)
             resources = Resources(None, **config)
-            physical = closeout_facts.collect(
-                ledger, resources, docker_root, unit, plan.configuration.resources.disk_bytes, unrelated_socket)
+            if is_first_install:
+                physical = closeout_facts.collect(
+                    ledger, resources, docker_root, unit, plan.configuration.resources.disk_bytes, unrelated_socket)
+            else:
+                # Non-first pre-runtime closeout retains the previously running baseline untouched.
+                physical = {
+                    "mode": "non_first_pre_runtime_closeout",
+                    "retained_environment_revision": plan.expected_state.environment_revision,
+                    "retained_release_id": plan.expected_state.release_id,
+                    "retained_config_revision_id": plan.expected_state.config_revision_id,
+                    "docker_root": docker_root,
+                    "daemon_unit": unit,
+                    "disk_bytes": plan.configuration.resources.disk_bytes,
+                }
         except (KeyError, TypeError, OSError, ValueError):
             raise RemoteError("remote_closeout_physical_evidence_unavailable") from None
-        receipt = RemoteCloseoutReceipt(**fence, environment_revision=1, fence_digest=fence_digest,
+        next_revision = plan.expected_state.environment_revision + 1
+        receipt = RemoteCloseoutReceipt(**fence, environment_revision=next_revision, fence_digest=fence_digest,
             ledger_facts_digest=delivery_digest(facts), physical_evidence_digest=delivery_digest(physical),
             closed_grant_ids=tuple(row["id"] for row in facts["grants"]),
             started_step_ids=tuple(row["step"] for row in facts["steps"]),
@@ -121,7 +141,8 @@ def closeout(ledger, registration, operation_id, resource_config):
         with ledger.transaction():
             ledger.db.execute("UPDATE closeouts SET physical_evidence=?,receipt=? WHERE operation=?",
                 (json.dumps(physical, sort_keys=True, separators=(",", ":")), receipt.model_dump_json(), operation_id))
-            state = EnvironmentState(environment_revision=receipt.environment_revision)
+            state = (EnvironmentState(environment_revision=receipt.environment_revision) if is_first_install
+                     else plan.expected_state.model_copy(update={"environment_revision": receipt.environment_revision}))
             ledger.db.execute("INSERT INTO environments(binding,value) VALUES (?,?) "
                 "ON CONFLICT(binding) DO UPDATE SET value=excluded.value", (binding.binding_id, state.model_dump_json()))
             ledger.db.execute("UPDATE operations SET status='closed_retained' WHERE id=?", (operation_id,))

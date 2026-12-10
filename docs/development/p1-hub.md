@@ -6,14 +6,27 @@ s2413 是临时同机开发组合。其快照记录采集时的系统状态，�
 
 ## 1. 环境与配置
 
-本仓库的本机工程运行在 WSL `Ubuntu-24.04`，路径为 `/mnt/e/Project/CloudHelm`。解释器固定 Python `3.12.13`，依赖通过根目录 `uv.lock` 管理；PostgreSQL 固定 `16.13`，DBOS 固定 `3.2.0`。
+本仓库的本机工程运行在 WSL `Ubuntu-24.04`，路径为 `/mnt/e/Project/CloudHelm`。解释器固定 Python `3.12.13`，依赖通过根目录 `uv.lock` 管理；PostgreSQL 支持主版本 `16`（`>= 16.13`，拒绝跨主版本或降级），DBOS 固定 `3.2.0`。默认运行态状态根路径由 `modules/platform_paths.py` 动态解析（优先 `CLOUDHELM_STATE_ROOT` / `XDG_STATE_HOME` / 服务用户 `~/.local/state/cloudhelm`），不再硬编码 `/home/cloudhelm` 或 UID `1000`。
 
-先在当前 WSL shell 定义 uv 路径，本文后续命令统一使用 `$UV`。另开终端运行 API 或 worker 时也要执行该定义。
+可直接复制根目录 [`.env.example`](../../.env.example) 为本机私有 `.env`（不入库）并使用一键运行栈工具按档位启停（`L1` 最小控制面、`L2` 全栈开发、`L3` 含 HTTPS 远端执行通道）：
+
+```bash
+cd /mnt/e/Project/CloudHelm
+./scripts/cloudhelm.sh doctor
+./scripts/cloudhelm.sh up
+./scripts/cloudhelm.sh bootstrap-demo   # 幂等创建演示用户/项目并自动补授 developer 角色，生成 Desktop 凭据文件
+./scripts/cloudhelm.sh status
+./scripts/cloudhelm.sh down --stop-db
+```
+
+运行态 PostgreSQL 持久化编排模板位于 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)；凭据、加密主密钥与动态 SAN TLS 证书均物化于 Linux `0700`/`0600` 私有目录。
+
+手动分终端运行时先定义 `$UV`：
 
 ```bash
 cd /mnt/e/Project/CloudHelm
 export LANG=C.UTF-8 PYTHONUTF8=1
-export UV=/home/cloudhelm/.local/bin/uv
+export UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
 $UV sync --locked
 ```
 
@@ -23,7 +36,7 @@ $UV sync --locked
 |---|---|---|
 |受控迁移、用户与项目引导|`CLOUDHELM_MIGRATOR_DATABASE_URL_FILE`|`cloudhelm_migrator` / 4|
 |API|`CLOUDHELM_API_DATABASE_URL_FILE`|`cloudhelm_api` / 6，覆盖最多两个 API 的普通/控制池|
-|单 worker|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 10，包含业务池、系统池和额外监听连接|
+|单 worker + Remote 通道|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 16（兼容旧库 10，覆盖业务池、DBOS 系统池、监听与独立 remote_http control 池）|
 
 配置文件置于 Linux 受限目录，使用所有者专用权限，不放入仓库、工作区、日志或普通客户端缓存。文档命令只引用路径，不打印连接 URL、认证材料或摘要。Runner/Remote Agent 不取得这些 Hub 凭据。
 
@@ -36,9 +49,13 @@ $UV sync --locked
 ```bash
 $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
+# 已有 ready 安装在停止全部 worker 后执行受控线性升级（持维护锁、拒绝活跃 worker、升 Alembic 并重授最小权限）：
+$UV run --locked python -m database.manage upgrade
 ```
 
-新库的业务迁移目标是 `0024_p2_model_configs`。`0022_d01_live_reservations` 为仍占用宿主资源的预留建立部分索引，`0023` 增加独立 Runner 的通道凭据、构建交接和反查留存三张表，`0024` 增加全局与项目级自定义模型配置修订、默认指针、命令幂等及加密密钥版本表。初始化先登记安装和原操作身份，再按顺序执行业务迁移和 DBOS 初始化。工作流应用版本 `cloudhelm-hub/0.7.0` 与软件版本分别管理。[迁移 0022](../../database/migrations/versions/0022_d01_live_reservations.py) · [迁移 0023](../../database/migrations/versions/0023_d04_runner_channel.py) · [迁移 0024](../../database/migrations/versions/0024_p2_model_configs.py) · [软件版本](../../pyproject.toml)
+Hub API 暴露只读底座健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r9`），以无副作用非阻塞 `fcntl.flock` 探活 Worker 进程锁并汇总数据库基线、ResourceHost 连通性与远端目标心跳；启动配置或数据库就绪失败时，服务以退出码 2 精确输出脱敏安全码 JSON（如 `database_credential_source_required`）供排障。
+
+新库的业务迁移目标是 `0027_delivery_executor_reconcile`。[0026](../../database/migrations/versions/0026_git_source_imports.py) 保留参照源码记录并增加 HTTPS Git 请求绑定及确认失败后的重提；[0027](../../database/migrations/versions/0027_delivery_executor_reconcile.py) 增加远端目标换代门禁及完成回执。初始化先登记安装和原操作身份，再按顺序执行业务迁移和 DBOS 初始化。工作流应用版本 `cloudhelm-hub/0.7.0` 与[软件版本](../../pyproject.toml)分别管理；旧版业务修订保留在[迁移目录](../../database/migrations/versions/)。
 
 若启用在线加密保存自定义模型 API Key，须在 API 与 worker 环境中共同配置 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（指向当前服务用户私有的 `0600` 文件，32～4096 字节）；`cloudhelm_api` 仅具密文表写入与非密文元数据读取权限，解密只在 `cloudhelm_worker` 真实出站时执行。
 
@@ -91,12 +108,13 @@ API socket 的父目录为 `0700`，socket 为 `0600`，程序检查 Linux 原�
 
 worker 成功启动后输出带 UTC 时间的 `ready`。同一安装身份在受控本机账户下只允许一个 worker；第二实例拒绝，不通过删除锁或等待超时抢占。SIGTERM/SIGINT 提交停止请求后须等待 OS 进程实际退出；`--shutdown-grace-seconds` 只限定 SDK 收束等待。详细边界见 [worker 说明](../../services/hub-worker/README.md)。
 
-管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r4`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。r4 移除 AgentRun 的请求次数策略字段；Desktop 与 Hub 成套更新。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
+管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r9`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。Desktop 与 Hub 成套更新；Agent 统计实际请求数并通过有限 SSE 提供脱敏实时展示流。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
 
 |用途|入口|
 |---|---|
 |当前会话、项目读取|`GET /api/auth/me`、`GET /api/projects`、`GET /api/projects/{project_id}`|
 |项目名称、角色|`PATCH /api/projects/{project_id}`；`GET/POST /api/projects/{project_id}/role-bindings`；`POST /api/projects/{project_id}/role-bindings/revoke`|
+|项目源码导入|`POST /api/projects/{project_id}/source-imports`（内置参照）或 `POST /api/projects/{project_id}/git-source-imports`（无凭据 HTTPS）；`GET /api/projects/{project_id}/source-imports` 查询|
 |Task 创建、当前状态|`POST /api/projects/{project_id}/tasks`；`GET /api/tasks/{task_id}`|
 |Task 控制|`POST /api/tasks/{task_id}/start`、`/complete`、`/cancel`、`/reconcile`|
 |工作项接受|`POST /api/tasks/{task_id}/work-items/accept`，见[正式验收与工作项接受](p2-verification.md#查询与选择)|
@@ -105,6 +123,8 @@ worker 成功启动后输出带 UTC 时间的 `ready`。同一安装身份在受
 |进程存活|`GET /health/live`|
 
 准确字段和响应见 [HTTP 快照](../../packages/contracts/p1/hub-openapi.json)及[契约说明](../../packages/contracts/p1/README.md)。项目管理和 Task 新转换检查预期版本；完成还检查控制/输入有效性修订。`202` 只表示可靠接收，查询接口给出当前业务状态，幂等回执仍保存原时点响应。
+
+Git 导入使用无需认证的 HTTPS 仓库 URL，不接受内嵌凭据、查询参数、片段或宿主路径。Worker 完成 Git 拉取及证据核对后登记源码；仅确认拉取结束且未发布源码时，查询状态为 `failed` 并返回固定原因。使用原 `Idempotency-Key` 重投可取回同一受理回执并按原操作查询；项目尚未登记源码时，用当前项目修订、新键和更正后的 URL 或引用重提。结果仍待核对时，先核对原操作。
 
 Task 声明引用必须已由受控内部来源登记。普通 HTTP 不接受完整完成事实、人测通过或执行器停止证明。初始工作流只执行当前门禁与有界推进，尚未提供的构建或 Agent 能力会记录具体阻断；缺最终候选/验收或存在未知写操作时，完成继续拒绝。
 

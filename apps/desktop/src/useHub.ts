@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { codeOf, HubError, objectPath, read, request, sessionChanged, submitSecret as apiSubmitSecret, taskPath } from "./api";
-import type { CommandReceipt, CommandRejection, Connected, Connection, HubRequest, Identity, PendingCommand, Project, Reply, Snapshot, SyncEvent, SyncNotice, Task } from "./types";
+import { codeOf, HubError, objectPath, postRead as apiPostRead, read, request, sessionChanged, submitSecret as apiSubmitSecret, taskPath } from "./api";
+import type { CommandReceipt, CommandRejection, Connected, Connection, HubRequest, Identity, PendingCommand, Project, Reply, Snapshot, StackHealthView, SyncEvent, SyncNotice, Task } from "./types";
 
 import { ACTION_META } from "./lib/status";
 
@@ -33,6 +33,7 @@ export function useHub() {
   const [displayedRejection, setDisplayedRejection] = useState<DisplayedRejection | null>(null);
   const [receiptHistory, setReceiptHistory] = useState<ReceiptEntry[]>([]);
   const [pending, setPending] = useState<PendingCommand[]>([]);
+  const [stackHealth, setStackHealth] = useState<StackHealthView | null>(null);
   const [busy, setBusy] = useState(false);
   const [renderedGeneration, setRenderedGeneration] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
@@ -62,13 +63,14 @@ export function useHub() {
     clearTimeout(timer.current);
     scope.current = null;
     snapshotReady.current = false;
+    void invoke("hub_unsubscribe_agent_run").catch(() => {});
     closePreviews();
     setSnapshot(null); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
   };
   const denied = (reason: unknown) => {
     if (reason instanceof HubError && [401, 403].includes(reason.status)) {
       ++epoch.current; active.current = null; running.current = false; setRenderedGeneration(null);
-      clearScope(); setBusy(false); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setConnection("revoked");
+      clearScope(); setBusy(false); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setStackHealth(null); setConnection("revoked");
       return true;
     }
     return false;
@@ -270,6 +272,37 @@ export function useHub() {
     });
   }, [displayedRejection]);
 
+  const refreshStackHealth = async (generation = renderedGeneration) => {
+    const expected = epoch.current;
+    if (!generation || !matches(generation, expected)) return null;
+    try {
+      const value = await read<StackHealthView>(generation, "/api/health/stack");
+      if (!matches(generation, expected)) return null;
+      setStackHealth(value);
+      return value;
+    } catch (reason) {
+      if (matches(generation, expected)) denied(reason);
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    if (!renderedGeneration || !identity) return;
+    const id = setInterval(() => { void refreshStackHealth(renderedGeneration); }, 30_000);
+    return () => clearInterval(id);
+  }, [renderedGeneration, identity]);
+
+  const reloadProjects = async (selectId?: string, generation = renderedGeneration) => {
+    const expected = epoch.current;
+    if (!generation || !matches(generation, expected)) return;
+    const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects?limit=50");
+    if (!matches(generation, expected)) return;
+    setProjects(page.items);
+    setProjectsNextCursor(page.next_cursor);
+    if (selectId) selectProject(selectId, generation);
+    else if (!project.current && page.items[0]) selectProject(page.items[0].project_id, generation);
+  };
+
   const selectProject = (id: string, generation = renderedGeneration) => {
     if (!id || !generation || generation !== active.current) return;
     if (id !== project.current) {
@@ -282,7 +315,7 @@ export function useHub() {
     const expected = ++epoch.current;
     active.current = null; running.current = false; setRenderedGeneration(null);
     project.current = ""; clearScope();
-    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setError(""); setConnection("connecting");
+    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setStackHealth(null); setError(""); setConnection("connecting");
     try {
       const generation = await transition(false);
       if (epoch.current !== expected) return;
@@ -292,6 +325,7 @@ export function useHub() {
       setRenderedGeneration(generation);
       setIdentity(connected.identity);
       await loadPending(generation, expected);
+      void refreshStackHealth(generation);
       const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects?limit=50");
       if (!matches(generation, expected)) return;
       setProjects(page.items);
@@ -329,7 +363,7 @@ export function useHub() {
     const expected = ++epoch.current;
     active.current = null; running.current = false; setRenderedGeneration(null); project.current = "";
     clearScope();
-    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setConnection("disconnected");
+    setBusy(false); setIdentity(null); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setStackHealth(null); setConnection("disconnected");
     try { await transition(forget); }
     catch (reason) { if (epoch.current === expected) setError(codeOf(reason)); }
   };
@@ -454,6 +488,19 @@ export function useHub() {
     }
     return execute({ method: "POST", route, body, idempotency_key: crypto.randomUUID() });
   };
+  const postRead = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
+    const generation = renderedGeneration;
+    const expected = epoch.current;
+    if (!generation || !matches(generation, expected)) throw new HubError("session_changed");
+    try {
+      const value = await apiPostRead<T>(generation, route, body);
+      if (!matches(generation, expected)) throw new HubError("session_changed");
+      return value;
+    } catch (reason) {
+      if (matches(generation, expected) && !sessionChanged(reason)) denied(reason);
+      throw reason;
+    }
+  };
   const submitSecret = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
     const generation = renderedGeneration;
     const expected = epoch.current;
@@ -484,9 +531,10 @@ export function useHub() {
     }
     return undefined;
   };
-  return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, snapshot, tasks, connection, error, events, previewRevision,
+  return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, reloadProjects, snapshot, tasks, connection, error, events, previewRevision,
+    stackHealth, refreshStackHealth,
     receipt: displayedReceipt?.receipt ?? null, receiptHistory, pending, busy,
-    connect, disconnect, selectProject, refresh, query, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
+    connect, disconnect, selectProject, refresh, query, postRead, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
     clearError: () => setError(""),
     retry: (original: PendingCommand) => {
       if (!busy && connection === "live") void execute(original, true, original.generation);

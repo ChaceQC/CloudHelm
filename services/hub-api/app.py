@@ -1,14 +1,19 @@
 """Static API factory. Only lifespan acquires runtime resources."""
 
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 
 from database.settings import DatabaseSettings
+from modules.identity.actors import AuthenticatedActor
 from modules.workflow.version import APPLICATION_VERSION
 from modules.workspaces.preview_timing import PreviewClock, PreviewClockSupport
+from packages.contracts.p1.stack_health import StackHealthView
+from .auth import control_actor, get_runtime
 from .contracts import API_SCHEMA_REVISION, ApiErrorResponse, Liveness
+from .stack_health import read_stack_health
 from .errors import install_error_handlers
 from .middleware import SafeHttpBoundary
 from .routes_identity import router as identity_router
@@ -25,14 +30,19 @@ from .routes_integration import router as integration_router
 from .routes_previews import router as previews_router
 from .preview_proxy import PreviewProxy
 from .preview_page import ManagementHostBoundary, router as preview_page_router
-from .runtime import start_runtime
+from .runtime import ApiStartupError, start_runtime
 
 
 def create_app(settings: DatabaseSettings | None = None, *,
                preview_clock_support: PreviewClockSupport | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        runtime = await run_in_threadpool(start_runtime, settings, preview_clock=PreviewClock(preview_clock_support))
+        app.state.startup_error_code = None
+        try:
+            runtime = await run_in_threadpool(start_runtime, settings, preview_clock=PreviewClock(preview_clock_support))
+        except ApiStartupError as error:
+            app.state.startup_error_code = str(error)
+            raise
         app.state.runtime = runtime
         try:
             yield
@@ -69,6 +79,10 @@ def create_app(settings: DatabaseSettings | None = None, *,
     @app.get("/health/live", response_model=Liveness, tags=["health"])
     def liveness():
         return Liveness()
+
+    @app.get("/api/health/stack", response_model=StackHealthView, tags=["health"], name="health.stack")
+    def stack_health(request: Request, actor: Annotated[AuthenticatedActor, Depends(control_actor)]):
+        return read_stack_health(get_runtime(request), actor)
 
     original_openapi = app.openapi
 

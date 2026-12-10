@@ -113,3 +113,21 @@ class DependencyImpactResult(Contract):
     producer_ref: EngineeringRef
     change_ref: EngineeringRef
     reason: Identifier
+
+
+class VerificationSummaryItem(Contract):
+    report_id: Identifier
+    candidate_id: Identifier
+    round_id: Identifier
+    result: Literal["passed", "failed", "inconclusive", "not_run"]
+    applicability: Literal["valid", "needs_review"]
+    usable: bool
+    reason_code: Identifier
+    evidence_ref: EngineeringRef
+    passed_count: int = Field(ge=0, strict=True)
+    failed_count: int = Field(ge=0, strict=True)
+    observed_at: UtcTimestamp
+
+
+class VerificationListView(Contract):
+    items: tuple[VerificationSummaryItem, ...] = Field(default=(), max_length=128)

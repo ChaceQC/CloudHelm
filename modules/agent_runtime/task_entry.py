@@ -50,9 +50,10 @@ from .work_item_capabilities import project_work_item_capabilities_in_uow, requi
 
 class TaskAgentApplication:
     def __init__(self, engine, control_engine, client, *, diff_reader=None,
-                 engineering_registration=None, preview_installation=None):
+                 descriptor_reader=None, engineering_registration=None, preview_installation=None):
         self.engine, self.control_engine, self.client = engine, control_engine, client
         self.diff_reader = diff_reader
+        self.descriptor_reader = descriptor_reader
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
 
     def start(self, actor, task_id, request, *, idempotency_key, named_trial=False):
@@ -98,7 +99,9 @@ class TaskAgentApplication:
     def cancel_run(self, actor, task_id, run_id, request, *, idempotency_key):
         from .specialist_entry import cancel_agent_run
 
-        return cancel_agent_run(self.engine, actor, task_id, run_id, request, idempotency_key=idempotency_key)
+        return cancel_agent_run(
+            self.engine, self.client, actor, task_id, run_id, request, idempotency_key=idempotency_key,
+        )
 
     def start_review(self, actor, task_id, request, *, idempotency_key):
         from .specialist_entry import start_specialist_run
@@ -116,15 +119,44 @@ class TaskAgentApplication:
             role="verifier", idempotency_key=idempotency_key,
         )
 
+    def _load_work_item_descriptors(self, actor, task_id, work_item_id: str | None = None):
+        if self.descriptor_reader is None:
+            return {}
+        specs = {}
+        with UnitOfWork(self.control_engine) as uow:
+            lock_task_access(uow, actor, task_id, "resource.read")
+            stmt = select(workspaces.c.work_item_id, workspaces.c.workspace_id).where(
+                workspaces.c.task_id == task_id,
+                workspaces.c.materialization_operation_id.is_not(None),
+            )
+            if work_item_id is not None:
+                stmt = stmt.where(workspaces.c.work_item_id == work_item_id)
+            for row in uow.connection.execute(stmt.limit(32)).mappings():
+                try:
+                    specs[row["work_item_id"]] = workspace_read_spec_in_uow(uow, actor, row["workspace_id"])
+                except TaskBoundaryError:
+                    continue
+        descriptors = {}
+        for item_id, spec in specs.items():
+            try:
+                loaded = self.descriptor_reader(spec)
+            except Exception:
+                loaded = None
+            if loaded is not None:
+                descriptors[item_id] = loaded
+        return descriptors
+
     def summary(self, actor, task_id):
         validate_actor(actor)
+        descriptors = self._load_work_item_descriptors(actor, task_id)
         with UnitOfWork(self.control_engine) as uow:
             task, access = lock_task_access(uow, actor, task_id, "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
             return query_agent_summary_in_uow(uow, actor, task,
                 authorization_revision=access.envelope.permission_revision,
                 engineering_registration=self.engineering_registration,
-                preview_installation=self.preview_installation)
+                preview_installation=self.preview_installation,
+                descriptors=descriptors)
 
     def run_detail(self, actor, task_id, run_id):
         validate_actor(actor)
@@ -133,8 +165,14 @@ class TaskAgentApplication:
             authorize_current(uow, actor, task_resource(task), "operation.query")
             return query_agent_run_in_uow(uow, task, run_id)
 
+    def stream_batch(self, actor, task_id, run_id, *, after: int):
+        from .stream_store import read_run_stream_batch
+
+        return read_run_stream_batch(self.control_engine, actor, task_id, run_id, after=after)
+
     def capabilities(self, actor, task_id, work_item_id):
         validate_actor(actor)
+        descriptors = self._load_work_item_descriptors(actor, task_id, work_item_id=work_item_id)
         with UnitOfWork(self.control_engine) as uow:
             task, authorization = lock_task_access(uow, actor, task_id, "resource.read")
             item = uow.connection.execute(select(work_items).where(
@@ -144,7 +182,8 @@ class TaskAgentApplication:
                 raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
             return project_work_item_capabilities_in_uow(uow, actor, task, item,
                 authorization_revision=authorization.envelope.permission_revision,
-                engineering_registration=self.engineering_registration, preview_installation=self.preview_installation)
+                engineering_registration=self.engineering_registration, preview_installation=self.preview_installation,
+                descriptors=descriptors)
 
     def diff(self, actor, task_id, work_item_id):
         validate_actor(actor)

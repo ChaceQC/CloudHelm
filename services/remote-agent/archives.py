@@ -1,16 +1,25 @@
 """Verify real OCI bytes, measure unpacked layers, then load the registered identity mode."""
 
 import gzip
+import hashlib
 import io
 import json
 import os
+import stat
 import tarfile
 import time
+import zlib
+from contextlib import ExitStack, contextmanager
 
-from modules.artifacts.oci_archive import inspect_oci_archive
-from packages.contracts.p1.build_artifacts import ArtifactLimits, artifact_content_ref
-from . import deadline
+from modules.artifacts.errors import ArtifactContentError
+from packages.contracts.p1.build_artifacts import OCI_LAYER_GZIP
+from . import archive_receipts, deadline
+from .channel import RemoteChannelError
 from .ledger import RemoteError
+
+
+_TRANSFER_DELAYS = (0, 0.1, 0.2)
+_UNUSABLE_ARCHIVE = (OSError, EOFError, ArtifactContentError, RemoteError, tarfile.TarError, zlib.error)
 
 
 def _member(archive, name, size, stream):
@@ -19,98 +28,219 @@ def _member(archive, name, size, stream):
     archive.addfile(entry, stream)
 
 
+@contextmanager
 def _layer(archive, descriptor):
-    raw = archive.extractfile("blobs/sha256/" + descriptor["digest"][7:])
-    return gzip.GzipFile(fileobj=raw) if descriptor["mediaType"].endswith("+gzip") else raw
+    with archive.extractfile("blobs/sha256/" + descriptor.digest[7:]) as raw:
+        if descriptor.media_type == OCI_LAYER_GZIP:
+            with gzip.GzipFile(fileobj=raw) as layer:
+                yield layer
+        else:
+            yield raw
 
 
-def prepare_bounded(channel, docker, deployment, directory, *, resources, max_runtime_seconds):
-    end = time.monotonic() + max_runtime_seconds
+def prepare_bounded(channel, docker, deployment, directory, *, resources, work_deadline, previous_completion):
     request = {"deployment": deployment.model_dump(mode="json"), "directory": str(directory),
+        "work_deadline": work_deadline, "previous_completion": previous_completion,
         "channel": channel.transfer_configuration(),
         "docker": {"directory": str(docker.directory), "endpoint": docker.endpoint},
         "resources": {"mount_root": str(resources.mount), "cgroup_path": str(resources.group),
             "cgroup_parent": resources.parent, "daemon_pid_file": str(resources.daemon_pid_file)}}
-    facts = deadline.run(end, request)
-    if time.monotonic() >= end:
+    facts = deadline.run(work_deadline, request)
+    if time.monotonic() >= work_deadline:
         raise RemoteError("remote_archive_deadline_exceeded")
     if facts != {item.role: item.archive_digest for item in deployment.manifest.artifacts}:
         raise RemoteError("remote_archive_supervisor_unresolved")
     return facts
 
 
-def prepare(channel, docker, deployment, directory, *, check_resources):
+def _try_reuse_local_image(docker, expected, tag, layers):
+    try:
+        if not archive_receipts.matches_image(docker, expected, expected, layers):
+            return False
+    except RemoteError:
+        return False
+    docker.command("image", "tag", expected, tag, supervised=True)
+    if not archive_receipts.matches_image(docker, tag, expected, layers):
+        raise RemoteError("remote_loaded_image_identity_mismatch")
+    return True
+
+
+def _publish_archive(directory_fd, name):
+    os.replace(name + ".part", name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    os.fsync(directory_fd)
+
+
+def _download_with_resume(channel, operation, artifact, directory_fd, *, check_resources, work_deadline, budget):
+    name = artifact.storage_id + ".tar"
+    part = name + ".part"
+    descriptor = os.open(part, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory_fd)
+    with os.fdopen(descriptor, "r+b") as output:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise RemoteError("remote_archive_file_not_private")
+        if info.st_size >= artifact.archive_bytes:
+            output.truncate(0)
+        for attempt, delay in enumerate(_TRANSFER_DELAYS):
+            offset = os.fstat(descriptor).st_size
+            if offset == artifact.archive_bytes:
+                break
+            if delay:
+                if time.monotonic() + delay >= work_deadline:
+                    raise RemoteError("remote_archive_deadline_exceeded")
+                time.sleep(delay)
+            if check_resources()["available_bytes"] < artifact.archive_bytes - offset:
+                raise RemoteError("remote_archive_space_insufficient")
+            output.seek(offset)
+            try:
+                channel.download(operation, artifact, output, resume_offset=offset, work_deadline=work_deadline)
+            except RemoteChannelError as error:
+                if error.code != "remote_archive_transfer_unknown" or attempt == len(_TRANSFER_DELAYS) - 1:
+                    raise
+                continue
+            finally:
+                # Retry only from bytes confirmed on disk, even when transport raises.
+                output.flush()
+                os.fsync(descriptor)
+            break
+        evidence = _verified_archive(output, artifact, budget)
+    _publish_archive(directory_fd, name)
+    return evidence
+
+
+def _copy_previous_archive(previous_fd, directory_fd, artifact, budget):
+    name = artifact.storage_id + ".tar"
+    part = name + ".part"
+    created = False
+    try:
+        with archive_receipts.private_file(previous_fd, name, artifact.archive_bytes) as source:
+            descriptor = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+            created = True
+            with os.fdopen(descriptor, "w+b") as output:
+                remaining = artifact.archive_bytes
+                while remaining:
+                    block = source.read(min(65536, remaining))
+                    if not block:
+                        raise RemoteError("remote_archive_content_mismatch")
+                    output.write(block)
+                    remaining -= len(block)
+                output.flush()
+                evidence = _verified_archive(output, artifact, budget)
+                os.fsync(descriptor)
+    except _UNUSABLE_ARCHIVE:
+        if created:
+            os.unlink(part, dir_fd=directory_fd)
+        return None
+    _publish_archive(directory_fd, name)
+    return evidence
+
+
+def _verified_archive(stream, artifact, budget):
+    descriptors, layers = archive_receipts.verify_archive(stream, artifact)
+    return descriptors, layers, _measure_layers(stream, descriptors, layers, budget)
+
+
+def _measure_layers(stream, descriptors, layers, budget):
+    sizes, total = [], 0
+    stream.seek(0)
+    with tarfile.open(fileobj=stream, mode="r:") as archive:
+        for descriptor, expected in zip(descriptors, layers):
+            size = descriptor.size_bytes
+            if descriptor.media_type == OCI_LAYER_GZIP:
+                size, digest = 0, hashlib.sha256()
+                with _layer(archive, descriptor) as source:
+                    while block := source.read(65536):
+                        size += len(block)
+                        if total + size > budget:
+                            raise RemoteError("remote_unpack_bound_exceeded")
+                        digest.update(block)
+                if "sha256:" + digest.hexdigest() != expected:
+                    raise RemoteError("remote_archive_content_mismatch")
+            total += size
+            if total > budget:
+                raise RemoteError("remote_unpack_bound_exceeded")
+            sizes.append(size)
+    return sizes
+
+
+def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *, check_resources, work_deadline, budget):
+    name = artifact.storage_id + ".tar"
+    try:
+        with archive_receipts.private_file(directory_fd, name, artifact.archive_bytes) as stream:
+            return _verified_archive(stream, artifact, budget), True
+    except _UNUSABLE_ARCHIVE:
+        pass
+    if previous_fd is not None and check_resources()["available_bytes"] >= artifact.archive_bytes:
+        evidence = _copy_previous_archive(previous_fd, directory_fd, artifact, budget)
+        if evidence is not None:
+            return evidence, True
+    return _download_with_resume(channel, operation, artifact, directory_fd,
+        check_resources=check_resources, work_deadline=work_deadline, budget=budget), False
+
+
+def prepare(channel, docker, deployment, directory, *, check_resources, work_deadline, previous_completion=None):
     artifacts = deployment.manifest.artifacts
     budget = deployment.plan.configuration.resources.disk_bytes
-    paths, unpacked = {}, {}
-    for artifact in artifacts:
-        limits = check_resources()
-        if limits["available_bytes"] < artifact.archive_bytes:
-            raise RemoteError("remote_archive_space_insufficient")
-        path = directory / (artifact.storage_id + ".tar")
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, "wb") as output:
-            channel.download(deployment.operation_id, artifact, output)
-            output.flush()
-            os.fsync(output.fileno())
-        with path.open("rb") as stream:
-            receipt = inspect_oci_archive(stream, ArtifactLimits())
-            if (receipt.storage_id != artifact.storage_id or receipt.archive_digest != artifact.archive_digest
-                    or receipt.archive_bytes != artifact.archive_bytes or receipt.platform != artifact.platform
-                    or receipt.manifest.digest != artifact.manifest_digest or receipt.config.digest != artifact.config_digest
-                    or receipt.image_id != artifact.image_id or artifact_content_ref(receipt) != artifact.content_ref):
-                raise RemoteError("remote_archive_content_mismatch")
-        sizes = []
-        with tarfile.open(path, "r:") as archive:
-            manifest = json.load(archive.extractfile("blobs/sha256/" + artifact.manifest_digest[7:]))
-            for layer in manifest["layers"]:
-                size = 0
-                with _layer(archive, layer) as stream:
-                    while chunk := stream.read(65536):
-                        size += len(chunk)
-                        if size + sum(sizes) + sum(unpacked.values()) > budget:
-                            raise RemoteError("remote_unpack_bound_exceeded")
-                sizes.append(size)
-        paths[artifact.role], unpacked[artifact.role] = (path, manifest, sizes), sum(sizes)
-    required = sum(unpacked.values()) + max(unpacked.values()) + sum(item.archive_bytes for item in artifacts)
-    if required > check_resources()["available_bytes"]:
-        raise RemoteError("remote_load_coexistence_space_insufficient")
-    for artifact in artifacts:
-        check_resources()
-        path, manifest, sizes = paths[artifact.role]
-        tag = deployment.plan.step_inputs["artifact_prepare"]["local_tags"][artifact.role]
-        if deployment.plan.docker_identity_kind == "oci_manifest":
-            with path.open("rb") as stream:
-                docker.command("image", "load", "--quiet", stdin=stream, timeout=120, supervised=True)
-            expected = artifact.manifest_digest
-            docker.command("image", "tag", expected, tag, supervised=True)
-        else:
-            expected = artifact.config_digest
-            _load_classic(docker, directory, artifact, path, manifest, sizes, tag)
-        actual = json.loads(docker.command("image", "inspect", tag, supervised=True))
-        with tarfile.open(path, "r:") as archive:
-            configuration = json.load(archive.extractfile("blobs/sha256/" + artifact.config_digest[7:]))
-        if (len(actual) != 1 or actual[0]["Id"] != expected
-                or actual[0].get("Os") != "linux" or actual[0].get("Architecture") != "amd64"
-                or actual[0].get("RootFS", {}).get("Layers") != configuration["rootfs"]["diff_ids"]):
-            raise RemoteError("remote_loaded_image_identity_mismatch")
+    local_tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
+    manifest_identity = deployment.plan.docker_identity_kind == "oci_manifest"
+    pending, unpacked = [], []
+    operation = deployment.operation_id
+    with archive_receipts.operation_directory(operation, directory) as directory_fd, ExitStack() as stack:
+        previous_fd = None
+        if previous_completion is not None:
+            previous_operation = previous_completion["operation_id"]
+            try:
+                previous_fd = stack.enter_context(archive_receipts.operation_directory(
+                    previous_operation, directory.parent / previous_operation))
+                archive_receipts.verify_receipt(previous_fd, previous_completion)
+            except (OSError, ArtifactContentError, RemoteError):
+                previous_fd = None
+        for artifact in artifacts:
+            matches_previous = previous_fd is not None and (
+                previous_completion["archives"].get(artifact.role) == artifact.archive_digest)
+            (descriptors, layers, sizes), existing = _prepare_archive(
+                channel, operation, artifact, directory_fd, previous_fd if matches_previous else None,
+                check_resources=check_resources, work_deadline=work_deadline, budget=budget - sum(unpacked))
+            expected = artifact.manifest_digest if manifest_identity else artifact.config_digest
+            tag = local_tags[artifact.role]
+            if existing:
+                check_resources()
+                if _try_reuse_local_image(docker, expected, tag, layers):
+                    continue
+            pending.append((artifact, descriptors, layers, expected, tag, sizes))
+            unpacked.append(sum(sizes))
+
+        if pending:
+            required = sum(unpacked) + max(unpacked) + sum(item[0].archive_bytes for item in pending)
+            if required > check_resources()["available_bytes"]:
+                raise RemoteError("remote_load_coexistence_space_insufficient")
+        for artifact, descriptors, layers, expected, tag, sizes in pending:
+            check_resources()
+            with archive_receipts.private_file(directory_fd, artifact.storage_id + ".tar", artifact.archive_bytes) as stream:
+                if manifest_identity:
+                    docker.command("image", "load", "--quiet", stdin=stream, timeout=120, supervised=True)
+                    docker.command("image", "tag", expected, tag, supervised=True)
+                else:
+                    _load_classic(docker, directory, artifact, stream, descriptors, sizes, tag)
+            if not archive_receipts.matches_image(docker, tag, expected, layers):
+                raise RemoteError("remote_loaded_image_identity_mismatch")
     return {item.role: item.archive_digest for item in artifacts}
 
 
-def _load_classic(docker, directory, artifact, path, manifest, sizes, tag):
+def _load_classic(docker, directory, artifact, stream, descriptors, sizes, tag):
     converted = directory / (artifact.role + ".docker.tar")
     layers = [str(index) + "/layer.tar" for index in range(len(sizes))]
     index = json.dumps([{"Config": "config.json", "RepoTags": [tag], "Layers": layers}], separators=(",", ":")).encode("utf-8")
     descriptor = os.open(converted, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "wb") as output, tarfile.open(fileobj=output, mode="w|") as target, tarfile.open(path, "r:") as source:
+    with os.fdopen(descriptor, "wb") as output, tarfile.open(fileobj=output, mode="w|") as target, tarfile.open(fileobj=stream, mode="r:") as source:
         config = source.extractfile("blobs/sha256/" + artifact.config_digest[7:]).read(1024 * 1024 + 1)
         if len(config) > 1024 * 1024:
             raise RemoteError("remote_image_config_too_large")
         _member(target, "manifest.json", len(index), io.BytesIO(index))
         _member(target, "config.json", len(config), io.BytesIO(config))
-        for name, layer, size in zip(layers, manifest["layers"], sizes):
-            with _layer(source, layer) as stream:
-                _member(target, name, size, stream)
+        for name, layer, size in zip(layers, descriptors, sizes):
+            with _layer(source, layer) as blob:
+                _member(target, name, size, blob)
     with converted.open("rb") as stream:
         docker.command("image", "load", "--quiet", stdin=stream, timeout=120, supervised=True)
     converted.unlink(missing_ok=True)

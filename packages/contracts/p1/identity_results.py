@@ -11,27 +11,27 @@ from packages.contracts.p1.identity_contracts import ProjectView, RoleBindingVie
 
 ManagementRejectionCode = Literal[
     "resource_revision_conflict", "permission_revision_conflict", "target_user_not_current",
-    "role_binding_not_found", "role_action_denied", "revision_limit_reached",
+    "role_binding_not_found", "role_action_denied", "revision_limit_reached", "project_already_exists",
 ]
 
 
 class ProjectCommandResult(Contract):
     command_id: Identifier
     project_id: Identifier
-    outcome: Literal["renamed", "role_granted", "role_revoked", "unchanged", "rejected"]
+    outcome: Literal["created", "renamed", "role_granted", "role_revoked", "unchanged", "rejected"]
     code: Identifier
     project: ProjectView
     role_binding: RoleBindingView | None = None
 
 
 class ProjectHttpResult(Contract):
-    status_code: Literal[200, 409]
+    status_code: Literal[200, 201, 409]
     body: ProjectCommandResult
 
 
 class ProjectChangedEvent(Contract):
     project: ProjectView
-    change: Literal["renamed", "role_granted", "role_revoked"]
+    change: Literal["created", "renamed", "role_granted", "role_revoked"]
     role_binding: RoleBindingView | None = None
 
 

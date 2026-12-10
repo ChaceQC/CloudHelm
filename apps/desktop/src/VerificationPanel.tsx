@@ -3,11 +3,12 @@ import { codeOf, sessionChanged, taskPath } from "./api";
 import { IconCheck, IconCopy, IconFileCheck, IconRefresh, IconSearch } from "./components/Icons";
 import { MarkdownView } from "./components/MarkdownView";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { VerificationEnvSection } from "./components/VerificationEnvSection";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, VerificationJumpTarget } from "./lib/navigation";
 import { explainCode } from "./lib/status";
-import type { FixedCandidateView, Task, VerificationView, WorkItem } from "./types";
+import type { FixedCandidateView, Task, VerificationListView, VerificationSummaryItem, VerificationView, WorkItem } from "./types";
 import type { Hub } from "./useHub";
 
 const PHASE_LABELS: Record<string, string> = {
@@ -41,6 +42,8 @@ export function VerificationPanel({
   const [candError, setCandError] = useState("");
   const [copiedMd, setCopiedMd] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
+  const [reportList, setReportList] = useState<VerificationSummaryItem[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
   const [acceptTarget, setAcceptTarget] = useState<WorkItem | null>(null);
   const lastNonce = useRef(0);
 
@@ -48,6 +51,19 @@ export function VerificationPanel({
     && !!hub.snapshot?.available_actions.includes("operation.query");
   const closed = task.ordinary_progress_closed || !!task.cancellation;
   const submittedWorkItems = task.work_items.filter(w => w.state === "submitted");
+
+  const loadReportList = () => {
+    if (!canRead || !hub.generation) return;
+    setLoadingList(true);
+    void hub.query<VerificationListView>(`${taskPath(task.task_id)}/verifications`).then(
+      data => { setReportList(data.items); setLoadingList(false); },
+      () => { setLoadingList(false); },
+    );
+  };
+
+  useEffect(() => {
+    loadReportList();
+  }, [task.task_id, task.version, hub.generation, canRead]);
 
   const loadReport = (rawId: string) => {
     const clean = rawId.trim();
@@ -114,6 +130,55 @@ export function VerificationPanel({
       {!canRead && (
         <Callout tone="warn">查询正式验收报告需要同时具备 `resource.read` 与原构建的 `operation.query` 权限。</Callout>
       )}
+
+      <VerificationEnvSection hub={hub} projectId={task.project_id} />
+
+      <div className="ch-card">
+        <div className="ch-section-head">
+          <div>
+            <strong style={{ fontSize: 13 }}>当前任务已登记验收报告 ({reportList.length})</strong>
+            <p className="ch-muted">点击任意报告即可加载完整结构化阶段事实与权威可读 Markdown，无需手抄 Report ID。</p>
+          </div>
+          <button type="button" className="ch-btn ch-btn-sm" disabled={!canRead || loadingList} onClick={loadReportList}>
+            <IconRefresh size={12} />
+            <span>{loadingList ? "刷新中…" : "刷新列表"}</span>
+          </button>
+        </div>
+
+        {reportList.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {reportList.map(item => (
+              <button
+                key={item.report_id}
+                type="button"
+                className="ch-card-subtle"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  cursor: "pointer",
+                  textAlign: "left",
+                  borderColor: view?.report.report_id === item.report_id ? "var(--accent)" : undefined,
+                }}
+                onClick={() => { setReportIdInput(item.report_id); loadReport(item.report_id); }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <StatusBadge value={item.result} />
+                  <StatusBadge value={item.applicability} />
+                  <span className="ch-mono" style={{ fontSize: 12 }}>{shortenId(item.report_id, 18, 6)}</span>
+                  <span className="ch-code-tag">轮次 {item.round_id}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>
+                    通过 {item.passed_count} / 失败 {item.failed_count}
+                  </span>
+                </div>
+                <TimeText value={item.observed_at} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <form
         className="ch-card"

@@ -18,6 +18,23 @@ export async function read<T>(generation: string, route: string): Promise<T> {
   return reply.body as T;
 }
 
+export async function postRead<T>(generation: string, route: string, body: Json): Promise<T> {
+  const reply = await request(generation, { method: "POST", route, body });
+  if ("rejection" in reply) {
+    throw new HubError(reply.rejection.code, reply.rejection.status);
+  }
+  if (reply.receipt) {
+    if (reply.receipt.status < 200 || reply.receipt.status >= 300) {
+      throw new HubError(String(reply.receipt.result?.code ?? "query_failed"), reply.receipt.status);
+    }
+    return reply.receipt.result as T;
+  }
+  if (reply.status < 200 || reply.status >= 300) {
+    throw new HubError(String(reply.body?.code ?? "query_failed"), reply.status);
+  }
+  return reply.body as T;
+}
+
 export async function submitSecret<T>(generation: string, route: string, body: Json): Promise<T> {
   let reply: { status: number; body: Json };
   try {
