@@ -1,10 +1,13 @@
 # 有界 Agent Runtime
 
-实际 Python 包为 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)；自 `0.27.0` 起已覆盖内部 Runtime、工程工具、有界开发循环、既有 Task 页面入口、独立验证、只读审查及反馈返工交接，后续经 A01～D04 补齐了最终集成候选读取、工作项规格、事务外上下文装配、摘要/单轮查询拆分和记名工具试用。固定 notes 需求的早期真实模型工程闭环、候选/构建结果与支持限制见 [A11 记录](../acceptance/p2/p2-1-a11.md)；验证角色的内部启动与受控阶段见[正式验收说明](p2-verification.md)，固定差异、证据及结构化反馈见[审查说明](p2-review.md)，返工入口及关闭依据见[返工说明](p2-rework.md)。
+对应源码位于 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，开发环境按 [Hub 开发说明](p1-hub.md) 初始化新库。
 
-已有单 Agent 尝试、逐请求费用和时间/人工采集缺口归档在 [P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)，可从公开脱敏字段复算费用小计和覆盖率。该记录不是 P3.4 冻结后的正式单/多 Agent 对照。
+当前运行时支持单轮开发、只读审查、独立验证和返工交接。开发、审查和验证分别使用 `named-r3`、`named-review-r1` 和 `named-verify-r1` 工具协议。相关专题文档与记录：
 
-源码 `0.15.0` 在新 Run、实际请求/工具及结果提交边界读取[工作区写入权](p2-handoffs.md)。接管期间本工作项停止新推进；交还后须先复核输入，后续 Run 收到固定人工修改及差异引用，旧 Run 不恢复普通写入资格。
+- 早期端到端工程闭环记录（示例便签项目）：[A11 记录](../acceptance/p2/p2-1-a11.md)
+- 早期单 Agent 费用与耗时基线（可用脱敏字段复算费用小计与覆盖率，非 P3.4 正式对照）：[P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)
+- 独立验证、只读审查与返工流程：[正式验收说明](p2-verification.md)、[审查说明](p2-review.md)、[返工说明](p2-rework.md)
+- 工作区写入权与人工接管：[写入权说明](p2-handoffs.md)。人工接管期间暂停本工作项推进；交还后须先确认输入，后续 Run 会收到人工修改及差异引用，旧 Run 不恢复写入资格。
 
 ## 启动与上下文
 
@@ -47,41 +50,20 @@
 
 若上次 Run 因工具调用中断、超时或被人工取消而留下未配对调用，手动继续原 Session 时会泛化核对原调用结果：对 `build.request` 与全部受控写命令工具按原 Run/tool-call 幂等前缀回查是否已受理（已受理返回原回执，未受理返回 `ToolFailed`），对 `verification.run_phase` / `verification.finalize` 按原事件与幂等记录核对（已启动但未结束的验证阶段保持 `verification_phase_outcome_unknown` 不自动重跑），对只读/检查工具及未登记的 `await_operation` 返回安全中断失败供模型按需重试。新 Run 同时接收本轮上下文、交还差异与可选人类回复 `human_message`，不再隐式重放旧写操作。
 
-新库的业务迁移目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。Hub 和 worker 使用一致的受保护工程登记及正式预览描述；摘要中的能力只报告当前权限、已登记支持和策略门槛，真正的启动和完成仍由各自命令裁决。Desktop 先读摘要，展开 Run 才读单轮并订阅有限展示 SSE 流；客户端与 Hub 以 `p1-hub-api-r9` 配对。G01a 从同版新安装启动，旧 Run 和未确认命令在原安装核对。
+- **Desktop 对接与差异脱敏**：Desktop 与同版本 Hub 配对，先查摘要，展开具体 Run 时再拉取单轮明细并订阅 SSE；状态按钮手动刷新，项目快照变化同步刷新，无后台轮询器。工作区差异上限为 16 文件、单文件 8KiB、合计 32KiB，跳过敏感路径，命中秘密规则的补丁整体显示 `[REDACTED]`（基于规则匹配，不保证覆盖未知秘密格式）。
 
 摘要最多返回 32 个工作项、8 个 Session、每 Session 8 个近期 Run、8 个未续接等待，超出时标记 `truncated`。`fees.scope` 为 `listed_runs`：只统计本次列出的 Run，使用每笔请求的最新观测，分别返回已知计算费用小计（`known_calculated_cost`）、同币种已核对账单小计（`known_billed_cost`）、未知请求数及其预留小计（`unknown_reserved_cost`），以及与准入扣账同口径的保守占账合计（`effective_budget_cost`）；没有已知计算费用或账单时各自小计为 `null`。单轮明细最多返回 16 条工具事件、最近 12 条请求和 8 条等待，累计请求数仍反映整轮。计算费用、预留和供应商账单按十进制字符串传输，未知保留 `null`，账单币种单独传输。工具事件提供限长摘要及原调用归属，不返回原始参数、工具结果正文、prompt 或 SDK 历史。读量与归属的历史证据见 [C02 定向记录](../acceptance/c02.md)。
-
-[B01 历史方法](../acceptance/b01.md)中的旧聚合探针绑定原交付提交 `d160e0322d88b27daf0b376ff97a1d3df0fb324b`，复核时从该版本取回运行。
 
 验证/审查 Run 提交真实交接时，同事务保存问题及面向原开发会话的事件；阻塞问题使原工作项回到 ready 并推进修订。开发者按上述入口显式继续，Context 的 `rework` 带入未关闭或关闭依据失效的问题、原候选/证据、受影响检查和复发引用；沿原编辑、候选和构建工具推进，新检查交给独立验证/复查。没有新增自动调度或以开发自测关闭问题的权限。
 
 现有 Desktop 的状态按钮显式读取当前持久事实，项目快照变化也刷新 Agent 投影；没有独立轮询器。旧聚合路由 `/api/tasks/{task_id}/agent` 已在 C03 移除，由上文摘要与单轮明细接口取代。工作区差异最多 16 文件、单文件 8KiB、合计 32KiB，敏感路径不展示，识别到秘密的补丁整体显示 `[REDACTED]`。这些限制沿用规则式筛选，不扩大对未知秘密格式的支持结论。
-
-B01 为查询投影保留 Run 的 `tool_protocol_revision`。`dispatch-r1` 使用原工具结果格式；`named-r1` 从已提交 SDK 历史投影调用、返回和重试，以业务动作名及 `tool_call_id`、`call_run_id` 标识原调用。续接返回在当前 Run 下展示，并引用持久等待绑定的原 Operation。调用不展示参数，记名工具重试只展示固定原因码。见 [B01 定向核对](../acceptance/b01.md)。
-
-B02 的只读试用从既有内部启动入口登记新 Session：`RunPolicy` 指定 `tool_protocol_revision="named-r1"`，使用开发角色和 `agent-r2` 指令；`ContextPackage.tool_names` 只含 `workspace.read_file`。来源命令与工作项仍须有当前权限，工作区须已物化，worker 须能读取受管工作区。公开 Task 命令创建的新 Session 仍默认 `dispatch-r1`，客户端不能选择试用协议；同一 Session 继续按固定协议与工具集合运行。
-
-试用 Session 只向模型登记 `workspace_read_file`。传入工作区 ID 和相对文件路径，可沿用下面的行范围和 manifest 摘要参数。SDK 校验后，现有读取入口核对当前 Run、权限及工作区归属，再读取受限文本。每批最多 8 项；超出时整批不读取。现有 Task 查询按业务动作 `workspace.read_file` 展示原调用和结果。试用无写入、提交和等待工具，方法见 [B02 定向核对](../acceptance/b02.md)。
-
-B03 由受控 Python 入口 `TaskAgentApplication.start(..., named_trial=True)` 登记 `named-r2` Session，沿用 Task 版本、工作项绑定和费用准入，另外要求当前读取及查询 Operation 权限。worker 必须具有受管工作区的读、编辑准备和内容暂存能力。普通 HTTP 请求不接受试用开关；同一 Session 的协议和工具集合固定。
-
-|记名工具|用途|
-|---|---|
-|`workspace_read_file`|读取当前工作区文件，同时取得工作区修订、写入代次和 manifest 摘要。|
-|`workspace_create_file`|在已有目录内创建一个 UTF-8 文件。提交时核对当前写入代次、修订和 manifest；旧代次拒绝。|
-|`submit_operation`|为当前尚未物化的工作区提交原物化命令。同一 Run 和调用 ID 重投相同输入，返回原回执。|
-|`query_operation`、`await_operation`|按原 `operation_id` 分别查询和等待。查询可报告未知；等待只消费已确认的原结果。|
-
-读取和查询可同批，最多 8 项；创建文件、提交物化和等待均单独调用。写入或物化返回 `accepted` 后仍可处理独立事项。只在下一步依赖该结果时调用等待；未决时提交原调用历史与等待并结束当前 Run，结果确认后按当前资格续接一次。续接工具返回仍指向原 Run、调用 ID 和 Operation。定向方法与试用边界见 [B03 核对](../acceptance/b03.md)。
-
-API 进程读取当前差异时需与 worker 使用同一受保护的 `CLOUDHELM_ENGINEERING_REGISTRY_FILE` 和受管存储；只通过原 `EngineeringRegistry.admit(0)` 与文件服务读取，未配置/未物化/不可用时显示真实原因，不读取任意宿主路径或启动执行器。自 `0017_p2_agent_entry` 起 API 可插入 Session/Run 及更新 Session state，模型请求、历史与结果仍由 worker 写入。旧安装不由 initialize 自动升级；维护副本仍固定 0011，不能为使用新入口绕过恢复门禁。
 
 ## 能力与每次准入
 
 |固定能力|当前支持|
 |---|---|
 |模型与协议|版本化全局/项目级自定义配置（项目级优先，无环境变量回退）；PydanticAI 2.55.0，支持 `openai_responses` 与 `openai_chat_completions` 兼容协议、完整 7 档 `reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）、标准及自定义 `service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 等）与 `temperature`。内置官方 r2/r3 预设（`gpt-6-luna`、`gpt-6.2-sol` 含 `ultrafast` 3x 倍率）并支持任意自定义模型、在线推理探测与 USD/CNY 单价及档位倍率|
-|工具|默认 `named-r3`（27 个开发记名工具，兼容既有 `dispatch-r1`/`named-r1`/`named-r2` 历史会话）及专家原生协议 `named-review-r1`（5 工具）、`named-verify-r1`（6 工具）：含 `task_read`、`submit_operation`、`query_operation`、`await_operation`，工作区目录/读取（256 KiB）/增强搜索（不区分大小写、glob、受限正则与 ReDoS 保护）/状态（`workspace_status`）/差异/轻量仓库地图（`workspace_repo_map`）、创建（128 KiB，支持可选 `create_parents`）/单或多处原子补丁（256 KiB）/删除，环境准备/控制/状态/实时日志，固定检查（`workspace_check`）与声明式沙箱测试/Lint/容器内 HTTP 探针/白名单只读命令，Compose 安全子集预检与依赖规划，固定候选提交/构建/结果，以及验证/审查角色的固定候选只读与受控阶段工具。非 `dispatch-r1` 协议对模型开启 `parallel_tool_calls=True`，网关仍按串行校验强制只读批次 ≤ 8 且写/提交/等待必须独立成批|
+|工具体系|开发 `named-r3`（27 个工具）：Task 与操作查询、工作区读写、环境管理与日志、沙箱自测、Compose 预检、候选提交与构建。审查 `named-review-r1`（5 个工具）：Task、候选差异与证据的只读查询。验证 `named-verify-r1`（6 个工具）：Task 与候选只读查询、执行已准备阶段和查询或生成报告。三种协议均开启 `parallel_tool_calls=True`，Gateway 将只读批次限制为 8 条；写入、提交、等待和验收执行等非只读工具须单独调用|
 |推进限制|整轮默认 60 秒，受预算、输出 token 和无进展门禁约束。真实 HTTP 请求体最多 1MiB。请求次数逐笔记录，不限制单轮推进|
 |重试与修复|SDK 500/连接重试和工具参数修复均经同一个传输准入，按真实 HTTP 尝试登记|
 |流式/托管工具|上游模型调用与推理探测均强制使用 SSE 流式模式（`stream=true`；Responses 与 Chat Completions 双协议实时透传，后者启用 `stream_options.include_usage=true`），流中断产生的 `interrupted` 半截响应不进入已提交历史；Worker 同步将脱敏合并后的实时展示增量写入 `agent_run_stream_chunks`（上限 512 帧），由 Hub API 经有限 SSE 推送给 Desktop 观察（不驱动业务状态）。不开放托管工具、宿主 shell、控制面数据库直连或外部 MCP；`sandbox_exec` 仅限已隔离开发容器内以 argv 白名单直传执行且与正式验收严格分离；带非流式、后台模式或缓存期限选项的模型请求在准入前拒绝|
@@ -103,7 +85,7 @@ A03 在现有内部启动入口装配可读内容，不新增 HTTP 路由或 Age
 |规范、源码与契约|`ContextPackage.source_reads` 明确 path、完整文件 SHA-256、purpose、start_line 与 max_lines；源码限当前 source_ref 的精确 commit，自动加载根及所选路径祖先 AGENTS.md|
 |决定、未决项与证据|已登记引用解析其受控 metadata；源码文件型引用使用 `authority=source-files`、object_id=相对路径、revision=baseline_commit 及文件摘要，并须有匹配 purpose 的 source_reads；保留完整引用，不调用模型生成摘要|
 |人工交还|读取原交还记录的变更清单，并从原 baseline/returned 固定快照生成真实文本差异；不重新采集可变工作区|
-|运行策略|RunPolicy 的 role 默认 developer，instruction_revision 新默认 agent-r2；共同协议及角色指令通过 SDK instructions 提交，r2 开发指令接通有界循环，显式 agent-r1 保留原文本协议；项目正文只作为数据|
+|运行策略|`RunPolicy.role` 为 `developer`、`reviewer` 或 `verifier`，使用 `instruction_revision=agent-r2`；共同协议与角色指令通过 SDK instructions 下发，项目内容只作为数据|
 
 例如源码片段为 `{"path":"src/main.py","digest":"sha256:<完整文件摘要>","purpose":"source","start_line":1,"max_lines":120}`。默认不装入整个仓库；每个 Context 最多 8 个显式片段、每片最多 160 行、单文件最多 64KiB、源码返回正文合计最多 32KiB，安全路径索引最多 64 条。返回真实摘要、总行数、截断与 next_start_line；续读时在下一份 Context 中指定同一来源及新起始行。规范未读完整时不得宣称已覆盖其全部约束。非空 source_prefix 尚不支持，因为当前 Git 子树视图无法保证读取前缀外的继承规范，明确拒绝。
 
@@ -250,7 +232,7 @@ B04 对 `query_operation` 按原 Operation、业务状态、执行状态和已�
 
 每次真实 HTTP 尝试前仍经过请求记录和当前门禁，普通工具也保留原准入；无进展在下一次请求前停止。延迟工具仍提交 `waiting_condition`，由原 Operation 结果事务触发新 Run，并校验原 tool-call ID；不使用模型轮询推进。交接只额外保存最近 4 条工具名、调用 ID 和结果摘要，实际正文沿原 SDK 历史保存。
 
-时间或输出用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB（Run 结果 16KiB），并内置确定性、引用保留的历史压缩与自动 Epoch 递进（`modules/agent_runtime/compaction.py`，软阈值 196 KiB / 硬上限 256 KiB）：仅在落库前超软阈值时将较早轮次折叠为带 `cloudhelm_history_compaction_v1` 标记的确定性摘要消息（保留关键文件路径、Operation/Candidate/Report ID 与工具计数，不额外调用模型总结）并推进 `epoch_id`（同族 `:e1`/`:e2`），时间线查询继续兼容压缩前后的历史切片。输出、时限和预算在运行时不会自行扩额。旧 `agent-r1` 保持原文本输出，停止时同样记录原因；原 Run 缺新增字段且原请求也未显式传入时按原字段形状核对摘要，同参返回原身份，异正文拒绝。既有 Session 不能切换 r1/r2，须新建 Session。
+时间或输出用量到限时保存已实际捕获的 SDK 新消息；未知错误同样携带已有消息归档，不伪造完整模型响应或 tool return。A11 实测完整工程历史会超过原 128KiB，当前软件将 SDK 历史及数据库约束固定为 256KiB（Run 结果 16KiB），并内置确定性、引用保留的历史压缩与自动 Epoch 递进（`modules/agent_runtime/compaction.py`，软阈值 196 KiB / 硬上限 256 KiB）：仅在落库前超软阈值时将较早轮次折叠为带 `cloudhelm_history_compaction_v1` 标记的确定性摘要消息（保留关键文件路径、Operation/Candidate/Report ID 与工具计数，不额外调用模型总结）并推进 `epoch_id`（同族 `:e1`/`:e2`），时间线查询继续兼容压缩前后的历史切片。输出、时限和预算在运行时不会自行扩额。
 
 
 
@@ -295,5 +277,3 @@ SDK 内部只返回新增历史消息，错误只传安全码；请求身份及�
 恢复沿原 Run/workflow。已提交 Run 结果时返回原结果，不重新请求或再次创建续接；已有实际请求记录而 step 检查点和完整协议历史缺失时，先沿原请求核对费用并停止自动重发。费用已知不证明丢失的模型输出已经恢复。新 Run 和切换 epoch 的新请求仍使用同一传输门禁，本次不开放自动历史压缩调度或写工具重放。
 
 Run 成功只表示本次有界推进保存，返回 `continue_required`，不完成 Task。执行期间 Task 取消、终态或输入失效关闭新请求/工具；晚到结果只保存需复核事实。Task 控制读取实际 Run 边界和未知费用，不把技术成功当业务完成。
-
-Runtime 历史数据库边界在 `0019_p2_history_limit`（线性承接 `0018_p2_agent_environment` 和 `0017_p2_agent_entry`）固定为 256KiB：0018 使 worker 可沿现有 Gateway 登记开发环境/操作及推进 `environment_revision`，业务授权仍由原命令处理器检查。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移 head 及后续迁移（含 `0020`～`0023`）见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。DBOS 应用继续为 `cloudhelm-hub/0.7.0`，workflow/step 顺序不变，等待续接由结果事务入队。旧安装仍不会由 initialize 自动升级；固定旧快照的受限维护入口继续固定在 `0011`，保持 recovery_required，不能直接运行新 Runtime。

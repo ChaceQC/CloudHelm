@@ -4,7 +4,7 @@
 
 ## 当前基线
 
-目前可从源码运行 Hub 和 Windows 开发版 Desktop，还没有正式发布或产品安装包。当前检出版本见 [软件版本清单](pyproject.toml)，新库迁移目标见 [Hub 初始化](docs/development/p1-hub.md#2-受控数据库初始化)。`v4.7` 是设计文档版本。
+目前可以从源码启动 Hub 和 Windows 开发版 Desktop，尚未打包正式安装包。开发环境使用同版组件和独立空库；安装步骤见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书版本为 `v4.7`。
 
 开发环境目前可以：
 
@@ -49,7 +49,6 @@
 - [D06：实施计划与验收](./docs/design/06-implementation-validation.md)
 - [项目执行计划](./PROJECT_PLAN.md)
 - [架构图与可编辑源文件](./docs/architecture/)
-- [历史设计归档](./docs/archive/)
 - [仓库开发规范](./AGENTS.md)
 - [项目进度](./PROJECT_PROGRESS.md)
 - [GitHub 协作与合并流程](./docs/GitHub协作与合并流程.md)

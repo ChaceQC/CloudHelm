@@ -27,8 +27,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
-    NAMED_TOOL_PROTOCOL_REVISION, NAMED_VERIFY_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
@@ -106,14 +105,12 @@ class AgentRuntimeApplication:
             raise TaskBoundaryError("agent_model_output_limit_exceeded")
 
     def _require_named_tools(self, protocol):
-        if protocol in {NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION}:
+        if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
             if self.workspace_reader is None:
                 raise TaskBoundaryError("agent_workspace_reader_unavailable")
-        if protocol in {NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION} and (
-            self.workspace_editor is None or self.stage_workspace_content is None
-        ):
-            raise TaskBoundaryError("agent_workspace_editor_unavailable")
-        if protocol in {NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_VERIFY_TOOL_PROTOCOL_REVISION} and self.candidate_reader is None:
+            if self.workspace_editor is None or self.stage_workspace_content is None:
+                raise TaskBoundaryError("agent_workspace_editor_unavailable")
+        elif self.candidate_reader is None:
             raise TaskBoundaryError("agent_review_candidate_reader_unavailable"
                                     if protocol == NAMED_REVIEW_TOOL_PROTOCOL_REVISION
                                     else "agent_verification_candidate_reader_unavailable")
@@ -179,7 +176,6 @@ class AgentRuntimeApplication:
     async def _advance(self, run_id):
         admission = RuntimeAdmission(self.engine, run_id)
         request, goal, deadline = admission.begin()
-        named = request.policy.tool_protocol_revision in NAMED_TOOL_PROTOCOLS
         self._require_named_tools(request.policy.tool_protocol_revision)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
@@ -210,8 +206,6 @@ class AgentRuntimeApplication:
             spec, self.source_loader, self.handoff_loader, self.candidate_reader)
 
         async def task_read(arguments, tool_call_id):
-            if not named and arguments:
-                raise TaskBoundaryError("task_read_arguments_invalid")
             with UnitOfWork(self.engine) as uow:
                 task = read_task(uow.connection, request.runtime_input.task_id)
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
@@ -224,35 +218,27 @@ class AgentRuntimeApplication:
         operations = OperationGateway(self.engine, self.client)
 
         async def submit_operation(arguments, tool_call_id):
-            if named:
-                return operations.submit_operation_validated(run_id, tool_call_id, arguments.workspace_id)
-            return operations.submit_operation(run_id, tool_call_id, arguments)
+            return operations.submit_operation(run_id, tool_call_id, arguments.workspace_id)
 
         async def query_operation(arguments, tool_call_id):
-            if named:
-                return operations.query_operation_validated(run_id, arguments.operation_id)
-            return operations.query_operation(run_id, arguments)
+            return operations.query_operation(run_id, arguments.operation_id)
 
         async def await_operation(arguments, tool_call_id):
-            if named:
-                return operations.await_operation_validated(run_id, tool_call_id, arguments.operation_id)
-            return operations.await_operation(run_id, tool_call_id, arguments)
+            return operations.await_operation(run_id, tool_call_id, arguments.operation_id)
 
         routes = {"task.read": task_read, "submit_operation": submit_operation,
                   "query_operation": query_operation, "await_operation": await_operation}
         workspace_tools = WorkspaceCodeGateway(self.engine, self.workspace_reader)
-        workspace_query = workspace_tools.query_validated if named else workspace_tools.query
         for name in WORKSPACE_TOOL_SCHEMAS:
             async def read_code(arguments, tool_call_id, route=name):
-                return workspace_query(run_id, route, arguments)
+                return workspace_tools.query(run_id, route, arguments)
 
             routes[name] = read_code
         workspace_edits = WorkspaceEditGateway(self.engine, self.client,
             self.workspace_editor, self.stage_workspace_content)
-        workspace_edit = workspace_edits.submit_validated if named else workspace_edits.submit
         for name in WORKSPACE_EDIT_SCHEMAS:
             async def edit_code(arguments, tool_call_id, route=name):
-                return workspace_edit(run_id, tool_call_id, route, arguments)
+                return workspace_edits.submit(run_id, tool_call_id, route, arguments)
 
             routes[name] = edit_code
         environments = WorkspaceEnvironmentGateway(self.engine, self.development_application,
@@ -270,7 +256,7 @@ class AgentRuntimeApplication:
             async def build_tool(arguments, tool_call_id, route=name):
                 if route in WORKSPACE_BUILD_WRITES:
                     return builds.submit(run_id, tool_call_id, route, arguments)
-                return builds.query(run_id, route, arguments)
+                return builds.query(run_id, arguments)
 
             routes[name] = build_tool
         checks = WorkspaceCheckGateway(self.engine, self.workspace_check_runner)
@@ -280,17 +266,15 @@ class AgentRuntimeApplication:
 
             routes[name] = check_workspace
         sandbox = WorkspaceSandboxGateway(self.engine, self.workspace_sandbox_runner)
-        sandbox_call = sandbox.execute_validated if named else sandbox.execute
         for name in WORKSPACE_SANDBOX_SCHEMAS:
             async def sandbox_tool(arguments, tool_call_id, route=name):
-                return sandbox_call(run_id, route, arguments)
+                return sandbox.execute(run_id, route, arguments)
 
             routes[name] = sandbox_tool
         inspector = WorkspaceInspectGateway(self.engine, self.workspace_reader)
-        inspect_call = inspector.query_validated if named else inspector.query
         for name in WORKSPACE_INSPECT_SCHEMAS:
             async def inspect_tool(arguments, tool_call_id, route=name):
-                return inspect_call(run_id, route, arguments)
+                return inspector.query(run_id, route, arguments)
 
             routes[name] = inspect_tool
         verification = VerificationGateway(self.engine, Path(__file__).resolve().parents[2], self.candidate_reader)
@@ -306,7 +290,7 @@ class AgentRuntimeApplication:
                     return review.call(run_id, tool_call_id, route, arguments)
 
                 routes[name] = review_candidate
-        developer = request.policy.role == "developer" and request.policy.instruction_revision == "agent-r2"
+        developer = request.policy.role == "developer"
         verifier = request.context.verification is not None
         reviewer = request.context.review is not None
         loop = DevelopmentLoop(request.policy.max_no_progress_calls)
@@ -314,7 +298,7 @@ class AgentRuntimeApplication:
             for name, route in tuple(routes.items()):
                 async def observed_tool(arguments, tool_call_id, route=route, name=name):
                     result = await route(arguments, tool_call_id)
-                    loop.observe(name, arguments.model_dump(mode="json") if named else arguments, tool_call_id, result)
+                    loop.observe(name, arguments.model_dump(mode="json"), tool_call_id, result)
                     return result
 
                 routes[name] = observed_tool
@@ -377,7 +361,7 @@ class AgentRuntimeApplication:
                 admit_request=admit_with_stream,
                 record_response=RuntimeBilling(self.engine).record, gateway=gateway,
                 instructions=instructions,
-                developer=developer, verifier=verifier, reviewer=reviewer,
+                role=request.policy.role,
                 stop_reason=combined_stop_reason,
                 cancel_event=cancel_event,
                 deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
@@ -471,10 +455,6 @@ class AgentRuntimeApplication:
             if current and handoff is not None:
                 try:
                     with uow.connection.begin_nested():
-                        if (request.policy.tool_protocol_revision in {
-                                NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION}
-                                and handoff["reason"] == "agent_candidate_ready"):
-                            raise TaskBoundaryError("agent_tool_not_allowed")
                         resolve_candidate_handoff_in_uow(uow, run, request, handoff)
                         resolve_verification_handoff_in_uow(uow, run, request, handoff)
                         resolve_review_handoff_in_uow(uow, run, request, handoff)

@@ -186,7 +186,7 @@ export function ConnectionPanel({
               <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
               <div>
                 <h1 className="ch-list-title" style={{ fontSize: 16 }}>连接 CloudHelm Hub</h1>
-                <span className="ch-muted">配对协议 p1-hub-api-r9 · 同步协议 p1-sync-r1</span>
+                <span className="ch-muted">配对协议 p1-hub-api-r10 · 同步协议 p1-sync-r1</span>
               </div>
             </div>
             <StatusBadge value={hub.connection} />
@@ -225,7 +225,7 @@ export function ConnectionPanel({
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r9</span>
+              <span className="ch-code-tag">p1-hub-api-r10</span>
             </div>
             <KeyValueGrid
               items={[

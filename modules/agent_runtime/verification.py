@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
-from pydantic import ValidationError
 from pydantic_ai.exceptions import ToolFailed
 from sqlalchemy import select
 
@@ -30,9 +29,6 @@ from packages.contracts.p1.task_facts import RegisteredReference
 from packages.contracts.p2.candidates import FixedCandidateRecord
 from packages.contracts.p2.verification import (
     FinalizeVerificationRequest, Phase, VerificationPhase, VerificationPhaseRequest,
-)
-from packages.contracts.p2.verification_agent import (
-    VERIFICATION_TOOL_SCHEMAS,
 )
 from .admission import RunDisqualified, current_run
 from .source_context import safe_context_text
@@ -183,15 +179,7 @@ def load_interrupted_verification_result_in_uow(uow, actor, task, request, call,
     if binding is None or action not in request.context.tool_names:
         return None
     if action == "verification.run_phase":
-        try:
-            raw_args = call.args_as_dict()
-        except Exception:
-            return ToolFailed("tool_execution_interrupted: previous verification.run_phase arguments unreadable")
-        if call.tool_name == "dispatch_tool":
-            raw_query = raw_args.get("arguments")
-        else:
-            raw_query = raw_args.get("arguments", raw_args)
-        phase_name = raw_query.get("phase") if isinstance(raw_query, dict) else None
+        phase_name = call.args_as_dict().get("phase")
         if not isinstance(phase_name, str) or not phase_name:
             return ToolFailed("tool_execution_interrupted: previous verification.run_phase arguments invalid")
         started = uow.connection.execute(select(event_log).where(
@@ -241,12 +229,7 @@ class VerificationGateway:
         self.engine, self.repository, self.reader = engine, repository, reader
         self.application = VerificationApplication(engine, engine, repository)
 
-    def call(self, run_id, tool_call_id, name, arguments):
-        schema = VERIFICATION_TOOL_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_verification_arguments_invalid"}
+    def call(self, run_id, tool_call_id, name, query):
         try:
             if name.startswith("candidate."):
                 return read_bound_candidate_page(self.engine, run_id, "verifier", self.reader, name, query)

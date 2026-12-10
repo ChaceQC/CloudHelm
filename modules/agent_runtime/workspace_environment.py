@@ -1,6 +1,5 @@
 """Developer environment tools use the existing Workspace lifecycle and Runner."""
 
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from database.commands import commands, get_by_id
@@ -23,7 +22,9 @@ from packages.contracts.p1.workspace_development_requests import (
     ResumeWorkspaceDevelopmentRequest, SuspendWorkspaceDevelopmentRequest,
     WorkspaceDevelopmentCommandResult,
 )
-from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
+from packages.contracts.p2.workspace_environment import (
+    WorkspaceControlEnvironment, WorkspaceEnvironmentLogs, WorkspaceEnvironmentStatus, WorkspacePrepareEnvironment,
+)
 from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity
 
@@ -42,12 +43,7 @@ class WorkspaceEnvironmentGateway:
     def __init__(self, engine, application, log_reader):
         self.engine, self.application, self.log_reader = engine, application, log_reader
 
-    def submit(self, run_id, tool_call_id, name, arguments):
-        schema = WORKSPACE_ENVIRONMENT_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
+    def submit(self, run_id, tool_call_id, name, query: WorkspacePrepareEnvironment | WorkspaceControlEnvironment):
         try:
             prefix = "agent-tool-" + _identity(run_id, tool_call_id)
             key = prefix + "-" + _digest([name, query.model_dump(mode="json")])[7:]
@@ -114,12 +110,7 @@ class WorkspaceEnvironmentGateway:
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}
 
-    def query(self, run_id, name, arguments):
-        schema = WORKSPACE_ENVIRONMENT_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
+    def query(self, run_id, name, query: WorkspaceEnvironmentStatus | WorkspaceEnvironmentLogs):
         try:
             with UnitOfWork(self.engine) as uow:
                 task, _, run, request, _ = current_run(uow, run_id)

@@ -121,17 +121,12 @@ def _extract_compact_summary(
             for part in message.parts:
                 if isinstance(part, ToolCallPart):
                     tool_counts[part.tool_name] += 1
-                    try:
-                        args = part.args_as_dict()
-                    except Exception:
-                        args = {}
-                    inner = args.get("arguments") if part.tool_name == "dispatch_tool" and isinstance(args.get("arguments"), dict) else args
-                    if isinstance(inner, dict):
-                        _add_unique(paths, inner.get("path"), 32)
-                        _add_unique(operations, inner.get("operation_id"), 24)
-                        _add_unique(candidates, inner.get("candidate_id"), 12)
-                        _add_unique(environments, inner.get("environment_id"), 8)
-                        _add_unique(reports, inner.get("report_id"), 12)
+                    args = part.args_as_dict()
+                    _add_unique(paths, args.get("path"), 32)
+                    _add_unique(operations, args.get("operation_id"), 24)
+                    _add_unique(candidates, args.get("candidate_id"), 12)
+                    _add_unique(environments, args.get("environment_id"), 8)
+                    _add_unique(reports, args.get("report_id"), 12)
         elif isinstance(message, ModelRequest):
             for part in message.parts:
                 if isinstance(part, ToolReturnPart) and isinstance(part.content, dict):
@@ -185,24 +180,11 @@ def _compact_tool_call_args(part: ToolCallPart, max_args_bytes: int) -> ToolCall
     )
     if raw_bytes <= max_args_bytes:
         return part
-    try:
-        parsed = part.args_as_dict()
-    except Exception:
-        parsed = {}
-    if part.tool_name == "dispatch_tool" and isinstance(parsed, dict):
-        inner = parsed.get("arguments")
-        kept_inner = {"_compacted": True}
-        if isinstance(inner, dict):
-            for key in _COMPACT_ARG_KEYS:
-                if key in inner and isinstance(inner[key], (str, int, bool)):
-                    kept_inner[key] = inner[key]
-        compact: dict[str, object] = {"name": parsed.get("name"), "arguments": kept_inner}
-    else:
-        compact = {"_compacted": True}
-        if isinstance(parsed, dict):
-            for key in _COMPACT_ARG_KEYS:
-                if key in parsed and isinstance(parsed[key], (str, int, bool)):
-                    compact[key] = parsed[key]
+    parsed = part.args_as_dict()
+    compact: dict[str, object] = {"_compacted": True}
+    for key in _COMPACT_ARG_KEYS:
+        if key in parsed and isinstance(parsed[key], (str, int, bool)):
+            compact[key] = parsed[key]
     return dataclasses.replace(part, args=compact, provider_details=None)
 
 

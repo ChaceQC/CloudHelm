@@ -168,13 +168,7 @@ class Backend:
         from . import migration
 
         plan = deployment.plan
-        try:
-            chain = deployment.manifest.definition.deployment_migrations()
-        except ValueError:
-            if not query_only:
-                raise
-            # Legacy dynamic operations still allow a read of their original database ledger.
-            chain = ()
+        chain = deployment.manifest.definition.deployment_migrations()
         application_url = make_url(self._environment(deployment, "backend")["DATABASE_URL"])
         owner = self._environment(deployment, "postgres")
         url = application_url.set(username="reference_owner", password=owner["POSTGRES_PASSWORD"])

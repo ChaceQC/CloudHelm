@@ -68,6 +68,8 @@ def _bootstrap_postgres_roles(cfg: StackConfig, paths: dict[str, Path]) -> None:
     bootstrap_pw = paths["bootstrap_password"].read_text(encoding="utf-8").strip()
     admin_url = f"postgresql://cloudhelm_bootstrap_admin:{bootstrap_pw}@127.0.0.1:{cfg.pg_port}/cloudhelm"
     with psycopg.connect(admin_url, autocommit=True, connect_timeout=5) as conn:
+        if conn.execute("SELECT to_regnamespace('cloudhelm') IS NOT NULL").fetchone()[0]:
+            return
         exists_group = conn.execute(
             "SELECT 1 FROM pg_roles WHERE rolname = %s", (DBOS_RUNTIME_ROLE,)
         ).fetchone()
@@ -105,24 +107,8 @@ def _run_db_manage(cfg: StackConfig, paths: dict[str, Path], action: str) -> tup
     try:
         parsed = json.loads(raw.splitlines()[-1]) if raw else {"status": "unknown"}
     except json.JSONDecodeError:
-        parsed = {"status": "error", "raw": raw[-300:]}
+        parsed = {"status": "error", "reason": "maintenance_response_invalid"}
     return res.returncode, parsed
-
-
-def _ensure_database_ready(cfg: StackConfig, paths: dict[str, Path]) -> dict[str, Any]:
-    code, status = _run_db_manage(cfg, paths, "status")
-    if code == 0 and status.get("status") == "not_initialized":
-        init_code, init_res = _run_db_manage(cfg, paths, "initialize")
-        if init_code != 0:
-            raise RuntimeError(f"database_initialize_failed:{init_res.get('reason', 'unknown')}")
-        return {"action": "initialized", **init_res}
-    if code == 0 and status.get("status") == "recovery_required":
-        raise RuntimeError("database_recovery_required_manual_intervention")
-    # Ready or needs upgrade/permission sync -> run controlled linear upgrade
-    up_code, up_res = _run_db_manage(cfg, paths, "upgrade")
-    if up_code != 0:
-        raise RuntimeError(f"database_upgrade_failed:{up_res.get('reason', 'unknown')}")
-    return {"action": "upgraded" if up_res.get("upgraded") else "ready", **up_res}
 
 
 def _spawn_daemon(name: str, cmd: list[str], env: dict[str, str], cfg: StackConfig) -> tuple[int, Path]:
@@ -245,13 +231,11 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         raise RuntimeError(f"postgres_start_failed:{(res.stderr or res.stdout)[-240:].strip()}")
     _bootstrap_postgres_roles(cfg, paths)
 
-    # 2. Controlled initialize / linear upgrade (before starting Worker/API)
-    worker_pid_existing = read_pid(cfg.run_dir / "hub-worker.pid")
-    if not pid_alive(worker_pid_existing):
-        db_state = _ensure_database_ready(cfg, paths)
-    else:
-        _, db_state = _run_db_manage(cfg, paths, "status")
-        db_state["action"] = "already_running_worker_skipped_upgrade"
+    # 2. Initialize the current schema or check the running installation.
+    db_action = "status" if pid_alive(read_pid(cfg.run_dir / "hub-worker.pid")) else "initialize"
+    db_code, db_state = _run_db_manage(cfg, paths, db_action)
+    if db_code != 0 or db_state.get("status") != "ready":
+        raise RuntimeError(f"database_not_ready:{db_state.get('reason', db_state.get('status', 'unknown'))}")
 
     common_runtime_env = {
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": str(paths["model_secret_key"]),
@@ -303,7 +287,7 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         "detected_host_ipv4": detect_host_ipv4(),
         "database": {
             "port": cfg.pg_port,
-            "action": db_state.get("action"),
+            "action": db_action,
             "installation_id": db_state.get("installation_id"),
             "business_revision": db_state.get("business_revision"),
         },
@@ -403,13 +387,6 @@ def cmd_status(cfg: StackConfig) -> dict[str, Any]:
     }
 
 
-def cmd_upgrade_db(cfg: StackConfig) -> dict[str, Any]:
-    paths = materialize_secrets(cfg)
-    if pid_alive(read_pid(cfg.run_dir / "hub-worker.pid")):
-        raise RuntimeError("stop_worker_before_database_upgrade")
-    return _ensure_database_ready(cfg, paths)
-
-
 def cmd_bootstrap_demo(cfg: StackConfig) -> dict[str, Any]:
     paths = materialize_secrets(cfg)
     mig_env = {"CLOUDHELM_MIGRATOR_DATABASE_URL_FILE": str(paths["migrator_url"])}
@@ -498,11 +475,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=("L1", "L2", "L3"), default=None, help="覆盖启动档位")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="检查 WSL/Linux 环境、Docker、端口与路径前提")
-    sub.add_parser("up", help="按档位一键初始化/升级数据库并拉起服务栈")
+    sub.add_parser("up", help="按档位初始化当前数据库并拉起服务栈")
     down_p = sub.add_parser("down", help="按逆序优雅停机（确保 Worker 排空退出）")
     down_p.add_argument("--stop-db", action="store_true", help="同时停止 PostgreSQL 容器（保留数据卷）")
     sub.add_parser("status", help="查看全部组件运行状态与基线版本")
-    sub.add_parser("upgrade-db", help="以维护角色执行受控线性数据库升级")
     sub.add_parser("bootstrap-demo", help="幂等初始化演示用户、项目、developer 授权与会话凭据文件")
     args = parser.parse_args(argv)
     try:
@@ -517,8 +493,6 @@ def main(argv: list[str] | None = None) -> int:
             out = cmd_down(cfg, stop_db=args.stop_db)
         elif args.command == "status":
             out = cmd_status(cfg)
-        elif args.command == "upgrade-db":
-            out = cmd_upgrade_db(cfg)
         else:
             out = cmd_bootstrap_demo(cfg)
         print(json.dumps(out, ensure_ascii=False, indent=2))

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pydantic import ValidationError
-
 from database.uow import UnitOfWork
 from modules.agent_runtime.source_context import secret_context_path
 from modules.collaboration.errors import TaskBoundaryError
@@ -22,11 +20,7 @@ from packages.contracts.p1.project_descriptor import (
     parse_project_descriptor_bytes,
 )
 from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
-from packages.contracts.p2.workspace_sandbox import (
-    WORKSPACE_INSPECT_SCHEMAS,
-    ComposeValidate,
-    WorkspaceDependencyPlan,
-)
+from packages.contracts.p2.workspace_sandbox import ComposeValidate, WorkspaceDependencyPlan
 from .admission import RunDisqualified, current_run
 
 
@@ -117,14 +111,7 @@ class WorkspaceInspectGateway:
     def __init__(self, engine, reader):
         self.engine, self.reader = engine, reader
 
-    def query(self, run_id, name, arguments):
-        try:
-            query = WORKSPACE_INSPECT_SCHEMAS[name].model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
-        return self.query_validated(run_id, name, query)
-
-    def query_validated(self, run_id, name, query: ComposeValidate | WorkspaceDependencyPlan):
+    def query(self, run_id, name, query: ComposeValidate | WorkspaceDependencyPlan):
         try:
             with UnitOfWork(self.engine) as uow:
                 task, _, run, request, _ = current_run(uow, run_id)

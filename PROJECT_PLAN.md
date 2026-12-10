@@ -1,12 +1,16 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：124
+> 计划修订：125
 > 建立日期：2026-10-13（Asia/Shanghai）
-> 修订日期：2026-12-07（Asia/Shanghai）
+> 修订日期：2026-12-10（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前入口是 G01f；普通部署计时采用 [D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)的新规则，D04c 独立 Runner 另行验证。
 > 计划性质：完整产品 P0～P6 的实施分解；开放工作包以当前入口为准，实际执行结果在进度和验收资产记录。
 
 ## 1. 当前入口与计划边界
+
+### 当前开发版安装清理
+
+开发阶段只安装当前版。Hub 使用唯一的空库初装基线，Hub、Windows Desktop 和执行端从同一份源码构建。移除旧版升级、旧工具策略和旧文档副本。用独立空库核对 schema、授权与首装回执，随后按[Hub 开发说明](docs/development/p1-hub.md)和[桌面端说明](docs/development/p1-desktop.md)搭建演示环境。G01f 的实际完成范围仍见 [项目进度](PROJECT_PROGRESS.md)。
 
 ### Agent 与跨端架构重构：A00 冻结首轮输入
 

@@ -31652,9 +31652,6 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "dispatch-r1",
-              "named-r1",
-              "named-r2",
               "named-r3",
               "named-review-r1",
               "named-verify-r1"
@@ -31892,9 +31889,6 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "dispatch-r1",
-              "named-r1",
-              "named-r2",
               "named-r3",
               "named-review-r1",
               "named-verify-r1"
@@ -35554,5 +35548,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r9"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r10"
 }

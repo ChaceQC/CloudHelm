@@ -17,14 +17,6 @@ from modules.identity.errors import IdentityError
 from modules.sync.events import append_event
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
-from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
-from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
-from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
-from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
-from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
-from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
-from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
-from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .billing import minimum_reservation, model_request_bound_exceeded, model_request_cost
 from .context import ContextReadSpec, check_context_binding_in_uow
 from .model_config_store import ResolvedModelBinding, effective_request_options, load_binding_for_policy
@@ -166,13 +158,7 @@ class RuntimeAdmission:
     async def tool(self, name: str) -> None:
         with UnitOfWork(self.engine) as uow:
             _, _, _, request, _ = current_run(uow, self.run_id)
-            if (name not in request.context.tool_names
-                    or name not in {"task.read", "submit_operation", "query_operation", "await_operation"}
-                    | WORKSPACE_TOOL_SCHEMAS.keys() | WORKSPACE_EDIT_SCHEMAS.keys()
-                    | WORKSPACE_ENVIRONMENT_SCHEMAS.keys() | WORKSPACE_BUILD_SCHEMAS.keys()
-                    | WORKSPACE_CHECK_SCHEMAS.keys() | WORKSPACE_SANDBOX_SCHEMAS.keys()
-                    | WORKSPACE_INSPECT_SCHEMAS.keys() | VERIFICATION_TOOL_SCHEMAS.keys()
-                    | REVIEW_TOOL_SCHEMAS.keys()):
+            if name not in request.context.tool_names:
                 raise TaskBoundaryError("agent_tool_not_allowed")
 
     def begin(self):

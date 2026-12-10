@@ -25,7 +25,7 @@
 
 详细文档采用 `v主版本.次版本.修订号`，前两位与本设计书同步。v4.7 建立时，索引及 D01～D06 的初始修订为 `v4.7.0`；当前修订组合见页首和详细设计索引。软件版本、DBOS SDK 版本、工作流应用版本和执行协议版本单独管理，文档升级不表示软件已完成兼容迁移。
 
-本版保留模块化单体和三端边界，采用 PydanticAI 作为 Agent 协议运行时、DBOS Python 与 PostgreSQL 作为唯一持久执行底座。长期 Task/Session 保存在业务层，AgentRun 表示一次有界推进；远端执行固定部署计划，平台统一工程引用及证据适用性。运行声明采用受支持的 Compose 子集，CloudHelm 仅补充工程与交付规则。修改前的八份 v4.6 原始文档及三份架构图已逐字节保存在 [v4.6 备份](docs/archive/v4.6/云舵%20CloudHelm%20毕设设计书%20v4.6.md)，文件路径、长度及 SHA-256 见 [备份清单](docs/archive/v4.6/backup-manifest.json)；更早基线继续保留。
+系统采用模块化单体架构和三端职责划分，使用 PydanticAI 运行 Agent，以 DBOS Python 与 PostgreSQL 持久化执行状态。长期的 Task 和 AgentSession 保存在业务层，AgentRun 表示其中一轮有限执行。远端执行遵循已批准的部署计划，平台统一管理工程引用及验收证据。服务声明使用平台支持的 Docker Compose 子集，由 CloudHelm 补充工程与交付规则。
 
 ### 1.1 版本演进
 

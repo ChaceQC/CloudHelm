@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +41,7 @@ from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import DevelopmentHandoff
-from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
+from packages.contracts.p2.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
 from packages.contracts.p2.verification_agent import VerificationHandoff
 from .sse_parser import SSEUsageAccumulator, extract_usage_from_json, is_sse_content_type
 from .task_run_detail import _tool_return_summary
@@ -260,30 +260,11 @@ async def _emit_safe(callback: StreamEventCallback | None, event: dict[str, Any]
         pass
 
 
-def _resolve_stream_tool_action(
-    tool_name: str,
-    *,
-    tool_call_id: str | None = None,
-    args: Any = None,
-    call_actions: dict[str, str] | None = None,
-) -> str:
-    if tool_name == "dispatch_tool":
-        if isinstance(args, Mapping):
-            inner = args.get("name")
-            if isinstance(inner, str) and inner:
-                if call_actions is not None and tool_call_id:
-                    call_actions[tool_call_id] = inner
-                return inner
-        if call_actions is not None and tool_call_id and tool_call_id in call_actions:
-            return call_actions[tool_call_id]
-        return "dispatch_tool"
-    action = NAMED_TOOL_ACTIONS.get(tool_name, tool_name)
-    if call_actions is not None and tool_call_id:
-        call_actions[tool_call_id] = action
-    return action
+def _resolve_stream_tool_action(tool_name: str) -> str:
+    return NAMED_TOOL_ACTIONS.get(tool_name, tool_name)
 
 
-def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = None) -> dict[str, Any] | None:
+def _translate_stream_event(event: Any) -> dict[str, Any] | None:
     if isinstance(event, PartStartEvent):
         part = event.part
         if isinstance(part, ThinkingPart) and part.content:
@@ -293,9 +274,7 @@ def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = No
         if isinstance(part, ToolCallPart):
             if part.tool_name == "final_result":
                 return {"kind": "handoff_started"}
-            action = _resolve_stream_tool_action(
-                part.tool_name, tool_call_id=part.tool_call_id, call_actions=call_actions,
-            )
+            action = _resolve_stream_tool_action(part.tool_name)
             return {
                 "kind": "tool_call",
                 "tool_call_id": part.tool_call_id,
@@ -316,15 +295,7 @@ def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = No
         return None
     if isinstance(event, FunctionToolCallEvent):
         part = event.part
-        parsed_args = None
-        if part.tool_name == "dispatch_tool":
-            try:
-                parsed_args = part.args_as_dict()
-            except Exception:
-                parsed_args = None
-        action = _resolve_stream_tool_action(
-            part.tool_name, tool_call_id=part.tool_call_id, args=parsed_args, call_actions=call_actions,
-        )
+        action = _resolve_stream_tool_action(part.tool_name)
         return {
             "kind": "tool_call",
             "tool_call_id": part.tool_call_id,
@@ -334,9 +305,7 @@ def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = No
     if isinstance(event, FunctionToolResultEvent):
         result = event.part
         if isinstance(result, ToolReturnPart):
-            action = _resolve_stream_tool_action(
-                result.tool_name, tool_call_id=result.tool_call_id, call_actions=call_actions,
-            )
+            action = _resolve_stream_tool_action(result.tool_name)
             summary, operation_id = _tool_return_summary(action, result.content)
             return {
                 "kind": "tool_result",
@@ -347,9 +316,7 @@ def _translate_stream_event(event: Any, call_actions: dict[str, str] | None = No
                 "summary": summary,
             }
         if isinstance(result, RetryPromptPart):
-            action = _resolve_stream_tool_action(
-                result.tool_name, tool_call_id=result.tool_call_id, call_actions=call_actions,
-            )
+            action = _resolve_stream_tool_action(result.tool_name)
             return {
                 "kind": "tool_result",
                 "tool_call_id": result.tool_call_id,
@@ -380,15 +347,13 @@ async def run_turn(
     max_output_tokens: int,
     admit_request: RequestAdmission,
     record_response: ResponseRecorder,
+    role: AgentRunRole,
     deferred_results: DeferredToolResults | None = None,
     gateway: ToolGateway | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     instructions: str | None = None,
-    developer: bool = False,
     stop_reason: Callable[[], str | None] | None = None,
     cancel_event: asyncio.Event | None = None,
-    verifier: bool = False,
-    reviewer: bool = False,
     on_stream_event: StreamEventCallback | None = None,
 ) -> TurnOutput:
     """Inputs and history live only in memory; persistence belongs to the caller."""
@@ -424,12 +389,9 @@ async def run_turn(
                     client_kwargs["default_headers"] = dict(options.extra_headers)
                 client = AsyncOpenAI(**client_kwargs)
                 provider = OpenAIProvider(openai_client=client)
-                allow_parallel = bool(
-                    gateway is not None and gateway.protocol_revision != "dispatch-r1"
-                )
                 model_settings: dict[str, Any] = {
                     "max_tokens": max_output_tokens,
-                    "parallel_tool_calls": allow_parallel,
+                    "parallel_tool_calls": gateway is not None,
                 }
                 if options.temperature is not None:
                     model_settings["temperature"] = options.temperature
@@ -446,18 +408,16 @@ async def run_turn(
                     if options.send_openai_store is not None:
                         model_settings["openai_store"] = options.send_openai_store
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
-                              output_type=[ReviewHandoff if reviewer else VerificationHandoff if verifier
-                                           else DevelopmentHandoff if developer else str,
+                              output_type=[ReviewHandoff if role == "reviewer" else
+                                           VerificationHandoff if role == "verifier" else DevelopmentHandoff,
                                            DeferredToolRequests])
-
-                call_actions: dict[str, str] = {}
 
                 async def _handle_stream_events(_ctx, event_stream) -> None:
                     async for ev in event_stream:
                         if stop_reason is not None and (reason := stop_reason()):
                             raise _RuntimeStop(reason)
                         try:
-                            translated = _translate_stream_event(ev, call_actions)
+                            translated = _translate_stream_event(ev)
                         except Exception:
                             translated = None
                         if translated is not None:

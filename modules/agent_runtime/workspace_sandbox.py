@@ -1,6 +1,5 @@
 """Current-authority Gateway for bounded in-sandbox test, lint, HTTP probe and exec tools."""
 
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
@@ -14,7 +13,6 @@ from modules.workspaces.development_tables import workspace_development_environm
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p2.workspace_sandbox import WORKSPACE_SANDBOX_SCHEMAS
 from .admission import RunDisqualified, current_run
 
 
@@ -24,14 +22,7 @@ class WorkspaceSandboxGateway:
     def __init__(self, engine, runner):
         self.engine, self.runner = engine, runner
 
-    def execute(self, run_id, name, arguments):
-        try:
-            query = WORKSPACE_SANDBOX_SCHEMAS[name].model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
-        return self.execute_validated(run_id, name, query)
-
-    def execute_validated(self, run_id, name, query):
+    def execute(self, run_id, name, query):
         try:
             initial_spec, initial_environment_revision = None, None
             for stage in range(2):

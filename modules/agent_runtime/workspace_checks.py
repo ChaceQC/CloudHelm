@@ -1,6 +1,5 @@
 """Current-authority gateway for fixed development workspace checks."""
 
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
@@ -22,11 +21,7 @@ class WorkspaceCheckGateway:
     def __init__(self, engine, runner):
         self.engine, self.runner = engine, runner
 
-    def query(self, run_id, arguments):
-        try:
-            query = arguments if isinstance(arguments, WorkspaceCheck) else WorkspaceCheck.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
+    def query(self, run_id, query: WorkspaceCheck):
         try:
             initial_spec, initial_environment_revision = None, None
             for stage in range(2):

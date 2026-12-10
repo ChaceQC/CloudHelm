@@ -1,6 +1,6 @@
 # 独立开发 Runner 通道与启用入口
 
-本说明对应 D04：把固定便签参照的构建交给另一台 Linux 主机上的开发 Runner。Git、工作区、候选、开发环境和预览仍在 Hub 宿主，`engineering` 队列保持单槽。当前安装基线见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)；实际验证范围见 [D04 定向记录](../acceptance/d04.md)和[支持矩阵](../acceptance/support-matrix.md)。
+本说明对应 D04，介绍如何将便签参照项目的构建任务交给另一台 Linux 主机上的开发 Runner 执行。Git 仓库、工作区、候选版本、开发环境和预览仍保留在 Hub 宿主机，`engineering` 队列保持单并发槽位。当前安装见 [Hub 初始化说明](p1-hub.md#2-数据库初始化)；验证范围见 [D04 验证记录](../acceptance/d04.md)和[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 分工与状态所有权
 

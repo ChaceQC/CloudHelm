@@ -30,7 +30,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2" | "named-r3" | "named-review-r1" | "named-verify-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "task_id": string;
@@ -172,7 +172,7 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "dispatch-r1" | "named-r1" | "named-r2" | "named-r3" | "named-review-r1" | "named-verify-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
 };

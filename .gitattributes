@@ -31,6 +31,3 @@
 *.mp4 -text -diff -merge
 *.mov -text -diff -merge
 *.webm -text -diff -merge
-
-# Historical design snapshots are byte-preserving sources with SHA-256 manifests.
-docs/archive/** -text

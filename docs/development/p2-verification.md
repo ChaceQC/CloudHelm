@@ -1,29 +1,26 @@
 # 如何执行正式验收，旧报告何时失效
 
-正式 HTTP 验收由受控执行方运行，报告绑定固定候选和当时的验收输入。人工交还会推进输入修订，任务使用旧报告前要重新核对其适用性，见[写入权说明](p2-handoffs.md)。早期验证使用源码 `0.15.0`、业务迁移 `0015_p2_handoffs`；当前新库目标见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。
+正式 HTTP 验收由独立的执行服务运行，报告绑定具体候选版本及当时的验收输入。人工交还会推进输入修订，采用已有报告前须核对它是否仍适用于当前输入（见[写入权说明](p2-handoffs.md)）。
 
 ## 执行与报告
 
 源码 `0.27.0` 的[返工交接](p2-rework.md) 在验证 Run 提交报告时接收失败、缺项和未知问题，也支持受控调用方显式接收已有正式报告。修复使用新候选和当前完整正式验证，原受控资产、方法与报告适用性规则继续生效；不以模型自述或开发自测关闭问题。
 
-### 独立验证角色
+### 独立验证 Agent
 
-源码 `0.25.0` 通过既有 `AgentRuntimeApplication.start` 接入 `verifier / agent-r2`，参数见[验证契约](../../packages/contracts/p2/verification_agent.py)。受控调用方在 `ContextPackage.verification` 固定 `candidate_id`、`round_id`，并可提供当下已准备的唯一 `setup`（阶段、本机 origin 和已登记准备证据）。这些属于内部可信输入，不开放 HTTP 上传，也不由模型填写。仍须使用真实持久来源命令、当前授权和原预算；当前使用验收资产登记者的 product 事实来源，另一主体不能借该来源执行。
+独立验证 Agent（`verifier`）使用 `agent-r2` 指令和 `named-verify-r1` 工具协议。通过 HTTP `POST /api/tasks/{task_id}/verification-runs` 启动或续接，需 `task.command`、`resource.read`、`operation.query` 和 `fact.archive`。请求传入 `work_item_id`、`candidate_id`、`round_id` 和可选的 `setup`（已准备阶段、实例本机地址及准备证据引用）。内部调用方通过 `AgentRuntimeApplication.start` 在 `ContextPackage.verification` 中传入同样的候选、轮次和准备信息。启动需有持久命令、当前权限和预算；执行阶段时，服务端核对实例地址和阶段是否与验收资产登记者的 `product` 准备证据一致。参数定义见[验证契约](../../packages/contracts/p2/verification_agent.py)。
 
-|工具|模型参数与实际行为|
+|记名工具|参数与行为|
 |---|---|
-|`candidate.list_directory` / `candidate.read_file`|仅相对路径、页或行范围；从原构建绑定的工作区冻结或最终集成提交读取固定内容|
-|`verification.run_phase`|仅 `phase`；只执行当前受控准备的阶段，地址、证据和来源由服务端绑定，调用原 `run_phase`，保留检查 ID、失败、输出摘要和未知结果|
-|`verification.finalize`|空参数；汇总同候选/轮次的阶段及未完成意图，生成正式报告和中文可读版；返回中文结论、可读版路径、原状态和证据|
-|`verification.result`|仅 `report_id`；按当前权限查询并核对准确候选和轮次，返回中文结论、可读版路径及当前适用性和证据|
+|`task_read`|无参数；读取当前 Task 状态和工作项目标|
+|`candidate_list_directory` / `candidate_read_file`|仅接受相对路径、分页或行范围；从原构建绑定的工作区冻结或最终集成提交只读获取文件内容|
+|`verification_run_phase`|仅传入 `phase`；执行当前已准备的阶段，地址、证据和来源由服务端绑定，内部调用 `run_phase` 并保留检查 ID、失败项、输出摘要和未知结果|
+|`verification_finalize`|无参数；汇总同候选/轮次的各阶段结果及未完成意图，生成正式报告与可读 Markdown 报告，返回中文结论、报告路径、原状态和证据引用|
+|`verification_result`|仅传入 `report_id`；按当前权限核对候选和轮次，返回中文结论、报告路径、当前适用性与证据|
 
-验证上下文加载原需求、固定候选/InputSet、受控资产、实际方法和环境；模型输出 `VerificationHandoff`。`report_ready` 只表示报告交接，服务端重新读取原报告并核对候选、轮次和适用性后，才把结构化结果与证据引用写入 Run。模型自述不生成 passed、审查批准或 Task 完成；失败或缺项报告也可按真实状态交接。现有 Task 查询可以读取该持久交接，不新增界面或公开启动参数。
-
-四阶段顺序沿用下文。Gateway 要求前序阶段已有结果；实际重启与故障准备的证据时间必须晚于前序执行。每个 Run 只提供当下准备的一阶段，受控执行方在 seed 后实际重启、在 verify-persisted 后实际准备故障，再以新 Run 提供新证据。相同 Session 保持候选/轮次、模型/角色/工具策略和完整历史；需要不同候选/轮次时新建 Session。未准备阶段不执行，结果未知按原意图核对，不重放；关闭一轮后需重新验证时使用新轮次。同步检查的子进程超时取正式方法 300 秒上限与当前 Run 剩余时间的较小值，超时归档 unknown。
-
-候选页带提交、基线和清单摘要；目录按固定清单查询，使用 `next_offset` 和 `next_cursor` 继续。文件读取核对选定 blob 的长度和内容摘要，最多读取 64 KiB 原始文件、返回 8 KiB UTF-8 文本；二进制、超过读取上限或触发秘密过滤时返回无法展示原因。工作区或最终集成候选在准备时留存固定清单，读前和读后都核对当前绑定。差异和分页说明见[只读审查](p2-review.md)。
-
-正式验证使用受控执行方提供的固定候选运行实例，由该执行方完成实际重启和故障准备。早期运行验证及限制见 [P2.5-03 记录](../acceptance/p2/p2-5-03.md)。
+- **结果交接**：上下文加载原需求、候选版本/InputSet、验收资产、方法与环境；模型输出 `VerificationHandoff`。`report_ready` 仅表示提交了交接，服务端会重读原报告并核对候选、轮次与适用性，再将结构化结果和证据引用写入 Run（失败或缺项报告也按实际状态交接，模型自述不会生成通过或批准结论）。
+- **分阶段推进与超时**：四阶段顺序见下文。Gateway 校验前序阶段已完成，且重启与故障准备的证据时间晚于前序执行。每个 Run 仅执行一个已准备阶段：执行服务在 `seed` 后重启实例、在 `verify-persisted` 后注入故障，再以新 Run 传入新证据。同一 Session 锁定候选/轮次与策略，切换须建新 Session；结果未知时按原意图核对而不重放；关闭一轮后重验需开新轮次。同步检查子进程超时取正式方法 300 秒上限与 Run 剩余时间的较小值，超时记 `unknown`。
+- **只读候选访问**：候选分页返回提交、基线与清单摘要，目录通过 `next_offset` / `next_cursor` 翻页。文件读取核对 blob 长度和摘要，最多读 64 KiB 原始文件、返回 8 KiB UTF-8 文本；二进制、超限或命中秘密过滤时返回原因。读取前后均校验当前绑定，差异与分页细则见[只读审查](p2-review.md)。早期记录见 [P2.5-03 记录](../acceptance/p2/p2-5-03.md)。
 
 ### 既有受信执行入口
 

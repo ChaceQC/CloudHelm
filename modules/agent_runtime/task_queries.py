@@ -3,24 +3,20 @@
 from hashlib import sha256
 import json
 
-from pydantic_ai.messages import ModelMessagesTypeAdapter, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart
-
-from packages.contracts.p2.tool_protocol import (
-    DISPATCH_TOOL_PROTOCOL_REVISION, NAMED_TOOL_ACTIONS, NAMED_TOOL_PROTOCOLS,
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter, ModelRequest, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart,
 )
+
+from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from .compaction import COMPACTION_MARKER
 
 
 _EMPTY_HISTORY = "sha256:" + sha256(b"[]").hexdigest()
 
 
-def _tool_protocol_revision(run):
-    return run["start_json"]["policy"].get("tool_protocol_revision", DISPATCH_TOOL_PROTOCOL_REVISION)
-
-
 def _tool_history_boundaries(run):
     result = run["result_json"]
-    if result is None or _tool_protocol_revision(run) not in (DISPATCH_TOOL_PROTOCOL_REVISION, *NAMED_TOOL_PROTOCOLS):
+    if result is None:
         return ()
     start = run["start_json"]["runtime_input"]["committed_history"]["digest"]
     end = result["turn"]["history_delta"]["digest"]
@@ -37,32 +33,21 @@ def _tool_history_messages(session_id, boundaries, histories):
         return ModelMessagesTypeAdapter.validate_python(history), len(previous), False
     # Handle controlled epoch compaction where older turns were folded into a leading checkpoint.
     parsed = ModelMessagesTypeAdapter.validate_python(history)
-    if (parsed and hasattr(parsed[0], "parts") and parsed[0].parts
-            and isinstance(parsed[0].parts[0], UserPromptPart)
-            and isinstance(parsed[0].parts[0].content, str)
-            and COMPACTION_MARKER in parsed[0].parts[0].content):
-        kept_previous = None
+    if (parsed and isinstance(parsed[0], ModelRequest) and parsed[0].parts
+            and isinstance(checkpoint := parsed[0].parts[0], UserPromptPart)
+            and isinstance(checkpoint.content, str) and COMPACTION_MARKER in checkpoint.content):
         try:
-            payload = json.loads(parsed[0].parts[0].content)
-            if isinstance(payload, dict):
-                value = payload.get("kept_previous_message_count")
-                if type(value) is int and 0 <= value < len(parsed):
-                    kept_previous = value
+            payload = json.loads(checkpoint.content)
         except ValueError:
-            kept_previous = None
-        if kept_previous is None and previous:
-            # Legacy checkpoint without kept_previous_message_count: match longest suffix of previous.
-            max_overlap = min(len(previous), len(history) - 1)
-            kept_previous = 0
-            for k in range(max_overlap, 0, -1):
-                if history[1:1 + k] == previous[-k:]:
-                    kept_previous = k
-                    break
-        return parsed, 1 + (kept_previous or 0), True
+            return [], 0, True
+        if isinstance(payload, dict) and payload.get("marker") == COMPACTION_MARKER:
+            kept_previous = payload.get("kept_previous_message_count")
+            if type(kept_previous) is int and 0 <= kept_previous < len(parsed):
+                return parsed, 1 + kept_previous, True
     return [], 0, True
 
 
-def _tool_call_events(run_id, messages, previous_count, permitted, continuation_wait, *, dispatch=False):
+def _tool_call_events(run_id, messages, previous_count, permitted, continuation_wait):
     pending, results = {}, []
     for index, message in enumerate(messages):
         in_prefix = index < previous_count
@@ -71,16 +56,10 @@ def _tool_call_events(run_id, messages, previous_count, permitted, continuation_
                 # Only the fixed wait may carry a pending call from the committed prefix.
                 if in_prefix and (continuation_wait is None or part.tool_call_id != continuation_wait["tool_call_id"]):
                     continue
-                if dispatch:
-                    if part.tool_name != "dispatch_tool":
-                        continue
-                    requested = part.args_as_dict().get("name")
-                    action = requested if isinstance(requested, str) and requested in permitted else "dispatch_tool"
-                else:
-                    action = NAMED_TOOL_ACTIONS.get(part.tool_name)
-                    if action not in permitted:
-                        pending.pop(part.tool_call_id, None)
-                        continue
+                action = NAMED_TOOL_ACTIONS.get(part.tool_name)
+                if action not in permitted:
+                    pending.pop(part.tool_call_id, None)
+                    continue
                 origin = continuation_wait["from_run_id"] if in_prefix else run_id
                 pending[part.tool_call_id] = (part.tool_name, action, origin)
                 if not in_prefix:

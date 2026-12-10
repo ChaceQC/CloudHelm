@@ -15,7 +15,6 @@ from packages.contracts.p2.task_agent import (
     TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
     TaskAgentSummary, TaskAgentWait, TaskAgentWorkItemSummary,
 )
-from packages.contracts.p2.tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION
 from .billing_tables import agent_model_request_results
 from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits
@@ -53,11 +52,10 @@ def _read_sessions(
         run.created_at, run.started_at, run.deadline_at,
         context["work_item_id"].astext.label("work_item_id"),
         cast(context["work_item_revision"].astext, BigInteger).label("work_item_revision"),
-        func.coalesce(policy["tool_protocol_revision"].astext, DISPATCH_TOOL_PROTOCOL_REVISION)
-        .label("tool_protocol_revision"),
+        policy["tool_protocol_revision"].astext.label("tool_protocol_revision"),
         run.result_json["turn"]["reason_code"].astext.label("reason_code"),
         run.result_json["handoff"]["summary"].astext.label("handoff_summary"),
-        func.coalesce(policy["role"].astext, "developer").label("role"),
+        policy["role"].astext.label("role"),
         policy["model_config_id"].astext.label("model_config_id"),
         policy["model_config_revision"].astext.label("model_config_revision"),
         policy["model_name"].astext.label("model_name"),

@@ -27,7 +27,7 @@ from packages.contracts.p1.development_environment import (
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
 
-from .artifact_environment_docker import EnvironmentGroup, METHOD as ARTIFACT_METHOD, command
+from .artifact_environment_docker import EnvironmentGroup
 from .development_storage import DevelopmentStorage
 from .engineering_registry import EngineeringStorage
 from . import python_dependencies
@@ -379,52 +379,10 @@ class WorkspaceDevelopmentRuntime:
         self.client = DockerClient(config)
         return self.client
 
-    def _acquire_group(self, *, fresh: bool) -> None:
-        if self.group.resource_binding is not None:
-            self.group.acquire()
-            self.group.observe()
-            self.group.created, self.group.external = True, True
-            return
-        if self.group.lock is not None:
-            self.group.observe()
-            return
-        if fresh:
-            self.group.create()
-            return
-        self.group.acquire()
-        path = Path("/sys/fs/cgroup") / self.group.unit
-        if not path.is_dir():
-            raise ProbeFailure("workspace_development_parent_group_unavailable")
-        result = command(["/usr/bin/systemctl", "show", self.group.unit,
-            "--property=Description,Transient"])
-        values = dict(line.split("=", 1) for line in result.stdout.decode("utf-8").splitlines() if "=" in line)
-        if values != {"Description": ARTIFACT_METHOD, "Transient": "yes"}:
-            raise ProbeFailure("workspace_development_parent_group_identity_mismatch")
-        self.group.path, self.group.created, self.group.external = path, True, True
-        self.group.observe()
-
-    def _observe_existing_group(self) -> None:
-        """Read limits for readers/controllers without taking the execution mutex."""
-        if self.group.resource_binding is not None:
-            self.group.observe()
-            self.group.created, self.group.external = True, True
-            return
-        path = Path("/sys/fs/cgroup") / self.group.unit
-        if not path.is_dir():
-            raise ProbeFailure("workspace_development_parent_group_unavailable")
-        result = command(["/usr/bin/systemctl", "show", self.group.unit,
-            "--property=Description,Transient"])
-        values = dict(line.split("=", 1) for line in result.stdout.decode("utf-8").splitlines() if "=" in line)
-        if values != {"Description": ARTIFACT_METHOD, "Transient": "yes"}:
-            raise ProbeFailure("workspace_development_parent_group_identity_mismatch")
-        self.group.path, self.group.created, self.group.external = path, True, True
-        self.group.observe()
-
     def _make_docker(self, receipt: WorkspaceDependencyReceipt | None = None) -> WorkspaceDevelopmentDocker:
         if (self.client is None or self.runtime_directory is None or self.database_directory is None
                 or self.secrets_directory is None or self.workspace_source is None
-                or self.prepare_operation_id is None or self.owner_password is None or self.app_password is None
-                or self.group.path is None):
+                or self.prepare_operation_id is None or self.owner_password is None or self.app_password is None):
             raise ProbeFailure("workspace_development_docker_composition_incomplete")
         source = None if receipt is None else receipt.snapshot_path
         snapshot_digest = None if receipt is None else receipt.snapshot_digest
@@ -568,7 +526,7 @@ class WorkspaceDevelopmentRuntime:
     def _wait_ready(self, storage: EngineeringStorage, spec: WorkspaceDevelopmentEnvironmentSpec,
                     expected_source_digest: str, *, previous_process_id: str | None = None,
                     require_reload: bool = False) -> tuple[WorkspaceSourceObservation, dict, str, str]:
-        if self.docker is None or self.client is None or self.group.path is None:
+        if self.docker is None or self.client is None:
             raise ProbeFailure("workspace_development_runtime_not_started")
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -689,7 +647,7 @@ class WorkspaceDevelopmentRuntime:
         self._open_workspace_files(storage, self.binding)
         if self.client is None:
             self._make_client(create=False)
-        self._observe_existing_group()
+        self.group.resource_binding.observe()
         scope_id = workspace_runtime_scope_id(self.binding)
         records = WorkspaceDevelopmentDocker.discover_owned(
             self.spec.environment_id, scope_id, operation_id=prepare_operation_id)
@@ -844,7 +802,7 @@ class WorkspaceDevelopmentRuntime:
         if source.manifest_digest != spec.source_manifest_digest:
             raise ProbeFailure("workspace_development_source_spec_stale")
         if self.group.lock is None:
-            self._acquire_group(fresh=False)
+            self.group.acquire()
         operation_id = request.operation_id
         self.latest_operation_id = operation_id
         self.latest_request_digest = workspace_development_operation_digest(request)
@@ -936,7 +894,7 @@ class WorkspaceDevelopmentRuntime:
             self.dependency_receipt = receipt
             self.docker.snapshot_digest, self.docker.snapshot_bytes = receipt.snapshot_digest, receipt.snapshot_bytes
             self.docker.data_revision = current_spec.data_revision
-            self._acquire_group(fresh=False)
+            self.group.acquire()
             python_image = inspect_fixed_image(self.client, PYTHON_REFERENCE, PYTHON_IMAGE_DIGEST)
             postgres_image = inspect_fixed_image(self.client, POSTGRES_REFERENCE, POSTGRES_IMAGE_DIGEST)
             if python_image is None or postgres_image is None:
@@ -997,7 +955,7 @@ class WorkspaceDevelopmentRuntime:
             raise ProbeFailure("workspace_development_prepare_source_digest_mismatch")
         _invoke_gate(gate, request.operation_id)
         self._make_client(create=True)
-        self._acquire_group(fresh=True)
+        self.group.acquire()
         _invoke_gate(gate, request.operation_id)
         receipt = self._prepare_dependencies(storage, self.spec, request.operation_id, gate)
         self._validate_spec(self.spec)
@@ -1047,7 +1005,7 @@ class WorkspaceDevelopmentRuntime:
             raise ProbeFailure("workspace_development_refresh_source_spec_stale")
         previous_digest, previous_process = self.last_source_digest, self.last_process_id
         if self.group.lock is None:
-            self._acquire_group(fresh=False)
+            self.group.acquire()
         old_snapshot = self.dependency_receipt.snapshot_digest if self.dependency_receipt else None
         receipt = self._prepare_dependencies(storage, current_spec, operation_id, gate)
         self.spec, self.binding = current_spec, current_spec.binding
@@ -1071,13 +1029,13 @@ class WorkspaceDevelopmentRuntime:
         return result
 
     def stop_services(self, storage: EngineeringStorage, *, gate=None) -> WorkspaceDevelopmentStopFact:
-        if self.docker is None or self.prepare_operation_id is None or self.group.path is None:
+        if self.docker is None or self.prepare_operation_id is None:
             raise ProbeFailure("workspace_development_runtime_not_discovered")
         operation_id = self.latest_operation_id or self.prepare_operation_id
         self._hold_pin(storage)
         self._validate_storage(storage)
         if self.group.lock is None:
-            self._acquire_group(fresh=False)
+            self.group.acquire()
         app_process = None
         try:
             if "backend" in self.docker.containers:
@@ -1090,7 +1048,7 @@ class WorkspaceDevelopmentRuntime:
                 if role in self.docker.containers:
                     _invoke_gate(gate, operation_id)
                     self.docker.stop(role)
-            self.group.dispose()
+            self.group.release()
             source = observe_workspace_source(storage, self.binding)
             runner = self._runner(operation_id, self.binding,
                 source.manifest_digest,
@@ -1116,7 +1074,7 @@ class WorkspaceDevelopmentRuntime:
         if self.docker is None:
             self.discover(storage, prepare_operation_id=self.prepare_operation_id)
         if self.group.lock is None:
-            self._acquire_group(fresh=False)
+            self.group.acquire()
         _invoke_gate(gate, request.operation_id)
         try:
             app_process = None
@@ -1134,7 +1092,7 @@ class WorkspaceDevelopmentRuntime:
                     self.docker.remove_exited(role)
             _invoke_gate(gate, request.operation_id)
             self.docker.remove_network()
-            self.group.dispose()
+            self.group.release()
             source = observe_workspace_source(storage, self.binding)
             if self.pin is not None:
                 self.pin.observe()
@@ -1208,8 +1166,7 @@ class WorkspaceDevelopmentRuntime:
     def close(self, *, stopped_process_binding: str | None = None) -> None:
         """Release trusted local handles only after every known container is confirmed stopped."""
         if stopped_process_binding is not None:
-            group = self.group.resource_binding
-            if group is None or group.binding != stopped_process_binding:
+            if self.group.resource_binding.binding != stopped_process_binding:
                 raise ProbeFailure("workspace_development_close_requires_confirmed_stop")
         elif self.docker is not None:
             for role in tuple(self.docker.containers):
@@ -1217,8 +1174,7 @@ class WorkspaceDevelopmentRuntime:
                 state = value.get("State", {})
                 if state.get("Running") is True or state.get("Pid") not in (0, None):
                     raise ProbeFailure("workspace_development_close_requires_confirmed_stop")
-        if self.group.lock is not None:
-            self.group.dispose()
+        self.group.release()
         self._release_pin()
         self._close_fds()
 

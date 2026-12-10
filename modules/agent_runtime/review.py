@@ -1,6 +1,5 @@
 """Read-only review of fixed inputs; feedback never records human approval."""
 
-from pydantic import ValidationError
 
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
@@ -11,7 +10,6 @@ from modules.identity.errors import IdentityError
 from modules.integration.candidates import _ref
 from modules.integration.validity import verification_view
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .admission import RunDisqualified, current_run
 from .context import safe_context_value
 from .source_context import secret_context_path
@@ -85,12 +83,7 @@ class ReviewGateway:
     def __init__(self, engine, reader):
         self.engine, self.reader = engine, reader
 
-    def call(self, run_id, tool_call_id, name, arguments):
-        schema = REVIEW_TOOL_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_review_arguments_invalid"}
+    def call(self, run_id, tool_call_id, name, query):
         try:
             if name.startswith("candidate."):
                 return read_bound_candidate_page(self.engine, run_id, "reviewer", self.reader, name, query)

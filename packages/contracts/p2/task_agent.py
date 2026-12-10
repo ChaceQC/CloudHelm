@@ -12,6 +12,7 @@ from packages.contracts.p1.task_results import WorkItemState
 
 from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
 from .model_usage import SafeIdentifier
+from .tool_protocol import AgentToolProtocolRevision
 from .verification_agent import VerificationSetup
 from .work_item_capabilities import WorkItemCapabilities
 
@@ -191,9 +192,7 @@ class TaskAgentRunSummary(Contract):
     created_at: UtcTimestamp
     started_at: UtcTimestamp | None
     deadline_at: UtcTimestamp | None
-    tool_protocol_revision: Literal[
-        "dispatch-r1", "named-r1", "named-r2", "named-r3", "named-review-r1", "named-verify-r1",
-    ]
+    tool_protocol_revision: AgentToolProtocolRevision
     reason_code: Identifier | None
     handoff_summary: Annotated[str, Field(max_length=280)] | None = None
 

@@ -1,8 +1,6 @@
 # Remote Agent 开发入口与启用门禁
 
-本说明原来的开发基线是源码 `0.10.0`、业务迁移 `0011_p1_archive_maintenance`。当前安装基线见
-[Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。普通启动使用认证在线采样和 Linux 单调计时。
-独立交付和整机重启的验证情况见[支持矩阵](../acceptance/support-matrix.md)。
+当前安装以 [Hub 初始化说明](p1-hub.md#2-数据库初始化) 为准。常规启动使用认证在线时间采样与 Linux 单调计时。独立交付及整机重启的实测覆盖范围见 [支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 通道和状态所有权
 
@@ -47,7 +45,7 @@ HTTP 200 的观察、步骤结果和封闭回执均须匹配提交摘要。步�
 
 ## 2. 维护、SSH 自动引导与重启换代
 
-先按 [Hub 入口](p1-hub.md) 准备同版库或通过 `./scripts/cloudhelm.sh up`（`CLOUDHELM_PROFILE=L3`）拉起含 `remote_http` 的运行栈；旧安装可使用 `python -m database.manage upgrade` 受控线性升级。
+先按 [Hub 开发说明](p1-hub.md) 准备当前版空库，或执行 `bash scripts/cloudhelm.sh --profile L3 up` 初始化并启动含 `remote_http` 的服务栈。`CLOUDHELM_REMOTE_ARTIFACT_ROOT` 必须指向满足 `ArtifactStore` 所有权和私有权限要求的归档目录，未配置时归档下载不可用。
 维护配置 `CLOUDHELM_REMOTE_ARTIFACT_ROOT` 指向满足 ArtifactStore 所有权/私有权限的真实归档存储，未配置时归档入口不可用。
 
 独立打包、查询目标与重启换代维护 CLI 位于 [`modules/delivery/remote_cli.py`](../../modules/delivery/remote_cli.py)：

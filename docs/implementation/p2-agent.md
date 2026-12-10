@@ -1,7 +1,7 @@
 # P2.1-A Agent 结构与工程循环实施映射
 
 > 修订：r15；日期：2026-11-28（Asia/Shanghai）。
-> 本说明维护 P2.1-A（A01～A11）、P2.5-03/04 及 P2.5-01 的实施映射（当时基线为源码 `0.27.0`、业务迁移 `0019_p2_history_limit`）。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移目标见 [Hub 初始化说明](../development/p1-hub.md#2-受控数据库初始化)；后续 A01～D04 的架构重构（最终集成候选读取、工作项规格、事务外上下文装配、摘要/单轮查询拆分、记名工具试用与独立 Runner 通道）以 [PROJECT_PLAN](../../PROJECT_PLAN.md) 与 [Runtime 说明](../development/p2-runtime.md) 为准。真实开发证据见 [A11 记录](../acceptance/p2/p2-1-a11.md)，验证、审查与返工的支持限制分别见 [P2.5-03](../acceptance/p2/p2-5-03.md)、[P2.5-04](../acceptance/p2/p2-5-04.md) 和 [P2.5-01](../acceptance/p2/p2-5-01.md)；原失败只按各自旧输入保留，不改写历史结论。
+> 本说明维护 P2.1-A（A01～A11）、P2.5-03/04 及 P2.5-01 的实施映射（当时基线为源码 `0.27.0`、业务迁移 `0019_p2_history_limit`）。当前软件版本见 [pyproject.toml](../../pyproject.toml)，新库迁移目标见 [Hub 初始化说明](../development/p1-hub.md#2-数据库初始化)；后续 A01～D04 的架构重构（最终集成候选读取、工作项规格、事务外上下文装配、摘要/单轮查询拆分、记名工具试用与独立 Runner 通道）以 [PROJECT_PLAN](../../PROJECT_PLAN.md) 与 [Runtime 说明](../development/p2-runtime.md) 为准。真实开发证据见 [A11 记录](../acceptance/p2/p2-1-a11.md)，验证、审查与返工的支持限制分别见 [P2.5-03](../acceptance/p2/p2-5-03.md)、[P2.5-04](../acceptance/p2/p2-5-04.md) 和 [P2.5-01](../acceptance/p2/p2-5-01.md)；原失败只按各自旧输入保留，不改写历史结论。
 
 规则归属为 [D01](../design/01-domain-collaboration.md) 的角色、Runtime、上下文与交接；权限、物理执行和正式验收分别沿用 D05、D02/D03。任务依赖与退出条件只在 [PROJECT_PLAN](../../PROJECT_PLAN.md) 维护，实际结果只在 [PROJECT_PROGRESS](../../PROJECT_PROGRESS.md) 维护。
 

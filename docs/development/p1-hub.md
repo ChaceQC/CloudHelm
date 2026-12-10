@@ -12,11 +12,11 @@ s2413 是临时同机开发组合。其快照记录采集时的系统状态，�
 
 ```bash
 cd /mnt/e/Project/CloudHelm
-./scripts/cloudhelm.sh doctor
-./scripts/cloudhelm.sh up
-./scripts/cloudhelm.sh bootstrap-demo   # 幂等创建演示用户/项目并自动补授 developer 角色，生成 Desktop 凭据文件
-./scripts/cloudhelm.sh status
-./scripts/cloudhelm.sh down --stop-db
+bash scripts/cloudhelm.sh doctor
+bash scripts/cloudhelm.sh up
+bash scripts/cloudhelm.sh bootstrap-demo   # 幂等创建演示用户/项目并自动补授 developer 角色，生成 Desktop 凭据文件
+bash scripts/cloudhelm.sh status
+bash scripts/cloudhelm.sh down --stop-db
 ```
 
 运行态 PostgreSQL 持久化编排模板位于 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)；凭据、加密主密钥与动态 SAN TLS 证书均物化于 Linux `0700`/`0600` 私有目录。
@@ -36,32 +36,30 @@ $UV sync --locked
 |---|---|---|
 |受控迁移、用户与项目引导|`CLOUDHELM_MIGRATOR_DATABASE_URL_FILE`|`cloudhelm_migrator` / 4|
 |API|`CLOUDHELM_API_DATABASE_URL_FILE`|`cloudhelm_api` / 6，覆盖最多两个 API 的普通/控制池|
-|单 worker + Remote 通道|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 16（兼容旧库 10，覆盖业务池、DBOS 系统池、监听与独立 remote_http control 池）|
+|单 worker + Remote 通道|`CLOUDHELM_WORKER_DATABASE_URL_FILE`|`cloudhelm_worker` / 16（覆盖业务池、DBOS 系统池、监听与独立 remote_http control 池）|
 
 配置文件置于 Linux 受限目录，使用所有者专用权限，不放入仓库、工作区、日志或普通客户端缓存。文档命令只引用路径，不打印连接 URL、认证材料或摘要。Runner/Remote Agent 不取得这些 Hub 凭据。
 
 非临时环境由安装维护方准备独立数据库、上述角色和认证文件；服务不自行创建数据库角色。`cloudhelm_migrator` 拥有初始化/维护所需权限，API/worker 没有建库、建角色或 DDL 权限。业务角色与公开 API 动作权限仍分别校验，持有项目角色不等于数据库维护权。
 
-## 2. 受控数据库初始化
+## 2. 数据库初始化
 
-以下命令只对当前显式配置的开发数据库执行；首次初始化须是已准备的受控目标。普通 API 和 worker 不执行迁移。
+以下命令只作用于明确配置的数据库。开发阶段使用独立空库安装，Hub、Desktop、Runner 和 Remote Agent 使用同一份源码构建。
 
 ```bash
 $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
-# 已有 ready 安装在停止全部 worker 后执行受控线性升级（持维护锁、拒绝活跃 worker、升 Alembic 并重授最小权限）：
-$UV run --locked python -m database.manage upgrade
 ```
 
-Hub API 暴露只读底座健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r9`），以无副作用非阻塞 `fcntl.flock` 探活 Worker 进程锁并汇总数据库基线、ResourceHost 连通性与远端目标心跳；启动配置或数据库就绪失败时，服务以退出码 2 精确输出脱敏安全码 JSON（如 `database_credential_source_required`）供排障。
+Hub API 提供只读底座健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r10`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库基线、ResourceHost 连通性与远端目标心跳。启动配置或数据库就绪检查失败时，服务以退出码 `2` 退出，并输出脱敏后的错误码 JSON（如 `database_credential_source_required`）便于排障。
 
-新库的业务迁移目标是 `0027_delivery_executor_reconcile`。[0026](../../database/migrations/versions/0026_git_source_imports.py) 保留参照源码记录并增加 HTTPS Git 请求绑定及确认失败后的重提；[0027](../../database/migrations/versions/0027_delivery_executor_reconcile.py) 增加远端目标换代门禁及完成回执。初始化先登记安装和原操作身份，再按顺序执行业务迁移和 DBOS 初始化。工作流应用版本 `cloudhelm-hub/0.7.0` 与[软件版本](../../pyproject.toml)分别管理；旧版业务修订保留在[迁移目录](../../database/migrations/versions/)。
+业务结构由唯一的[初装基线](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在数据库维护锁下创建当前结构并登记安装标识和操作 ID，随后初始化 DBOS、分配最小权限并标记 `ready`。工作流应用版本 `cloudhelm-hub/0.7.0` 与[软件版本](../../pyproject.toml)分开维护。
 
-若启用在线加密保存自定义模型 API Key，须在 API 与 worker 环境中共同配置 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（指向当前服务用户私有的 `0600` 文件，32～4096 字节）；`cloudhelm_api` 仅具密文表写入与非密文元数据读取权限，解密只在 `cloudhelm_worker` 真实出站时执行。
+如果需要在线加密保存自定义模型 API Key，须在 API 和 worker 中共同配置 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（指向当前服务用户私有的 `0600` 文件，长度 32～4096 字节）。`cloudhelm_api` 只能写密文表和读取非密文元数据，解密只在 `cloudhelm_worker` 发起真实模型请求时进行。
 
-同版本的安装已是 `ready` 时，重复调用会返回已登记的基线。`initialize` 只用于首次准备和同版本核对；已有旧版本、来源不明、正在维护或恢复门禁关闭的安装会被拒绝。初始化中断后先查询状态；继续已登记的初始化时，将原操作 ID 传给 `initialize --operation-id`。固定 `0008` 快照只能在获授权的独立副本上按[受限维护说明](p1-delivery.md#31-独立恢复副本的受限维护)升级到 `0011`，副本仍不提供普通运行入口。
+同版数据库处于 `ready` 时，重复运行 `initialize` 会返回已有安装信息。结构不匹配、来源不明或恢复锁定时会拒绝启动；请为当前开发版另建实例和空库。当前版初始化中途失败时，先用 `status` 查出原操作 ID，再用 `initialize --operation-id` 续跑同一次操作。
 
-成功回执中的 `dbos_schema_version` 仍可为 `null`：公开接口没有提供本轮可单独核验的精确数字版本。实际支持依据是固定 SDK、受控初始化来源及公开启动核验，不支持借此进行跨 SDK 升级、回退或旧备份自动恢复。
+返回结果中的 `dbos_schema_version` 可能为 `null`，因为 DBOS 未公开精确的数字版本。启动时核对锁定 SDK 版本和初始化记录。
 
 ## 3. 用户、项目与会话
 
@@ -108,7 +106,7 @@ API socket 的父目录为 `0700`，socket 为 `0600`，程序检查 Linux 原�
 
 worker 成功启动后输出带 UTC 时间的 `ready`。同一安装身份在受控本机账户下只允许一个 worker；第二实例拒绝，不通过删除锁或等待超时抢占。SIGTERM/SIGINT 提交停止请求后须等待 OS 进程实际退出；`--shutdown-grace-seconds` 只限定 SDK 收束等待。详细边界见 [worker 说明](../../services/hub-worker/README.md)。
 
-管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r9`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。Desktop 与 Hub 成套更新；Agent 统计实际请求数并通过有限 SSE 提供脱敏实时展示流。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
+管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r10`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。Desktop 与 Hub 成套更新；Agent 统计实际请求数并通过有限 SSE 提供脱敏实时展示流。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
 
 |用途|入口|
 |---|---|

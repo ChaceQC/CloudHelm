@@ -1,6 +1,8 @@
-# 基础 Desktop 与项目同步
+# Desktop 客户端与项目同步
 
-正式工程位于 [apps/desktop](../../apps/desktop/README.md)，界面采用工程工作台。客户端须配对 `p1-hub-api-r9` 的 Hub，连接时核对准确修订；同步协议为 `p1-sync-r1`，Agent Run 实时展示流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，其证据仅适用于原输入。Agent 参数与权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)；固定恢复副本的收尾使用 [本机维护 CLI](p1-delivery.md#31-独立恢复副本的受限维护)，普通 ready 环境仍可使用交付 API。
+正式客户端工程位于 [apps/desktop](../../apps/desktop/README.md)，采用工程工作台布局。客户端需配对 `p1-hub-api-r10` 版本的 Hub（连接时校验接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。
+
+单 worker 故障与控制延迟测试见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数与权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。连接同版且处于 `ready` 的 Hub 后，可按权限使用交付 API。
 
 ## 启动与连接
 
@@ -14,7 +16,7 @@ npm.cmd run desktop:dev
 
 生成本机调试程序：`npm.cmd run desktop:build -- --debug`；输出为 `src-tauri/target/debug/cloudhelm-desktop.exe`，不生成安装器。图标的矢量源为 `src-tauri/icon.svg`，可用 `npx.cmd tauri icon src-tauri/icon.svg --output src-tauri/icons` 重建，只维护实际引用的 `icon.ico`、`icon.png`。
 
-Hub、数据库和 worker 在 WSL Ubuntu-24.04 运行。按 [Hub 开发说明](p1-hub.md)核对新库迁移目标、创建用户和项目、签发会话并启动服务。A10 记录中的 `0017_p2_agent_entry` 是当时的验证基线。旧安装需要受控升级；处于 `recovery_required` 的维护副本不提供普通 Desktop 连接，保留原数据库等待恢复核对。
+Hub、PostgreSQL 与 worker 运行在 WSL `Ubuntu-24.04`。请先按 [Hub 开发说明](p1-hub.md) 初始化独立空库、启动服务并创建演示用户和项目，再按下文导入会话凭据。
 
 在“连接”页输入 HTTPS Hub 根地址，勾选导入后点击连接，使用系统文件选择器选择受控交付到当前 Windows 用户的会话凭据文件。文件内容不进入页面或剪贴板；原生层验证会话后保存到 Windows 凭据存储，服务名为 `com.cloudhelm.desktop`，按 Hub 地址区分条目。后续可取消勾选直接使用已保存凭据。断开不取消服务端任务；删除本机凭据不等于服务端撤销会话。
 
@@ -62,7 +64,7 @@ Hub、数据库和 worker 在 WSL Ubuntu-24.04 运行。按 [Hub 开发说明](p
 
 没有明确回执的 HTTP 响应返回 `receipt: null`；传输或本机日志失败可能使提交结果待核对。连接相同 Hub 和用户后，点击“使用原身份核对 / 重投”。原生层从该账户日志读取原路由、正文和幂等键，Hub 按当前授权查原结果。相同键对应不同的本机请求时明确报冲突，原记录保留。
 
-每次连接/断开使用单调代次，凭据与已验证账户保存在同一个原生会话；旧请求、订阅和组件回调不能借用新会话或覆盖其结果。发送前失败后读取实际原生日志，日志读取失败则保守保留待确认项。同一操作入口存在未知命令时先核对，其他对象的查询/取消不被它封锁。对于通过 `X-CloudHelm-Api-Schema: p1-hub-api-r9` 校验、同步返回的明确 `403`/`404`/`409`/`422` 规范 `ApiErrorResponse`（不含幂等键冲突），原生层记录受控拒绝回执并在前端展示后经 `hub_ack` 结算，避免无 `command_id` 的校验或业务拒绝永久锁死对应路由；`401`、`408`、`429`、`5xx`、幂等冲突、传输失败及协议异常仍保守保留待核对，不可直接删库当作原操作未执行。该机制不构成断电耐久、SQLite 损坏恢复或原生交互验收。
+每次连接/断开使用单调代次，凭据与已验证账户保存在同一个原生会话；旧请求、订阅和组件回调不能借用新会话或覆盖其结果。发送前失败后读取实际原生日志，日志读取失败则保守保留待确认项。同一操作入口存在未知命令时先核对，其他对象的查询/取消不被它封锁。对于通过 `X-CloudHelm-Api-Schema: p1-hub-api-r10` 校验、同步返回的明确 `403`/`404`/`409`/`422` 规范 `ApiErrorResponse`（不含幂等键冲突），原生层记录受控拒绝回执并在前端展示后经 `hub_ack` 结算，避免无 `command_id` 的校验或业务拒绝永久锁死对应路由；`401`、`408`、`429`、`5xx`、幂等冲突、传输失败及协议异常仍保守保留待核对，不可直接删库当作原操作未执行。该机制不构成断电耐久、SQLite 损坏恢复或原生交互验收。
 
 ## 定向检查
 

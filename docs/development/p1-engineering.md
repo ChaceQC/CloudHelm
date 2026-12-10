@@ -8,7 +8,7 @@
 
 本机 WSL、s2413 同机组合和独立目标分别验证，已有结果见[支持矩阵](../acceptance/support-matrix.md)。
 
-工程说明原先采用源码 `0.14.0`、业务迁移 `0014_p2_verification`；历史候选按各自记录的版本核对。准备新环境时，按 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)确认迁移目标。旧安装需要另行受控升级，固定旧快照的维护副本仍停在 `0011`。
+搭建新环境时，先按 [Hub 初始化说明](p1-hub.md#2-数据库初始化) 从空库启动当前开发版。
 
 受管执行的登记、启动和限制见[共享资源说明](p1-resources.md)及 [T-SIM-06](../implementation/t-sim-06-resources.md)，归档编制见[交付说明](p1-delivery.md)，远端通道和账本见 [Remote Agent 说明](p1-remote-agent.md)。
 
@@ -91,14 +91,6 @@ cd /mnt/e/Project/CloudHelm
 构建按固定身份直达种子，只读核验，不扫描 `npm-check-*`，不调用准备命令，不因缺失或损坏而联网。种子复制到已准入开发存储后再次验证；构建固定实际副本的清单摘要。npm 清单的准备时间可不同，但锁、逐包来源/内容及其余清单字段必须一致，旧副本保持原字节与原摘要。Python 的固定路径和内容身份沿用现有规则，既有开发环境/快照消费者继续使用同一登记。
 
 `verify` 不创建目录或下载；npm 缺失返回 `engineering_npm_seed_unavailable`，存在但校验失败返回 `engineering_npm_seed_invalid`。Python 缺失返回 `python_dependency_seed_unavailable`，损坏返回既有内容/边界错误或 `python_dependency_seed_invalid`；错误不会变成成功回执。
-
-已有历史 npm 种子的机器可选择一次性导入，维护者须显式提供已核对的目录 ID：
-
-```bash
-.venv/bin/python -B -m services.dev-runner.engineering_seed_maintenance import-legacy --npm-probe-id npm-check-<32位小写十六进制ID>
-```
-
-入口只接受该 ID 格式，从原受控根下读取一个 `cache`，核对历史固定 manifest `sha256:1763287887271b7713a4d0764739b73bf592d37b6cab85535546d0b3f15c98d0`、锁与全部 tarball，复制后重新核验。Python 已按内容键定位，只验证并复用；缺失时先执行 `prepare`。已准备的新 npm 内容若等价则保留新副本，不覆盖其准备时间。导入不联网、不扫描、不删除原目录，重复执行复用同一内容。该历史 ID 只用于显式迁移，不再作为构建配置。
 
 ### 4.2 固定 Python wheel 清单
 

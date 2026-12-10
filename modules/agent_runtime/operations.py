@@ -40,13 +40,6 @@ from .registration import enqueue_wait_continuation_in_uow
 from .tables import agent_runs, agent_sessions
 
 
-def _argument(arguments, name):
-    if (not isinstance(arguments, dict) or set(arguments) != {name}
-            or not isinstance(arguments[name], str) or not 1 <= len(arguments[name]) <= 160):
-        raise TaskBoundaryError("agent_operation_arguments_invalid", status_code=422)
-    return arguments[name]
-
-
 def _identity(run_id, tool_call_id):
     if not isinstance(tool_call_id, str) or not 1 <= len(tool_call_id) <= 160:
         raise TaskBoundaryError("agent_tool_call_identity_invalid", status_code=422)
@@ -117,10 +110,7 @@ class OperationGateway:
     def __init__(self, engine, client):
         self.engine, self.client = engine, client
 
-    def submit_operation(self, run_id, tool_call_id, arguments):
-        return self.submit_operation_validated(run_id, tool_call_id, _argument(arguments, "workspace_id"))
-
-    def submit_operation_validated(self, run_id, tool_call_id, workspace_id: str):
+    def submit_operation(self, run_id, tool_call_id, workspace_id: str):
         key = "agent-tool-" + _identity(run_id, tool_call_id)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
@@ -156,10 +146,7 @@ class OperationGateway:
                 enqueue_operation=engineering_enqueuer(self.client, "workspace"))
             return _receipt(result.body)
 
-    def query_operation(self, run_id, arguments):
-        return self.query_operation_validated(run_id, _argument(arguments, "operation_id"))
-
-    def query_operation_validated(self, run_id, operation_id: str):
+    def query_operation(self, run_id, operation_id: str):
         with UnitOfWork(self.engine) as uow:
             _, _, run, request, now = current_run(uow, run_id)
             result = _result_in_uow(uow, run["source_command_id"], request, operation_id)
@@ -167,10 +154,7 @@ class OperationGateway:
                     "execution_state": "registered" if result else "unknown",
                     "observed_at": now.astimezone(UTC).isoformat(), "result": result}
 
-    def await_operation(self, run_id, tool_call_id, arguments):
-        return self.await_operation_validated(run_id, tool_call_id, _argument(arguments, "operation_id"))
-
-    def await_operation_validated(self, run_id, tool_call_id, operation_id: str):
+    def await_operation(self, run_id, tool_call_id, operation_id: str):
         _identity(run_id, tool_call_id)
         with UnitOfWork(self.engine) as uow:
             _, _, run, request, _ = current_run(uow, run_id)
@@ -295,17 +279,6 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
 })
 
 
-def _call_action(call) -> str | None:
-    if call.tool_name == "dispatch_tool":
-        try:
-            args = call.args_as_dict()
-        except Exception:
-            return None
-        name = args.get("name")
-        return name if isinstance(name, str) else None
-    return NAMED_TOOL_ACTIONS.get(call.tool_name)
-
-
 def _recover_write_command_in_uow(uow, actor, task, origin_run_id: str, tool_call_id: str, action: str):
     prefix = "agent-tool-" + _identity(origin_run_id, tool_call_id)
     previous_id = uow.connection.scalar(select(commands.c.command_id).where(
@@ -358,7 +331,7 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
         return None
     resolved = {}
     for call in pending:
-        action = _call_action(call)
+        action = NAMED_TOOL_ACTIONS.get(call.tool_name)
         if action == "build.request":
             recovered = load_interrupted_build_result_in_uow(uow, task, run, request, call, origin=origin)
             if recovered is None:

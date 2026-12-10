@@ -10,16 +10,10 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.workspace_git import workspace_path
 from .model_configs import ReasoningEffort, ServiceTier
-from .review_agent import REVIEW_TOOL_SCHEMAS, ReviewContext
-from .tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS
-from .verification_agent import VERIFICATION_TOOL_SCHEMAS, VerificationContext
+from .review_agent import ReviewContext
+from .tool_protocol import AgentRunRole, AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS
+from .verification_agent import VerificationContext
 from .work_item_run import WorkItemRunSpec
-from .workspace_tools import WORKSPACE_TOOL_SCHEMAS
-from .workspace_edits import WORKSPACE_EDIT_SCHEMAS
-from .workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
-from .workspace_builds import WORKSPACE_BUILD_SCHEMAS
-from .workspace_checks import WORKSPACE_CHECK_SCHEMAS
-from .workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 
 
 Amount = Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=8, allow_inf_nan=False)]
@@ -109,13 +103,9 @@ class RunPolicy(Contract):
     model_config_revision: Identifier
     model_name: Identifier
     epoch_id: Identifier
-    role: Literal["coordinator", "developer", "verifier", "reviewer", "operator"] = "developer"
-    instruction_revision: Literal["agent-r1", "agent-r2"] = "agent-r2"
-    tool_protocol_revision: Literal[
-        "dispatch-r1", "named-r1", "named-r2", "named-r3", "named-review-r1", "named-verify-r1",
-    ] = Field(
-        default=DISPATCH_TOOL_PROTOCOL_REVISION,
-        exclude_if=lambda revision: revision == DISPATCH_TOOL_PROTOCOL_REVISION)
+    role: AgentRunRole = "developer"
+    instruction_revision: Literal["agent-r2"] = "agent-r2"
+    tool_protocol_revision: AgentToolProtocolRevision
     secret_version_ref: EngineeringRef | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
@@ -162,32 +152,14 @@ class RuntimeStartRequest(Contract):
                 or runtime_input.input_set != context.input_set_ref
                 or runtime_input.committed_history != context.starting_history_ref):
             raise ValueError("runtime_context_binding_mismatch")
-        protocol = self.policy.tool_protocol_revision
-        declarations = NAMED_TOOL_PROTOCOLS.get(protocol)
-        if declarations is not None and (
-                self.policy.instruction_revision != "agent-r2"
-                or any(self.policy.role != tool.role for tool in declarations)
+        declarations = NAMED_TOOL_PROTOCOLS[self.policy.tool_protocol_revision]
+        if (any(self.policy.role != tool.role for tool in declarations)
                 or context.tool_names != tuple(tool.action for tool in declarations)):
-            raise ValueError("named_read_tool_binding_invalid" if protocol == NAMED_TOOL_PROTOCOL_REVISION
-                             else "named_write_tool_binding_invalid")
-        if context.verification is not None:
-            if self.policy.role != "verifier" or self.policy.instruction_revision != "agent-r2":
-                raise ValueError("verification_context_binding_invalid")
-            if set(context.tool_names) - {"task.read", *VERIFICATION_TOOL_SCHEMAS}:
-                raise ValueError("agent_role_tool_not_allowed")
-        elif context.review is not None:
-            if self.policy.role != "reviewer" or self.policy.instruction_revision != "agent-r2":
-                raise ValueError("review_context_binding_invalid")
-            if set(context.tool_names) - {"task.read", *REVIEW_TOOL_SCHEMAS}:
-                raise ValueError("agent_role_tool_not_allowed")
-        elif set(context.tool_names) & VERIFICATION_TOOL_SCHEMAS.keys():
-            raise ValueError("verification_context_required")
-        elif set(context.tool_names) & REVIEW_TOOL_SCHEMAS.keys():
-            raise ValueError("review_context_required")
-        if self.policy.role != "developer" and (
-                {"submit_operation", *WORKSPACE_TOOL_SCHEMAS, *WORKSPACE_EDIT_SCHEMAS,
-                 *WORKSPACE_ENVIRONMENT_SCHEMAS, *WORKSPACE_BUILD_SCHEMAS,
-                 *WORKSPACE_CHECK_SCHEMAS, *WORKSPACE_SANDBOX_SCHEMAS,
-                 *WORKSPACE_INSPECT_SCHEMAS} & set(context.tool_names)):
-            raise ValueError("agent_role_tool_not_allowed")
+            raise ValueError("agent_tool_protocol_binding_invalid")
+        if (context.verification is not None) != (self.policy.role == "verifier"):
+            raise ValueError("verification_context_binding_invalid" if context.verification is not None
+                             else "verification_context_required")
+        if (context.review is not None) != (self.policy.role == "reviewer"):
+            raise ValueError("review_context_binding_invalid" if context.review is not None
+                             else "review_context_required")
         return self

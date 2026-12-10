@@ -23,19 +23,9 @@ from packages.contracts.p1.task_facts import RegisteredReference
 from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.tool_protocol import (
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
-    NAMED_TOOL_PROTOCOL_REVISION, NAMED_VERIFY_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
-)
-from packages.contracts.p2.verification_agent import CandidateListDirectory, VERIFICATION_TOOL_SCHEMAS
+from packages.contracts.p2.tool_protocol import NAMED_TOOL_PROTOCOLS
+from packages.contracts.p2.verification_agent import CandidateListDirectory
 from packages.contracts.p2.work_item_run import WorkItemRunHandoff
-from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
-from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
-from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
-from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
-from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
-from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
-from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .source_context import safe_context_text
 
 if TYPE_CHECKING:
@@ -52,46 +42,6 @@ COMMON_INSTRUCTIONS = (
     "Reconcile original operations before retrying. Preserve constraints, source references, evidence and unresolved "
     "questions in handoffs. Wait for humans to decide scope, approval, takeover and return. "
     "Model text never approves reviews, deploys, completes Tasks or proves recovery."
-)
-ROLE_INSTRUCTIONS = {
-    "coordinator": "Propose small work items with inputs, scope, dependencies, outputs and acceptance. "
-                   "Assignments and rework take effect only through authorized domain commands.",
-    "developer": "Read requirements, repository rules, source and contracts; make minimal changes, use real "
-                 "feedback to fix failures, and hand off exact candidates, diffs, checks and remaining limits.",
-    "verifier": "Read the fixed candidate and controlled acceptance revision. Report passed, failed, missing, "
-                "skipped and unknown checks with evidence. Never edit the candidate or replace acceptance assets.",
-    "reviewer": "Read fixed diffs, relevant callers and build/verification evidence. Give locations, reasons and "
-                "evidence for findings; do not edit source or record the required human approval.",
-    "operator": "Investigate from the actual running version and observations. Propose scoped actions; request "
-                "only currently authorized operations with required human approval. Transfer fixes to a linked Task.",
-}
-DEVELOPMENT_INSTRUCTIONS = (
-    "Read requirements, repository rules, source and contracts; locate callers before editing. "
-    "Make minimal changes and inspect workspace.diff. Prepare the declared environment, and after edits "
-    "resume it to refresh its binding before necessary workspace.check calls. Read the actual exit code, "
-    "failure location and logs; fix the concrete cause and rerun only affected checks. Submit a fixed "
-    "candidate before build.request, await required results, and use build.result for diagnostics. "
-    "Changes after failure require a new candidate and applicable checks. Return DevelopmentHandoff: "
-    "candidate_ready only with a registered workspace.submit_candidate operation and exact diff/check "
-    "references in the summary; human_decision_required with the specific question, object/version and "
-    "impact; no_progress for repeated feedback without new evidence; otherwise continue_required with "
-    "the next concrete action. Unknown operations must be reconciled under their original identity. "
-    "Read rework notifications and preserve original issue/evidence identities. Fix the reported scope, "
-    "submit a new candidate and hand off its checks for independent re-verification/review; do not close "
-    "issues from your own checks. Never claim formal acceptance, human approval or Task completion "
-    "from developer checks."
-)
-NAMED_READ_INSTRUCTIONS = (
-    "In this read-only trial, inspect the current work item's files with the available named tool. "
-    "Return DevelopmentHandoff with findings and the next concrete action; do not report candidate_ready."
-)
-NAMED_WRITE_INSTRUCTIONS = (
-    "Use the named tools on the current work item's workspace. If it has not been materialized, "
-    "submit_operation starts materialization. To create a file, use the current binding and manifest "
-    "digest returned by workspace_read_file. Submit, write or await in a separate tool batch. "
-    "An accepted receipt carries the original operation ID. Continue independent work and use "
-    "await_operation only when its result is needed. If the outcome is unknown, keep the original operation. "
-    "Return DevelopmentHandoff with the next concrete action; this trial has no candidate submission."
 )
 NAMED_FULL_INSTRUCTIONS = (
     "Use the native named tools on the current work item's workspace. Start with workspace_repo_map, "
@@ -253,8 +203,7 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     request = spec.request
     context, incoming = request.context, request.runtime_input
     verifier, reviewer = spec.verification is not None, spec.review is not None
-    protocol = request.policy.tool_protocol_revision
-    named_tools = NAMED_TOOL_PROTOCOLS.get(protocol)
+    named_tools = NAMED_TOOL_PROTOCOLS[request.policy.tool_protocol_revision]
     payload = {
         "context": {"id": context.context_id, "revision": context.context_revision,
                     "input_set": context.input_set_ref.model_dump(mode="json"),
@@ -284,30 +233,10 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
                    "max_no_progress_calls": request.policy.max_no_progress_calls,
                    "budget_limit": str(context.budget_limit), "budget_currency": context.budget_currency},
     }
-    if named_tools is not None:
-        if protocol in {
-            NAMED_FULL_TOOL_PROTOCOL_REVISION,
-            NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
-            NAMED_VERIFY_TOOL_PROTOCOL_REVISION,
-        }:
-            # Native SDK tool declarations carry full JSON schemas; keep prompt compact within 64 KiB.
-            payload["tools"] = [{"name": tool.model_name, "action": tool.action, "read_only": tool.read_only}
-                                for tool in named_tools]
-            payload["operation_protocol"] = (
-                "Submit returns accepted only. Await when needed; batch only read_only tools (max 8)."
-            )
-        else:
-            payload["tools"] = [{"name": tool.model_name, "arguments": tool.parameters.model_json_schema()}
-                                for tool in named_tools]
-    else:
-        schemas = (WORKSPACE_TOOL_SCHEMAS | WORKSPACE_EDIT_SCHEMAS | WORKSPACE_ENVIRONMENT_SCHEMAS
-                   | WORKSPACE_BUILD_SCHEMAS | WORKSPACE_CHECK_SCHEMAS | WORKSPACE_SANDBOX_SCHEMAS
-                   | WORKSPACE_INSPECT_SCHEMAS | VERIFICATION_TOOL_SCHEMAS | REVIEW_TOOL_SCHEMAS)
-        payload["tools"] = [{"name": name, "arguments": (
-            schemas[name].model_json_schema() if name in schemas
-            else {} if name == "task.read" else {"workspace_id": "workspace ID"} if name == "submit_operation"
-            else {"operation_id": "accepted operation ID"})} for name in context.tool_names]
-        payload["operation_protocol"] = "Submit returns accepted only. Await when the result is needed; do not poll."
+    # Native SDK tool declarations carry full JSON schemas; keep prompt compact within 64 KiB.
+    payload["tools"] = [{"name": tool.model_name, "action": tool.action, "read_only": tool.read_only}
+                        for tool in named_tools]
+    payload["operation_protocol"] = "Submit returns accepted only. Await when needed; batch only read_only tools (max 8)."
     if verifier:
         from .verification import render_verification_context
 
@@ -337,13 +266,8 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
             ),
             "message": context.human_message,
         }
-    developer = request.policy.role == "developer" and request.policy.instruction_revision == "agent-r2"
-    role_instructions = (NAMED_READ_INSTRUCTIONS if protocol == NAMED_TOOL_PROTOCOL_REVISION else
-                         NAMED_WRITE_INSTRUCTIONS if protocol == NAMED_WRITE_TOOL_PROTOCOL_REVISION else
-                         NAMED_FULL_INSTRUCTIONS if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION else
-                         VERIFICATION_INSTRUCTIONS if verifier or protocol == NAMED_VERIFY_TOOL_PROTOCOL_REVISION else
-                         REVIEW_INSTRUCTIONS if reviewer or protocol == NAMED_REVIEW_TOOL_PROTOCOL_REVISION else
-                         DEVELOPMENT_INSTRUCTIONS if developer else ROLE_INSTRUCTIONS[request.policy.role])
+    role_instructions = (VERIFICATION_INSTRUCTIONS if verifier else
+                         REVIEW_INSTRUCTIONS if reviewer else NAMED_FULL_INSTRUCTIONS)
     instructions = (COMMON_INSTRUCTIONS + "\n" + request.policy.role + "/" +
                     request.policy.instruction_revision.removeprefix("agent-") + ". " + role_instructions)
     # Filter free text before it can enter model messages or persisted SDK history.

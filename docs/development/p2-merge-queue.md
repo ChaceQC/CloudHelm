@@ -1,6 +1,6 @@
 # 项目合并队列
 
-P2.3-02 的合并流程使用 `integration.merge_queue.v1`，复用 engineering 队列。原开发版本为 `0.16.0`，对应迁移 `0016_p2_merge_queue`；当前新库目标和旧安装的处理方式见 [Hub 初始化说明](p1-hub.md#2-受控数据库初始化)。
+合并流程使用 `integration.merge_queue.v1`，复用 `engineering` 队列。开发环境按 [Hub 初始化说明](p1-hub.md#2-数据库初始化) 建立。
 
 ## 操作次序
 

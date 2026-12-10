@@ -3,7 +3,6 @@
 from hashlib import sha256
 from decimal import Decimal
 
-import rfc8785
 from dbos import WorkflowSerializationFormat
 from sqlalchemy import insert, or_, select, update
 
@@ -21,23 +20,11 @@ from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
-from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.tables import workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
-from packages.contracts.p2.tool_protocol import (
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOL_REVISION, NAMED_WRITE_TOOL_PROTOCOL_REVISION,
-)
-from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
-from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
-from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS
-from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS
-from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
-from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
-from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
-from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
 from .admission import check_new_run_budget
 from .compaction import epoch_family
 from .operation_tables import agent_operation_waits
@@ -99,15 +86,8 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     existing = uow.connection.execute(select(agent_runs).where(
         agent_runs.c.run_id == incoming.run_id)).mappings().one_or_none()
     if existing is not None:
-        original = request.model_dump(mode="json")
-        if ("max_no_progress_calls" not in existing["start_json"]["policy"]
-                and "max_no_progress_calls" not in policy.model_fields_set):
-            del original["policy"]["max_no_progress_calls"]
-        for field in ("verification", "review"):
-            if field not in existing["start_json"]["context"] and field not in request.context.model_fields_set:
-                del original["context"][field]
-        digest = "sha256:" + sha256(rfc8785.dumps(original)).hexdigest()
-        if existing["request_digest"] != digest or existing["source_command_id"] != source_command_id:
+        if (existing["request_digest"] != contract_digest(request)
+                or existing["source_command_id"] != source_command_id):
             raise TaskBoundaryError("agent_run_identity_conflict")
         return {"run_id": incoming.run_id, "workflow_id": existing["workflow_id"], "state": existing["state"]}
     check_ordinary_progress(task, expected_version=task["version"],
@@ -116,16 +96,10 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     item = lock_run_work_item(uow.connection, incoming.task_id, request.context.work_item_id, starting=True)
     inputs = read_work_item_run_inputs(uow.connection, task, item)
     _check_context(uow, task, authorization, request, item, inputs, actor=actor)
+    workspace = None
     if policy.role == "developer":
         authorize_current(uow, actor, task_resource(task), "workspace.write")
         workspace = read_agent_workspace(uow.connection, incoming.task_id, item["work_item_id"])
-    else:
-        workspace = None
-    if policy.tool_protocol_revision == NAMED_TOOL_PROTOCOL_REVISION:
-        if workspace is None:
-            raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
-        workspace_read_spec_in_uow(uow, actor, workspace.workspace_id)
-    elif policy.tool_protocol_revision in {NAMED_WRITE_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION}:
         if workspace is None:
             raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
         if item["owner_session_id"] != incoming.session_id:
@@ -307,25 +281,13 @@ def _check_context(uow, task, authorization, request, item, inputs, *, actor):
     if (incoming.committed_history.object_id != incoming.session_id
             or incoming.committed_history.revision != str(incoming.expected_session_version)):
         raise TaskBoundaryError("agent_history_boundary_mismatch")
-    context_digest = contract_digest(context)
-    legacy = context.model_dump(mode="json")
-    for field in ("verification", "review"):
-        if field not in context.model_fields_set:
-            del legacy[field]
-    legacy_digest = "sha256:" + sha256(rfc8785.dumps(legacy)).hexdigest()
-    if incoming.context_package.digest not in {context_digest, legacy_digest}:
+    if incoming.context_package.digest != contract_digest(context):
         raise TaskBoundaryError("context_digest_mismatch")
     declaration = inputs.declaration
     if (context.requirement_ref != declaration.requirement_ref
             or context.acceptance_assets_ref != declaration.acceptance_assets_ref
             or context.source_ref != declaration.source_ref
             or context.permission_revision != authorization.envelope.permission_revision
-            or set(context.tool_names) - ({"task.read", "submit_operation", "query_operation", "await_operation"}
-                                         | WORKSPACE_TOOL_SCHEMAS.keys() | WORKSPACE_EDIT_SCHEMAS.keys()
-                                         | WORKSPACE_ENVIRONMENT_SCHEMAS.keys() | WORKSPACE_BUILD_SCHEMAS.keys()
-                                         | WORKSPACE_CHECK_SCHEMAS.keys() | WORKSPACE_SANDBOX_SCHEMAS.keys()
-                                         | WORKSPACE_INSPECT_SCHEMAS.keys() | VERIFICATION_TOOL_SCHEMAS.keys()
-                                         | REVIEW_TOOL_SCHEMAS.keys())
             or context.budget_currency != declaration.budget.currency
             or context.budget_limit > Decimal(declaration.budget.amount)
             or incoming.pending_messages is not None

@@ -20,7 +20,6 @@
 
 D01～D06 对各自负责的领域规则具有唯一权威性。跨专题冲突时，先修正文档并记录版本影响，不得自行挑选一份作为依据。
 详细设计、OpenAPI、执行 JSON Schema、迁移和验收记录分别维护；不要把生成物或所有实现细节复制进总体设计。
-旧版文档和架构图保存在 docs/archive，属于版本化设计资料；按引用保留，不当作运行备份排除或改写。
 当设计或实施任务缺少必要输入时，先完成不依赖该输入的部分，并把具体未决项、影响范围和责任人写清。
 
 ## 2. 版本与变更基线
@@ -30,9 +29,10 @@ D01～D06 对各自负责的领域规则具有唯一权威性。跨专题冲突�
 |文档|当前版本|
 |---|---|
 |总体设计|v4.7|
-|详细设计索引|v4.7.11|
-|D02、D05|v4.7.2|
-|D01、D03、D06、D06a|v4.7.4|
+|详细设计索引|v4.7.12|
+|D02、D05|v4.7.3|
+|D01|v4.7.5|
+|D03、D06、D06a|v4.7.4|
 |D04|v4.7.6|
 
 总体设计使用 vM.N，详细专题使用 vM.N.P，二者前两位必须相同。
@@ -50,7 +50,7 @@ JavaScript 项目使用 npm；实际 Rust 工程使用 Cargo，Cargo.lock 与工
 设计文档、软件、数据库迁移、SDK、工作流应用和执行协议版本独立维护。
 P1.1 的历史交付基线是 Hub 源码 `0.1.0`、DBOS 工作流应用 `cloudhelm-hub/0.1.0` 和业务迁移 `0001_p1_1`。版本号相同也仍是独立版本类别；SDK 兼容与迁移结果以各自证据为准。
 
-当前软件版本见 [pyproject.toml](pyproject.toml)，工作流应用及新库迁移目标见 [Hub 初始化说明](docs/development/p1-hub.md#2-受控数据库初始化)。旧安装需要受控升级；固定旧快照的维护副本仅到 `0011`，保持 `recovery_required` 且旧工作流关闭。
+- 当前软件版本见 [pyproject.toml](pyproject.toml)，工作流应用版本和数据库初装基线见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。开发阶段各组件同版配对，从空库安装当前 Hub，不提供旧版升级或兼容模式。
 
 - Agent 开发见[运行说明](docs/development/p2-runtime.md)、[固定候选](docs/development/p2-candidates.md)、[正式验收](docs/development/p2-verification.md)、[审查](docs/development/p2-review.md)及[返工](docs/development/p2-rework.md)。
 - 人工接管、预览及合并见[写入权说明](docs/development/p2-handoffs.md)、[预览与人测](docs/development/p2-previews.md)及[合并队列](docs/development/p2-merge-queue.md)。
@@ -170,7 +170,7 @@ WSL 开发验证与 Windows/Linux Desktop 原生验收、真实独立机器交�
 不要用第二套状态机复制权威状态，也不要直接读写 DBOS 内部表补齐业务能力。
 外部副作用使用稳定操作身份、规范请求摘要、结果查询和核对流程；不确定时先核对原操作。
 真实 Agent、Git、数据库、构建和远端执行行为按计划实现；不得以 mock、占位文本或假成功代替产品行为。
-改接口、schema、数据库迁移或执行协议时，检查兼容窗口、旧客户端、持久工作流和回滚边界。
+- 按计划实现真实功能，不用假数据、占位文本或假成功敷衍。改动接口、Schema 或执行协议时，检查同版组件配对、空库初始化、在途操作和回滚影响。
 修改前后都检查差异，清除本次引入的死代码、重复逻辑和调试输出，不清理他人已有工作。
 遇到设计缺口或相互矛盾的实现前提，先更新权威设计与计划，再继续受影响代码。
 
@@ -193,7 +193,7 @@ WSL 开发验证与 Windows/Linux Desktop 原生验收、真实独立机器交�
 每次实现、重构、验证、部署或规范更新都同步 PROJECT_PROGRESS.md；进度数据只记在该文件。
 工作分解和当前阶段只进 PROJECT_PLAN.md。
 README 面向使用者，保持稳定、简明，只维护项目介绍、真实可用能力、安装/配置/使用说明和必要导航。提交记录、阶段状态、测试明细、开发过程和进度历史写入 PROJECT_PROGRESS.md 或对应验收记录，不堆入首页。
-docs/archive 中的设计版本和清单是有意保留的历史资料；只有明确迁移任务才改动归档。
+- 仓库只放现行设计文档，按需从 Git 查阅旧版；验收记录按实际输入和结果保留。
 核实文档中的日期、修订号、链接、提交、SDK 版本和运行环境；测试结果引用实际证据。
 设计修改不改变“待实施”状态，实施修改也不自动代表通过验收。
 
@@ -251,8 +251,7 @@ Compose 配置先解析服务运行声明，再解析平台扩展；不支持字
 
 秘密值不得进入模型上下文、聊天、客户端缓存、日志、通知、诊断附件、公开制品或版本控制。
 配置与排障输出只显示密钥字段名、用途或脱敏资源标识，不显形读取或输出密钥。
-本机开发模型配置位于仓库根目录下的 `school-docs/key.txt`，使用 UTF-8，已被 Git 忽略。第一行是 Base URL，第二行是 API Key，第三行是模型名。
-获准调用时，按 [Worker 配置说明](docs/development/p2-runtime.md#启动与上下文) 将第一行用于 `CLOUDHELM_AGENT_MODEL_BASE_URL`，将 `CLOUDHELM_AGENT_MODEL_KEY_FILE` 指向 WSL 中仅含第二行的受保护文件，将第三行用于 API 与 Worker 的 `CLOUDHELM_AGENT_MODEL_NAME`。不要将三行配置文件直接用作 Worker 的密钥文件。模型未列入当前价格修订时，先按官方来源新增价格修订，再发起请求。
+- 本地开发从 Desktop「模型配置」登记和测试模型。Hub API 与 Worker 使用同一个私有 `CLOUDHELM_MODEL_SECRET_KEY_FILE` 管理加密凭据；具体步骤见 [Agent 运行时说明](docs/development/p2-runtime.md)。
 模型费用使用精确十进制金额，按供应商 usage、请求证据和版本化官方模型价格计算，计算金额与账单金额分别保存。缺少必要 usage、价格或适用条件时保留 unknown/null，未知费用留在待核对记录，不自行估算成已知值。
 事故通知的渠道接收、人工确认、升级和业务恢复是不同事实，分别记录并验证。
 修复 Task 从实际运行版本建立；runbook 成功或通知送达不能单独关闭 Incident。

@@ -24,6 +24,7 @@ from packages.contracts.p1.workspace_git import WorkspaceBinding
 
 from . import development_storage, python_dependencies
 from .offline_images import SOURCE_REFERENCE
+from .resource_context import current_group
 from .toolchain import DOCKER, ProbeFailure, private_directory, safe_diagnostic
 from modules.execution.docker_endpoint import socket_path
 from .workspace_development_inputs import (
@@ -288,16 +289,6 @@ def _require_storage(storage) -> str:
         raise
     except (OSError, AttributeError, TypeError):
         raise ProbeFailure("workspace_python_storage_admission_required") from None
-
-
-def _fixed_cgroup_parent(storage_id: str, value: str) -> None:
-    from .resource_context import current_group
-
-    group = current_group()
-    if group is not None and group.registration.storage.storage_id == storage_id and value == group.unit:
-        group.observe()
-        return
-    raise ProbeFailure("workspace_python_legacy_start_retired")
 
 
 def _private_storage_directory(path: Path, *, device: int) -> None:
@@ -854,7 +845,10 @@ def prepare_workspace_dependencies(binding: WorkspaceBinding, storage, *,
     dependency_input = dependency_input or python_dependencies.PythonDependencyInput()
     dependency_input.require_supported()
     storage_id = _require_storage(storage)
-    _fixed_cgroup_parent(storage_id, cgroup_parent)
+    group = current_group()
+    if group is None or group.registration.storage.storage_id != storage_id or cgroup_parent != group.unit:
+        raise ProbeFailure("workspace_python_resource_binding_required")
+    group.observe()
     if not callable(getattr(docker_client, "run", None)):
         raise ProbeFailure("workspace_python_docker_client_required")
     if python_seed is None:

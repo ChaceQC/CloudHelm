@@ -2,6 +2,21 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-10：开发版只保留当前实现
+
+- **已完成**：开发环境改用同版组件和独立空库。Hub 由 `database/migrations/hub_baseline.sql` 和唯一初装修订 `0001_hub_baseline` 建立当前结构；删除 27 个旧修订、旧库升级命令和旧快照专用收尾入口。保留当前部署收尾及按原 ID 核对结果的能力。修正 `scripts/cloudhelm.sh` 的模块导入。
+- **已完成**：移除 Agent 旧工具策略、旧摘要及压缩检查点回退、旧 Runner 启动退路、旧 npm 种子导入和旧价目表；保留现用开发、审查、验证协议及两组现用价格预设。Hub 与 Desktop 配对更新为 `p1-hub-api-r10`。删除 `docs/archive/` 下 46 个旧版设计副本和旧隔离 Compose 配置，同步开发手册及设计索引。
+- **已验证**：WSL Ubuntu 24.04 / PostgreSQL 16.13 隔离空库初始化、同版重入、维护锁、事务回滚与两类运行角色各 11 项权限拒绝通过；测试库设为不匹配的修订后，初始化返回 `database_baseline_incompatible`。首次对照发现 PostgreSQL 重新输出部分 CHECK 的类型转换和括号，改为核对实际库的对象及权限。
+- **已验证**：UTC `2026-12-10T06:54:46Z` 至 `06:55:51Z`，独立 L1 实例经 `bash scripts/cloudhelm.sh up/status/down` 建出 72 张业务表、18 个显式索引与 2 条身份序列，`/health/live` 返回 HTTP 200，Worker 在运行；临时实例和卷已清除。WSL 的三份 OpenAPI 契约检查与 Agent 当前策略定向验证、Windows 的 Agent 类型生成核对和 `npm.cmd --prefix apps/desktop run build` 通过。
+- **下一步**：用独立 L2 开发环境彩排真实模型、工作区自测和候选构建。本轮未用真实模型、原生桌面交互或独立目标部署，也未清理已有运行数据。
+
+## 2026-12-10：单 Agent 演示前核查
+
+- **范围**：`dev / 2102850` 及当前工作区，保留既有未提交改动。本轮复查了 [Hub 一键入口](scripts/cloudhelm.sh)、[桌面端](apps/desktop/README.md)和 [P2 验收记录](docs/acceptance/g01.md)。核查记录时间为 `2026-12-10T06:21:50Z`。
+- **已验证**：Windows 在 `apps/desktop` 运行 `npm.cmd run build` 通过，仅有前端包体大小提示。WSL Ubuntu 24.04 在仓库根目录运行 `uv run --locked --offline --no-sync python -B -m scripts.p1.check_public_contracts`，Hub `p1-hub-api-r9`、Remote 和 Runner 的 OpenAPI 均匹配。
+- **当前阻塞**：WSL 从仓库根目录执行 `bash scripts/cloudhelm.sh doctor` 和 `bash scripts/cloudhelm.sh status`，均报 `ModuleNotFoundError: No module named 'database'`。加 `PYTHONPATH=.` 后两条命令成功，默认 `L1` 配置的 PostgreSQL、Hub API、Worker 均未运行，资源执行进程不可达，工程登记文件未配置。
+- **未执行与下一步**：本轮没有启动或升级现有数据库，也没有运行真实模型、原生 Tauri 操作或远端部署。演示前修正一键入口、配齐本机开发环境，并用同版 Windows Desktop 和固定便签项目彩排真实模型流式输出、改代码、容器自测与生成候选；P2 正式验收仍按计划推进。
+
 ## 2026-12-07：G01f 配套修复（Git 导入、SSH 初装与独立交付）
 
 - **起点**：从 `dev / 0c92de9` 和已有未提交源码接续；在[项目计划](PROJECT_PLAN.md#g01f-配套修复git-导入ssh-初装与独立交付)登记 8 个工作包。保留任务开始前的工作树改动。原 G01f 中断部署保持待核对，本轮未连接原目标、未向其发起部署。

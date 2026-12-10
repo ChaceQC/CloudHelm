@@ -119,10 +119,8 @@ class EngineeringDevelopmentRuntime:
                 binding = self.resources.environment(access, storage, start=start)
             controller = self._controller_for_access(access)
             controller.resource_binding = binding
-            if binding is None and request.action not in {"suspend", "dispose"} and operation is None:
-                return self._result(operation_id, "unknown", "workspace_development_legacy_start_retired")
             with binding.context() if binding is not None else nullcontext():
-                result = self._execute(operation_id, allow_apply=binding is not None or request.action in {"suspend", "dispose"})
+                result = self._execute(operation_id, allow_apply=binding is not None)
                 if (binding is not None and not binding.stopped and request.action == "dispose"
                         and result["state"] == "succeeded"):
                     binding.stop()
@@ -130,7 +128,7 @@ class EngineeringDevelopmentRuntime:
         except Exception:
             return self._result(operation_id, "unknown", "workspace_development_resources_unsettled")
 
-    def _execute(self, operation_id: str, *, allow_apply=True):
+    def _execute(self, operation_id: str, *, allow_apply: bool):
         """Query the stable physical identity first; apply only a proven absent operation."""
         try:
             access = self._access(operation_id, reconciliation=True)
@@ -146,7 +144,7 @@ class EngineeringDevelopmentRuntime:
             if getattr(error, "category", None) != _QUERY_NOT_FOUND:
                 return self._result(operation_id, "unknown", "workspace_development_query_unsettled")
             if not allow_apply:
-                return self._result(operation_id, "unknown", "workspace_development_legacy_start_retired")
+                return self._result(operation_id, "unknown", "workspace_development_resource_binding_required")
             try:
                 current = self.gate(operation_id)
                 applied = controller.apply(current.intent)

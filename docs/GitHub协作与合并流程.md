@@ -26,12 +26,12 @@ git status --short --branch
 git diff
 git add <本次改动的文件路径>
 git diff --cached --stat
-git diff --cached --check -- . ':!docs/archive/**'
+git diff --cached --check
 git commit -m "docs: 同步当前任务的设计与进度"
 git push
 ```
 
-`docs/archive/` 保存被设计书引用的历史基线和校验清单；这些源资料保持原始字节，不通过换行或格式整理改写。运行备份、秘密、依赖、构建产物和 `.thesis-work/` 不入库。公开模板只使用占位值。
+工作树只保留当前设计，历史版本从 Git 历史查阅。运行备份、密钥、依赖目录、构建产物和 `.thesis-work/` 严禁提交；公开配置模板只能使用占位值。
 
 ## 3. GitHub Actions 与检查结论
 

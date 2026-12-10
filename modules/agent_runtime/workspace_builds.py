@@ -24,7 +24,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildCommandResult, RequestBuildRequest
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p1.workspace_requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
-from packages.contracts.p2.workspace_builds import BuildRequest, WORKSPACE_BUILD_SCHEMAS
+from packages.contracts.p2.workspace_builds import BuildRequest, BuildResult, WorkspaceSubmitCandidate
 from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity, _receipt
 from .tables import agent_runs
@@ -81,19 +81,7 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
 
 
 def load_interrupted_build_result_in_uow(uow, task, run, request, call, *, origin=None):
-    if "build.request" not in request.context.tool_names:
-        return None
-    try:
-        arguments = call.args_as_dict()
-    except Exception:
-        return ToolFailed("tool_execution_interrupted: previous build request arguments unreadable")
-    if call.tool_name == "dispatch_tool":
-        if arguments.get("name") != "build.request":
-            return None
-        raw_query = arguments.get("arguments")
-    elif call.tool_name == "build_request":
-        raw_query = arguments.get("arguments", arguments)
-    else:
+    if "build.request" not in request.context.tool_names or call.tool_name != "build_request":
         return None
     incoming = request.runtime_input
     history_digest = incoming.committed_history.digest
@@ -111,7 +99,7 @@ def load_interrupted_build_result_in_uow(uow, task, run, request, call, *, origi
     if actor.principal != actor_for_command(uow, origin.source_command_id).principal:
         return None
     try:
-        query = BuildRequest.model_validate(raw_query)
+        query = BuildRequest.model_validate(call.args_as_dict())
     except ValidationError:
         return ToolFailed("tool_execution_interrupted: previous build request arguments invalid")
     prefix = "agent-tool-" + _identity(origin.run_id, call.tool_call_id)
@@ -128,12 +116,7 @@ class WorkspaceBuildGateway:
         self.engine, self.client = engine, client
         self.definition_loader, self.result_reader = definition_loader, result_reader
 
-    def submit(self, run_id, tool_call_id, name, arguments):
-        schema = WORKSPACE_BUILD_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
+    def submit(self, run_id, tool_call_id, name, query: WorkspaceSubmitCandidate | BuildRequest):
         try:
             prefix = "agent-tool-" + _identity(run_id, tool_call_id)
             key = prefix + "-" + _digest([name, query.model_dump(mode="json")])[7:]
@@ -201,12 +184,7 @@ class WorkspaceBuildGateway:
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
             return {"status": "rejected", "code": error.code}
 
-    def query(self, run_id, name, arguments):
-        schema = WORKSPACE_BUILD_SCHEMAS[name]
-        try:
-            query = arguments if isinstance(arguments, schema) else schema.model_validate(arguments)
-        except ValidationError:
-            return {"status": "rejected", "code": "agent_workspace_arguments_invalid"}
+    def query(self, run_id, query: BuildResult):
         try:
             with UnitOfWork(self.engine) as uow:
                 task, _, run, request, _ = current_run(uow, run_id)

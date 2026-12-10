@@ -8,13 +8,12 @@ from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGH
 from packages.contracts.p2.task_agent import (
     TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
 )
-from packages.contracts.p2.tool_protocol import DISPATCH_TOOL_PROTOCOL_REVISION
 from .billing_tables import agent_model_request_results
 from .operation_tables import agent_operation_waits
 from .source_context import safe_context_text
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 from .task_queries import (
-    _EMPTY_HISTORY, _tool_call_events, _tool_history_boundaries, _tool_history_messages, _tool_protocol_revision,
+    _EMPTY_HISTORY, _tool_call_events, _tool_history_boundaries, _tool_history_messages,
 )
 
 
@@ -164,8 +163,7 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
     histories = {(session_id, row["history_key"]): row["value_json"] for row in rows}
     messages, previous_count, incomplete = _tool_history_messages(session_id, boundaries, histories)
     permitted = set(run["start_json"]["context"]["tool_names"])
-    calls = _tool_call_events(run["run_id"], messages, previous_count, permitted, continuation_wait,
-                              dispatch=_tool_protocol_revision(run) == DISPATCH_TOOL_PROTOCOL_REVISION)
+    calls = _tool_call_events(run["run_id"], messages, previous_count, permitted, continuation_wait)
     by_call = {(wait["from_run_id"], wait["tool_call_id"]): wait["operation_id"] for wait in waits}
     events, operation_ids = [], []
     for call in reversed(calls):
@@ -226,7 +224,8 @@ def query_agent_run_in_uow(uow, task, run_id):
         task_id=task_id, session_id=run["session_id"], run_id=run_id, work_item_id=context["work_item_id"],
         work_item_revision=context["work_item_revision"], state=run["state"], request_count=run["request_count"],
         reserved_cost=format(run["reserved_cost"], "f"), created_at=run["created_at"],
-        started_at=run["started_at"], deadline_at=run["deadline_at"], tool_protocol_revision=_tool_protocol_revision(run),
+        started_at=run["started_at"], deadline_at=run["deadline_at"],
+        tool_protocol_revision=run["start_json"]["policy"]["tool_protocol_revision"],
         reason_code=turn.get("reason_code"), handoff_summary=handoff_preview, outcome=turn.get("outcome"),
         input_set_ref=incoming["input_set"],
         tool_timeline=events, requests=requests, waits=waits[:_WAIT_LIMIT], operation_ids=operations[:_OPERATION_LIMIT],

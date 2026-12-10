@@ -51,7 +51,7 @@ jobs:
               raise SystemExit("缺少必需文件：" + ", ".join(missing))
 
           tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8").split("\0")
-          text_suffixes = {".md", ".yml", ".yaml", ".json", ".toml", ".lock", ".svg", ".drawio", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css", ".html", ".rs"}
+          text_suffixes = {".md", ".yml", ".yaml", ".json", ".toml", ".lock", ".svg", ".drawio", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css", ".html", ".rs", ".sql"}
           env_templates = {".env.example", ".env.sample", ".env.template", ".env.schema"}
           forbidden_parts = {".thesis-work", ".venv", "node_modules", "__pycache__"}
           for name in filter(None, tracked):
@@ -129,7 +129,7 @@ jobs:
           npm run build
 
       - name: 检查提交差异格式
-        run: git show --format= --check HEAD -- . ':!docs/archive/**'
+        run: git show --format= --check HEAD
 
       - name: 构建基础 Desktop 前端
         working-directory: apps/desktop

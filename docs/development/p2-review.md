@@ -1,6 +1,6 @@
 # 固定候选的只读审查
 
-源码 `0.26.0` 在既有 Runtime 接通 `reviewer / agent-r2`。现已同时提供内部受控入口 `AgentRuntimeApplication.start` 与公开 HTTP 入口 `POST /api/tasks/{task_id}/review-runs`（默认使用原生记名工具协议 `named-review-r1`，需 `task.command` + `resource.read` + `operation.query`，无需 `workspace.write`），接收固定 `candidate_id`、可选 `verification_report_id` 与可选 `human_message`。候选来自[固定候选入口](p2-candidates.md)，验证报告来自[正式验收入口](p2-verification.md)；仍不开放报告自上传或新的执行器。
+只读审查 Agent（`reviewer`）使用 `agent-r2` 指令和 `named-review-r1` 工具协议。通过内部入口 `AgentRuntimeApplication.start` 或 HTTP `POST /api/tasks/{task_id}/review-runs` 启动或续接，需 `task.command`、`resource.read` 和 `operation.query`，无需 `workspace.write`。HTTP 请求传入 `work_item_id`、`candidate_id`、可选 `verification_report_id` 和可选 `human_message`；候选来自[候选版本入口](p2-candidates.md)，验证报告只引用[正式验收](p2-verification.md)已生成的报告。
 
 审查加载原需求、验收要求、准确候选/InputSet、构建执行与制品事实，以及所绑定验证报告的真实检查与当前适用性。没有提供验证报告时明确返回 missing；失败、缺项、unknown 或失效结果保留原样，不能按构建成功推断验收通过。报告必须属于准确候选、构建和源码提交；同一 Session 固定候选和报告绑定，需要变化时创建新 Session。
 
