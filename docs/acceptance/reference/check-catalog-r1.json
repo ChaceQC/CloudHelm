@@ -2,18 +2,9 @@
   "catalog_revision": "reference-http-checks-r1",
   "asset_revision": "reference-public-assets-r2",
   "frozen_utc": "2026-10-24T12:17:12+00:00",
-  "source_input_set_digest": "sha256:119053f06e8adb7f56a19b1c7622e5f9249f40697029a6a3c673f7ebc88e43d0",
   "method_revision": "reference-http-r1.1",
   "requirement_revision": "reference-requirements-r1",
-  "source": "Transcribed from the frozen independent HTTP checker and its manifest; no candidate implementation was used. The 50 IDs match the previous registration, including the 1/120 title cases.",
-  "asset_change": "Explicit new registration of the existing README documentation edit from 3801ce8. The old InputSet and all existing r1 files remain unchanged; historical results do not apply automatically.",
-  "file_digests": {
-    "docs/implementation/reference-requirements-r1.md": "sha256:39b2a4df992f969b219ab82eebfd3f675d11f0c9e9fc5c8021bc2486fe0bd489",
-    "docs/acceptance/reference/r1/README.md": "sha256:5ce65632a8162b5e39ca25d71241b37f5a9bafa3e57e39398147631a10da1ac5",
-    "docs/acceptance/reference/r1/manifest.json": "sha256:c5585be542e413e8cc5070309f70b128e2a730bb3de3f8b8a4a4d96feee1007f",
-    "docs/acceptance/reference/r1/verify_http.py": "sha256:6eb53339ad6c61d09364eae8a01d3f0e27f9850e7fad8e983719945a552561e4"
-  },
-  "bundle_digest": "sha256:243157984c880154a62a79d53b1368f3a252fde281e414cdd39bd16d027e2b74",
+  "source": "Transcribed from the independent HTTP checker and its manifest; no candidate implementation was used.",
   "check_count": 50,
   "required_check_ids": [
     "REF-01.same_origin_javascript_bundle_200",

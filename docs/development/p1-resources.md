@@ -1,36 +1,40 @@
 # 共享宿主资源与 Runner 开发说明
 
-本文的 P1 开发基线为 `0.9.0`、工作流应用 `cloudhelm-hub/0.7.0` 和业务迁移 `0010_p1_archive_closeout`。早期资源证据绑定 `0.5.0` / `0006_p1_3_resource_lifecycle`。scratch 使用 `p1-resources-r1`，分维释放和受管后端使用 r2。当前新安装的迁移目标、环境、依赖和数据库角色见 [Hub 开发说明](p1-hub.md)。宿主查询读数见 [D01 定向记录](../acceptance/d01.md)，远端执行组的准入见 [Remote Agent 说明](p1-remote-agent.md)。
+本文对应的 P1 开发基线为源码 `0.9.0`、工作流应用 `cloudhelm-hub/0.7.0` 和业务迁移 `0010_p1_archive_closeout`（早期资源验证记录绑定 `0.5.0` / `0006_p1_3_resource_lifecycle`）。scratch 后端使用 `p1-resources-r1`，分维释放和工程专用后端使用 r2。新安装的迁移目标、环境、依赖和数据库角色见 [Hub 开发说明](p1-hub.md)，宿主查询读数见 [D01 验证记录](../acceptance/d01.md)，远端执行组的资源校验见 [Remote Agent 说明](p1-remote-agent.md)。
 
 ## 1. 注册与申请
 
-由基础设施维护者准备 Linux 原生文件系统中的私有 JSON（目录 0700、文件 0600、单链接、无符号链接），严格对应 `modules.execution.cli.LocalRunnerConfiguration`：`pool`、`runner` 和可信固定 `argv`。配置不存秘密、数据库 URL 或业务数据；镜像预先加载并绑定 image ID，argv 不接收用户命令或秘密。
+基础设施维护者需在 Linux 原生文件系统中准备一份私有 JSON 配置文件（目录权限 `0700`、文件权限 `0600`、硬链接数为 1、不能是符号链接），格式须严格匹配 `modules.execution.cli.LocalRunnerConfiguration`，包含 `pool`、`runner` 和预定义 `argv`。该文件禁止存放密钥、数据库 URL 或业务数据；镜像必须预先加载并绑定精确的 image ID，`argv` 不接受任何用户命令或密钥。
 
-`pool` 沿用 P0 `HostResourcePool` 的宿主、预算、实测总容量、未知占用上界与证据引用，再固定 Hub incarnation/资源代次。`runner` 绑定同一宿主/池、执行器身份、最大向量、CPU period、镜像/配方摘要和能力证据。每个实际独立节点单独核验；同宿主全部 Runner 必须列入同一池。普通注册值不能靠重复调用改变，除以下单用途入口外仍拒绝原地重配。
+`pool` 沿用 P0 `HostResourcePool` 中的宿主标识、资源预算、实测总容量、未知占用上界及核验记录引用，并锁定 Hub 实例标识（incarnation）和资源版本号（generation）。`runner` 绑定同一宿主和资源池、执行器标识、最大资源向量、CPU period、镜像与内置配方摘要以及节点能力记录。每台独立节点须单独实测登记，同一宿主上的全部 Runner 必须归入同一个池。普通字段不能通过重复注册修改；除下文列出的专用维护入口外，系统均拒绝原地重配。
 
-预览槽有一个单用途维护入口：先停止原 ResourceHost，保留原私有登记文件，另准备目标私有登记文件；目标仅将同一池预算与实测容量、唯一 development Runner 最大向量的 `preview_slots` 从 0 改为 1，容量修订递增一次，并更换绑定本次观察的容量及 Runner 能力证据引用。其余身份、资源向量、未知占用、存储和配方均不变；目标还需固定受 root 控制的实际预览代理服务 cgroup。不是通用重配，也不能用修改 JSON 绕过注册冲突。
+开启预览槽需使用专用维护命令，不能通过直接改 JSON 绕过注册冲突。操作时先停止原 `ResourceHost`，保留原登记文件，再准备一份目标登记文件。目标文件仅允许做以下四处改动：将同一池的预算与实测容量、以及唯一 development Runner 最大资源向量中的 `preview_slots` 从 `0` 改为 `1`；将容量修订号加 1；更新本次实测的容量与 Runner 能力记录引用；指定由 root 管理的预览代理服务 cgroup。其余身份、资源向量、未知占用上界、存储和配方字段必须与原文件完全一致。
 
 ```bash
-# 使用原 migrator 配置及两份受保护登记；代理服务和原受管存储须先就绪。
+# 使用原 migrator 配置及两份私有登记文件；代理服务和原托管存储须先就绪。
 uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_host enable-preview-slot \
   --registration-file <original-private-host-registration.json> \
   --preview-registration-file <target-private-host-registration.json>
 ```
 
-命令取得原宿主启动锁、共享本地账本锁和 Hub 池行锁，要求两端全部未释放占账按原身份、摘要和向量一致，保留存储占账及未知上界，并检查固定配方、当前资源余量和代理 cgroup；任一前置不满足时拒绝。SQLite 先提交，Hub 再提交；两库不是原子事务。如结果不明，保持服务关闭，使用完全相同的原始和目标文件重试，入口会识别原值或目标值并核对占账后恢复；两端目标一致时返回 `already_registered`。成功后使用目标文件启动原 ResourceHost，旧文件不再用于服务启动。槽登记不代表预览网络、可信时钟、客户端或正式人测验收通过。
+命令执行时会依次获取原宿主启动锁、共享本地账本锁和 Hub 资源池行锁，并核对：Hub 与本地账本中所有未释放的配额占用在原操作 ID、摘要和资源向量上一致；存储占用和未知占用上界保持不变；内置配方、当前资源余量和代理 cgroup 全部满足条件。任一前置条件不满足即拒绝执行。
+
+写入顺序为先提交本地 SQLite、再提交 Hub 数据库，两库间不构成原子事务。如果执行结果不明，应保持服务关闭，并用完全相同的原文件和目标文件重试——命令会自动识别当前值、核对配额占用并完成恢复；两端已一致时返回 `already_registered`。成功后改用目标文件启动原 `ResourceHost`，旧文件不再用于启动。该操作仅完成预览槽配额登记，预览网络、时钟与人测流程需另行验证。
+
+常规节点与 Runner 注册使用专用 `migrator` 角色执行：
 
 ```bash
-# 使用专用 migrator 配置，仅注册证据已核实的池与 Runner。
+# 使用专用 migrator 配置，仅注册已核验的池与 Runner。
 $UV run --locked python -m modules.execution.cli register --registration-file /private/runner.json
 ```
 
-HTTP `POST /api/tasks/{task_id}/resource-reservations` 接受 `ReserveResourcesRequest`，需要真实当前会话、显式 `operation.request` 及 `Idempotency-Key`。申请固定 Task 版本、控制/输入修订、UTC 期限、完整资源向量、预留/操作/组身份、目标池/执行器和冲突键；摘要用 `resource_request_digest` 按规范 JSON 计算。HTTP 202 返回可靠预留，不表示已经接受、启动或完成。`GET /api/resource-reservations/{reservation_id}` 经当前 `resource.read` 返回占账状态。
+申请资源调用 `POST /api/tasks/{task_id}/resource-reservations`，请求体为 `ReserveResourcesRequest`，要求持有当前有效会话、`operation.request` 权限和 `Idempotency-Key`。申请内容会锁定 Task 版本、控制/输入修订、UTC 截止时间、完整资源向量、预留/操作/资源组标识、目标池与执行器以及冲突键；摘要由 `resource_request_digest` 按规范 JSON 计算。返回 HTTP `202` 表示 Hub 已可靠记下预留，不代表执行器已受理或启动进程。查询占用状态调用 `GET /api/resource-reservations/{reservation_id}`（需 `resource.read` 权限）。
 
-重投时沿用原幂等键和请求可取回原命令回执。新命令不能重用已释放的 Operation ID 或预留 ID。Hub 在同一宿主池锁内计算 `reserved`、`active`、`releasing` 和 `orphaned` 分配，连同池登记的未知占用上界共同判断余量。存储 owner 即使已停止，只要仍有磁盘占账，同池另一个 Runner 就不能为同一份存储再预留。存储身份按完整登记引用匹配，包含存储 ID、实例修订和用途。
+使用相同的 `Idempotency-Key` 和请求体重试可取回原请求回执；新请求禁止复用已释放的 Operation ID 或预留 ID。Hub 在同一宿主池锁内汇总 `reserved`、`active`、`releasing` 和 `orphaned` 四类分配，并结合池登记的未知占用上界核算余量。即使存储 owner 进程已停止，只要其磁盘占用尚未释放，同池其他 Runner 就不能再次预留同一份存储。存储标识按完整登记引用匹配，包含存储 ID、实例修订和用途。
 
-## 2. 受控执行与核对
+## 2. 执行与状态核对
 
-下列命令属于可信执行器控制进程，使用 worker 数据库角色；不是提供给模型或沙箱的 shell 工具。父级 systemd 资源组需要明确的本机特权控制器；工作负载本身仍为 UID65534。所有同机 Runner 使用同一服务账户及本地账本目录，不复制账本规避容量。
+以下命令供执行器控制进程调用，运行在 `worker` 数据库角色下，不是提供给模型或沙箱的 shell 工具。父级 systemd 资源组由本机特权控制器管理，容器内工作负载以 UID 65534 运行。同机所有 Runner 必须共用同一个服务账户和本地账本目录，禁止通过复制账本来绕过容量限制。
 
 ```bash
 $UV run --locked python -m modules.execution.cli accept --registration-file /private/runner.json --reservation-id RESERVATION_ID
@@ -39,39 +43,39 @@ $UV run --locked python -m modules.execution.cli query --registration-file /priv
 $UV run --locked python -m modules.execution.cli stop --registration-file /private/runner.json --reservation-id RESERVATION_ID
 ```
 
-默认宿主账本在 `/home/cloudhelm/.local/state/cloudhelm/resources/<observed-host-id>/`。CLI 只输出状态、身份、修订、占账和固定错误分类，不输出配置值。注册/查询/接受不会拉取镜像或启动进程；start 再查当前授权、Task、期限、维护基线、能力与物理余量。
+默认本地账本路径为 `/home/cloudhelm/.local/state/cloudhelm/resources/<observed-host-id>/`。CLI 只输出状态、标识、修订号、配额占用和标准错误分类，不打印配置内容。`register`、`query`、`accept` 不会拉取镜像或启动进程；执行 `start` 前会再次校验当前授权、Task 状态、截止时间、维护基线、节点能力及物理余量。
 
-回执丢失先 query 原预留，不能创建第二个身份。unknown/orphaned/releasing 必须保留预算与冲突；stop 重试和核对沿用原绑定。容器或组意外消失仍可能有迟到创建，不能将单纯“未找到”改填为未启动封闭。账本丢失、注册冲突、未知磁盘或关闭无法确认时保留现场并停止新准入，不手工删除 SQLite 或原资源组来制造空闲。
+请求回执丢失时，应先 `query` 原预留 ID，禁止另建新操作 ID。处于 `unknown`、`orphaned`、`releasing` 状态的记录必须继续保留配额占用与冲突锁；`stop` 重试和状态核对沿用原绑定。即使容器或资源组意外找不到，也不能把“未找到”直接判定为未启动而关闭——它可能存在延迟创建。遇到账本丢失、注册冲突、未知磁盘占用或无法确认进程已停止时，应保留现场并暂停分配新资源，不要手动删除 SQLite 账本或资源组来腾出空间。
 
-## 3. 支持范围与定向方法
+## 3. 支持范围与验证方式
 
-scratch 后端只执行配置固定、只读根、断网、无宿主卷的资源组；`/work` 与 `/dev/shm` 总字节硬限同时受父组内存/PID/CPU 硬限约束。固定工程的构建、持久数据和缓存使用下节单独登记的受管后端；其它写入路径须先补齐适配与重新核验，不共用未经登记的空闲额度。
+scratch 后端仅运行预定义配置的只读根容器：默认断网、无宿主卷，`/work` 与 `/dev/shm` 的总字节硬限与父级 cgroup 的内存、PID、CPU 硬限同时生效。项目的构建、持久化数据和缓存使用下文单独登记的工程专用后端；其他写入路径必须先补齐适配并重新核验，不能挪用未登记的空闲容量。
 
-历史 `check_resources` 的 PostgreSQL/SQLite/cgroup 整套方法及专用夹具已从当前分支删除。[P1.3-01 记录](../acceptance/p1/p1-3-01.md)保留实际结果与支持限制；原始 JSON 从 Git 查询，复现时按输入和方法绑定[独立检出](p0-seams.md#取回历史方法)。
+早期 `check_resources` 中针对 PostgreSQL、SQLite 和 cgroup 的联调脚本及专用夹具已从当前分支移除。历史运行结果与适用范围保留在 [P1.3-01 记录](../acceptance/p1/p1-3-01.md)，原始 JSON 可在 Git 历史中查看，复现方式见 [取回历史方法](p0-seams.md#取回历史方法)。
 
-当前决定契约检查保留资源准入、未知调整与物理释放的纯函数边界，命令见[精简验证入口](checks.md)；它不运行实际容器、内核限额或共享宿主竞争。T-SIM-06 的资源前置、路径和兼容边界见[实施说明](../implementation/t-sim-06-resources.md)，实际证据见[进度](../../PROJECT_PROGRESS.md#2026-10-25源码简化专项-t-sim-06)。Compose 解析、s2413/独立机器/原生和人工验收仍有各自前置。
+当前决定契约测试保留了资源校验、未知占用调整和物理释放的纯函数逻辑检查，执行命令见 [精简验证入口](checks.md)（不运行真实容器、内核限额或同机竞争）。T-SIM-06 专项的前置条件、路径与兼容说明见 [实施说明](../implementation/t-sim-06-resources.md)，执行记录见 [进度](../../PROJECT_PROGRESS.md#2026-10-25源码简化专项-t-sim-06)。Compose 解析、s2413 独立主机、桌面端原生及人工验收均需按各自前置条件单独验证。
 
-## 受管工程执行
+## 工程专用后端执行
 
-新工程使用显式创建的存储 r3：可信维护者在 WSL PID 1 的挂载命名空间执行原 `create-pool` 命令，增加 `--managed-docker`，保留实际容量与安全余量证据。旧 backing 不原地改登记；未知引用仍保留或计入 U，不清理旧数据。
+新项目需显式创建 r3 规格存储：维护者在 WSL PID 1 的挂载命名空间中执行 `create-pool` 命令并加上 `--managed-docker` 参数，保留实测容量和安全余量记录。旧 backing 存储不原地修改登记；无法识别的历史引用继续保留或计入未知占用上界 `U`，不清理旧数据。
 
-Root host 的受保护 JSON 为 `HostConfiguration`，包含 `registrations` 数组。每项沿用 `pool` 与 `runner`；受管后端不接受 `argv`。至少登记两个 Runner：
+Root host 的私有配置文件对应 `HostConfiguration`，包含 `registrations` 数组。每项沿用 `pool` 与 `runner`，工程专用后端不接受 `argv`，且至少需登记两个 Runner：
 
-- `linux-development-storage-r1`：r2 Runner、真实 storage ref、仅磁盘的 maximum，配方摘要由 `resource_storage.storage_recipe(ref)` 计算，不填写镜像。
-- `linux-systemd-docker-development-r1`：同池/同宿主的 r2 Runner、同一 storage ref、固定 `storage_owner_reservation_id`，配方由 `resource_development.development_recipe(ref, owner_id)` 计算；能力须覆盖固定整组向量。
+- `linux-development-storage-r1`：r2 Runner，绑定真实 storage ref，仅声明磁盘 maximum；内置配方摘要由 `resource_storage.storage_recipe(ref)` 计算，不填写镜像。
+- `linux-systemd-docker-development-r1`：同池同宿主的 r2 Runner，绑定同一 storage ref 及对应的 `storage_owner_reservation_id`；配方摘要由 `resource_development.development_recipe(ref, owner_id)` 计算，节点能力须覆盖整组资源向量。
 
-容量、宿主身份、incarnation、代次和 capability evidence 来自实际维护记录；不能复制其它机器的值。池内包括 backing 全额、瞬态磁盘额度、其它未释放分配和 U。4 GiB 池会拒绝两个总硬上限为 5 GiB 的组合，不把队列数量当物理并发。
+容量、宿主标识、incarnation、版本号（generation）和 capability evidence 必须取自本机实测维护记录，不能复制其他机器的值。池内核算涵盖 backing 全额、瞬态磁盘额度、其他未释放分配以及未知占用上界 `U`。例如 4 GiB 的资源池会拒绝两个总硬上限达 5 GiB 的任务组合，不会把队列数量当作物理并发上限。
 
-在原受控数据库角色的秘密文件引用已配置、当前目录为仓库根后，维护者使用锁定环境运行：
+配置好数据库角色对应的密钥文件路径并切换到仓库根目录后，维护者使用锁定环境运行：
 
 ```bash
 uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_host register --registration-file <private-host-registration.json>
 uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_host serve --registration-file <private-host-registration.json>
 ```
 
-两条均为明确的 root 维护入口，并须与 PID 1 共用挂载视图；不要让普通请求选择文件、命令或宿主目录。host 只开放固定本机 Unix 通道，HTTP 不接收物理回执。Root host 和控制账本的开销属于预先扣除的平台预算。
+这两条均为 root 维护入口，必须与 PID 1 共享挂载命名空间，禁止让普通请求指定文件、命令或宿主目录。`resource_host` 只开放本机 Unix Socket 通道，HTTP 接口不接收物理执行回执。Root host 与本地账本本身的资源开销已计入预先扣除的平台预算。
 
-需要给现有宿主另配专用构建存储时，先停止 ResourceHost 并核对在途执行。按上述方式创建空的受管 r3 卷，然后准备目标登记：保留已有 Runner，追加绑定新卷的一对存储和构建 Runner；池只增加这两个 ID、推进一次容量修订并引用此次容量证据。原宿主、预算、未知上界及历史占账继续有效。
+给现有宿主追加专用构建存储时，先停止 `ResourceHost` 并核对所有在途执行。按上述步骤创建空的 r3 卷后，准备目标登记文件：保留已有 Runner，新增绑定新卷的一对存储 Runner 和构建 Runner；池配置仅追加这两个 Runner ID、将容量修订号加 1 并关联本次实测容量记录。原宿主标识、预算、未知占用上界和历史配额占用继续有效。
 
 ```bash
 uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_host add-build-storage \
@@ -79,10 +83,10 @@ uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_ho
   --build-registration-file <target-private-host-registration.json>
 ```
 
-此入口使用 migrator 角色和原宿主锁，比对 Hub 与本地账本，以旧占账、未知上界、新 backing 全额及一个构建组的上限核算可用容量。若提交回执丢失，维持宿主停止，用同一对文件重新核对。登记成功后使用目标文件启动；正式执行仍须经资源准入为新卷全额占账。回环 Runner 通道可在同一 WSL 宿主隔离构建存储，两个执行器仍共享原物理池，证据只适用于同机组合。
+该命令使用 `migrator` 角色和原宿主锁，比对 Hub 与本地账本，结合已有占用、未知占用上界、新 backing 全额以及一个构建组的资源上限核算可用容量。如果提交回执丢失，应保持宿主停止，并用同一对文件重新核对。登记成功后改用目标文件启动；正式执行时仍需通过资源校验为新卷全额预扣配额。通过回环 Runner 通道可在同一台 WSL 宿主上隔离构建存储，但两个执行器仍共享同一个物理资源池，验证结果仅适用于同机部署。
 
-工程登记改用 `p1-engineering-registration-r2`，保留原 storage/种子引用，并填写已登记的 `resource_runner_id`、`storage_runner_id`、`storage_owner_reservation_id`。API/worker 沿原工程登记入口加载；构建和环境按稳定身份自动申请、投递并查询，缺少登记或未知旧占用时拒绝启动。旧 r1 日志只承接查询、停止和核对。
+工程登记改用 `p1-engineering-registration-r2`，保留原 storage 和种子引用，并补充已登记的 `resource_runner_id`、`storage_runner_id` 和 `storage_owner_reservation_id`。API 与 worker 沿用原工程登记入口加载；构建和开发环境按稳定操作 ID 自动申请、下发和查询，缺少登记或存在未知旧占用时拒绝启动。旧的 r1 日志只用于查询、停止和状态核对。
 
-复用同一受管 daemon 内容时，活跃、PID 非零或配置了自动重启的容器须属于当前 cgroup；已停止、PID=0 且禁止自动重启的历史容器不占进程额度，其磁盘仍计入原 backing owner。daemon、containerd 及当前组的内核硬限额继续逐次核对。受信任 Runner 读取本机容器库存时，保留 UID 1000 原有的本机附属组配置，切换用户的私有运行方法不得遗漏这些组。
+复用同一托管 Docker daemon 时，所有活跃中、PID 非零或配置了自动重启的容器必须归属当前 cgroup；已停止、PID=0 且关闭自动重启的历史容器不占进程配额，但其磁盘仍计入原 backing owner。daemon、containerd 和当前资源组的内核硬限每次执行都会重新核对。Runner 读取本机容器列表时，必须保留 UID 1000 原有的本机附属组配置，切换用户的运行脚本不得丢弃这些组。
 
-运行中调额使用新增 `POST /api/resource-reservations/{reservation_id}/adjustments`，正文为 `ResourceAdjustment`，摘要用 `adjustment_digest` 计算。相同 ID/摘要返回原结果，异输入拒绝。当前只允许记录“不变”或明确拒绝原地变更；真正更改资源须停止核对后用新身份申请。进程停止后 backing 仍全额占账，自动 GC、在线扩额及完整宿主故障恢复不在本后端的支持声明中。
+运行中调整资源配额调用 `POST /api/resource-reservations/{reservation_id}/adjustments`，请求体为 `ResourceAdjustment`，摘要由 `adjustment_digest` 计算。相同 ID 与摘要返回原结果，摘要不一致则拒绝。当前版本仅支持记录“配额不变”或拒绝原地修改；真正需要变更资源时，必须停止原执行、核对状态后以新操作 ID 重新申请。进程停止后 backing 仍全额占用磁盘配额；当前暂不支持自动 GC、在线扩缩容和完整宿主故障恢复。

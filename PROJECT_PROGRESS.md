@@ -10,6 +10,14 @@
 - **自动检查**　Windows `npm.cmd --prefix apps/desktop run build` 通过，Vite 提示主包超过 500 kB。Agent 类型生成核对、Cargo 离线检查与 5 项原生测试通过。WSL `scripts.p1.check_public_contracts` 核对 Hub 116 条路径及 Remote、Runner 快照一致。定向检查覆盖准备等待、合入筛选、四阶段顺序与异常清理、SSH 环境检查、L3 阻断、回执补报、回环访问和预览准入。
 - **进行中与限制**　未执行新任务的完整模型及四阶段联调、创建 Release、实际远端部署或原生开窗。当前 L2 没有正式预览安装和可信时钟证明，未提交人测。下一步用独立测试目标核对 L3、真实 SSH、WebView2 和有权人类的结论。原有待核对部署未改动。
 
+## 2026-12-10：完整演示环境的便签验收
+
+- **已完成**：按授权核对并删除旧宿主账本和两块已卸载的 16 GiB 旧盘，WSL 确认回收 32 GiB。`demo-simple` 和原任务保留。另起同版 `demo-full`（WSL Ubuntu 24.04、本机 Hub `19082`），核对 PostgreSQL 当前初装基线、Worker 和构建服务就绪。
+- **已验证**：对队首集成提交 `82842eb837ba17b961716e5a3083a494e0c83899` 的构建 `build-operation-31c9e61b0c6c46af813af50fd43d01b4`，读取并核对同一构建的前端、后端和 PostgreSQL 三份 OCI 制品。用本机操作入口 `.thesis-work/demo_full_verify.py` 启动隔离实例，运行未改动的 `docs/acceptance/reference/r1/verify_http.py`。首轮基线 43 项通过，登记第二阶段准备记录时因编号冲突中断；修正编号后在新实例重跑，四阶段分别通过 43、3、2、2 项。报告 `verification-df83e9ecdef5438c9ec300c438f77337` 经 Hub 回查为可用，50/50 通过。测试实例已清理，未发现仍在运行的测试资源组。
+- **已完成**：操作者在桌面端批准并执行合入，选用正式报告、接受工作项并完成任务。经 Hub 复查，队列已合入、工作项已接受、任务无剩余阻塞；可查询完成报告 `7bdfced4bf864b5785a0bd49e36e0957`。
+- **演示环境清理与占用**：按授权停机并移除旧 `demo-simple`（`19081`）、其独立 PostgreSQL 卷和 1 GiB 工作盘。`demo-full`（`19082`）正常，完成报告仍返回 HTTP 200。清理后在 WSL 采样约 3 秒，Hub API、Worker、构建管理进程及 PostgreSQL 合计约 690 MiB、0.13 个逻辑核；没有活动构建或预览资源组，本次未做负载测试。
+- **待办与限制**：未执行远端发布和正式人测。桌面端仍缺发起最终构建和准备正式验收环境的入口，本次用本机维护步骤完成。现场演示可用新任务展示 Agent 实际推进，并用这条已完成任务讲解验收、合入和完成证据。
+
 ## 2026-12-10：开发版只保留当前实现
 
 - **已完成**：开发环境改用同版组件和独立空库。Hub 由 `database/migrations/hub_baseline.sql` 和唯一初装修订 `0001_hub_baseline` 建立当前结构；删除 27 个旧修订、旧库升级命令和旧快照专用收尾入口。保留当前部署收尾及按原 ID 核对结果的能力。修正 `scripts/cloudhelm.sh` 的模块导入。

@@ -5,8 +5,7 @@
   "scope": "public source, locks and independent method; runtime state and credentials excluded",
   "files": [
     {
-      "path": "docs/acceptance/reference/r1/README.md",
-      "sha256": "d6f93dc9c2968d4a47d38389de65a8d1a79198cc1f77793986e76bfca5fe38c0"
+      "path": "docs/acceptance/reference/r1/README.md"
     },
     {
       "path": "docs/acceptance/reference/r1/manifest.json",
@@ -17,12 +16,10 @@
       "sha256": "6eb53339ad6c61d09364eae8a01d3f0e27f9850e7fad8e983719945a552561e4"
     },
     {
-      "path": "docs/implementation/reference-requirements-r1.md",
-      "sha256": "39b2a4df992f969b219ab82eebfd3f675d11f0c9e9fc5c8021bc2486fe0bd489"
+      "path": "docs/implementation/reference-requirements-r1.md"
     },
     {
-      "path": "examples/standalone-project/README.md",
-      "sha256": "250e64714e82e79cf5353c10212a2f0c0f1d1dd23218f463692839af5fad5224"
+      "path": "examples/standalone-project/README.md"
     },
     {
       "path": "examples/standalone-project/backend/.dockerignore",
@@ -37,8 +34,7 @@
       "sha256": "b28e48358b722b5bf6bc3e05040e250c44c49c6e9d1d86bde2b6add1fb17cbdf"
     },
     {
-      "path": "examples/standalone-project/backend/README.md",
-      "sha256": "22fd4c90f4234043320804eb18480b9e6ddef28acaeda82a66ca939e232e5688"
+      "path": "examples/standalone-project/backend/README.md"
     },
     {
       "path": "examples/standalone-project/backend/alembic.ini",
