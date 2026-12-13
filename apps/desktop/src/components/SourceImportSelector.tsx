@@ -188,7 +188,7 @@ export function SourceImportSelector({
 
           {importKind === "reference" ? (
             <span className="ch-field-hint">
-              将受控导入内置参照全栈脚手架（`p0-reference-input-set-r1`）至项目受管裸仓库；Worker 登记完成后将自动出现在上方下拉框。
+              将导入内置参照全栈脚手架（`p0-reference-input-set-r1`）至项目托管仓库；Worker 登记完成后会自动出现在上方下拉框。
             </span>
           ) : (
             <div className="ch-form-row">

@@ -307,7 +307,7 @@ export function MergeQueueDetail({
                   </div>
                 )}
                 {attempt.conflict_paths_truncated && (
-                  <span className="ch-muted" style={{ fontSize: 12 }}>冲突路径列表已达上限截断，请返工后重新固定候选入队或撤回此条目。</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>冲突路径列表已达上限截断，请返工后重新生成候选版本入队或撤回此条目。</span>
                 )}
               </div>
             </Callout>
@@ -322,7 +322,7 @@ export function MergeQueueDetail({
                 ]}
               />
               <span className="ch-muted" style={{ fontSize: 12 }}>
-                正式构建、受控验收与人工审查必须严格绑定上述「最终集成候选」及其正式报告，原候选报告不可替代。
+                正式构建、正式验收与人工审查必须绑定上述「最终集成候选」及其报告，原开发候选报告不能复用。
               </span>
             </div>
           )}
@@ -351,7 +351,7 @@ export function MergeQueueDetail({
         />
 
         <section className="ch-section">
-          <JsonDrawer value={view} title="查看完整合并队列与尝试原始事实 JSON" />
+          <JsonDrawer value={view} title="查看完整合并队列与尝试 JSON" />
         </section>
       </div>
 
@@ -367,7 +367,7 @@ export function MergeQueueDetail({
             <p className="ch-muted">绑定尝试：{entry.attempt_id}</p>
             <p className="ch-muted">最终提交：{attempt?.snapshot?.candidate_commit}</p>
             <p className="ch-muted">人工批准的正式报告：{reportId}</p>
-            <p className="ch-muted">HTTP 202 仅表示合入命令已受理，服务端将按旧 SHA 条件更新并复核全部前提，请以刷新后的最终状态为准。</p>
+            <p className="ch-muted">HTTP 202 表示合入请求已接收，服务端将校验旧 SHA 和全部前置条件，请刷新查看最终结果。</p>
           </div>
         }
         onCancel={() => setConfirmAction(null)}

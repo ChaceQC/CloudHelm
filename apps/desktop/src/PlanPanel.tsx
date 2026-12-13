@@ -50,7 +50,11 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   if (!planId) {
     return (
       <div className="ch-detail-pane">
-        <EmptyState icon={<IconPlan size={20} />} title="选择部署计划" description="在左侧选择一条部署计划，查看目标、配置、执行步骤和审批记录。" />
+        <EmptyState
+          icon={<IconPlan size={20} />}
+          title="选择部署计划"
+          description="部署流程：先在「交付对象」准备 Release、配置修订与环境 → 在左侧点击「新建计划」→ 核对配置与步骤后点击批准执行。"
+        />
       </div>
     );
   }
@@ -64,7 +68,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   if (!value) {
     return (
       <div className="ch-detail-pane">
-        <EmptyState icon={<IconPlan size={20} />} title="正在读取固定计划…" />
+        <EmptyState icon={<IconPlan size={20} />} title="正在读取部署计划…" />
       </div>
     );
   }
@@ -161,7 +165,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
 
         <section className="ch-section">
           {approval && <JsonDrawer value={approval} title="查看完整批准记录 JSON" />}
-          <JsonDrawer value={value} title="查看完整计划与执行原始事实 JSON" />
+          <JsonDrawer value={value} title="查看完整部署计划与执行 JSON" />
         </section>
       </div>
     </article>

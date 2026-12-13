@@ -77,7 +77,7 @@ export function HumanTestConclusionForm({
       </div>
 
       <Callout tone="warn">
-        提交内容会写入本机命令日志并持久化到 Hub，请勿在反馈文本中输入凭据、密钥或敏感生产数据。
+        提交内容会写入本地操作日志并保存到 Hub，请勿在反馈文本中输入凭据、密钥或敏感生产数据。
       </Callout>
       {!active && assigned && (
         <p className="ch-muted">

@@ -12,7 +12,7 @@ import type { Task } from "./types";
 import type { Hub } from "./useHub";
 
 const formatRef = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${ref.object_id} (r${ref.revision})`;
-const gateLabels = { none: "非门槛", start: "启动门槛", completion: "Task 完成门槛" };
+const gateLabels = { none: "无门槛", start: "启动要求", completion: "完成条件" };
 const toolLabels = { call: "调用", return: "返回", retry: "重试" };
 const unknownAmount = "unknown · 待核对";
 
@@ -116,7 +116,7 @@ export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][n
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <p className="ch-muted">在前后端构建源码中，候选只可修改下列既有文件的内容。候选能否进入构建以预检为准。</p>
+            <p className="ch-muted">在前后端构建源码中，候选版本仅可修改下列既有文件的内容，能否构建以预检结果为准。</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {mutablePaths.map(path => <span className="ch-code-inline" key={path}>{path}</span>)}
             </div>
@@ -182,13 +182,13 @@ export function AgentWaitCard({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 13 }}>{preparingFiles ? "等待准备工作区代码" : "等待外部操作完成"}</strong>
           <StatusBadge value={wait.state} />
-          {wait.required_for_completion && <span className="ch-code-tag">纳入完成门槛</span>}
+          {wait.required_for_completion && <span className="ch-code-tag">完成任务必需</span>}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <IdChip value={wait.wait_condition_id} label="等待" />
-          <IdChip value={wait.from_run_id} label="原 Run" />
+          <IdChip value={wait.from_run_id} label="来源 Run" />
           <IdChip value={wait.tool_call_id} label="工具调用" />
-          {wait.continuation_run_id && <IdChip value={wait.continuation_run_id} label="续接 Run" />}
+          {wait.continuation_run_id && <IdChip value={wait.continuation_run_id} label="后续 Run" />}
         </div>
       </div>
       <div style={{ flexShrink: 0 }}>
@@ -196,7 +196,7 @@ export function AgentWaitCard({
           value={wait.operation_id}
           label={preparingFiles ? "准备操作" : "操作 ID"}
           onClick={() => nav.openOperation(buildOperationJump(wait.operation_id, { taskId, workspaceId }))}
-          jumpTitle="前往原操作查询核对该等待操作"
+          jumpTitle="前往操作状态查询核对该等待操作"
         />
       </div>
     </div>
@@ -314,7 +314,7 @@ export function AgentRunDetailView({
                   value={candidateOp}
                   label="候选操作"
                   onClick={() => jumpToOperation(candidateOp)}
-                  jumpTitle="前往原操作查询查看候选冻结记录"
+                  jumpTitle="前往操作状态查询查看候选版本生成记录"
                 />
               )}
               {run.handoff.report_id && (
@@ -418,7 +418,7 @@ export function AgentRunDetailView({
                           value={opId}
                           label="Op"
                           onClick={() => jumpToOperation(opId)}
-                          jumpTitle="跳转到原操作查询核对该工具操作"
+                          jumpTitle="前往操作状态查询核对该工具操作"
                         />
                       )}
                     </div>
@@ -512,7 +512,7 @@ export function AgentRunDetailView({
                 value={opId}
                 label="Op"
                 onClick={() => jumpToOperation(opId)}
-                jumpTitle="前往原操作查询"
+                jumpTitle="前往操作状态查询"
               />
             ))}
             {run.verification_report_id && (

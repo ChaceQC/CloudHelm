@@ -73,8 +73,8 @@ export function VerificationEnvSection({
     <div className="ch-card">
       <div className="ch-section-head">
         <div>
-          <strong style={{ fontSize: 13 }}>项目验证环境元数据（固定候选前置引用）</strong>
-          <p className="ch-muted">登记并复用受控验证环境引用 (`environment_ref`)，用于固定开发候选与正式验收适用性校验。</p>
+          <strong style={{ fontSize: 13 }}>项目验证环境配置（候选版本前置引用）</strong>
+          <p className="ch-muted">登记并复用验证环境配置 (`environment_ref`)，用于生成候选版本与校验正式验收结果。</p>
         </div>
         <button type="button" className="ch-btn ch-btn-sm" onClick={() => setOpen(v => !v)}>
           {open ? "收起" : `管理验证环境${items.length > 0 ? ` (${items.length})` : ""}`}

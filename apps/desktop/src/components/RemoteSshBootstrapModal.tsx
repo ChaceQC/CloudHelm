@@ -173,7 +173,7 @@ export function RemoteSshBootstrapModal({
               {result.steps.some(step => step.step === "reverse_tunnel_check" && step.status === "failed")
                 ? <Callout tone="warn" title="节点已登记，隧道待重连">请在远端节点页查看断线原因并重新连接。</Callout>
                 : <Callout tone="success" title="远端节点已安装并完成登记">
-                Remote Agent 已在目标机以 systemd 托管运行，且 Hub 已直接通过物理证明采集其安装与执行器身份入库。
+                Remote Agent 已在目标机以 systemd 托管运行，Hub 已自动采集并保存其安装标识与执行器信息。
                 请先绑定逻辑环境，再等待节点上报状态。
               </Callout>}
               <KeyValueGrid
@@ -181,7 +181,7 @@ export function RemoteSshBootstrapModal({
                   { label: "目标 ID", value: <IdChip value={result.target_id} /> },
                   { label: "安装标识", value: <IdChip value={result.installation_id} /> },
                   { label: "执行器实例", value: <IdChip value={result.executor_instance} /> },
-                  { label: "当前代次", value: <span className="ch-mono">gen {result.generation}</span> },
+                  { label: "当前版本", value: <span className="ch-mono">版本 {result.generation}</span> },
                   { label: "回连地址", value: <span className="ch-mono">{result.hub_url_configured}</span> },
                   { label: "托管单元", value: <span className="ch-mono">{result.service_unit} / {result.docker_unit}</span> },
                   ...Object.entries(result.secret_refs).map(([slot, ref]) => ({
@@ -282,12 +282,12 @@ export function RemoteSshBootstrapModal({
                 <label className="ch-field">
                   <span className="ch-field-label">回连 Hub 模式</span>
                   <select className="ch-select" value={connectionMode} onChange={e => setConnectionMode(e.target.value as "direct_https" | "ssh_reverse_tunnel")}>
-                    <option value="ssh_reverse_tunnel">SSH 反向隧道（适合本机 WSL 无公网固定 IP）</option>
+                    <option value="ssh_reverse_tunnel">SSH 反向隧道（适合本机 WSL 无公网 IP）</option>
                     <option value="direct_https">直连 HTTPS Hub（远端可直接访问 Hub 地址）</option>
                   </select>
                 </label>
                 <label className="ch-field">
-                  <span className="ch-field-label">有界存储方式</span>
+                  <span className="ch-field-label">存储配额方式</span>
                   <select className="ch-select" value={storageMode} onChange={e => setStorageMode(e.target.value as "loopback_ext4" | "existing_mount")}>
                     <option value="loopback_ext4">自动创建定容 ext4 loopback 镜像挂载（推荐）</option>
                     <option value="existing_mount">复用目标机已有独立挂载点</option>

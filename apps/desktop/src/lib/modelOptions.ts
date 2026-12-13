@@ -77,7 +77,7 @@ export function describeEffectiveTierPricing(
     return {
       multiplier: null,
       isUnpricedTier: true,
-      note: "该模型启用了分档位倍率但未定义 standard 档位，未指定服务档位时将按单次预留上限占账。",
+      note: "该模型启用了分档位倍率但未定义 standard 档位，未指定服务档位时将按单次预算上限预扣。",
     };
   }
   if (req === "auto") {
@@ -98,6 +98,6 @@ export function describeEffectiveTierPricing(
   return {
     multiplier: null,
     isUnpricedTier: true,
-    note: `所选服务档位「${requestedTier}」未在该模型定价倍率表中配置，出站将按单次预留上限占账，计算费用保持 unknown。`,
+    note: `所选服务档位「${requestedTier}」未在该模型定价倍率表中配置，请求时将按单次预算上限预扣，计算费用保持 unknown。`,
   };
 }

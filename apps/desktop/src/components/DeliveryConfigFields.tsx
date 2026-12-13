@@ -126,7 +126,7 @@ export function DeliveryConfigFields({
 
       {Object.keys(paramContract).length > 0 && (
         <div className="ch-card-subtle">
-          <span className="ch-field-label">Release 声明的参数契约槽位</span>
+          <span className="ch-field-label">Release 定义的参数项</span>
           {Object.entries(paramContract).map(([slotName, slot]) => {
             const value = paramValues[slotName] ?? "";
             const onChange = (next: string) => setParamValues(p => ({ ...p, [slotName]: next }));

@@ -297,9 +297,9 @@ export function ModelItemEditor({
             onChange={e => update({ pricing_basis: e.target.value as PricingBasis })}
           >
             <option value="custom">自定义单价（每百万 Token）</option>
-            <option value="free">免费 / 本地自部署（费用固定为 0）</option>
-            <option value="unpriced">不配置价格（按预留上限占账）</option>
-            <option value="official_snapshot">官方价格快照口径</option>
+            <option value="free">免费 / 本地自部署（费用为 0）</option>
+            <option value="unpriced">不配置价格（按单次预算上限预扣）</option>
+            <option value="official_snapshot">官方价格表</option>
           </select>
         </label>
         <label className="ch-field">

@@ -227,7 +227,7 @@ export function CreateDeliveryModal({
 
           {kind === "environment" && (
             <>
-              <Callout tone="info">将项目逻辑环境绑定到已受控登记的远端目标与安装标识；已有环境不能静默改绑。</Callout>
+              <Callout tone="info">将项目逻辑环境绑定到已登记的远端目标与安装标识；已有环境不能直接改绑。</Callout>
               {registeredTargets.length > 0 && (
                 <label className="ch-field">
                   <span className="ch-field-label">从已登记远端节点选择（自动回填目标 ID 与安装标识）</span>
@@ -245,7 +245,7 @@ export function CreateDeliveryModal({
                     <option value="">— 选择远端目标节点 —</option>
                     {registeredTargets.map(t => (
                       <option key={t.target_id} value={t.target_id}>
-                        {t.target_id} · gen {t.generation} · {t.heartbeat_status} ({shortenId(t.installation_id, 12, 4)})
+                        {t.target_id} · 版本 {t.generation} · {t.heartbeat_status} ({shortenId(t.installation_id, 12, 4)})
                       </option>
                     ))}
                   </select>
@@ -303,7 +303,7 @@ export function CreateDeliveryModal({
             disabled={submitting || !hub.can("project.manage") || !!disabledReason}
             disabledReason={disabledReason}
           >
-            {submitting ? "正在提交并等待回执…" : kind === "release" ? "创建 Release" : kind === "environment" ? "绑定环境" : "创建配置修订"}
+            {submitting ? "正在提交…" : kind === "release" ? "创建 Release" : kind === "environment" ? "绑定环境" : "创建配置修订"}
           </ActionButton>
         </div>
       </form>

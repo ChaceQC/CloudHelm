@@ -256,7 +256,7 @@ export function useHub() {
         setPending(previous => previous.filter(item => item.idempotency_key !== key));
       }
     }).catch(reason => {
-      if (matches(shown.generation, shown.epoch)) setError(codeOf(reason) + " · 回执保留在本机");
+      if (matches(shown.generation, shown.epoch)) setError(codeOf(reason) + " · 结果记录保留在本机");
     });
   }, [displayedReceipt]);
 
@@ -416,7 +416,7 @@ export function useHub() {
       try { await loadPending(generation, expected); }
       catch (reason) {
         if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
-        setError(codeOf(reason) + " · 无法读取原命令日志");
+        setError(codeOf(reason) + " · 无法读取待确认操作日志");
       }
       if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
       if ("rejection" in result) {
@@ -444,7 +444,7 @@ export function useHub() {
       }
       if (!result.receipt) {
         const code = String(result.body.code ?? "command_unconfirmed");
-        if (!denied(new HubError(code, result.status))) setError(`${code} · 原命令结果待核对`);
+        if (!denied(new HubError(code, result.status))) setError(`${code} · 操作结果待确认`);
         return { ok: false, error: code };
       }
       setDisplayedReceipt({ receipt: result.receipt, generation, epoch: expected });
@@ -470,8 +470,8 @@ export function useHub() {
         if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
       }
       if (!matches(generation, expected)) return { ok: false, error: "session_changed" };
-      const message = codeOf(reason) + (unresolved === undefined ? " · 无法读取原命令日志"
-        : unresolved ? " · 原命令结果待核对" : "");
+      const message = codeOf(reason) + (unresolved === undefined ? " · 无法读取待确认操作日志"
+        : unresolved ? " · 操作结果待确认" : "");
       setError(message);
       return { ok: false, error: codeOf(reason) };
     } finally {
@@ -483,7 +483,7 @@ export function useHub() {
     if (connection !== "live") return Promise.resolve({ ok: false, error: "离线只读状态，重连后恢复写入" });
     if (busy || running.current) return Promise.resolve({ ok: false, error: "当前有命令正在执行" });
     if (pending.some(p => p.route === route)) {
-      const msg = "请先核对同一操作入口的原命令";
+      const msg = "该接口有上次未确认的操作，请先核对结果";
       setError(msg);
       return Promise.resolve({ ok: false, error: msg });
     }
@@ -524,7 +524,7 @@ export function useHub() {
   }) ?? [];
   const whyCannot = (action?: string): string | undefined => {
     if (connection !== "live") return "需保持实时连接状态才能写入";
-    if (busy) return "当前有命令正在提交，请等待回执";
+    if (busy) return "当前有操作正在提交，请等待响应";
     if (!snapshot) return "尚未加载项目快照";
     if (action && !snapshot.available_actions.includes(action)) {
       const label = ACTION_META[action]?.label ?? action;

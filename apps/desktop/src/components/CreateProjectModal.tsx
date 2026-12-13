@@ -113,7 +113,7 @@ export function CreateProjectModal({
             <div>
               <div>同时为当前创建人授予 developer 角色（推荐）</div>
               <div className="ch-field-hint">
-                owner 默认仅有项目管理与查询权限；勾选后自动经正式授权事务补授 workspace.write / candidate.submit / operation.request，创建后即可直接推进开发与构建。
+                owner 默认仅有项目管理与查询权限；勾选后会同时授予 workspace.write / candidate.submit / operation.request，创建后即可直接开发与构建。
               </div>
             </div>
           </label>

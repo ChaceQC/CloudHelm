@@ -141,7 +141,7 @@ export function HumanTestRound({
               <strong style={{ fontSize: 14 }}>轮次进度与控制</strong>
               <StatusBadge value={session.state} />
               {!latest && <span className="ch-code-tag">历史轮次 · 只读</span>}
-              <span className="ch-code-tag">完成门槛：{session.policy.is_completion_gate ? "纳入" : "不纳入"}</span>
+              <span className="ch-code-tag">完成条件：{session.policy.is_completion_gate ? "必需" : "非必需"}</span>
               <span className="ch-code-tag">允许跳过：{session.policy.skip_allowed ? "是" : "否"}</span>
             </div>
             <span className="ch-muted">{stateDescriptions[session.state]}</span>
@@ -225,7 +225,7 @@ export function HumanTestRound({
         </div>
 
         <p className="ch-muted">
-          连续 30 分钟无有效人类活动将触发提醒（宽限 5 分钟，自动探测不计入活动）。让出或取消不代表访问撤销与物理进程停止已确认。
+          连续 30 分钟无有效人类活动将触发提醒（宽限 5 分钟，自动探测不计入活动）。让出或取消后，请再查询确认访问已撤销、容器已停止。
         </p>
       </div>
 
@@ -318,7 +318,7 @@ export function HumanTestRound({
                 </span>
               </div>
               <div className="ch-check-row">
-                <span className="ch-muted">资源占账</span>
+                <span className="ch-muted">资源占用</span>
                 <IdChip value={environment.resource_reservation_id} />
               </div>
               <div className="ch-check-row">
@@ -326,7 +326,7 @@ export function HumanTestRound({
                 <TimeText value={environment.expires_at} mode="countdown" />
               </div>
               <div className="ch-check-row">
-                <span className="ch-muted">撤销请求事实</span>
+                <span className="ch-muted">撤销请求状态</span>
                 <StatusBadge value={revocations.length > 0 ? "accepted" : "pending"} label={revocations.length > 0 ? "已请求撤销" : "暂无撤销记录"} />
               </div>
               <div className="ch-check-row">
@@ -334,7 +334,7 @@ export function HumanTestRound({
                 <StatusBadge value={proxiesClosed ? "effective" : "pending"} label={proxiesClosed ? "已确认（已请求撤销的授权）" : "待确认"} />
               </div>
               <div className="ch-check-row">
-                <span className="ch-muted">逐项撤销证据</span>
+                <span className="ch-muted">逐项撤销状态</span>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
                   {revocations.length === 0 ? (
                     <span className="ch-muted">尚未取得</span>
@@ -368,16 +368,16 @@ export function HumanTestRound({
       {/* Layer 3: Collapsible Fixed Input Baseline */}
       <details className="ch-disclosure">
         <summary>
-          <span>固定输入与版本绑定基线（候选 · 输入集 · 配置 · 数据集 · 策略）</span>
+          <span>版本与输入绑定清单（候选版本 · 输入集 · 配置 · 数据集 · 策略）</span>
           <IconChevronDown size={13} />
         </summary>
         <div className="ch-disclosure-body">
           <KeyValueGrid
             items={[
               { label: "测试 Session", value: <IdChip value={session.session_id} /> },
-              { label: "固定候选", value: <IdChip value={session.candidate_id} /> },
+              { label: "候选版本", value: <IdChip value={session.candidate_id} /> },
               { label: "候选修订", value: session.candidate_ref.revision },
-              { label: "固定输入修订", value: session.final_input_set_ref.revision },
+              { label: "输入集修订", value: session.final_input_set_ref.revision },
               { label: "测试配置修订", value: session.test_config_ref.revision },
               { label: "数据集修订", value: session.dataset_ref.revision },
               { label: "策略修订", value: session.policy_ref.revision },
@@ -423,8 +423,8 @@ export function HumanTestRound({
         busy={hub.busy}
         description={
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <p style={{ margin: 0 }}>即将向服务端提交取消轮次 <span className="ch-code-inline">{session.round_id}</span> 的命令。</p>
-            <p className="ch-muted">取消请求不等于代理断开或环境停止已确认；提交后仍须显式查询环境与撤销证据。</p>
+            <p style={{ margin: 0 }}>即将向服务端提交取消轮次 <span className="ch-code-inline">{session.round_id}</span> 的请求。</p>
+            <p className="ch-muted">提交取消后，请再手动查询确认预览环境已停止、代理访问已撤销。</p>
           </div>
         }
         onCancel={() => setConfirmCancel(false)}

@@ -55,7 +55,11 @@ export function ObjectPanel({
   if (!object) {
     return (
       <div className="ch-detail-pane">
-        <EmptyState icon={<IconPackage size={20} />} title="选择交付对象" description="在左侧筛选并选择 Release、配置修订或环境查看结构化事实。" />
+        <EmptyState
+          icon={<IconPackage size={20} />}
+          title="选择交付对象"
+          description="交付对象用于组织发布所需的三要素：Release（制品版本）、配置修订（运行参数与密钥引用）和环境（目标节点绑定）。选择环境后可直接创建配置修订或部署计划。"
+        />
       </div>
     );
   }
@@ -120,7 +124,7 @@ export function ObjectPanel({
               value: object.config_revision_id ? <IdChip value={object.config_revision_id} onClick={() => nav.openObject(object.config_revision_id!)} /> : "—",
             },
             {
-              label: "原 Operation",
+              label: "关联操作",
               value: object.operation_id ? (
                 <IdChip
                   value={object.operation_id}
@@ -133,7 +137,7 @@ export function ObjectPanel({
         />
 
         {error && <ErrorNotice code={error} prefix="查询交付对象详情失败" />}
-        {!error && !detail && <p className="ch-muted">正在查询服务端最新事实…</p>}
+        {!error && !detail && <p className="ch-muted">正在加载最新详情…</p>}
 
         {detail && (
           <section className="ch-section">
@@ -147,7 +151,7 @@ export function ObjectPanel({
 
         {detail && (
           <section className="ch-section">
-            <JsonDrawer value={detail} title="查看服务端完整原始事实 JSON" />
+            <JsonDrawer value={detail} title="查看完整原始数据 JSON" />
           </section>
         )}
       </div>

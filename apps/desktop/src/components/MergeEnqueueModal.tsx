@@ -94,7 +94,7 @@ export function MergeEnqueueModal({
       <form className="ch-modal" onSubmit={handleSubmit}>
         <div className="ch-modal-head">
           <div>
-            <h2 id="ch-enqueue-title" className="ch-modal-title">将固定候选加入合并队列</h2>
+            <h2 id="ch-enqueue-title" className="ch-modal-title">将候选版本加入合并队列</h2>
             <span className="ch-field-hint">项目按入队顺序集成。提交后可在队列中查看进度。</span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">

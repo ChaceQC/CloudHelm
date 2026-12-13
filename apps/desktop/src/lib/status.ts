@@ -47,9 +47,9 @@ export const STATUS_META: Record<string, StatusInfo> = {
   resolved: { label: "已关闭", tone: "success" },
   blocking: { label: "阻塞", tone: "danger" },
   advisory: { label: "建议", tone: "info" },
-  handoff_pending: { label: "接管冻结中", tone: "info" },
+  handoff_pending: { label: "等待接管", tone: "info" },
   human_owned: { label: "人工接管中", tone: "warn" },
-  return_pending: { label: "交还采集锁中", tone: "info" },
+  return_pending: { label: "等待交还", tone: "info" },
   agent_owned: { label: "已交还 Agent", tone: "success" },
 
   // Agent Session, Run, Wait, Request
@@ -96,8 +96,8 @@ export const STATUS_META: Record<string, StatusInfo> = {
   current: { label: "观察最新", tone: "success" },
   stale: { label: "观察过期", tone: "warn" },
   stopped: { label: "已停止", tone: "neutral" },
-  healthy: { label: "底座健康", tone: "success" },
-  degraded: { label: "底座降级", tone: "warn" },
+  healthy: { label: "服务健康", tone: "success" },
+  degraded: { label: "服务降级", tone: "warn" },
   online: { label: "在线", tone: "success" },
   never_observed: { label: "尚未心跳", tone: "neutral" },
   inconclusive: { label: "结论未定", tone: "warn" },
@@ -125,7 +125,7 @@ export const RUN_OUTCOME_LABELS: Record<string, string> = {
   tool_requests: "等待工具调用",
   waiting_condition: "等待外部长操作",
   submitted: "已提交工作项结果",
-  continue_required: "本轮达边界 · 待续接",
+  continue_required: "已达本轮上限 · 待继续",
 };
 
 export const STEP_KIND_LABELS: Record<string, string> = {
@@ -138,10 +138,10 @@ export const STEP_KIND_LABELS: Record<string, string> = {
 };
 
 export const STOP_MODE_LABELS: Record<string, string> = {
-  cancel_transfer_then_reconcile: "取消传输后核对原操作",
+  cancel_transfer_then_reconcile: "取消传输并核对原操作状态",
   stop_read_only: "只读检查停止",
-  database_transaction_boundary: "按数据库事务边界收束",
-  reconcile_service_transition: "收束服务切换并核对实例",
+  database_transaction_boundary: "等待数据库事务安全结束",
+  reconcile_service_transition: "安全结束服务切换并核对实例",
 };
 
 export const FAILURE_POLICY_LABELS: Record<string, string> = {
@@ -151,23 +151,23 @@ export const FAILURE_POLICY_LABELS: Record<string, string> = {
 };
 
 export const ACTION_META: Record<string, { label: string; group: string }> = {
-  "resource.read": { label: "读取项目与资源事实", group: "只读查询" },
-  "operation.query": { label: "查询原操作与执行状态", group: "只读查询" },
+  "resource.read": { label: "读取项目与资源信息", group: "只读查询" },
+  "operation.query": { label: "查询操作与执行状态", group: "只读查询" },
   "task.command": { label: "创建、启动与推进任务", group: "任务控制" },
   "task.cancel": { label: "请求取消与取消核对", group: "任务控制" },
   "operation.request": { label: "发起构建与工程操作", group: "工程执行" },
   "operation.stop": { label: "请求停止运行中操作", group: "工程执行" },
   "operation.reconcile": { label: "核对未知结果操作", group: "工程执行" },
   "workspace.write": { label: "项目工作区写入权限", group: "工程执行" },
-  "candidate.submit": { label: "冻结与提交开发候选", group: "工程执行" },
+  "candidate.submit": { label: "生成并提交候选版本", group: "工程执行" },
   "review.submit": { label: "提交审查与合入批准", group: "审查与人测" },
   "human_test.enter": { label: "进入人工测试与隔离预览", group: "审查与人测" },
   "human_test.pass": { label: "提交人工测试通过", group: "审查与人测" },
   "human_test.request_changes": { label: "提交人工测试需修改", group: "审查与人测" },
   "human_test.skip": { label: "按策略跳过人工测试", group: "审查与人测" },
-  "deployment.approve": { label: "批准固定部署计划", group: "发布交付" },
+  "deployment.approve": { label: "批准部署计划", group: "发布交付" },
   "project.manage": { label: "管理项目设置与角色", group: "项目管理" },
-  "fact.archive": { label: "归档晚到业务事实", group: "项目管理" },
+  "fact.archive": { label: "归档延迟到达的记录", group: "项目管理" },
 };
 
 export interface CodeExplanation {
@@ -221,7 +221,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   credential_file_invalid: {
     title: "凭据文件格式不符合要求",
-    hint: "请选择受控交付的纯文本会话令牌文件（32～100 字节可见 ASCII）。",
+    hint: "请选择纯文本会话令牌文件（32～100 字节可见 ASCII）。",
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
@@ -236,12 +236,12 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "Hub 拒绝截断快照，请按具体对象 ID 查询或联系管理员收敛项目规模。",
   },
   request_unconfirmed: {
-    title: "请求发送后未收到明确回执",
-    hint: "切勿盲目重新提交，请在顶部「原命令结果待确认」处使用原幂等键核对。",
+    title: "请求发送后未收到明确响应",
+    hint: "请勿直接重复提交，请在顶部「上次操作结果待确认」处按原请求核对。",
   },
   command_unconfirmed: {
-    title: "命令结果尚未确认",
-    hint: "请使用原身份核对或重投，以服务端最终登记结果为准。",
+    title: "操作结果尚未确认",
+    hint: "请按原请求核对或重试，以服务端最终结果为准。",
   },
   json_object_required: {
     title: "TaskDeclaration 必须是 JSON 对象（以 { 开头）",
@@ -291,8 +291,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "所属 Task 仍保持活动；核对在途操作后可随时继续推进或新开 Session。",
   },
   agent_run_cancel_requested: {
-    title: "已受理该 Run 取消请求，正在等待在途 Worker 安全收尾",
-    hint: "Worker 停止并提交已完成历史与请求记录后将自动转入 interrupted 并释放 Session 并发锁。",
+    title: "已收到取消请求，正在等待运行中的 Worker 安全停止",
+    hint: "Worker 停止并保存已完成历史与请求记录后，状态会自动转为 interrupted 并释放并发锁。",
   },
   agent_run_already_finished: {
     title: "该 Run 已结束，无需取消",
@@ -302,7 +302,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "同一 Agent Session 内保持初始运行策略不变；如需调整请启动新 Session。",
   },
   check_passed: {
-    title: "开发自测/静态检查通过（仅开发线索）",
+    title: "开发自测/静态检查通过（仅供参考）",
   },
   model_probe_ok: {
     title: "模型端点连通且认证通过",
@@ -320,7 +320,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   model_probe_target_forbidden: {
     title: "模型端点目标地址受 SSRF 安全策略禁止",
-    hint: "禁止访问云元数据与链路本地网段；项目级探测默认禁止本机/内网地址（需服务端显式开启）。",
+    hint: "禁止访问云元数据与链路本地网段；项目级探测默认禁止本机/内网地址（需在服务端手动开启）。",
   },
   model_probe_response_too_large: {
     title: "模型列表响应体超过 1 MiB 安全上限",
@@ -331,7 +331,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   sandbox_exec_node_flag_not_allowed: {
     title: "沙箱禁止传入内联执行或调试参数（如 node -e / --require / --inspect）",
-    hint: "仅允许执行工作区内的受控 .js/.mjs/.cjs 脚本或查看版本。",
+    hint: "仅允许执行工作区内的白名单 .js/.mjs/.cjs 脚本或查看版本。",
   },
   sandbox_exec_node_script_required: {
     title: "沙箱 node 仅允许运行工作区内的 .js/.mjs/.cjs 脚本文件",
@@ -378,7 +378,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   deferred_results_required: {
     title: "历史对话存在未闭合的工具调用结果",
-    hint: "需先核对原工具调用的权威执行结果，不能跳过历史直接续跑。",
+    hint: "需先核对原工具调用的最终执行结果，不能跳过未完成调用直接继续。",
   },
   reference_not_registered: {
     title: "引用的需求、源码或验收资产尚未登记",
@@ -393,34 +393,34 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   control_revision_conflict: {
     title: "控制修订已变更",
-    hint: "可能已有取消、交权或核对操作生效，请刷新查看最新控制事实。",
+    hint: "可能已有取消、工作区接管或核对操作生效，请刷新查看最新状态。",
   },
   input_needs_review: {
     title: "当前输入已失效，待人工复核确认",
-    hint: "工作区交还或上游变化后需显式确认当前输入，方能继续推进。",
+    hint: "工作区交还或上游变化后，需先确认当前输入才能继续推进。",
   },
   human_test_required: {
-    title: "策略要求完成人工测试门槛",
-    hint: "请进入「人工测试」标签选择固定候选并完成测试结论。",
+    title: "策略要求先完成人工测试",
+    hint: "请进入「人工测试」标签选择候选版本并提交测试结论。",
   },
   verification_required: {
     title: "缺少适用的正式验收报告",
-    hint: "请确认最新候选已完成正式验证且报告处于有效状态。",
+    hint: "请确认最新候选版本已完成正式验证且报告处于有效状态。",
   },
   backend_fixed_source_digest_mismatch: {
     title: "后端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许候选修改的既有文件清单。",
+    hint: "在工作项「参照构建支持」中可查看允许修改的既有文件清单。",
   },
   frontend_fixed_source_digest_mismatch: {
     title: "前端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许候选修改的既有文件清单。",
+    hint: "在工作项「参照构建支持」中可查看允许修改的既有文件清单。",
   },
   window_not_trusted: {
     title: "当前窗口不在受信任桌面源内",
     hint: "请通过 Windows 原生 CloudHelm Desktop 打开。",
   },
   route_not_allowed: {
-    title: "该路由未在桌面端受限白名单中放行",
+    title: "该接口不在桌面端允许的接口范围内",
   },
   session_changed: {
     title: "连接会话已切换，旧请求已自动取消",
@@ -442,11 +442,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请在「验证报告」标签确认已选用当前适用的全通过正式报告。",
   },
   writes_unsettled: {
-    title: "存在尚未收尾的写操作，阻止 Task 完成",
-    hint: "请先到「原操作查询」核对相关操作已进入终态或安全停止。",
+    title: "仍有未结束的写操作，暂无法完成任务",
+    hint: "请先到「操作状态查询」确认相关操作已结束或安全停止。",
   },
   human_test_gate_unresolved: {
-    title: "策略要求的人工测试门槛尚未通过",
+    title: "策略要求的人工测试尚未通过",
     hint: "请进入「人工测试」标签完成通过或按策略跳过结论。",
   },
   work_item_not_submitted: {
@@ -470,12 +470,12 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "项目采用严格 FIFO 集成，请等待前序队首完成合入或撤回。",
   },
   merge_original_candidate_required: {
-    title: "入队必须使用工作区固定的原始候选",
+    title: "入队必须使用工作区生成的原始候选版本",
     hint: "不能使用 `merge-attempt-` 产生的集成尝试候选重新入队。",
   },
   merge_candidate_not_fixed: {
-    title: "所选开发候选尚未固定或已不适用",
-    hint: "请核对原冻结操作已成功并属于当前有效输入。",
+    title: "所选开发候选版本尚未锁定或已失效",
+    hint: "请确认原候选已成功生成并属于当前有效输入。",
   },
   merge_inputs_not_current: {
     title: "合并条目对应的 Task 输入已过期",
@@ -493,8 +493,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "当前条目不处于可核对的准备或合入中状态",
   },
   release_build_not_verified: {
-    title: "源构建尚未成功或缺少内容/执行适用证据",
-    hint: "请先在原操作查询确认该构建状态为 `succeeded` 且证据适用。",
+    title: "源构建尚未成功或缺少有效验证结果",
+    hint: "请先在「操作状态查询」确认该构建状态为 `succeeded` 且结果仍然有效。",
   },
   release_verification_incomplete: {
     title: "发布验证证据未覆盖必需检查或缺少运行配置验证",
@@ -548,23 +548,23 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请输入处于启用状态的真实用户 ID (`tester_id`)。",
   },
   agent_session_work_item_mismatch: {
-    title: "该 Session 不能用于当前工作项或非开发角色续接",
-    hint: "仅 `developer` 角色的匹配工作项 Session 支持按原策略续接。",
+    title: "该 Session 无法用于当前工作项或非开发角色继续执行",
+    hint: "仅 `developer` 角色且匹配当前工作项的 Session 支持沿用原策略继续。",
   },
   agent_epoch_policy_change_requires_new_session: {
     title: "切换模型、推理强度或服务档位需要新建 Session",
-    hint: "同一 Agent Session 内固定模型与推理/档位策略；如需更换请点击「启动新 Session」。",
+    hint: "同一 Agent Session 内模型与推理/档位配置不可修改；如需更换请点击「启动新 Session」。",
   },
   agent_workspace_sandbox_unavailable: {
     title: "当前安装未启用或暂不可用开发沙箱执行器",
-    hint: "请确认开发 Runner 与隔离环境已就绪后再运行沙箱测试、探针或受控命令。",
+    hint: "请确认开发 Runner 与沙箱环境已就绪后再运行测试、探针或白名单命令。",
   },
   sandbox_exec_executable_not_allowed: {
     title: "命令不在沙箱白名单内（禁止宿主 Shell 与危险命令）",
     hint: "仅允许在隔离开发容器内以 argv 直传执行白名单工程命令。",
   },
   undeclared_controlled_variable: {
-    title: "Compose 中的 ${VAR} 未在 x-cloudhelm 中为当前服务显式声明",
+    title: "Compose 中的 ${VAR} 未在 x-cloudhelm 中为当前服务声明",
     hint: "请在 x-cloudhelm.parameters 或 x-cloudhelm.secret_refs 中补齐同服务声明，禁止读取宿主环境变量。",
   },
   workspace_project_descriptor_invalid: {
@@ -630,32 +630,32 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "远端存储磁盘配额不得小于 128 MiB",
   },
   target_executor_replacement_active_operation_pending: {
-    title: "该远端目标存在未收尾的在途部署操作，禁止直接换代重登记",
-    hint: "请先对在途部署计划执行核对或异常收尾（Closeout），再执行重启后换代。",
+    title: "该远端节点仍有未结束的部署操作，暂不能重新登记执行器",
+    hint: "请先核对进行中的部署计划或完成异常收尾（Closeout），再执行重启后重新登记。",
   },
   target_executor_reconciliation_pending: {
-    title: "该目标正在核对换代",
-    hint: "使用原安装、原代次和相同请求重试。",
+    title: "该节点正在重新登记执行器",
+    hint: "请使用原安装标识、原执行器版本和相同参数重试。",
   },
   target_executor_reconciliation_request_conflict: {
-    title: "当前输入与原换代请求不一致",
-    hint: "继续原换代时，使用原主机指纹和重启选项。",
+    title: "当前参数与之前的重新登记请求不一致",
+    hint: "继续原请求时，请保持相同的主机指纹和重启选项。",
   },
   target_executor_replacement_mismatch: {
-    title: "目标安装或代次已变化",
-    hint: "核对当前登记的目标身份，再决定是否需要发起换代。",
+    title: "节点的安装标识或执行器版本已变化",
+    hint: "请先核对当前登记的节点信息，再决定是否需要重新登记。",
   },
   remote_executor_reconcile_ledger_busy: {
-    title: "远端账本仍有未收尾的执行",
-    hint: "先核对原部署操作，再重试换代。",
+    title: "远端执行记录中仍有未结束的操作",
+    hint: "请先核对原部署操作状态，再重试重新登记。",
   },
   remote_executor_reconcile_agent_upgrade_required: {
     title: "远端 Agent 需要更新",
-    hint: "安装与 Hub 配套的 Agent 版本后再重试换代。",
+    hint: "请先升级为与 Hub 配套的 Remote Agent 版本，再重试重新登记。",
   },
   remote_executor_stale: {
-    title: "远端执行器实例或代次已过期（可能发生过重启）",
-    hint: "请前往「远端节点」页面执行「重启后换代核对」，重新采集 executor_instance 并递增代次。",
+    title: "远端执行器实例或版本已过期（节点可能已重启）",
+    hint: "请前往「远端节点」页面执行「重启后重新登记节点」，重新获取 executor_instance 并更新执行器版本。",
   },
   source_import_not_registered: {
     title: "所选源码导入尚未完成登记",
@@ -663,7 +663,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   ready_for_remote_handoff: {
     title: "部署预检通过，具备远端执行条件",
-    hint: "预检不发放启动许可；Remote Agent 轮询拉取后将在线按步申请许可执行。",
+    hint: "Remote Agent 拉取计划后会按步骤在线申请执行许可。",
   },
 };
 

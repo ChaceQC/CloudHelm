@@ -224,7 +224,7 @@ export function AgentRunLiveStream({
     return (
       <div className="ch-live-stream ch-live-stream-empty">
         <span className="ch-muted" style={{ fontSize: 12 }}>
-          该轮无展示流帧记录（历史 Run 或未产生增量展示输出）；下方权威 Run 详情为最终业务事实。
+          该轮无实时流记录（历史 Run 或未产生增量输出）；以下方 Run 详情的最终记录为准。
         </span>
       </div>
     );
@@ -257,18 +257,18 @@ export function AgentRunLiveStream({
           )}
         </div>
         <span className="ch-muted" style={{ fontSize: 11 }}>
-          仅实时展示（不驱动业务状态，正式结论与计费以下方权威记录为准）
+          仅实时预览（正式结论与计费以下方最终记录为准）
         </span>
       </div>
 
       {errorCode && (
         <Callout tone="warn">
-          展示流连接中断（{explainCode(errorCode).title}），不影响服务端 Run 执行；权威结果以同步事件与详情刷新为准。
+          实时流连接中断（{explainCode(errorCode).title}），不影响服务端 Run 执行；最终结果以同步事件与详情刷新为准。
         </Callout>
       )}
 
       {reduced.truncated && (
-        <Callout tone="info">展示流已达到单轮 512 帧有界上限，后续增量不再写入展示通道，完整执行仍由服务端继续。</Callout>
+        <Callout tone="info">实时流已达到单轮 512 条上限，后续输出不再推送到实时预览，服务端仍会继续执行。</Callout>
       )}
 
       {reduced.thinkingText && (
@@ -290,7 +290,7 @@ export function AgentRunLiveStream({
         <pre ref={outputRef} className="ch-live-box">
           {reduced.outputText || (() => {
             if (reduced.handoffStarted) {
-              return "正在流式生成结构化交接结论（final_result），完成后将刷新下方权威交接摘要…";
+              return "正在流式生成结构化交接结论（final_result），完成后将刷新下方交接摘要…";
             }
             const latestStep = reduced.steps.at(-1);
             if (latestStep?.kind === "tool_call") {
@@ -343,7 +343,7 @@ export function AgentRunLiveStream({
                       value={step.operation_id}
                       label="Op"
                       onClick={() => nav.openOperation(buildOperationJump(step.operation_id!, { taskId }))}
-                      jumpTitle="前往原操作查询"
+                      jumpTitle="前往操作状态查询"
                     />
                   )}
                 </>

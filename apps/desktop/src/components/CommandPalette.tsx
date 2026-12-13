@@ -19,11 +19,11 @@ const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
   { page: "tasks", title: "任务工作台", subtitle: "概览、阻塞、Agent 推进、验证报告与人工测试" },
   { page: "merge_queue", title: "合并队列", subtitle: "项目 FIFO 集成尝试、人工审查与合入推进" },
   { page: "models", title: "模型配置", subtitle: "管理全局与项目级自定义 URL、密钥、协议、模型与价格" },
-  { page: "plans", title: "部署批准", subtitle: "创建与审阅固定部署计划并提交批准" },
+  { page: "plans", title: "部署批准", subtitle: "创建、审阅并批准部署计划" },
   { page: "delivery", title: "交付对象", subtitle: "创建与查看 Release、配置修订与环境观察" },
-  { page: "targets", title: "远端节点", subtitle: "管理远端目标、通过 SSH 一键引导安装 Remote Agent 与重启换代" },
+  { page: "targets", title: "远端节点", subtitle: "管理远端目标、通过 SSH 一键安装 Remote Agent 与重启后重新登记" },
   { page: "members", title: "成员权限", subtitle: "查看项目角色绑定并授予或撤销 developer/reviewer/tester/部署批准权限" },
-  { page: "operations", title: "原操作查询", subtitle: "按原身份核对构建、工作区、开发环境或部署" },
+  { page: "operations", title: "操作状态查询", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态" },
   { page: "events", title: "业务事件", subtitle: "当前同步流游标与已提交事件" },
   { page: "connection", title: "连接与会话", subtitle: "管理 Hub 连接、凭据与已获授权限" },
 ];
@@ -146,7 +146,7 @@ export function CommandPalette({
       className="ch-palette-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="快速跳转与原操作查询"
+      aria-label="快速跳转与操作状态查询"
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div className="ch-palette">

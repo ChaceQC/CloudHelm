@@ -136,8 +136,8 @@ export function CreatePlanModal({
       <form className="ch-modal" style={{ width: "min(600px, 100%)" }} onSubmit={handleSubmit}>
         <div className="ch-modal-head">
           <div>
-            <h2 id="ch-create-plan-title" className="ch-modal-title">创建固定部署计划</h2>
-            <span className="ch-field-hint">基于 Release、配置修订与最新目标观察固定不可变部署计划（批准仍需独立决策）</span>
+            <h2 id="ch-create-plan-title" className="ch-modal-title">创建部署计划</h2>
+            <span className="ch-field-hint">基于 Release、配置修订与最新环境状态生成部署计划（创建后需单独批准）</span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
             <IconClose size={15} />
@@ -265,7 +265,7 @@ export function CreatePlanModal({
             disabled={submitting || !hub.can("project.manage") || !!disabledReason}
             disabledReason={disabledReason}
           >
-            {submitting ? "正在生成固定计划…" : "创建固定计划"}
+            {submitting ? "正在生成计划…" : "创建部署计划"}
           </ActionButton>
         </div>
       </form>

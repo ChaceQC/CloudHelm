@@ -157,7 +157,7 @@ export function PlanSpecSection({
             <thead>
               <tr>
                 <th>服务名</th>
-                <th>固定镜像</th>
+                <th>目标镜像</th>
                 <th>端口</th>
                 <th>重启策略</th>
                 <th>健康检查</th>

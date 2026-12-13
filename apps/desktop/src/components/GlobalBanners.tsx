@@ -28,12 +28,12 @@ export function GlobalBanners({
         <div className={`ch-banner ${facts.removed === false ? "danger" : "info"}`} key={label}>
           <div className="ch-banner-body" role={facts.removed === false ? "alert" : "status"}>
             <IconAlert size={14} />
-            <strong>预览本机收尾</strong>
+            <strong>预览本地清理</strong>
             <span className="ch-code-tag">{label}</span>
             <span>
-              本机收窗：{facts.closed ? "已确认" : "待确认"}；专用分区删除：
-              {facts.removed === undefined ? "待确认" : facts.removed ? "已删除" : "清理失败，分区可能仍留在本机"}。
-              全部相关代理断开需查询对应轮次的环境撤销证据。
+              本机窗口关闭：{facts.closed ? "已确认" : "待确认"}；专用存储清理：
+              {facts.removed === undefined ? "待确认" : facts.removed ? "已清理" : "清理失败，临时目录可能仍留在本机"}。
+              所有代理连接是否断开请查看对应轮次的撤销记录。
             </span>
           </div>
           <div className="ch-banner-actions">
@@ -69,7 +69,7 @@ export function GlobalBanners({
           <div className="ch-banner-body">
             <IconAlert size={14} />
             <strong>授权范围已清理</strong>
-            <span>会话权限已撤销或失效，本地旧投影与预览窗口已清理，请重新连接。</span>
+            <span>会话权限已撤销或失效，本地缓存状态与预览窗口已清理，请重新连接。</span>
           </div>
           <div className="ch-banner-actions">
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => onOpenConnection("connection")}>
@@ -95,11 +95,11 @@ export function GlobalBanners({
             <IconAlert size={14} />
             <strong>后台 Hub Worker 当前未在线</strong>
             <span className="ch-code-tag">{hub.stackHealth.worker.detail}</span>
-            <span>源码导入、Agent 推进与工程构建受理后将停留排队态；请先在 WSL 启动 Worker（如 `./scripts/cloudhelm.sh up`）。</span>
+            <span>源码导入、Agent 推进与工程构建受理后将保持排队；请先在 WSL 启动 Worker（如 `./scripts/cloudhelm.sh up`）。</span>
           </div>
           <div className="ch-banner-actions">
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
-              重检底座
+              重新检查
             </button>
           </div>
         </div>
@@ -125,7 +125,7 @@ export function GlobalBanners({
         <div className="ch-banner warn" key={original.idempotency_key} role="status">
           <div className="ch-banner-body">
             <IconInfo size={14} />
-            <strong>原命令结果待确认</strong>
+            <strong>上次操作结果待确认</strong>
             <IdChip value={original.idempotency_key} />
             <span className="ch-code-tag">{original.route}</span>
           </div>
@@ -136,7 +136,7 @@ export function GlobalBanners({
               disabledReason={hub.whyCannot()}
               onClick={() => hub.retry(original)}
             >
-              使用原身份核对 / 重投
+              按原请求核对 / 重试
             </ActionButton>
           </div>
         </div>

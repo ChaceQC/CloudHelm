@@ -113,9 +113,14 @@
   padding: 0;
 }
 
-.ch-nav-item:hover {
+.ch-nav-item:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.ch-nav-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .ch-nav-item[aria-current="page"] {
@@ -282,6 +287,17 @@
 .ch-project-trigger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.ch-project-trigger.needs-selection {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ch-conn-pill-label {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .ch-project-trigger-name {

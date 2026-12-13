@@ -143,13 +143,13 @@ export function AgentSessionModal({
     if (!selectedModel) return "";
     const p = selectedModel.pricing;
     if (p.basis === "free") return "免费 / 本地模型（单次预留允许填 0）";
-    if (p.basis === "unpriced") return "未配置单价（每笔请求将按预留上限占账）";
+    if (p.basis === "unpriced") return "未配置单价（每笔请求将按单次预算上限预扣）";
     const s = p.short;
     const multTag = tierPricingInfo?.multiplier && tierPricingInfo.multiplier !== "1"
       ? ` · 档位 ×${tierPricingInfo.multiplier}`
       : "";
     return s
-      ? `入 ${s.input_rate} / 出 ${s.output_rate} ${p.currency} / 1M Token（${p.basis === "custom" ? "自定义" : "官方快照"}${multTag}）`
+      ? `入 ${s.input_rate} / 出 ${s.output_rate} ${p.currency} / 1M Token（${p.basis === "custom" ? "自定义" : "官方价格表"}${multTag}）`
       : `${p.currency}`;
   }, [selectedModel, tierPricingInfo?.multiplier]);
 
@@ -202,7 +202,7 @@ export function AgentSessionModal({
         <div className="ch-modal-head">
           <div>
             <h2 id="ch-launch-session-title" className="ch-modal-title">启动新 Agent Session</h2>
-            <span className="ch-field-hint">可选项目级（优先）或全局模型配置与自定义模型，实际出站仍逐次校验预算。</span>
+            <span className="ch-field-hint">可选项目级（优先）或全局模型配置与自定义模型，每次请求前都会校验预算。</span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClose} disabled={submitting} aria-label="关闭">
             <IconClose size={15} />
@@ -281,13 +281,13 @@ export function AgentSessionModal({
 
                 <div className="ch-form-row">
                   <ReasoningEffortSelect
-                    label="推理强度（Reasoning Effort，固定于本 Session）"
+                    label="推理强度（Reasoning Effort，本 Session 内生效）"
                     value={reasoningEffort}
                     onChange={setReasoningEffort}
                     emptyLabel={`跟随模型/配置默认（当前：${reasoningEffortLabel(modelDefaults.reasoningEffort)}）`}
                   />
                   <ServiceTierSelect
-                    label="服务档位（Service Tier，固定于本 Session）"
+                    label="服务档位（Service Tier，本 Session 内生效）"
                     value={serviceTier}
                     onChange={setServiceTier}
                     apiProtocol={selectedConfig?.api_protocol}
@@ -420,7 +420,7 @@ export function AgentSessionModal({
               pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
             />
             <span className="ch-field-hint">
-              已配置自定义或官方单价的模型将按对应费率计算最坏情况预留下限；免费模型可填 0；未定价模型按此上限逐笔占账。
+              已配置自定义或官方单价的模型会按对应费率计算最坏情况预扣下限；免费模型可填 0；未定价模型按此上限逐笔预扣。
             </span>
           </div>
 
@@ -430,11 +430,11 @@ export function AgentSessionModal({
               className="ch-textarea"
               rows={3}
               maxLength={4096}
-              placeholder="例如：优先排查接口分页边界；若遇到需要确认的架构权衡先汇报说明。"
+              placeholder="例如：优先排查接口分页逻辑；若遇到需要确认的架构权衡先汇报说明。"
               value={humanMessage}
               onChange={e => setHumanMessage(e.target.value)}
             />
-            <span className="ch-field-hint">仅作为本轮上下文数据字段传入，不会越过权限、预算或工具白名单边界。</span>
+            <span className="ch-field-hint">仅作为本轮上下文传入，不会突破权限、预算或工具允许范围。</span>
           </label>
 
           {error && <ErrorNotice code={error} prefix="启动未完成" />}

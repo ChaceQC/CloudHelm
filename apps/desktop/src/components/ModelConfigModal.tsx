@@ -430,7 +430,7 @@ export function ModelConfigModal({
                 value={authMode}
                 onChange={e => setAuthMode(e.target.value as "secret_store" | "none")}
               >
-                <option value="secret_store">受控加密存储 API Key</option>
+                <option value="secret_store">加密存储 API Key</option>
                 <option value="none">免密（本地 Ollama / vLLM）</option>
               </select>
             </label>
@@ -568,8 +568,8 @@ export function ModelConfigModal({
                   <span className="ch-field-label">Responses 协议 `store` 参数</span>
                   <select className="ch-select" value={sendStore} onChange={e => setSendStore(e.target.value as "omit" | "false" | "true")}>
                     <option value="omit">不发送（最大兼容，推荐）</option>
-                    <option value="false">显式发送 false</option>
-                    <option value="true">显式发送 true</option>
+                    <option value="false">发送 false</option>
+                    <option value="true">发送 true</option>
                   </select>
                 </label>
                 <ServiceTierSelect

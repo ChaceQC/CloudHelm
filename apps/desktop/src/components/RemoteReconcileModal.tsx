@@ -105,7 +105,7 @@ export function RemoteReconcileModal({
   };
 
   const disabledReason = hub.whyCannot("project.manage")
-    ?? (target.active_operation_count > 0 ? "存在未收尾的在途操作，须先核对或收尾后再换代" : undefined)
+    ?? (target.active_operation_count > 0 ? "存在未结束的部署操作，请先核对或收尾后再重新登记节点" : undefined)
     ?? (!host.trim() || !username.trim() || !hasAuth ? "请填写 SSH 主机、用户名与认证凭据" : undefined)
     ?? (!probe ? "请先探测远端主机 SSH 指纹" : undefined)
     ?? (!confirmed ? "请勾选确认 SSH 主机指纹" : undefined);
@@ -121,9 +121,9 @@ export function RemoteReconcileModal({
       <form className="ch-modal" style={{ width: "min(620px, 100%)" }} onSubmit={handleSubmit}>
         <div className="ch-modal-head">
           <div>
-            <h2 id="ch-reconcile-exec-title" className="ch-modal-title">重启后受控换代核对 · {target.target_id}</h2>
+            <h2 id="ch-reconcile-exec-title" className="ch-modal-title">重启后重新登记节点 · {target.target_id}</h2>
             <span className="ch-field-hint">
-              核对当前登记和远端账本，确认旧进程停止后启动并登记下一代执行器。
+              核对当前登记信息与远端执行记录，确认旧进程已停止后启动并登记新版本执行器。
             </span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={probing || submitting} aria-label="关闭">
@@ -134,13 +134,13 @@ export function RemoteReconcileModal({
         <div className="ch-modal-body">
           {result ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <Callout tone="success" title="远端执行器已完成受控换代重登记">
-                旧运行代次已失效，Remote Agent 下一次轮询即可沿新代次上报环境观察与承接部署。
+              <Callout tone="success" title="远端执行器已重新登记">
+                旧版本执行器已失效，Remote Agent 下次轮询即可使用新版本上报环境状态并承接部署。
               </Callout>
               <KeyValueGrid
                 items={[
                   { label: "目标 ID", value: <IdChip value={result.target_id} /> },
-                  { label: "新代次", value: <span className="ch-mono">gen {result.generation}</span> },
+                  { label: "新版本", value: <span className="ch-mono">版本 {result.generation}</span> },
                   { label: "原执行器实例", value: <IdChip value={result.previous_executor_instance} /> },
                   { label: "新执行器实例", value: <IdChip value={result.executor_instance} /> },
                 ]}
@@ -151,7 +151,7 @@ export function RemoteReconcileModal({
               <KeyValueGrid
                 items={[
                   { label: "已登记安装 ID", value: <IdChip value={target.installation_id} /> },
-                  { label: "当前代次 / 在途操作", value: <span className="ch-mono">gen {target.generation} · 在途 {target.active_operation_count}</span> },
+                  { label: "当前版本 / 进行中操作", value: <span className="ch-mono">版本 {target.generation} · 进行中 {target.active_operation_count}</span> },
                 ]}
               />
 
@@ -218,7 +218,7 @@ export function RemoteReconcileModal({
                     </div>
                     <label className="ch-check">
                       <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-                      <span>确认主机指纹匹配，核验远端 ledger 并执行受控换代</span>
+                      <span>确认主机指纹匹配，核验远端记录并重新登记执行器</span>
                     </label>
                   </>
                 )}
@@ -226,10 +226,10 @@ export function RemoteReconcileModal({
 
               <label className="ch-check">
                 <input type="checkbox" checked={restartIfStopped} onChange={e => setRestartIfStopped(e.target.checked)} />
-                <span>若操作前远端服务已停止，允许启动下一代执行器</span>
+                <span>若操作前远端服务已停止，允许启动新版本执行器</span>
               </label>
 
-              {error && <ErrorNotice code={error} prefix="换代核对失败" />}
+              {error && <ErrorNotice code={error} prefix="重新登记执行器失败" />}
             </>
           )}
         </div>
@@ -244,7 +244,7 @@ export function RemoteReconcileModal({
             <>
               <button type="button" className="ch-btn" onClick={close} disabled={probing || submitting}>取消</button>
               <ActionButton type="submit" variant="primary" disabled={probing || submitting || !!disabledReason} disabledReason={disabledReason}>
-                {submitting ? "正在核对并换代…" : "执行重启后换代核对"}
+                {submitting ? "正在核对并重新登记…" : "执行重新登记"}
               </ActionButton>
             </>
           )}

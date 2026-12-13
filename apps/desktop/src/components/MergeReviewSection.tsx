@@ -97,10 +97,10 @@ export function MergeReviewSection({
                 type="button"
                 className="ch-btn"
                 onClick={() => nav.openVerification(taskId, reportId)}
-                title="跳转核对该正式验收报告的检查明细与可读 Markdown"
+                title="跳转查看该正式验收报告的检查明细与可读 Markdown"
               >
                 <IconFileCheck size={13} />
-                <span>核对报告</span>
+                <span>查看报告</span>
               </button>
             </div>
             <span className="ch-field-hint">

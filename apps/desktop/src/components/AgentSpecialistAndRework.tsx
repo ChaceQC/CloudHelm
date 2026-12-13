@@ -242,7 +242,7 @@ export function AgentSpecialistAndRework({
     ?? (currencyMismatch ? `所选模型计价币种 (${selectedModel?.pricing.currency}) 与 Task 预算币种 (${currency}) 不一致` : undefined)
     ?? (maxTokensExceeded ? `输出 Token 上限须在 1～${maxOutputLimit.toLocaleString()} 之间` : undefined)
     ?? (!isContinuing && serviceTierInvalid ? "自定义服务档位标识格式无效" : undefined)
-    ?? (!candidateId.trim() ? "请先填写已固定的 candidate_id" : undefined)
+    ?? (!candidateId.trim() ? "请先填写候选版本 ID (candidate_id)" : undefined)
     ?? (role === "verifier" && !roundId.trim() ? "请填写验证轮次 round_id" : undefined)
     ?? (setupBaseUrlInvalid ? "验证服务 base_url 须为本机回环地址，如 http://127.0.0.1:58080" : undefined)
     ?? (setupEvidenceMissing ? "请填写 setup_evidence_ref 的证据对象 ID 与修订号" : undefined)
@@ -356,9 +356,9 @@ export function AgentSpecialistAndRework({
       <form className="ch-card" onSubmit={submitSpecialist}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <strong style={{ fontSize: 13 }}>专家 Agent 独立执行（只读审查 / 受控验证）</strong>
+            <strong style={{ fontSize: 13 }}>专家 Agent 独立执行（只读审查 / 独立验证）</strong>
             <span className="ch-muted">
-              只读审查仅产出结构化发现，不可替代合并审批；验证 Agent 在受控轮次内执行正式验收并登记报告。
+              只读审查仅生成结构化问题清单，合并仍需单独审批；验证 Agent 在独立轮次内执行正式验收并登记报告。
             </span>
           </div>
           <div className="ch-btn-group">
@@ -383,7 +383,7 @@ export function AgentSpecialistAndRework({
 
         {resumableRoleSessions.length > 0 && (
           <label className="ch-field">
-            <span className="ch-field-label">Session 启动方式（支持续接已有{ROLE_LABELS[role]} Session）</span>
+            <span className="ch-field-label">Session 启动方式（支持继续已有{ROLE_LABELS[role]} Session）</span>
             <select
               className="ch-select"
               value={selectedResumeSession?.session_id ?? ""}
@@ -395,13 +395,13 @@ export function AgentSpecialistAndRework({
               <option value="">新建 {ROLE_LABELS[role]} Session</option>
               {resumableRoleSessions.map(s => (
                 <option key={s.session_id} value={s.session_id}>
-                  续接 {shortenId(s.session_id, 14, 6)}（v{s.version} · {statusInfo(s.state).label} · {s.policy?.model_name ?? ""}）
+                  继续 {shortenId(s.session_id, 14, 6)}（v{s.version} · {statusInfo(s.state).label} · {s.policy?.model_name ?? ""}）
                 </option>
               ))}
             </select>
             {isContinuing && (
               <span className="ch-field-hint">
-                续接将沿用原 Session 的模型与预算策略，须填写原绑定的 candidate_id{role === "verifier" ? " 与 round_id（可切换下一阶段的 setup）" : "（及原关联验证报告 ID）"}。
+                继续执行会沿用原 Session 的模型与预算配置，需填写原绑定的 candidate_id{role === "verifier" ? " 与 round_id（可切换下一阶段的 setup）" : "（及原关联验证报告 ID）"}。
               </span>
             )}
           </label>
@@ -425,7 +425,7 @@ export function AgentSpecialistAndRework({
             </select>
           </label>
           <label className="ch-field">
-            <span className="ch-field-label">固定候选 ID (`candidate_id`)</span>
+            <span className="ch-field-label">候选版本 ID (`candidate_id`)</span>
             <input
               className="ch-input ch-input-mono"
               value={candidateId}
@@ -449,7 +449,7 @@ export function AgentSpecialistAndRework({
             </label>
           ) : (
             <label className="ch-field">
-              <span className="ch-field-label">受控验证轮次 (`round_id`)</span>
+              <span className="ch-field-label">验证轮次 (`round_id`)</span>
               <input
                 className="ch-input ch-input-mono"
                 value={roundId}
@@ -497,7 +497,7 @@ export function AgentSpecialistAndRework({
                 checked={includeSetup}
                 onChange={e => setIncludeSetup(e.target.checked)}
               />
-              <span>附加受控验证阶段准备信息（`setup`，执行 `verification.run_phase` 必需；仅汇总报告时可取消勾选）</span>
+              <span>附加验证阶段准备信息（`setup`，执行 `verification.run_phase` 必需；仅汇总报告时可取消勾选）</span>
             </label>
             {includeSetup && (
               <>
@@ -515,7 +515,7 @@ export function AgentSpecialistAndRework({
                     </select>
                   </label>
                   <label className="ch-field">
-                    <span className="ch-field-label">受控目标回环地址 (`setup.base_url`)</span>
+                    <span className="ch-field-label">目标服务本地地址 (`setup.base_url`)</span>
                     <input
                       className="ch-input ch-input-mono"
                       value={setupBaseUrl}
@@ -619,7 +619,7 @@ export function AgentSpecialistAndRework({
           <input
             className="ch-input"
             maxLength={4096}
-            placeholder={role === "reviewer" ? "例如：重点检查鉴权边界与事务异常回滚" : "例如：说明本轮重点核验项"}
+            placeholder={role === "reviewer" ? "例如：重点检查鉴权逻辑与事务异常回滚" : "例如：说明本轮重点核验项"}
             value={humanMessage}
             onChange={e => setHumanMessage(e.target.value)}
           />
@@ -634,8 +634,8 @@ export function AgentSpecialistAndRework({
               {launching
                 ? "提交中…"
                 : isContinuing
-                  ? `续接${ROLE_LABELS[role]} Session`
-                  : role === "reviewer" ? "启动只读审查 Run" : "启动受控验证 Run"}
+                  ? `继续${ROLE_LABELS[role]} Session`
+                  : role === "reviewer" ? "启动只读审查 Run" : "启动独立验证 Run"}
             </span>
           </ActionButton>
         </div>

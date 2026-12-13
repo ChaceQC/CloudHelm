@@ -21,10 +21,10 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
               ? <IdChip value={String(val.task_id)} onClick={() => nav.openTask(String(val.task_id))} />
               : null,
           },
-          { label: "固定源码提交", value: <IdChip value={val.source_commit as string | undefined} /> },
+          { label: "源码提交", value: <IdChip value={val.source_commit as string | undefined} /> },
           { label: "构建变体", value: val.variant ? <span className="ch-code-inline">{String(val.variant)}</span> : null },
           {
-            label: "构建原操作",
+            label: "构建操作",
             value: val.build_operation_id ? (
               <IdChip
                 value={String(val.build_operation_id)}
@@ -34,7 +34,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
                   operationId: String(val.build_operation_id),
                   autoQuery: !!val.task_id,
                 })}
-                jumpTitle="前往原操作查询核对构建结果"
+                jumpTitle="前往操作状态查询核对构建结果"
               />
             ) : null,
           },
@@ -47,7 +47,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
 
       {artifacts.length > 0 && (
         <section className="ch-section">
-          <h3 className="ch-section-title">固定 OCI 制品清单 ({artifacts.length})</h3>
+          <h3 className="ch-section-title">OCI 制品清单 ({artifacts.length})</h3>
           <div className="ch-table-wrap">
             <table className="ch-table">
               <thead>
@@ -77,7 +77,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
 
       {Object.keys(services).length > 0 && (
         <section className="ch-section">
-          <h3 className="ch-section-title">可参数化运行契约服务 ({Object.keys(services).length})</h3>
+          <h3 className="ch-section-title">可配置运行服务 ({Object.keys(services).length})</h3>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {Object.keys(services).map(name => <span className="ch-code-inline" key={name}>{name}</span>)}
           </div>
@@ -101,7 +101,7 @@ export function ConfigurationDetailView({ detail }: { detail: Json }) {
           { label: "绑定 ID", value: <IdChip value={val.binding_id as string | undefined} /> },
           { label: "配置修订 ID", value: <IdChip value={cfg.config_revision_id as string | undefined} /> },
           { label: "配置修订序号", value: val.revision != null ? `r${String(val.revision)}` : null },
-          { label: "参数契约摘要", value: <IdChip value={val.parameter_contract_digest as string | undefined} /> },
+          { label: "参数定义摘要", value: <IdChip value={val.parameter_contract_digest as string | undefined} /> },
         ]}
       />
 
@@ -179,7 +179,7 @@ export function EnvironmentDetailView({
           { label: "命名空间", value: binding.namespace ? <span className="ch-code-inline">{String(binding.namespace)}</span> : null },
           { label: "安装标识", value: <IdChip value={binding.installation_id as string | undefined} /> },
           {
-            label: "活动 Operation",
+            label: "进行中操作",
             value: detail.active_operation_id ? (
               <IdChip
                 value={String(detail.active_operation_id)}
@@ -193,13 +193,13 @@ export function EnvironmentDetailView({
 
       {obs && (
         <section className="ch-section">
-          <h3 className="ch-section-title">最近一次远端观察事实</h3>
+          <h3 className="ch-section-title">最近一次远端观察记录</h3>
           <KeyValueGrid
             items={[
               { label: "观察时间", value: <TimeText value={obs.observed_at as string | undefined} /> },
               { label: "执行器实例", value: <IdChip value={obs.executor_instance as string | undefined} /> },
-              { label: "执行器代次", value: obs.generation != null ? `代次 ${String(obs.generation)}` : null },
-              { label: "已核对收束", value: obs.reconciled ? "是" : "否" },
+              { label: "执行器版本", value: obs.generation != null ? `版本 ${String(obs.generation)}` : null },
+              { label: "已完成核对", value: obs.reconciled ? "是" : "否" },
               { label: "数据库修订", value: obsState.database_revision ? <span className="ch-code-inline">{String(obsState.database_revision)}</span> : "空库 / 未登记" },
               { label: "观察状态摘要", value: <IdChip value={detail.observation_state_digest as string | undefined} /> },
             ]}

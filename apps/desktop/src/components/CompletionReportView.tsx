@@ -57,7 +57,7 @@ export function CompletionReportView({
             <div className="ch-section-head">
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <IconCheckCircle size={15} style={{ color: "var(--success-fg)" }} />
-                <strong style={{ fontSize: 13 }}>不可变完成依据与提交事实</strong>
+                <strong style={{ fontSize: 13 }}>完成依据与提交记录</strong>
               </div>
               <TimeText value={report.committed_at_utc} />
             </div>
@@ -78,12 +78,12 @@ export function CompletionReportView({
 
             <div className="ch-section">
               <div className="ch-section-head">
-                <span className="ch-field-label">人工测试门槛事实</span>
-                <StatusBadge value={report.basis.human_test.conclusion ?? (report.basis.human_test.is_completion_gate ? "unknown" : "skipped")} label={report.basis.human_test.conclusion ? undefined : report.basis.human_test.is_completion_gate ? "待确认" : "策略未设为门槛"} />
+                <span className="ch-field-label">人工测试检查结果</span>
+                <StatusBadge value={report.basis.human_test.conclusion ?? (report.basis.human_test.is_completion_gate ? "unknown" : "skipped")} label={report.basis.human_test.conclusion ? undefined : report.basis.human_test.is_completion_gate ? "待确认" : "未要求人测"} />
               </div>
               <KeyValueGrid
                 items={[
-                  { label: "策略设为完成门槛", value: report.basis.human_test.is_completion_gate ? "是" : "否" },
+                  { label: "策略要求人工测试", value: report.basis.human_test.is_completion_gate ? "是" : "否" },
                   { label: "允许按策略跳过", value: report.basis.human_test.skip_allowed ? "是" : "否" },
                   { label: "人测会话", value: <IdChip value={report.basis.human_test.session_id} /> },
                   { label: "结论主体", value: report.basis.human_test.concluded_by ? <IdChip value={report.basis.human_test.concluded_by.subject_id} /> : "—" },

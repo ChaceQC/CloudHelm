@@ -275,7 +275,7 @@ export function WorkspaceControlDrawer({
       <div className="ch-card">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <IconFolder size={14} />
-          <strong style={{ fontSize: 13 }}>工作区接管（Handoff）与受控开发环境</strong>
+          <strong style={{ fontSize: 13 }}>工作区接管（Handoff）与托管开发环境</strong>
         </div>
         <div className="ch-form-row-3">
           <label className="ch-field">
@@ -420,7 +420,7 @@ export function WorkspaceControlDrawer({
 
         {handoff?.state === "human_owned" && (
           <form onSubmit={submitHumanFileWrite} className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <strong style={{ fontSize: 12 }}>人工接管态受控文件写入（≤ 48 KiB UTF-8）</strong>
+            <strong style={{ fontSize: 12 }}>人工接管时写入单个文件（≤ 48 KiB UTF-8）</strong>
             <div className="ch-form-row-3">
               <label className="ch-field">
                 <span className="ch-field-label">相对路径</span>
@@ -445,7 +445,7 @@ export function WorkspaceControlDrawer({
                 <span>自动创建不存在的父目录 (`create_parents`)</span>
               </label>
               <ActionButton type="submit" size="sm" variant="primary" disabled={!canWrite || !guardFields || !manifestDigest.trim()}>
-                <span>提交受控写入</span>
+                <span>提交文件写入</span>
               </ActionButton>
             </div>
             {fileError && <ErrorNotice code={fileError} prefix="文件写入失败" />}
@@ -458,7 +458,7 @@ export function WorkspaceControlDrawer({
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <IconTerminal size={14} />
-            <strong style={{ fontSize: 13 }}>受控开发环境生命周期</strong>
+            <strong style={{ fontSize: 13 }}>托管开发环境生命周期</strong>
           </div>
           {devEnv && <StatusBadge value={devEnv.state} />}
         </div>
@@ -531,7 +531,7 @@ export function WorkspaceControlDrawer({
           <KeyValueGrid
             items={[
               { label: "环境版本", value: <span className="ch-mono">r{devEnv.environment_revision}</span> },
-              { label: "数据代次", value: devEnv.latest_observation ? `${devEnv.latest_observation.data_revision} (gen ${devEnv.latest_observation.data_generation})` : "尚未观测" },
+              { label: "数据版本", value: devEnv.latest_observation ? `${devEnv.latest_observation.data_revision} (版本 ${devEnv.latest_observation.data_generation})` : "尚未观测" },
               { label: "迁移修订", value: devEnv.latest_observation?.migration_revision ?? "—" },
               { label: "探针状态", value: devEnv.latest_observation ? `health:${devEnv.latest_observation.health_probe?.outcome ?? "—"} / ready:${devEnv.latest_observation.ready_probe?.outcome ?? "—"}` : "—" },
             ]}
