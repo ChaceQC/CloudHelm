@@ -1,15 +1,16 @@
 """Exactly one finite local progression; durable intent is never an automatic retry."""
 
 from datetime import UTC, datetime
+from typing import get_args
 from uuid import uuid4
 
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p0.permit_contracts import PermitGate, accept_grant, check_start
 from packages.contracts.p1.delivery_records import TargetObservation
-from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemoteStepResult
-from packages.contracts.p1.remote_delivery import RemotePlan
+from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
 from .channel import RemoteChannelError
 from .ledger import RemoteError
+from .loopback import FrontendLoopback
 
 
 BINDING_WAIT_CODES = ("delivery_target_unavailable", "remote_executor_stale")
@@ -19,6 +20,7 @@ class Agent:
     def __init__(self, ledger, channel, clock, backend, registration):
         self.ledger, self.channel, self.clock = ledger, channel, clock
         self.backend, self.registration = backend, registration
+        self.backend.loopback = FrontendLoopback()
         self._pending_result_operation_id: str | None = None
 
     def run_once(self) -> str:
@@ -31,8 +33,11 @@ class Agent:
             bindings = self.channel.bindings(target.executor_instance, target.generation)
         except RemoteChannelError as error:
             if error.code in BINDING_WAIT_CODES:
+                self.backend.loopback.close()
                 return error.code
             raise
+        if self.backend.loopback.binding not in bindings.bindings:
+            self.backend.loopback.close()
         for binding in bindings.bindings:
             state = self.backend.observe_binding(binding)
             self.channel.observe(TargetObservation(observation_id="remote-observation-" + uuid4().hex,
@@ -41,7 +46,11 @@ class Agent:
                 reconciled=not bool(state.unregistered_resources), state=state,
                 available_secret_refs=self.backend.available_secret_refs(), observed_at=datetime.now(UTC)))
         result = self.channel.poll(target.executor_instance, target.generation)
-        return result.code if result.deployment is None else self.advance(result.deployment)
+        if result.deployment is None:
+            return result.code
+        if result.code == "reconcile_original":
+            return self.reconcile(result.deployment.operation_id, expected=result.deployment)
+        return self.advance(result.deployment)
 
     def observe(self, deployment):
         plan, target = deployment.plan, self.registration
@@ -73,11 +82,13 @@ class Agent:
             self.ledger.complete(deployment, result.state)
             return "succeeded"
 
-    def reconcile(self, operation_id):
+    def reconcile(self, operation_id, *, expected=None):
         row = self.ledger.db.execute("SELECT payload FROM operations WHERE id=?", (operation_id,)).fetchone()
         if row is None:
             raise RemoteError("remote_original_operation_missing")
         deployment = RemotePlan.model_validate_json(row[0])
+        if expected is not None and deployment != expected:
+            raise RemoteError("remote_original_operation_binding_invalid")
         with self.ledger.locked(deployment.plan.binding.binding_id):
             self.ledger.require_open(operation_id)
             current = self.ledger.db.execute("SELECT * FROM operations WHERE id=?", (operation_id,)).fetchone()
@@ -93,6 +104,7 @@ class Agent:
             if current["status"] == "succeeded":
                 return "succeeded"
             self.backend.current = deployment
+            self.backend.last_state = None
             for step in deployment.plan.steps:
                 existing = self.ledger.step(operation_id, step.step_id)
                 if existing is None:
@@ -124,7 +136,7 @@ class Agent:
                 self._pending_result_operation_id = result.operation_id
             raise
 
-    def _original(self, deployment, step, existing):
+    def _original(self, deployment, step, existing, *, reason=None):
         if existing["digest"] != step.input_digest:
             raise RemoteError("remote_step_digest_conflict")
         saved = None if existing["result"] is None else RemoteStepResult.model_validate_json(existing["result"])
@@ -132,7 +144,8 @@ class Agent:
             return saved
         # A crash, lost receipt or ambiguous daemon response is queried, never re-executed.
         outcome = self.backend.query(deployment, step)
-        result = self._result(deployment, step, existing["grant_id"], outcome)
+        result = self._result(deployment, step, existing["grant_id"], outcome, state=self.backend.last_state,
+            reason=reason or (saved.reason_code if saved else None))
         if saved is not None and result.model_dump(exclude={"observed_at"}) == saved.model_dump(exclude={"observed_at"}):
             return saved
         self.ledger.finish(result)
@@ -160,23 +173,30 @@ class Agent:
         self.backend.check_current(deployment)
         check_start(acceptance, mapping, self._gate(grant, mapping))
         self.ledger.intent(deployment.operation_id, step.step_id, step.input_digest, grant.grant_id)
+        intent = self.ledger.step(deployment.operation_id, step.step_id)
         try:
-            # Recheck after the durable fsync; it cannot silently consume the start window.
+            # Report the executor's durable start, not merely receipt of a permit.
+            self.channel.report(self._result(deployment, step, grant.grant_id,
+                {"status": "running", "intent": dict(intent)}, state=observation.state))
+            # Neither fsync nor the report may extend the original start window.
             check_start(acceptance, mapping, self._gate(grant, mapping))
-            outcome = self.backend.execute(deployment, step, permission.environment_revision)
-        except RemoteChannelError as download_error:
-            existing = self.ledger.step(deployment.operation_id, step.step_id)
-            result = self._original(deployment, step, existing)
+            outcome = self.backend.execute(deployment, step, permission.environment_revision, grant_id=grant.grant_id)
+        except Exception as error:
+            reason = "remote_step_execution_error"
+            if isinstance(error, RemoteError) and error.args and error.args[0] in get_args(RemoteStepReason):
+                reason = error.args[0]
+            elif isinstance(error, ValueError) and error.args in (("GRANT_TIME_WINDOW",), ("FIRST_ACCEPTANCE_WINDOW",)):
+                reason = "remote_step_start_check_failed"
+            result = self._original(deployment, step, intent, reason=reason)
+            if not isinstance(error, RemoteChannelError):
+                return result
             try:
                 self._report_result(result)
             except RemoteChannelError as report_error:
-                # Keep the download diagnosis unless the result channel also needs maintenance.
-                if download_error.action == "reconnect" and report_error.action != "reconnect":
+                if error.action == "reconnect" and report_error.action != "reconnect":
                     raise
             raise
-        except Exception:
-            outcome = self.backend.query(deployment, step)
-        result = self._result(deployment, step, grant.grant_id, outcome)
+        result = self._result(deployment, step, grant.grant_id, outcome, state=self.backend.last_state)
         self.ledger.finish(result)
         return result
 
@@ -200,12 +220,15 @@ class Agent:
             prerequisites_met=True, resources_reserved=True, step_known_unstarted=True, other_grants_closed=True,
             maintenance_active=False)
 
-    def _result(self, deployment, step, grant_id, outcome):
-        state = self.backend.observe(deployment)
+    def _result(self, deployment, step, grant_id, outcome, *, state=None, reason=None):
+        status = outcome.get("status", "unknown")
+        if status == "unknown" and reason is None:
+            reason = "remote_step_result_unconfirmed"
         allowed = {"database_operation_id", "database_input_digest", "database_postchecks",
                    "health_started_at", "health_finished_at", "health_samples"}
         return RemoteStepResult(operation_id=deployment.operation_id, plan_digest=deployment.plan_digest,
             step_id=step.step_id, input_digest=step.input_digest, grant_id=grant_id,
             executor_instance=deployment.plan.executor_instance, generation=deployment.plan.generation,
-            status=outcome.get("status", "unknown"), state=state, evidence_digest=delivery_digest(outcome),
+            status=status, reason_code=reason if status in {"unknown", "failed_known"} else None,
+            state=state if state is not None else self.backend.observe(deployment), evidence_digest=delivery_digest(outcome),
             observed_at=datetime.now(UTC), **{key: value for key, value in outcome.items() if key in allowed})

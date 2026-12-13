@@ -4,6 +4,7 @@ import { IconPlus, IconRefresh, IconServer } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { RemoteReconcileModal } from "./components/RemoteReconcileModal";
 import { RemoteSshBootstrapModal } from "./components/RemoteSshBootstrapModal";
+import { RemoteTunnel } from "./components/RemoteTunnel";
 import type { TargetListItemView, TargetListView } from "./types";
 import type { Hub } from "./useHub";
 
@@ -54,7 +55,7 @@ export function RemoteTargetsPanel({
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>远端目标节点管理</h1>
           <p className="ch-muted">
-            通过 SSH 自动打包分发并引导独立 Remote Agent（支持直连 HTTPS 与 SSH 反向隧道），或对已重启节点执行受控换代重登记。
+            初装后先绑定逻辑环境，再等节点上报心跳。隧道断开时可单独重连，目标机重启后还需重新登记执行器。
           </p>
         </div>
         <div className="ch-btn-group">
@@ -93,7 +94,7 @@ export function RemoteTargetsPanel({
       </div>
 
       {!hub.snapshot?.available_actions.includes("project.manage") && (
-        <Callout tone="info">当前会话为只读查看态；SSH 引导新节点与重启后换代需要 `project.manage` 权限。</Callout>
+        <Callout tone="info">安装节点、重连隧道和重新登记执行器需要项目管理权限。</Callout>
       )}
 
       {error && <ErrorNotice code={error} prefix="读取远端目标列表失败" />}
@@ -118,12 +119,13 @@ export function RemoteTargetsPanel({
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {targets.map(target => (
-            <div className="ch-card" key={target.target_id}>
+            <div className="ch-card" key={target.installation_id}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <IconServer size={15} />
                   <strong className="ch-mono" style={{ fontSize: 14 }}>{target.target_id}</strong>
-                  <StatusBadge value={target.heartbeat_status} />
+                  <StatusBadge value={target.heartbeat_status}
+                    label={target.binding_count === 0 ? "尚未绑定环境" : undefined} />
                   <span className="ch-code-tag">gen {target.generation}</span>
                   <span className="ch-code-tag">{target.platform}</span>
                   {target.active_operation_count > 0 && (
@@ -168,11 +170,14 @@ export function RemoteTargetsPanel({
                   { label: "已绑定环境数", value: <span className="ch-mono">{target.binding_count}</span> },
                   {
                     label: "最近心跳观察",
-                    value: target.last_observed_at ? <TimeText value={target.last_observed_at} /> : <span className="ch-muted">尚无绑定环境观察</span>,
+                    value: target.last_observed_at ? <TimeText value={target.last_observed_at} /> : (
+                      <span className="ch-muted">{target.binding_count ? "等待当前执行器上报，请稍后刷新节点" : "绑定逻辑环境后才能查看心跳"}</span>
+                    ),
                   },
                   { label: "镜像身份口径", value: <span className="ch-mono">{target.docker_identity_kind}</span> },
                 ]}
               />
+              <RemoteTunnel hub={hub} projectId={project.project_id} target={target} />
             </div>
           ))}
         </div>

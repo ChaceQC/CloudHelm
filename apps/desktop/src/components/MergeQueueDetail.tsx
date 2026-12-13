@@ -5,6 +5,7 @@ import { statusInfo } from "../lib/status";
 import type { MergeQueueView, Task } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { FinalVerification } from "./FinalVerification";
 import { IconGitMerge, IconRefresh } from "./Icons";
 import { MergeReviewSection } from "./MergeReviewSection";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
@@ -26,35 +27,42 @@ export function MergeQueueDetail({
 }) {
   const [view, setView] = useState<MergeQueueView | null>(null);
   const [loading, setLoading] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [reportId, setReportId] = useState("");
-  const [conclusion, setConclusion] = useState<"approved" | "changes_requested">("approved");
+  const [conclusion, setConclusion] = useState<"" | "approved" | "changes_requested">("");
   const [reason, setReason] = useState("");
   const [reviewError, setReviewError] = useState("");
   const [confirmAction, setConfirmAction] = useState<"merge" | "withdraw" | null>(null);
 
-  const load = (id: string) => {
-    if (!id) return;
-    setLoading(true);
-    setError("");
-    void hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(id)}`).then(data => {
-      setView(data);
-      if (data.review?.verification_report_id) setReportId(data.review.verification_report_id);
-      else if (data.entry.verification_report_id) setReportId(data.entry.verification_report_id);
-    }).catch(reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    }).finally(() => setLoading(false));
+  const refresh = () => {
+    onMutated();
+    setRevision(n => n + 1);
   };
 
   useEffect(() => {
-    setView(null);
+    if (!entryId) return;
+    let current = true;
+    setLoading(true);
     setError("");
+    void hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(entryId)}`, () => current).then(data => {
+      setView(data);
+      const reports = data.eligible_report_ids;
+      const reviewed = data.review?.verification_report_id;
+      setReportId(previous => reports.includes(previous) ? previous
+        : reviewed && reports.includes(reviewed) ? reviewed : reports[0] ?? "");
+    }).catch(reason => {
+      if (!sessionChanged(reason)) setError(codeOf(reason));
+    }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [entryId, hub.snapshot?.cursor, revision]);
+
+  useEffect(() => {
     setReviewError("");
     setReason("");
-    setReportId("");
+    setConclusion("");
     setConfirmAction(null);
-    if (entryId) load(entryId);
-  }, [entryId, hub.snapshot?.cursor]);
+  }, [view?.entry.attempt_id, view?.entry.state, view?.review?.review_id, reportId]);
 
   if (!entryId) {
     return (
@@ -62,7 +70,7 @@ export function MergeQueueDetail({
         <EmptyState
           icon={<IconGitMerge size={20} />}
           title="选择合并队列条目"
-          description="从左侧 FIFO 队列选择条目，或输入历史 Entry ID 核对已合入/撤回的集成尝试与人工审查事实。"
+          description="从左侧选择排队中的候选，或从任务概览打开历史合入和撤回记录。"
         />
       </div>
     );
@@ -72,7 +80,8 @@ export function MergeQueueDetail({
     return (
       <div className="ch-detail-pane">
         <div className="ch-detail-scroll">
-          <ErrorNotice code={error} prefix="读取合并队列条目失败" />
+          <ErrorNotice code={error} prefix="读取合并队列条目失败"
+            action={<button className="ch-btn ch-btn-sm" onClick={refresh}>重新读取</button>} />
         </div>
       </div>
     );
@@ -101,16 +110,23 @@ export function MergeQueueDetail({
     };
 
   const isHead = queueRank === 1;
-  const reviewMatchesCurrent = !!review && review.attempt_id === entry.attempt_id && review.conclusion === "approved";
-  const effectiveMergeReportId = reviewMatchesCurrent ? review.verification_report_id : reportId.trim();
+  const stale = task && (task.control_revision !== entry.control_revision
+    || task.input_validity_revision !== entry.input_validity_revision || task.input_status !== "valid");
+  const blocked = !task ? "请先刷新任务状态"
+    : stale ? "条目绑定的输入已过期，请核对任务和工作区"
+      : task.state !== "active" || task.ordinary_progress_closed || task.cancellation ? "当前任务不能继续推进" : undefined;
+  const reviewMatchesCurrent = review?.conclusion === "approved" && review.attempt_id === entry.attempt_id
+    && review.integrated_commit === attempt?.snapshot?.candidate_commit && review.verification_report_id === reportId;
 
   const mergeDisabledReason = hub.whyCannot("candidate.submit")
-    ?? (!isHead ? "仅项目 FIFO 队列队首 (#1) 允许执行合入"
-      : entry.state !== "awaiting_evidence" ? `当前状态为「${statusInfo(entry.state).label}」，需处于待验证与审查态`
-        : !reviewMatchesCurrent ? "尚未对当前尝试取得 approved 人工审查结论"
-          : !effectiveMergeReportId ? "缺少绑定的正式验证报告 ID" : undefined);
+    ?? blocked
+    ?? (!isHead ? "仅项目队首允许合入"
+      : entry.state !== "awaiting_evidence" ? `当前状态为「${statusInfo(entry.state).label}」，需等待集成和验收`
+        : !reportId ? "还没有适用于本次集成的通过报告"
+          : !reviewMatchesCurrent ? "请先由人工审查并批准本次集成提交和所选报告" : undefined);
 
   const retryDisabledReason = hub.whyCannot("candidate.submit")
+    ?? blocked
     ?? (!["conflict", "awaiting_evidence", "queued"].includes(entry.state)
       ? `当前状态「${statusInfo(entry.state).label}」不可发起重新集成` : undefined);
 
@@ -123,9 +139,11 @@ export function MergeQueueDetail({
       ? "仅准备中 (preparing) 或合入中 (applying) 条目需要核对原尝试" : undefined);
 
   const reviewDisabledReason = hub.whyCannot("review.submit")
+    ?? blocked
     ?? (entry.state !== "awaiting_evidence" ? "仅待验证与审查 (awaiting_evidence) 状态可提交人工审查"
-      : !reportId.trim() ? "请先填写基于最终集成候选的正式验收报告 ID"
-        : !reason.trim() ? "请填写明确的审查理由" : undefined);
+      : !reportId ? "请先完成本次集成的正式验收"
+        : !conclusion ? "请选择人工审查结论"
+          : !reason.trim() ? "请填写明确的审查理由" : undefined);
 
   const runAdvance = async (action: "merge" | "retry" | "withdraw" | "reconcile") => {
     const body: Record<string, unknown> = {
@@ -133,12 +151,12 @@ export function MergeQueueDetail({
       attempt_id: entry.attempt_id,
       action,
     };
-    if (action === "merge") body.verification_report_id = effectiveMergeReportId;
-    const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/advance`, body);
-    if (outcome.ok) {
-      onMutated();
-      load(entry.entry_id);
+    if (action === "merge") {
+      if (mergeDisabledReason) return;
+      body.verification_report_id = reportId;
     }
+    const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/advance`, body);
+    if (outcome.ok) refresh();
   };
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
@@ -148,14 +166,13 @@ export function MergeQueueDetail({
     const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/review`, {
       ...taskRevs,
       attempt_id: entry.attempt_id,
-      verification_report_id: reportId.trim(),
+      verification_report_id: reportId,
       conclusion,
       reason: reason.trim(),
     });
     if (outcome.ok) {
       setReason("");
-      onMutated();
-      load(entry.entry_id);
+      refresh();
     } else if (outcome.error) {
       setReviewError(outcome.error);
     }
@@ -176,7 +193,7 @@ export function MergeQueueDetail({
               <IdChip
                 value={entry.task_id}
                 label="Task"
-                onClick={() => nav.openTask(entry.task_id)}
+                onClick={() => nav.openTask(entry.task_id, "overview")}
                 jumpTitle="跳转到所属任务详情"
               />
               <span className="ch-tabular">v{taskRevs.expected_version} · 控制 r{taskRevs.expected_control_revision} · 输入 r{taskRevs.expected_input_validity_revision}</span>
@@ -225,7 +242,7 @@ export function MergeQueueDetail({
                 撤回条目
               </ActionButton>
             )}
-            <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => load(entry.entry_id)}>
+            <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={refresh}>
               <IconRefresh size={12} />
               <span>刷新</span>
             </button>
@@ -234,9 +251,15 @@ export function MergeQueueDetail({
       </div>
 
       <div className="ch-detail-scroll">
-        {task && (task.control_revision !== entry.control_revision || task.input_validity_revision !== entry.input_validity_revision) && (
-          <Callout tone="warn" title="当前 Task 修订已领先于此队列条目">
-            条目入队时绑定控制 r{entry.control_revision} / 输入 r{entry.input_validity_revision}，而当前 Task 为控制 r{task.control_revision} / 输入 r{task.input_validity_revision}；非撤回/核对操作将被服务端以输入过期拒绝。
+        {task && stale && !["merged", "withdrawn"].includes(entry.state) && (
+          <Callout tone="warn" title="任务输入已变化">
+            入队时为控制 r{entry.control_revision}、输入 r{entry.input_validity_revision}。请先核对原操作或撤回条目，再基于当前输入重新保存候选。
+          </Callout>
+        )}
+        {entry.state === "merged" && entry.verification_report_id && (
+          <Callout tone="success" title="本次集成已合入"
+            action={<button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openVerification(entry.task_id, entry.verification_report_id!)}>查看正式报告</button>}>
+            {task?.state === "active" ? "核对并选用本次合入的正式报告后，可在任务中接受对应工作项。" : "可以查看当时批准的正式报告和下方人工审查记录。"}
           </Callout>
         )}
 
@@ -245,7 +268,7 @@ export function MergeQueueDetail({
             { label: "当前尝试 ID", value: <IdChip value={entry.attempt_id} /> },
             { label: "原始候选 ID", value: <IdChip value={entry.candidate.candidate_id} /> },
             { label: "原始候选提交", value: <IdChip value={entry.candidate.candidate_commit} /> },
-            { label: "所属工作项", value: <IdChip value={entry.candidate.work_item_id} /> },
+            { label: "所属工作项", value: <IdChip value={entry.candidate.binding.work_item_id} /> },
             { label: "入队时间", value: <TimeText value={entry.created_at} /> },
             { label: "来源输入集", value: <IdChip value={entry.source_input_set_ref.object_id} /> },
             {
@@ -305,12 +328,16 @@ export function MergeQueueDetail({
           )}
         </section>
 
-        {/* Independent Human Integration Review */}
+        {task && isHead && !blocked && entry.state === "awaiting_evidence" && attempt?.state === "prepared" && attempt.snapshot && (
+          <FinalVerification key={entry.attempt_id} hub={hub} view={view} task={task} nav={nav} onMutated={refresh} />
+        )}
+
         <MergeReviewSection
           hub={hub}
           taskId={entry.task_id}
           entryState={entry.state}
           review={review}
+          reportIds={view.eligible_report_ids}
           reportId={reportId}
           setReportId={setReportId}
           conclusion={conclusion}
@@ -331,14 +358,15 @@ export function MergeQueueDetail({
       <ConfirmDialog
         open={confirmAction === "merge"}
         title="确认推进队首合入目标分支？"
-        confirmLabel="确认提交合入 (202)"
+        confirmLabel="确认提交合入"
         danger={false}
         busy={hub.busy}
         description={
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <p style={{ margin: 0 }}>即将推进队列条目 <strong>{entry.entry_id}</strong> 合入项目受管目标分支。</p>
             <p className="ch-muted">绑定尝试：{entry.attempt_id}</p>
-            <p className="ch-muted">绑定正式报告：{effectiveMergeReportId}</p>
+            <p className="ch-muted">最终提交：{attempt?.snapshot?.candidate_commit}</p>
+            <p className="ch-muted">人工批准的正式报告：{reportId}</p>
             <p className="ch-muted">HTTP 202 仅表示合入命令已受理，服务端将按旧 SHA 条件更新并复核全部前提，请以刷新后的最终状态为准。</p>
           </div>
         }

@@ -162,6 +162,10 @@ class TaskAgentWorkItemSummary(Contract):
     goal: PublicGoal
     owner_session_id: Identifier | None
     blocked_reason: Identifier | None
+    workspace_id: Identifier | None
+    materialization_operation_id: Identifier | None = Field(
+        description="Original preparation operation only after its verified file receipt has been registered.",
+    )
     capabilities: WorkItemCapabilities
 
 
@@ -309,6 +313,7 @@ class TaskAgentRunDetail(TaskAgentRunSummary):
 
     task_id: Identifier
     session_id: Identifier
+    workspace_id: Identifier | None
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None
     input_set_ref: EngineeringRef
     tool_timeline: tuple[TaskAgentToolEvent, ...] = Field(max_length=16)

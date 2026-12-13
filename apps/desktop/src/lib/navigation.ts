@@ -51,7 +51,6 @@ export function buildOperationJump(
     taskId?: string;
     workspaceId?: string;
     environmentId?: string;
-    planId?: string;
     fallback?: OperationKind;
   },
 ): Omit<OperationJumpTarget, "nonce"> {
@@ -65,9 +64,5 @@ export function buildOperationJump(
   if (kind === "development") {
     return { kind, ownerId: options?.environmentId, operationId, autoQuery: !!options?.environmentId };
   }
-  if (kind === "source") {
-    return { kind, operationId, autoQuery: true };
-  }
-  const targetPlanId = options?.planId ?? (operationId.toLowerCase().startsWith("plan-") ? operationId : undefined);
-  return { kind: "deployment", operationId: targetPlanId ?? operationId, autoQuery: !!targetPlanId };
+  return { kind, operationId, autoQuery: true };
 }

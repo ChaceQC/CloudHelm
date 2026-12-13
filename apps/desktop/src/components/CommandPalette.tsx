@@ -63,18 +63,14 @@ export function CommandPalette({
     if (q.length >= 6) {
       const trimmed = query.trim();
       const guessedKind = inferOperationKind(trimmed);
-      const matchedPlanId = guessedKind === "deployment"
-        ? plans.find(p => p.operation_id === trimmed)?.object_id
-        : undefined;
       list.push({
         id: `op-lookup:${trimmed}`,
         group: "直达查询",
-        title: `按原操作查询：${shortenId(trimmed, 18, 8)}`,
+        title: `${q.startsWith("plan-") ? "按部署计划 ID 查询" : "按原操作 ID 查询"} · ${shortenId(trimmed, 18, 8)}`,
         subtitle: `推测类型：${guessedKind} · 回车跳转并自动填充`,
         run: () => {
           nav.openOperation(buildOperationJump(trimmed, {
             taskId: selectedTaskId || undefined,
-            planId: matchedPlanId,
           }));
           onClose();
         },

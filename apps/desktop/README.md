@@ -1,5 +1,7 @@
 # CloudHelm 工程工作台
 
+演示环境恢复、正式验收、发布与远端操作见[桌面交付流程](../../docs/development/demo-workflow.md)。
+
 Windows Tauri 2 / React / TypeScript 客户端，使用真实 Hub API。启动、配置和支持边界见[Desktop 开发说明](../../docs/development/p1-desktop.md)。
 
 在本目录的 Windows PowerShell 中运行：
@@ -11,7 +13,7 @@ npm.cmd run desktop:dev
 
 生成不带安装器的调试程序：`npm.cmd run desktop:build -- --debug`。输出为 `src-tauri/target/debug/cloudhelm-desktop.exe`。浏览器只能展示未连接界面，无法调用原生凭据和连接桥；Linux、安装升级及人工验收分别处理。
 
-客户端连接 `p1-hub-api-r10` 的 Hub。任务的 Agent 面板先加载摘要，展开 Run 时查询该轮明细并订阅实时展示流（`p2-agent-stream-r1`）；工作区差异仍按工作项单独查询。命令回执由原生层持久保存后展示；断线后可[使用原身份核对](../../docs/development/p1-desktop.md#未确认命令)。
+客户端连接 `p1-hub-api-r11` 的 Hub。任务的 Agent 面板先加载摘要，展开 Run 时查询该轮明细并订阅实时展示流（`p2-agent-stream-r1`）；工作区差异仍按工作项单独查询。命令回执由原生层持久保存后展示；断线后可[使用原身份核对](../../docs/development/p1-desktop.md#未确认命令)。
 
 在工作台右上角可以查看底座健康状态（含后台 Worker 在线与远端节点心跳）并切换深浅色主题，连接页偏好与主题选择保存在本机（绝不存凭据）。主界面采用三栏独立滚动布局，顶部项目切换器支持游标分页加载、按项目 ID 打开与直接「新建项目」（默认同时为创建人授予 `developer` 角色），支持 `Ctrl+K` 快速跳转对象或按原 Operation ID 直达核对；命令回执收敛在底部状态栏与可关闭回执抽屉中。选中任务后，从「概览与控制」「Agent 推进」「验证报告」「人工测试」四个标签进入对应内容。
 

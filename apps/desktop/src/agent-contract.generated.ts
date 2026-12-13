@@ -35,6 +35,7 @@ type TaskAgentRunDetail = {
   "handoff_summary"?: string | null;
   "task_id": string;
   "session_id": string;
+  "workspace_id": string | null;
   "outcome": "tool_requests" | "waiting_condition" | "submitted" | "continue_required" | null;
   "input_set_ref": EngineeringRef;
   "tool_timeline": Array<TaskAgentToolEvent>;
@@ -55,6 +56,8 @@ type TaskAgentWorkItemSummary = {
   "goal": string;
   "owner_session_id": string | null;
   "blocked_reason": string | null;
+  "workspace_id": string | null;
+  "materialization_operation_id": string | null;
   "capabilities": WorkItemCapabilities;
 };
 

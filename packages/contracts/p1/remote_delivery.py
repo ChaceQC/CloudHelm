@@ -50,6 +50,19 @@ class RemotePlan(Contract):
         return self
 
 
+RemoteStepReason = Literal[
+    "remote_step_execution_error", "remote_step_start_check_failed", "remote_step_result_unconfirmed",
+    "remote_connection_unavailable", "remote_archive_transfer_unknown", "remote_archive_deadline_exceeded",
+    "remote_archive_supervisor_unresolved", "remote_archive_content_mismatch", "remote_archive_incomplete",
+    "remote_archive_bound_exceeded", "remote_archive_space_insufficient", "remote_loaded_image_identity_mismatch",
+    "remote_database_secret_scope_invalid", "remote_database_secret_rotation_requires_plan",
+    "remote_database_readiness_unresolved", "remote_network_ownership_conflict", "remote_volume_ownership_conflict",
+    "remote_docker_request_unresolved", "remote_docker_connection_unresolved", "remote_docker_command_unresolved",
+    "remote_health_failed", "remote_maintenance_active", "remote_plan_expired", "remote_secret_reference_unavailable",
+    "remote_actual_state_drift", "remote_artifact_store_unavailable", "remote_channel_unavailable",
+]
+
+
 class RemoteStepResult(Contract):
     operation_id: Identifier
     plan_digest: Digest
@@ -58,7 +71,9 @@ class RemoteStepResult(Contract):
     grant_id: Identifier
     executor_instance: Identifier
     generation: Revision
-    status: Literal["succeeded", "failed_known", "unknown"]
+    status: Literal["running", "succeeded", "failed_known", "unknown"]
+    # An absent diagnostic must leave the digest of an existing receipt unchanged.
+    reason_code: RemoteStepReason | None = Field(default=None, exclude_if=lambda value: value is None)
     state: EnvironmentState
     evidence_digest: Digest
     observed_at: UtcTimestamp

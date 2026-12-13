@@ -1,5 +1,7 @@
 # Hub 基础开发与维护
 
+演示环境恢复、正式验收、发布与远端操作见[桌面交付流程](demo-workflow.md)。
+
 本文对应 [P1.1 实施说明](../implementation/p1-1-foundation.md) 与当前 [工程开发说明](p1-engineering.md)。Hub API 和单 worker 共用一个 PostgreSQL 数据库，业务表在 `cloudhelm` schema，DBOS 系统表在 `dbos` schema。当前入口用于受信任平台所有者管理的开发环境；构建与增量开发的支持范围见工程说明，基础 Windows Desktop 见[客户端说明](p1-desktop.md)，单 worker、未知资源收尾及恢复门禁的当前证据见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，完整 Agent、跨端客户端、远程交付及恢复支持按各自工作包接入。
 
 s2413 是临时同机开发组合。其快照记录采集时的系统状态，安装、配额和运行结果须在该机器上验证。正式独立交付需要在独立目标验证。见[开发组合决定](../decisions/p0/s2413-development-envelope.md)及[支持矩阵](../acceptance/support-matrix.md)。
@@ -51,7 +53,7 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读底座健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r10`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库基线、ResourceHost 连通性与远端目标心跳。启动配置或数据库就绪检查失败时，服务以退出码 `2` 退出，并输出脱敏后的错误码 JSON（如 `database_credential_source_required`）便于排障。
+Hub API 提供只读底座健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r11`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库基线、ResourceHost 连通性与远端目标心跳。启动配置或数据库就绪检查失败时，服务以退出码 `2` 退出，并输出脱敏后的错误码 JSON（如 `database_credential_source_required`）便于排障。
 
 业务结构由唯一的[初装基线](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在数据库维护锁下创建当前结构并登记安装标识和操作 ID，随后初始化 DBOS、分配最小权限并标记 `ready`。工作流应用版本 `cloudhelm-hub/0.7.0` 与[软件版本](../../pyproject.toml)分开维护。
 
@@ -106,7 +108,7 @@ API socket 的父目录为 `0700`，socket 为 `0600`，程序检查 Linux 原�
 
 worker 成功启动后输出带 UTC 时间的 `ready`。同一安装身份在受控本机账户下只允许一个 worker；第二实例拒绝，不通过删除锁或等待超时抢占。SIGTERM/SIGINT 提交停止请求后须等待 OS 进程实际退出；`--shutdown-grace-seconds` 只限定 SDK 收束等待。详细边界见 [worker 说明](../../services/hub-worker/README.md)。
 
-管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r10`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。Desktop 与 Hub 成套更新；Agent 统计实际请求数并通过有限 SSE 提供脱敏实时展示流。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
+管理请求通过 `Authorization: Bearer` 头认证，客户端直接消费受保护凭据，不将它放入 URL、进程命令参数或日志。命令使用 `Idempotency-Key`；同键重投保留原请求体，改变输入须使用新键。JSON 请求需要 `Content-Type: application/json`；当前管理 API 修订为 `X-CloudHelm-Api-Schema: p1-hub-api-r11`。携带旧修订的请求返回 `api_schema_not_supported`；重复 JSON 键、未知字段和超限正文也会拒绝。Desktop 与 Hub 成套更新；Agent 统计实际请求数并通过有限 SSE 提供脱敏实时展示流。人测选项只含可测候选和测试者，环境地址按准确轮次的环境标识查询。
 
 |用途|入口|
 |---|---|

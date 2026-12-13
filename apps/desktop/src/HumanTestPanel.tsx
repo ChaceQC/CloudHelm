@@ -14,6 +14,17 @@ const taskGuard = (task: Task) => ({
   expected_input_validity_revision: task.input_validity_revision,
 });
 
+const preparationHints: Record<string, string> = {
+  human_test_verification_required: "请先通过正式验收，并在任务中采用当前候选的验收报告。",
+  project_integration_required: "请先将候选提交到项目合并队列，完成最终验收和合入。",
+  project_integration_not_accepted: "最终候选尚未获批并合入。请先查看合并队列。",
+  preview_profile_not_supported: "当前候选没有可用的预览配方。目前支持示例便签项目。",
+  formal_preview_not_registered: "当前 Hub 未启用正式预览。请连接已登记隔离路线和 HTTPS 入口的 Hub。",
+  formal_preview_runner_not_registered: "请联系管理员核对预览 Runner 和存储登记。",
+  formal_preview_runner_limits_unsupported: "预览配额不足。请联系管理员核对 Runner 和共享资源池的预览槽与资源上限。",
+  preview_clock_unavailable: "Hub 无法确认预览计时是否可靠，已暂停开放预览。请联系管理员检查时钟证明。",
+};
+
 export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNavigation }) {
   const identity = hub.identity?.session_id ?? "";
   const project = hub.snapshot?.project.project_id ?? "";
@@ -44,6 +55,10 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
   const selectedSession = current?.find(session => session.session_id === selectedSessionId);
   const currentOptions = options?.scope === optionScope ? options.value : null;
   const selectedCandidate = currentOptions?.candidates.find(item => item.candidate_id === candidate);
+  const blocker = currentOptions?.unavailable_reason;
+  const skipOnly = !!blocker && !!currentOptions?.skip_allowed;
+  const prepareDisabled = hub.whyCannot("operation.query")
+    ?? (blocker ? (skipOnly ? undefined : "当前无法开启预览") : hub.whyCannot("operation.request"));
   const active = current?.some(item => ["preparing", "awaiting_human", "testing"].includes(item.state));
   const freshSessions = sessions?.scope === scope && sessions.captured === captured && sessions.task === task && !loading && !error;
   const canStart = hub.can("task.command") && !!current && freshSessions && !active
@@ -112,7 +127,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
             <IconEye size={15} />
             <span>可选人工测试</span>
           </h3>
-          <span className="ch-muted">先选定准确轮次，再显式查询该轮实际环境与撤销状态；切换轮次或离开视图会自动关闭旧预览窗。</span>
+          <span className="ch-muted">在隔离窗口中测试已合入的候选，再回来提交结论。切换轮次或离开本页会关闭预览窗口。</span>
         </div>
         <div className="ch-btn-group">
           <ActionButton
@@ -147,7 +162,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           onSubmit={e => {
             e.preventDefault();
             const cleanTesterId = testerIdInput.trim();
-            if (!canStart || !selectedCandidate || !cleanTesterId || optionsError) return;
+            if (!canStart || prepareDisabled || !selectedCandidate || !cleanTesterId || optionsError || optionsLoading) return;
             void hub.command(`${route}/human-tests`, {
               ...taskGuard(task),
               candidate_id: selectedCandidate.candidate_id,
@@ -155,7 +170,11 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
               test_config_ref: selectedCandidate.test_config_ref,
               dataset_ref: selectedCandidate.dataset_ref,
             }).then(outcome => {
-              if (outcome.ok) setOpen(false);
+              if (outcome.ok && scopeRef.current === scope) {
+                setOpen(false);
+                const created = outcome.receipt?.result.session as HumanTestSession | undefined;
+                if (created) setSelectedSession(created.session_id);
+              }
             });
           }}
         >
@@ -170,6 +189,13 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           )}
           {currentOptions && (
             <>
+              {blocker && (
+                <Callout tone="warn" title={preparationHints[blocker] ?? "当前候选未满足最终合入与验收要求。"}>
+                  {skipOnly && "当前策略允许创建未部署的轮次，由指定测试者另行填写跳过原因。"}
+                  <span className="ch-code-tag">{blocker}</span>
+                </Callout>
+              )}
+              {!blocker && prepareDisabled && <Callout tone="warn">{prepareDisabled}</Callout>}
               <label className="ch-field">
                 <div className="ch-field-label">
                   <span>指定测试者用户 ID (`tester_id`)</span>
@@ -198,19 +224,16 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
                 </span>
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">选择固定候选</span>
+                <span className="ch-field-label">选择已合入的候选版本</span>
                 <select className="ch-select" value={candidate} onChange={e => setCandidate(e.target.value)} required>
                   <option value="">请选择固定候选</option>
                   {currentOptions.candidates.map(item => (
                     <option key={item.candidate_id} value={item.candidate_id}>
-                      {item.label}（{shortenId(item.candidate_id, 12, 6)}）
+                      {shortenId(item.label, 12, 6)}（{shortenId(item.candidate_id, 12, 6)}）
                     </option>
                   ))}
                 </select>
               </label>
-              {currentOptions.candidates.length === 0 && (
-                <p className="ch-muted">当前没有满足人工测试条件的已固定候选。</p>
-              )}
             </>
           )}
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -218,10 +241,10 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
               type="submit"
               variant="primary"
               size="sm"
-              disabled={!canStart || optionsLoading || !!optionsError || !selectedCandidate || !testerIdInput.trim()}
-              disabledReason={startDisabledReason ?? (!selectedCandidate ? "请选择固定候选" : !testerIdInput.trim() ? "请输入指定测试者用户 ID" : undefined)}
+              disabled={!canStart || !!prepareDisabled || optionsLoading || !!optionsError || !selectedCandidate || !testerIdInput.trim()}
+              disabledReason={startDisabledReason ?? prepareDisabled ?? (!selectedCandidate ? "请选择候选版本" : !testerIdInput.trim() ? "请输入指定测试者用户 ID" : undefined)}
             >
-              申请开启本轮人测
+              {skipOnly ? "创建未部署的轮次" : "准备隔离预览"}
             </ActionButton>
           </div>
         </form>

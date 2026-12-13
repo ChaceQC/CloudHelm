@@ -167,7 +167,7 @@ class Channel:
 
     def poll(self, executor, generation):
         result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation), RemotePollResult)
-        if result.status == "ready" and result.code == "original_operation" and result.deployment is not None:
+        if result.status == "ready" and result.code in {"original_operation", "reconcile_original"} and result.deployment is not None:
             return result
         if result.deployment is None:
             if result.status == "idle" and result.code == "no_pending_plan":

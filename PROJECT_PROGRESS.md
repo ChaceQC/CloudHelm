@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-13 桌面操作与演示环境恢复
+
+- **已完成**　补齐[桌面交付流程](docs/development/demo-workflow.md)所列入口。涉及 Desktop、Hub API 和 Worker、Agent、合并验收、交付、预览、执行器、恢复脚本及同版接口。Hub API 更新为 `p1-hub-api-r11`。保留用户已有的文案和验收资料改动。
+- **现场核对**　WSL Ubuntu 24.04 原 `demo-full`，PostgreSQL 端口 55437，原 16 GiB 工作盘、账本和三份归档均匹配。使用 WSL 管理入口按原登记挂盘并启动 ResourceHost，使用 `bash scripts/cloudhelm.sh --profile L2 restore --start --foreground` 恢复 Hub 和 Worker。会话过期后另行续签。Windows 访问 19082 返回 200。任务合入历史、可用的 50/50 报告和完成报告均可查回，本轮未重新执行历史验收。
+- **实际运行**　通过 Hub 提交本机发布验证 `16ba63d36d9f405cb0ee971c4fcaa69d`，复用最终构建 `build-operation-31c9e61b0c6c46af813af50fd43d01b4`，资源草稿为 `d24e60c6e0f54b22a478e24a455f34a5`。三份镜像运行，迁移到 `0002_add_updated_at_index`，三项后置检查通过。健康观察 35.21 秒共 12 次，核对到两份证据、资源已释放、原任务仍为 completed 版本 27。随后补充的目标机回环和断线核对只做了定向模拟。
+- **自动检查**　Windows `npm.cmd --prefix apps/desktop run build` 通过，Vite 提示主包超过 500 kB。Agent 类型生成核对、Cargo 离线检查与 5 项原生测试通过。WSL `scripts.p1.check_public_contracts` 核对 Hub 116 条路径及 Remote、Runner 快照一致。定向检查覆盖准备等待、合入筛选、四阶段顺序与异常清理、SSH 环境检查、L3 阻断、回执补报、回环访问和预览准入。
+- **进行中与限制**　未执行新任务的完整模型及四阶段联调、创建 Release、实际远端部署或原生开窗。当前 L2 没有正式预览安装和可信时钟证明，未提交人测。下一步用独立测试目标核对 L3、真实 SSH、WebView2 和有权人类的结论。原有待核对部署未改动。
+
 ## 2026-12-10：开发版只保留当前实现
 
 - **已完成**：开发环境改用同版组件和独立空库。Hub 由 `database/migrations/hub_baseline.sql` 和唯一初装修订 `0001_hub_baseline` 建立当前结构；删除 27 个旧修订、旧库升级命令和旧快照专用收尾入口。保留当前部署收尾及按原 ID 核对结果的能力。修正 `scripts/cloudhelm.sh` 的模块导入。

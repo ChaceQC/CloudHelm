@@ -1,11 +1,15 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
 import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
-import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { MergeEnqueueModal } from "./components/MergeEnqueueModal";
+import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { serviceTierLabel } from "./lib/modelOptions";
 import type { AppNavigation } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
 import { explainCode, RUN_OUTCOME_LABELS } from "./lib/status";
+import { useTaskMergeQueue } from "./lib/useTaskMergeQueue";
+import type { Task } from "./types";
+import type { Hub } from "./useHub";
 
 const formatRef = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${ref.object_id} (r${ref.revision})`;
 const gateLabels = { none: "非门槛", start: "启动门槛", completion: "Task 完成门槛" };
@@ -163,17 +167,20 @@ export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][n
 export function AgentWaitCard({
   wait,
   taskId,
+  workspaceId,
   nav,
 }: {
   wait: AgentSummary["waits"][number];
   taskId: string;
+  workspaceId?: string;
   nav: AppNavigation;
 }) {
+  const preparingFiles = wait.operation_id.startsWith("workspace-materialize-");
   return (
     <div className="ch-blocker-card">
       <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <strong style={{ fontSize: 13 }}>等待外部操作完成</strong>
+          <strong style={{ fontSize: 13 }}>{preparingFiles ? "等待准备工作区代码" : "等待外部操作完成"}</strong>
           <StatusBadge value={wait.state} />
           {wait.required_for_completion && <span className="ch-code-tag">纳入完成门槛</span>}
         </div>
@@ -187,8 +194,8 @@ export function AgentWaitCard({
       <div style={{ flexShrink: 0 }}>
         <IdChip
           value={wait.operation_id}
-          label="原操作"
-          onClick={() => nav.openOperation(buildOperationJump(wait.operation_id, { taskId }))}
+          label={preparingFiles ? "准备操作" : "操作 ID"}
+          onClick={() => nav.openOperation(buildOperationJump(wait.operation_id, { taskId, workspaceId }))}
           jumpTitle="前往原操作查询核对该等待操作"
         />
       </div>
@@ -197,14 +204,28 @@ export function AgentWaitCard({
 }
 
 export function AgentRunDetailView({
+  hub,
+  task,
   run,
   currency,
   nav,
 }: {
+  hub: Hub;
+  task: Task;
   run: AgentRunDetail;
   currency: string;
   nav: AppNavigation;
 }) {
+  const [enqueue, setEnqueue] = useState(false);
+  const candidateOp = run.handoff?.candidate_operation_id;
+  const { view, error } = useTaskMergeQueue(hub, candidateOp ? task : undefined);
+  const candidate = view?.candidates.find(item => item.freeze_operation_id === candidateOp
+    && item.binding.work_item_id === run.work_item_id);
+  const entry = view?.entries.find(item => item.candidate.freeze_operation_id === candidateOp
+    && item.candidate.binding.work_item_id === run.work_item_id && item.state !== "withdrawn");
+  const workspaceId = candidate?.binding.workspace_id ?? entry?.candidate.binding.workspace_id ?? run.workspace_id ?? undefined;
+  const jumpToOperation = (id: string) => nav.openOperation(buildOperationJump(id, { taskId: run.task_id, workspaceId }));
+
   // Group tool events by tool_call_id preserving chronological first-seen order
   const groupedCalls = useMemo(() => {
     const map = new Map<string, {
@@ -232,7 +253,6 @@ export function AgentRunDetailView({
 
       <KeyValueGrid
         items={[
-          { label: "Run 状态", value: <StatusBadge value={run.state} /> },
           { label: "推进结果", value: run.outcome ? (RUN_OUTCOME_LABELS[run.outcome] ?? run.outcome) : "—" },
           {
             label: "结果原因码",
@@ -289,11 +309,11 @@ export function AgentRunDetailView({
 
           {(run.handoff.candidate_operation_id || run.handoff.report_id) && (
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              {run.handoff.candidate_operation_id && (
+              {candidateOp && (
                 <IdChip
-                  value={run.handoff.candidate_operation_id}
+                  value={candidateOp}
                   label="候选操作"
-                  onClick={() => nav.openOperation(buildOperationJump(run.handoff!.candidate_operation_id!, { taskId: run.task_id }))}
+                  onClick={() => jumpToOperation(candidateOp)}
                   jumpTitle="前往原操作查询查看候选冻结记录"
                 />
               )}
@@ -305,6 +325,27 @@ export function AgentRunDetailView({
                   jumpTitle="跳转到验证报告详情"
                 />
               )}
+            </div>
+          )}
+
+          {candidateOp && (
+            <div className="ch-btn-group">
+              {error && <ErrorNotice code={error} prefix="读取候选失败" />}
+              {!view && !error && <span className="ch-muted">正在核对工作区保存的候选…</span>}
+              {(candidate || entry) && <IdChip value={candidate?.candidate_id ?? entry?.candidate.candidate_id} label="原始候选" />}
+              {entry ? (
+                <>
+                  <StatusBadge value={entry.state} />
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openMergeQueue(entry.entry_id, task.task_id)}>
+                    查看合入记录
+                  </button>
+                </>
+              ) : candidate ? (
+                <ActionButton size="sm" variant="primary" disabled={!hub.can("candidate.submit")}
+                  disabledReason={hub.whyCannot("candidate.submit")} onClick={() => setEnqueue(true)}>
+                  加入合并队列
+                </ActionButton>
+              ) : view && <span className="ch-muted">当前没有与这次操作匹配的有效候选，请核对候选操作和最新工作区。</span>}
             </div>
           )}
 
@@ -376,7 +417,7 @@ export function AgentRunDetailView({
                         <IdChip
                           value={opId}
                           label="Op"
-                          onClick={() => nav.openOperation(buildOperationJump(opId, { taskId: run.task_id }))}
+                          onClick={() => jumpToOperation(opId)}
                           jumpTitle="跳转到原操作查询核对该工具操作"
                         />
                       )}
@@ -457,7 +498,7 @@ export function AgentRunDetailView({
       {run.waits.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <strong style={{ fontSize: 12 }}>本轮产生的等待 ({run.waits.length})</strong>
-          {run.waits.map(wait => <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={run.task_id} nav={nav} />)}
+          {run.waits.map(wait => <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={run.task_id} workspaceId={workspaceId} nav={nav} />)}
         </div>
       )}
 
@@ -470,7 +511,7 @@ export function AgentRunDetailView({
                 key={opId}
                 value={opId}
                 label="Op"
-                onClick={() => nav.openOperation(buildOperationJump(opId, { taskId: run.task_id }))}
+                onClick={() => jumpToOperation(opId)}
                 jumpTitle="前往原操作查询"
               />
             ))}
@@ -487,6 +528,11 @@ export function AgentRunDetailView({
             ))}
           </div>
         </div>
+      )}
+      {enqueue && candidate && (
+        <MergeEnqueueModal hub={hub} tasks={[task]} initialTaskId={task.task_id}
+          initialCandidateId={candidate.candidate_id} close={() => setEnqueue(false)}
+          onSuccess={id => nav.openMergeQueue(id, task.task_id)} />
       )}
     </div>
   );

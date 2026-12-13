@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { bodyOf, codeOf, sessionChanged, stringify, taskPath } from "../api";
-import type { EngineeringRef, Task, VerificationView, WorkItem } from "../types";
+import { codeOf, sessionChanged, taskPath } from "../api";
+import { useTaskMergeQueue } from "../lib/useTaskMergeQueue";
+import type { Task, VerificationView, WorkItem } from "../types";
 import type { Hub } from "../useHub";
-import { IconCheck, IconClose, IconSearch } from "./Icons";
-import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
+import { IconClose } from "./Icons";
+import { ActionButton, Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge } from "./Primitives";
 
 export function WorkItemAcceptModal({
   hub,
@@ -18,14 +19,17 @@ export function WorkItemAcceptModal({
   initialReport?: VerificationView | null;
   close: () => void;
 }) {
-  const [reportId, setReportId] = useState(initialReport?.report.report_id ?? "");
-  const [inputSetText, setInputSetText] = useState(
-    initialReport ? stringify(initialReport.report.evidence.input_set_ref) : "",
-  );
-  const [loadedView, setLoadedView] = useState<VerificationView | null>(initialReport ?? null);
-  const [fetching, setFetching] = useState(false);
+  const { view, merged, error: queueError } = useTaskMergeQueue(hub, task);
+  const [loadedView, setLoadedView] = useState<VerificationView | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const options = merged.filter(entry => entry.candidate.binding.work_item_id === workItem.work_item_id);
+  const entry = initialReport
+    ? options.find(item => item.verification_report_id === initialReport.report.report_id)
+    : options.find(item => item.verification_report_id === view?.selected_report_id) ?? options[0];
+  const reportId = entry?.verification_report_id;
+  const report = loadedView?.report.report_id === reportId ? loadedView?.report : undefined;
+  const selected = !!reportId && reportId === view?.selected_report_id;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -35,48 +39,52 @@ export function WorkItemAcceptModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [submitting, close]);
 
-  const fetchReport = () => {
-    const clean = reportId.trim();
-    if (!clean) return;
-    setFetching(true);
+  useEffect(() => {
+    setLoadedView(null);
+    if (!reportId) return;
+    let current = true;
     setError("");
-    void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(clean)}`).then(view => {
-      setLoadedView(view);
-      setInputSetText(stringify(view.report.evidence.input_set_ref));
-    }).catch(reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    }).finally(() => setFetching(false));
+    void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(reportId)}`, () => current)
+      .then(setLoadedView)
+      .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
+    return () => { current = false; };
+  }, [task.task_id, reportId]);
+
+  const revisions = {
+    expected_version: task.version,
+    expected_control_revision: task.control_revision,
+    expected_input_validity_revision: task.input_validity_revision,
+  };
+  const blocked = hub.whyCannot("task.command")
+    ?? (task.state !== "active" || task.ordinary_progress_closed || task.cancellation ? "当前任务不能继续推进"
+      : workItem.state !== "submitted" ? "只能接受已提交的工作项"
+        : !report || !loadedView?.usable ? "请先取得适用于本工作项的正式合入报告" : undefined);
+  const disabledReason = blocked ?? (!selected ? "请先选用这份正式报告" : undefined);
+
+  const selectReport = async () => {
+    if (blocked) return;
+    setSubmitting(true);
+    const outcome = await hub.command(`${taskPath(task.task_id)}/verification-selection`, { ...revisions, report_id: reportId });
+    setSubmitting(false);
+    if (outcome.error) setError(outcome.error);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!report || disabledReason) return;
     setError("");
-    let inputSetRef: EngineeringRef;
-    try {
-      inputSetRef = bodyOf(JSON.parse(inputSetText)) as unknown as EngineeringRef;
-    } catch (reason) {
-      setError(codeOf(reason));
-      return;
-    }
     setSubmitting(true);
     const outcome = await hub.command(`${taskPath(task.task_id)}/work-items/accept`, {
-      expected_version: task.version,
-      expected_control_revision: task.control_revision,
-      expected_input_validity_revision: task.input_validity_revision,
+      ...revisions,
       work_item_id: workItem.work_item_id,
       expected_work_item_revision: workItem.revision,
-      report_id: reportId.trim(),
-      input_set_ref: inputSetRef,
+      report_id: report.report_id,
+      input_set_ref: report.evidence.input_set_ref,
     });
     setSubmitting(false);
     if (outcome.ok) close();
     else if (outcome.error) setError(outcome.error);
   };
-
-  const disabledReason = hub.whyCannot("task.command")
-    ?? (workItem.state !== "submitted" ? "仅已提交 (submitted) 状态的工作项可以接受"
-      : !reportId.trim() ? "请先填写已选用的正式验证报告 ID"
-        : !inputSetText.trim() ? "请先读取报告或填入报告的 evidence.input_set_ref" : undefined);
 
   return (
     <div
@@ -109,62 +117,38 @@ export function WorkItemAcceptModal({
             <p style={{ margin: 0, fontSize: 13 }}>{workItem.goal}</p>
           </div>
 
-          <Callout tone="info">
-            接受工作项要求项目合并队列已完成合入、当前已选用同一适用正式报告，且工作项无未解决阻塞返工。接受仅解除本项完成门槛，需另行执行 Task 完成。
-          </Callout>
-
-          <div className="ch-field">
-            <span className="ch-field-label">已选用的正式验收报告 ID</span>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                className="ch-input ch-input-mono"
-                value={reportId}
-                onChange={e => setReportId(e.target.value)}
-                required
-                maxLength={160}
-                placeholder="例如 verification-..."
-              />
-              <button
-                type="button"
-                className="ch-btn"
-                disabled={fetching || !reportId.trim()}
-                onClick={fetchReport}
-                title="从 Hub 读取该报告并自动填充 evidence.input_set_ref"
-              >
-                <IconSearch size={13} />
-                <span>{fetching ? "读取中…" : "读取并带入 InputSet"}</span>
-              </button>
-            </div>
-          </div>
-
-          {loadedView && (
-            <div className="ch-card-subtle" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <StatusBadge value={loadedView.report.evidence.result} />
-                <StatusBadge value={loadedView.applicability} />
-                <span className="ch-muted" style={{ fontSize: 12 }}>
-                  通过 {loadedView.report.passed_check_ids.length}/{loadedView.report.expected_check_ids.length}
-                </span>
-              </div>
-              <span className={`ch-valid-pill ${loadedView.usable ? "ok" : "bad"}`}>
-                {loadedView.usable && <IconCheck size={12} />}
-                <span>{loadedView.usable ? "当前可用" : `不可用 (${loadedView.reason_code})`}</span>
-              </span>
-            </div>
+          {queueError && <ErrorNotice code={queueError} prefix="读取合入记录失败" />}
+          {!queueError && !error && (!view || (entry && !report)) && <p className="ch-muted">正在核对合入记录和正式报告…</p>}
+          {view && !entry && (
+            <Callout tone="warn">
+              {initialReport
+                ? "这份报告没有对应本工作项当前工作区的已合入记录，请从任务概览核对合入历史。"
+                : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成验收、审查和合入。"}
+            </Callout>
           )}
-
-          <label className="ch-field">
-            <span className="ch-field-label">报告绑定 InputSet 引用 (`evidence.input_set_ref`)</span>
-            <textarea
-              className="ch-textarea ch-input-mono"
-              value={inputSetText}
-              onChange={e => setInputSetText(e.target.value)}
-              required
-              rows={7}
-              spellCheck={false}
-              placeholder='点击上方「读取并带入 InputSet」，或粘贴 kind="input_set" 的 EngineeringRef JSON'
-            />
-          </label>
+          {entry && report && loadedView && (
+            <>
+              <KeyValueGrid items={[
+                { label: "合入记录", value: <IdChip value={entry.entry_id} /> },
+                { label: "最终提交", value: <IdChip value={report.source_ref.revision} /> },
+                { label: "正式报告", value: <IdChip value={report.report_id} /> },
+                { label: "检查结果", value: <><StatusBadge value={report.evidence.result} /> {report.passed_check_ids.length}/{report.expected_check_ids.length}</> },
+                { label: "报告绑定的输入集", value: <IdChip value={report.evidence.input_set_ref.object_id} /> },
+              ]} />
+              {!loadedView.usable ? (
+                <Callout tone="warn">合入时的报告已不适用，请核对当前输入并重新验收。{loadedView.reason_code}</Callout>
+              ) : selected ? (
+                <Callout tone="success">已带入当前选用的合入报告及其输入集。接受工作项后，仍需单独确认完成任务。</Callout>
+              ) : (
+                <Callout tone="info" title="请先选用这份报告"
+                  action={<ActionButton type="button" size="sm" disabled={submitting || !!blocked} disabledReason={blocked}
+                    onClick={() => { void selectReport(); }}>选用这份报告</ActionButton>}>
+                  {view?.selected_report_id ? "这会更换任务当前选用的正式报告。" : "该报告已用于合入，尚未选为任务的正式报告。"}
+                </Callout>
+              )}
+              <JsonDrawer value={report.evidence.input_set_ref} title="查看报告绑定的输入集引用" />
+            </>
+          )}
 
           {error && <ErrorNotice code={error} prefix="工作项接受未完成" />}
         </div>

@@ -8,6 +8,7 @@ from modules.identity.actors import AuthenticatedActor
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p2.merge_queue import (
     AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry, MergeQueueView, ReviewMergeRequest,
+    TaskMergeQueueView,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body
@@ -27,6 +28,11 @@ def enqueue(request: Request, task_id: Identifier, actor: NormalActor, idempoten
 @router.get("/projects/{project_id}/merge-queue", response_model=tuple[MergeQueueEntry, ...])
 def queue(request: Request, project_id: Identifier, actor: ControlActor):
     return get_runtime(request).merges.list(actor, project_id)
+
+
+@router.get("/tasks/{task_id}/merge-queue", response_model=TaskMergeQueueView)
+def task_queue(request: Request, task_id: Identifier, actor: ControlActor):
+    return get_runtime(request).merges.for_task(actor, task_id)
 
 
 @router.get("/merge-queue/{entry_id}", response_model=MergeQueueView)

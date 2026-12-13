@@ -11,17 +11,14 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
 from modules.collaboration.records import reference_key
-from modules.delivery.commands import _candidate
 from modules.integration.candidates import _current_input
+from modules.integration.merge_options import eligible_report_ids, original_candidate, task_queue_view
 from modules.integration.merge_records import queue_head, read_attempt, read_entry, read_review, save_entry
 from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import verified_final
-from modules.projects.source_tables import project_git_sources
 from modules.sync.events import append_event
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.merge_queue import (
     MERGE_SCHEMA, AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry,
     MergeQueueView, ReviewMergeRequest,
@@ -85,32 +82,12 @@ class MergeQueueApplication:
             require_ordinary_progress(uow.connection, task_id, expected_version=request.expected_version,
                 expected_control_revision=request.expected_control_revision,
                 expected_input_validity_revision=request.expected_input_validity_revision)
-            candidate = _candidate(uow.connection, task, request.candidate_id)
-            if candidate.freeze_operation_id.startswith("merge-attempt-"):
-                raise TaskBoundaryError("merge_original_candidate_required")
-            from modules.workspaces.operations import read_workspace_operation
-            from modules.workspaces.receipts import read_workspace_registration
-
-            accepted, _ = read_workspace_operation(uow.connection, candidate.freeze_operation_id)
-            receipt = read_workspace_registration(uow.connection, accepted)
-            if receipt is None or not receipt.applicable or receipt.receipt.snapshot != candidate:
-                raise TaskBoundaryError("merge_candidate_not_fixed")
-            source_row = uow.connection.execute(select(project_git_sources).where(
-                project_git_sources.c.project_id == task["project_id"])).mappings().one()
-            source = RegisteredGitSource.model_validate(source_row["source_json"])
-            if (workspace_metadata_digest(source) != source_row["source_digest"] or source.source_prefix
-                    or source.access_mode != "read_write"
-                    or source.source_id != candidate.binding.source_id
-                    or source.source_revision != candidate.binding.source_revision
-                    or _current_input(uow.connection, task) != reference_key(task["project_id"], accepted.result.input_set_ref)
-                    or accepted.request.expected_control_revision != task["control_revision"]
-                    or accepted.request.expected_input_validity_revision != task["input_validity_revision"]):
-                raise TaskBoundaryError("merge_source_input_mismatch")
+            candidate, source, input_set = original_candidate(uow.connection, task, request.candidate_id)
             update_task(context)
             entry = MergeQueueEntry(entry_id="merge-entry-" + command.command_id, command_id=command.command_id,
                 project_id=task["project_id"], task_id=task_id, version=context.task["version"],
                 control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
-                source_input_set_ref=accepted.result.input_set_ref, source=source, candidate=candidate,
+                source_input_set_ref=input_set, source=source, candidate=candidate,
                 state="queued", attempt_id="merge-attempt-" + command.command_id, created_at=datetime.now(UTC))
             uow.connection.execute(insert(merge_queue).values(entry_id=entry.entry_id, project_id=entry.project_id,
                 task_id=task_id, state=entry.state, record_json=entry.model_dump(mode="json")))
@@ -215,9 +192,15 @@ class MergeQueueApplication:
     def query(self, actor, entry_id):
         with UnitOfWork(self.control_engine) as uow:
             entry = read_entry(uow.connection, entry_id)
-            lock_task_access(uow, actor, entry.task_id, "resource.read")
-            return MergeQueueView(entry=entry, attempt=read_attempt(uow.connection, entry.attempt_id),
-                                  review=read_review(uow.connection, entry.review_id))
+            task, _ = lock_task_access(uow, actor, entry.task_id, "resource.read")
+            attempt = read_attempt(uow.connection, entry.attempt_id)
+            return MergeQueueView(entry=entry, attempt=attempt, review=read_review(uow.connection, entry.review_id),
+                                  eligible_report_ids=eligible_report_ids(uow.connection, task, entry, attempt))
+
+    def for_task(self, actor, task_id):
+        with UnitOfWork(self.control_engine) as uow:
+            task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+            return task_queue_view(uow.connection, task)
 
     def list(self, actor, project_id):
         from modules.identity.actors import AuthoritativeResource

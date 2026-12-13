@@ -64,11 +64,12 @@ export function useHub() {
     scope.current = null;
     snapshotReady.current = false;
     void invoke("hub_unsubscribe_agent_run").catch(() => {});
+    void invoke("deployed_app_close_all").catch(() => {});
     closePreviews();
     setSnapshot(null); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
   };
   const denied = (reason: unknown) => {
-    if (reason instanceof HubError && [401, 403].includes(reason.status)) {
+    if (reason instanceof HubError && (reason.status === 401 || reason.code === "access_revoked")) {
       ++epoch.current; active.current = null; running.current = false; setRenderedGeneration(null);
       clearScope(); setBusy(false); setProjects([]); setProjectsNextCursor(null); setLoadingMoreProjects(false); setPending([]); setStackHealth(null); setConnection("revoked");
       return true;

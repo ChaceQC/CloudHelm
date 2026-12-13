@@ -44,7 +44,7 @@ export function HumanTestConclusionForm({
         ?? (choice === "skipped" && !session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试"
           : choice === "skipped" && !skipReason.trim() ? "跳过人测必须填写跳过原因"
             : summaryRequired && !summary.trim() ? "当前选项或已填详情要求填写反馈摘要"
-              : !active && choice !== "skipped" ? "仅待测试或测试中的活跃轮次可提交通过/需修改结论"
+              : !active && choice !== "skipped" ? "请先进入预览、刷新访问状态并确认开始测试"
                 : choice === "skipped" && !["preparing", "awaiting_human", "testing", "expired", "cancelled"].includes(session.state)
                   ? "当前轮次状态不支持跳过结论" : undefined);
 
@@ -79,12 +79,20 @@ export function HumanTestConclusionForm({
       <Callout tone="warn">
         提交内容会写入本机命令日志并持久化到 Hub，请勿在反馈文本中输入凭据、密钥或敏感生产数据。
       </Callout>
+      {!active && assigned && (
+        <p className="ch-muted">
+          {session.state === "expired" || session.state === "cancelled"
+            ? "本轮已经结束，不能再提交通过或需要修改。"
+            : "进入应用后，请先刷新访问状态并确认开始测试，才能提交通过或需要修改。"}
+        </p>
+      )}
 
       <div className="ch-choice-grid" role="radiogroup" aria-label="人工测试结论">
         <button
           type="button"
           role="radio"
           aria-checked={choice === "passed"}
+          disabled={!assigned || !active || !hub.can("human_test.pass")}
           className={`ch-choice-card ${choice === "passed" ? "selected pass" : ""}`}
           onClick={() => setChoice("passed")}
         >
@@ -99,6 +107,7 @@ export function HumanTestConclusionForm({
           type="button"
           role="radio"
           aria-checked={choice === "changes_requested"}
+          disabled={!assigned || !active || !hub.can("human_test.request_changes")}
           className={`ch-choice-card ${choice === "changes_requested" ? "selected changes" : ""}`}
           onClick={() => setChoice("changes_requested")}
         >
@@ -113,7 +122,7 @@ export function HumanTestConclusionForm({
           type="button"
           role="radio"
           aria-checked={choice === "skipped"}
-          disabled={!session.policy.skip_allowed}
+          disabled={!assigned || !session.policy.skip_allowed || !hub.can("human_test.skip")}
           title={!session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试" : undefined}
           className={`ch-choice-card ${choice === "skipped" ? "selected skip" : ""}`}
           onClick={() => setChoice("skipped")}

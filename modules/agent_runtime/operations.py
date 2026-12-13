@@ -26,7 +26,7 @@ from modules.workspaces.development_queries import (
     query_development_operation_in_uow, read_development_operation_record,
 )
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
-from modules.workspaces.queries import query_workspace_operation_in_uow
+from modules.workspaces.queries import query_workspace_in_uow, query_workspace_operation_in_uow
 from packages.contracts.p0.core_contracts import AcceptedReceipt
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentCommandResult
@@ -36,7 +36,7 @@ from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from .admission import current_run
 from .operation_tables import agent_operation_waits
-from .registration import enqueue_wait_continuation_in_uow
+from .registration import WORKSPACE_PREPARATION_CALL, enqueue_wait_continuation_in_uow
 from .tables import agent_runs, agent_sessions
 
 
@@ -110,6 +110,35 @@ class OperationGateway:
     def __init__(self, engine, client):
         self.engine, self.client = engine, client
 
+    def _materialize(self, uow, actor, task, request, binding, key):
+        value = MaterializeWorkspaceRequest(expected_version=task["version"],
+            expected_control_revision=request.runtime_input.expected_task_control_revision,
+            expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
+            input_set_ref=request.context.input_set_ref, expected_workspace_revision=binding.workspace_revision,
+            expected_write_generation=binding.write_generation)
+        result = accept_workspace_command_in_uow(uow, actor, task["task_id"], value,
+            idempotency_key=key, workspace_id=binding.workspace_id,
+            enqueue_operation=engineering_enqueuer(self.client, "workspace"))
+        return result.body
+
+    def prepare_workspace_in_uow(self, uow, task, run, request, binding):
+        """The admitted developer Run owns this transaction until its wait is saved."""
+        actor = actor_for_command(uow, run["source_command_id"])
+        view = query_workspace_in_uow(uow, actor, binding.workspace_id)
+        for operation_id in view.pending_operation_ids:
+            intent, _ = read_workspace_operation(uow.connection, operation_id)
+            if (intent.request.kind != "materialize" or intent.result.binding != binding
+                    or intent.request.input_set_ref != request.context.input_set_ref
+                    or intent.request.expected_control_revision != task["control_revision"]
+                    or intent.request.expected_input_validity_revision != task["input_validity_revision"]):
+                raise TaskBoundaryError("workspace_operation_pending")
+            return operation_id
+        key = "agent-tool-" + _identity(run["run_id"], WORKSPACE_PREPARATION_CALL)
+        result = self._materialize(uow, actor, task, request, binding, key)
+        if result.outcome != "accepted":
+            raise TaskBoundaryError(result.code)
+        return result.operation_id
+
     def submit_operation(self, run_id, tool_call_id, workspace_id: str):
         key = "agent-tool-" + _identity(run_id, tool_call_id)
         with UnitOfWork(self.engine) as uow:
@@ -136,15 +165,7 @@ class OperationGateway:
                 if result.outcome == "accepted":
                     read_workspace_operation(uow.connection, result.operation_id)
                 return _receipt(result)
-            value = MaterializeWorkspaceRequest(expected_version=task["version"],
-                expected_control_revision=request.runtime_input.expected_task_control_revision,
-                expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                input_set_ref=request.context.input_set_ref, expected_workspace_revision=binding.workspace_revision,
-                expected_write_generation=binding.write_generation)
-            result = accept_workspace_command_in_uow(uow, actor, task["task_id"], value,
-                idempotency_key=key, workspace_id=workspace_id,
-                enqueue_operation=engineering_enqueuer(self.client, "workspace"))
-            return _receipt(result.body)
+            return _receipt(self._materialize(uow, actor, task, request, binding, key))
 
     def query_operation(self, run_id, operation_id: str):
         with UnitOfWork(self.engine) as uow:
@@ -261,6 +282,11 @@ def load_deferred_results_in_uow(uow, run, request):
     values = {wait["tool_call_id"]: result}
     if _digest(values) != reference.digest:
         raise TaskBoundaryError("agent_deferred_results_digest_mismatch")
+    if reference.authority == "agent-workspace":
+        # There was no SDK tool call. A verified preparation starts the first prompt.
+        if not result["registration"]["applicable"]:
+            raise TaskBoundaryError("agent_result_requires_review")
+        return None
     return values
 
 

@@ -111,10 +111,6 @@ def verify_integration_snapshot(connection, task, snapshot):
 
 
 def read_integration_bytes(runtime, storage, record):
-    from modules.workspaces.git_objects import _OPERATION_SECONDS, _read_object, read_commit_files
-    from modules.workspaces.safe_paths import WorkspaceFileError
-    from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
-
     candidate = record.fixed_inputs.candidate
     with UnitOfWork(runtime.control_engine) as uow:
         task = read_task(uow.connection, record.task_id)
@@ -124,7 +120,15 @@ def read_integration_bytes(runtime, storage, record):
                 or record.input_validity_revision != task["input_validity_revision"]
                 or record.fixed_inputs.source_input_set_ref != entry.source_input_set_ref):
             raise TaskBoundaryError("integration_build_input_stale")
-    with runtime._git(storage, record.project_id) as git:
+    return read_snapshot_bytes(runtime, storage, entry, candidate)
+
+
+def read_snapshot_bytes(runtime, storage, entry, candidate):
+    from modules.workspaces.git_objects import _OPERATION_SECONDS, _read_object, read_commit_files
+    from modules.workspaces.safe_paths import WorkspaceFileError
+    from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
+
+    with runtime._git(storage, entry.project_id) as git:
         with git.integration_repository(entry.source) as metadata:
             deadline = time.monotonic() + _OPERATION_SECONDS
             _, files = read_commit_files(metadata, candidate.candidate_commit, "", deadline)

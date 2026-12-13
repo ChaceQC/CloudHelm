@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod deployed_app;
 mod journal;
 mod preview;
 mod security;
@@ -13,10 +14,16 @@ fn main() {
             bridge::hub_submit_secret, bridge::hub_pending, bridge::hub_ack,
             stream::hub_subscribe, stream::hub_subscribe_agent_run, stream::hub_unsubscribe_agent_run,
             preview::preview_open, preview::preview_close, preview::preview_close_all,
+            deployed_app::deployed_app_open, deployed_app::deployed_app_close_all,
         ])
         .build(tauri::generate_context!())
         .expect("CloudHelm desktop startup failed")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event { preview::shutdown(app); }
+            match event {
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. }
+                    if label == "main" => deployed_app::close_all(app),
+                tauri::RunEvent::Exit => preview::shutdown(app),
+                _ => {}
+            }
         });
 }

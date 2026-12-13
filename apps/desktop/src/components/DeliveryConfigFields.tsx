@@ -1,13 +1,6 @@
 import { formatBytes, shortenId } from "../lib/format";
-import type { DeliveryObject, Json } from "../types";
+import type { DeliveryObject, Json, ResourceVector } from "../types";
 import { StatusBadge } from "./Primitives";
-
-const DISK_PRESETS = [
-  { label: "512 MiB", bytes: 512 * 1024 * 1024 },
-  { label: "1 GiB", bytes: 1024 * 1024 * 1024 },
-  { label: "2 GiB", bytes: 2 * 1024 * 1024 * 1024 },
-  { label: "4 GiB", bytes: 4 * 1024 * 1024 * 1024 },
-];
 
 export type ParamSlotSpec = {
   service: string;
@@ -52,18 +45,9 @@ export function DeliveryConfigFields({
   setParamValues,
   secretValues,
   setSecretValues,
-  extraParamsText,
-  setExtraParamsText,
-  extraSecretsText,
-  setExtraSecretsText,
-  memoryMib,
-  setMemoryMib,
-  cpuMillicores,
-  setCpuMillicores,
-  diskBytes,
-  setDiskBytes,
-  pids,
-  setPids,
+  capacity,
+  current,
+  refresh,
 }: {
   environments: DeliveryObject[];
   releases: DeliveryObject[];
@@ -83,18 +67,9 @@ export function DeliveryConfigFields({
   setParamValues: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   secretValues: Record<string, string>;
   setSecretValues: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  extraParamsText: string;
-  setExtraParamsText: (v: string) => void;
-  extraSecretsText: string;
-  setExtraSecretsText: (v: string) => void;
-  memoryMib: string;
-  setMemoryMib: (v: string) => void;
-  cpuMillicores: string;
-  setCpuMillicores: (v: string) => void;
-  diskBytes: string;
-  setDiskBytes: (v: string) => void;
-  pids: string;
-  setPids: (v: string) => void;
+  capacity?: ResourceVector;
+  current: boolean;
+  refresh: () => void;
 }) {
   return (
     <>
@@ -113,7 +88,7 @@ export function DeliveryConfigFields({
         <label className="ch-field">
           <span className="ch-field-label">依据 Release (`release_id`)</span>
           <select className="ch-select ch-input-mono" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
-            {releases.length === 0 && <option value="">请先创建 Release</option>}
+            <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
             {releases.map(rel => (
               <option key={rel.object_id} value={rel.object_id}>{shortenId(rel.object_id, 16, 6)}</option>
             ))}
@@ -136,9 +111,18 @@ export function DeliveryConfigFields({
         <div className="ch-card-subtle" style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
           <span>目标观察：<StatusBadge value={String(envDetail.observation_status ?? "missing")} /></span>
           <span>当前配置修订：r{String(envDetail.config_revision ?? 0)}</span>
-          <span>可用 Secret 引用：{availableSecretRefs.length} 项</span>
+          <span>可用密钥引用 {availableSecretRefs.length} 项</span>
         </div>
       )}
+
+      <div className="ch-card-subtle">
+        <div className="ch-btn-group">
+          <strong>目标节点的资源上限</strong>
+          <button className="ch-btn ch-btn-sm" type="button" onClick={refresh}>刷新节点状态</button>
+        </div>
+        {capacity && <span>内存 {capacity.memory_mib} MiB · CPU {capacity.cpu_millicores / 1000} 核 · 磁盘 {formatBytes(capacity.disk_bytes)} · PID {capacity.pids}</span>}
+        <span className="ch-field-hint">{current ? "已按当前节点登记的上限填写资源申请。" : "等待绑定的执行器上报当前状态。请检查节点回连，再刷新。"}</span>
+      </div>
 
       {Object.keys(paramContract).length > 0 && (
         <div className="ch-card-subtle">
@@ -200,84 +184,22 @@ export function DeliveryConfigFields({
 
       {Object.keys(secretContract).length > 0 && (
         <div className="ch-card-subtle">
-          <span className="ch-field-label">Release 声明的 Secret 引用槽位（仅填 `secret://name@vN`）</span>
+          <span className="ch-field-label">选择目标节点已登记的密钥版本</span>
           {Object.entries(secretContract).map(([slotName, slot]) => (
             <div className="ch-field" key={slotName}>
               <span className="ch-field-label">
                 <span className="ch-mono">{slotName}</span>
                 <span className="ch-muted" style={{ fontSize: 11 }}>{slot.service} · {slot.target}</span>
               </span>
-              <input
-                className="ch-input ch-input-mono"
-                value={secretValues[slotName] ?? ""}
-                onChange={e => setSecretValues(p => ({ ...p, [slotName]: e.target.value }))}
-                required
-                placeholder="secret://path@v1"
-              />
-              {availableSecretRefs.length > 0 && (
-                <div className="ch-preset-row">
-                  {availableSecretRefs.map(ref => (
-                    <button
-                      key={ref}
-                      type="button"
-                      className={`ch-preset-btn ch-mono ${secretValues[slotName] === ref ? "active" : ""}`}
-                      onClick={() => setSecretValues(p => ({ ...p, [slotName]: ref }))}
-                    >
-                      {ref}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <select className="ch-select ch-input-mono" value={secretValues[slotName] ?? ""}
+                onChange={e => setSecretValues(p => ({ ...p, [slotName]: e.target.value }))} required>
+                <option value="">{availableSecretRefs.length ? "选择对应的版本化引用" : "节点尚未上报可用引用"}</option>
+                {availableSecretRefs.map(ref => <option key={ref} value={ref}>{ref}</option>)}
+              </select>
             </div>
           ))}
         </div>
       )}
-
-      {Object.keys(paramContract).length === 0 && Object.keys(secretContract).length === 0 && (
-        <div className="ch-form-row">
-          <label className="ch-field">
-            <span className="ch-field-label">运行参数 (`parameters` JSON)</span>
-            <textarea className="ch-textarea ch-input-mono" rows={3} spellCheck={false} value={extraParamsText} onChange={e => setExtraParamsText(e.target.value)} />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">Secret 引用 (`secret_refs` JSON)</span>
-            <textarea className="ch-textarea ch-input-mono" rows={3} spellCheck={false} value={extraSecretsText} onChange={e => setExtraSecretsText(e.target.value)} />
-          </label>
-        </div>
-      )}
-
-      <div className="ch-card-subtle">
-        <span className="ch-field-label">目标资源配额 (`resources`)</span>
-        <div className="ch-form-row">
-          <label className="ch-field">
-            <span className="ch-field-label">内存 (MiB)</span>
-            <input className="ch-input ch-input-mono" type="number" min={1} value={memoryMib} onChange={e => setMemoryMib(e.target.value)} required />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">CPU (millicores)</span>
-            <input className="ch-input ch-input-mono" type="number" min={1} value={cpuMillicores} onChange={e => setCpuMillicores(e.target.value)} required />
-          </label>
-        </div>
-        <div className="ch-form-row">
-          <div className="ch-field">
-            <div className="ch-field-label">
-              <span>磁盘配额（字节 · {formatBytes(Number(diskBytes))}）</span>
-              <div className="ch-preset-row">
-                {DISK_PRESETS.map(p => (
-                  <button key={p.label} type="button" className={`ch-preset-btn ${diskBytes === String(p.bytes) ? "active" : ""}`} onClick={() => setDiskBytes(String(p.bytes))}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <input className="ch-input ch-input-mono" type="number" min={1} value={diskBytes} onChange={e => setDiskBytes(e.target.value)} required />
-          </div>
-          <label className="ch-field">
-            <span className="ch-field-label">PIDs 上限</span>
-            <input className="ch-input ch-input-mono" type="number" min={1} value={pids} onChange={e => setPids(e.target.value)} required />
-          </label>
-        </div>
-      </div>
     </>
   );
 }

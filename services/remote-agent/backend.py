@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
@@ -14,10 +15,22 @@ from modules.delivery.deployment_planning import STEP_KINDS, plan_steps
 from modules.delivery.release_recipe import archive_runtime, delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
+from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemotePlan
-from . import archive_receipts, archives, containers, observations
+from . import archive_receipts, archives, containers, observations, step_receipts
 from .channel import read_private
 from .ledger import RemoteError, private_directory
+
+
+def _application_url(value):
+    try:
+        url = make_url(value)
+    except (ArgumentError, ValueError):
+        raise RemoteError("remote_database_secret_scope_invalid") from None
+    if (url.drivername != "postgresql+psycopg" or url.host != "postgres" or url.username != "reference_app"
+            or url.database != "reference_notes" or url.port not in (None, 5432) or not url.password or url.query):
+        raise RemoteError("remote_database_secret_scope_invalid")
+    return url
 
 
 class Backend:
@@ -30,6 +43,8 @@ class Backend:
         self.current = None
         self.revision = None
         self.last_state = None
+        # 仅常驻 Remote Agent 接管目标机回环端口。开发 Runner 复用执行配方。
+        self.loopback = None
 
     def validate(self, deployment):
         plan = deployment.plan
@@ -44,8 +59,14 @@ class Backend:
             raise RemoteError(error.code) from None
         if steps != plan.steps or inputs != plan.step_inputs:
             raise RemoteError("remote_step_recipe_mismatch")
+        if self.loopback:
+            self.loopback.require_owner(plan.binding)
+        if self.current is None or self.current.operation_id != deployment.operation_id:
+            self.last_state = None
         self.current = deployment
         self.check_current(deployment)
+        # Reject a mismatched slot or a pending rotation before accepting work and transferring archives.
+        self._check_database_inputs(deployment)
 
     def check_local_gate(self):
         if (self.ledger.directory / "maintenance").exists():
@@ -64,13 +85,27 @@ class Backend:
             raise RemoteError("remote_actual_state_drift")
 
     def available_secret_refs(self):
-        return tuple(sorted(reference for reference, path in self.secret_files.items() if Path(path).is_file()))
+        available = []
+        for reference, path in self.secret_files.items():
+            try:
+                value = read_private(path).decode("utf-8").strip()
+                if reference == REFERENCE_DATABASE_REFS["DATABASE_URL"]:
+                    _application_url(value)
+                if value:
+                    available.append(reference)
+            except (RemoteError, OSError, UnicodeError):
+                continue
+        return tuple(sorted(available))
 
     def observe_binding(self, binding):
         row = self.ledger.db.execute("SELECT id,status,payload FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
+        if self.loopback and self.loopback.binding == binding and (row is None or row["status"] != "succeeded"):
+            self.loopback.close()
         if row is not None:
             deployment = RemotePlan.model_validate_json(row["payload"])
+            if deployment.plan.binding != binding or deployment.operation_id != row["id"]:
+                raise RemoteError("remote_original_operation_binding_invalid")
             if row["status"] == "closed_retained":
                 baseline = self.ledger.db.execute("SELECT value FROM environments WHERE binding=?", (binding.binding_id,)).fetchone()
                 if baseline is None:
@@ -82,6 +117,19 @@ class Backend:
             state = self.observe(deployment)
             unresolved = self.ledger.db.execute("SELECT 1 FROM steps WHERE operation=? AND status='unknown' LIMIT 1",
                 (deployment.operation_id,)).fetchone()
+            if self.loopback and row["status"] == "succeeded":
+                if (not unresolved and not state.unregistered_resources
+                        and state.environment_revision == deployment.plan.expected_state.environment_revision + 1
+                        and all(service.state == "running" for service in state.services.values())):
+                    try:
+                        if self.loopback.binding is None:
+                            self.resources.verify(deployment.plan.configuration.resources)
+                        self.loopback.verify(self.docker, deployment)
+                        return state
+                    except RemoteError:
+                        state = state.model_copy(update={"unregistered_resources": ("frontend-unreachable",)})
+                if self.loopback.binding == binding:
+                    self.loopback.close()
             return state if unresolved is None else state.model_copy(update={"unregistered_resources": ("unresolved-execution",)})
         from urllib.parse import quote
 
@@ -103,21 +151,51 @@ class Backend:
     def observe(self, deployment):
         return observations.observe(self.docker, self.ledger, deployment, self._environment)
 
-    def execute(self, deployment, step, revision):
+    def execute(self, deployment, step, revision, *, grant_id=None):
         self.revision = revision
         self.last_state = None
         dispatch = {"artifact_prepare": self._artifacts, "runtime_input_check": self._inputs,
             "database_migrate": self._migrate, "service_update": self._services, "health_verify": self._health}
         result = dispatch[step.kind](deployment, step)
-        self.last_state = self.observe(deployment)
-        return result
+        if grant_id and step.kind in {"runtime_input_check", "health_verify"} and result["status"] == "succeeded":
+            step_receipts.record_completed(self.directory / deployment.operation_id, deployment, step, grant_id, result)
+        return self._observed_result(deployment, step, result)
 
     def query(self, deployment, step):
+        self.last_state = None
         if step.kind == "artifact_prepare":
             return archive_receipts.query_completed(self.docker, deployment, self.directory / deployment.operation_id)
         if step.kind == "database_migrate":
             return self._migration_process(deployment, step, query_only=True)
-        return {"status": "unknown"}
+        intent = self.ledger.step(deployment.operation_id, step.step_id)
+        if intent is None or intent["digest"] != step.input_digest:
+            return {"status": "unknown"}
+        if step.kind == "service_update":
+            # 两个新容器的归属、镜像与配置由 observe 逐项核对，不能仅凭启动意图判定。
+            outcome = {"status": "succeeded"}
+        elif step.kind in {"runtime_input_check", "health_verify"}:
+            outcome = step_receipts.query_completed(self.directory / deployment.operation_id,
+                deployment, step, intent["grant_id"])
+            if outcome is None:
+                return {"status": "unknown"}
+        else:
+            return {"status": "unknown"}
+        return self._observed_result(deployment, step, outcome)
+
+    def _observed_result(self, deployment, step, outcome):
+        plan = deployment.plan
+        self.last_state = state = self.observe(deployment)
+        if step.kind == "runtime_input_check":
+            return outcome if state == plan.expected_state else {"status": "unknown"}
+        if step.kind in {"service_update", "health_verify"} and (
+                state.unregistered_resources or state.environment_revision != plan.expected_state.environment_revision + 1
+                or state.release_id != plan.release_id
+                or state.config_revision_id != plan.configuration.configuration.config_revision_id
+                or state.database_revision != plan.step_inputs["health_verify"]["database_revision"]
+                or set(state.services) != set(plan.normalized_spec.services)
+                or any(service.state != "running" for service in state.services.values())):
+            return {"status": "unknown"}
+        return outcome
 
     def _artifacts(self, deployment, step):
         work_deadline = time.monotonic() + step.max_runtime_seconds
@@ -139,18 +217,22 @@ class Backend:
             resources=self.resources, work_deadline=work_deadline, previous_completion=previous_completion)
         return {"status": "succeeded", "archives": facts}
 
-    def _inputs(self, deployment, step):
-        backend = self._environment(deployment, "backend")
-        url = make_url(backend["DATABASE_URL"])
-        if (url.host != "postgres" or url.username != "reference_app" or url.database != "reference_notes"
-                or url.port not in (None, 5432) or url.password is None):
+    def _check_database_inputs(self, deployment):
+        refs = deployment.plan.configuration.configuration.secret_refs
+        if refs["POSTGRES_PASSWORD"] == refs["DATABASE_URL"]:
             raise RemoteError("remote_database_secret_scope_invalid")
-        self._environment(deployment, "postgres")
+        _application_url(self._environment(deployment, "backend")["DATABASE_URL"])
+        owner = self._environment(deployment, "postgres")
+        if not owner["POSTGRES_PASSWORD"]:
+            raise RemoteError("remote_database_secret_scope_invalid")
         if deployment.plan.expected_state.services.get("postgres") is not None:
             actual = self.docker.inspect(deployment.plan.binding.namespace + "-postgres")
             environment = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
-            if any(environment.get(key) != value for key, value in self._environment(deployment, "postgres").items()):
+            if any(environment.get(key) != value for key, value in owner.items()):
                 raise RemoteError("remote_database_secret_rotation_requires_plan")
+
+    def _inputs(self, deployment, step):
+        self._check_database_inputs(deployment)
         return {"status": "succeeded", "configuration_digest": delivery_digest(deployment.plan.configuration)}
 
     def _migrate(self, deployment, step):
@@ -169,7 +251,7 @@ class Backend:
 
         plan = deployment.plan
         chain = deployment.manifest.definition.deployment_migrations()
-        application_url = make_url(self._environment(deployment, "backend")["DATABASE_URL"])
+        application_url = _application_url(self._environment(deployment, "backend")["DATABASE_URL"])
         owner = self._environment(deployment, "postgres")
         url = application_url.set(username="reference_owner", password=owner["POSTGRES_PASSWORD"])
         request = {"operation_id": deployment.operation_id, "input_digest": step.input_digest,
@@ -195,6 +277,8 @@ class Backend:
             "database_input_digest": fact["input_digest"], "database_postchecks": fact["postchecks"]}
 
     def _services(self, deployment, step):
+        if self.loopback:
+            self.loopback.close()
         for role in ("backend", "frontend"):
             self.check_local_gate()
             name = deployment.plan.binding.namespace + "-" + role
@@ -211,8 +295,9 @@ class Backend:
             try:
                 self._probe(deployment)
                 break
-            except RemoteError:
-                if time.monotonic() >= startup_deadline:
+            except RemoteError as error:
+                if (str(error) in {"remote_network_ownership_conflict", "remote_actual_state_drift"}
+                        or time.monotonic() >= startup_deadline):
                     raise
                 time.sleep(1)
         started, deadline, samples = datetime.now(UTC), time.monotonic() + 30, 0
@@ -231,11 +316,14 @@ class Backend:
             actual = self.docker.inspect(namespace + "-" + role)
             if not actual["State"]["Running"]:
                 raise RemoteError("remote_health_failed")
-        for probe in deployment.plan.step_inputs["health_verify"]["http_probes"]:
+        probes = deployment.plan.step_inputs["health_verify"]["http_probes"]
+        for probe in probes:
             if probe["service"] == "backend":
                 code = "import sys, urllib.request; assert urllib.request.urlopen(sys.argv[1], timeout=2).status == int(sys.argv[2])"
                 self.docker.command("exec", namespace + "-backend", "python", "-c", code,
                     "http://127.0.0.1:8000" + probe["path"], str(probe["expected_status"]))
-            else:
+            elif not self.loopback:
                 self.docker.command("exec", namespace + "-frontend", "wget", "-q", "-O", "/dev/null",
                     "http://127.0.0.1" + probe["path"])
+        if self.loopback:
+            self.loopback.verify(self.docker, deployment, probes=probes)

@@ -15,6 +15,11 @@ def labels(deployment, revision):
         "cloudhelm.environment_revision": str(revision)}
 
 
+def port_bindings(spec):
+    return {f"{item.target}/tcp": [{"HostIp": item.host_ip, "HostPort": str(item.published)}]
+            for item in spec.ports}
+
+
 def inventory(docker, deployment):
     filters = quote(json.dumps({"label": ["cloudhelm.namespace=" + deployment.plan.binding.namespace]}))
     return docker.api("GET", "/containers/json?all=1&filters=" + filters)
@@ -42,7 +47,7 @@ def prepare_storage(docker, deployment, revision, authorize_network):
 def create_service(docker, resources, deployment, role, environment, revision):
     plan, namespace = deployment.plan, deployment.plan.binding.namespace
     spec = plan.normalized_spec.services[role]
-    ports = {f"{item.target}/tcp": [{"HostIp": item.host_ip, "HostPort": str(item.published)}] for item in spec.ports}
+    ports = port_bindings(spec)
     payload = {"Image": plan.step_inputs["service_update"]["local_tags"][role],
         "Env": [key + "=" + value for key, value in environment.items()],
         "Labels": labels(deployment, revision), "ExposedPorts": {key: {} for key in ports},

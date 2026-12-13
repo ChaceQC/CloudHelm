@@ -86,3 +86,10 @@ class MergeQueueView(Contract):
     entry: MergeQueueEntry
     attempt: IntegrationAttempt | None = None
     review: IntegrationReview | None = None
+    eligible_report_ids: tuple[Identifier, ...] = Field(default=(), max_length=128)
+
+
+class TaskMergeQueueView(Contract):
+    entries: tuple[MergeQueueEntry, ...] = Field(max_length=128)
+    candidates: tuple[CandidateSnapshot, ...] = Field(max_length=128)
+    selected_report_id: Identifier | None = None

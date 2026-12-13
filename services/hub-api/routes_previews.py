@@ -8,7 +8,9 @@ from fastapi.responses import JSONResponse
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
+from modules.collaboration.records import read_registered_reference
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration.candidates import _read
@@ -17,12 +19,13 @@ from modules.integration.validity import selected_verification
 from modules.workspaces.preview_access import _environment
 from modules.workspaces.preview_profiles import fixed_preview_inputs
 from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.task_facts import HumanPolicyMetadata
 from packages.contracts.p2.human_tests import (
     HumanTestCommandResult, HumanTestConclusionRequest, HumanTestSession, HumanTestSessionGuard, StartHumanTestRequest,
 )
 from packages.contracts.p2.preview_environments import (
     AttachDevelopmentPreviewRequest, HumanTestOption, HumanTestOptions, PreviewEnvironmentResult,
-    PreviewEnvironmentControlRequest, PreviewEnvironmentView, StartCandidatePreviewRequest,
+    PreviewEnvironmentControlRequest, PreviewEnvironmentView, PreviewRevocationResult, StartCandidatePreviewRequest,
 )
 from packages.contracts.p2.previews import PreviewAccessRequest, PreviewAuthorizationRecord
 from .auth import control_actor, get_runtime, normal_actor
@@ -54,7 +57,7 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
             tester_id = actor.principal.subject_id
         selected = selected_verification(uow.connection, task)
         if selected is None or not selected.usable:
-            return HumanTestOptions(tester_id=tester_id)
+            return HumanTestOptions(tester_id=tester_id, unavailable_reason="human_test_verification_required")
         try:
             require_merged_report(uow.connection, task, selected)
             candidate = _read(uow.connection, task, selected.report.candidate_id)
@@ -65,10 +68,16 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
                                   "integration_final_evidence_required", "verification_not_applicable",
                                   "preview_profile_not_supported"}:
                 raise
-            return HumanTestOptions(tester_id=tester_id)
-        option = HumanTestOption(candidate_id=candidate.candidate_id, label=candidate.candidate_id,
+            return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+        declaration = read_declaration(uow.connection, task)
+        policy = read_registered_reference(uow.connection, task["project_id"], declaration.human_test_policy_ref)
+        if not isinstance(policy.metadata, HumanPolicyMetadata):
+            raise TaskBoundaryError("human_test_policy_invalid")
+        blocker = runtime.preview_environments.start_blocker(uow)
+        option = HumanTestOption(candidate_id=candidate.candidate_id, label=selected.report.source_ref.revision,
                                 test_config_ref=config, dataset_ref=dataset)
-        return HumanTestOptions(candidates=(option,), tester_id=tester_id)
+        return HumanTestOptions(candidates=(option,), tester_id=tester_id, unavailable_reason=blocker,
+                                skip_allowed=policy.metadata.skip_allowed)
 
 
 @router.post("/tasks/{task_id}/human-tests", response_model=HumanTestCommandResult, status_code=202)
@@ -158,6 +167,6 @@ def preview_authorization(request: Request, authorization_id: Identifier, actor:
     return get_runtime(request).previews.query(actor, authorization_id)
 
 
-@router.post("/preview-authorizations/{authorization_id}/revoke", response_model=PreviewAuthorizationRecord)
+@router.post("/preview-authorizations/{authorization_id}/revoke", response_model=PreviewRevocationResult)
 def revoke(request: Request, authorization_id: Identifier, actor: Normal, idempotency_key: Key):
     return get_runtime(request).previews.revoke(actor, authorization_id, idempotency_key)

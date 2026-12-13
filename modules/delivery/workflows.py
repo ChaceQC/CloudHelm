@@ -8,6 +8,7 @@ from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispat
 from packages.contracts.p1.resource_protocol import canonical_digest
 
 _execute = None
+_check = None
 
 
 def build_recovery_dispatch(record: BuildRunRecord, runner_id: str) -> EngineeringWorkflowDispatch:
@@ -41,8 +42,20 @@ def build(operation_id: str, recovery_runner_id: str | None = None):
             else _build_step(operation_id, recovery_runner_id))
 
 
-def register_build_workflows(execute):
-    global _execute
+@DBOS.step(name="delivery.run_release_check.v1", retries_allowed=False)
+def _check_step(command_id: str):
+    return _check(command_id)
+
+
+@DBOS.workflow(name="delivery.release_check.v1", serialization_type=WorkflowSerializationFormat.PORTABLE,
+               max_recovery_attempts=3)
+def release_check(command_id: str):
+    return _check_step(command_id)
+
+
+def register_build_workflows(execute, check):
+    global _execute, _check
     if not callable(execute):
         raise TypeError("build_executor_required")
     _execute = execute
+    _check = check

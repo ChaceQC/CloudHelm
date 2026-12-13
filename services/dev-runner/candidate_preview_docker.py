@@ -32,9 +32,10 @@ class CandidatePreviewDocker:
     def __init__(self, operation_id, binding_digest, group, directory, artifacts):
         self.operation_id, self.binding_digest, self.group = operation_id, binding_digest, group
         self.directory, self.artifacts = directory, artifacts
-        self.name = "candidate-preview-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32]
+        kind = operation_id.rsplit("-", 1)[0]
+        self.name = kind + "-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32]
         self.labels = {"cloudhelm.method": METHOD, "cloudhelm.operation_id": operation_id,
-                       "cloudhelm.scope": "p2-fixed-candidate-preview", "cloudhelm.input_binding": binding_digest}
+                       "cloudhelm.scope": "p2-fixed-" + kind, "cloudhelm.input_binding": binding_digest}
         self.network_id = None
         self.containers = {}
 

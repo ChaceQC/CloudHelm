@@ -7,6 +7,8 @@ from starlette.responses import JSONResponse, Response
 
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
+from modules.integration.product_checks import query_checks, start_check
+from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
 from modules.workspaces.queries import WorkspaceOperationView
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.build_records import BuildView
@@ -185,6 +187,23 @@ def request_build(request: Request, task_id: Identifier, actor: NormalActor, ide
 @router.get("/tasks/{task_id}/builds/{operation_id}", response_model=BuildView)
 def build_status(request: Request, task_id: Identifier, operation_id: Identifier, actor: ControlActor):
     return get_runtime(request).builds.query(actor, task_id, operation_id)
+
+
+@router.post("/tasks/{task_id}/final-verifications", response_model=ProductCheck, status_code=202)
+def final_check(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                body: FinalCheckRequest = Depends(strict_body(FinalCheckRequest))):
+    return start_check(get_runtime(request), actor, task_id, body, idempotency_key)
+
+
+@router.post("/tasks/{task_id}/release-validations", response_model=ProductCheck, status_code=202)
+def release_check(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                  body: ReleaseCheckRequest = Depends(strict_body(ReleaseCheckRequest))):
+    return start_check(get_runtime(request), actor, task_id, body, idempotency_key)
+
+
+@router.get("/tasks/{task_id}/checks/{subject_id}", response_model=CheckStatus)
+def check_status(request: Request, task_id: Identifier, subject_id: Identifier, actor: ControlActor):
+    return query_checks(get_runtime(request), actor, task_id, subject_id)
 
 
 @router.post("/tasks/{task_id}/candidates", response_model=FixCandidateCommandResult, status_code=201,

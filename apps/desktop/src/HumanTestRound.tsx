@@ -30,6 +30,13 @@ const revocationStates: Record<string, string> = {
   timed_out: "待确认 · 已超时",
 };
 
+const accessHints = {
+  pending_redemption: "请在隔离窗口完成身份验证，然后刷新访问状态。",
+  redeemed: "已完成身份验证。请在隔离窗口点击「进入应用预览」。若窗口已关闭，请先撤销本次访问，再重新打开。",
+  expired: "本次访问已过期，请先撤销原授权，等代理确认断开后再重新打开。",
+  revoking: "已请求撤销。请刷新环境，等代理确认断开后再重新打开。",
+};
+
 const sessionPath = (id: string) => `/api/human-tests/${encodeURIComponent(id)}`;
 const taskGuard = (task: Task) => ({
   expected_version: task.version,
@@ -70,11 +77,6 @@ export function HumanTestRound({
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
-  useEffect(() => {
-    setEnvironment(null); setEnvironmentError(""); setLoading(false); setOpening(false);
-    return () => { ++query.current; };
-  }, [scope]);
-
   const loadEnvironment = () => {
     if (!environmentId) return;
     const req = ++query.current;
@@ -96,6 +98,12 @@ export function HumanTestRound({
     });
   };
 
+  useEffect(() => {
+    setEnvironment(null); setEnvironmentError(""); setLoading(false); setOpening(false);
+    if (hub.connection === "live") loadEnvironment();
+    return () => { ++query.current; };
+  }, [scope, hub.connection]);
+
   const assigned = hub.identity?.user_id === session.tester.subject_id;
   const current = latest && fresh && hub.writable && task.version >= session.task_version;
   const active = session.state === "awaiting_human" || session.state === "testing";
@@ -114,6 +122,11 @@ export function HumanTestRound({
     : !fresh ? "人测列表尚未刷新到当前快照版本"
       : !assigned ? "仅指定测试者可执行此操作"
         : hub.whyCannot("human_test.enter");
+  const authorized = environment?.state === "ready" && !environment.reason
+    && environment.my_access === "redeemed" && !environmentError;
+  const authorizationId = environment?.my_authorization_id;
+  const canOpen = environment?.state === "ready" && !environment.reason && !authorizationId
+    && environment.client_route === "tauri_windows_webview2";
 
   const revocations = environment?.revocation_status ? environment.revocation_status.split(",").filter(Boolean) : [];
   const proxiesClosed = revocations.length > 0 && revocations.every(v => v === "effective" || v === "effective_late");
@@ -172,30 +185,22 @@ export function HumanTestRound({
         />
 
         {!assigned && (
-          <Callout tone="info">当前登录账户并非本轮指定测试者，仅支持只读查看，不能记录活动、续期或提交人工结论。</Callout>
+          <Callout tone="info">仅指定测试者可以打开预览、记录活动、续期或提交结论。</Callout>
         )}
 
         <div className="ch-btn-group">
           <ActionButton
             size="sm"
-            disabled={!canEnter || session.state !== "preparing"}
-            disabledReason={enterReason ?? (session.state !== "preparing" ? "仅准备中状态可确认就绪" : undefined)}
-            onClick={() => { void hub.command(`${route}/ready`, guard); }}
-          >
-            确认环境就绪
-          </ActionButton>
-          <ActionButton
-            size="sm"
-            disabled={!canEnter || !active}
-            disabledReason={enterReason ?? (!active ? "仅待测试或测试中状态可记录活动" : undefined)}
+            disabled={!canEnter || !active || !authorized}
+            disabledReason={enterReason ?? (!active ? "请先开始本轮测试" : !authorized ? "请先核对预览访问状态" : undefined)}
             onClick={() => { void hub.command(`${route}/activity`, guard); }}
           >
             记录实际人类活动
           </ActionButton>
           <ActionButton
             size="sm"
-            disabled={!canEnter || !active || !!session.renewed_at}
-            disabledReason={enterReason ?? (session.renewed_at ? "本轮已使用过续期机会" : !active ? "仅活跃测试状态可申请续期" : undefined)}
+            disabled={!canEnter || !active || !authorized || !!session.renewed_at}
+            disabledReason={enterReason ?? (session.renewed_at ? "本轮已使用过续期机会" : !active ? "请先开始本轮测试" : !authorized ? "请先核对预览访问状态" : undefined)}
             onClick={() => { void hub.command(`${route}/renew`, guard); }}
           >
             申请一次续期
@@ -225,11 +230,11 @@ export function HumanTestRound({
       </div>
 
       {/* Layer 2: Environment & Revocation Checklist */}
-      <div className="ch-card">
+      {environmentId ? <div className="ch-card">
         <div className="ch-section-head">
           <div>
-            <h4 className="ch-section-title">预览环境与访问撤销核对</h4>
-            <span className="ch-muted">代理断开证据仅覆盖已请求撤销的授权；本机收窗与分区删除另显示在顶部工作台提示中。</span>
+            <h4 className="ch-section-title">隔离预览与访问状态</h4>
+            <span className="ch-muted">本机窗口关闭和临时目录清理结果显示在顶部。代理断开情况需单独核对。</span>
           </div>
           <div className="ch-btn-group">
             <ActionButton
@@ -239,9 +244,9 @@ export function HumanTestRound({
               onClick={loadEnvironment}
             >
               <IconRefresh size={12} />
-              <span>{loading ? "查询中…" : "查询实际环境与撤销状态"}</span>
+              <span>{loading ? "查询中…" : "刷新环境与访问状态"}</span>
             </ActionButton>
-            {previewRound && environmentId && environment?.client_route === "tauri_windows_webview2" && environment.state === "ready" && (
+            {previewRound && canOpen && (
               <ActionButton
                 size="sm"
                 variant="primary"
@@ -262,14 +267,40 @@ export function HumanTestRound({
                 <span>{opening ? "正在打开预览…" : "打开隔离预览"}</span>
               </ActionButton>
             )}
+            {previewRound && session.state === "preparing" && authorized && (
+              <ActionButton size="sm" variant="primary" disabled={!canEnter || loading}
+                disabledReason={enterReason} onClick={() => { void hub.command(`${route}/ready`, guard); }}>
+                确认已进入，开始测试
+              </ActionButton>
+            )}
+            {previewRound && authorizationId && environment?.my_access !== "revoking" && (
+              <ActionButton size="sm" disabled={!current || !assigned || loading}
+                onClick={() => {
+                  void hub.command(`/api/preview-authorizations/${encodeURIComponent(authorizationId)}/revoke`, {})
+                    .then(result => {
+                      if (result.ok && scopeRef.current === scope) hub.closePreviews();
+                    });
+                }}>
+                撤销本次访问
+              </ActionButton>
+            )}
           </div>
         </div>
 
-        {environmentError && <ErrorNotice code={environmentError} prefix="环境查询失败" />}
+        {environmentError && <ErrorNotice code={environmentError} prefix="预览操作失败" />}
+        {previewRound && assigned && environment?.state === "ready" && (
+          <Callout tone={environment.reason ? "warn" : "info"}>
+            {environment.reason ? "预览入口当前不可用，请核对下方原因。"
+              : environment.my_access ? accessHints[environment.my_access]
+                : canOpen ? "打开隔离预览，在新窗口验证身份并进入应用。然后返回此处刷新访问状态。"
+                  : "当前安装未启用 Windows 独立预览窗口。请使用已登记的客户端访问下方管理地址。"}
+            {session.state === "preparing" && authorized && " 确认开始后，本轮测试将在 4 小时后到期。"}
+          </Callout>
+        )}
 
         {!environment ? (
           <Callout tone="info">
-            实际运行修订和访问撤销确认尚未取得；请点击右上角显式查询，切勿由 Session 状态推断环境或撤销已完成。
+            {loading ? "正在核对本轮实际运行环境…" : "请刷新环境，核对实际运行版本和访问撤销状态。"}
           </Callout>
         ) : (
           <>
@@ -296,7 +327,7 @@ export function HumanTestRound({
               </div>
               <div className="ch-check-row">
                 <span className="ch-muted">撤销请求事实</span>
-                <StatusBadge value={revocations.length > 0 ? "accepted" : "pending"} label={revocations.length > 0 ? "已请求撤销" : "尚未取得请求事实"} />
+                <StatusBadge value={revocations.length > 0 ? "accepted" : "pending"} label={revocations.length > 0 ? "已请求撤销" : "暂无撤销记录"} />
               </div>
               <div className="ch-check-row">
                 <span className="ch-muted">全部相关代理断开确认</span>
@@ -330,7 +361,9 @@ export function HumanTestRound({
             )}
           </>
         )}
-      </div>
+      </div> : controllable && (
+        <Callout tone="warn">本轮未部署应用。若策略允许，可填写跳过原因并提交。也可取消本轮，待预览可用后重新开启。</Callout>
+      )}
 
       {/* Layer 3: Collapsible Fixed Input Baseline */}
       <details className="ch-disclosure">
@@ -376,10 +409,10 @@ export function HumanTestRound({
             ]}
           />
         </div>
-      ) : latest && (
+      ) : latest && assigned && (controllable || session.policy.skip_allowed) && (
         <HumanTestConclusionForm
           hub={hub} route={route} guard={guard} session={session}
-          current={current} assigned={assigned} active={active}
+          current={current} assigned={assigned} active={active && authorized}
         />
       )}
 

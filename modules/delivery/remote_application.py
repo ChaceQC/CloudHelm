@@ -1,6 +1,7 @@
 """Hub-side authenticated exchange; the Remote Agent alone chooses the next step."""
 
 from contextlib import contextmanager
+from itertools import count
 
 from sqlalchemy import BigInteger, DateTime, and_, func, or_, select, update
 
@@ -9,7 +10,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import (
     accept_remote_closeout, operation_closed, original_remote_operation, require_open_operation,
 )
-from modules.delivery.deployment_control import approved_preflight
+from modules.delivery.deployment_control import approved_preflight, check_approval_current
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
@@ -42,6 +43,7 @@ class RemoteApplication:
         self.engine = engine
         self.clock = clock if clock is not None else PermitClock()
         self.artifact_store = artifact_store
+        self._reconciliation_turn = count()
 
     def bindings(self, token, request):
         from packages.contracts.p1.delivery_records import EnvironmentBinding
@@ -117,7 +119,7 @@ class RemoteApplication:
                 # Retain a deadline or policy diagnostic without counting stale approvals as live work.
                 rows = uow.connection.execute(candidates.where(unstarted, ~live).order_by(
                     approvals.created_at.desc(), approvals.plan_id.desc()).limit(1)).scalars().all()
-            blocked = None
+            blocked, selected, pending = None, None, []
             for operation in rows:
                 try:
                     context, plan, approval = approved_operation(uow, credential, operation)
@@ -125,20 +127,34 @@ class RemoteApplication:
                     if operation_closed(uow.connection, operation):
                         continue
                     results = step_results(uow.connection, operation)
-                    if any(value.status in {"unknown", "failed_known"} for value in results.values()):
+                    if any(value.status == "failed_known" for value in results.values()):
                         blocked = "remote_original_execution_needs_reconciliation"
+                        continue
+                    if any(value.status in {"unknown", "running"} for value in results.values()):
+                        if row["active_operation_id"] == operation:
+                            pending.append((plan, approval))
                         continue
                     if all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
                         continue
                     if row["active_operation_id"] != operation:
                         approved_preflight(context, plan.object_id, plan.digest)
-                    lock_target_execution(uow.connection, target.installation_id)
-                    if target_reconciliation_pending(uow.connection, target.installation_id):
-                        return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
-                    return RemotePollResult(status="ready", code="original_operation", deployment=package_plan(uow.connection, plan, approval))
+                    else:
+                        check_approval_current(context, plan, approval, uow.connection.scalar(select(func.now())))
+                    selected = package_plan(uow.connection, plan, approval)
+                    break
                 except TaskBoundaryError as error:
                     if error.code != "remote_target_scope_mismatch" and not operation_closed(uow.connection, operation):
                         blocked = error.code
+            # 先投递可执行计划。空闲时轮流核对已启动的原步骤，即使许可窗口已结束。
+            if selected is not None or pending:
+                lock_target_execution(uow.connection, target.installation_id)
+                if target_reconciliation_pending(uow.connection, target.installation_id):
+                    return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
+                if selected is not None:
+                    return RemotePollResult(status="ready", code="original_operation", deployment=selected)
+                plan, approval = pending[next(self._reconciliation_turn) % len(pending)]
+                return RemotePollResult(status="ready", code="reconcile_original",
+                    deployment=package_plan(uow.connection, plan, approval))
             if blocked is not None:
                 return RemotePollResult(status="waiting_authorization", code=blocked)
             return RemotePollResult(status="idle", code="no_pending_plan")
@@ -201,6 +217,8 @@ class RemoteApplication:
                         or previous["value_json"] != result.model_dump(mode="json")):
                     raise TaskBoundaryError("remote_message_identity_conflict")
                 return {"digest": digest, "status": result.status}
+            if result.status == "running" and (closed or row["active_operation_id"] != result.operation_id):
+                raise TaskBoundaryError("remote_result_unbound")
             if not closed and row["active_operation_id"] not in (None, result.operation_id):
                 raise TaskBoundaryError("remote_result_unbound")
             save_projection(uow.connection, remote_results, credential, key, result, result.operation_id, result.step_id)

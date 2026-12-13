@@ -50,15 +50,11 @@ export function MergeQueuePanel({
   useEffect(() => {
     if (!jumpTarget || jumpTarget.nonce === lastNonce.current) return;
     lastNonce.current = jumpTarget.nonce;
-    if (jumpTarget.entryId) {
-      setSelectedId(jumpTarget.entryId);
-      setManualId(jumpTarget.entryId);
-    } else if (jumpTarget.taskId) {
-      const matched = entries.find(e => e.task_id === jumpTarget.taskId);
-      if (matched) setSelectedId(matched.entry_id);
-      else setSearch(jumpTarget.taskId);
-    }
-  }, [jumpTarget?.nonce, entries]);
+    setSelectedId(jumpTarget.entryId ?? "");
+    setManualId(jumpTarget.entryId ?? "");
+    setSearch(jumpTarget.entryId ? "" : jumpTarget.taskId ?? "");
+    setFilter("all");
+  }, [jumpTarget?.nonce]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -70,7 +66,7 @@ export function MergeQueuePanel({
     });
   }, [entries, search, filter]);
 
-  const activeEntryId = selectedId || filtered[0]?.entry_id || entries[0]?.entry_id || "";
+  const activeEntryId = selectedId || filtered[0]?.entry_id || "";
   const rankIdx = entries.findIndex(e => e.entry_id === activeEntryId);
   const queueRank = rankIdx >= 0 ? rankIdx + 1 : null;
 
@@ -106,7 +102,7 @@ export function MergeQueuePanel({
               className="ch-search-input"
               aria-label="搜索合并队列"
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => { setSearch(e.target.value); setSelectedId(""); }}
               placeholder="筛选 Entry / Task / Candidate…"
             />
           </div>
@@ -122,7 +118,7 @@ export function MergeQueuePanel({
                 key={key}
                 type="button"
                 className={`ch-filter-chip ${filter === key ? "active" : ""}`}
-                onClick={() => setFilter(key)}
+                onClick={() => { setFilter(key); setSelectedId(""); }}
               >
                 {label}
               </button>
@@ -183,7 +179,7 @@ export function MergeQueuePanel({
               icon={<IconGitMerge size={18} />}
               title={entries.length === 0 ? "当前无活跃合并条目" : "无匹配条目"}
               description={entries.length === 0
-                ? "点击上方「候选入队」提交固定原始候选，或在上方输入历史 Entry ID 查询已合入记录。"
+                ? "点击「候选入队」选择工作区保存的候选。任务概览中可查看历史合入和撤回记录。"
                 : "尝试清空关键词或切换筛选状态。"}
             />
           )}
@@ -191,6 +187,7 @@ export function MergeQueuePanel({
       </section>
 
       <MergeQueueDetail
+        key={activeEntryId}
         hub={hub}
         entryId={activeEntryId}
         queueRank={queueRank}
@@ -205,7 +202,12 @@ export function MergeQueuePanel({
           tasks={hub.tasks}
           initialTaskId={enqueueTaskId}
           close={() => setEnqueueOpen(false)}
-          onSuccess={loadList}
+          onSuccess={id => {
+            setSelectedId(id);
+            setSearch("");
+            setFilter("all");
+            loadList();
+          }}
         />
       )}
     </div>

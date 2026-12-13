@@ -44,6 +44,7 @@ COMMON_INSTRUCTIONS = (
     "Model text never approves reviews, deploys, completes Tasks or proves recovery."
 )
 NAMED_FULL_INSTRUCTIONS = (
+    "The platform has already prepared this workspace. Do not resubmit its materialization. "
     "Use the native named tools on the current work item's workspace. Start with workspace_repo_map, "
     "workspace_list_directory, workspace_status, workspace_search (supports case_sensitive, regex and glob) and "
     "workspace_read_file to locate callers before editing; you may batch up to 8 read-only calls in one turn. "

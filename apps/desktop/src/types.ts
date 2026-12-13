@@ -74,11 +74,12 @@ export interface FixedCandidateView {
   applicability: { applicability: string; reason_code?: string; evidence_id?: string; [key: string]: unknown }[];
 }
 export interface CandidateSnapshot {
-  candidate_id: string; workspace_id: string; task_id: string; work_item_id: string;
-  candidate_commit: string; base_commit: string; freeze_operation_id: string;
+  candidate_id: string; storage_id: string; manifest_digest: string;
+  candidate_commit: string; parent_commit: string; freeze_operation_id: string;
   binding: {
     workspace_id: string; project_id: string; task_id: string; work_item_id: string;
-    source_id: string; source_revision: string; workspace_revision: number; write_generation: number;
+    source_id: string; source_revision: number; workspace_revision: number; write_generation: number;
+    owner_user_id: string; base_commit: string;
   };
   [key: string]: unknown;
 }
@@ -104,6 +105,7 @@ export interface IntegrationReview {
 }
 export interface MergeQueueView {
   entry: MergeQueueEntry; attempt: IntegrationAttempt | null; review: IntegrationReview | null;
+  eligible_report_ids: string[];
 }
 export interface AgentDiff {
   workspace_id: string | null; work_item_id: string; truncated: boolean;
@@ -116,6 +118,8 @@ export interface EngineeringRef {
 export interface HumanTestOptions {
   candidates: { candidate_id: string; label: string; test_config_ref: EngineeringRef; dataset_ref: EngineeringRef }[];
   tester_id: string | null;
+  unavailable_reason: string | null;
+  skip_allowed: boolean;
 }
 export interface HumanTestSession {
   session_id: string; round_id: string; revision: number; task_version: number; control_revision: number;
@@ -134,6 +138,8 @@ export interface HumanTestEnvironment {
   environment_id: string; purpose: string; state: string; actual_revision: string | null;
   resource_reservation_id: string | null; expires_at: string | null; reason: string | null;
   revocation_status: string | null;
+  my_authorization_id: string | null;
+  my_access: "pending_redemption" | "redeemed" | "expired" | "revoking" | null;
   management_start_url?: string | null;
   entry_origin?: string | null;
   client_route?: "browser_windows_edge" | "browser_linux_chromium" | "external_windows_edge" |
@@ -150,8 +156,54 @@ export interface Snapshot {
   available_actions: string[];
 }
 export interface DomainObject { object_id: string; digest: string; value: Json }
-export interface Deployment {
-  plan: DomainObject; approval: Json | null; operation_id: string | null; status: string; environment_revision: number;
+export interface DeploymentStep {
+  step_id: string; kind: string; max_runtime_seconds: number; stop_mode: string; on_failure: string;
+  result_query_ref: string; input_ref: string; input_digest: string;
+  preconditions_digest: string; postconditions_digest: string;
+}
+export interface DeploymentStepProgress {
+  step_id: string;
+  status: "not_started" | "permit_issued" | "running" | "succeeded" | "failed_known" | "unknown";
+  reason_code: string | null; observed_at: string | null;
+}
+export interface RemoteCloseoutReceipt {
+  schema_revision: "p1-archive-closeout-r1"; scope: "first_install_before_runtime";
+  operation_id: string; plan_digest: string; binding_id: string; target_id: string; installation_id: string;
+  executor_instance: string; generation: number; environment_revision: number;
+  fence_digest: string; ledger_facts_digest: string; physical_evidence_digest: string;
+  closed_grant_ids: string[]; started_step_ids: string[]; retained_resources: ResourceVector;
+  old_start_paths_closed: true; processes_stopped: true; runtime_objects_absent: true; observed_at: string;
+}
+export interface DeploymentReadiness {
+  plan_id: string; plan_digest: string; checked_at: string; ready: boolean;
+  checks: {
+    kind: "https" | "archive" | "resources" | "configuration" | "callback" | "plan";
+    code: string; passed: boolean; detail: string; role: string | null;
+  }[];
+}
+export interface DeploymentConfiguration {
+  config_revision_id: string;
+  parameters: Record<string, string>; secret_refs: Record<string, string>;
+}
+export interface Deployment extends Json {
+  plan: DomainObject & { value: {
+    project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;
+    health_window_seconds: number; on_disconnect: string; compensation: string;
+    binding: { binding_id: string; environment_id: string; target_id: string; installation_id: string; namespace: string };
+    expected_state: Json & { environment_revision: number };
+    configuration: Json & { configuration: DeploymentConfiguration };
+    normalized_spec: Json; steps: DeploymentStep[]; step_inputs: Record<string, Json>;
+  } };
+  approval: {
+    approval_id: string; approver_user_id: string; approved_at: string; expires_at: string; operation_id: string;
+  } | null;
+  operation_id: string | null;
+  status: "approval_pending" | "awaiting_remote_agent" | "execution_registered" | "needs_reconciliation"
+    | "failed_known" | "succeeded" | "closeout_pending" | "closed_retained";
+  environment_revision: number; execution_revision: number | null; observed_environment_revision: number | null;
+  observation_status: "missing" | "current" | "stale" | "unknown";
+  step_progress: DeploymentStepProgress[];
+  closeout_receipt_digest: string | null; closeout_receipt: RemoteCloseoutReceipt | null;
 }
 export interface HubRequest { method: "GET" | "POST"; route: string; body?: Json; idempotency_key?: string }
 export interface PendingCommand extends HubRequest { generation: string }
@@ -513,7 +565,7 @@ export interface VerificationSummaryItem {
   report_id: string;
   candidate_id: string;
   round_id: string;
-  result: "passed" | "failed" | "inconclusive" | "not_run";
+  result: "passed" | "failed" | "unknown" | "not_run";
   applicability: "valid" | "needs_review";
   usable: boolean;
   reason_code: string;
@@ -554,6 +606,7 @@ export interface TargetListView {
 }
 
 export interface SshSystemProbe {
+  checks: { key: string; passed: boolean; detail: string }[];
   os_pretty_name: string;
   arch: string;
   cgroup_v2: boolean;
@@ -582,6 +635,7 @@ export interface RemoteBootstrapStepStatus {
 }
 
 export interface RemoteBootstrapResult {
+  secret_refs: Record<string, string>;
   target_id: string;
   installation_id: string;
   executor_instance: string;

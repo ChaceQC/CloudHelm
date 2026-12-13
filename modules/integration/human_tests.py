@@ -13,7 +13,8 @@ from modules.collaboration.guards import check_task_revisions, require_ordinary_
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
 from modules.collaboration.tables import task_wait_conditions
 from modules.identity.actors import AuthoritativeResource
-from modules.identity.authorization import authorize_current
+from modules.identity.authorization import _current_role, authorize_current
+from modules.identity.errors import IdentityError
 from modules.identity.tables import users
 from modules.integration.candidates import _operation_access, _read
 from modules.integration.human_test_conclusions import archive_conclusion
@@ -23,6 +24,7 @@ from modules.integration.human_test_records import (
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_validity import require_merged_report
 from modules.integration.validity import selected_verification
+from modules.projects.tables import projects
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, Principal, request_digest
 from packages.contracts.p1.task_facts import HumanPolicyMetadata
 from packages.contracts.p2.human_tests import (
@@ -93,10 +95,11 @@ def _within_idle_grace(session, at):
 
 
 class HumanTestApplication:
-    def __init__(self, engine, control_engine, *, prepare, readiness, stop, can_renew, create_repair):
+    def __init__(self, engine, control_engine, *, prepare, readiness, stop, can_renew, create_repair, preview_blocker):
         self.engine, self.control_engine = engine, control_engine
         self.prepare, self.readiness, self.stop = prepare, readiness, stop
         self.can_renew, self.create_repair = can_renew, create_repair
+        self.preview_blocker = preview_blocker
 
     def start(self, actor, task_id, request, *, idempotency_key):
         if actor.principal.kind != "human":
@@ -140,6 +143,20 @@ class HumanTestApplication:
             if uow.connection.scalar(select(users.c.user_id).where(
                 users.c.user_id == request.tester_id, users.c.status == "active")) is None:
                 raise TaskBoundaryError("human_test_tester_unavailable")
+            project = uow.connection.execute(select(projects).where(
+                projects.c.project_id == task["project_id"])).mappings().one()
+            try:
+                for action in ("resource.read", "human_test.enter"):
+                    _current_role(uow, request.tester_id, project, action)
+            except IdentityError as error:
+                if error.code != "permission_denied":
+                    raise
+                raise TaskBoundaryError("human_test_tester_not_authorized") from None
+            blocker = self.preview_blocker(uow)
+            if blocker and not policy.metadata.skip_allowed:
+                raise TaskBoundaryError(blocker)
+            if not blocker:
+                authorize_current(uow, actor, task_resource(task), "operation.request")
             context = TaskCommandContext(uow, actor, task, authorization, command)
             if task["state"] != "completed":
                 update_task(context)
@@ -154,13 +171,11 @@ class HumanTestApplication:
                 requirement_ref=declaration.requirement_ref, acceptance_assets_ref=declaration.acceptance_assets_ref,
                 policy_ref=declaration.human_test_policy_ref, policy=policy.metadata,
                 test_config_ref=request.test_config_ref, dataset_ref=request.dataset_ref,
-                tester=Principal(kind="human", subject_id=request.tester_id), state="preparing",
+                tester=Principal(kind="human", subject_id=request.tester_id), state="preparing", preparation_reason=blocker,
                 entry_authorization_decision_id=authorization.envelope.decision_id, created_at=now_utc(uow.connection))
             insert_session(uow.connection, session)
-            if self.prepare is None:
-                raise TaskBoundaryError("human_test_prepare_unavailable")
-            prepared = self.prepare(uow, context, session)
-            if prepared is not None:
+            if not blocker:
+                prepared = self.prepare(uow, context, session)
                 session = save_session(uow.connection, session, environment_id=prepared.environment_id)
             record_session(uow.connection, session, "human_test.preparing")
             return _save_command(uow, command, authorization, session, 202)
@@ -228,12 +243,13 @@ class HumanTestApplication:
                 _live_access(self.readiness, uow, actor, session)
             if request.conclusion == "skipped" and not session.policy.skip_allowed:
                 raise TaskBoundaryError("human_skip_not_allowed")
-            if request.feedback is not None:
+            if request.feedback is not None or request.skip_reason is not None:
                 from modules.agent_runtime.context import safe_context_value
 
-                data = request.feedback.model_dump(mode="json")
+                data = request.model_dump(mode="json", include={"feedback", "skip_reason"})
                 if safe_context_value(data) != data:
                     raise TaskBoundaryError("human_test_feedback_contains_secret", status_code=422)
+            if request.feedback is not None:
                 for ref in request.feedback.attachment_refs:
                     read_registered_reference(uow.connection, task["project_id"], ref)
             if self.stop is None:

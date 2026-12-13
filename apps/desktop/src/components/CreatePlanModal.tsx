@@ -31,7 +31,7 @@ export function CreatePlanModal({
       .sort((a, b) => b.revision - a.revision);
   }, [allConfigs, bindingId, hasBindingProjection]);
 
-  const [releaseId, setReleaseId] = useState(releases[0]?.object_id || "");
+  const [releaseId, setReleaseId] = useState(releases.length === 1 ? releases[0].object_id : "");
   const [configId, setConfigId] = useState(() => {
     const initial = initialBindingId || environments[0]?.object_id || "";
     const filtered = allConfigs.filter(c => !c.binding_id || c.binding_id === initial);
@@ -192,7 +192,7 @@ export function CreatePlanModal({
             <label className="ch-field">
               <span className="ch-field-label">目标 Release (`release_id`)</span>
               <select className="ch-select ch-input-mono" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
-                {releases.length === 0 && <option value="">暂无 Release</option>}
+                  <option value="">{releases.length ? "请选择目标 Release" : "暂无 Release"}</option>
                 {releases.map(rel => (
                   <option key={rel.object_id} value={rel.object_id}>{shortenId(rel.object_id, 16, 6)}</option>
                 ))}

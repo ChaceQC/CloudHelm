@@ -60,16 +60,6 @@ export function ObjectPanel({
     );
   }
 
-  const findPlanIdForOperation = (opId?: string | null) => {
-    if (!opId) return undefined;
-    return hub.snapshot?.objects.find(o => o.kind === "plan" && o.operation_id === opId)?.object_id;
-  };
-  const objectMatchedPlanId = object.kind === "plan"
-    ? object.object_id
-    : findPlanIdForOperation(object.operation_id);
-  const detailActiveOpId = detail?.active_operation_id ? String(detail.active_operation_id) : null;
-  const detailMatchedPlanId = findPlanIdForOperation(detailActiveOpId);
-
   return (
     <article className="ch-detail-pane">
       <div className="ch-detail-header no-tabs">
@@ -134,15 +124,8 @@ export function ObjectPanel({
               value: object.operation_id ? (
                 <IdChip
                   value={object.operation_id}
-                  onClick={objectMatchedPlanId
-                    ? () => nav.openOperation(buildOperationJump(object.operation_id!, {
-                      planId: objectMatchedPlanId,
-                      fallback: "deployment",
-                    }))
-                    : !object.operation_id.toLowerCase().startsWith("deploy")
-                      ? () => nav.openOperation(buildOperationJump(object.operation_id!))
-                      : undefined}
-                  jumpTitle={objectMatchedPlanId ? `前往原操作查询核对部署计划 ${objectMatchedPlanId}` : "复制原 Operation ID"}
+                  onClick={() => nav.openOperation(buildOperationJump(object.operation_id!))}
+                  jumpTitle="按原操作 ID 核对执行状态"
                 />
               ) : "—",
             },
@@ -157,7 +140,7 @@ export function ObjectPanel({
             {object.kind === "release" && <ReleaseDetailView detail={detail} nav={nav} />}
             {object.kind === "configuration" && <ConfigurationDetailView detail={detail} />}
             {object.kind === "environment" && (
-              <EnvironmentDetailView detail={detail} nav={nav} matchedPlanId={detailMatchedPlanId} />
+              <EnvironmentDetailView detail={detail} nav={nav} />
             )}
           </section>
         )}

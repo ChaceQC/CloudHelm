@@ -3,6 +3,7 @@
 from dbos import DBOS, WorkflowSerializationFormat
 
 _execute = None
+_check = None
 
 
 @DBOS.step(name="integration.merge_queue.stage.v1", retries_allowed=False)
@@ -18,6 +19,17 @@ def merge_queue_stage(operation_id: str):
     return _merge_step(operation_id)
 
 
-def register_merge_workflows(execute):
-    global _execute
-    _execute = execute
+@DBOS.step(name="integration.run_final_check.v1", retries_allowed=False)
+def _check_step(command_id: str):
+    return _check(command_id)
+
+
+@DBOS.workflow(name="integration.final_check.v1", serialization_type=WorkflowSerializationFormat.PORTABLE,
+               max_recovery_attempts=3)
+def final_check(command_id: str):
+    return _check_step(command_id)
+
+
+def register_merge_workflows(execute, check):
+    global _execute, _check
+    _execute, _check = execute, check

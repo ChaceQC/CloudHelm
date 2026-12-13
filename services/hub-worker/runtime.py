@@ -57,14 +57,18 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         enable_otlp=False, enable_patching=False,
         log_level="CRITICAL", console_log_level="CRITICAL",
     ))
+    from functools import partial
+    from modules.integration.check_execution import execute_check
+
+    check = partial(execute_check, engineering)
     register_task_workflows(application)
     register_source_workflows(engineering.source_import)
     register_workspace_workflows(engineering.workspace_operation)
-    register_build_workflows(engineering.build)
+    register_build_workflows(engineering.build, check)
     register_deployment_workflows(application.control_engine)
     register_development_environment_workflows(engineering.development_environment)
     register_agent_workflows(agent_runtime)
-    register_merge_workflows(engineering.merge_operation)
+    register_merge_workflows(engineering.merge_operation, check)
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()

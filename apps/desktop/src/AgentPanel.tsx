@@ -15,8 +15,8 @@ import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, Ti
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
 import { parseNumberSafe } from "./lib/format";
 import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
-import type { AppNavigation } from "./lib/navigation";
-import { ROLE_LABELS, statusInfo } from "./lib/status";
+import { buildOperationJump, type AppNavigation } from "./lib/navigation";
+import { explainCode, ROLE_LABELS, statusInfo } from "./lib/status";
 import type { AgentDiff, Task } from "./types";
 import type { Hub } from "./useHub";
 
@@ -27,6 +27,43 @@ type QueryScope = {
   taskId: string;
 };
 type QueryResult<T> = { scope: QueryScope; route: string; loading: boolean; value?: T; error?: string };
+
+function RunProgress({ run }: { run: AgentRunDetail }) {
+  const results = run.tool_timeline.filter(event => event.kind === "return");
+  const check = results.find(event => [
+    "workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
+  ].includes(event.tool_name));
+  const candidate = results.find(event => event.tool_name === "workspace.submit_candidate"
+    || event.operation_id?.startsWith("workspace-candidate-"));
+  const build = results.find(event => event.tool_name.startsWith("build.") || event.operation_id?.startsWith("build-operation-"));
+  const verification = results.find(event => ["verification.finalize", "verification.result"].includes(event.tool_name));
+  const labels: Record<string, string> = {
+    check_passed: "通过", operation_succeeded: "已完成", operation_failed: "失败",
+    operation_accepted: "已提交，待确认", operation_running: "进行中", operation_result_registered: "已登记回执",
+    tool_result_unknown: "待核对", tool_request_rejected: "请求被拒绝", tool_result_recorded: "已记录",
+    verification_passed: "通过", verification_failed: "未通过", verification_unusable: "报告暂不可用",
+  };
+  const outcome = (summary?: string | null) => summary
+    ? labels[summary] ?? explainCode(summary).title
+    : run.truncated ? "可见记录中未找到" : "本轮无结果";
+  const stages = [
+    ["AI 本轮", run.reason_code === "agent_workspace_preparing" ? "已提交准备，未调用模型"
+      : run.state === "succeeded" ? "本轮结束" : statusInfo(run.state).label],
+    ["最近一次自测", outcome(check?.summary)],
+    ["保存候选", run.reason_code === "agent_candidate_ready" && run.evidence_refs.length
+      ? "已保存" : outcome(candidate?.summary)],
+    ["构建", outcome(build?.summary)],
+    ["正式验收", verification ? outcome(verification.summary)
+      : run.verification_report_id ? "已关联报告，查看结论" : outcome()],
+  ];
+  return (
+    <dl className="ch-kv-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(116px, 1fr))" }}>
+      {stages.map(([label, value]) => (
+        <div className="ch-kv-item" key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      ))}
+    </dl>
+  );
+}
 
 function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
   const currentScope = useRef<QueryScope | null>(null);
@@ -205,7 +242,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <strong style={{ fontSize: 14 }}>Agent 运行态势与费用占账</strong>
             <span className="ch-muted">
-              命令回执仅表示已接收，Run 成功不代表 Task 已完成；长操作等待由服务端沿原身份续接。
+              首次开发会先准备工作区，确认代码就绪后才调用模型。展开一轮可分别查看自测、候选、构建和验收结果。
             </span>
           </div>
           <div className="ch-btn-group">
@@ -351,12 +388,15 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       {subTab === "sessions" && currentAgent && currentAgent.waits.length > 0 && (
         <section className="ch-section">
           <div className="ch-section-head">
-            <h3 className="ch-section-title">尚未续接的等待 ({currentAgent.waits.length})</h3>
+            <h3 className="ch-section-title">正在等待的操作 ({currentAgent.waits.length})</h3>
           </div>
           <div className="ch-blocker-list">
-            {currentAgent.waits.map(wait => (
-              <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={taskId} nav={nav} />
-            ))}
+            {currentAgent.waits.map(wait => {
+              const session = currentAgent.sessions.find(s => s.runs.some(run => run.run_id === wait.from_run_id));
+              const item = currentAgent.work_items.find(w => w.work_item_id === session?.work_item_id);
+              return <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={taskId}
+                workspaceId={item?.workspace_id ?? undefined} nav={nav} />;
+            })}
           </div>
         </section>
       )}
@@ -382,6 +422,13 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {currentAgent.sessions.map(session => {
                 const { policy, work_item_id: workItemId } = session;
+                const item = currentAgent.work_items.find(w => w.work_item_id === workItemId);
+                const workspaceId = item?.workspace_id;
+                const prepared = item?.materialization_operation_id;
+                const preparing = currentAgent.waits.find(wait => wait.operation_id.startsWith("workspace-materialize-")
+                  && session.runs.some(run => run.run_id === wait.from_run_id));
+                const latest = session.runs[0];
+                const failedPreparation = workspaceId && !prepared && !preparing && latest?.state === "failed";
                 const {
                   waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable,
                 } = sessionResumeState(session);
@@ -476,7 +523,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                           )}
                           <ActionButton
                             size="sm"
-                            disabled={!canQuery || diff.current?.loading}
+                            disabled={!canQuery || diff.current?.loading || !prepared}
+                            disabledReason={!prepared ? "工作区代码就绪后才能查看差异" : undefined}
                             onClick={() => diff.load(`${route}/agent-diff/${encodeURIComponent(workItemId)}`)}
                           >
                             <IconCode size={12} />
@@ -485,6 +533,22 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                         </div>
                       )}
                     </div>
+
+                    {policy?.role === "developer" && workspaceId && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <IdChip value={workspaceId} label="工作区" />
+                        <StatusBadge
+                          value={prepared ? "ready" : preparing ? "preparing" : failedPreparation ? "failed" : "pending"}
+                          label={prepared ? "代码已就绪" : preparing ? "正在准备代码" : failedPreparation ? "准备未完成" : "等待准备代码"}
+                        />
+                        {prepared && (
+                          <IdChip value={prepared} label="准备操作"
+                            onClick={() => nav.openOperation(buildOperationJump(prepared, { workspaceId }))}
+                            jumpTitle="查询工作区准备回执" />
+                        )}
+                        {failedPreparation && latest.reason_code && <ErrorNotice code={latest.reason_code} prefix="未能开始开发" />}
+                      </div>
+                    )}
 
                     {workItemId && replySessionId === session.session_id && canResumeThis && (
                       <form
@@ -532,7 +596,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                     )}
 
                     {waiting && (
-                      <Callout tone="warn">原等待条件尚未续接，服务端将在长操作满足条件后按原身份自动续接。</Callout>
+                      <Callout tone="warn">
+                        {preparing
+                          ? prepared ? "代码已就绪，仍在等待服务端恢复本次会话。"
+                            : "正在等待原准备操作的回执。确认代码就绪后会自动开始开发，无需重复提交。"
+                          : "服务端收到操作结果后会自动继续执行。"}
+                      </Callout>
                     )}
 
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -554,11 +623,17 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                   <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
                                     {opened ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
                                     <IdChip value={run.run_id} label="Run" />
-                                    <StatusBadge value={run.state} />
-                                    {run.state === "running" && (
+                                    {run.state === "succeeded" ? (
+                                      <span className="ch-status neutral" title={run.state}>
+                                        {run.reason_code === "agent_workspace_preparing" ? "已提交代码准备" : "本轮结束"}
+                                      </span>
+                                    ) : <StatusBadge value={run.state} />}
+                                    {run.state === "running" && run.request_count > 0 && (
                                       <span className="ch-code-tag" style={{ color: "var(--accent)" }}>流式运行中 · 展开查看</span>
                                     )}
-                                    {run.reason_code && <span className="ch-code-tag">{run.reason_code}</span>}
+                                    {run.reason_code && run.reason_code !== "agent_workspace_preparing" && (
+                                      <span className="ch-code-tag" title={run.reason_code}>{explainCode(run.reason_code).title}</span>
+                                    )}
                                   </div>
                                   {run.handoff_summary && (
                                     <span
@@ -610,7 +685,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                   <p className="ch-muted">正在查询该轮工具时间线与模型请求…</p>
                                 )}
                                 {detail.current?.error && <ErrorNotice code={detail.current.error} prefix="Run 详情查询失败" />}
-                                {detail.current?.value && <AgentRunDetailView run={detail.current.value} currency={currency} nav={nav} />}
+                                {detail.current?.value && (
+                                  <>
+                                    <RunProgress run={detail.current.value} />
+                                    <AgentRunDetailView run={detail.current.value} currency={currency} nav={nav} hub={hub} task={task} />
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>
@@ -671,7 +751,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           task={task}
           nav={nav}
           version={version}
-          suggestedWorkspaceId={currentDiff?.workspace_id ?? null}
+          suggestedWorkspaceId={currentDiff?.workspace_id ?? detail.current?.value?.workspace_id
+            ?? (currentAgent?.work_items.length === 1 ? currentAgent.work_items[0].workspace_id : null)}
           suggestedInputSetRef={suggestedInputRef}
         />
       )}

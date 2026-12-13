@@ -119,7 +119,7 @@ class VerificationSummaryItem(Contract):
     report_id: Identifier
     candidate_id: Identifier
     round_id: Identifier
-    result: Literal["passed", "failed", "inconclusive", "not_run"]
+    result: Literal["passed", "failed", "unknown", "not_run"]
     applicability: Literal["valid", "needs_review"]
     usable: bool
     reason_code: Identifier

@@ -164,7 +164,7 @@ export function ReceiptCenter({
                     onClick={() => {
                       nav.openOperation(buildOperationJump(fields.operationId!, {
                         taskId: fields.taskId ?? undefined,
-                        planId: route.includes("deployment-plans") ? (fields.objectId ?? undefined) : undefined,
+                        fallback: route.includes("deployment-plans") ? "deployment" : undefined,
                       }));
                       onOpenChange(false);
                     }}
@@ -178,7 +178,8 @@ export function ReceiptCenter({
                   <IdChip
                     value={fields.objectId}
                     onClick={() => {
-                      if (route.includes("deployment-plans")) nav.openPlan(fields.objectId!);
+                      if (route.endsWith("/closeout") && fields.operationId) nav.openOperation(buildOperationJump(fields.operationId));
+                      else if (route.includes("deployment-plans")) nav.openPlan(fields.objectId!);
                       else nav.openObject(fields.objectId!);
                       onOpenChange(false);
                     }}

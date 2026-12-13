@@ -179,13 +179,37 @@ def _env_int(env: dict[str, str], key: str, default: int, *, low: int, high: int
 
 
 def load_stack_config(
-    *, env_file: Path | None = None, profile_override: str | None = None, instance_override: str | None = None
+    *, env_file: Path | None = None, profile_override: str | None = None, instance_override: str | None = None,
+    restore_demo: bool = False,
 ) -> StackConfig:
-    merged = parse_env_file(env_file or (ROOT / ".env"))
-    # Explicit process environment overrides .env
-    for key, val in os.environ.items():
-        if key.startswith("CLOUDHELM_"):
-            merged[key] = val
+    if restore_demo:
+        if env_file or instance_override not in {None, "demo-full"} or profile_override == "L1":
+            raise RuntimeError("恢复仅适用于原 demo-full 实例，支持 L2、L3，不能指定环境文件。")
+        if os.getuid() == 0:
+            raise RuntimeError("请使用原演示账户运行，挂载和启动资源服务时会单独调用 sudo。")
+        root = Path.home() / ".local/state/cloudhelm"
+        inst = root / "instances/demo-full"
+        compose = parse_env_file(inst / "compose.env")
+        if (compose.get("CLOUDHELM_RUNTIME_SECRETS_DIR") != str(inst / "secrets")
+                or compose.get("CLOUDHELM_PG_BIND_HOST") != "127.0.0.1"
+                or not compose.get("CLOUDHELM_PG_PORT", "").strip()):
+            raise RuntimeError("找不到原 demo-full 的 compose.env，或其中的目录和监听地址与原实例不符。")
+        # 创建演示时只有数据库端口写进了 compose.env。其余值沿用当时的启动参数。
+        merged = {
+            "CLOUDHELM_INSTANCE_NAME": "demo-full", "CLOUDHELM_PROFILE": "L2",
+            "CLOUDHELM_STATE_ROOT": str(root), "CLOUDHELM_RUNTIME_UID": str(os.getuid()),
+            "CLOUDHELM_RUNTIME_GID": str(os.getgid()), "CLOUDHELM_PG_PORT": compose["CLOUDHELM_PG_PORT"],
+            "CLOUDHELM_API_PORT": "19082", "CLOUDHELM_REMOTE_PORT": "19443",
+            "CLOUDHELM_ENGINEERING_REGISTRY_FILE": str(inst / "engineering.json"),
+            "CLOUDHELM_RESOURCE_HOST_CONFIG": str(inst / "host.json"),
+            "CLOUDHELM_RESOURCE_CONTROL_SOCKET": "/run/cloudhelm-demo-full-resource.sock",
+            "CLOUDHELM_DEMO_PROJECT_NAME": "CloudHelm 完整流程演示",
+        }
+    else:
+        if env_file is not None and not env_file.is_file():
+            raise RuntimeError("指定的环境文件不存在。")
+        merged = parse_env_file(env_file or (ROOT / ".env"))
+        merged.update((key, val) for key, val in os.environ.items() if key.startswith("CLOUDHELM_"))
 
     # Propagate path/UID overrides before resolving state_root()
     for path_key in ("CLOUDHELM_STATE_ROOT", "CLOUDHELM_RUNTIME_UID", "CLOUDHELM_RUNTIME_GID",
@@ -248,6 +272,8 @@ def load_stack_config(
 
 def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
     """Idempotently create Linux 0700 dirs and 0600 credential / key / compose.env files."""
+    if cfg.compose_project == "cloudhelm-rt-demo-full":
+        raise RuntimeError("请使用 restore 检查原 demo-full 实例，避免改写数据库连接和演示配置。")
     for directory in (cfg.state_dir, cfg.state_dir / "instances", cfg.instance_dir,
                       cfg.secrets_dir, cfg.tls_dir, cfg.run_dir, cfg.log_dir, cfg.artifact_dir):
         ensure_private_dir(directory)
@@ -326,7 +352,9 @@ def ensure_remote_tls(cfg: StackConfig) -> dict[str, object]:
     san_value = ",".join(san_list)
     digest = hashlib.sha256(san_value.encode("utf-8")).hexdigest()
 
-    if not (ca_key.is_file() and ca_cert.is_file()):
+    if ca_key.is_file() != ca_cert.is_file():
+        raise RuntimeError("本实例的 CA 文件不完整，请先找回原文件。")
+    if not ca_cert.is_file():
         subprocess.run(
             [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
              "-nodes", "-days", "3650", "-subj", f"/CN=CloudHelm Hub CA ({cfg.instance_name})",
@@ -418,6 +446,18 @@ def wait_http_health(url: str, *, timeout: float = 25.0, ca_file: str | None = N
             pass
         time.sleep(0.3)
     return False
+
+
+def socket_reachable(path: str) -> bool:
+    if not Path(path).is_socket():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1.0)
+            probe.connect(path)
+        return True
+    except OSError:
+        return False
 
 
 def tcp_port_in_use(host: str, port: int) -> bool:

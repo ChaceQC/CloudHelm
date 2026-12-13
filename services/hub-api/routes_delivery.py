@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.deployment_readiness import DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
     DeliveryObject, DeliveryObjectListView, DeploymentListView, DeploymentPreflight, DeploymentView,
     EnvironmentListView, EnvironmentView,
@@ -117,11 +118,21 @@ def plan(request: Request, project_id: Identifier, plan_id: Identifier, actor: C
     return get_runtime(request).delivery.deployment(actor, project_id, plan_id)
 
 
+@router.get("/deployment-operations/{operation_id}", response_model=DeploymentView, name="delivery.operation.query")
+def deployment_operation(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.deployment_by_operation(actor, project_id, operation_id)
+
+
 @router.post("/deployment-plans/{plan_id}/approvals", response_model=DeliveryCommandResult, name="delivery.plan.approve")
 def approve(request: Request, project_id: Identifier, plan_id: Identifier, actor: NormalActor,
             idempotency_key: IdempotencyKey,
             body: ApproveDeploymentPlanRequest = Depends(strict_body(ApproveDeploymentPlanRequest))):
     return _command(request, actor, project_id, body, idempotency_key, plan_id)
+
+
+@router.get("/deployment-plans/{plan_id}/readiness", response_model=DeploymentReadiness, name="delivery.plan.readiness")
+def readiness(request: Request, project_id: Identifier, plan_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.readiness(actor, project_id, plan_id)
 
 
 @router.post("/deployment-plans/{plan_id}/preflight", response_model=DeploymentPreflight, name="delivery.plan.preflight")

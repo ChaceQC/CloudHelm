@@ -1,5 +1,7 @@
 """Public preview lifecycle commands carry identities, never target addresses."""
 
+from typing import Literal
+
 from pydantic import Field
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
@@ -29,6 +31,8 @@ class PreviewEnvironmentView(Contract):
     expires_at: str
     reason: str | None = None
     revocation_status: str | None = None
+    my_authorization_id: Identifier | None = None
+    my_access: Literal["pending_redemption", "redeemed", "expired", "revoking"] | None = None
     management_start_url: str | None = None
     entry_origin: str | None = None
     client_route: ClientRouteName | None = None
@@ -37,6 +41,12 @@ class PreviewEnvironmentView(Contract):
 class PreviewEnvironmentResult(Contract):
     command_id: Identifier
     environment: PreviewEnvironmentView
+
+
+class PreviewRevocationResult(Contract):
+    command_id: Identifier
+    authorization_id: Identifier
+    state: Literal["revoking", "revoked"]
 
 
 class HumanTestOption(Contract):
@@ -49,3 +59,5 @@ class HumanTestOption(Contract):
 class HumanTestOptions(Contract):
     candidates: tuple[HumanTestOption, ...] = Field(default=(), max_length=128)
     tester_id: Identifier | None
+    unavailable_reason: Identifier | None = None
+    skip_allowed: bool = False

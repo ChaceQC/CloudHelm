@@ -25,6 +25,8 @@ from .routes_engineering import router as engineering_router
 from .routes_development import router as development_router
 from .routes_resources import router as resources_router
 from .routes_delivery import router as delivery_router
+from .routes_tunnels import router as tunnels_router
+from .routes_deployed_app import router as deployed_app_router
 from .routes_sync import router as sync_router
 from .routes_integration import router as integration_router
 from .routes_previews import router as previews_router
@@ -71,6 +73,8 @@ def create_app(settings: DatabaseSettings | None = None, *,
     app.include_router(development_router)
     app.include_router(resources_router)
     app.include_router(delivery_router)
+    app.include_router(tunnels_router)
+    app.include_router(deployed_app_router)
     app.include_router(sync_router)
     app.include_router(integration_router)
     app.include_router(previews_router)

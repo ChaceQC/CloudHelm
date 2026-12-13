@@ -238,7 +238,7 @@ export function AgentRunLiveStream({
           <strong style={{ fontSize: 12 }}>
             {isActive ? "实时流式输出（进行中）" : "流式展示记录"}
           </strong>
-          <StatusBadge value={effectiveState} />
+          <StatusBadge value={effectiveState} label={effectiveState === "succeeded" ? "本轮结束" : undefined} />
           {reduced.latestRequest?.model_name && (
             <span className="ch-code-inline">{reduced.latestRequest.model_name}</span>
           )}

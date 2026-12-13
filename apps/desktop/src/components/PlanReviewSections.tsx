@@ -1,34 +1,49 @@
 import { formatBytes, formatCpu, shortenId } from "../lib/format";
 import { FAILURE_POLICY_LABELS, STEP_KIND_LABELS, STOP_MODE_LABELS } from "../lib/status";
-import type { Json } from "../types";
+import type { Deployment, DeploymentStepProgress, Json } from "../types";
 import { IconChevronDown, IconDatabase, IconPackage } from "./Icons";
-import { Callout, IdChip, JsonDrawer, KeyValueGrid, StatusBadge } from "./Primitives";
+import { Callout, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
-interface PlanStepData {
-  step_id: string;
-  kind: string;
-  max_runtime_seconds: number;
-  stop_mode: string;
-  on_failure?: string;
-  result_query_ref: string;
-  input_ref: string;
-  input_digest: string;
-  preconditions_digest: string;
-  postconditions_digest: string;
-  compensation_step_id?: string | null;
-}
+const STEP_STATUS: Record<DeploymentStepProgress["status"], string> = {
+  not_started: "未开始", permit_issued: "已签发许可，等待节点回报", running: "运行中",
+  succeeded: "已成功", failed_known: "失败", unknown: "待核对",
+};
 
-export function PlanBaselineSection({
-  expectedState,
-  currentEnvRevision,
-  hasDbMigration,
-}: {
-  expectedState: Json;
-  currentEnvRevision: number;
-  hasDbMigration: boolean;
-}) {
-  const startRev = Number(expectedState.environment_revision ?? 0);
-  const revDrift = startRev !== currentEnvRevision;
+const STEP_REASON: Record<string, string> = {
+  remote_step_execution_error: "步骤执行出错",
+  remote_step_start_check_failed: "步骤启动前检查失败",
+  remote_step_result_unconfirmed: "步骤结果尚未确认",
+  remote_connection_unavailable: "远端连接不可用",
+  remote_archive_transfer_unknown: "归档传输结果未知",
+  remote_archive_deadline_exceeded: "制品准备超时",
+  remote_archive_supervisor_unresolved: "归档处理进程状态未确认",
+  remote_archive_content_mismatch: "归档内容与计划不符",
+  remote_archive_incomplete: "归档不完整",
+  remote_archive_bound_exceeded: "归档超出限制",
+  remote_archive_space_insufficient: "归档处理所需磁盘空间不足",
+  remote_loaded_image_identity_mismatch: "加载的镜像与计划不符",
+  remote_database_secret_scope_invalid: "数据库凭据适用范围不符",
+  remote_database_secret_rotation_requires_plan: "更换数据库凭据需要另行制定计划",
+  remote_database_readiness_unresolved: "尚未确认数据库就绪",
+  remote_network_ownership_conflict: "目标网络归属冲突",
+  remote_volume_ownership_conflict: "目标卷归属冲突",
+  remote_docker_request_unresolved: "Docker 请求结果未确认",
+  remote_docker_connection_unresolved: "Docker 连接状态未确认",
+  remote_docker_command_unresolved: "Docker 命令结果未确认",
+  remote_health_failed: "持续健康检查未通过",
+  remote_maintenance_active: "节点正在维护",
+  remote_plan_expired: "计划已过期",
+  remote_secret_reference_unavailable: "节点缺少所需的密钥引用",
+  remote_actual_state_drift: "节点实际状态与步骤要求不符",
+  remote_artifact_store_unavailable: "制品存储不可用",
+  remote_channel_unavailable: "远端通信通道不可用",
+};
+
+export function PlanBaselineSection({ deployment }: { deployment: Deployment }) {
+  const { expected_state: expectedState, steps, step_inputs } = deployment.plan.value;
+  const hasDbMigration = steps.some(step => step.kind === "database_migrate");
+  const startRev = expectedState.environment_revision;
+  const revDrift = deployment.status === "approval_pending" && startRev !== deployment.environment_revision;
   const dbRev = expectedState.database_revision as string | null | undefined;
   const unregistered = (expectedState.unregistered_resources as string[] | undefined) ?? [];
   const services = (expectedState.services as Record<string, Json> | undefined) ?? {};
@@ -47,14 +62,14 @@ export function PlanBaselineSection({
       </div>
 
       {revDrift && (
-        <Callout tone="warn" title={`环境版本已漂移：计划基于起始 r${startRev}，当前环境为 r${currentEnvRevision}`}>
-          批准前请确认当前环境变更是否已使本固定计划失效。
+        <Callout tone="warn" title={`计划基于 r${startRev}，Hub 已登记 r${deployment.environment_revision}`}>
+          请核对节点最新观察，按新的环境修订创建计划。
         </Callout>
       )}
 
       {hasDbMigration && (
-        <Callout tone="warn" title="本计划包含数据库迁移步骤（database_migrate）">
-          当前观察数据库修订为 <span className="ch-code-inline">{dbRev ?? "空库 / 尚未登记"}</span>。迁移执行遵循线性 Alembic 修订链，结果未知时保持阻塞，不自动回滚或重放。
+        <Callout tone="warn" title={`数据库迁移 · ${dbRev ?? "空库"} → ${String(step_inputs.database_migrate.target_database_revision)}`}>
+          迁移按 Alembic 修订链执行。结果未知时需核对原操作，不会自动回滚或重试。
         </Callout>
       )}
 
@@ -66,11 +81,16 @@ export function PlanBaselineSection({
 
       <KeyValueGrid
         items={[
-          { label: "起始环境版本", value: <span className="ch-mono">r{startRev}</span> },
-          { label: "当前环境版本", value: <span className="ch-mono">r{currentEnvRevision}</span> },
+          { label: "计划起点", value: `r${startRev}` },
+          { label: "本次执行修订", value: deployment.execution_revision == null ? "尚未登记" : `r${deployment.execution_revision}` },
+          { label: "Hub 当前修订", value: `r${deployment.environment_revision}` },
+          { label: "节点最新观察", value: <>
+            {deployment.observed_environment_revision != null && `r${deployment.observed_environment_revision} `}
+            <StatusBadge value={deployment.observation_status} />
+          </> },
           { label: "起始数据库修订", value: dbRev ? <span className="ch-code-inline">{dbRev}</span> : "空库 / 无记录" },
-          { label: "当前运行 Release", value: <IdChip value={expectedState.release_id as string | null} /> },
-          { label: "当前配置修订", value: <IdChip value={expectedState.config_revision_id as string | null} /> },
+          { label: "起始 Release", value: <IdChip value={expectedState.release_id as string | null} /> },
+          { label: "起始配置修订", value: <IdChip value={expectedState.config_revision_id as string | null} /> },
         ]}
       />
 
@@ -79,7 +99,7 @@ export function PlanBaselineSection({
           <table className="ch-table">
             <thead>
               <tr>
-                <th>当前服务</th>
+                <th>起始服务</th>
                 <th>运行状态</th>
                 <th>Manifest 摘要</th>
                 <th>Config 摘要</th>
@@ -100,7 +120,7 @@ export function PlanBaselineSection({
           </table>
         </div>
       ) : (
-        <p className="ch-muted">起始环境当前无已登记的运行服务（首次空环境部署）。</p>
+        <p className="ch-muted">创建计划时，目标环境没有已登记的运行服务。</p>
       )}
     </section>
   );
@@ -222,23 +242,23 @@ export function PlanSpecSection({
   );
 }
 
-export function PlanStepperSection({
-  steps,
-  stepInputs,
-}: {
-  steps: PlanStepData[];
-  stepInputs: Record<string, Json>;
-}) {
+export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
+  const { steps, step_inputs: stepInputs } = deployment.plan.value;
+  const completed = deployment.step_progress.filter(step => step.status === "succeeded").length;
+  const pending = deployment.status === "approval_pending";
   return (
     <section className="ch-section">
       <div className="ch-section-head">
-        <h3 className="ch-section-title">执行步骤与停止核对策略 ({steps.length} 步)</h3>
-        <span className="ch-muted">每步启动前须在线获取受限许可</span>
+        <h3 className="ch-section-title">
+          {pending ? `计划执行步骤（共 ${steps.length} 步）` : `部署进度 · 已成功 ${completed}/${steps.length}`}
+        </h3>
+        <span className="ch-muted">{pending ? "每步开始前，节点都要在线申请执行许可" : "进度取自最近回报，运行中表示节点已报告启动"}</span>
       </div>
 
       <div className="ch-stepper">
         {steps.map((step, index) => {
           const input = stepInputs[step.step_id];
+          const progress = deployment.step_progress.find(item => item.step_id === step.step_id)!;
           const isDb = step.kind === "database_migrate";
           return (
             <div
@@ -251,14 +271,27 @@ export function PlanStepperSection({
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong>{STEP_KIND_LABELS[step.kind] ?? step.kind}</strong>
-                    <span className="ch-code-tag">{step.step_id}</span>
+                    <StatusBadge value={progress.status} label={STEP_STATUS[progress.status]} />
+                    {progress.observed_at && <TimeText value={progress.observed_at} />}
                   </div>
                   <span className="ch-muted ch-mono">超时上限 {step.max_runtime_seconds}s</span>
                 </div>
 
+                {progress.reason_code && (
+                  <div>
+                    {STEP_REASON[progress.reason_code]} <span className="ch-code-tag">{progress.reason_code}</span>
+                  </div>
+                )}
+                {step.kind === "artifact_prepare" && (
+                  <div className="ch-muted">
+                    计划归档共 {formatBytes(input.archive_bytes as number)}。传输、校验、解包和加载共用本步时限。
+                    每份归档最多尝试 3 次，退出本步后只核对原操作，不再续传。
+                  </div>
+                )}
+
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12, color: "var(--text-secondary)" }}>
                   <span>停止模式：<strong>{STOP_MODE_LABELS[step.stop_mode] ?? step.stop_mode}</strong></span>
-                  <span>失败策略：<strong>{FAILURE_POLICY_LABELS[step.on_failure ?? "stop_and_reconcile"] ?? step.on_failure}</strong></span>
+                  <span>失败策略：<strong>{FAILURE_POLICY_LABELS[step.on_failure] ?? step.on_failure}</strong></span>
                   <span>结果查询：<span className="ch-code-inline">{shortenId(step.result_query_ref, 20, 8)}</span></span>
                 </div>
 

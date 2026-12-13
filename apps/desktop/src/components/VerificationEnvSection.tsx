@@ -20,7 +20,7 @@ export function VerificationEnvSection({
   const [envId, setEnvId] = useState("wsl-verify-env-1");
   const [revision, setRevision] = useState("r1");
   const [description, setDescription] = useState("WSL Ubuntu 24.04 隔离候选验收环境");
-  const [scopeText, setScopeText] = useState("wsl_isolated_candidate");
+  const [scopeText, setScopeText] = useState("reference_http");
   const [submitting, setSubmitting] = useState(false);
   const [createError, setCreateError] = useState("");
   const [copiedId, setCopiedId] = useState("");
@@ -59,7 +59,7 @@ export function VerificationEnvSection({
         environment_id: envId.trim(),
         revision: revision.trim() || "r1",
         description: description.trim(),
-        support_scope: supportScope.length > 0 ? supportScope : ["wsl_isolated_candidate"],
+        support_scope: supportScope.length > 0 ? supportScope : ["reference_http"],
       },
     );
     setSubmitting(false);

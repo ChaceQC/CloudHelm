@@ -9,6 +9,7 @@ export function MergeReviewSection({
   taskId,
   entryState,
   review,
+  reportIds,
   reportId,
   setReportId,
   conclusion,
@@ -24,9 +25,10 @@ export function MergeReviewSection({
   taskId: string;
   entryState: string;
   review: IntegrationReview | null;
+  reportIds: string[];
   reportId: string;
   setReportId: (v: string) => void;
-  conclusion: "approved" | "changes_requested";
+  conclusion: "" | "approved" | "changes_requested";
   setConclusion: (v: "approved" | "changes_requested") => void;
   reason: string;
   setReason: (v: string) => void;
@@ -38,7 +40,7 @@ export function MergeReviewSection({
   return (
     <section className="ch-section">
       <div className="ch-section-head">
-        <h3 className="ch-section-title">独立人工审查 (IntegrationReview)</h3>
+        <h3 className="ch-section-title">人工审查</h3>
         {review && <StatusBadge value={review.conclusion} />}
       </div>
 
@@ -72,35 +74,38 @@ export function MergeReviewSection({
         </Callout>
       )}
 
-      {entryState === "awaiting_evidence" && (
+      {entryState === "awaiting_evidence" && !reportId && (
+        <Callout tone="info">
+          当前集成提交还没有适用的通过报告。请先完成正式验收，报告通过后会自动带入。
+        </Callout>
+      )}
+      {entryState === "awaiting_evidence" && reportId && (
         <form className="ch-card" onSubmit={onSubmit}>
           <div className="ch-section-head">
             <strong style={{ fontSize: 13 }}>{review ? "提交新的集成审查结论" : "提交人工集成审查"}</strong>
-            <span className="ch-muted">需人类主体具备 `review.submit`；Agent 不代填人工审查</span>
+            <span className="ch-muted">请亲自核对提交和报告，选择结论并填写理由。</span>
           </div>
 
           <div className="ch-field">
-            <span className="ch-field-label">绑定正式验收报告 ID</span>
+            <span className="ch-field-label">本次集成的正式验收报告</span>
             <div style={{ display: "flex", gap: 8 }}>
-              <input
-                className="ch-input ch-input-mono"
-                value={reportId}
-                onChange={e => setReportId(e.target.value)}
-                required
-                maxLength={160}
-                placeholder="输入针对最终集成候选的 Report ID（verification-...）"
-              />
+              <select className="ch-select" aria-label="本次集成的通过报告" value={reportId}
+                onChange={e => setReportId(e.target.value)} disabled={reportIds.length === 1}>
+                {reportIds.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
               <button
                 type="button"
                 className="ch-btn"
-                disabled={!reportId.trim()}
-                onClick={() => nav.openVerification(taskId, reportId.trim())}
+                onClick={() => nav.openVerification(taskId, reportId)}
                 title="跳转核对该正式验收报告的检查明细与可读 Markdown"
               >
                 <IconFileCheck size={13} />
                 <span>核对报告</span>
               </button>
             </div>
+            <span className="ch-field-hint">
+              {reportIds.length === 1 ? "已带入与最终集成候选匹配的通过报告。" : "仅列出与本次集成匹配的通过报告，按生成时间从新到旧排列。切换报告后需重新选择结论。"}
+            </span>
           </div>
 
           <div className="ch-choice-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>

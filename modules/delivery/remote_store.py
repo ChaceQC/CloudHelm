@@ -59,8 +59,9 @@ def step_results(connection, operation):
     if len(rows) > 256:
         raise TaskBoundaryError("remote_result_scope_exceeded")
     latest = {}
-    # Unknown observations cannot supersede a known terminal fact, regardless of wall-clock order.
-    for value in sorted((RemoteStepResult.model_validate(row) for row in rows), key=delivery_digest):
+    # Prefer terminal facts, then reconciliation results, then the last start report.
+    reports = (RemoteStepResult.model_validate(row) for row in rows)
+    for value in sorted(reports, key=lambda report: (report.observed_at, delivery_digest(report))):
         previous = latest.get(value.step_id)
         if previous is not None and (
             previous.operation_id != value.operation_id or previous.plan_digest != value.plan_digest
@@ -68,10 +69,11 @@ def step_results(connection, operation):
             or previous.executor_instance != value.executor_instance or previous.generation != value.generation
         ):
             raise TaskBoundaryError("remote_terminal_fact_conflict")
-        if previous is not None and previous.status != "unknown":
-            if value.status != "unknown" and previous != value:
+        if previous is not None and previous.status in {"succeeded", "failed_known"}:
+            if value.status in {"succeeded", "failed_known"} and previous != value:
                 raise TaskBoundaryError("remote_terminal_fact_conflict")
             continue
-        if previous is None or value.status != "unknown":
-            latest[value.step_id] = value
+        if previous is not None and previous.status == "unknown" and value.status == "running":
+            continue
+        latest[value.step_id] = value
     return latest

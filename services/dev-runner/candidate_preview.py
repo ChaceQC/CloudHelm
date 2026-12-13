@@ -35,16 +35,20 @@ PROFILE = "notes-fixed-candidate-preview-r1"
 class CandidatePreview:
     """One immutable candidate and one stable physical execution identity."""
 
+    profile = PROFILE
+    operation_prefix = "candidate-preview-"
+    envelope = PREVIEW_ENVELOPE
+
     def __init__(self, *, operation_id: str, candidate: FixedCandidateRecord, build: BuildView,
                  store: ArtifactStore, admission: StorageAdmission, start_gate=None):
         group = current_group()
-        if (not re.fullmatch(r"candidate-preview-[0-9a-f]{32}", operation_id)
+        if (not re.fullmatch(self.operation_prefix + r"[0-9a-f]{32}", operation_id)
                 or type(candidate) is not FixedCandidateRecord or type(build) is not BuildView
                 or type(store) is not ArtifactStore or type(admission) is not StorageAdmission or group is None):
             raise ProbeFailure("candidate_preview_trusted_inputs_required")
         resources = group.request.resources
-        if (resources.request_vector != PREVIEW_ENVELOPE or resources.accounted_vector != PREVIEW_ENVELOPE
-                or resources.hard_limits != PREVIEW_ENVELOPE
+        if (resources.request_vector != self.envelope or resources.accounted_vector != self.envelope
+                or resources.hard_limits != self.envelope
                 or group.registration.storage.storage_id != admission.snapshot.registration.storage_id
                 or group.registration.storage.instance_revision != admission.snapshot.registration.instance_revision
                 or admission.snapshot.purpose != "workspace"):
@@ -88,8 +92,8 @@ class CandidatePreview:
         self.operation_id, self.candidate, self.build = operation_id, candidate, build
         self.store, self.admission, self.group, self.artifacts = store, admission, group, artifacts
         self.start_gate = start_gate
-        self.directory = admission.directory / ("candidate-preview-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32])
-        self.binding = {"profile": PROFILE, "operation_id": operation_id, "candidate_id": candidate.candidate_id,
+        self.directory = admission.directory / (self.operation_prefix + hashlib.sha256(operation_id.encode()).hexdigest()[:32])
+        self.binding = {"profile": self.profile, "operation_id": operation_id, "candidate_id": candidate.candidate_id,
                         "input_set_digest": candidate.input_set.set_digest, "build_input_digest": record.build_input_digest,
                         "resource_binding": group.binding,
                         "artifacts": {role: item.model_dump(mode="json") for role, item in sorted(artifacts.items())}}
@@ -136,7 +140,7 @@ class CandidatePreview:
 
     def _identity(self):
         return {"operation_id": self.operation_id, "candidate_id": self.candidate.candidate_id,
-                "input_set_digest": self.candidate.input_set.set_digest, "profile": PROFILE,
+                "input_set_digest": self.candidate.input_set.set_digest, "profile": self.profile,
                 "build_operation_id": self.build.record.operation_id,
                 "artifact_manifests": {role: item.manifest_digest for role, item in self.artifacts.items()}}
 

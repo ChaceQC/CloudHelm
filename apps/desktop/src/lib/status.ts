@@ -176,6 +176,26 @@ export interface CodeExplanation {
 }
 
 const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
+  workspace_not_materialized: { title: "工作区还没有准备好代码", hint: "请查看工作区准备进度，准备完成后再读取文件。" },
+  workspace_operation_pending: { title: "工作区操作还在执行", hint: "请等待原操作返回结果。" },
+  workspace_already_materialized: { title: "代码已经准备好，可以读取文件。" },
+  agent_workspace_environment_not_ready: { title: "开发环境尚未就绪", hint: "请查看环境启动进度和最近的错误。" },
+  agent_workspace_preparing: { title: "本轮已提交代码准备请求，收到回执后 AI 会自动继续。" },
+  verification_passed: { title: "正式验收通过" },
+  verification_failed: { title: "正式验收未通过", hint: "请打开报告查看未通过的检查项。" },
+  verification_unusable: { title: "当前验收报告不可用", hint: "请核对报告对应的候选版本、输入与运行环境。" },
+  tool_result_recorded: { title: "工具执行结果已记录" },
+  direct_https_hub_url_unreachable: { title: "远端无法直连 Hub", hint: "请填写从目标机可访问且与证书匹配的 HTTPS 地址。" },
+  ssh_install_checks_failed: { title: "安装环境检查未通过", hint: "请逐项修复后重新检查。" },
+  ssh_authentication_or_probe_failed: { title: "登录或环境检查失败", hint: "请核对 SSH 登录信息和目标机 Bash 环境。" },
+  hub_ca_certificate_required: { title: "缺少当前实例的 CA 证书", hint: "请提供该证书或配置 CLOUDHELM_REMOTE_CA_FILE。" },
+  secret_reference_invalid: { title: "密钥引用格式有误", hint: "请从节点已上报的版本化引用中选择，切勿输入密码或连接串。" },
+  validation_operation_pending: { title: "原验证仍在执行或等待核对", hint: "请刷新并查看原操作，确认结果前不能再次提交。" },
+  final_build_unconfirmed: { title: "尚未取得最终构建回执", hint: "请打开原构建操作核对状态。" },
+  final_build_failed: { title: "最终构建失败", hint: "请打开构建操作查看原因，修复后再验收。" },
+  validation_interrupted: { title: "验证中断，尚未找到完整结果", hint: "请按原操作核对执行器与资源，避免重复启动。" },
+  verification_round_interrupted: { title: "验收中断，已确认没有在用的验收资源", hint: "请重新发起构建并验收。" },
+  verification_resource_stop_unconfirmed: { title: "验收资源回收尚未确认", hint: "请核对原资源服务的停止回执。" },
   hub_url_invalid: {
     title: "Hub 地址格式无效",
     hint: "请输入完整地址，例如 https://hub.example.com 或 http://127.0.0.1:19080（不含路径和参数）。",
@@ -205,7 +225,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r10，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r11，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",

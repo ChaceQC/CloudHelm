@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from database.uow import UnitOfWork
 from modules.collaboration.tables import task_declarations, task_wait_conditions, work_items
 from modules.identity.actors import Actor
+from modules.workspaces.tables import workspaces
 from packages.contracts.p0.identity_contracts import canonical_decimal
 from packages.contracts.p2.task_agent import (
     TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
@@ -181,7 +182,9 @@ def query_agent_summary_in_uow(
     item_rows = connection.execute(select(
         item.work_item_id, item.revision, item.state, item.required, item.goal,
         item.owner_session_id, item.blocked_reason, item.run_requirements_json,
-    ).where(item.task_id == task_id).order_by(item.work_item_id).limit(_WORK_ITEM_LIMIT + 1)).mappings().all()
+        workspaces.c.workspace_id, workspaces.c.materialization_operation_id,
+    ).select_from(work_items.outerjoin(workspaces)).where(item.task_id == task_id)
+        .order_by(item.work_item_id).limit(_WORK_ITEM_LIMIT + 1)).mappings().all()
     items = item_rows[:_WORK_ITEM_LIMIT]
     capabilities = project_work_items_capabilities_in_uow(uow, actor, task, items,
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
@@ -202,6 +205,7 @@ def query_agent_summary_in_uow(
         work_items=tuple(TaskAgentWorkItemSummary(
             work_item_id=row["work_item_id"], revision=row["revision"], state=row["state"], required=row["required"],
             goal=row["goal"], owner_session_id=row["owner_session_id"], blocked_reason=row["blocked_reason"],
+            workspace_id=row["workspace_id"], materialization_operation_id=row["materialization_operation_id"],
             capabilities=capability,
         ) for row, capability in zip(items, capabilities, strict=True)), sessions=sessions,
         waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]),

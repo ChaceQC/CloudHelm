@@ -170,7 +170,9 @@ class SshSession:
     def _base_options(self) -> list[str]:
         assert self._known_hosts is not None
         opts = [
+            "-F", "/dev/null",
             "-o", "StrictHostKeyChecking=yes",
+            "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", f"UserKnownHostsFile={self._known_hosts}",
             "-o", "ConnectTimeout=12",
             "-o", "ServerAliveInterval=15",

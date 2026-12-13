@@ -33,6 +33,10 @@ _RESULT_SUMMARIES = {
     "unknown": "tool_result_unknown", "running": "operation_running", "succeeded": "operation_succeeded",
     "failed": "operation_failed", "passed": "check_passed",
 }
+_WORKSPACE_REJECTIONS = frozenset({
+    "workspace_not_materialized", "workspace_operation_pending", "workspace_already_materialized",
+    "agent_workspace_environment_not_ready", "workspace_development_environment_must_be_disposed_before_build",
+})
 
 
 def _project_handoff(raw_handoff) -> TaskAgentHandoffSummary | None:
@@ -144,9 +148,24 @@ def _tool_return_summary(tool, value):
     operation_id = operation.get("operation_id") if isinstance(operation, dict) else None
     state_source = operation if isinstance(operation, dict) else value
     status = state_source.get("status") or state_source.get("state")
+    if tool == "build.result" and isinstance(state_source.get("record"), dict):
+        operation_id = state_source["record"].get("operation_id")
+    if tool in {"await_operation", "query_operation"} and status == "registered" and isinstance(operation_id, str):
+        result = value.get("result") if tool == "query_operation" else value
+        registration = result.get("registration") if isinstance(result, dict) else None
+        if isinstance(registration, dict):
+            if operation_id.startswith("build-operation-"):
+                status = registration.get("state")
+            elif operation_id.startswith("workspace-candidate-"):
+                status = "succeeded" if registration.get("applicable") else "unknown"
+    if tool in {"verification.finalize", "verification.result"} and "usable" in value:
+        if value["usable"] and value.get("result") == "passed":
+            return "verification_passed", None
+        return ("verification_failed" if value.get("result") == "failed" else "verification_unusable"), None
     summary = _RESULT_SUMMARIES.get(status, "tool_result_recorded") if isinstance(status, str) else "tool_result_recorded"
     code = value.get("code")
-    if tool == "build.request" and status == "rejected" and code in REFERENCE_BUILD_PREFLIGHT_CODES:
+    if status == "rejected" and isinstance(code, str) and (
+            code in _WORKSPACE_REJECTIONS or tool == "build.request" and code in REFERENCE_BUILD_PREFLIGHT_CODES):
         summary = code
     return summary, operation_id if isinstance(operation_id, str) and 1 <= len(operation_id) <= 160 else None
 
@@ -216,12 +235,14 @@ def query_agent_run_in_uow(uow, task, run_id):
     projected_handoff = _project_handoff(result.get("handoff"))
     handoff_preview = projected_handoff.summary[:240] if projected_handoff is not None else None
     candidate, review = handoff.get("candidate", {}), handoff.get("review") or {}
+    workspace = (context.get("work_item_spec") or {}).get("workspace")
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
         *(wait["operation_id"] for wait in waits[:_WAIT_LIMIT]),
         candidate.get("freeze_operation_id"), review.get("build_operation_id"), *tool_operations,
     ) if operation_id is not None))
     return TaskAgentRunDetail(
         task_id=task_id, session_id=run["session_id"], run_id=run_id, work_item_id=context["work_item_id"],
+        workspace_id=workspace["workspace_id"] if workspace else None,
         work_item_revision=context["work_item_revision"], state=run["state"], request_count=run["request_count"],
         reserved_cost=format(run["reserved_cost"], "f"), created_at=run["created_at"],
         started_at=run["started_at"], deadline_at=run["deadline_at"],

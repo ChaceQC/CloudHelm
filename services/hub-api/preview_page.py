@@ -60,7 +60,7 @@ document.getElementById('revoke').onclick = async () => {
   let credential = document.getElementById('credential').value;
   if (!credential || !authorizationId) { status.textContent = '请填写当前管理会话凭据后撤销。'; return; }
   try { await call('/api/preview-authorizations/' + encodeURIComponent(authorizationId) + '/revoke', credential,
-    {method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()}});
+    {method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:'{}'});
     status.textContent = '撤销已请求；须等待全部入口关闭确认。';
   } catch (error) { status.textContent = error.message; }
   finally { credential = null; document.getElementById('credential').value = ''; }

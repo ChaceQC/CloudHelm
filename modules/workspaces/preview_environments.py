@@ -36,7 +36,7 @@ from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, can
 from packages.contracts.p1.task_facts import EnvironmentMetadata, RegisteredReference
 from packages.contracts.p2.human_tests import HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION
 from packages.contracts.p2.preview_environments import PreviewEnvironmentResult, PreviewEnvironmentView
-from packages.contracts.p2.previews import PreviewAuthorizationRecord, PreviewEnvironmentRecord, PreviewUpstream
+from packages.contracts.p2.previews import PreviewAuthorizationRecord, PreviewEnvironmentRecord, PreviewUpstream, _origin
 
 
 class PreviewInstallation(Contract):
@@ -52,6 +52,10 @@ def installation_descriptor():
         return None
     descriptor = PreviewInstallation.model_validate_json(Path(path).read_text(encoding="utf-8"))
     check_client_route(descriptor.client_route)
+    management = _origin(descriptor.management_origin)
+    domain = _origin("https://" + descriptor.preview_domain)
+    if management == domain or management.endswith("." + domain):
+        raise ValueError("preview_management_host_must_differ")
     return descriptor
 
 
@@ -76,6 +80,15 @@ def _active_reservation_deadline(connection, reservation_id: str | None) -> date
     return ReserveResourcesRequest.model_validate(row.request_json).expires_at_utc
 
 
+def _access_state(grant: PreviewAuthorizationRecord, environment: PreviewEnvironmentRecord, now: datetime):
+    if grant.state == "revoking":
+        return "revoking"
+    if (grant.environment_revision != environment.revision or now >= min(grant.expires_at, environment.expires_at)
+            or grant.ticket_state == "unused" and now >= grant.ticket_expires_at):
+        return "expired"
+    return "redeemed" if grant.ticket_state == "consumed" else "pending_redemption"
+
+
 def work_item_environment_ready(connection, task, reference: EngineeringRef) -> bool:
     """A frozen preview reference needs a current ready instance and active lease."""
     row = connection.execute(select(preview_environments.c.record_json, intents.c.request_json,
@@ -97,11 +110,22 @@ def work_item_environment_ready(connection, task, reference: EngineeringRef) -> 
 
 class PreviewEnvironmentApplication:
     def __init__(self, engine, control_engine, *, enqueue=None, proxy_identity=None, load_installation=True,
-                 clock: PreviewClock = preview_clock):
+                 clock: PreviewClock = preview_clock, engineering_registration=None):
         self.engine, self.control_engine = engine, control_engine
         self.enqueue, self.proxy_identity = enqueue, proxy_identity
         self.clock = clock
         self.installation = installation_descriptor() if load_installation else None
+        self.engineering_registration = engineering_registration
+
+    def start_blocker(self, uow):
+        if self.installation is None or self.proxy_identity is None:
+            return "formal_preview_not_registered"
+        if self.clock.sample()[1] is None:
+            return "preview_clock_unavailable"
+        from modules.agent_runtime.work_item_capabilities import _formal_preview_support, _registered_runner
+
+        support = _formal_preview_support(self.installation, _registered_runner(uow, self.engineering_registration))
+        return None if support.available else support.reason
 
     def _enqueue(self, uow, record, command_id, action, payload, *, operation_id=None):
         operation_id = operation_id or record.environment_id
@@ -187,6 +211,9 @@ class PreviewEnvironmentApplication:
                 record = self._create(uow, context, development={"operation_id": request.prepare_operation_id,
                     "environment_id": row["environment_id"], "workspace_id": row["workspace_id"]})
             else:
+                blocker = self.start_blocker(uow)
+                if blocker:
+                    raise TaskBoundaryError(blocker)
                 candidate = _read(uow.connection, task, request.candidate_id)
                 fixed_preview_inputs(uow.connection, candidate)
                 record = self._create(uow, context, candidate=candidate)
@@ -195,17 +222,28 @@ class PreviewEnvironmentApplication:
             save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
             return result
 
-    def view(self, uow, record):
+    def view(self, uow, record, *, subject_id=None):
         reason = uow.connection.scalar(select(intents.c.reason).where(
             intents.c.environment_id == record.environment_id).order_by(intents.c.updated_at.desc()).limit(1))
         grants = uow.connection.scalars(select(preview_authorizations.c.record_json).where(
             preview_authorizations.c.environment_id == record.environment_id)).all()
-        statuses = {revocation_status(self.clock.observe(PreviewAuthorizationRecord.model_validate(value)).revocation)
-                    for value in grants if value.get("revocation")}
+        statuses = set()
+        authorization_id = access = None
+        for value in grants:
+            grant = PreviewAuthorizationRecord.model_validate(value)
+            if grant.revocation:
+                statuses.add(revocation_status(self.clock.observe(grant).revocation))
+            if grant.binding.subject_id == subject_id and grant.state != "revoked":
+                authorization_id = grant.binding.authorization_id
+                access = _access_state(grant, record, now_utc(uow.connection))
+        if record.state == "ready":
+            reason = ("preview_route_unconfigured" if self.installation is None else
+                      "preview_clock_unavailable" if self.clock.sample()[1] is None else None)
         return PreviewEnvironmentView(environment_id=record.environment_id, purpose=record.purpose,
             state=record.state, actual_revision=record.actual_revision,
             resource_reservation_id=record.resource_reservation_id, expires_at=record.expires_at.isoformat(),
             reason=reason, revocation_status=",".join(sorted(statuses)) or None,
+            my_authorization_id=authorization_id, my_access=access,
             entry_origin=record.entry_origin,
             client_route=record.client_route.route if record.client_route else None,
             management_start_url=(self.installation.management_origin + "/preview/start/" + record.environment_id
@@ -220,7 +258,12 @@ class PreviewEnvironmentApplication:
             record = self.refresh_in_uow(uow, environment_id)
             if for_open:
                 require_current_preview_access(uow, actor, task, record)
-            return self.view(uow, record)
+            result = self.view(uow, record, subject_id=actor.principal.subject_id)
+            if for_open and result.reason:
+                raise TaskBoundaryError(result.reason)
+            if for_open and result.my_authorization_id:
+                raise TaskBoundaryError("preview_previous_authorization_open")
+            return result
 
     def stop(self, actor, environment_id, request, *, idempotency_key):
         with UnitOfWork(self.control_engine) as uow:
@@ -321,9 +364,12 @@ class PreviewEnvironmentApplication:
             preview_authorizations.c.environment_id == record.environment_id,
             preview_authorizations.c.subject_id == actor.principal.subject_id,
             preview_authorizations.c.state == "active")).all()
-        if (record.state != "ready" or now >= record.expires_at
-                or not any(value["environment_revision"] == record.revision
-                           and PreviewAuthorizationRecord.model_validate(value).expires_at > now for value in grants)):
+        if self.installation is None or self.clock.sample()[1] is None:
+            raise TaskBoundaryError("human_test_access_not_current")
+        resource_deadline = _active_reservation_deadline(uow.connection, record.resource_reservation_id)
+        if (record.state != "ready" or resource_deadline is None or now >= min(record.expires_at, resource_deadline)
+                or not any(_access_state(PreviewAuthorizationRecord.model_validate(value), record, now) == "redeemed"
+                           for value in grants)):
             raise TaskBoundaryError("human_test_preview_not_ready")
         from modules.collaboration.records import _store_reference, read_registered_reference
         from modules.identity.actors import AuthoritativeResource
@@ -356,8 +402,7 @@ class PreviewEnvironmentApplication:
         elif read_registered_reference(uow.connection, session.project_id, record.environment_ref).metadata != metadata:
             raise TaskBoundaryError("human_test_runtime_evidence_changed")
         if session.state == "preparing":
-            resource_deadline = _active_reservation_deadline(uow.connection, record.resource_reservation_id)
-            if resource_deadline is None or resource_deadline < now + HUMAN_TEST_INITIAL_DURATION:
+            if resource_deadline < now + HUMAN_TEST_INITIAL_DURATION:
                 raise TaskBoundaryError("human_test_preview_not_ready")
             expires_at = min(now + HUMAN_TEST_MAX_DURATION, resource_deadline)
             save_environment(uow.connection, record.model_copy(update={"expires_at": expires_at}))

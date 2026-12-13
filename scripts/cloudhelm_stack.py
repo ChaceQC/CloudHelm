@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -32,7 +31,7 @@ from packages.contracts.p1.identity_requests import (
 )
 from scripts.stack_runtime_io import (
     ROOT, StackConfig, detect_host_ipv4, ensure_remote_tls, load_stack_config,
-    materialize_secrets, pid_alive, read_pid, tcp_port_in_use, wait_http_health, write_private_file,
+    materialize_secrets, pid_alive, read_pid, socket_reachable, tcp_port_in_use, wait_http_health, write_private_file,
 )
 
 COMPOSE_FILE = ROOT / "infra/runtime/compose.yaml"
@@ -40,7 +39,8 @@ DOCKER_SOCKET = "unix:///var/run/docker.sock"
 
 
 def _clean_env(cfg: StackConfig, extras: dict[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DBOS_")}
+    excluded = ("DBOS_", "CLOUDHELM_") if cfg.instance_name == "demo-full" else ("DBOS_",)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(excluded)}
     env["PYTHONPATH"] = str(ROOT)
     env["CLOUDHELM_STATE_ROOT"] = str(cfg.state_dir)
     env["CLOUDHELM_RUNTIME_UID"] = str(cfg.runtime_uid)
@@ -130,10 +130,11 @@ def _wait_worker_ready(pid: int, log_path: Path, *, offset: int, timeout: float 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not pid_alive(pid):
-            tail = log_path.read_text(encoding="utf-8", errors="replace")[offset:].strip()
-            raise RuntimeError(f"worker_exited_during_startup:{tail[-240:]}")
+            raise RuntimeError("worker_exited_during_startup")
         if log_path.is_file():
-            chunk = log_path.read_text(encoding="utf-8", errors="replace")[offset:]
+            with log_path.open("rb") as handle:
+                handle.seek(offset)
+                chunk = handle.read().decode("utf-8", errors="replace")
             for line in chunk.splitlines():
                 line = line.strip()
                 if not line.startswith("{"):
@@ -145,7 +146,7 @@ def _wait_worker_ready(pid: int, log_path: Path, *, offset: int, timeout: float 
                 if item.get("status") == "ready":
                     return item
                 if item.get("status") in {"rejected", "failed"}:
-                    raise RuntimeError(f"worker_startup_rejected:{item.get('reason', 'unknown')}")
+                    raise RuntimeError("worker_startup_rejected")
         time.sleep(0.25)
     raise RuntimeError("worker_startup_timeout")
 
@@ -181,18 +182,6 @@ def _stop_process(name: str, cfg: StackConfig, *, wait_marker: str | None = None
     return "killed_after_timeout"
 
 
-def _socket_reachable(path: str) -> bool:
-    if not Path(path).is_socket():
-        return False
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(1.0)
-            probe.connect(path)
-        return True
-    except OSError:
-        return False
-
-
 def cmd_doctor(cfg: StackConfig) -> dict[str, Any]:
     host_ip = detect_host_ipv4()
     docker_ok = Path("/var/run/docker.sock").is_socket()
@@ -207,7 +196,7 @@ def cmd_doctor(cfg: StackConfig) -> dict[str, Any]:
         "openssl_available": shutil.which("openssl") is not None,
         "ssh_available": shutil.which("ssh") is not None,
         "resource_host_socket": cfg.resource_control_socket,
-        "resource_host_reachable": _socket_reachable(cfg.resource_control_socket),
+        "resource_host_reachable": socket_reachable(cfg.resource_control_socket),
         "pg_port_in_use": tcp_port_in_use("127.0.0.1", cfg.pg_port),
         "api_port_in_use": False if cfg.api_uds else tcp_port_in_use("127.0.0.1", cfg.api_port),
         "remote_port_in_use": tcp_port_in_use("127.0.0.1", cfg.remote_port),
@@ -236,7 +225,11 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
     db_code, db_state = _run_db_manage(cfg, paths, db_action)
     if db_code != 0 or db_state.get("status") != "ready":
         raise RuntimeError(f"database_not_ready:{db_state.get('reason', db_state.get('status', 'unknown'))}")
+    return _start_hub(cfg, paths, db_action, db_state)
 
+
+def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_state: dict[str, Any]) -> dict[str, Any]:
+    tls_info = ensure_remote_tls(cfg) if cfg.profile == "L3" else None
     common_runtime_env = {
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": str(paths["model_secret_key"]),
     }
@@ -265,6 +258,10 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         **common_runtime_env,
         "CLOUDHELM_API_DATABASE_URL_FILE": str(paths["api_url"]),
     })
+    if tls_info:
+        api_env["CLOUDHELM_REMOTE_CA_FILE"] = str(tls_info["ca_cert"])
+        api_env["CLOUDHELM_REMOTE_ARTIFACT_ROOT"] = str(cfg.artifact_dir)
+        api_env["CLOUDHELM_REMOTE_PORT"] = str(cfg.remote_port)
     api_args = ([sys.executable, "-B", "-m", "services.hub-api", "--uds", cfg.api_uds]
                 if cfg.api_uds else
                 [sys.executable, "-B", "-m", "services.hub-api", "--dev-loopback-port", str(cfg.api_port)])
@@ -273,12 +270,11 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline and not Path(cfg.api_uds).is_socket():
             if not pid_alive(api_pid):
-                raise RuntimeError(f"hub_api_startup_failed:{api_log.read_text(encoding='utf-8', errors='replace')[-240:]}")
+                raise RuntimeError("hub_api_startup_failed")
             time.sleep(0.2)
     else:
         if not wait_http_health(f"http://127.0.0.1:{cfg.api_port}/health/live", timeout=25.0):
-            tail = api_log.read_text(encoding="utf-8", errors="replace")[-240:].strip()
-            raise RuntimeError(f"hub_api_health_timeout:{tail}")
+            raise RuntimeError("hub_api_health_timeout")
 
     result: dict[str, Any] = {
         "status": "ready",
@@ -297,7 +293,7 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
 
     # 5. L2 ResourceHost & Engineering visibility
     if cfg.profile in {"L2", "L3"}:
-        rh_ok = _socket_reachable(cfg.resource_control_socket)
+        rh_ok = socket_reachable(cfg.resource_control_socket)
         result["l2_engineering"] = {
             "resource_host_socket": cfg.resource_control_socket,
             "resource_host_reachable": rh_ok,
@@ -310,8 +306,7 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         }
 
     # 6. L3 Remote HTTPS channel
-    if cfg.profile == "L3":
-        tls_info = ensure_remote_tls(cfg)
+    if tls_info:
         remote_env = _clean_env(cfg, {
             "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
             "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),
@@ -330,8 +325,7 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
             f"https://127.0.0.1:{cfg.remote_port}/remote/v1/sample",
             timeout=20.0, ca_file=str(tls_info["ca_cert"]), expected_statuses={405, 401, 422},
         ):
-            tail = remote_log.read_text(encoding="utf-8", errors="replace")[-240:].strip()
-            raise RuntimeError(f"remote_http_health_timeout:{tail}")
+            raise RuntimeError("remote_http_health_timeout")
         host_ip = tls_info.get("detected_host_ip") or "127.0.0.1"
         result["l3_remote_channel"] = {
             "pid": remote_pid,
@@ -382,7 +376,7 @@ def cmd_status(cfg: StackConfig) -> dict[str, Any]:
         "postgres": {"port": cfg.pg_port, "reachable": tcp_port_in_use("127.0.0.1", cfg.pg_port), "baseline": db_status},
         "hub_worker": {"pid": worker_pid, "running": pid_alive(worker_pid)},
         "hub_api": {"pid": api_pid, "running": pid_alive(api_pid), "url": cfg.api_base_url},
-        "resource_host": {"socket": cfg.resource_control_socket, "reachable": _socket_reachable(cfg.resource_control_socket)},
+        "resource_host": {"socket": cfg.resource_control_socket, "reachable": socket_reachable(cfg.resource_control_socket)},
         "remote_http": {"pid": remote_pid, "running": pid_alive(remote_pid), "port": cfg.remote_port},
     }
 
@@ -476,29 +470,51 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="检查 WSL/Linux 环境、Docker、端口与路径前提")
     sub.add_parser("up", help="按档位初始化当前数据库并拉起服务栈")
+    restore = sub.add_parser("restore", help="只读核对原演示数据库、工作盘、服务和端口，默认 demo-full / L2")
+    restore.add_argument("--start", action="store_true", help="使用原登记挂载工作盘并启动服务，不初始化数据库")
+    restore.add_argument("--foreground", action="store_true", help="启动后保持 WSL 会话，直到 Hub 停止")
+    restore.add_argument("--renew-session", action="store_true", help="为原演示用户签发新会话文件，保留旧文件")
+    restore.add_argument("--build-operation", help="核对指定构建的三份归档及摘要，默认核对最近一次登记了归档的构建")
     down_p = sub.add_parser("down", help="按逆序优雅停机（确保 Worker 排空退出）")
     down_p.add_argument("--stop-db", action="store_true", help="同时停止 PostgreSQL 容器（保留数据卷）")
     sub.add_parser("status", help="查看全部组件运行状态与基线版本")
     sub.add_parser("bootstrap-demo", help="幂等初始化演示用户、项目、developer 授权与会话凭据文件")
     args = parser.parse_args(argv)
+    if args.command == "restore" and args.foreground and not args.start:
+        parser.error("--foreground 需要与 --start 一起使用")
     try:
         cfg = load_stack_config(
-            env_file=args.env_file, profile_override=args.profile, instance_override=args.instance
+            env_file=args.env_file, profile_override=args.profile, instance_override=args.instance,
+            restore_demo=args.command == "restore" or (
+                args.instance == "demo-full" and args.command in {"status", "doctor", "down"}
+            ),
         )
         if args.command == "doctor":
             out = cmd_doctor(cfg)
         elif args.command == "up":
             out = cmd_up(cfg)
+        elif args.command == "restore":
+            from scripts.stack_restore import restore_demo
+
+            out = restore_demo(cfg, args, _start_hub)
         elif args.command == "down":
             out = cmd_down(cfg, stop_db=args.stop_db)
         elif args.command == "status":
             out = cmd_status(cfg)
         else:
             out = cmd_bootstrap_demo(cfg)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)
+        if args.command == "restore" and args.start and args.foreground:
+            services = out["services"]
+            while pid_alive(services["hub_worker"]["pid"]) and pid_alive(services["hub_api"]["pid"]):
+                time.sleep(3)
         return 0
     except Exception as exc:
-        print(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        if args.command == "restore" and not isinstance(exc, RuntimeError):
+            error = f"恢复检查失败（{type(exc).__name__}），请核对原实例文件和本机运行环境。"
+        else:
+            error = str(exc)
+        print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

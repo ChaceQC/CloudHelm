@@ -2,7 +2,7 @@ use crate::security::{self, API_SCHEMA, MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{sync::Mutex, time::Duration};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[derive(Clone)]
 pub struct Session {
@@ -133,6 +133,7 @@ async fn bounded_reply_with_mode(mut response: reqwest::Response, allow_markdown
 #[tauri::command]
 pub fn hub_transition(window: WebviewWindow, state: State<'_, HubState>, forget: bool) -> Result<String, String> {
     security::trusted(&window)?;
+    crate::deployed_app::close_all(window.app_handle());
     let mut guard = state.session.lock().map_err(|_| "session_unavailable")?;
     guard.generation = guard.generation.checked_add(1).ok_or("session_unavailable")?;
     let current = guard.current.take();
@@ -201,6 +202,23 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
         return Ok(ValidatedPost::Readonly(body));
     }
     let action = request.route.rsplit('/').next().unwrap_or_default();
+    let config = if percent_encoding::percent_decode_str(action).eq("releases".bytes()) {
+        Some("verification_configuration")
+    } else if percent_encoding::percent_decode_str(action).eq("configurations".bytes()) {
+        Some("configuration")
+    } else { None };
+    if let Some(slots) = config.and_then(|key| body.get(key)).and_then(|value| value.get("secret_refs")) {
+        let refs = slots.as_object().ok_or("secret_reference_invalid")?;
+        for value in refs.values() {
+            let (path, version) = value.as_str().and_then(|s| s.strip_prefix("secret://"))
+                .and_then(|s| s.split_once("@v")).ok_or("secret_reference_invalid")?;
+            if path.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit())
+                || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+            {
+                return Err("secret_reference_invalid".into());
+            }
+        }
+    }
     if percent_encoding::percent_decode_str(action).eq("git-source-imports".bytes()) {
         let value = body.get("repository_url").and_then(Value::as_str).ok_or("git_repository_url_invalid")?;
         let rest = value.strip_prefix("https://").ok_or("git_repository_url_invalid")?;
@@ -260,8 +278,11 @@ pub fn confirmed_rejection_code(reply: &Reply) -> Option<&str> {
 async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &HubRequest,
               post: ValidatedPost<'_>) -> Result<HubReply, String> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
+    let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
+        120
+    } else { 15 };
     let mut builder = session.client.request(method, format!("{}{}", session.base, request.route))
-        .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", API_SCHEMA).timeout(Duration::from_secs(15));
+        .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", API_SCHEMA).timeout(Duration::from_secs(timeout));
     let command_key = match post {
         ValidatedPost::None => None,
         ValidatedPost::Readonly(body) => {
@@ -387,6 +408,23 @@ pub fn hub_ack(window: WebviewWindow, app: AppHandle, state: State<'_, HubState>
 mod tests {
     use super::{confirmed_rejection_code, registered_command_id, validate, HubRequest, Reply, ValidatedPost};
     use serde_json::json;
+
+    #[test]
+    fn checks_delivery_references_before_journaling() {
+        for (path, field) in [("releases", "verification_configuration"),
+                              ("environments/env/configurations", "configuration")] {
+            let mut request = HubRequest {
+                method: "POST".into(), route: format!("/api/projects/p1/{path}"),
+                body: None, idempotency_key: Some("delivery-key".into()),
+            };
+            for value in ["not-a-reference", "postgresql://invalid", "secret://path", "secret://path@v"] {
+                request.body = Some(json!({ (field): {"secret_refs":{"DATABASE_URL":value}} }));
+                assert_eq!(validate(&request).err().as_deref(), Some("secret_reference_invalid"));
+            }
+            request.body = Some(json!({ (field): {"secret_refs":{"DATABASE_URL":"secret://reference/db-app-url@v1"}} }));
+            assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        }
+    }
 
     #[test]
     fn rejects_unsafe_git_imports_before_journal_preparation() {

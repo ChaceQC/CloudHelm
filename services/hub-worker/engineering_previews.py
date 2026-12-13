@@ -211,7 +211,7 @@ def _candidate_operation(runtime, intent, record, *, stopping):
             for service, value in observed["targets"].items():
                 upstream = PreviewUpstream(service=service, host=value["ipv4"], port=value["port"])
                 targets[service] = {"host": upstream.host, "port": upstream.port}
-        return {"ready": ready, "state": observed["state"], "route_supported": False,
+        return {"ready": ready, "state": observed["state"],
                 "actual_revision": build.record.fixed_inputs.candidate.candidate_commit,
                 "reservation_id": reservation_id, "targets": targets,
                 "resource_deadline": deadline.isoformat(), "data_revision": observed.get("data_revision")}, False
@@ -318,7 +318,7 @@ def execute_preview(runtime, operation_id):
                                     else (_development_observation(runtime, intent, record), False))
         else:
             observation, stopped = _candidate_operation(runtime, intent, record, stopping=intent["action"] == "stop")
-        reason = ("preview_stopped" if stopped else "preview_route_unconfigured" if observation["ready"]
+        reason = ("preview_stopped" if stopped else "preview_physical_ready" if observation["ready"]
                   else "preview_physical_unconfirmed")
         return _save(runtime, operation_id, observation, reason, stopped=stopped)
     except Exception as error:

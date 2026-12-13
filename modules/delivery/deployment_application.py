@@ -14,20 +14,22 @@ from modules.delivery.closeout_application import close_deployment
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
+from modules.delivery.deployment_queries import deployment_view, project_deployment_status
+from modules.delivery.deployment_readiness import inspect_delivery, pending_artifacts, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import (
-    delivery_targets, deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
+    delivery_targets, deployment_approvals, deployment_plans, environment_bindings,
     releases, target_observations,
 )
 from modules.delivery.environment_commands import create_config, create_environment
 from modules.delivery.release_commands import create_release
-from modules.delivery.remote_tables import remote_closeouts
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
     DeliveryObjectListView, DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
     EnvironmentView, TargetRegistration,
@@ -47,6 +49,7 @@ class DeliveryContext:
     authorization: object
     envelope: CommandEnvelope | None = None
     enqueue_deployment: object = None
+    delivery_checks: tuple[DeploymentCheck, ...] = ()
 
 
 def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
@@ -68,33 +71,42 @@ _REQUESTS = {
 }
 
 
-def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target_id=None, enqueue_deployment=None):
+def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
+                     delivery_checks=()):
     if type(request) not in _REQUESTS:
         raise TaskBoundaryError("delivery_request_invalid", status_code=422)
     approving = isinstance(request, ApproveDeploymentPlanRequest)
     closing = isinstance(request, CloseDeploymentRequest)
     context = delivery_context(uow, actor, project_id, "deployment.approve" if approving or closing else "project.manage")
+    context.delivery_checks = delivery_checks
     if closing and not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("deployment_closeout_requires_human", status_code=403)
     return _execute_delivery(context, request, idempotency_key=idempotency_key, target_id=target_id,
         enqueue_deployment=enqueue_deployment)
 
 
-def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqueue_deployment=None):
+def _delivery_replay(context, request, idempotency_key, target_id):
     uow, actor, project_id = context.uow, context.actor, context.project_id
-    schema, apply = _REQUESTS[type(request)]
-    approving = isinstance(request, ApproveDeploymentPlanRequest)
-    closing = isinstance(request, CloseDeploymentRequest)
+    schema, _ = _REQUESTS[type(request)]
     resource = AuthoritativeResource(project_id, "project", project_id)
     intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
         scope=resource.scope, target=resource.target_scope, action=context.authorization.envelope.action,
         expected_resource_revision=0)
     context.envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
         request_digest=request_digest(intent, DeliveryCommandBody(target_id=target_id, request=request.model_dump(mode="json"))))
-    context.enqueue_deployment = enqueue_deployment
     existing = lock_and_get(uow.connection, context.envelope)
     if existing is not None:
         return DeliveryHttpResult(status_code=existing.status_code, body=DeliveryCommandResult.model_validate(existing.result))
+
+
+def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqueue_deployment=None):
+    if previous := _delivery_replay(context, request, idempotency_key, target_id):
+        return previous
+    uow, project_id = context.uow, context.project_id
+    _, apply = _REQUESTS[type(request)]
+    approving = isinstance(request, ApproveDeploymentPlanRequest)
+    closing = isinstance(request, CloseDeploymentRequest)
+    context.enqueue_deployment = enqueue_deployment
     try:
         with uow.connection.begin_nested():
             value = apply(context, request) if target_id is None else apply(context, target_id, request)
@@ -124,42 +136,36 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     return DeliveryHttpResult(status_code=status, body=result)
 
 
-def project_deployment_status(connection, project_id, plan_value, binding_row, approval):
-    status = "approval_pending" if approval is None else "awaiting_remote_agent"
-    if approval is not None and binding_row is not None and binding_row["active_operation_id"] == approval.operation_id:
-        status = "execution_registered"
-    if approval is not None:
-        closed = connection.scalar(select(deployment_closeouts.c.operation_id).where(
-            deployment_closeouts.c.operation_id == approval.operation_id,
-            deployment_closeouts.c.project_id == project_id))
-        receipt = connection.scalar(select(remote_closeouts.c.id).where(
-            remote_closeouts.c.id == approval.operation_id))
-        if closed is not None:
-            status = "closed_retained"
-        elif receipt is not None:
-            status = "closeout_pending"
-        else:
-            from modules.delivery.remote_store import step_results
-
-            results = step_results(connection, approval.operation_id)
-            if any(value.status == "unknown" for value in results.values()):
-                status = "needs_reconciliation"
-            elif any(value.status == "failed_known" for value in results.values()):
-                status = "failed_known"
-            elif all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan_value.steps):
-                status = "succeeded"
-    return status
-
-
 class DeliveryApplication:
     def __init__(self, engine, control_engine, *, enqueue_deployment):
         self.engine, self.control_engine, self.enqueue_deployment = engine, control_engine, enqueue_deployment
 
     def command(self, actor, project_id, request, *, idempotency_key, target_id=None):
         engine = self.control_engine if isinstance(request, CloseDeploymentRequest) else self.engine
+        checks = ()
+        if isinstance(request, ApproveDeploymentPlanRequest):
+            with UnitOfWork(engine) as uow:
+                context = delivery_context(uow, actor, project_id, "deployment.approve")
+                if previous := _delivery_replay(context, request, idempotency_key, target_id):
+                    return previous
+                plan, artifacts = pending_artifacts(context, target_id)
+            if artifacts and request.plan_digest == plan.digest:
+                checks = inspect_delivery(artifacts)
+        # Recheck access, command identity and live target state after any file and network I/O.
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
-                target_id=target_id, enqueue_deployment=self.enqueue_deployment)
+                target_id=target_id, enqueue_deployment=self.enqueue_deployment, delivery_checks=checks)
+
+    def readiness(self, actor, project_id, plan_id) -> DeploymentReadiness:
+        with UnitOfWork(self.control_engine) as uow:
+            context = delivery_context(uow, actor, project_id, "deployment.approve")
+            plan, artifacts = pending_artifacts(context, plan_id)
+            if not artifacts:
+                raise TaskBoundaryError("deployment_already_approved")
+        checks = inspect_delivery(artifacts)
+        with UnitOfWork(self.control_engine) as uow:
+            context = delivery_context(uow, actor, project_id, "deployment.approve")
+            return review_readiness(context, plan, checks)
 
     def query(self, actor, project_id, kind, object_id):
         with UnitOfWork(self.control_engine) as uow:
@@ -183,16 +189,20 @@ class DeliveryApplication:
                     observation_status=state)
             return read_object(uow.connection, project_id, kind, object_id)
 
-    def deployment(self, actor, project_id, plan_id):
+    def deployment(self, actor, project_id, plan_id) -> DeploymentView:
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
-            plan = read_object(uow.connection, project_id, "plan", plan_id)
-            row, _ = lock_binding(uow.connection, project_id, plan.value.binding.binding_id)
-            exists = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(deployment_approvals.c.plan_id == plan_id))
-            approval = None if exists is None else read_object(uow.connection, project_id, "approval", plan_id).value
-            status = project_deployment_status(uow.connection, project_id, plan.value, row, approval)
-            return DeploymentView(plan=plan, approval=approval, operation_id=approval.operation_id if approval else None,
-                status=status, environment_revision=row["environment_revision"])
+            return deployment_view(uow.connection, project_id, plan_id)
+
+    def deployment_by_operation(self, actor, project_id, operation_id) -> DeploymentView:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            plan_id = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
+                deployment_approvals.c.project_id == project_id,
+                deployment_approvals.c.value_json["operation_id"].astext == operation_id))
+            if plan_id is None:
+                raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
+            return deployment_view(uow.connection, project_id, plan_id)
 
     def preflight(self, actor, project_id, plan_id, request):
         with UnitOfWork(self.control_engine) as uow:
@@ -232,7 +242,9 @@ class DeliveryApplication:
                 if binding_ids:
                     last_obs = uow.connection.scalar(
                         select(func.max(target_observations.c.observed_at))
-                        .where(target_observations.c.binding_id.in_(binding_ids))
+                        .where(target_observations.c.binding_id.in_(binding_ids),
+                               target_observations.c.value_json["executor_instance"].astext == reg.executor_instance,
+                               target_observations.c.value_json["generation"].as_integer() == reg.generation)
                     )
                 if last_obs is None:
                     hb = "never_observed"
@@ -309,18 +321,5 @@ class DeliveryApplication:
                 .order_by(deployment_plans.c.created_at.desc(), deployment_plans.c.plan_id.desc())
                 .limit(128)
             ).scalars().all()
-            items: list[DeploymentView] = []
-            for plan_id in plan_ids:
-                plan = read_object(uow.connection, project_id, "plan", plan_id)
-                row, _ = lock_binding(uow.connection, project_id, plan.value.binding.binding_id)
-                exists = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
-                    deployment_approvals.c.plan_id == plan_id
-                ))
-                approval = None if exists is None else read_object(uow.connection, project_id, "approval", plan_id).value
-                status = project_deployment_status(uow.connection, project_id, plan.value, row, approval)
-                items.append(DeploymentView(
-                    plan=plan, approval=approval,
-                    operation_id=approval.operation_id if approval else None,
-                    status=status, environment_revision=row["environment_revision"],
-                ))
-            return DeploymentListView(items=tuple(items))
+            return DeploymentListView(items=tuple(deployment_view(uow.connection, project_id, plan_id)
+                                                  for plan_id in plan_ids))

@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r10";
+pub const API_SCHEMA: &str = "p1-hub-api-r11";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -56,7 +56,7 @@ pub fn import_credential() -> Result<String, String> {
     Ok(token.to_owned())
 }
 
-fn is_safe_segment(part: &str) -> bool {
+pub(crate) fn is_safe_segment(part: &str) -> bool {
     !part.is_empty() && part.chars().count() <= 160 && !matches!(part, "." | "..")
         && !part.chars().any(|c| c.is_control() || "/\\?#%".contains(c))
 }
@@ -109,6 +109,7 @@ pub fn is_secret_route(method: &str, route: &str) -> bool {
             | ("POST", ["", "api", "projects", _, "model-configs", "secrets" | "test"])
             | ("POST", ["", "api", "projects", _, "targets", "ssh-probe" | "bootstrap-ssh"])
             | ("POST", ["", "api", "projects", _, "targets", _, "reconcile-executor"])
+            | ("POST", ["", "api", "projects", _, "targets", _, "tunnel", "reconnect"])
     )
 }
 
@@ -122,7 +123,8 @@ pub fn secret_route_limits(route: &str) -> (usize, Duration) {
         | ["", "api", "projects", _, "targets", _, "reconcile-executor"] => {
             (65536, Duration::from_secs(300))
         }
-        ["", "api", "projects", _, "targets", "ssh-probe"] => {
+        ["", "api", "projects", _, "targets", "ssh-probe"]
+        | ["", "api", "projects", _, "targets", _, "tunnel", "reconnect"] => {
             (65536, Duration::from_secs(60))
         }
         _ => (16384, Duration::from_secs(20)),
@@ -155,14 +157,16 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
-            | "completion-report" | "verifications"),
+            | "completion-report" | "verifications" | "merge-queue"),
         ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
-            "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates"),
+            "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates" | "checks"),
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
         ("GET", ["", "api", kind, _]) => matches!(*kind,
             "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
-            "deployment-plans" | "releases" | "environments" | "environment-configurations" | "source-imports"),
+            "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"),
+        ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
+            | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
@@ -174,7 +178,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
             "start" | "cancel" | "reconcile" | "complete" | "agent-runs" | "review-runs"
             | "verification-runs" | "human-tests" | "merge-queue" | "verification-selection"
-            | "candidates" | "builds"),
+            | "candidates" | "builds" | "final-verifications" | "release-validations"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
@@ -184,6 +188,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "development-environments", _, action]) => matches!(*action,
             "suspend" | "resume" | "reset-data" | "dispose"),
         ("POST", ["", "api", "merge-queue", _, action]) => matches!(*action, "review" | "advance"),
+        ("POST", ["", "api", "preview-authorizations", _, "revoke"]) => true,
         ("POST", ["", "api", "human-tests", _, action]) => matches!(*action,
             "ready" | "conclusion" | "activity" | "renew" | "yield" | "cancel"),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
@@ -217,6 +222,14 @@ mod tests {
             ("GET", "/api/projects/p1/verification-environments"),
             ("POST", "/api/projects/p1/verification-environments"),
             ("GET", "/api/tasks/t1/verifications"),
+            ("GET", "/api/tasks/t1/merge-queue"),
+            ("GET", "/api/tasks/t1/checks/attempt1"),
+            ("POST", "/api/tasks/t1/final-verifications"),
+            ("POST", "/api/tasks/t1/release-validations"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/readiness"),
+            ("GET", "/api/projects/p1/deployment-operations/op1"),
+            ("GET", "/api/projects/p1/targets/t1/tunnel"),
+            ("POST", "/api/preview-authorizations/a1/revoke"),
             ("GET", "/api/model-configs"),
             ("POST", "/api/model-configs"),
             ("POST", "/api/model-configs/default"),
@@ -266,6 +279,9 @@ mod tests {
         assert!(is_secret_route("POST", "/api/projects/p1/model-configs/secrets"));
         assert!(is_secret_route("POST", "/api/projects/p1/model-configs/test"));
         assert!(is_secret_route("POST", "/api/projects/p1/targets/ssh-probe"));
+        assert!(is_secret_route("POST", "/api/projects/p1/targets/t1/tunnel/reconnect"));
+        assert!(!route_allowed("POST", "/api/projects/p1/targets/t1/tunnel/reconnect"));
+        assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/application"));
         assert!(is_secret_route("POST", "/api/projects/p1/targets/bootstrap-ssh"));
         assert!(is_secret_route("POST", "/api/projects/p1/targets/tgt-1/reconcile-executor"));
         assert!(!is_secret_route("GET", "/api/model-configs/secrets"));

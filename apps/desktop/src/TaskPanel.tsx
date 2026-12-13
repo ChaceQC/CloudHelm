@@ -4,6 +4,7 @@ import { taskPath } from "./api";
 import { CompletionReportView } from "./components/CompletionReportView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks } from "./components/Icons";
+import { MergeTaskProgress } from "./components/MergeTaskProgress";
 import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { HumanTestPanel } from "./HumanTestPanel";
@@ -104,7 +105,7 @@ export function TaskPanel({
             )}
             {canCompleteState && !closed && (
               <ActionButton
-                variant="primary"
+                variant={task.blockers.length ? "default" : "primary"}
                 disabled={!hub.can("task.command") || !!completeDisabledReason}
                 disabledReason={completeDisabledReason}
                 onClick={() => setConfirmComplete(true)}
@@ -173,9 +174,9 @@ export function TaskPanel({
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">阻塞项</span>
+                <span className="ch-stat-label">完成条件</span>
                 <span className="ch-stat-value" style={{ color: task.blockers.length > 0 ? "var(--warn-fg)" : "var(--success-fg)" }}>
-                  {task.blockers.length > 0 ? `${task.blockers.length} 项待解决` : "无阻塞"}
+                  {task.blockers.length > 0 ? `${task.blockers.length} 项待满足` : "无阻塞"}
                 </span>
               </div>
               <div className="ch-stat-tile">
@@ -185,6 +186,8 @@ export function TaskPanel({
                 </span>
               </div>
             </div>
+
+            {task.state !== "draft" && <MergeTaskProgress hub={hub} task={task} nav={nav} onAccept={setAcceptingItem} />}
 
             {task.completion_report_id && (
               <CompletionReportView
@@ -212,15 +215,15 @@ export function TaskPanel({
             )}
 
             {task.blockers.length > 0 && (
-              <section className="ch-section">
-                <div className="ch-section-head">
-                  <h3 className="ch-section-title">
+              <details className="ch-disclosure">
+                <summary>
+                  <span className="ch-btn-group">
                     <IconAlert size={15} style={{ color: "var(--warn-fg)" }} />
-                    <span>阻塞对象 ({task.blockers.length})</span>
-                  </h3>
-                  <span className="ch-muted">点击操作标识可直接核对原状态</span>
-                </div>
-                <div className="ch-blocker-list">
+                    <span>查看全部待满足的完成条件（{task.blockers.length}）</span>
+                  </span>
+                  <IconChevronDown size={14} />
+                </summary>
+                <div className="ch-disclosure-body ch-blocker-list">
                   {task.blockers.map((blocker, idx) => {
                     const explained = explainCode(blocker.code);
                     const targetId = blocker.object_id ?? task.task_id;
@@ -251,7 +254,7 @@ export function TaskPanel({
                     );
                   })}
                 </div>
-              </section>
+              </details>
             )}
 
             <section className="ch-section">

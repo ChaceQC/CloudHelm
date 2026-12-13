@@ -10,7 +10,7 @@ from packages.contracts.p0.permit_contracts import PlanStep
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.build_records import BuildArtifactRecord
 from packages.contracts.p1.build_requests import BuildDefinition
-from packages.contracts.p1.closeout_contracts import DeploymentCloseout
+from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt
 from packages.contracts.p1.compose_contracts import ComposeDeploymentPlan, ComposeEnvironmentConfig, ComposeReleaseSpec
 
 ARCHIVE_VARIANT = "reference-notes-archive-linux-amd64-r1"
@@ -203,12 +203,25 @@ DeploymentStatus = Literal[
 ]
 
 
+class DeploymentStepProgress(Contract):
+    step_id: Identifier
+    status: Literal["not_started", "permit_issued", "running", "succeeded", "failed_known", "unknown"]
+    observed_at: UtcTimestamp | None
+    reason_code: Identifier | None
+
+
 class DeploymentView(Contract):
     plan: DeliveryObject
     approval: DeploymentApproval | None
     operation_id: Identifier | None
     status: DeploymentStatus
     environment_revision: Revision
+    execution_revision: Revision | None
+    observed_environment_revision: Revision | None
+    observation_status: Literal["missing", "current", "stale", "unknown"]
+    step_progress: tuple[DeploymentStepProgress, ...] = Field(min_length=1, max_length=16)
+    closeout_receipt: RemoteCloseoutReceipt | None
+    closeout_receipt_digest: Digest | None
 
 
 class DeploymentStagedEvent(Contract):

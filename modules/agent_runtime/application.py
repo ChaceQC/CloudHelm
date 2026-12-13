@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -49,7 +50,7 @@ from .operations import (
     OperationGateway, load_deferred_results_in_uow, load_interrupted_tool_results_in_uow,
     register_wait_in_uow, resume_ready_waits_in_uow,
 )
-from .registration import start_run
+from .registration import WORKSPACE_PREPARATION_CALL, start_run
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .stream_store import AgentRunStreamWriter
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
@@ -162,7 +163,7 @@ class AgentRuntimeApplication:
         code = "agent_turn_failed"
         try:
             return asyncio.run(self._advance(run_id))
-        except (TaskBoundaryError, WorkspaceFileError) as error:
+        except (TaskBoundaryError, WorkspaceFileError, IdentityError) as error:
             code = error.code
         except Exception:
             pass
@@ -177,6 +178,7 @@ class AgentRuntimeApplication:
         admission = RuntimeAdmission(self.engine, run_id)
         request, goal, deadline = admission.begin()
         self._require_named_tools(request.policy.tool_protocol_revision)
+        operations = OperationGateway(self.engine, self.client)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
             binding = load_binding_for_policy(
@@ -185,6 +187,16 @@ class AgentRuntimeApplication:
             self._validate_binding(binding, request.policy)
             spec = read_context_spec_in_uow(uow, task, run, request)
             deferred_results = load_deferred_results_in_uow(uow, run, request)
+            resume_sdk_call = deferred_results is not None
+            if request.policy.role == "developer":
+                if spec.workspace is None:
+                    raise TaskBoundaryError("agent_workspace_not_found")
+                prepared = uow.connection.scalar(select(workspaces.c.materialization_operation_id).where(
+                    workspaces.c.workspace_id == spec.workspace.workspace_id))
+                if prepared is None:
+                    operation_id = operations.prepare_workspace_in_uow(uow, task, run, request, spec.workspace)
+                    return self._finish(run_id, None, None, pending=((WORKSPACE_PREPARATION_CALL, operation_id),),
+                                        preparation_uow=uow)
             history_ref = request.runtime_input.committed_history
             history = []
             if history_ref.digest != EMPTY_HISTORY:
@@ -214,8 +226,6 @@ class AgentRuntimeApplication:
                 return {"task_id": task["task_id"], "state": task["state"],
                         "goal": safe_context_text(goal), "work_item_goal": context["work_item_goal"],
                         "workspace_id": workspace_id, "human_changes": context["human_changes"]}
-
-        operations = OperationGateway(self.engine, self.client)
 
         async def submit_operation(arguments, tool_call_id):
             return operations.submit_operation(run_id, tool_call_id, arguments.workspace_id)
@@ -355,7 +365,7 @@ class AgentRuntimeApplication:
             output = await run_turn(model_name=binding.model.model_id, base_url=binding.base_url,
                 api_key=api_key, api_protocol=binding.api_protocol,
                 request_options=eff_opts,
-                prompt=prompt if request.runtime_input.deferred_results is None else None, message_history=history,
+                prompt=None if resume_sdk_call else prompt, message_history=history,
                 max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
                 max_output_tokens=request.policy.max_output_tokens,
                 admit_request=admit_with_stream,
@@ -393,10 +403,14 @@ class AgentRuntimeApplication:
         handoff = (review_handoff(output.review, output.stop_reason) if reviewer else
                    verification_handoff(output.verification, output.stop_reason) if verifier else
                    loop.handoff(output.handoff, output.stop_reason))
-        return self._finish(run_id, raw, failure, output.deferred, handoff, epoch_id=effective_epoch)
+        deferred = output.deferred
+        pending = tuple((call.tool_call_id, deferred.metadata[call.tool_call_id]["operation_id"])
+                        for call in deferred.calls) if deferred else ()
+        return self._finish(run_id, raw, failure, pending, handoff, epoch_id=effective_epoch)
 
-    def _finish(self, run_id, history, failure, deferred=None, handoff=None, *, epoch_id=None):
-        with UnitOfWork(self.engine) as uow:
+    def _finish(self, run_id, history, failure, pending=(), handoff=None, *, epoch_id=None, preparation_uow=None):
+        # Initial preparation, its DBOS command and the waiting Run must commit together.
+        with (nullcontext(preparation_uow) if preparation_uow is not None else UnitOfWork(self.engine)) as uow:
             stored = uow.connection.execute(select(agent_runs).where(
                 agent_runs.c.run_id == run_id)).mappings().one()
             request = RuntimeStartRequest.model_validate(stored["start_json"])
@@ -483,14 +497,15 @@ class AgentRuntimeApplication:
                 version=session["version"] + 1, state="idle" if current and not paused else "paused", history_key=key,
                 epoch_id=epoch_id or request.policy.epoch_id))
             waits = ()
-            if current and deferred is not None:
+            if current and pending:
                 try:
                     with uow.connection.begin_nested():
-                        waits = tuple(register_wait_in_uow(uow, self.client, run_id, call.tool_call_id,
-                            deferred.metadata[call.tool_call_id]["operation_id"],
+                        waits = tuple(register_wait_in_uow(uow, self.client, run_id, tool_call_id, operation_id,
                             engineering_registration=self.engineering_registration,
-                            preview_installation=self.preview_installation) for call in deferred.calls)
+                            preview_installation=self.preview_installation) for tool_call_id, operation_id in pending)
                 except (IdentityError, TaskBoundaryError):
+                    if preparation_uow is not None:
+                        raise
                     current, state = False, "interrupted"
                     uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(state=state))
                     uow.connection.execute(update(agent_sessions).where(
@@ -498,7 +513,9 @@ class AgentRuntimeApplication:
             turn = TurnResult(run_id=run_id, outcome="waiting_condition" if waits else
                 "submitted" if delivery_refs else "continue_required",
                 history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
-                reason_code="agent_run_cancelled" if run_cancelled else (failure or ("agent_operation_waiting" if waits else
+                reason_code="agent_run_cancelled" if run_cancelled else (failure or (
+                    "agent_workspace_preparing" if waits and preparation_uow is not None else
+                    "agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else
                     "agent_turn_committed" if current else "agent_result_requires_review")))
             result = {"state": state, "turn": turn.model_dump(mode="json"),

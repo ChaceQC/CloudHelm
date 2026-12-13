@@ -11,25 +11,32 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.target_facts import fresh_target
+from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.tables import device_sessions
 from modules.integration.validity import require_release_verification
 from modules.sync.events import append_event
 from packages.contracts.p1.delivery_records import DeploymentApproval, DeploymentPreflight, DeploymentRegisteredEvent
+from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 
 
-def validate_preflight(context, plan_object):
-    connection, plan = context.uow.connection, plan_object.value
+def current_plan_target(context, plan):
+    connection = context.uow.connection
     row, binding = lock_binding(connection, context.project_id, plan.binding.binding_id)
+    if target_reconciliation_pending(connection, binding.installation_id):
+        raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observation, now = fresh_target(connection, binding)
-    applied_migrations = check_baseline(connection, context.project_id, row, observation)
-    if binding != plan.binding or observation.state != plan.expected_state:
+    if (binding != plan.binding or plan.executor_instance != target.executor_instance
+            or plan.generation != target.generation or plan.docker_identity_kind != target.docker_identity_kind):
         raise TaskBoundaryError("replan_required")
-    if (plan.expected_state_digest != delivery_digest(observation.state)
-            or plan.executor_instance != target.executor_instance or plan.generation != target.generation
-            or plan.docker_identity_kind != target.docker_identity_kind):
+    return row, target, observation, now
+
+
+def check_plan_inputs(context, plan, row, target, observation, now):
+    connection = context.uow.connection
+    applied_migrations = check_baseline(connection, context.project_id, row, observation)
+    if observation.state != plan.expected_state or plan.expected_state_digest != delivery_digest(observation.state):
         raise TaskBoundaryError("replan_required")
     current = context.authorization.envelope
     if current.policy_revision != plan.policy_revision or current.permission_revision != plan.authorization_revision:
@@ -44,15 +51,38 @@ def validate_preflight(context, plan_object):
             or configuration != plan.configuration
             or bind_environment_config(release.value.runtime, configuration.configuration) != plan.normalized_spec):
         raise TaskBoundaryError("deployment_plan_binding_invalid")
-    steps, inputs = plan_steps(release.value, binding, configuration, plan.normalized_spec, observation.state, target,
+    steps, inputs = plan_steps(release.value, plan.binding, configuration, plan.normalized_spec, observation.state, target,
         applied_migrations=applied_migrations)
     if steps != plan.steps or inputs != plan.step_inputs:
         raise TaskBoundaryError("deployment_plan_binding_invalid")
-    if not set(configuration.configuration.secret_refs.values()) <= set(observation.available_secret_refs):
-        raise TaskBoundaryError("deployment_secret_reference_unavailable")
     if not set(STEP_KINDS) <= set(target.supported_steps):
         raise TaskBoundaryError("deployment_step_unsupported")
-    check_resources(configuration.resources, target)
+
+
+def check_plan_references(configuration, observation):
+    refs = configuration.secret_refs
+    if not set(refs.values()) <= set(observation.available_secret_refs):
+        raise TaskBoundaryError("deployment_secret_reference_unavailable")
+    if (len(set(refs.values())) != len(refs)
+            or any(ref in REFERENCE_DATABASE_REFS.values() and REFERENCE_DATABASE_REFS.get(slot) != ref
+                   for slot, ref in refs.items())):
+        raise TaskBoundaryError("deployment_database_reference_mismatch")
+
+
+def check_plan_resources(resources, target):
+    check_resources(resources, target)
+    # The dedicated filesystem and kernel group are provisioned before approval.
+    if any(getattr(resources, key) < getattr(target.capacity, key)
+           for key in ("memory_mib", "cpu_millicores", "disk_bytes", "pids")):
+        raise TaskBoundaryError("deployment_resources_below_target_limits")
+
+
+def validate_preflight(context, plan_object):
+    plan = plan_object.value
+    row, target, observation, now = current_plan_target(context, plan)
+    check_plan_inputs(context, plan, row, target, observation, now)
+    check_plan_references(plan.configuration.configuration, observation)
+    check_plan_resources(plan.configuration.resources, target)
     return row, now
 
 
@@ -72,6 +102,11 @@ def approve_plan(context, plan_id, request):
         if previous.value.expires_at != request.expires_at:
             raise TaskBoundaryError("deployment_approval_immutable")
         return previous
+    if not context.delivery_checks:
+        raise TaskBoundaryError("deployment_readiness_required")
+    for check in context.delivery_checks:
+        if not check.passed:
+            raise TaskBoundaryError(check.code)
     if context.enqueue_deployment is None:
         raise TaskBoundaryError("deployment_handoff_unavailable")
     value = DeploymentApproval(approval_id="approval-" + plan.digest[7:], plan_id=plan_id,

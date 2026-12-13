@@ -30,6 +30,7 @@ from packages.contracts.p0.preview_contracts import (
     PreviewBinding, PreviewProxyClosure, PreviewRevocation, REVOKE_TIMEOUT_MS, check_client_route, revocation_status,
 )
 from packages.contracts.p2.human_tests import HumanTestSession
+from packages.contracts.p2.preview_environments import PreviewRevocationResult
 from packages.contracts.p2.previews import (
     PreviewAccessRequest, PreviewAuthenticated, PreviewAuthorizationRecord, PreviewEnvironmentRecord,
     PreviewIssueResult, PreviewLocalClosure, PreviewRedeemResult,
@@ -321,17 +322,17 @@ class PreviewAccessApplication:
                 request_digest=request_digest(intent, _Revoke(authorization_id=authorization_id)))
             existing = lock_and_get(uow.connection, command)
             if existing is not None:
-                return self.clock.observe(record)
+                return PreviewRevocationResult.model_validate(existing.result)
             if record.state == "active":
                 record = _request_revocation(record, _now(uow.connection), self.clock)
                 _save(uow.connection, record)
                 append_event(uow.connection, command_id=command.command_id, project_id=task["project_id"],
                     aggregate_kind="preview_authorization", aggregate_id=authorization_id, aggregate_version=2,
                     event_type="preview.revocation_requested", schema_version="p2-preview-access-r1", payload=record)
-            else:
-                record = self.clock.observe(record)
-            save_result(uow.connection, command, record, status_code=200, authorization=authorization.envelope)
-            return record
+            result = PreviewRevocationResult(command_id=command.command_id,
+                authorization_id=authorization_id, state=record.state)
+            save_result(uow.connection, command, result, status_code=200, authorization=authorization.envelope)
+            return result
 
     def pending_revocations(self, proxy):
         with UnitOfWork(self.control_engine) as uow:

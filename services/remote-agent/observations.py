@@ -40,7 +40,9 @@ def observe(docker, ledger, deployment, environment):
         services[role] = ObservedService(manifest_digest=artifact.manifest_digest, config_digest=artifact.config_digest,
             loaded_image_id=actual["Image"], docker_identity_kind=plan.docker_identity_kind,
             state="running" if actual["State"]["Running"] else "stopped")
-        if (actual["Image"] != expected_id or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
+        ports = containers.port_bindings(origin.plan.normalized_spec.services[role])
+        if (actual["Image"] != expected_id or (actual["HostConfig"].get("PortBindings") or {}) != ports
+                or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
                 or actual["HostConfig"]["RestartPolicy"]["Name"] != origin.plan.normalized_spec.services[role].restart):
             unknown.append("drift-" + role)
         wanted = next(value for value in deployment.manifest.artifacts if value.role == role)
@@ -48,7 +50,11 @@ def observe(docker, ledger, deployment, environment):
         actual_environment = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
         if any(actual_environment.get(key) != value for key, value in environment(origin, role).items()):
             unknown.append("configuration-drift-" + role)
-        desired_matches.append(actual["Image"] == wanted_id and all(actual_environment.get(key) == value
+        # PostgreSQL 可以沿用。即使镜像和配置相同，两个应用容器也必须来自本次更新。
+        updated = role == "postgres" or (origin is deployment
+            and labels.get("cloudhelm.namespace") == plan.binding.namespace
+            and labels.get("cloudhelm.environment_revision") == str(plan.expected_state.environment_revision + 1))
+        desired_matches.append(updated and actual["Image"] == wanted_id and all(actual_environment.get(key) == value
             for key, value in environment(deployment, role).items()))
     # A same-image configuration change must not appear applied before its update intent.
     update_intent = ledger.step(deployment.operation_id, "service_update") is not None

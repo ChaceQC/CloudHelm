@@ -119,7 +119,7 @@ export default function App() {
   }, [objects, objSearch, objFilter]);
 
   const selectedTask = tasks.find(t => t.task_id === taskId) ?? filteredTasks[0] ?? tasks[0];
-  const selectedPlan = plans.find(p => p.object_id === planId) ?? filteredPlans[0] ?? plans[0];
+  const selectedPlanId = planId || filteredPlans[0]?.object_id || plans[0]?.object_id || "";
   const selectedObject = objects.find(o => o.object_id === objectId) ?? filteredObjects[0] ?? objects[0];
 
   useEffect(() => {
@@ -274,11 +274,11 @@ export default function App() {
             <div className="ch-split">
               <PlanListPane
                 hub={hub} allCount={plans.length} pendingCount={pendingPlanCount} plans={filteredPlans}
-                selectedId={selectedPlan?.object_id} search={planSearch} filter={planFilter}
+                selectedId={selectedPlanId} search={planSearch} filter={planFilter}
                 onSearch={setPlanSearch} onFilter={setPlanFilter} onSelect={setPlanId}
                 onCreate={() => setPlanModal({})}
               />
-              <PlanPanel key={scopeKey} hub={hub} planId={selectedPlan?.object_id ?? ""} nav={nav} />
+              <PlanPanel key={`${scopeKey}/${selectedPlanId}`} hub={hub} planId={selectedPlanId} nav={nav} />
             </div>
           ) : page === "delivery" ? (
             <div className="ch-split">

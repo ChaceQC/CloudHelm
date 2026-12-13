@@ -136,8 +136,10 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
         proxy_identity = PreviewProxyIdentity(proxy_id="hub-preview", boot_id=uuid4().hex)
         clock = preview_clock if preview_clock is not None else PreviewClock()
         previews = PreviewAccessApplication(pools.normal, pools.control, proxy_identity=proxy_identity, clock=clock)
+        engineering_registration = engineering_registry.load_registration()
         preview_environments = PreviewEnvironmentApplication(pools.normal, pools.control,
-            enqueue=preview_environment_enqueuer(client), proxy_identity=proxy_identity, clock=clock)
+            enqueue=preview_environment_enqueuer(client), proxy_identity=proxy_identity, clock=clock,
+            engineering_registration=engineering_registration)
         return ApiRuntime(
             pools=pools, client=client, projects=ProjectApplication(pools.normal),
             tasks=TaskApplication(pools.normal, pools.control, client),
@@ -167,7 +169,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             agents=TaskAgentApplication(pools.normal, pools.control, client,
                 diff_reader=lambda spec: read_task_workspace_diff(pools.control, spec),
                 descriptor_reader=read_task_workspace_descriptor,
-                engineering_registration=engineering_registry.load_registration(),
+                engineering_registration=engineering_registration,
                 preview_installation=preview_environments.installation),
             model_configs=ModelConfigApplication(pools.normal, pools.control),
             previews=previews, preview_environments=preview_environments,

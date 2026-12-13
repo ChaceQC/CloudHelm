@@ -17,8 +17,9 @@ from .preview_transport import EXTENSION, PreviewConnection, PreviewTransport, c
 
 _BODY_LIMIT = 1024 * 1024
 _REDEEM_LIMIT = 4096
-_FINISH = (b"<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-           b"<title>CloudHelm</title></head><body><a href=\"/\">Enter preview</a></body></html>")
+_FINISH = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+           '<title>CloudHelm · 预览</title></head><body><a href="/">进入应用预览</a>'
+           '<p>如需人工测试，请在打开应用后返回任务页，刷新访问状态并确认开始。</p></body></html>').encode("utf-8")
 
 
 class _Rejected(Exception):
@@ -256,8 +257,10 @@ class PreviewProxy:
                     return
                 try:
                     current = await _call(access.authenticate, cookie, authenticated.environment.environment_id)
+                    # Starting a round may shorten the deadline. authenticate already checked it.
+                    previous = authenticated.environment.model_copy(update={"expires_at": current.environment.expires_at})
                     if (current.authorization.binding != authenticated.authorization.binding
-                            or current.environment != authenticated.environment):
+                            or current.environment != previous):
                         raise _Rejected()
                 except (WorkspaceError, IdentityError, _Rejected):
                     observed = clock_mark(self.clock)

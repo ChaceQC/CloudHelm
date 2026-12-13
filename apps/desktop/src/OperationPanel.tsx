@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { codeOf, objectPath, sessionChanged, taskPath } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
+import { PlanStepperSection } from "./components/PlanReviewSections";
 import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, OperationJumpTarget, OperationKind } from "./lib/navigation";
-import type { Json } from "./types";
+import type { Deployment, Json } from "./types";
 import type { Hub } from "./useHub";
 
 const KIND_LABELS: Record<OperationKind, string> = {
@@ -12,7 +13,7 @@ const KIND_LABELS: Record<OperationKind, string> = {
   workspace: "工作区操作",
   development: "开发环境操作",
   source: "源码导入",
-  deployment: "部署（按计划 ID）",
+  deployment: "部署操作",
 };
 
 const OWNER_LABELS: Partial<Record<OperationKind, string>> = {
@@ -150,7 +151,7 @@ export function OperationPanel({
   const [kind, setKind] = useState<OperationKind>("build");
   const [owner, setOwner] = useState(taskId);
   const [operation, setOperation] = useState("");
-  const [result, setResult] = useState<{ kind: OperationKind; data: Json; mappedFrom?: string } | null>(null);
+  const [result, setResult] = useState<{ kind: OperationKind; data: Json; operation: string; owner: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState<QueryHistoryItem[]>([]);
@@ -160,26 +161,12 @@ export function OperationPanel({
 
   const executeLookup = (targetKind: OperationKind, targetOwner: string, targetOp: string) => {
     const project = hub.snapshot?.project.project_id;
-    let cleanOp = targetOp.trim();
+    const cleanOp = targetOp.trim();
     const cleanOwner = targetOwner.trim();
     if (!project || !cleanOp) return;
     if (needsOwner(targetKind) && !cleanOwner) {
       setError(`查询${KIND_LABELS[targetKind]}需要填写 ${OWNER_LABELS[targetKind]}`);
       return;
-    }
-
-    let mappedFrom: string | undefined;
-    if (targetKind === "deployment" && !cleanOp.startsWith("plan-")) {
-      const matched = hub.snapshot?.objects.find(o => o.kind === "plan" && o.operation_id === cleanOp);
-      if (matched) {
-        mappedFrom = cleanOp;
-        cleanOp = matched.object_id;
-        setOperation(cleanOp);
-      } else if (cleanOp.startsWith("deployment-")) {
-        setResult(null);
-        setError("部署查询路由须提供 Plan ID；当前项目快照中未匹配到该部署 Operation ID 对应的固定计划。");
-        return;
-      }
     }
 
     setError("");
@@ -192,11 +179,12 @@ export function OperationPanel({
         ? `/api/workspaces/${encodeURIComponent(cleanOwner)}/operations/${id}`
         : targetKind === "development"
           ? `/api/development-environments/${encodeURIComponent(cleanOwner)}/operations/${id}`
-          : objectPath(project, targetKind === "source" ? "source-imports" : "deployment-plans", cleanOp);
+          : objectPath(project, targetKind === "source" ? "source-imports"
+            : cleanOp.startsWith("plan-") ? "deployment-plans" : "deployment-operations", cleanOp);
 
     void hub.query<Json>(route).then(data => {
       const parsed = parseOperationSummary(targetKind, data);
-      setResult({ kind: targetKind, data, mappedFrom });
+      setResult({ kind: targetKind, data, operation: cleanOp, owner: cleanOwner });
       const entryKey = `${targetKind}:${cleanOwner}:${cleanOp}`;
       setHistory(prev => [
         { id: entryKey, kind: targetKind, owner: cleanOwner, operation: cleanOp, state: parsed.state, queriedAt: new Date().toISOString() },
@@ -235,7 +223,7 @@ export function OperationPanel({
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>原操作查询与状态核对</h1>
           <p className="ch-muted">
-            按原业务身份查询真实执行与物理状态；`unknown` / `needs_reconciliation` 保持待核对，不转为失败或自动重放。
+            按原操作 ID 查询执行结果。待核对的操作会保留原状，不会自动重试。
           </p>
         </div>
       </div>
@@ -277,14 +265,14 @@ export function OperationPanel({
                 </label>
               )}
               <label className="ch-field">
-                <span className="ch-field-label">{kind === "deployment" ? "Plan ID" : "原 Operation ID"}</span>
+                <span className="ch-field-label">{kind === "deployment" ? "部署操作 ID 或计划 ID" : "操作 ID (Operation ID)"}</span>
                 <input
                   className="ch-input ch-input-mono"
                   value={operation}
                   onChange={e => setOperation(e.target.value)}
                   required
                   maxLength={160}
-                  placeholder={kind === "deployment" ? "输入固定部署计划 ID" : "输入原 Operation ID"}
+                  placeholder={kind === "deployment" ? "输入 deployment-… 或 plan-…" : "输入原操作 ID"}
                 />
               </label>
             </div>
@@ -314,18 +302,12 @@ export function OperationPanel({
                   type="button"
                   className="ch-btn ch-btn-sm"
                   disabled={loading}
-                  onClick={() => executeLookup(kind, owner, operation)}
+                  onClick={() => executeLookup(result.kind, result.owner, result.operation)}
                 >
                   <IconRefresh size={12} />
                   <span>重新核对</span>
                 </button>
               </div>
-
-              {result.mappedFrom && (
-                <Callout tone="info">
-                  已按当前项目快照将部署 Operation ID <span className="ch-code-inline">{result.mappedFrom}</span> 映射到对应固定计划 ID 查询。
-                </Callout>
-              )}
 
               {isUnknown && (
                 <Callout tone="warn" title="当前结果为 unknown / 待核对">
@@ -335,8 +317,9 @@ export function OperationPanel({
 
               <KeyValueGrid
                 items={[
-                  { label: "查询标识", value: <IdChip value={operation} /> },
-                  ...(parsedResult.operationId ? [{ label: "Operation ID", value: <IdChip value={parsedResult.operationId} /> }] : []),
+                  { label: "查询标识", value: <IdChip value={result.operation} /> },
+                  ...(parsedResult.operationId && parsedResult.operationId !== result.operation
+                    ? [{ label: "操作 ID", value: <IdChip value={parsedResult.operationId} /> }] : []),
                   ...(parsedResult.planId ? [{
                     label: "固定部署计划",
                     value: <IdChip value={parsedResult.planId} onClick={() => nav.openPlan(parsedResult.planId!)} />,
@@ -370,7 +353,8 @@ export function OperationPanel({
                 ]}
               />
 
-              <JsonDrawer value={result.data} title="原身份完整业务与物理事实 JSON" defaultOpen />
+              {result.kind === "deployment" && <PlanStepperSection deployment={result.data as Deployment} />}
+              <JsonDrawer value={result.data} title="完整执行状态与原始数据 JSON" defaultOpen={result.kind !== "deployment"} />
             </div>
           )}
         </div>

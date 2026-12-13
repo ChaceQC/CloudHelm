@@ -158,11 +158,9 @@ export function ConfigurationDetailView({ detail }: { detail: Json }) {
 export function EnvironmentDetailView({
   detail,
   nav,
-  matchedPlanId,
 }: {
   detail: Json;
   nav: AppNavigation;
-  matchedPlanId?: string;
 }) {
   const binding = (detail.value as Json | undefined) ?? {};
   const obs = detail.observation as Json | null | undefined;
@@ -185,13 +183,8 @@ export function EnvironmentDetailView({
             value: detail.active_operation_id ? (
               <IdChip
                 value={String(detail.active_operation_id)}
-                onClick={matchedPlanId
-                  ? () => nav.openOperation(buildOperationJump(String(detail.active_operation_id), {
-                    planId: matchedPlanId,
-                    fallback: "deployment",
-                  }))
-                  : undefined}
-                jumpTitle={matchedPlanId ? `前往原操作查询核对部署计划 ${matchedPlanId}` : "复制活动部署 Operation ID"}
+                onClick={() => nav.openOperation(buildOperationJump(String(detail.active_operation_id), { fallback: "deployment" }))}
+                jumpTitle="按原操作 ID 核对部署状态"
               />
             ) : "无",
           },

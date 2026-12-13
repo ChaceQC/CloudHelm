@@ -33,6 +33,7 @@ from .work_item_capabilities import require_formal_preview_in_uow
 
 WORKFLOW_NAME = "agent_runtime.advance.v1"
 MODEL_QUEUE = "models"
+WORKSPACE_PREPARATION_CALL = "prepare-workspace"
 
 
 def lock_run_work_item(connection, task_id, work_item_id, *, starting=False):
@@ -219,17 +220,18 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
         workspace = read_agent_workspace(uow.connection, task["task_id"], work_item_id)
     suffix = sha256(wait["wait_condition_id"].encode("utf-8")).hexdigest()
     run_id = "agent-cont-" + suffix
+    preparing = previous["request_count"] == 0 and wait["tool_call_id"] == WORKSPACE_PREPARATION_CALL
     history = EngineeringRef(kind="history", object_id=session["session_id"],
         revision=str(session["version"]), digest=session["history_key"], digest_algorithm="sha256")
     context = old.context.model_copy(update={"context_id": "context-" + suffix,
         "context_revision": "1", "run_id": run_id, "starting_history_ref": history,
         "work_item_revision": item["revision"], "permission_revision": authorization.envelope.permission_revision,
         "work_item_spec": build_work_item_run_spec(uow.connection, item, inputs, workspace),
-        "human_message": None})
+        "human_message": old.context.human_message if preparing else None})
     context_ref = EngineeringRef(kind="context", object_id=context.context_id, revision=context.context_revision,
         digest=contract_digest(context), digest_algorithm="sha256")
     deferred = EngineeringRef(kind="deferred_results", object_id=wait["wait_condition_id"], revision="1",
-        digest=result_digest, digest_algorithm="sha256")
+        authority="agent-workspace" if preparing else None, digest=result_digest, digest_algorithm="sha256")
     incoming = old.runtime_input.model_copy(update={"run_id": run_id,
         "expected_session_version": session["version"], "context_package": context_ref,
         "committed_history": history, "pending_messages": None, "deferred_results": deferred})
