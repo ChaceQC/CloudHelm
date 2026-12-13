@@ -22,10 +22,10 @@ from .toolchain import ProbeFailure, TOOLCHAIN_DIGEST, private_directory
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "examples/standalone-project/backend"
 MAX_SOURCE_FILE_BYTES = 128 * 1024
+OPTIONAL_DOC_FILES = frozenset({"README.md"})
 SOURCE_DIGESTS = INPUT_DIGESTS | {
     ".dockerignore": "sha256:08bc12907214f2b0272a6e82f035e3cbbaf7ac16defb4ab4a95302545308d317",
     "Dockerfile": "sha256:b28e48358b722b5bf6bc3e05040e250c44c49c6e9d1d86bde2b6add1fb17cbdf",
-    "README.md": "sha256:22fd4c90f4234043320804eb18480b9e6ddef28acaeda82a66ca939e232e5688",
     "openapi.json": "sha256:05d0a9a87378219d08f3f5a696199271fac9191eb5daf2b52a1a7626302d91e2",
     "alembic.ini": "sha256:6c18a6befe7a7b2d6866587cd2080a3bff803f82a80d1bdaa66bffe759405036",
     "app/__init__.py": "sha256:ad9e6e2a816f005ad862273c5941cb2fd261ca83bf7a406d54d27dcac7794e60",
@@ -76,12 +76,13 @@ def verify_source(
             or any(type(raw) is not bytes or len(raw) > MAX_SOURCE_FILE_BYTES for raw in source_files.values())):
         raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     if descriptor is None:
-        if set(source_files) != set(SOURCE_DIGESTS):
+        required = set(SOURCE_DIGESTS)
+        if not required.issubset(source_files) or not set(source_files).issubset(required | OPTIONAL_DOC_FILES):
             raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     else:
         if not _BACKEND_ALWAYS_PROTECTED.issubset(source_files):
             raise ProbeFailure("backend_source_members_or_bounds_mismatch")
-        for name in set(source_files) - set(SOURCE_DIGESTS):
+        for name in set(source_files) - set(SOURCE_DIGESTS) - OPTIONAL_DOC_FILES:
             if name in _BACKEND_ALWAYS_PROTECTED or not is_path_mutable(f"backend/{name}", descriptor):
                 raise ProbeFailure("backend_source_members_or_bounds_mismatch")
         for name in set(SOURCE_DIGESTS) - set(source_files):

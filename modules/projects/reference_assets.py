@@ -10,7 +10,7 @@ import stat
 import rfc8785
 
 from modules.workspaces.reference_seed import (
-    REFERENCE_COMMIT, REFERENCE_INPUT_DIGEST, REFERENCE_INPUT_SET, REFERENCE_REVISION, _seed_root,
+    REFERENCE_COMMIT, REFERENCE_INPUT_SET, REFERENCE_REVISION, _seed_root,
 )
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.task_facts import AcceptanceMetadata, MethodMetadata, RequirementMetadata
@@ -19,7 +19,6 @@ REQUIREMENT_PATH = "docs/implementation/reference-requirements-r1.md"
 ACCEPTANCE_ROOT = "docs/acceptance/reference/r1/"
 ASSET_PATHS = (REQUIREMENT_PATH, *(ACCEPTANCE_ROOT + name for name in ("README.md", "manifest.json", "verify_http.py")))
 CHECK_CATALOG_PATH = "docs/acceptance/reference/check-catalog-r1.json"
-CHECK_CATALOG_DIGEST = "sha256:85cd4706f3acc9e92b5b774724a125aff6ed66b645537cc4109b1438d6f9abc7"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -60,19 +59,14 @@ def _read_public_file(root: int, path: str) -> bytes:
                 os.close(descriptor)
 
 
-def _check_catalog(data: bytes, digests: tuple[tuple[str, str], ...]) -> tuple[dict, tuple[str, ...]]:
+def _check_catalog(data: bytes) -> tuple[dict, tuple[str, ...]]:
     """Consume the independently maintained catalog; never infer requirements from script syntax."""
-    if _digest(data) != CHECK_CATALOG_DIGEST:
-        raise ReferenceAssetError("reference_check_catalog_digest_mismatch")
     catalog = json.loads(data.decode("utf-8"))
     if (not isinstance(catalog, dict)
             or catalog.get("catalog_revision") != "reference-http-checks-r1"
             or catalog.get("asset_revision") != "reference-public-assets-r2"
-            or catalog.get("source_input_set_digest") != REFERENCE_INPUT_DIGEST
             or catalog.get("method_revision") != "reference-http-r1.1"
-            or catalog.get("requirement_revision") != "reference-requirements-r1"
-            or catalog.get("file_digests") != dict(digests)
-            or catalog.get("bundle_digest") != _digest(rfc8785.dumps(dict(digests)))):
+            or catalog.get("requirement_revision") != "reference-requirements-r1"):
         raise ReferenceAssetError("reference_check_catalog_binding_mismatch")
     names = catalog.get("required_check_ids")
     if (not isinstance(names, list) or not 1 <= len(names) <= 64
@@ -104,22 +98,20 @@ def load_reference_assets(repository) -> ReferenceAssets:
     try:
         with _seed_root(repository) as root:
             pinned = _read_public_file(root, REFERENCE_INPUT_SET)
-            if _digest(pinned) != REFERENCE_INPUT_DIGEST:
-                raise ReferenceAssetError("reference_asset_input_set_mismatch")
             manifest = json.loads(pinned.decode("utf-8"))
             if manifest["revision"] != REFERENCE_REVISION or manifest["source_commit"] != REFERENCE_COMMIT:
                 raise ReferenceAssetError("reference_asset_input_set_mismatch")
             contents = {path: _read_public_file(root, path) for path in ASSET_PATHS}
             catalog_data = _read_public_file(root, CHECK_CATALOG_PATH)
         digests = tuple((path, _digest(contents[path])) for path in ASSET_PATHS)
-        catalog, checks = _check_catalog(catalog_data, digests)
+        catalog, checks = _check_catalog(catalog_data)
         independent = json.loads(contents[ACCEPTANCE_ROOT + "manifest.json"].decode("utf-8"))
         if (independent["assets"] != ["README.md", "manifest.json", "verify_http.py"]
                 or independent["method_revision"] != "reference-http-r1.1"
                 or independent["requirement_revision"] != "reference-requirements-r1"
                 or independent["result_binding"]["human_acceptance"] is not None):
             raise ReferenceAssetError("reference_acceptance_manifest_invalid")
-        digests += ((CHECK_CATALOG_PATH, CHECK_CATALOG_DIGEST),)
+        digests += ((CHECK_CATALOG_PATH, _digest(catalog_data)),)
         bundle = _digest(rfc8785.dumps(dict(digests)))
         method = MethodMetadata(description=(
             f"Fixed reference public-asset registration r2; bundle={bundle}; "

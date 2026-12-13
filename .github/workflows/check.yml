@@ -25,7 +25,7 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: 检查仓库结构、文本编码与入库范围
+      - name: 检查仓库结构、编码与禁用文件
         run: |
           python3 -X utf8 - <<'PY'
           import pathlib
@@ -69,13 +69,13 @@ jobs:
           print("仓库结构、UTF-8 文本及 .thesis-work 忽略规则检查通过。")
           PY
 
-      - name: 安装已锁定的 Hub 与接缝依赖
+      - name: 安装已锁定的 Python 依赖
         uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           version: "0.11.29"
           enable-cache: true
 
-      - name: 检查 Hub、P0 与参照源码和契约
+      - name: 检查后端源码、模型与示例 OpenAPI
         run: |
           uv sync --locked
           uv run --frozen python - <<'PY'
@@ -96,24 +96,24 @@ jobs:
           from app.main import create_app
           frozen_api = json.loads(pathlib.Path("examples/standalone-project/backend/openapi.json").read_text(encoding="utf-8"))
           assert create_app(None).openapi() == frozen_api
-          print("Hub/P0/参照源码语法、锁定依赖、契约导入与参照OpenAPI一致性检查通过；本步骤未运行模型、数据库或容器实验。")
+          print("后端源码语法、锁定依赖、核心模型与示例 OpenAPI 校验通过。")
           PY
 
-      - name: 核对 P0.3 决定契约
+      - name: 校验 P0 核心模型与 Schema
         run: uv run --frozen python -m scripts.p0.check_decisions
 
-      - name: 核对 Hub HTTP 契约快照
+      - name: 校验 Hub、Remote 与 Runner 接口定义
         run: uv run --frozen python -m scripts.p1.check_public_contracts
 
-      - name: 核对 Git 文件视图与 OCI 内容边界
+      - name: 校验 Git 文件视图与 OCI 归档内容
         run: |
           uv run --frozen python -m scripts.p1.check_workspace_git
           uv run --frozen python -m scripts.p1.check_artifact_content
 
-      - name: 检查参照后端依赖锁
+      - name: 检查示例项目后端依赖锁
         run: uv lock --check --directory examples/standalone-project/backend
 
-      - name: 安装参照构建用 Node
+      - name: 安装前端构建用 Node
         uses: actions/setup-node@v4
         with:
           node-version: "22.23.2"
@@ -122,7 +122,7 @@ jobs:
             examples/standalone-project/frontend/package-lock.json
             apps/desktop/package-lock.json
 
-      - name: 构建参照前端
+      - name: 构建示例项目前端
         working-directory: examples/standalone-project/frontend
         run: |
           npm ci --no-audit --no-fund
@@ -131,7 +131,7 @@ jobs:
       - name: 检查提交差异格式
         run: git show --format= --check HEAD
 
-      - name: 构建基础 Desktop 前端
+      - name: 构建 Desktop 前端
         working-directory: apps/desktop
         run: |
           node scripts/generate-agent-contract.mjs --check

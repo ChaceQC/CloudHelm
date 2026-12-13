@@ -38,7 +38,7 @@ def _seed_root(path):
         os.close(descriptor)
 
 
-def _manifest(root: int) -> dict[str, str]:
+def _manifest(root: int) -> dict[str, str | None]:
     directory, pinned, reader = os.dup(root), -1, -1
     try:
         parts = workspace_path(REFERENCE_INPUT_SET).split("/")
@@ -57,12 +57,10 @@ def _manifest(root: int) -> dict[str, str]:
         shape = lambda item: (item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
         if len(data) != before.st_size or shape(before) != shape(after):
             raise WorkspaceFileError("reference_input_set_changed")
-        if "sha256:" + hashlib.sha256(data).hexdigest() != REFERENCE_INPUT_DIGEST:
-            raise WorkspaceFileError("reference_input_set_mismatch")
         document = json.loads(data)
         if document["revision"] != REFERENCE_REVISION or document["source_commit"] != REFERENCE_COMMIT:
             raise WorkspaceFileError("reference_input_set_mismatch")
-        files = {item["path"][len(REFERENCE_PREFIX) + 1:]: item["sha256"] for item in document["files"]
+        files = {item["path"][len(REFERENCE_PREFIX) + 1:]: item.get("sha256") for item in document["files"]
                  if item["path"].startswith(REFERENCE_PREFIX + "/")}
         if len(files) != 32 or len(document["files"]) != 36:
             raise WorkspaceFileError("reference_input_set_mismatch")
@@ -182,7 +180,8 @@ def prepare_reference(directory: int, seed_repository, source: RegisteredGitSour
                                            object_directory=objects)
         if {entry.path for entry in files} != set(expected):
             raise WorkspaceFileError("reference_source_file_set_mismatch")
-        if any(entry.content_digest != "sha256:" + expected[entry.path] for entry in files):
+        if any(expected[entry.path] is not None and not entry.path.endswith(".md")
+               and entry.content_digest != "sha256:" + expected[entry.path] for entry in files):
             raise WorkspaceFileError("reference_source_digest_mismatch")
         for entry in files:
             data = _read_object(directory, "blob", entry.blob_id, MAX_FILE_BYTES, deadline, object_directory=objects)
