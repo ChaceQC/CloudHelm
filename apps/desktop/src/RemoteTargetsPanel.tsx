@@ -103,7 +103,7 @@ export function RemoteTargetsPanel({
         <EmptyState
           icon={<IconServer size={20} />}
           title="尚未登记任何远端目标节点"
-          description="点击右上角「SSH 自动引导新节点」，输入目标 Linux 服务器 SSH 信息并核对主机指纹，Hub 将自动打包分发 Remote Agent、配置有界存储与专属 dockerd 并完成受控登记。"
+          description="点击右上角「SSH 自动引导新节点」，输入目标 Linux 服务器 SSH 信息并核对主机指纹，Hub 将自动打包分发 Remote Agent、配置存储配额与专属 dockerd 并自动登记。"
           action={
             <ActionButton
               variant="primary"
@@ -126,16 +126,17 @@ export function RemoteTargetsPanel({
                   <strong className="ch-mono" style={{ fontSize: 14 }}>{target.target_id}</strong>
                   <StatusBadge value={target.heartbeat_status}
                     label={target.binding_count === 0 ? "尚未绑定环境" : undefined} />
-                  <span className="ch-code-tag">gen {target.generation}</span>
+                  <span className="ch-code-tag">版本 {target.generation}</span>
                   <span className="ch-code-tag">{target.platform}</span>
                   {target.active_operation_count > 0 && (
-                    <StatusBadge value="running" label={`在途操作 ${target.active_operation_count}`} />
+                    <StatusBadge value="running" label={`进行中操作 ${target.active_operation_count}`} />
                   )}
                 </div>
                 <div className="ch-btn-group">
                   {onCreateEnvForTarget && (
                     <ActionButton
                       size="sm"
+                      variant={target.binding_count === 0 ? "primary" : "default"}
                       disabled={!canManage}
                       disabledReason={manageDisabledReason}
                       onClick={() => onCreateEnvForTarget(target)}
@@ -146,11 +147,11 @@ export function RemoteTargetsPanel({
                   <ActionButton
                     size="sm"
                     disabled={!canManage || target.active_operation_count > 0}
-                    disabledReason={manageDisabledReason ?? (target.active_operation_count > 0 ? "请先收尾在途部署操作再换代" : undefined)}
+                    disabledReason={manageDisabledReason ?? (target.active_operation_count > 0 ? "请先收尾进行中的部署操作，再重新登记节点" : undefined)}
                     onClick={() => setReconcileTarget(target)}
                   >
                     <IconRefresh size={12} />
-                    <span>重启后换代核对</span>
+                    <span>重启后重新登记节点</span>
                   </ActionButton>
                 </div>
               </div>
@@ -174,7 +175,7 @@ export function RemoteTargetsPanel({
                       <span className="ch-muted">{target.binding_count ? "等待当前执行器上报，请稍后刷新节点" : "绑定逻辑环境后才能查看心跳"}</span>
                     ),
                   },
-                  { label: "镜像身份口径", value: <span className="ch-mono">{target.docker_identity_kind}</span> },
+                  { label: "镜像标识方式", value: <span className="ch-mono">{target.docker_identity_kind}</span> },
                 ]}
               />
               <RemoteTunnel hub={hub} projectId={project.project_id} target={target} />

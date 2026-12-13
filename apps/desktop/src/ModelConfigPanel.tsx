@@ -13,16 +13,16 @@ const PROTOCOL_LABELS = {
 } as const;
 
 const EFFECTIVE_REASONS = {
-  project_explicit_default: "项目级显式默认（优先于全局）",
+  project_explicit_default: "项目级默认（优先于全局）",
   project_latest_enabled: "项目级已启用配置（自动优先于全局）",
-  global_explicit_default: "全局显式默认（当前项目未覆写）",
+  global_explicit_default: "全局默认（当前项目未覆写）",
   global_latest_enabled: "全局已启用配置（当前项目未覆写）",
 } as const;
 
 function formatModelPricing(spec: CustomModelSpec): string {
   const p = spec.pricing;
   if (p.basis === "free") return "免费 / 0 费率";
-  if (p.basis === "unpriced") return "未定价（按预留占账）";
+  if (p.basis === "unpriced") return "未定价（按单次预算上限预扣）";
   const unit = p.token_unit === 1000000 ? "1M" : String(p.token_unit);
   const short = p.short;
   if (!short) return `${p.currency} / ${unit}`;
@@ -57,14 +57,6 @@ function ConfigCard({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <strong style={{ fontSize: 14 }}>{config.display_name}</strong>
             <span className="ch-code-inline">{config.config_id}</span>
-            <span className="ch-code-tag">r{config.revision}</span>
-            <span className="ch-code-tag">{PROTOCOL_LABELS[config.api_protocol]}</span>
-            {config.request_options.reasoning_effort && (
-              <span className="ch-code-tag">默认推理：{reasoningEffortLabel(config.request_options.reasoning_effort)}</span>
-            )}
-            {config.request_options.service_tier && (
-              <span className="ch-code-tag">默认档位：{serviceTierLabel(config.request_options.service_tier)}</span>
-            )}
             {config.scope_kind === "project" ? (
               <span className="ch-status info" style={{ height: 20, padding: "0 7px" }}>项目级 · 优先</span>
             ) : (
@@ -79,7 +71,12 @@ function ConfigCard({
             {!config.enabled && <StatusBadge value="disabled" />}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
+            <span className="ch-muted">
+              {PROTOCOL_LABELS[config.api_protocol]} · r{config.revision}
+              {config.request_options.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(config.request_options.reasoning_effort)}` : ""}
+              {config.request_options.service_tier ? ` · 档位 ${serviceTierLabel(config.request_options.service_tier)}` : ""}
+            </span>
             <span className="ch-mono" style={{ wordBreak: "break-all" }}>URL: {config.base_url}</span>
             <span className="ch-muted">
               凭据：{config.auth_mode === "none"
@@ -95,12 +92,12 @@ function ConfigCard({
         <div className="ch-btn-group">
           {config.enabled && !config.is_scope_default && onSetDefault && (
             <ActionButton size="sm" disabled={!canManage} disabledReason={disabledReason} onClick={onSetDefault}>
-              设为本作用域默认
+              设为默认
             </ActionButton>
           )}
           {onEdit && (
             <ActionButton size="sm" disabled={!canManage} disabledReason={disabledReason} onClick={onEdit}>
-              编辑 / 发布修订
+              编辑配置
             </ActionButton>
           )}
         </div>
@@ -112,7 +109,7 @@ function ConfigCard({
             <tr>
               <th>模型 ID</th>
               <th>上下文 / 最大输出</th>
-              <th>定价口径与单价</th>
+              <th>定价方式与单价</th>
               <th>匹配策略</th>
             </tr>
           </thead>
@@ -192,14 +189,14 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
 
   const canManageGlobal = Boolean(hub.writable && catalog?.can_manage_global);
   const globalDisabledReason = !hub.writable
-    ? "需保持实时连接且无在途命令才能写入"
+    ? "需保持实时连接且无进行中请求才能保存"
     : !catalog?.can_manage_global
       ? "管理全局模型配置需要至少拥有一个项目的所有者身份"
       : undefined;
 
   const canManageProject = Boolean(hub.writable && project && catalog?.can_manage_project);
   const projectDisabledReason = !hub.writable
-    ? "需保持实时连接且无在途命令才能写入"
+    ? "需保持实时连接且无进行中请求才能保存"
     : !project
       ? "请先选择一个项目"
       : !catalog?.can_manage_project
@@ -275,7 +272,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
                 disabledReason={projectDisabledReason}
                 onClick={() => void setDefaultConfig("project", null)}
               >
-                清除项目显式默认
+                清除项目默认配置
               </ActionButton>
             )}
           </div>

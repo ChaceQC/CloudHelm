@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconPlus, IconRefresh, IconUsers } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge } from "./components/Primitives";
 import { ACTION_META, ROLE_LABELS } from "./lib/status";
@@ -27,6 +28,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
   const [selectedActions, setSelectedActions] = useState<string[]>(() => [...ROLE_ALLOWED_ACTIONS.developer]);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [revokingTarget, setRevokingTarget] = useState<RoleBindingView | null>(null);
 
   const loadRoles = () => {
     if (!project || !hub.generation) return;
@@ -161,7 +163,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
 
         <div className="ch-field">
           <div className="ch-field-label">
-            <span>授予动作清单（已自动限定在该角色允许边界内，当前选中 {selectedActions.length} 项）</span>
+            <span>授予动作清单（已限定在该角色允许的范围内，当前选中 {selectedActions.length} 项）</span>
             <button type="button" className="ch-preset-btn" onClick={() => setSelectedActions([...allowedActions])}>
               全选该角色推荐动作
             </button>
@@ -207,7 +209,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
           {revokedItems.length > 0 && <span className="ch-muted">另有 {revokedItems.length} 条已撤销记录</span>}
         </div>
 
-        {items.length === 0 && !loading ? (
+        {activeItems.length === 0 && revokedItems.length === 0 && !loading ? (
           <EmptyState
             icon={<IconUsers size={18} />}
             title="暂无角色绑定"
@@ -215,38 +217,80 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
           />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {items.map(binding => (
-              <div className="ch-card" key={binding.binding_id} style={{ opacity: binding.revoked ? 0.65 : 1 }}>
+            {activeItems.map(binding => (
+              <div className="ch-card" key={binding.binding_id}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong className="ch-mono">{binding.user_id}</strong>
-                    <span className="ch-code-tag">{ROLE_LABELS[binding.role] ?? binding.role} ({binding.role})</span>
-                    <StatusBadge value={binding.revoked ? "disabled" : "active"} label={binding.revoked ? "已撤销" : "生效中"} />
+                    <span className="ch-code-tag">{ROLE_LABELS[binding.role] ?? binding.role}</span>
+                    <StatusBadge value="active" label="生效中" />
                     <IdChip value={binding.binding_id} label="绑定" />
                     <span className="ch-muted ch-mono">r{binding.revision}</span>
                   </div>
-                  {!binding.revoked && (
-                    <ActionButton
-                      size="sm"
-                      variant="danger"
-                      disabled={submitting || !canManage}
-                      disabledReason={manageDisabledReason}
-                      onClick={() => void handleRevoke(binding)}
-                    >
-                      撤销绑定
-                    </ActionButton>
-                  )}
+                  <ActionButton
+                    size="sm"
+                    variant="danger"
+                    disabled={submitting || !canManage}
+                    disabledReason={manageDisabledReason}
+                    onClick={() => setRevokingTarget(binding)}
+                  >
+                    撤销绑定
+                  </ActionButton>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   {binding.actions.map(act => (
-                    <span className="ch-code-tag" key={act} title={ACTION_META[act]?.label ?? act}>{act}</span>
+                    <span className="ch-code-tag" key={act} title={act}>{ACTION_META[act]?.label ?? act}</span>
                   ))}
                 </div>
               </div>
             ))}
+            {revokedItems.length > 0 && (
+              <details className="ch-disclosure">
+                <summary>
+                  <span>查看已撤销的历史记录（{revokedItems.length}）</span>
+                </summary>
+                <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {revokedItems.map(binding => (
+                    <div className="ch-card-subtle" key={binding.binding_id} style={{ opacity: 0.72 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong className="ch-mono">{binding.user_id}</strong>
+                        <span className="ch-code-tag">{ROLE_LABELS[binding.role] ?? binding.role}</span>
+                        <StatusBadge value="disabled" label="已撤销" />
+                        <IdChip value={binding.binding_id} label="绑定" />
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {binding.actions.map(act => (
+                          <span className="ch-code-tag" key={act} title={act}>{ACTION_META[act]?.label ?? act}</span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(revokingTarget)}
+        title="确认撤销该成员角色绑定？"
+        confirmLabel="确认撤销"
+        busy={submitting}
+        description={
+          revokingTarget ? (
+            <p style={{ margin: 0 }}>
+              即将撤销用户 <strong className="ch-mono">{revokingTarget.user_id}</strong> 的「{ROLE_LABELS[revokingTarget.role] ?? revokingTarget.role}」角色绑定。撤销后权限修订号将递增，该用户对应操作权限立即失效。
+            </p>
+          ) : null
+        }
+        onCancel={() => { if (!submitting) setRevokingTarget(null); }}
+        onConfirm={() => {
+          const target = revokingTarget;
+          setRevokingTarget(null);
+          if (target) void handleRevoke(target);
+        }}
+      />
     </div>
   );
 }

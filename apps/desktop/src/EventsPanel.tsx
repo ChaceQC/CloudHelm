@@ -4,6 +4,17 @@ import { EmptyState, IdChip, JsonDrawer, TimeText } from "./components/Primitive
 import type { AppNavigation } from "./lib/navigation";
 import type { Hub } from "./useHub";
 
+const AGGREGATE_KIND_LABELS: Record<string, string> = {
+  task: "任务",
+  agent_run: "Agent 运行",
+  integration: "合并队列",
+  delivery: "交付对象",
+  deployment: "部署执行",
+  project: "项目",
+  workspace: "工作区",
+  human_test: "人工测试",
+};
+
 export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
@@ -63,8 +74,9 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                 type="button"
                 className={`ch-filter-chip ${kindFilter === k ? "active" : ""}`}
                 onClick={() => setKindFilter(k)}
+                title={k}
               >
-                {k}
+                {AGGREGATE_KIND_LABELS[k] ?? k}
               </button>
             ))}
           </div>
@@ -75,7 +87,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
         <EmptyState
           icon={<IconActivity size={20} />}
           title={hub.events.length === 0 ? "当前快照之后暂无新事件" : "没有匹配的事件"}
-          description="实时 SSE 同步收到新提交的业务事实后将自动按游标展示在此处。"
+          description="实时 SSE 同步收到新提交的业务事件后，将自动按游标展示在此处。"
         />
       ) : (
         <div className="ch-table-wrap">
@@ -84,18 +96,17 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
               <tr>
                 <th>游标</th>
                 <th>事件类型</th>
-                <th>聚合类型</th>
-                <th>聚合对象</th>
-                <th className="num">聚合版本</th>
-                <th>协议版本</th>
+                <th>所属模块</th>
+                <th>关联对象</th>
+                <th className="num">对象版本</th>
               </tr>
             </thead>
             <tbody>
               {filtered.map(ev => (
-                <tr key={ev.event_id}>
+                <tr key={ev.event_id} title={`协议版本：${ev.schema_version}`}>
                   <td className="ch-mono" style={{ fontWeight: 600 }}>#{ev.cursor}</td>
                   <td className="ch-mono">{ev.event_type}</td>
-                  <td><span className="ch-code-tag">{ev.aggregate_kind}</span></td>
+                  <td><span className="ch-code-tag" title={ev.aggregate_kind}>{AGGREGATE_KIND_LABELS[ev.aggregate_kind] ?? ev.aggregate_kind}</span></td>
                   <td>
                     <IdChip
                       value={ev.aggregate_id}
@@ -116,7 +127,6 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                     />
                   </td>
                   <td className="num">v{ev.aggregate_version}</td>
-                  <td><span className="ch-muted ch-mono" style={{ fontSize: 11 }}>{ev.schema_version}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -131,7 +141,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
 
       <JsonDrawer
         value={{ stream_id: snapshot.stream_id, captured_at: snapshot.captured_at, tombstones: snapshot.tombstones }}
-        title="查看同步位置与墓碑原始元数据"
+        title="查看同步位置与删除记录元数据"
       />
     </div>
   );

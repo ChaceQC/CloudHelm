@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { bodyOf, codeOf, objectPath } from "./api";
 import { IconCheck, IconClose, IconCode } from "./components/Icons";
-import { ActionButton, ErrorNotice } from "./components/Primitives";
+import { ActionButton, ErrorNotice, SegmentedControl } from "./components/Primitives";
 import { SourceImportSelector } from "./components/SourceImportSelector";
 import type { Hub } from "./useHub";
 
@@ -84,7 +84,7 @@ export function CreateTaskModal({ hub, close }: { hub: Hub; close: () => void })
       if (!b || typeof b !== "object" || !BUDGET_AMOUNT_RE.test(String(b.amount ?? "")) || !["USD", "CNY"].includes(String(b.currency))) {
         return { ok: false, message: "budget 须包含合法十进制 amount 与 USD/CNY currency" };
       }
-      return { ok: true, message: "JSON 与基础契约结构有效（提交时仍以服务端已登记引用为准）" };
+      return { ok: true, message: "JSON 与基础格式结构有效（提交时仍以服务端已登记引用为准）" };
     } catch (reason) {
       return { ok: false, message: codeOf(reason) };
     }
@@ -146,22 +146,17 @@ export function CreateTaskModal({ hub, close }: { hub: Hub; close: () => void })
 
         <div className="ch-modal-body">
           <div className="ch-field">
-            <span className="ch-field-label">输入方式</span>
-            <div className="ch-preset-row">
-              <button
-                type="button"
-                className={`ch-preset-btn ${mode === "reference" ? "active" : ""}`}
-                onClick={() => { setMode("reference"); setError(""); }}
-              >
-                已登记的参照源码
-              </button>
-              <button
-                type="button"
-                className={`ch-preset-btn ${mode === "declaration" ? "active" : ""}`}
-                onClick={() => { setMode("declaration"); setError(""); }}
-              >
-                完整 TaskDeclaration JSON
-              </button>
+            <span className="ch-field-label">创建方式</span>
+            <div>
+              <SegmentedControl
+                value={mode}
+                onChange={next => { setMode(next); setError(""); }}
+                ariaLabel="任务创建方式"
+                options={[
+                  { value: "reference", label: "常规创建（推荐）" },
+                  { value: "declaration", label: "高级 JSON 声明" },
+                ]}
+              />
             </div>
           </div>
 
@@ -196,7 +191,7 @@ export function CreateTaskModal({ hub, close }: { hub: Hub; close: () => void })
                   required
                   maxLength={4096}
                   rows={4}
-                  placeholder="描述需要实现的功能、边界或验收口径"
+                  placeholder="描述需要实现的功能、范围或验收标准"
                 />
               </label>
 
@@ -280,7 +275,7 @@ export function CreateTaskModal({ hub, close }: { hub: Hub; close: () => void })
             disabled={submitting || !hub.can("task.command") || (mode === "declaration" && jsonValidation !== null && !jsonValidation.ok)}
             disabledReason={hub.whyCannot("task.command") ?? (jsonValidation && !jsonValidation.ok ? jsonValidation.message : undefined)}
           >
-            {submitting ? "正在提交并等待回执…" : "提交任务"}
+            {submitting ? "正在提交…" : "提交任务"}
           </ActionButton>
         </div>
       </form>

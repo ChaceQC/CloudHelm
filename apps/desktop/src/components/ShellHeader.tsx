@@ -56,10 +56,11 @@ export function ShellHeader({
         <div className="ch-project-picker" ref={pickerRef}>
           <button
             type="button"
-            className="ch-project-trigger"
+            className={`ch-project-trigger ${hub.identity && !snapshot ? "needs-selection" : ""}`}
             disabled={!hub.identity}
             aria-expanded={pickerOpen}
             aria-label="切换或按 ID 打开项目"
+            title={!hub.identity ? "请先连接 Hub" : snapshot ? `当前项目：${snapshot.project.name}（点击切换或新建项目）` : "点击选择一个已有项目或新建项目"}
             onClick={() => setPickerOpen(v => !v)}
           >
             <IconFolder size={14} />
@@ -157,10 +158,10 @@ export function ShellHeader({
           type="button"
           className="ch-quick-trigger"
           onClick={onOpenPalette}
-          title="快速跳转对象或查原操作 (Ctrl+K)"
+          title="快速跳转对象或查询操作状态 (Ctrl+K)"
         >
           <IconSearch size={13} />
-          <span>快速跳转 / 查原操作…</span>
+          <span>快速跳转 / 查操作状态…</span>
           <span className="ch-kbd">Ctrl K</span>
         </button>
       </div>
@@ -171,13 +172,13 @@ export function ShellHeader({
             type="button"
             className="ch-conn-pill"
             onClick={onOpenConnection}
-            title={`底座：${hub.stackHealth.status} · Worker ${hub.stackHealth.worker.online ? "在线" : "离线"} · 远端在线 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`}
+            title={`服务状态：${hub.stackHealth.status} · Worker ${hub.stackHealth.worker.online ? "在线" : "离线"} · 远端在线 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`}
           >
             <StatusBadge
               value={hub.stackHealth.worker.online ? hub.stackHealth.status : "degraded"}
               label={
                 hub.stackHealth.worker.online
-                  ? `Worker 在线 · 远端 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`
+                  ? `服务正常 · 远端 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`
                   : "Worker 离线"
               }
             />

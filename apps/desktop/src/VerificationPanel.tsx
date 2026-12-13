@@ -56,7 +56,14 @@ export function VerificationPanel({
     if (!canRead || !hub.generation) return;
     setLoadingList(true);
     void hub.query<VerificationListView>(`${taskPath(task.task_id)}/verifications`).then(
-      data => { setReportList(data.items); setLoadingList(false); },
+      data => {
+        setReportList(data.items);
+        setLoadingList(false);
+        if (!jumpTarget?.reportId && !reportIdInput.trim() && data.items.length > 0) {
+          setReportIdInput(data.items[0].report_id);
+          loadReport(data.items[0].report_id);
+        }
+      },
       () => { setLoadingList(false); },
     );
   };
@@ -128,7 +135,7 @@ export function VerificationPanel({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {!canRead && (
-        <Callout tone="warn">查询正式验收报告需要同时具备 `resource.read` 与原构建的 `operation.query` 权限。</Callout>
+        <Callout tone="warn">查询正式验收报告需要同时具备 `resource.read` 与构建的 `operation.query` 权限。</Callout>
       )}
 
       <VerificationEnvSection hub={hub} projectId={task.project_id} />
@@ -137,7 +144,7 @@ export function VerificationPanel({
         <div className="ch-section-head">
           <div>
             <strong style={{ fontSize: 13 }}>当前任务已登记验收报告 ({reportList.length})</strong>
-            <p className="ch-muted">点击任意报告即可加载完整结构化阶段事实与权威可读 Markdown，无需手抄 Report ID。</p>
+            <p className="ch-muted">点击任意报告即可查看阶段结果与可读 Markdown 报告，无需手动复制 Report ID。</p>
           </div>
           <button type="button" className="ch-btn ch-btn-sm" disabled={!canRead || loadingList} onClick={loadReportList}>
             <IconRefresh size={12} />
@@ -180,47 +187,48 @@ export function VerificationPanel({
         )}
       </div>
 
-      <form
-        className="ch-card"
-        onSubmit={e => { e.preventDefault(); loadReport(reportIdInput); }}
-      >
-        <div className="ch-section-head">
-          <div>
-            <strong style={{ fontSize: 13 }}>查询正式验收报告</strong>
-            <p className="ch-muted">按报告 ID 读取不可变验收事实与权威中文可读 Markdown；可选用当前适用的通过报告。</p>
+      <details className="ch-disclosure">
+        <summary>
+          <span>按 Report ID 手动查询其他报告</span>
+          <IconSearch size={13} />
+        </summary>
+        <form
+          className="ch-disclosure-body"
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          onSubmit={e => { e.preventDefault(); loadReport(reportIdInput); }}
+        >
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              className="ch-input ch-input-mono"
+              aria-label="正式验收报告 ID"
+              value={reportIdInput}
+              onChange={e => setReportIdInput(e.target.value)}
+              required
+              maxLength={160}
+              placeholder="输入 Report ID（例如 verification-...）"
+            />
+            <ActionButton type="submit" variant="primary" disabled={!canRead || loading || !reportIdInput.trim()}>
+              <IconSearch size={13} />
+              <span>{loading ? "查询中…" : "查询报告"}</span>
+            </ActionButton>
           </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <input
-            className="ch-input ch-input-mono"
-            aria-label="正式验收报告 ID"
-            value={reportIdInput}
-            onChange={e => setReportIdInput(e.target.value)}
-            required
-            maxLength={160}
-            placeholder="输入 Report ID（例如 verification-...）"
-          />
-          <ActionButton type="submit" variant="primary" disabled={!canRead || loading || !reportIdInput.trim()}>
-            <IconSearch size={13} />
-            <span>{loading ? "查询中…" : "查询报告"}</span>
-          </ActionButton>
-        </div>
-        {history.length > 0 && (
-          <div className="ch-preset-row">
-            <span className="ch-muted" style={{ fontSize: 11, alignSelf: "center" }}>本会话查询：</span>
-            {history.map(id => (
-              <button
-                key={id}
-                type="button"
-                className={`ch-preset-btn ch-mono ${view?.report.report_id === id ? "active" : ""}`}
-                onClick={() => { setReportIdInput(id); loadReport(id); }}
-              >
-                {shortenId(id, 14, 6)}
-              </button>
-            ))}
-          </div>
-        )}
-      </form>
+          {history.length > 0 && (
+            <div className="ch-preset-row">
+              <span className="ch-muted" style={{ fontSize: 11, alignSelf: "center" }}>本会话查询：</span>
+              {history.map(id => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`ch-preset-btn ch-mono ${view?.report.report_id === id ? "active" : ""}`}
+                  onClick={() => { setReportIdInput(id); loadReport(id); }}
+                >
+                  {shortenId(id, 14, 6)}
+                </button>
+              ))}
+            </div>
+          )}
+        </form>
+      </details>
 
       {error && <ErrorNotice code={error} prefix="查询正式验收报告失败" />}
 
@@ -228,7 +236,7 @@ export function VerificationPanel({
         <EmptyState
           icon={<IconFileCheck size={20} />}
           title="尚未加载验收报告"
-          description="输入 Report ID 查询，或从合并队列审查、命令回执与完成报告中点击 Report ID 直接跳转至此。"
+          description="输入 Report ID 查询，或从合并队列审查、请求记录与完成报告中点击 Report ID 直接跳转至此。"
         />
       )}
 
@@ -320,14 +328,14 @@ export function VerificationPanel({
                   className={`ch-preset-btn ${viewMode === "structured" ? "active" : ""}`}
                   onClick={() => setViewMode("structured")}
                 >
-                  结构化阶段事实
+                  结构化阶段详情
                 </button>
                 <button
                   type="button"
                   className={`ch-preset-btn ${viewMode === "markdown" ? "active" : ""}`}
                   onClick={() => loadMarkdown(view.report.report_id)}
                 >
-                  权威可读 Markdown
+                  可读 Markdown 报告
                 </button>
               </div>
               {viewMode === "markdown" && markdown && (
@@ -348,9 +356,9 @@ export function VerificationPanel({
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <KeyValueGrid
                   items={[
-                    { label: "固定候选", value: <IdChip value={view.report.candidate_id} /> },
+                    { label: "候选版本", value: <IdChip value={view.report.candidate_id} /> },
                     {
-                      label: "构建原操作",
+                      label: "构建操作",
                       value: (
                         <IdChip
                           value={view.report.build_operation_id}
@@ -418,25 +426,25 @@ export function VerificationPanel({
                 {/* Linked Fixed Candidate inspection */}
                 <div className="ch-card-subtle">
                   <div className="ch-section-head">
-                    <span className="ch-field-label">关联固定候选核对</span>
+                    <span className="ch-field-label">关联候选版本核对</span>
                     <button
                       type="button"
                       className="ch-btn ch-btn-sm"
                       disabled={loadingCand}
                       onClick={() => loadCandidate(view.report.candidate_id)}
                     >
-                      {loadingCand ? "查询中…" : candidate ? "刷新候选事实" : "核对固定候选"}
+                      {loadingCand ? "查询中…" : candidate ? "刷新候选详情" : "查看候选版本"}
                     </button>
                   </div>
-                  {candError && <ErrorNotice code={candError} prefix="读取固定候选失败" />}
+                  {candError && <ErrorNotice code={candError} prefix="读取候选版本失败" />}
                   {candidate && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                       <KeyValueGrid
                         items={[
-                          { label: "固定候选 ID", value: <IdChip value={candidate.record.candidate_id} /> },
+                          { label: "候选版本 ID", value: <IdChip value={candidate.record.candidate_id} /> },
                           { label: "创建时间", value: <TimeText value={candidate.record.created_at} /> },
-                          { label: "验证环境引用", value: <IdChip value={candidate.record.environment_ref.object_id} /> },
-                          { label: "固定输入集摘要", value: <IdChip value={candidate.record.input_set.set_digest} /> },
+                          { label: "验证环境配置", value: <IdChip value={candidate.record.environment_ref.object_id} /> },
+                          { label: "输入集摘要", value: <IdChip value={candidate.record.input_set.set_digest} /> },
                         ]}
                       />
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -454,7 +462,7 @@ export function VerificationPanel({
               </div>
             ) : (
               <div>
-                {loadingMd && <p className="ch-muted">正在加载权威可读 Markdown 报告…</p>}
+                {loadingMd && <p className="ch-muted">正在加载可读 Markdown 报告…</p>}
                 {mdError && <ErrorNotice code={mdError} prefix="读取可读 Markdown 失败" />}
                 {markdown !== null && <MarkdownView content={markdown} />}
               </div>

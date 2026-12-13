@@ -100,7 +100,9 @@ export function TaskListPane({
             </div>
             <div className="ch-row-meta">
               <span className="ch-row-sub ch-mono">{shortenId(task.task_id, 10, 5)}</span>
-              <span className="ch-tabular">v{task.version} · r{task.input_validity_revision}</span>
+              <span className="ch-tabular" title={`业务版本 v${task.version} · 输入修订 r${task.input_validity_revision}`}>
+                v{task.version} · r{task.input_validity_revision}
+              </span>
             </div>
             {task.blockers.length > 0 && (
               <div className="ch-row-meta" style={{ color: "var(--warn-fg)" }}>
@@ -218,7 +220,13 @@ export function PlanListPane({
             )}
           </button>
         ))}
-        {plans.length === 0 && <EmptyState icon={<IconPlan size={18} />} title="暂无部署计划" />}
+        {plans.length === 0 && (
+          <EmptyState
+            icon={<IconPlan size={18} />}
+            title={allCount === 0 ? "暂无部署计划" : "无匹配部署计划"}
+            description={allCount === 0 ? "请先在「交付对象」中准备好 Release、配置修订与环境，再点击上方「新建计划」发起审批。" : "尝试切换筛选条件或清空搜索词。"}
+          />
+        )}
       </div>
     </section>
   );
@@ -304,16 +312,24 @@ export function ObjectListPane({
             onClick={() => onSelect(obj.object_id)}
           >
             <div className="ch-row-top">
-              <span className="ch-row-title">{kindNames[obj.kind]}</span>
-              <span className="ch-muted ch-tabular">r{obj.revision}</span>
+              <span className="ch-row-title">
+                {obj.target_id ? `${obj.target_id}` : shortenId(obj.object_id, 14, 6)}
+              </span>
+              <span className="ch-code-tag">{kindNames[obj.kind]}</span>
             </div>
             <div className="ch-row-meta">
               <span className="ch-mono">{shortenId(obj.object_id, 12, 6)}</span>
-              {obj.target_id && <span>{obj.target_id}</span>}
+              <span className="ch-tabular">修订 r{obj.revision}</span>
             </div>
           </button>
         ))}
-        {objects.length === 0 && <EmptyState icon={<IconPackage size={18} />} title="暂无交付对象" />}
+        {objects.length === 0 && (
+          <EmptyState
+            icon={<IconPackage size={18} />}
+            title={allCount === 0 ? "暂无交付对象" : "无匹配交付对象"}
+            description={allCount === 0 ? "点击上方「新建对象」依次创建 Release、配置修订与部署环境，随后即可发起部署计划。" : "尝试切换对象类型筛选或清空搜索词。"}
+          />
+        )}
       </div>
     </section>
   );

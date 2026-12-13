@@ -11,7 +11,7 @@ import {
   IconChevronDown, IconChevronRight, IconClose, IconCode, IconCpu,
   IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders,
 } from "./components/Icons";
-import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./components/Primitives";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
 import { parseNumberSafe } from "./lib/format";
 import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
@@ -240,7 +240,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       <div className="ch-budget-card">
         <div className="ch-budget-top">
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <strong style={{ fontSize: 14 }}>Agent 运行态势与费用占账</strong>
+            <strong style={{ fontSize: 14 }}>Agent 运行状态与费用预算</strong>
             <span className="ch-muted">
               首次开发会先准备工作区，确认代码就绪后才调用模型。展开一轮可分别查看自测、候选、构建和验收结果。
             </span>
@@ -315,7 +315,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                 {currentAgent.fees.known_billed_cost} {currentAgent.fees.currency}
               </strong>
               {knownBilled > knownCost && (
-                <span className="ch-muted">（按准入较高值占账 {currentAgent.fees.effective_budget_cost} {currentAgent.fees.currency}）</span>
+                <span className="ch-muted">（按预算预扣较高值计入 {currentAgent.fees.effective_budget_cost} {currentAgent.fees.currency}）</span>
               )}
             </span>
           )}
@@ -340,7 +340,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       {/* Notices */}
       {!canRead && <Callout tone="warn">当前会话缺少 `operation.query` 或 `resource.read` 权限，不能读取 Agent 状态。</Callout>}
       {canRead && !snapshot?.available_actions.includes("workspace.write") && (
-        <Callout tone="info">当前为只读观察视图；启动或续接开发推进需要项目工作区写入权限 (`workspace.write`)。</Callout>
+        <Callout tone="info">当前为只读模式；启动或继续开发需要项目工作区写入权限 (`workspace.write`)。</Callout>
       )}
       {currency !== "USD" && currency !== "CNY" && (
         <Callout tone="warn">当前模型与计费仅支持 USD/CNY 预算的 Task，当前任务币种为 {currency}。</Callout>
@@ -351,37 +351,17 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       )}
 
       {/* Sub-view switcher */}
-      <div className="ch-btn-group" role="tablist" aria-label="Agent 子功能切换">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === "sessions"}
-          className={`ch-btn ch-btn-sm ${subTab === "sessions" ? "ch-btn-primary" : ""}`}
-          onClick={() => setSubTab("sessions")}
-        >
-          <IconCpu size={12} />
-          <span>开发会话与能力矩阵</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === "specialist"}
-          className={`ch-btn ch-btn-sm ${subTab === "specialist" ? "ch-btn-primary" : ""}`}
-          onClick={() => setSubTab("specialist")}
-        >
-          <IconEye size={12} />
-          <span>审查 / 验证与返工</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === "workspace"}
-          className={`ch-btn ch-btn-sm ${subTab === "workspace" ? "ch-btn-primary" : ""}`}
-          onClick={() => setSubTab("workspace")}
-        >
-          <IconFolder size={12} />
-          <span>工作区接管与开发环境</span>
-        </button>
+      <div>
+        <SegmentedControl
+          value={subTab}
+          onChange={setSubTab}
+          ariaLabel="Agent 子功能切换"
+          options={[
+            { value: "sessions", label: "开发会话与能力矩阵", icon: <IconCpu size={13} /> },
+            { value: "specialist", label: "审查 / 验证与返工", icon: <IconEye size={13} /> },
+            { value: "workspace", label: "工作区接管与开发环境", icon: <IconFolder size={13} /> },
+          ]}
+        />
       </div>
 
       {/* Uncontinued Waits */}
@@ -433,11 +413,11 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                   waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable,
                 } = sessionResumeState(session);
                 const continueReason = advanceDisabledReason
-                  ?? (!policy ? "该 Session 无固定策略"
-                    : nonDeveloper ? `请前往「审查 / 验证与返工」标签续接 ${ROLE_LABELS[policy.role] ?? policy.role} Session`
-                      : terminal ? `该 Session 已处于终态（${statusInfo(session.state).label}），不可再续接`
+                  ?? (!policy ? "该 Session 无运行配置"
+                    : nonDeveloper ? `请前往「审查 / 验证与返工」标签继续 ${ROLE_LABELS[policy.role] ?? policy.role} Session`
+                      : terminal ? `该 Session 已结束（${statusInfo(session.state).label}），不可再继续`
                         : active ? "该 Session 当前已有排队或运行中的 Run"
-                          : waiting ? "存在尚未续接的等待条件，需由服务端续接" : undefined);
+                          : waiting ? "仍有未完成的等待条件，等待结束后会由服务端自动继续" : undefined);
 
                 return (
                   <div className="ch-card" key={session.session_id}>
@@ -451,23 +431,14 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                         </div>
                         {policy && (
                           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            <span className="ch-code-tag">角色：{ROLE_LABELS[policy.role] ?? policy.role}</span>
+                            <span className="ch-code-tag">{ROLE_LABELS[policy.role] ?? policy.role}</span>
                             <span className="ch-code-inline">{policy.model_name}</span>
-                            <span className="ch-code-tag">
-                              {policy.model_config_id} r{policy.model_config_revision}
-                            </span>
-                            <span className="ch-code-tag">
+                            <span className="ch-muted" style={{ fontSize: 11 }}>
                               {policy.api_protocol === "openai_chat_completions" ? "Chat 兼容" : "Responses"}
+                              {policy.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(policy.reasoning_effort)}` : ""}
+                              {policy.service_tier ? ` · 档位 ${serviceTierLabel(policy.service_tier)}` : ""}
+                              {` · 限 ${policy.max_duration_seconds}s / ${policy.max_output_tokens.toLocaleString()} tok · 预留 ≤ ${policy.per_request_cost_upper_bound} ${currency}`}
                             </span>
-                            {policy.reasoning_effort && (
-                              <span className="ch-code-tag">推理：{reasoningEffortLabel(policy.reasoning_effort)}</span>
-                            )}
-                            {policy.service_tier && (
-                              <span className="ch-code-tag">档位：{serviceTierLabel(policy.service_tier)}</span>
-                            )}
-                            <span className="ch-code-tag">时长上限：{policy.max_duration_seconds}s</span>
-                            <span className="ch-code-tag">输出上限：{policy.max_output_tokens.toLocaleString()} tok</span>
-                            <span className="ch-code-tag">单次预留 ≤ {policy.per_request_cost_upper_bound} {currency}</span>
                           </div>
                         )}
                       </div>
@@ -479,14 +450,14 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                               size="sm"
                               variant="primary"
                               disabled={!canCancelRun}
-                              disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不允许续接"}
+                              disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不可继续"}
                               onClick={() => {
                                 setSpecialistResume({ role: policy.role as "reviewer" | "verifier", sessionId: session.session_id });
                                 setSubTab("specialist");
                               }}
                             >
                               <IconPlay size={11} />
-                              <span>前往续接{ROLE_LABELS[policy.role] ?? policy.role}</span>
+                              <span>前往继续{ROLE_LABELS[policy.role] ?? policy.role}</span>
                             </ActionButton>
                           ) : (
                             <>
@@ -505,7 +476,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                 }}
                               >
                                 <IconPlay size={11} />
-                                <span>按原策略继续</span>
+                                <span>按原配置继续</span>
                               </ActionButton>
                               <ActionButton
                                 size="sm"
@@ -579,7 +550,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                             className="ch-textarea"
                             rows={2}
                             maxLength={4096}
-                            placeholder="例如：采用方案 B，先补齐单元测试并运行 workspace.run_tests 后再冻结候选。"
+                            placeholder="例如：采用方案 B，先补齐单元测试并运行 workspace.run_tests 后再生成候选版本。"
                             value={replyMessage}
                             onChange={e => setReplyMessage(e.target.value)}
                             required
@@ -763,7 +734,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         description={(
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0 }}>
-              该操作仅取消 Run <span className="ch-code-inline">{cancelTarget?.runId}</span>，<strong>不会取消整个 Task</strong>。排队中 Run 将立即中断；运行中 Run 会发出持久取消请求，待在途 Worker 停止并提交已完成历史与计费记录后进入 <code>interrupted</code>，再释放 Session 并发锁。已发出的异步长操作需在原操作视图核对物理结果。
+              该操作仅取消 Run <span className="ch-code-inline">{cancelTarget?.runId}</span>，<strong>不会取消整个 Task</strong>。排队中的 Run 会立即中断；运行中的 Run 会发出取消请求，待 Worker 停止并保存已完成的历史与计费记录后变为 <code>interrupted</code>，随后释放并发锁。已发出的异步长操作需在「操作状态查询」核对实际结果。
             </p>
             <label className="ch-field">
               <span className="ch-field-label">取消说明（可选，≤ 256 字）</span>

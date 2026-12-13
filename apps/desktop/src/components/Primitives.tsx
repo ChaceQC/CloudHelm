@@ -192,7 +192,7 @@ export function KeyValueGrid({ items }: { items: { label: string; value: ReactNo
   );
 }
 
-export function JsonDrawer({ value, title = "查看原始事实 JSON", defaultOpen = false }: {
+export function JsonDrawer({ value, title = "查看原始数据 JSON", defaultOpen = false }: {
   value: unknown;
   title?: string;
   defaultOpen?: boolean;
@@ -230,14 +230,53 @@ export function ActionButton({
   const sizeClass = size === "sm" ? "ch-btn-sm" : "";
   const effectiveTitle = disabled && disabledReason ? disabledReason : title;
 
-  return (
+  const button = (
     <button
       {...rest}
       disabled={disabled}
-      title={effectiveTitle}
+      title={disabled && disabledReason ? undefined : effectiveTitle}
       className={`ch-btn ${variantClass} ${sizeClass} ${className}`.trim()}
     >
       {children}
     </button>
+  );
+
+  if (disabled && disabledReason) {
+    return (
+      <span className="ch-disabled-wrap" data-tooltip={disabledReason} title={disabledReason}>
+        {button}
+      </span>
+    );
+  }
+  return button;
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+}: {
+  value: T;
+  options: { value: T; label: string; icon?: ReactNode }[];
+  onChange: (next: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className="ch-segmented" role="tablist" aria-label={ariaLabel}>
+      {options.map(opt => (
+        <button
+          key={opt.value}
+          type="button"
+          role="tab"
+          aria-selected={value === opt.value}
+          className={`ch-segmented-btn ${value === opt.value ? "active" : ""}`}
+          onClick={() => onChange(opt.value)}
+        >
+          {opt.icon}
+          <span>{opt.label}</span>
+        </button>
+      ))}
+    </div>
   );
 }

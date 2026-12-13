@@ -221,7 +221,7 @@ export function OperationPanel({
     <div className="ch-single-pane">
       <div className="ch-section-head">
         <div>
-          <h1 className="ch-list-title" style={{ fontSize: 16 }}>原操作查询与状态核对</h1>
+          <h1 className="ch-list-title" style={{ fontSize: 16 }}>操作状态查询与核对</h1>
           <p className="ch-muted">
             按原操作 ID 查询执行结果。待核对的操作会保留原状，不会自动重试。
           </p>
@@ -284,12 +284,12 @@ export function OperationPanel({
                 disabled={!hub.snapshot || loading || !operation.trim() || (needsOwner(kind) && !owner.trim())}
               >
                 <IconSearch size={13} />
-                <span>{loading ? "正在查询…" : "查询原操作"}</span>
+                <span>{loading ? "正在查询…" : "查询操作状态"}</span>
               </button>
             </div>
           </form>
 
-          {error && <ErrorNotice code={error} prefix="原操作查询失败" />}
+          {error && <ErrorNotice code={error} prefix="操作状态查询失败" />}
 
           {result && parsedResult && (
             <div className="ch-card">
@@ -311,7 +311,7 @@ export function OperationPanel({
 
               {isUnknown && (
                 <Callout tone="warn" title="当前结果为 unknown / 待核对">
-                  物理执行或通道回执尚未收束，请保留原身份继续核对，切勿盲目更换 ID 重试或释放未确认停止的冲突资源。
+                  执行尚未确认结束，请继续使用原操作 ID 查询核对，不要更换 ID 重试或强行释放尚未确认停止的资源。
                 </Callout>
               )}
 
@@ -321,7 +321,7 @@ export function OperationPanel({
                   ...(parsedResult.operationId && parsedResult.operationId !== result.operation
                     ? [{ label: "操作 ID", value: <IdChip value={parsedResult.operationId} /> }] : []),
                   ...(parsedResult.planId ? [{
-                    label: "固定部署计划",
+                    label: "部署计划",
                     value: <IdChip value={parsedResult.planId} onClick={() => nav.openPlan(parsedResult.planId!)} />,
                   }] : []),
                   ...(parsedResult.taskId ? [{
@@ -341,10 +341,10 @@ export function OperationPanel({
                   ...(parsedResult.action ? [{ label: "操作动作", value: <span className="ch-code-inline">{parsedResult.action}</span> }] : []),
                   ...(parsedResult.envState ? [{ label: "观察环境态", value: <StatusBadge value={parsedResult.envState} /> }] : []),
                   ...(parsedResult.environmentRevision != null ? [{ label: "环境修订", value: `r${parsedResult.environmentRevision}` }] : []),
-                  ...(parsedResult.closure ? [{ label: "执行收束", value: <StatusBadge value={parsedResult.closure} /> }] : []),
+                  ...(parsedResult.closure ? [{ label: "执行状态", value: <StatusBadge value={parsedResult.closure} /> }] : []),
                   ...(parsedResult.exitCode != null ? [{ label: "退出码", value: <span className="ch-mono">{parsedResult.exitCode}</span> }] : []),
                   ...(parsedResult.contentVerified != null ? [{ label: "制品内容校验", value: parsedResult.contentVerified ? "已验证" : "未验证" }] : []),
-                  ...(parsedResult.applicable != null ? [{ label: "回执适用性", value: parsedResult.applicable ? "适用当前输入" : "不适用（归档）" }] : []),
+                  ...(parsedResult.applicable != null ? [{ label: "结果适用性", value: parsedResult.applicable ? "适用当前输入" : "不适用（已归档）" }] : []),
                   ...(parsedResult.code ? [{ label: "结果/原因码", value: <span className="ch-code-inline">{parsedResult.code}</span> }] : []),
                   ...(parsedResult.acceptedAt ? [{ label: "受理时间", value: <TimeText value={parsedResult.acceptedAt} /> }] : []),
                   ...(parsedResult.observedAt ? [{ label: "观察时间", value: <TimeText value={parsedResult.observedAt} /> }] : []),
@@ -354,7 +354,7 @@ export function OperationPanel({
               />
 
               {result.kind === "deployment" && <PlanStepperSection deployment={result.data as Deployment} />}
-              <JsonDrawer value={result.data} title="完整执行状态与原始数据 JSON" defaultOpen={result.kind !== "deployment"} />
+              <JsonDrawer value={result.data} title="完整执行状态与原始数据 JSON" defaultOpen={false} />
             </div>
           )}
         </div>

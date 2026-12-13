@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import type { ReceiptEntry } from "../useHub";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
+import { explainCode } from "../lib/status";
 import type { CommandReceipt, Json } from "../types";
-import { IconClose, IconReceipt } from "./Icons";
+import { IconAlert, IconCheck, IconClose, IconInfo, IconReceipt } from "./Icons";
 import { Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 function extractFields(receipt: CommandReceipt) {
@@ -73,7 +74,7 @@ export function ReceiptCenter({
       className="ch-drawer-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="命令回执详情"
+      aria-label="操作结果详情"
       onClick={e => { if (e.target === e.currentTarget) onOpenChange(false); }}
     >
       <div className="ch-drawer">
@@ -81,7 +82,7 @@ export function ReceiptCenter({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <IconReceipt size={16} />
             <h2 className="ch-modal-title">
-              {fields.rejected ? "命令已拒绝" : "命令回执"} · HTTP {receipt.status}
+              {fields.rejected ? "请求已拒绝" : "操作结果"} · HTTP {receipt.status}
             </h2>
             {receipt.status === 202 && <StatusBadge value="accepted" />}
           </div>
@@ -89,7 +90,7 @@ export function ReceiptCenter({
             type="button"
             className="ch-btn ch-btn-ghost ch-btn-icon"
             onClick={() => onOpenChange(false)}
-            aria-label="关闭回执抽屉"
+            aria-label="关闭请求记录抽屉"
           >
             <IconClose size={15} />
           </button>
@@ -101,27 +102,27 @@ export function ReceiptCenter({
           )}
 
           {receipt.status === 202 && (
-            <Callout tone="info" title="HTTP 202 表示请求已可靠接收，不代表业务已完成">
+            <Callout tone="info" title="HTTP 202 表示请求已接收，后台正在处理">
               {fields.runId
-                ? "请进入对应任务的「Agent 推进」查看原 Run 的当前推进事实。"
+                ? "请进入对应任务的「Agent 推进」查看该 Run 的最新进展。"
                 : fields.operationId
-                  ? "请进入「原操作查询」按原 Operation ID 核对当前业务与物理状态。"
-                  : "请到对应任务或交付对象页面查看服务端最新业务状态。"}
+                  ? "请进入「操作状态查询」按原操作 ID 查询当前执行与物理状态。"
+                  : "请到对应任务或交付对象页面查看服务端最新状态。"}
             </Callout>
           )}
 
           <KeyValueGrid
             items={[
               {
-                label: "命令 ID",
+                label: "请求 ID",
                 value: receipt.command_id
                   ? <IdChip value={receipt.command_id} />
                   : <span className="ch-muted">未登记（服务端前置拒绝）</span>,
               },
               { label: "幂等键", value: <IdChip value={receipt.idempotency_key} /> },
-              ...(route ? [{ label: "命令路由", value: <span className="ch-code-inline">{route}</span> }] : []),
+              ...(route ? [{ label: "请求路由", value: <span className="ch-code-inline">{route}</span> }] : []),
               ...(recordedAt ? [{ label: "接收时间", value: <TimeText value={recordedAt} /> }] : []),
-              ...(fields.code && !fields.rejected ? [{ label: "回执代码", value: <span className="ch-code-inline">{fields.code}</span> }] : []),
+              ...(fields.code && !fields.rejected ? [{ label: "返回代码", value: <span className="ch-code-inline">{fields.code}</span> }] : []),
               ...(fields.blockingIds.length > 0 ? [{
                 label: "阻塞对象",
                 value: (
@@ -144,7 +145,7 @@ export function ReceiptCenter({
                 ),
               }] : []),
               ...(fields.runId ? [{
-                label: "原 Run ID",
+                label: "Run ID",
                 value: (
                   <IdChip
                     value={fields.runId}
@@ -157,7 +158,7 @@ export function ReceiptCenter({
                 ),
               }] : []),
               ...(fields.operationId ? [{
-                label: "原 Operation ID",
+                label: "操作 ID",
                 value: (
                   <IdChip
                     value={fields.operationId}
@@ -168,7 +169,7 @@ export function ReceiptCenter({
                       }));
                       onOpenChange(false);
                     }}
-                    jumpTitle="前往原操作查询核对该 Operation"
+                    jumpTitle="前往操作状态查询核对该操作"
                   />
                 ),
               }] : []),
@@ -229,12 +230,12 @@ export function ReceiptCenter({
             ]}
           />
 
-          <JsonDrawer value={receipt.result} title="Hub 原始回执 JSON" />
+          <JsonDrawer value={receipt.result} title="Hub 原始响应 JSON" />
 
           {history.length > 1 && (
             <div className="ch-section">
               <div className="ch-section-head">
-                <h3 className="ch-section-title">本会话近期回执 ({history.length})</h3>
+                <h3 className="ch-section-title">本会话请求记录 ({history.length})</h3>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {history.map(item => {
@@ -269,6 +270,116 @@ export function ReceiptCenter({
   );
 }
 
+export function ReceiptToast({
+  receipt,
+  route,
+  open,
+  onDismiss,
+  onOpenDrawer,
+  nav,
+}: {
+  receipt: CommandReceipt | null;
+  route?: string;
+  open: boolean;
+  onDismiss: () => void;
+  onOpenDrawer: () => void;
+  nav: AppNavigation;
+}) {
+  const [hovered, setHovered] = useState(false);
+
+  useEffect(() => {
+    if (!open || !receipt || receipt.status >= 400 || hovered) return;
+    const timer = setTimeout(onDismiss, 4800);
+    return () => clearTimeout(timer);
+  }, [open, receipt?.idempotency_key, receipt?.status, hovered, onDismiss]);
+
+  if (!open || !receipt) return null;
+
+  const fields = extractFields(receipt);
+  const tone = fields.rejected ? "rejected" : receipt.status === 202 ? "accepted" : "success";
+  const explained = fields.code ? explainCode(fields.code) : null;
+  const title = fields.rejected
+    ? `请求未通过${explained ? ` · ${explained.title}` : ""}`
+    : receipt.status === 202
+      ? "请求已接收，后台处理中"
+      : "操作已提交";
+  const desc = fields.rejected
+    ? (explained?.hint ?? "请展开回执详情查看具体原因与阻塞对象。")
+    : fields.runId
+      ? "可在「Agent 推进」中查看本轮实时进展。"
+      : fields.operationId
+        ? "可在「操作状态查询」按原操作 ID 核对执行结果。"
+        : "状态已同步更新，可随时在底部查看完整回执。";
+
+  const jumpAction = fields.entryId
+    ? { label: "查看合并队列", run: () => nav.openMergeQueue(fields.entryId!, fields.taskId ?? undefined) }
+    : fields.reportId && fields.taskId
+      ? { label: "查看验收报告", run: () => nav.openVerification(fields.taskId!, fields.reportId!) }
+      : fields.runId && fields.taskId
+        ? { label: "查看 Agent 推进", run: () => nav.openTask(fields.taskId!, "agent") }
+        : fields.operationId
+          ? {
+            label: "核对操作状态",
+            run: () => nav.openOperation(buildOperationJump(fields.operationId!, {
+              taskId: fields.taskId ?? undefined,
+              fallback: route?.includes("deployment-plans") ? "deployment" : undefined,
+            })),
+          }
+          : null;
+
+  return (
+    <div
+      className="ch-toast-wrap"
+      role={fields.rejected ? "alert" : "status"}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div className={`ch-toast ${tone}`}>
+        <div className="ch-toast-head">
+          <div className="ch-toast-title">
+            {fields.rejected ? (
+              <IconAlert size={14} style={{ color: "var(--danger-fg)", flexShrink: 0 }} />
+            ) : receipt.status === 202 ? (
+              <IconInfo size={14} style={{ color: "var(--info-fg)", flexShrink: 0 }} />
+            ) : (
+              <IconCheck size={14} style={{ color: "var(--success-fg)", flexShrink: 0 }} />
+            )}
+            <span>{title}</span>
+          </div>
+          <button
+            type="button"
+            className="ch-btn ch-btn-ghost ch-btn-icon"
+            style={{ width: 22, height: 22 }}
+            onClick={onDismiss}
+            aria-label="关闭提示"
+          >
+            <IconClose size={13} />
+          </button>
+        </div>
+        <div className="ch-toast-desc">{desc}</div>
+        <div className="ch-toast-actions">
+          {jumpAction && (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm ch-btn-primary"
+              onClick={() => { jumpAction.run(); onDismiss(); }}
+            >
+              {jumpAction.label}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            onClick={() => { onDismiss(); onOpenDrawer(); }}
+          >
+            查看回执详情
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ReceiptStatusPill({
   receipt,
   count,
@@ -289,13 +400,13 @@ export function ReceiptStatusPill({
       type="button"
       className={`ch-receipt-pill ${rejected ? "rejected" : accepted ? "accepted" : ""}`}
       onClick={onClick}
-      title="点击展开命令回执详情与本会话回执记录"
+      title="点击展开操作结果详情与本会话请求记录"
     >
       <IconReceipt size={12} />
       <span className="ch-receipt-pill-text">
         {receipt
-          ? `${rejected ? "命令已拒绝" : accepted ? "已接收 (202)" : `回执 HTTP ${receipt.status}`}${code ? ` · ${code}` : ""}`
-          : `历史回执 (${count})`}
+          ? `${rejected ? "请求已拒绝" : accepted ? "已接收 (202)" : `响应 HTTP ${receipt.status}`}${code ? ` · ${code}` : ""}`
+          : `请求记录 (${count})`}
       </span>
     </button>
   );

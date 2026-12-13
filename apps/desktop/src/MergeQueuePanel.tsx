@@ -125,23 +125,29 @@ export function MergeQueuePanel({
             ))}
           </div>
 
-          <form
-            style={{ display: "flex", gap: 6 }}
-            onSubmit={e => {
-              e.preventDefault();
-              if (manualId.trim()) setSelectedId(manualId.trim());
-            }}
-          >
-            <input
-              className="ch-input ch-input-mono"
-              style={{ height: 28, fontSize: 11 }}
-              aria-label="按历史 Entry ID 直接核对"
-              value={manualId}
-              onChange={e => setManualId(e.target.value)}
-              placeholder="按 Entry ID 查历史 (已合入/撤回)…"
-            />
-            <button type="submit" className="ch-btn ch-btn-sm" disabled={!manualId.trim()}>核对</button>
-          </form>
+          <details className="ch-disclosure">
+            <summary style={{ padding: "5px 8px", fontSize: 11 }}>
+              <span>按 Entry ID 查历史记录（已合入 / 撤回）</span>
+            </summary>
+            <form
+              className="ch-disclosure-body"
+              style={{ display: "flex", gap: 6, padding: 8 }}
+              onSubmit={e => {
+                e.preventDefault();
+                if (manualId.trim()) setSelectedId(manualId.trim());
+              }}
+            >
+              <input
+                className="ch-input ch-input-mono"
+                style={{ height: 28, fontSize: 11 }}
+                aria-label="按历史 Entry ID 查询"
+                value={manualId}
+                onChange={e => setManualId(e.target.value)}
+                placeholder="输入历史 Entry ID…"
+              />
+              <button type="submit" className="ch-btn ch-btn-sm" disabled={!manualId.trim()}>查询</button>
+            </form>
+          </details>
         </div>
 
         <div className="ch-list-scroll">

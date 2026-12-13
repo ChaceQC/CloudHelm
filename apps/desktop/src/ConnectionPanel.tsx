@@ -122,15 +122,15 @@ export function ConnectionPanel({
 
       {needsLoopbackOptIn && (
         <Callout
-          tone="warn"
-          title="检测到本机回环 HTTP 联调地址"
+          tone="info"
+          title="本机开发联调提示"
           action={
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setDev(true)}>
-              立即勾选
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setDev(true)}>
+              允许并启用
             </button>
           }
         >
-          普通地址强制使用 HTTPS 与系统 TLS 校验；若连接本机 WSL 回环服务，请主动勾选下方「允许本机 HTTP 开发接口」。
+          当前地址为本机回环 HTTP（WSL 联调），点击右侧按钮启用本机 HTTP 开发接口后即可连接；正式环境请使用 HTTPS。
         </Callout>
       )}
 
@@ -138,7 +138,7 @@ export function ConnectionPanel({
         <input type="checkbox" checked={importCredential} onChange={e => setImport(e.target.checked)} />
         <div>
           <div>从本机文件导入会话凭据</div>
-          <div className="ch-field-hint">通过系统文件选择器读取受控交付凭据并存入 Windows 凭据存储（com.cloudhelm.desktop）；已保存凭据时可取消勾选直接复用。</div>
+          <div className="ch-field-hint">通过系统文件选择器读取纯文本会话令牌文件并存入 Windows 凭据存储（com.cloudhelm.desktop）；已保存时可取消勾选直接复用。</div>
         </div>
       </label>
 
@@ -146,7 +146,7 @@ export function ConnectionPanel({
         <input type="checkbox" checked={dev} onChange={e => setDev(e.target.checked)} />
         <div>
           <div>允许本机 HTTP 开发接口（仅 127.0.0.1 / [::1]）</div>
-          <div className="ch-field-hint">仅用于本机 WSL 回环开发联调，不构成正式 TLS 安装验收。</div>
+          <div className="ch-field-hint">仅用于本机 WSL 回环开发调试，正式环境请使用 HTTPS。</div>
         </div>
       </label>
 
@@ -171,7 +171,7 @@ export function ConnectionPanel({
       </div>
 
       <p className="ch-field-hint">
-        断开不会取消服务端任务；删除本机凭据仅清除 Windows 凭据存储条目，不等于服务端撤销会话。历史 Hub 列表仅保存地址，绝不保存凭据。
+        断开连接不会取消服务端任务；删除本机凭据仅清除 Windows 凭据存储中的记录，不会撤销服务端会话。历史 Hub 列表仅保存地址，不保存凭据。
       </p>
     </form>
   );
@@ -186,10 +186,34 @@ export function ConnectionPanel({
               <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
               <div>
                 <h1 className="ch-list-title" style={{ fontSize: 16 }}>连接 CloudHelm Hub</h1>
-                <span className="ch-muted">配对协议 p1-hub-api-r11 · 同步协议 p1-sync-r1</span>
+                <span className="ch-muted">连接后即可管理项目任务、Agent 推进与远端部署</span>
               </div>
             </div>
             <StatusBadge value={hub.connection} />
+          </div>
+
+          <div className="ch-connect-steps" aria-label="连接上手步骤">
+            <div className="ch-connect-step">
+              <span className="ch-connect-step-num">1</span>
+              <div>
+                <div className="ch-connect-step-title">填写 Hub 地址</div>
+                <div className="ch-connect-step-desc">输入服务地址或点选最近记录</div>
+              </div>
+            </div>
+            <div className="ch-connect-step">
+              <span className="ch-connect-step-num">2</span>
+              <div>
+                <div className="ch-connect-step-title">准备会话凭据</div>
+                <div className="ch-connect-step-desc">首次导入令牌文件，后续自动复用</div>
+              </div>
+            </div>
+            <div className="ch-connect-step">
+              <span className="ch-connect-step-num">3</span>
+              <div>
+                <div className="ch-connect-step-title">连接并选项目</div>
+                <div className="ch-connect-step-desc">进入任务工作台开始协作</div>
+              </div>
+            </div>
           </div>
 
           {formBody}
@@ -247,18 +271,18 @@ export function ConnectionPanel({
           {hub.stackHealth && (
             <section className="ch-card">
               <div className="ch-section-head">
-                <h2 className="ch-section-title">Hub 运行底座健康态势</h2>
+                <h2 className="ch-section-title">Hub 服务运行状态</h2>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <StatusBadge value={hub.stackHealth.status} />
                   <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
-                    重检
+                    重新检查
                   </button>
                 </div>
               </div>
               <KeyValueGrid
                 items={[
                   {
-                    label: "数据库基线",
+                    label: "数据库状态",
                     value: hub.stackHealth.database.ready
                       ? `就绪 · ${hub.stackHealth.database.business_revision ?? "—"} (${hub.stackHealth.database.application_version ?? "—"})`
                       : "未就绪",
@@ -298,7 +322,7 @@ export function ConnectionPanel({
                 <IconCheck size={15} style={{ color: "var(--success-fg)" }} />
                 <span>当前项目已获授权限 ({hub.snapshot?.available_actions.length ?? 0})</span>
               </h2>
-              <span className="ch-muted">按钮启用状态依此投影，每次命令仍由服务端重验</span>
+              <span className="ch-muted">按钮可用状态按当前权限计算，每次提交仍会由服务端校验</span>
             </div>
 
             {!hub.snapshot ? (

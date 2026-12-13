@@ -70,7 +70,63 @@ export function TaskPanel({
   const reconcileDisabledReason = hub.whyCannot(reconcileAction);
 
   const cancelDisabledReason = hub.whyCannot("task.cancel")
-    ?? (task.cancellation ? "已存在取消请求，请通过核对控制事实查看停止进度" : !cancelReason.trim() ? "请先填写取消原因" : undefined);
+    ?? (task.cancellation ? "已存在取消请求，请通过「核对控制状态」查看停止进度" : !cancelReason.trim() ? "请先填写取消原因" : undefined);
+
+  const submittedWorkItems = task.work_items.filter(w => w.state === "submitted").length;
+  const allWorkItemsAccepted = task.work_items.length > 0 && acceptedWorkItems === task.work_items.length;
+  const stepStates: ("done" | "active" | "pending" | "warn")[] = (() => {
+    if (task.state === "draft") return ["active", "pending", "pending", "pending"];
+    if (task.state === "completed") return ["done", "done", "done", "done"];
+    if (task.state === "cancelled" || task.state === "failed" || task.cancellation) return ["done", "warn", "pending", "pending"];
+    if (task.blockers.length === 0 && allWorkItemsAccepted) return ["done", "done", "done", "active"];
+    if (submittedWorkItems > 0 || allWorkItemsAccepted) return ["done", "done", "active", "pending"];
+    return ["done", "active", "pending", "pending"];
+  })();
+
+  const guide = (() => {
+    if (task.state === "draft") {
+      return {
+        tone: "info" as const,
+        title: "下一步：启动任务",
+        desc: "任务目前处于草稿状态，启动后服务端会初始化工作项，随后即可在「Agent 推进」中执行研发。",
+      };
+    }
+    if (task.state === "completed") {
+      return {
+        tone: "success" as const,
+        title: "任务已完成",
+        desc: "普通推进已关闭并生成完成报告。如需上线发布，请前往左侧「交付对象」与「部署批准」推进。",
+      };
+    }
+    if (task.cancellation || task.state === "cancelled" || task.state === "failed") {
+      return {
+        tone: "warn" as const,
+        title: task.cancellation ? "已提交取消请求，等待停止核对" : `任务已结束（${statusInfo(task.state).label}）`,
+        desc: "可通过右上角「核对控制状态」确认远端进程与资源释放进度。",
+      };
+    }
+    if (task.blockers.length === 0 && canCompleteState) {
+      return {
+        tone: "success" as const,
+        title: "下一步：提交完成任务",
+        desc: "当前快照未发现阻塞项，可点击「完成任务」由服务端校验并生成最终完成报告。",
+      };
+    }
+    if (submittedWorkItems > 0) {
+      return {
+        tone: "info" as const,
+        title: `下一步：检查并接受已提交工作项（${submittedWorkItems} 项）`,
+        desc: "可在下方工作项列表中点击「接受工作项」，或前往「验证报告 / 人工测试」复核结果。",
+      };
+    }
+    return {
+      tone: "info" as const,
+      title: "下一步：前往「Agent 推进」执行工作项",
+      desc: task.blockers.length > 0
+        ? `当前还有 ${task.blockers.length} 项完成条件待满足，请先在「Agent 推进」或「验证报告 / 人工测试」中逐项推进。`
+        : "可在「Agent 推进」中启动会话与运行，完成后在「验证报告」和「人工测试」确认交付质量。",
+    };
+  })();
 
   return (
     <article className="ch-detail-pane">
@@ -83,11 +139,11 @@ export function TaskPanel({
             </h2>
             <div className="ch-detail-subtitle">
               <IdChip value={task.task_id} label="Task" />
-              <span className="ch-tabular">业务 v{task.version}</span>
+              <span className="ch-tabular" title="任务业务数据版本号">业务 v{task.version}</span>
               <span>·</span>
-              <span className="ch-tabular">控制 r{task.control_revision}</span>
+              <span className="ch-tabular" title="任务控制状态修订号（启动、取消、完成等变更时递增）">控制 r{task.control_revision}</span>
               <span>·</span>
-              <span>输入 <StatusBadge value={task.input_status} /> r{task.input_validity_revision}</span>
+              <span title="任务输入有效性状态与修订号">输入 <StatusBadge value={task.input_status} /> r{task.input_validity_revision}</span>
             </div>
           </div>
 
@@ -125,15 +181,15 @@ export function TaskPanel({
                 });
               }}
             >
-              核对控制事实
+              核对控制状态
             </ActionButton>
             <ActionButton
               disabled={!hub.identity}
               onClick={() => { void hub.refresh(); }}
-              title="刷新项目快照与任务最新事实"
+              title="刷新项目快照与任务最新状态"
             >
               <IconRefresh size={13} />
-              <span>查询事实</span>
+              <span>刷新状态</span>
             </ActionButton>
           </div>
         </div>
@@ -158,6 +214,51 @@ export function TaskPanel({
       <div className="ch-detail-scroll" role="tabpanel">
         {tab === "overview" && (
           <>
+            <section className={`ch-guide-bar ${guide.tone}`} aria-label="任务流程指引">
+              <div className="ch-workflow-steps">
+                {([
+                  ["1", "创建草稿", () => setTab("overview")],
+                  ["2", "启动与推进", () => setTab("agent")],
+                  ["3", "验证与人测", () => setTab("verification")],
+                  ["4", "接受并完成", () => setTab("overview")],
+                ] as const).map(([num, label, onStepClick], idx) => (
+                  <span key={num} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`ch-step-pill ${stepStates[idx]}`}
+                      onClick={onStepClick}
+                      title={`点击切换到「${label}」相关视图`}
+                    >
+                      <span className="ch-step-pill-num">{num}</span>
+                      <span>{label}</span>
+                    </button>
+                    {idx < 3 && <span className="ch-step-sep" aria-hidden="true">→</span>}
+                  </span>
+                ))}
+              </div>
+              <div className="ch-guide-row">
+                <div className="ch-guide-text">
+                  <div className="ch-guide-title">{guide.title}</div>
+                  <div className="ch-guide-desc">{guide.desc}</div>
+                </div>
+                <div className="ch-btn-group">
+                  {task.state !== "draft" && !closed && (
+                    <>
+                      <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setTab("agent")}>
+                        前往 Agent 推进
+                      </button>
+                      <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTab("verification")}>
+                        验证报告
+                      </button>
+                      <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTab("human_test")}>
+                        人工测试
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </section>
+
             <div className="ch-goal-box">{task.declaration.goal}</div>
 
             <div className="ch-stat-strip">
@@ -199,27 +300,27 @@ export function TaskPanel({
             )}
 
             {cancellation && (
-              <Callout tone="warn" title="取消已请求 · 停止与冲突占用以服务端核对事实为准">
+              <Callout tone="warn" title="已请求取消 · 停止与资源释放进度以服务端核对结果为准">
                 <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 8 }}>
                   <KeyValueGrid
                     items={[
                       { label: "取消原因", value: String(cancellation.cancel_reason ?? "—") },
                       { label: "请求时间", value: <TimeText value={cancellation.cancel_requested_at as string | undefined} /> },
                       { label: "控制修订", value: cancellation.control_revision != null ? `r${String(cancellation.control_revision)}` : "—" },
-                      { label: "命令 ID", value: <IdChip value={cancellation.command_id as string | undefined} /> },
+                      { label: "请求 ID", value: <IdChip value={cancellation.command_id as string | undefined} /> },
                     ]}
                   />
-                  <JsonDrawer value={cancellation} title="查看取消原始事实" />
+                  <JsonDrawer value={cancellation} title="查看取消记录详情" />
                 </div>
               </Callout>
             )}
 
             {task.blockers.length > 0 && (
-              <details className="ch-disclosure">
+              <details className="ch-disclosure" open>
                 <summary>
                   <span className="ch-btn-group">
                     <IconAlert size={15} style={{ color: "var(--warn-fg)" }} />
-                    <span>查看全部待满足的完成条件（{task.blockers.length}）</span>
+                    <span>待满足的完成条件（{task.blockers.length}）</span>
                   </span>
                   <IconChevronDown size={14} />
                 </summary>
@@ -247,7 +348,7 @@ export function TaskPanel({
                               : isOp
                                 ? () => nav.openOperation(buildOperationJump(blocker.object_id!, { taskId: task.task_id }))
                                 : undefined}
-                            jumpTitle={isMerge ? "前往合并队列查看该条目" : "跳转到原操作查询核对该阻塞操作"}
+                            jumpTitle={isMerge ? "前往合并队列查看该条目" : "前往操作状态查询核对该阻塞操作"}
                           />
                         </div>
                       </div>
@@ -327,7 +428,7 @@ export function TaskPanel({
                   </summary>
                   <div className="ch-danger-zone-body">
                     <p className="ch-muted">
-                      提交取消请求会递增控制修订并阻止普通推进；物理进程停止与冲突资源释放须以服务端核对结果为准，取消不等于回滚。
+                      提交取消请求会更新控制修订并停止后续推进；进程停止与资源释放以服务端核对结果为准，取消不会自动回滚已有改动。
                     </p>
                     <form
                       style={{ display: "flex", gap: 8, alignItems: "center" }}
@@ -360,7 +461,7 @@ export function TaskPanel({
             )}
 
             <section className="ch-section">
-              <JsonDrawer value={task} title="查看 Task 与输入原始事实 JSON" />
+              <JsonDrawer value={task} title="查看 Task 原始数据 JSON" />
             </section>
           </>
         )}
@@ -383,11 +484,11 @@ export function TaskPanel({
             </p>
             {task.blockers.length > 0 && (
               <Callout tone="warn" title={`当前快照仍有 ${task.blockers.length} 项阻塞`}>
-                服务端会在原子事务中重新核对全部完成前提（必需工作项已接受、正式报告有效、人测策略满足、所有影响完成的写操作已收尾）；任一前提未满足将返回拒绝或阻塞，不会生成完成报告。
+                服务端会在同一事务内重新检查全部完成条件（必需工作项已接受、正式报告有效、人测要求已满足、所有相关写操作已结束）；若有未满足项将拒绝完成，不会生成完成报告。
               </Callout>
             )}
             <p className="ch-muted">
-              完成后将关闭普通推进资格并生成不可变完成报告；开发完成不代表已形成 Release 或已完成部署。
+              完成后将关闭普通推进并生成不可变的完成报告；如需发布，请另行创建 Release 并部署。
             </p>
           </div>
         }
@@ -409,7 +510,7 @@ export function TaskPanel({
               即将对任务 <strong>{task.declaration.title}</strong> 提交取消请求（业务 v{task.version} / 控制 r{task.control_revision}）。
             </p>
             <p className="ch-muted">取消原因：{cancelReason.trim()}</p>
-            <p className="ch-muted">取消请求被受理后将关闭普通推进资格，但不会自动回滚或擅自释放未确认停止的物理资源。</p>
+            <p className="ch-muted">取消请求生效后将停止后续推进，但不会自动回滚代码，也不会强制释放尚未确认停止的资源。</p>
           </div>
         }
         onCancel={() => setConfirmCancel(false)}

@@ -77,6 +77,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
     void hub.query<HumanTestSession[]>(`${route}/human-tests`).then(value => {
       if (scopeRef.current === scope && sessionQuery.current === req) {
         setSessions({ scope, captured, task, value });
+        setSelectedSession(prev => prev || value[0]?.session_id || "");
         setError("");
       }
     }).catch(reason => {
@@ -152,7 +153,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
         </div>
       </div>
 
-      {!canRead && <Callout tone="warn">当前权限不能读取人工测试事实 (`resource.read`)。</Callout>}
+      {!canRead && <Callout tone="warn">当前权限不能读取人工测试记录 (`resource.read`)。</Callout>}
       {error && <ErrorNotice code={error} prefix="人工测试查询失败" />}
 
       {/* Explicit Start Human Test Form */}
@@ -179,7 +180,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           }}
         >
           <div className="ch-section-head">
-            <strong style={{ fontSize: 13 }}>显式申请人工测试</strong>
+            <strong style={{ fontSize: 13 }}>发起人工测试</strong>
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => setOpen(false)}>收起</button>
           </div>
           {optionsLoading && <p className="ch-muted">正在查询可用候选…</p>}
@@ -226,7 +227,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
               <label className="ch-field">
                 <span className="ch-field-label">选择已合入的候选版本</span>
                 <select className="ch-select" value={candidate} onChange={e => setCandidate(e.target.value)} required>
-                  <option value="">请选择固定候选</option>
+                  <option value="">请选择候选版本</option>
                   {currentOptions.candidates.map(item => (
                     <option key={item.candidate_id} value={item.candidate_id}>
                       {shortenId(item.label, 12, 6)}（{shortenId(item.candidate_id, 12, 6)}）
@@ -255,7 +256,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
         <EmptyState
           icon={<IconEye size={18} />}
           title={freshSessions ? "尚未执行人工测试" : "人工测试记录待刷新"}
-          description="满足固定候选与权限条件后，可点击上方「选择候选并开启」显式发起人测。"
+          description="满足候选版本与权限条件后，可点击上方「选择候选并开启」发起人工测试。"
         />
       ) : current && current.length > 0 && (
         <div className="ch-section">
@@ -295,7 +296,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           fresh={freshSessions}
         />
       ) : current && current.length > 0 && (
-        <Callout tone="info">请在上方点击一个准确轮次，展开查看其进度、倒计时、实际环境与访问撤销核对清单。</Callout>
+        <Callout tone="info">请在上方点击一个轮次，展开查看其进度、倒计时、预览环境与访问撤销状态。</Callout>
       )}
     </div>
   );

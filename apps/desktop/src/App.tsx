@@ -8,7 +8,7 @@ import { GlobalBanners, type PreviewCloseoutFact } from "./components/GlobalBann
 import { IconLink } from "./components/Icons";
 import { ObjectListPane, PlanListPane, TaskListPane, type ObjectFilter, type PlanFilter, type TaskFilter } from "./components/ListPanes";
 import { EmptyState, TimeText } from "./components/Primitives";
-import { ReceiptCenter, ReceiptStatusPill } from "./components/ReceiptCenter";
+import { ReceiptCenter, ReceiptStatusPill, ReceiptToast } from "./components/ReceiptCenter";
 import { ShellHeader } from "./components/ShellHeader";
 import { Sidebar } from "./components/Sidebar";
 import { ConnectionPanel } from "./ConnectionPanel";
@@ -74,6 +74,7 @@ export default function App() {
   const [planModal, setPlanModal] = useState<{ bindingId?: string } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [toastOpen, setToastOpen] = useState(false);
   const [previewCleanup, setPreviewCleanup] = useState(() => new Map<string, PreviewCloseoutFact>());
   const lastReceiptKey = useRef("");
   const jumpNonce = useRef(0);
@@ -137,7 +138,7 @@ export default function App() {
   }, [hub.identity]);
 
   useEffect(() => {
-    setTaskId(""); setPlanId(""); setObjectId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null); setReceiptOpen(false);
+    setTaskId(""); setPlanId(""); setObjectId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null); setReceiptOpen(false); setToastOpen(false);
     lastReceiptKey.current = "";
   }, [scopeKey]);
 
@@ -148,7 +149,7 @@ export default function App() {
   useEffect(() => {
     if (hub.receipt && hub.receipt.idempotency_key !== lastReceiptKey.current) {
       lastReceiptKey.current = hub.receipt.idempotency_key;
-      setReceiptOpen(true);
+      setToastOpen(true);
     }
   }, [hub.receipt]);
 
@@ -202,6 +203,7 @@ export default function App() {
       <Sidebar
         page={effectivePage}
         collapsed={sidebarCollapsed}
+        connected={!!hub.identity}
         blockedTaskCount={blockedTaskCount}
         pendingPlanCount={pendingPlanCount}
         userName={hub.identity?.display_name ?? null}
@@ -234,8 +236,8 @@ export default function App() {
           ) : !snapshot ? (
             <EmptyState
               icon={<IconLink size={20} />}
-              title="等待项目快照"
-              description="请在左上角项目切换器中选择已授权项目、按项目 ID 打开，或直接新建项目。"
+              title="选择或新建项目即可开始"
+              description="已连接 Hub。接下来：1) 在左上角选择已有项目或点击下方新建项目；2) 在「模型配置」确认可用模型；3) 进入「任务工作台」提交并推进任务。"
               action={
                 <div className="ch-btn-group">
                   <button
@@ -246,8 +248,11 @@ export default function App() {
                   >
                     新建项目
                   </button>
+                  <button type="button" className="ch-btn" onClick={() => setPage("models")}>
+                    查看模型配置
+                  </button>
                   <button type="button" className="ch-btn" onClick={() => setPage("connection")}>
-                    查看连接与会话
+                    连接与会话
                   </button>
                 </div>
               }
@@ -322,11 +327,11 @@ export default function App() {
           <div className="ch-statusbar-group">
             {snapshot ? (
               <>
-                <span className="ch-mono">游标 #{snapshot.cursor}</span>
+                <span className="ch-mono" title="当前项目实时事件流同步游标">游标 #{snapshot.cursor}</span>
                 <span className="ch-statusbar-sep" />
-                <span>权限 r{snapshot.project.permission_revision}</span>
+                <span title="当前账户在此项目的权限修订版本">权限 r{snapshot.project.permission_revision}</span>
                 <span className="ch-statusbar-sep" />
-                <span>快照 <TimeText value={snapshot.captured_at} /></span>
+                <span title="最近一次同步项目快照的时间">快照 <TimeText value={snapshot.captured_at} /></span>
               </>
             ) : (
               <span>Windows Desktop</span>
@@ -359,6 +364,14 @@ export default function App() {
           close={() => setPlanModal(null)}
         />
       )}
+      <ReceiptToast
+        receipt={hub.receipt}
+        route={hub.receiptHistory[0]?.route}
+        open={toastOpen && !receiptOpen}
+        onDismiss={() => setToastOpen(false)}
+        onOpenDrawer={() => setReceiptOpen(true)}
+        nav={nav}
+      />
       <ReceiptCenter activeReceipt={hub.receipt} history={hub.receiptHistory} open={receiptOpen} onOpenChange={setReceiptOpen} nav={nav} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} tasks={tasks} plans={plans} objects={objects} selectedTaskId={selectedTask?.task_id ?? ""} nav={nav} />
     </div>
