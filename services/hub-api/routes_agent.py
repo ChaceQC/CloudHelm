@@ -18,9 +18,10 @@ from packages.contracts.p2.rework import (
     ReworkReceipt, ReworkResolutionReceipt, TaskReworkView,
 )
 from packages.contracts.p2.task_agent import (
-    CancelAgentRunRequest, CancelAgentRunResult, StartReviewAgentRequest,
-    StartTaskAgentRequest, StartVerificationAgentRequest, TaskAgentCommandResult,
-    TaskAgentDiff, TaskAgentRunDetail, TaskAgentSummary,
+    CancelAgentRunRequest, CancelAgentRunResult, DeleteAgentSessionRequest,
+    DeleteAgentSessionResult, StartReviewAgentRequest, StartTaskAgentRequest,
+    StartVerificationAgentRequest, TaskAgentCommandResult, TaskAgentDiff,
+    TaskAgentRunDetail, TaskAgentSummary,
 )
 from .auth import get_runtime
 from .contracts import ApiErrorResponse
@@ -31,6 +32,9 @@ router = APIRouter(prefix="/api/tasks", tags=["task-agent"])
 
 _AGENT_CMD_RESPONSES = {code: {"model": TaskAgentCommandResult | ApiErrorResponse} for code in (403, 404, 409, 422)}
 _CANCEL_CMD_RESPONSES = {code: {"model": CancelAgentRunResult | ApiErrorResponse} for code in (403, 404, 409, 422)}
+_DELETE_SESSION_RESPONSES = {
+    code: {"model": DeleteAgentSessionResult | ApiErrorResponse} for code in (403, 404, 409, 422)
+}
 
 
 @router.post("/{task_id}/agent-runs", response_model=TaskAgentCommandResult, status_code=202,
@@ -50,6 +54,19 @@ def cancel_agent_run(
 ):
     status, result = get_runtime(request).agents.cancel_run(
         actor, task_id, run_id, body, idempotency_key=idempotency_key,
+    )
+    return JSONResponse(status_code=status, content=result.model_dump(mode="json"))
+
+
+@router.post("/{task_id}/agent-sessions/{session_id}/delete", response_model=DeleteAgentSessionResult,
+             responses=_DELETE_SESSION_RESPONSES)
+def delete_agent_session(
+    request: Request, task_id: Identifier, session_id: Identifier, actor: ControlActor,
+    idempotency_key: IdempotencyKey,
+    body: DeleteAgentSessionRequest = Depends(strict_body(DeleteAgentSessionRequest)),
+):
+    status, result = get_runtime(request).agents.delete_session(
+        actor, task_id, session_id, body, idempotency_key=idempotency_key,
     )
     return JSONResponse(status_code=status, content=result.model_dump(mode="json"))
 

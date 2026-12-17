@@ -96,6 +96,7 @@ CREATE TABLE cloudhelm.agent_sessions (
     epoch_id character varying(160) NOT NULL,
     history_key character varying(71),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deleted_at timestamp with time zone,
     CONSTRAINT ck_agent_sessions_state CHECK (((state)::text = ANY ((ARRAY['idle'::character varying, 'queued'::character varying, 'running'::character varying, 'paused'::character varying, 'failed'::character varying, 'completed'::character varying])::text[]))),
     CONSTRAINT ck_agent_sessions_version CHECK (((version >= 0) AND (version <= '9007199254740991'::bigint)))
 );
@@ -472,6 +473,7 @@ CREATE TABLE cloudhelm.model_config_revisions (
     created_by_user_id character varying(160) NOT NULL,
     source_command_id character varying(160),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deleted_at timestamp with time zone,
     CONSTRAINT ck_model_config_revisions_api_protocol CHECK (((api_protocol)::text = ANY ((ARRAY['openai_responses'::character varying, 'openai_chat_completions'::character varying])::text[]))),
     CONSTRAINT ck_model_config_revisions_auth_binding CHECK (((((auth_mode)::text = 'secret_store'::text) AND (secret_version_id IS NOT NULL) AND (key_file_path IS NULL)) OR (((auth_mode)::text = 'key_file'::text) AND (key_file_path IS NOT NULL) AND (secret_version_id IS NULL)) OR (((auth_mode)::text = 'none'::text) AND (secret_version_id IS NULL) AND (key_file_path IS NULL)))),
     CONSTRAINT ck_model_config_revisions_auth_mode CHECK (((auth_mode)::text = ANY ((ARRAY['secret_store'::character varying, 'key_file'::character varying, 'none'::character varying])::text[]))),
@@ -864,6 +866,7 @@ CREATE TABLE cloudhelm.tasks (
     cancel_control_revision bigint,
     completion_report_id character varying(160),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deleted_at timestamp with time zone,
     CONSTRAINT ck_tasks_cancellation_complete CHECK ((((cancel_command_id IS NULL) AND (cancel_requested_at IS NULL) AND (cancel_requested_by IS NULL) AND (cancel_reason IS NULL) AND (cancel_control_revision IS NULL)) OR ((cancel_command_id IS NOT NULL) AND (cancel_requested_at IS NOT NULL) AND (cancel_requested_by IS NOT NULL) AND (cancel_reason IS NOT NULL) AND (cancel_control_revision IS NOT NULL) AND ((cancel_control_revision >= 0) AND (cancel_control_revision <= control_revision))))),
     CONSTRAINT ck_tasks_cancelled_has_intent CHECK ((((state)::text <> 'cancelled'::text) OR (cancel_requested_at IS NOT NULL))),
     CONSTRAINT ck_tasks_completion_excludes_cancel CHECK ((((state)::text <> 'completed'::text) OR (cancel_requested_at IS NULL))),

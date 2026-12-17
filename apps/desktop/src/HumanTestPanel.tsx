@@ -22,7 +22,7 @@ const preparationHints: Record<string, string> = {
   formal_preview_not_registered: "当前 Hub 未启用正式预览。请连接已登记隔离路线和 HTTPS 入口的 Hub。",
   formal_preview_runner_not_registered: "请联系管理员核对预览 Runner 和存储登记。",
   formal_preview_runner_limits_unsupported: "预览配额不足。请联系管理员核对 Runner 和共享资源池的预览槽与资源上限。",
-  preview_clock_unavailable: "Hub 无法确认预览计时是否可靠，已暂停开放预览。请联系管理员检查时钟证明。",
+  preview_clock_unavailable: "Hub 本机单调时钟不可用或出现异常，已暂停开放预览。请检查运行环境并重启 Hub。",
 };
 
 export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNavigation }) {

@@ -211,7 +211,9 @@ def query_agent_run_in_uow(uow, task, run_id):
     """The caller checks current Task and Operation read grants in this transaction."""
     connection, task_id = uow.connection, task["task_id"]
     run = connection.execute(select(agent_runs).join(agent_sessions).where(
-        agent_runs.c.run_id == run_id, agent_sessions.c.task_id == task_id,
+        agent_runs.c.run_id == run_id,
+        agent_sessions.c.task_id == task_id,
+        agent_sessions.c.deleted_at.is_(None),
     )).mappings().one_or_none()
     if run is None:
         raise TaskBoundaryError("agent_run_not_found", status_code=404)

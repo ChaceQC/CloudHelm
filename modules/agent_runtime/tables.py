@@ -21,6 +21,7 @@ agent_sessions = Table(
     Column("epoch_id", String(160), nullable=False),
     Column("history_key", String(71)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("deleted_at", DateTime(timezone=True)),
     CheckConstraint("version BETWEEN 0 AND 9007199254740991", name="version"),
     CheckConstraint("state IN ('idle', 'queued', 'running', 'paused', 'failed', 'completed')", name="state"),
 )

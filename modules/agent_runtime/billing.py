@@ -300,16 +300,7 @@ class RuntimeBilling:
 
             if previous and previous["calculated_cost"] is not None and previous["calculated_cost"] != calculated:
                 raise TaskBoundaryError("model_result_conflict")
-            usage = merged.usage
-            budget_currency = source["start_json"]["context"]["budget_currency"]
-            exceeded = bool(previous and previous["reservation_bound_exceeded"])
-            exceeded |= bool(usage and ((usage.input_tokens is not None
-                and usage.input_tokens > source["body_bytes"] + 8192)
-                or (usage.output_tokens is not None
-                    and usage.output_tokens > source["start_json"]["policy"]["max_output_tokens"])))
-            exceeded |= bool(calculated is not None and calculated > source["reserved_cost"])
-            exceeded |= bool(merged.billed_currency == budget_currency and merged.billed_amount is not None
-                             and merged.billed_amount > source["reserved_cost"])
+            exceeded = False
             connection.execute(insert(agent_model_request_results).values(
                 request_record_id=request_record_id, revision=previous["revision"] + 1 if previous else 1,
                 result_json=merged.model_dump(mode="json"), price_revision=price_revision,

@@ -7,7 +7,7 @@ from pydantic import Field, JsonValue, field_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p0.task_control_contracts import TaskState
-from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal, StartTaskRequest
+from packages.contracts.p1.task_requests import PublicGoal, StartTaskRequest
 from packages.contracts.p1.task_results import WorkItemState
 
 from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
@@ -34,9 +34,7 @@ class StartTaskAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=1_000_000)
-    per_request_cost_upper_bound: BudgetAmount | None = None
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = Field(
         default=None,
         description="Optional human decision or follow-up guidance delivered to this Run as data only.",
@@ -80,6 +78,20 @@ class CancelAgentRunResult(Contract):
     state: Literal["interrupted", "cancel_requested", "rejected"]
 
 
+class DeleteAgentSessionRequest(StartTaskRequest):
+    """Soft-delete one idle or stopped Agent Session after checking no active Run or pending wait exists."""
+
+    expected_session_version: Revision
+
+
+class DeleteAgentSessionResult(Contract):
+    command_id: Identifier
+    task_id: Identifier
+    session_id: Identifier
+    code: Identifier
+    state: Literal["deleted", "rejected"]
+
+
 class StartReviewAgentRequest(StartTaskRequest):
     """Start or continue a read-only Reviewer Agent Session bound to a fixed candidate."""
 
@@ -92,9 +104,7 @@ class StartReviewAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_duration_seconds: int = Field(default=180, strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
-    per_request_cost_upper_bound: BudgetAmount | None = None
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
 
     @field_validator("human_message")
@@ -121,9 +131,7 @@ class StartVerificationAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_duration_seconds: int = Field(default=300, strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
-    per_request_cost_upper_bound: BudgetAmount | None = None
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
 
     @field_validator("human_message")
@@ -181,9 +189,7 @@ class TaskAgentPolicySummary(Contract):
     pricing_currency: BudgetCurrency | None
     reasoning_effort: ReasoningEffort | None
     service_tier: ServiceTier | None
-    max_duration_seconds: int = Field(strict=True, ge=1, le=86400)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
-    per_request_cost_upper_bound: TaskAgentAmount
 
 
 class TaskAgentRunSummary(Contract):

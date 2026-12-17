@@ -37,7 +37,7 @@
 - **桌面端**：Tauri 2、React、TypeScript（当前支持 Windows）。
 - **构建与交付环境**：Docker、Docker Compose 与系统 Git。
 
-> 权限提示：写代码、提交候选和申请执行等工程操作都需要显式授权；已有项目所有者或角色不会自动获得新增的工程权限，详见[工程开发说明](./docs/development/p1-engineering.md)。
+> 权限提示：写代码、提交候选和申请执行等工程操作都需要单独授权；已有项目所有者或角色不会自动获得新增的工程权限，详见[工程开发说明](./docs/development/p1-engineering.md)。
 
 ## 文档导航
 

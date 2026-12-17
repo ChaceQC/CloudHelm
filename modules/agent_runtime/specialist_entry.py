@@ -380,6 +380,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
             select(agent_sessions).where(
                 agent_sessions.c.session_id == request.session_id,
                 agent_sessions.c.task_id == task["task_id"],
+                agent_sessions.c.deleted_at.is_(None),
             ).with_for_update()
         ).mappings().one_or_none()
         if session is None or session["version"] != request.expected_session_version:
@@ -408,7 +409,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
             request.service_tier is not None and request.service_tier != old.policy.service_tier
         ):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
+        if {"max_output_tokens"} & request.model_fields_set:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         if role == "reviewer":
             if (old.context.review is None
@@ -424,7 +425,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
         binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
         return session["session_id"], session["version"], session["history_key"], policy, old.context.tool_names, binding
 
-    if request.expected_session_version != 0 or request.per_request_cost_upper_bound is None:
+    if request.expected_session_version != 0:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
     binding = resolve_selection_in_uow(
         uow.connection,
@@ -459,9 +460,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
         epoch_id=f"agent-{role}-r2",
         role=role,
         tool_protocol_revision=protocol,
-        max_duration_seconds=request.max_duration_seconds,
         max_output_tokens=request.max_output_tokens,
-        per_request_cost_upper_bound=request.per_request_cost_upper_bound,
     )
     tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol])
     return f"agent-{role}-session-" + command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

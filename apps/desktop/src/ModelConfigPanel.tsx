@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
-import { IconCheck, IconPlus, IconRefresh, IconSliders } from "./components/Icons";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { IconCheck, IconPlus, IconRefresh, IconSliders, IconTrash } from "./components/Icons";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ActionButton, Callout, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
 import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
@@ -22,7 +23,7 @@ const EFFECTIVE_REASONS = {
 function formatModelPricing(spec: CustomModelSpec): string {
   const p = spec.pricing;
   if (p.basis === "free") return "免费 / 0 费率";
-  if (p.basis === "unpriced") return "未定价（按单次预算上限预扣）";
+  if (p.basis === "unpriced") return "未定价（仅记录调用次数，费用待核对）";
   const unit = p.token_unit === 1000000 ? "1M" : String(p.token_unit);
   const short = p.short;
   if (!short) return `${p.currency} / ${unit}`;
@@ -43,12 +44,14 @@ function ConfigCard({
   disabledReason,
   onEdit,
   onSetDefault,
+  onDelete,
 }: {
   config: ModelConfigView;
   canManage: boolean;
   disabledReason?: string;
   onEdit?: () => void;
   onSetDefault?: () => void;
+  onDelete?: () => void;
 }) {
   return (
     <div className="ch-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -98,6 +101,12 @@ function ConfigCard({
           {onEdit && (
             <ActionButton size="sm" disabled={!canManage} disabledReason={disabledReason} onClick={onEdit}>
               编辑配置
+            </ActionButton>
+          )}
+          {onDelete && (
+            <ActionButton size="sm" variant="danger" disabled={!canManage} disabledReason={disabledReason} onClick={onDelete}>
+              <IconTrash size={12} />
+              <span>删除</span>
             </ActionButton>
           )}
         </div>
@@ -155,6 +164,8 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [modal, setModal] = useState<{ scopeKind: "global" | "project"; existing: ModelConfigView | null } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ scopeKind: "global" | "project"; config: ModelConfigView } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     if (!hub.generation) return;
@@ -180,6 +191,24 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
       : "/api/model-configs/default";
     setError("");
     const outcome = await hub.command(targetRoute, { config_id: configId });
+    if (outcome.ok) {
+      await load();
+    } else if (outcome.error) {
+      setError(outcome.error);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const { scopeKind, config } = deleteTarget;
+    const targetRoute = scopeKind === "project" && project
+      ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs/${encodeURIComponent(config.config_id)}/delete`
+      : `/api/model-configs/${encodeURIComponent(config.config_id)}/delete`;
+    setDeleting(true);
+    setError("");
+    const outcome = await hub.command(targetRoute, { expected_revision: config.revision });
+    setDeleting(false);
+    setDeleteTarget(null);
     if (outcome.ok) {
       await load();
     } else if (outcome.error) {
@@ -301,6 +330,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
                   disabledReason={projectDisabledReason}
                   onEdit={() => setModal({ scopeKind: "project", existing: cfg })}
                   onSetDefault={() => void setDefaultConfig("project", cfg.config_id)}
+                  onDelete={() => setDeleteTarget({ scopeKind: "project", config: cfg })}
                 />
               ))}
             </div>
@@ -329,11 +359,31 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
                 disabledReason={globalDisabledReason}
                 onEdit={() => setModal({ scopeKind: "global", existing: cfg })}
                 onSetDefault={() => void setDefaultConfig("global", cfg.config_id)}
+                onDelete={() => setDeleteTarget({ scopeKind: "global", config: cfg })}
               />
             ))}
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="确认删除模型配置？"
+        confirmLabel="确认删除配置"
+        busy={deleting || hub.busy}
+        description={(
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>
+              即将删除{deleteTarget?.scopeKind === "project" ? "项目级" : "全局"}模型配置 <strong>{deleteTarget?.config.display_name}</strong>（<span className="ch-code-inline">{deleteTarget?.config.config_id}</span>）。
+            </p>
+            <p className="ch-muted" style={{ margin: 0 }}>
+              删除后会从列表中移除、吊销该配置保存的加密 API Key 并清除对应的默认绑定；历史已完成的 Run 审计记录不受影响。若当前有排队或运行中的 Run 正在使用此配置，服务端会拒绝删除。
+            </p>
+          </div>
+        )}
+        onCancel={() => { if (!deleting) setDeleteTarget(null); }}
+        onConfirm={() => void confirmDelete()}
+      />
 
       {modal && catalog && (
         <ModelConfigModal

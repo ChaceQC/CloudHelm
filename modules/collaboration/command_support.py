@@ -26,7 +26,8 @@ from packages.contracts.p1.task_internal import (
     TaskAdvanceRequest, TaskChangedEvent,
 )
 from packages.contracts.p1.task_requests import (
-    AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
+    AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, DeleteTaskRequest,
+    ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
 
@@ -45,7 +46,7 @@ class TaskCommandContext(TaskAccessContext):
 
 
 def request_action(request: Contract) -> str:
-    if isinstance(request, CancelTaskRequest):
+    if isinstance(request, (CancelTaskRequest, DeleteTaskRequest)):
         return "task.cancel"
     if isinstance(request, (ReconcileTaskRequest, TaskAdvanceRequest)) and request.purpose == "cancellation":
         return "task.cancel"
@@ -65,6 +66,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         )
     schemas = {
         StartTaskRequest: "p1-task-start-r1", ReconcileTaskRequest: "p1-task-reconcile-r1",
+        DeleteTaskRequest: "p1-task-delete-r1",
         AcceptWorkItemResultRequest: "p2-work-item-accept-r1",
         BindInitialTaskInputRequest: "p1-task-initial-input-bind-r1",
         InvalidateTaskInputRequest: "p1-task-input-invalidate-r1",
@@ -75,11 +77,13 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
     return schemas[type(request)], request
 
 
-def lock_task_access(uow: UnitOfWork, actor: Actor, task_id: str, action: str):
-    project_id = read_task(uow.connection, task_id)["project_id"]
+def lock_task_access(
+    uow: UnitOfWork, actor: Actor, task_id: str, action: str, *, include_deleted: bool = False,
+):
+    project_id = read_task(uow.connection, task_id, include_deleted=include_deleted)["project_id"]
     lock_current_subject(uow, actor)
     lock_project_policy(uow, project_id)
-    task = read_task(uow.connection, task_id, for_update=True)
+    task = read_task(uow.connection, task_id, for_update=True, include_deleted=include_deleted)
     if task["project_id"] != project_id:
         raise TaskBoundaryError("task_ownership_changed")
     resource = task_resource(task)
@@ -91,7 +95,9 @@ def lock_task_access(uow: UnitOfWork, actor: Actor, task_id: str, action: str):
 
 def prepare_task_command(uow: UnitOfWork, actor: Actor, task_id: str, request: Contract, key: str):
     action = request_action(request)
-    task, authorization = lock_task_access(uow, actor, task_id, action)
+    task, authorization = lock_task_access(
+        uow, actor, task_id, action, include_deleted=isinstance(request, DeleteTaskRequest),
+    )
     schema, body = normalized_request(request)
     resource = task_resource(task)
     intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,

@@ -3,7 +3,7 @@ import { AgentPanel } from "./AgentPanel";
 import { taskPath } from "./api";
 import { CompletionReportView } from "./components/CompletionReportView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks } from "./components/Icons";
+import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks, IconTrash } from "./components/Icons";
 import { MergeTaskProgress } from "./components/MergeTaskProgress";
 import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
@@ -34,6 +34,8 @@ export function TaskPanel({
   const [cancelReason, setCancelReason] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmComplete, setConfirmComplete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [acceptingItem, setAcceptingItem] = useState<WorkItem | null>(null);
 
   useEffect(() => {
@@ -190,6 +192,16 @@ export function TaskPanel({
             >
               <IconRefresh size={13} />
               <span>刷新状态</span>
+            </ActionButton>
+            <ActionButton
+              variant="danger"
+              disabled={!hub.can("task.cancel") || deleting}
+              disabledReason={hub.whyCannot("task.cancel")}
+              onClick={() => setConfirmDelete(true)}
+              title="删除当前任务（若仍有运行中的任务、开发环境、预览或已被 Release 引用则会被拦截）"
+            >
+              <IconTrash size={13} />
+              <span>删除任务</span>
             </ActionButton>
           </div>
         </div>
@@ -520,6 +532,31 @@ export function TaskPanel({
             expected_version: task.version,
             expected_control_revision: task.control_revision,
             cancel_reason: cancelReason.trim(),
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="确认删除此任务？"
+        confirmLabel="确认删除任务"
+        busy={deleting || hub.busy}
+        description={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>
+              即将删除任务 <strong>{task.declaration.title}</strong>（<span className="ch-code-inline">{task.task_id}</span>）。
+            </p>
+            <p className="ch-muted" style={{ margin: 0 }}>
+              删除后任务及其关联的 Agent Session 会从列表中移除；如果任务下还有运行中的 Run、未销毁的开发环境/预览、未结束的人测/合并队列，或已经被 Release 引用，服务端会直接拦截并提示原因。
+            </p>
+          </div>
+        }
+        onCancel={() => { if (!deleting) setConfirmDelete(false); }}
+        onConfirm={() => {
+          setDeleting(true);
+          void hub.command(`${taskPath(task.task_id)}/delete`, version).finally(() => {
+            setDeleting(false);
+            setConfirmDelete(false);
           });
         }}
       />

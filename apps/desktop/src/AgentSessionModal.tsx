@@ -12,14 +12,7 @@ import { statusInfo } from "./lib/status";
 import type { ModelConfigCatalogView, ModelConfigView, ReasoningEffort } from "./types";
 import type { Hub } from "./useHub";
 
-const DURATION_PRESETS = [
-  { label: "60 秒 · 快速", value: 60 },
-  { label: "300 秒 · 标准", value: 300 },
-  { label: "900 秒 · 深度", value: 900 },
-];
-
 const TOKEN_PRESETS = [4096, 16384, 64000, 128000];
-const COST_PRESETS = ["0", "0.5", "1.0", "2.0", "4.0"];
 
 export function AgentSessionModal({
   hub,
@@ -55,9 +48,7 @@ export function AgentSessionModal({
   const [selectedModelName, setSelectedModelName] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<"" | ReasoningEffort>("");
   const [serviceTier, setServiceTier] = useState("");
-  const [maxDuration, setMaxDuration] = useState(300);
   const [maxTokens, setMaxTokens] = useState(16384);
-  const [perRequestCost, setPerRequestCost] = useState("2.0");
   const [humanMessage, setHumanMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -108,10 +99,7 @@ export function AgentSessionModal({
     if (maxTokens > selectedModel.max_output_tokens) {
       setMaxTokens(selectedModel.max_output_tokens);
     }
-    if (selectedModel.pricing.basis === "free" && perRequestCost === "2.0") {
-      setPerRequestCost("0");
-    }
-  }, [selectedModel?.model_id, selectedModel?.max_output_tokens, selectedModel?.pricing.basis]);
+  }, [selectedModel?.model_id, selectedModel?.max_output_tokens]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -142,8 +130,8 @@ export function AgentSessionModal({
   const pricingSummary = useMemo(() => {
     if (!selectedModel) return "";
     const p = selectedModel.pricing;
-    if (p.basis === "free") return "免费 / 本地模型（单次预留允许填 0）";
-    if (p.basis === "unpriced") return "未配置单价（每笔请求将按单次预算上限预扣）";
+    if (p.basis === "free") return "免费 / 本地模型";
+    if (p.basis === "unpriced") return "未配置单价（仅记录调用次数，费用待核对）";
     const s = p.short;
     const multTag = tierPricingInfo?.multiplier && tierPricingInfo.multiplier !== "1"
       ? ` · 档位 ×${tierPricingInfo.multiplier}`
@@ -161,9 +149,7 @@ export function AgentSessionModal({
     const body: Record<string, unknown> = {
       ...version,
       work_item_id: workItemId,
-      max_duration_seconds: maxDuration,
       max_output_tokens: maxTokens,
-      per_request_cost_upper_bound: perRequestCost.trim(),
     };
     if (selectedConfig) {
       body.model_config_id = selectedConfig.config_id;
@@ -341,34 +327,6 @@ export function AgentSessionModal({
 
           <div className="ch-field">
             <span className="ch-field-label">
-              <span>单轮时长上限（秒）</span>
-              <span className="ch-preset-row">
-                {DURATION_PRESETS.map(p => (
-                  <button
-                    key={p.value}
-                    type="button"
-                    className={`ch-preset-btn ${maxDuration === p.value ? "active" : ""}`}
-                    onClick={() => setMaxDuration(p.value)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </span>
-            </span>
-            <input
-              className="ch-input ch-input-mono"
-              type="number"
-              min={1}
-              max={86400}
-              step={1}
-              value={maxDuration}
-              onChange={e => setMaxDuration(Number(e.target.value))}
-              required
-            />
-          </div>
-
-          <div className="ch-field">
-            <span className="ch-field-label">
               <span>单轮输出 Token 上限（模型允许 ≤ {maxOutputLimit.toLocaleString()}）</span>
               <span className="ch-preset-row">
                 {TOKEN_PRESETS.filter(val => val <= maxOutputLimit).map(val => (
@@ -393,35 +351,6 @@ export function AgentSessionModal({
               onChange={e => setMaxTokens(Number(e.target.value))}
               required
             />
-          </div>
-
-          <div className="ch-field">
-            <span className="ch-field-label">
-              <span>单次请求预留上限（{currency}）</span>
-              <span className="ch-preset-row">
-                {COST_PRESETS.filter(val => val !== "0" || selectedModel?.pricing.basis === "free").map(val => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={`ch-preset-btn ${perRequestCost === val ? "active" : ""}`}
-                    onClick={() => setPerRequestCost(val)}
-                  >
-                    {val} {currency}
-                  </button>
-                ))}
-              </span>
-            </span>
-            <input
-              className="ch-input ch-input-mono"
-              value={perRequestCost}
-              onChange={e => setPerRequestCost(e.target.value)}
-              required
-              inputMode="decimal"
-              pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
-            />
-            <span className="ch-field-hint">
-              已配置自定义或官方单价的模型会按对应费率计算最坏情况预扣下限；免费模型可填 0；未定价模型按此上限逐笔预扣。
-            </span>
           </div>
 
           <label className="ch-field">

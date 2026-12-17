@@ -92,6 +92,13 @@ class TaskAgentApplication:
             self.engine, self.client, actor, task_id, run_id, request, idempotency_key=idempotency_key,
         )
 
+    def delete_session(self, actor, task_id, session_id, request, *, idempotency_key):
+        from .session_delete import delete_agent_session
+
+        return delete_agent_session(
+            self.control_engine, actor, task_id, session_id, request, idempotency_key=idempotency_key,
+        )
+
     def start_review(self, actor, task_id, request, *, idempotency_key):
         from .specialist_entry import start_specialist_run
 
@@ -264,7 +271,9 @@ def _session_for_run(context, request, item):
     if request.session_id is not None:
         session = uow.connection.execute(select(agent_sessions).where(
             agent_sessions.c.session_id == request.session_id,
-            agent_sessions.c.task_id == task["task_id"]).with_for_update()).mappings().one_or_none()
+            agent_sessions.c.task_id == task["task_id"],
+            agent_sessions.c.deleted_at.is_(None),
+        ).with_for_update()).mappings().one_or_none()
         if (session is None or session["version"] != request.expected_session_version
                 or item["owner_session_id"] not in {None, session["session_id"]}):
             raise TaskBoundaryError("agent_session_version_conflict")
@@ -282,12 +291,12 @@ def _session_for_run(context, request, item):
             request.service_tier is not None and request.service_tier != old.policy.service_tier
         ):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_duration_seconds", "max_output_tokens", "per_request_cost_upper_bound"} & request.model_fields_set:
+        if {"max_output_tokens"} & request.model_fields_set:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
         binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
         return session["session_id"], session["version"], session["history_key"], policy, old.context.tool_names, binding
-    if request.expected_session_version != 0 or request.per_request_cost_upper_bound is None:
+    if request.expected_session_version != 0:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
     binding = resolve_selection_in_uow(
         uow.connection,
@@ -321,9 +330,7 @@ def _session_for_run(context, request, item):
         service_tier=effective_tier,
         epoch_id="agent-development-r2",
         tool_protocol_revision=NAMED_FULL_TOOL_PROTOCOL_REVISION,
-        max_duration_seconds=request.max_duration_seconds,
         max_output_tokens=request.max_output_tokens,
-        per_request_cost_upper_bound=request.per_request_cost_upper_bound,
     )
     tools = tuple(tool.action for tool in NAMED_FULL_DEVELOPER_TOOLS)
     return "agent-session-" + context.envelope.command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

@@ -27,11 +27,21 @@ def bounded(connection, statement):
 
 def task_views(uow, actor, project_id):
     views = []
-    for task in bounded(uow.connection, select(tasks).where(tasks.c.project_id == project_id)
-                        .order_by(tasks.c.task_id)):
+    for task in bounded(uow.connection, select(tasks).where(
+        tasks.c.project_id == project_id,
+        tasks.c.deleted_at.is_(None),
+    ).order_by(tasks.c.task_id)):
         decision = authorize_current(uow, actor, task_resource(task), "resource.read")
         views.append(task_view(TaskAccessContext(uow, actor, task, decision)))
     return tuple(views)
+
+
+def deleted_task_tombstones(connection, project_id):
+    rows = connection.scalars(select(tasks.c.task_id).where(
+        tasks.c.project_id == project_id,
+        tasks.c.deleted_at.is_not(None),
+    ).order_by(tasks.c.deleted_at.desc(), tasks.c.task_id.desc()).limit(100)).all()
+    return tuple(rows)
 
 
 def delivery_objects(connection, project_id):
@@ -88,6 +98,7 @@ def build_snapshot(uow, actor, project, head, stream_id):
         captured_at=uow.connection.scalar(select(func.clock_timestamp())),
         tasks=task_views(uow, actor, project.project_id),
         objects=delivery_objects(uow.connection, project.project_id),
+        tombstones=deleted_task_tombstones(uow.connection, project.project_id),
     )
     if len(snapshot.model_dump_json().encode("utf-8")) > 2 * 1024 * 1024:
         raise TaskBoundaryError("snapshot_scope_too_large", status_code=409)

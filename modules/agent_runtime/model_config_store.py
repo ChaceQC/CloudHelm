@@ -158,7 +158,7 @@ def _latest_scope_rows(connection: Connection, *, scope_kind: str, project_id: s
         select(model_config_revisions).join(
             latest,
             and_(r.config_id == latest.c.config_id, r.revision == latest.c.max_revision),
-        ).order_by(r.created_at.desc(), r.config_id.asc()).limit(64)
+        ).where(r.deleted_at.is_(None)).order_by(r.created_at.desc(), r.config_id.asc()).limit(64)
     ).mappings().all()
     return [dict(row) for row in rows]
 
@@ -314,7 +314,7 @@ def resolve_selection_in_uow(
             .order_by(r.revision.desc())
             .limit(1)
         ).mappings().one_or_none()
-        if row is None:
+        if row is None or row["deleted_at"] is not None:
             raise TaskBoundaryError("agent_model_configuration_not_found", status_code=404)
         if not row["enabled"]:
             raise TaskBoundaryError("agent_model_configuration_disabled")
@@ -364,7 +364,7 @@ def load_binding_for_policy(
     )).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("agent_model_configuration_unsupported")
-    if require_enabled and not row["enabled"]:
+    if require_enabled and (row["deleted_at"] is not None or not row["enabled"]):
         raise TaskBoundaryError("agent_model_configuration_disabled")
     if project_id is not None and row["scope_kind"] == "project" and row["project_id"] != project_id:
         raise TaskBoundaryError("agent_model_configuration_unsupported")

@@ -97,7 +97,7 @@ class ContextPackage(Contract):
 
 
 class RunPolicy(Contract):
-    """Run limits; the per-request upper bound uses the context budget currency."""
+    """Run limits; model output token cap remains enforced while per-run duration and per-request reservation caps are removed."""
 
     model_config_id: Identifier
     model_config_revision: Identifier
@@ -109,10 +109,10 @@ class RunPolicy(Contract):
     secret_version_ref: EngineeringRef | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_duration_seconds: int = Field(default=60, strict=True, ge=1, le=86400)
+    max_duration_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
     max_no_progress_calls: int = Field(default=2, strict=True, ge=2, le=16)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
-    per_request_cost_upper_bound: Amount
+    per_request_cost_upper_bound: Amount | None = None
 
     @model_validator(mode="after")
     def check_secret_reference(self):

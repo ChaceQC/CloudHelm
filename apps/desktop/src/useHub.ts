@@ -193,6 +193,7 @@ export function useHub() {
       if (batch.events.some(event => event.event_type === "preview.revocation_requested"
           || event.event_type === "preview.stop_requested")) closePreviews();
       const changedTasks = new Map<string, TaskChange>();
+      const deletedTasks: string[] = [];
       let needsSnapshot = false;
       const recent = batch.events.filter(event => {
         const id = event.aggregate_id;
@@ -203,14 +204,23 @@ export function useHub() {
           if (value.runVersions.size > EVENT_LIMIT) value.runVersions.delete(value.runVersions.keys().next().value!);
           return true;
         }
+        if (event.aggregate_kind === "task" && event.event_type === "task.deleted") {
+          value.taskChanges.delete(id);
+          changedTasks.delete(id);
+          deletedTasks.push(id);
+          needsSnapshot = true;
+          return true;
+        }
         const queued = event.event_type === "task.agent_run_queued" && event.schema_version === "p2-task-agent-event-r1";
+        const sessionDeleted = event.event_type === "task.agent_session_deleted"
+          && event.schema_version === "p2-agent-session-event-r1";
         const task = value.taskChanges.get(id);
-        if (event.aggregate_kind === "task" && task && (queued || event.schema_version === "p1-task-event-r1"
+        if (event.aggregate_kind === "task" && task && (queued || sessionDeleted || event.schema_version === "p1-task-event-r1"
             || event.schema_version === "p2-work-item-accepted-event-r1"
             || event.schema_version === "p2-workspace-handoff-input-r1"
             || (event.schema_version === "p2-verification-r1" && event.event_type === "verification.accepted"))) {
           // A new Run changes the Task projection even when the Task revision is unchanged.
-          if (queued || event.aggregate_version > task.version) {
+          if (queued || sessionDeleted || event.aggregate_version > task.version) {
             const change = { cursor: event.cursor, version: Math.max(task.version, event.aggregate_version) };
             value.taskChanges.set(id, change);
             changedTasks.set(id, change);
@@ -218,6 +228,13 @@ export function useHub() {
         } else needsSnapshot = true;
         return true;
       }).reverse();
+      if (deletedTasks.length) {
+        setTaskViews(previous => {
+          const next = new Map(previous);
+          for (const taskId of deletedTasks) next.delete(taskId);
+          return next;
+        });
+      }
       if (recent.length) setEvents(previous => [...recent, ...previous].slice(0, EVENT_LIMIT));
       if (needsSnapshot) void refresh(value.projectId, generation);
       else {

@@ -50,6 +50,7 @@ tasks = Table(
     Column("cancel_control_revision", BigInteger),
     Column("completion_report_id", String(160)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("deleted_at", DateTime(timezone=True)),
     UniqueConstraint("project_id", "task_id", name="uq_task_project_owner"),
     ForeignKeyConstraint(["project_id", "declaration_id"],
                          ["cloudhelm.task_declarations.project_id", "cloudhelm.task_declarations.declaration_id"]),

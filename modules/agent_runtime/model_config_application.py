@@ -6,7 +6,7 @@ import hashlib
 from uuid import uuid4
 
 import rfc8785
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import CommandConflict
@@ -20,9 +20,9 @@ from modules.identity.locking import check_request_session, lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects
 from packages.contracts.p2.model_configs import (
-    CreateModelSecretRequest, ModelConfigCatalogView, ModelConfigCommandResult,
-    ModelConfigTestResult, ModelSecretReceipt, SetDefaultModelConfigRequest,
-    TestModelConfigRequest, UpsertModelConfigRequest,
+    CreateModelSecretRequest, DeleteModelConfigRequest, ModelConfigCatalogView,
+    ModelConfigCommandResult, ModelConfigTestResult, ModelSecretReceipt,
+    SetDefaultModelConfigRequest, TestModelConfigRequest, UpsertModelConfigRequest,
 )
 from .model_config_probe import probe_model_endpoint
 from .model_config_store import (
@@ -32,6 +32,7 @@ from .model_config_tables import (
     model_config_commands, model_config_defaults, model_config_revisions, model_config_secrets,
 )
 from .model_secrets import encrypt_api_key
+from .tables import agent_runs
 
 
 def _lock_key(namespace: str, *parts: str) -> int:
@@ -279,7 +280,8 @@ class ModelConfigApplication:
 
         secret_version_id = request.secret_version_id
         if request.auth_mode == "secret_store":
-            if secret_version_id is None and latest is not None and latest["auth_mode"] == "secret_store":
+            if (secret_version_id is None and latest is not None
+                    and latest["deleted_at"] is None and latest["auth_mode"] == "secret_store"):
                 secret_version_id = latest["secret_version_id"]
             if secret_version_id is None:
                 raise TaskBoundaryError("model_secret_required", status_code=422)
@@ -381,7 +383,8 @@ class ModelConfigApplication:
                         latest = uow.connection.execute(select(model_config_revisions).where(
                             r.config_id == request.config_id,
                         ).order_by(r.revision.desc()).limit(1)).mappings().one_or_none()
-                        if latest is None or latest["scope_kind"] != scope_kind or latest["project_id"] != project_id:
+                        if (latest is None or latest["deleted_at"] is not None
+                                or latest["scope_kind"] != scope_kind or latest["project_id"] != project_id):
                             raise TaskBoundaryError("agent_model_configuration_not_found", status_code=404)
                         if not latest["enabled"]:
                             raise TaskBoundaryError("model_config_disabled_cannot_be_default", status_code=422)
@@ -397,6 +400,104 @@ class ModelConfigApplication:
                             code="model_config_default_updated", state="committed",
                             config=view, default_config_id=request.config_id,
                         )
+                    _save_command_result(
+                        uow, command_id=command_id, scope_key=scope_key, user_id=user_id, action=action,
+                        idempotency_key=idempotency_key, digest=digest, status_code=200, result=result,
+                    )
+                    return 200, result
+            except TaskBoundaryError as error:
+                result = ModelConfigCommandResult(
+                    command_id=command_id, scope_kind=scope_kind, project_id=project_id,
+                    code=error.code, state="rejected",
+                )
+                _save_command_result(
+                    uow, command_id=command_id, scope_key=scope_key, user_id=user_id, action=action,
+                    idempotency_key=idempotency_key, digest=digest, status_code=error.status_code, result=result,
+                )
+                return error.status_code, result
+
+    def delete_config(
+        self, actor: AuthenticatedActor, config_id: str, request: DeleteModelConfigRequest, *,
+        idempotency_key: str, project_id: str | None = None,
+    ) -> tuple[int, ModelConfigCommandResult]:
+        scope_kind = "global" if project_id is None else "project"
+        scope_key = scope_key_for(project_id)
+        action = "model_config.delete"
+        digest = _request_digest(action, f"{scope_key}:{config_id}", request)
+        with UnitOfWork(self.engine) as uow:
+            assert_runtime_ready(uow.connection, role="api")
+            user_id = _require_scope_manage(uow, actor, project_id)
+            previous = _lock_idempotent_command(
+                uow, scope_key=scope_key, user_id=user_id, action=action,
+                idempotency_key=idempotency_key, digest=digest,
+            )
+            if previous is not None:
+                return previous
+            command_id = uuid4().hex
+            try:
+                with uow.connection.begin_nested():
+                    uow.connection.execute(select(func.pg_advisory_xact_lock(
+                        _lock_key("cloudhelm.model_config.id.v1", config_id),
+                    )))
+                    r = model_config_revisions.c
+                    latest = uow.connection.execute(select(model_config_revisions).where(
+                        r.config_id == config_id,
+                    ).order_by(r.revision.desc()).limit(1)).mappings().one_or_none()
+                    if (latest is None or latest["deleted_at"] is not None
+                            or latest["scope_kind"] != scope_kind or latest["project_id"] != project_id):
+                        raise TaskBoundaryError("agent_model_configuration_not_found", status_code=404)
+                    current_revision = int(latest["revision"])
+                    if request.expected_revision is not None and request.expected_revision != current_revision:
+                        raise TaskBoundaryError("resource_revision_conflict", status_code=409)
+                    in_use = uow.connection.scalar(select(agent_runs.c.run_id).where(
+                        agent_runs.c.state.in_(("queued", "running")),
+                        agent_runs.c.start_json["policy"]["model_config_id"].astext == config_id,
+                    ).limit(1))
+                    if in_use is not None:
+                        raise TaskBoundaryError("model_config_in_use", status_code=409)
+
+                    now = uow.connection.scalar(select(func.clock_timestamp()))
+                    next_revision = current_revision + 1
+                    uow.connection.execute(insert(model_config_revisions).values(
+                        config_id=config_id,
+                        revision=next_revision,
+                        scope_kind=scope_kind,
+                        project_id=project_id,
+                        display_name=latest["display_name"],
+                        api_protocol=latest["api_protocol"],
+                        base_url=latest["base_url"],
+                        auth_mode="none",
+                        secret_version_id=None,
+                        key_file_path=None,
+                        request_options_json=latest["request_options_json"],
+                        models_json=latest["models_json"],
+                        default_model_name=latest["default_model_name"],
+                        price_revision=make_price_revision(config_id, next_revision),
+                        enabled=False,
+                        created_by_user_id=user_id,
+                        source_command_id=command_id,
+                        deleted_at=now,
+                    ))
+                    uow.connection.execute(delete(model_config_defaults).where(
+                        model_config_defaults.c.scope_key == scope_key,
+                        model_config_defaults.c.config_id == config_id,
+                    ))
+                    s = model_config_secrets.c
+                    secret_filters = (
+                        (s.scope_kind == "global", s.project_id.is_(None))
+                        if project_id is None
+                        else (s.scope_kind == "project", s.project_id == project_id)
+                    )
+                    uow.connection.execute(update(model_config_secrets).where(
+                        *secret_filters, s.config_id == config_id, s.status == "active",
+                    ).values(status="revoked"))
+                    result = ModelConfigCommandResult(
+                        command_id=command_id, scope_kind=scope_kind, project_id=project_id,
+                        code="model_config_deleted", state="committed",
+                        default_config_id=uow.connection.scalar(select(model_config_defaults.c.config_id).where(
+                            model_config_defaults.c.scope_key == scope_key,
+                        )),
+                    )
                     _save_command_result(
                         uow, command_id=command_id, scope_key=scope_key, user_id=user_id, action=action,
                         idempotency_key=idempotency_key, digest=digest, status_code=200, result=result,

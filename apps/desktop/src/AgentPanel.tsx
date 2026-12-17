@@ -9,7 +9,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DiffViewer } from "./components/DiffViewer";
 import {
   IconChevronDown, IconChevronRight, IconClose, IconCode, IconCpu,
-  IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders,
+  IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders, IconTrash,
 } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
@@ -118,6 +118,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const [cancelTarget, setCancelTarget] = useState<{ runId: string } | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; version: number; runIds: string[] } | null>(null);
+  const [deletingSession, setDeletingSession] = useState(false);
 
   const route = taskPath(taskId);
   const summaryRoute = `${route}/agent-summary`;
@@ -162,7 +164,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     const taskQueuedForMe = freshEvents.some(
       event => event.aggregate_kind === "task"
         && event.aggregate_id === taskId
-        && event.event_type === "task.agent_run_queued",
+        && (event.event_type === "task.agent_run_queued" || event.event_type === "task.agent_session_deleted"),
     );
     const opened = detail.current?.route;
     if (opened && newRunEvents.some(event => `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) {
@@ -227,6 +229,31 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       setCancelReason("");
       summary.load(summaryRoute);
       if (detail.current?.route === targetPath) detail.load(targetPath);
+    }
+  };
+
+  const confirmDeleteSession = async () => {
+    if (!deleteTarget) return;
+    setDeletingSession(true);
+    const outcome = await hub.command(
+      `${route}/agent-sessions/${encodeURIComponent(deleteTarget.sessionId)}/delete`,
+      {
+        ...version,
+        expected_session_version: deleteTarget.version,
+      },
+    );
+    setDeletingSession(false);
+    if (outcome.ok) {
+      if (replySessionId === deleteTarget.sessionId) {
+        setReplySessionId(null);
+        setReplyMessage("");
+      }
+      const openedRoute = detail.current?.route;
+      if (openedRoute && deleteTarget.runIds.some(rid => `${runRoute}/${encodeURIComponent(rid)}` === openedRoute)) {
+        detail.close();
+      }
+      setDeleteTarget(null);
+      summary.load(summaryRoute);
     }
   };
 
@@ -321,10 +348,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           )}
           <span>
             <span className="ch-legend-dot" style={{ background: "var(--warn-dot)" }} />
-            未知费用请求预留：
+            {unknownReserved > 0 ? "未知费用请求预留：" : "待核对费用请求："}
             <strong className="ch-mono">
               {currentAgent
-                ? `${currentAgent.fees.unknown_reserved_cost} ${currentAgent.fees.currency}（${currentAgent.fees.unknown_request_count} 笔）`
+                ? unknownReserved > 0
+                  ? `${currentAgent.fees.unknown_reserved_cost} ${currentAgent.fees.currency}（${currentAgent.fees.unknown_request_count} 笔）`
+                  : `${currentAgent.fees.unknown_request_count} 笔`
                 : "—"}
             </strong>
           </span>
@@ -437,72 +466,92 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                               {policy.api_protocol === "openai_chat_completions" ? "Chat 兼容" : "Responses"}
                               {policy.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(policy.reasoning_effort)}` : ""}
                               {policy.service_tier ? ` · 档位 ${serviceTierLabel(policy.service_tier)}` : ""}
-                              {` · 限 ${policy.max_duration_seconds}s / ${policy.max_output_tokens.toLocaleString()} tok · 预留 ≤ ${policy.per_request_cost_upper_bound} ${currency}`}
+                              {` · 输出上限 ${policy.max_output_tokens.toLocaleString()} tok`}
                             </span>
                           </div>
                         )}
                       </div>
 
-                      {workItemId && (
-                        <div className="ch-btn-group">
-                          {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
-                            <ActionButton
-                              size="sm"
-                              variant="primary"
-                              disabled={!canCancelRun}
-                              disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不可继续"}
-                              onClick={() => {
-                                setSpecialistResume({ role: policy.role as "reviewer" | "verifier", sessionId: session.session_id });
-                                setSubTab("specialist");
-                              }}
-                            >
-                              <IconPlay size={11} />
-                              <span>前往继续{ROLE_LABELS[policy.role] ?? policy.role}</span>
-                            </ActionButton>
-                          ) : (
-                            <>
+                      <div className="ch-btn-group">
+                        {workItemId && (
+                          <>
+                            {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
                               <ActionButton
                                 size="sm"
                                 variant="primary"
-                                disabled={!canAdvance || !canResumeThis}
-                                disabledReason={continueReason}
+                                disabled={!canCancelRun}
+                                disabledReason={hub.whyCannot("task.command") ?? "当前 Task 不可继续"}
                                 onClick={() => {
-                                  void hub.command(runRoute, {
-                                    ...version,
-                                    work_item_id: workItemId,
-                                    session_id: session.session_id,
-                                    expected_session_version: session.version,
-                                  });
+                                  setSpecialistResume({ role: policy.role as "reviewer" | "verifier", sessionId: session.session_id });
+                                  setSubTab("specialist");
                                 }}
                               >
                                 <IconPlay size={11} />
-                                <span>按原配置继续</span>
+                                <span>前往继续{ROLE_LABELS[policy.role] ?? policy.role}</span>
                               </ActionButton>
-                              <ActionButton
-                                size="sm"
-                                disabled={!canAdvance || !canResumeThis}
-                                disabledReason={continueReason}
-                                onClick={() => {
-                                  const next = replySessionId === session.session_id ? null : session.session_id;
-                                  setReplySessionId(next);
-                                  setReplyMessage("");
-                                }}
-                              >
-                                <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
-                              </ActionButton>
-                            </>
-                          )}
-                          <ActionButton
-                            size="sm"
-                            disabled={!canQuery || diff.current?.loading || !prepared}
-                            disabledReason={!prepared ? "工作区代码就绪后才能查看差异" : undefined}
-                            onClick={() => diff.load(`${route}/agent-diff/${encodeURIComponent(workItemId)}`)}
-                          >
-                            <IconCode size={12} />
-                            <span>{diff.current?.loading ? "查询差异中…" : "工作区 Diff"}</span>
-                          </ActionButton>
-                        </div>
-                      )}
+                            ) : (
+                              <>
+                                <ActionButton
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={!canAdvance || !canResumeThis}
+                                  disabledReason={continueReason}
+                                  onClick={() => {
+                                    void hub.command(runRoute, {
+                                      ...version,
+                                      work_item_id: workItemId,
+                                      session_id: session.session_id,
+                                      expected_session_version: session.version,
+                                    });
+                                  }}
+                                >
+                                  <IconPlay size={11} />
+                                  <span>按原配置继续</span>
+                                </ActionButton>
+                                <ActionButton
+                                  size="sm"
+                                  disabled={!canAdvance || !canResumeThis}
+                                  disabledReason={continueReason}
+                                  onClick={() => {
+                                    const next = replySessionId === session.session_id ? null : session.session_id;
+                                    setReplySessionId(next);
+                                    setReplyMessage("");
+                                  }}
+                                >
+                                  <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
+                                </ActionButton>
+                              </>
+                            )}
+                            <ActionButton
+                              size="sm"
+                              disabled={!canQuery || diff.current?.loading || !prepared}
+                              disabledReason={!prepared ? "工作区代码就绪后才能查看差异" : undefined}
+                              onClick={() => diff.load(`${route}/agent-diff/${encodeURIComponent(workItemId)}`)}
+                            >
+                              <IconCode size={12} />
+                              <span>{diff.current?.loading ? "查询差异中…" : "工作区 Diff"}</span>
+                            </ActionButton>
+                          </>
+                        )}
+                        <ActionButton
+                          size="sm"
+                          variant="danger"
+                          disabled={!hub.can("task.command") || active || waiting || deletingSession}
+                          disabledReason={
+                            hub.whyCannot("task.command")
+                            ?? (active ? "该 Session 有排队或运行中的 Run，请先取消或等待结束" : undefined)
+                            ?? (waiting ? "该 Session 还有正在等待的后台操作，请等待返回后再删" : undefined)
+                          }
+                          onClick={() => setDeleteTarget({
+                            sessionId: session.session_id,
+                            version: session.version,
+                            runIds: session.runs.map(r => r.run_id),
+                          })}
+                        >
+                          <IconTrash size={11} />
+                          <span>删除</span>
+                        </ActionButton>
+                      </div>
                     </div>
 
                     {policy?.role === "developer" && workspaceId && (
@@ -618,7 +667,9 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12, color: "var(--text-muted)", flexShrink: 0 }}>
                                   <span className="ch-mono">{run.request_count} 次请求</span>
-                                  <span className="ch-mono">预留 {run.reserved_cost} {currency}</span>
+                                  {parseNumberSafe(run.reserved_cost) > 0 && (
+                                    <span className="ch-mono">预留 {run.reserved_cost} {currency}</span>
+                                  )}
                                   <TimeText value={run.created_at} />
                                 </div>
                               </button>
@@ -752,6 +803,25 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         busy={cancelling}
         onConfirm={() => void confirmCancelRun()}
         onCancel={() => { if (!cancelling) setCancelTarget(null); }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="确认删除该 Agent Session？"
+        description={(
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ margin: 0 }}>
+              即将删除 Session <span className="ch-code-inline">{deleteTarget?.sessionId}</span>（含 {deleteTarget?.runIds.length ?? 0} 条 Run 记录）。
+            </p>
+            <p className="ch-muted" style={{ margin: 0 }}>
+              删除后会从当前任务的 Session 列表中移除，并解除工作项占用（不会删除工作区代码，也不会删掉已产生的审计日志）。如果该 Session 还有排队/运行中的 Run 或未返回的后台操作，服务端会拒绝删除。
+            </p>
+          </div>
+        )}
+        confirmLabel="确认删除 Session"
+        busy={deletingSession}
+        onConfirm={() => void confirmDeleteSession()}
+        onCancel={() => { if (!deletingSession) setDeleteTarget(null); }}
       />
 
       {launchOpen && currentAgent && (

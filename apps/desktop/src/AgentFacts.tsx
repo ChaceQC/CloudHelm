@@ -3,6 +3,7 @@ import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
 import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
 import { MergeEnqueueModal } from "./components/MergeEnqueueModal";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { parseNumberSafe } from "./lib/format";
 import { serviceTierLabel } from "./lib/modelOptions";
 import type { AppNavigation } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
@@ -267,10 +268,12 @@ export function AgentRunDetailView({
           },
           { label: "工具协议", value: <span className="ch-code-inline">{run.tool_protocol_revision}</span> },
           { label: "模型请求次数", value: <span className="ch-mono">{run.request_count}</span> },
-          { label: "本轮预留金额", value: <span className="ch-mono">{run.reserved_cost} {currency}</span> },
+          ...(parseNumberSafe(run.reserved_cost) > 0
+            ? [{ label: "本轮预留金额", value: <span className="ch-mono">{run.reserved_cost} {currency}</span> }]
+            : []),
           { label: "创建时间", value: <TimeText value={run.created_at} /> },
           { label: "开始时间", value: <TimeText value={run.started_at} /> },
-          { label: "截止时间", value: <TimeText value={run.deadline_at} mode="countdown" /> },
+          ...(run.deadline_at ? [{ label: "截止时间", value: <TimeText value={run.deadline_at} mode="countdown" /> }] : []),
           { label: "输入集", value: <span className="ch-code-inline">{formatRef(run.input_set_ref)}</span> },
         ]}
       />
@@ -444,55 +447,58 @@ export function AgentRunDetailView({
         <strong style={{ fontSize: 12 }}>模型请求与费用明细 ({run.requests.length})</strong>
         {run.requests.length === 0 ? (
           <p className="ch-muted">本轮无模型请求记录。</p>
-        ) : (
-          <div className="ch-table-wrap">
-            <table className="ch-table">
-              <thead>
-                <tr>
-                  <th>请求记录</th>
-                  <th>状态</th>
-                  <th>实测档位</th>
-                  <th className="num">预留金额</th>
-                  <th className="num">计算费用</th>
-                  <th className="num">账单金额</th>
-                  <th>观察与核对</th>
-                </tr>
-              </thead>
-              <tbody>
-                {run.requests.map(req => (
-                  <tr key={req.request_record_id}>
-                    <td><IdChip value={req.request_record_id} /></td>
-                    <td><StatusBadge value={req.state} /></td>
-                    <td>
-                      {req.service_tier
-                        ? <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>
-                        : <span className="ch-muted">—</span>}
-                    </td>
-                    <td className="num">{req.reserved_cost} {currency}</td>
-                    <td className="num">
-                      {req.calculated_cost === null
-                        ? <span style={{ color: "var(--warn-fg)" }}>{unknownAmount}</span>
-                        : `${req.calculated_cost} ${currency}`}
-                    </td>
-                    <td className="num">
-                      {req.billed_amount === null
-                        ? <span className="ch-muted">{unknownAmount}</span>
-                        : `${req.billed_amount} ${req.billed_currency ?? "（币种待核对）"}`}
-                    </td>
-                    <td>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        {req.observation_revision != null && <span className="ch-code-tag">r{req.observation_revision}</span>}
-                        {req.reconciliation_evidence_ref
-                          ? <IdChip value={req.reconciliation_evidence_ref} />
-                          : <span className="ch-muted">—</span>}
-                      </div>
-                    </td>
+        ) : (() => {
+          const hasReserved = run.requests.some(req => parseNumberSafe(req.reserved_cost) > 0);
+          return (
+            <div className="ch-table-wrap">
+              <table className="ch-table">
+                <thead>
+                  <tr>
+                    <th>请求记录</th>
+                    <th>状态</th>
+                    <th>实测档位</th>
+                    {hasReserved && <th className="num">预留金额</th>}
+                    <th className="num">计算费用</th>
+                    <th className="num">账单金额</th>
+                    <th>观察与核对</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {run.requests.map(req => (
+                    <tr key={req.request_record_id}>
+                      <td><IdChip value={req.request_record_id} /></td>
+                      <td><StatusBadge value={req.state} /></td>
+                      <td>
+                        {req.service_tier
+                          ? <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>
+                          : <span className="ch-muted">—</span>}
+                      </td>
+                      {hasReserved && <td className="num">{req.reserved_cost} {currency}</td>}
+                      <td className="num">
+                        {req.calculated_cost === null
+                          ? <span style={{ color: "var(--warn-fg)" }}>{unknownAmount}</span>
+                          : `${req.calculated_cost} ${currency}`}
+                      </td>
+                      <td className="num">
+                        {req.billed_amount === null
+                          ? <span className="ch-muted">{unknownAmount}</span>
+                          : `${req.billed_amount} ${req.billed_currency ?? "（币种待核对）"}`}
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          {req.observation_revision != null && <span className="ch-code-tag">r{req.observation_revision}</span>}
+                          {req.reconciliation_evidence_ref
+                            ? <IdChip value={req.reconciliation_evidence_ref} />
+                            : <span className="ch-muted">—</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </div>
 
       {run.waits.length > 0 && (

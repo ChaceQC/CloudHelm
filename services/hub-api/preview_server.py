@@ -28,16 +28,10 @@ def main(argv=None):
             raise ValueError("preview_route_unconfigured")
         cgroup = Path("/proc/self/cgroup").read_text(encoding="utf-8").strip().removeprefix("0::/")
         import_module("services.dev-runner.preview_network")._proxy_cgroup(cgroup)
-        # The installer supplies reviewed host evidence and a live continuity check.
-        # Never turn a descriptor, command-line flag or local clock sample into proof.
-        try:
-            provider = import_module("cloudhelm_preview_clock")
-        except ImportError:
-            raise ValueError("preview_clock_provider_unavailable") from None
-        support = provider.current_support()
-        if PreviewClock(support).sample()[1] is None:
+        # Use Linux CLOCK_BOOTTIME with built-in monotonic bounds; no external clock proof required.
+        if PreviewClock().sample() is None:
             raise ValueError("preview_clock_unavailable")
-        app = create_app(preview_clock_support=support)
+        app = create_app()
         server = PreviewServer(uvicorn.Config(
             app, host=str(args.bind), port=443, ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile,
             access_log=False, proxy_headers=False, server_header=False, log_level="warning",

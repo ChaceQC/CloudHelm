@@ -160,9 +160,7 @@ type TaskAgentPolicySummary = {
   "pricing_currency": "USD" | "CNY" | null;
   "reasoning_effort": "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
   "service_tier": string | null;
-  "max_duration_seconds": number;
   "max_output_tokens": number;
-  "per_request_cost_upper_bound": string;
 };
 
 type TaskAgentRunSummary = {

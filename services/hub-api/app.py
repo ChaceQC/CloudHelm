@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from database.settings import DatabaseSettings
 from modules.identity.actors import AuthenticatedActor
 from modules.workflow.version import APPLICATION_VERSION
-from modules.workspaces.preview_timing import PreviewClock, PreviewClockSupport
+from modules.workspaces.preview_timing import PreviewClock
 from packages.contracts.p1.stack_health import StackHealthView
 from .auth import control_actor, get_runtime
 from .contracts import API_SCHEMA_REVISION, ApiErrorResponse, Liveness
@@ -35,13 +35,12 @@ from .preview_page import ManagementHostBoundary, router as preview_page_router
 from .runtime import ApiStartupError, start_runtime
 
 
-def create_app(settings: DatabaseSettings | None = None, *,
-               preview_clock_support: PreviewClockSupport | None = None) -> FastAPI:
+def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.startup_error_code = None
         try:
-            runtime = await run_in_threadpool(start_runtime, settings, preview_clock=PreviewClock(preview_clock_support))
+            runtime = await run_in_threadpool(start_runtime, settings, preview_clock=PreviewClock())
         except ApiStartupError as error:
             app.state.startup_error_code = str(error)
             raise
@@ -62,7 +61,7 @@ def create_app(settings: DatabaseSettings | None = None, *,
     app.state.runtime = None
     app.add_middleware(SafeHttpBoundary)
     app.add_middleware(ManagementHostBoundary)
-    app.add_middleware(PreviewProxy, clock=PreviewClock(preview_clock_support))
+    app.add_middleware(PreviewProxy, clock=PreviewClock())
     install_error_handlers(app)
     app.include_router(identity_router)
     app.include_router(projects_router)

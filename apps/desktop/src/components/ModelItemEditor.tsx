@@ -298,7 +298,7 @@ export function ModelItemEditor({
           >
             <option value="custom">自定义单价（每百万 Token）</option>
             <option value="free">免费 / 本地自部署（费用为 0）</option>
-            <option value="unpriced">不配置价格（按单次预算上限预扣）</option>
+            <option value="unpriced">不配置价格（仅记录调用次数，费用待核对）</option>
             <option value="official_snapshot">官方价格表</option>
           </select>
         </label>

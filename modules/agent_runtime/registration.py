@@ -121,6 +121,8 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         history_key = "sha256:" + sha256(b"[]").hexdigest()
         if incoming.committed_history.digest != history_key:
             raise TaskBoundaryError("initial_agent_history_not_empty")
+    elif session.get("deleted_at") is not None:
+        raise TaskBoundaryError("agent_session_not_found", status_code=404)
     elif (session["task_id"] != incoming.task_id or session["version"] != incoming.expected_session_version
             or session["history_key"] != incoming.committed_history.digest):
         raise TaskBoundaryError("agent_session_version_conflict")
@@ -193,7 +195,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     item = lock_run_work_item(uow.connection, task["task_id"], work_item_id)
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == wait["session_id"]).with_for_update()).mappings().one()
-    if session["state"] != "idle" or active_work_item_run(
+    if session.get("deleted_at") is not None or session["state"] != "idle" or active_work_item_run(
         uow.connection, task["task_id"], work_item_id, session["session_id"]
     ) is not None:
         return None

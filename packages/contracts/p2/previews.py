@@ -149,7 +149,6 @@ class PreviewAuthorizationRecord(Contract):
     revocation: PreviewRevocation | None = None
     local_closures: tuple[PreviewLocalClosure, ...] = Field(default=(), max_length=64)
     revocation_started_boottime_ns: int | None = Field(default=None, strict=True, ge=0)
-    revocation_clock_evidence_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True, slots=True)

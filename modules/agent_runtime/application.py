@@ -366,7 +366,7 @@ class AgentRuntimeApplication:
                 api_key=api_key, api_protocol=binding.api_protocol,
                 request_options=eff_opts,
                 prompt=None if resume_sdk_call else prompt, message_history=history,
-                max_seconds=max(0, (deadline - datetime.now(UTC)).total_seconds()),
+                max_seconds=None,
                 max_output_tokens=request.policy.max_output_tokens,
                 admit_request=admit_with_stream,
                 record_response=RuntimeBilling(self.engine).record, gateway=gateway,

@@ -10,7 +10,7 @@ from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p0.task_control_contracts import TaskCompletionReport
 from packages.contracts.p1.task_requests import (
     AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    ReconcileTaskRequest, StartTaskRequest,
+    DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
 from .auth import control_actor, get_runtime, normal_actor
@@ -85,3 +85,10 @@ def task_cancel(request: Request, task_id: Identifier, actor: ControlActor, idem
 def task_reconcile(request: Request, task_id: Identifier, actor: ControlActor, idempotency_key: IdempotencyKey,
                    body: ReconcileTaskRequest = Depends(strict_body(ReconcileTaskRequest))):
     return _result(get_runtime(request).tasks.reconcile(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/delete", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.delete")
+def task_delete(request: Request, task_id: Identifier, actor: ControlActor, idempotency_key: IdempotencyKey,
+                body: DeleteTaskRequest = Depends(strict_body(DeleteTaskRequest))):
+    return _result(get_runtime(request).tasks.delete(actor, task_id, body, idempotency_key=idempotency_key))

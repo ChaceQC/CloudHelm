@@ -120,7 +120,7 @@ class PreviewEnvironmentApplication:
     def start_blocker(self, uow):
         if self.installation is None or self.proxy_identity is None:
             return "formal_preview_not_registered"
-        if self.clock.sample()[1] is None:
+        if self.clock.sample() is None:
             return "preview_clock_unavailable"
         from modules.agent_runtime.work_item_capabilities import _formal_preview_support, _registered_runner
 
@@ -238,7 +238,7 @@ class PreviewEnvironmentApplication:
                 access = _access_state(grant, record, now_utc(uow.connection))
         if record.state == "ready":
             reason = ("preview_route_unconfigured" if self.installation is None else
-                      "preview_clock_unavailable" if self.clock.sample()[1] is None else None)
+                      "preview_clock_unavailable" if self.clock.sample() is None else None)
         return PreviewEnvironmentView(environment_id=record.environment_id, purpose=record.purpose,
             state=record.state, actual_revision=record.actual_revision,
             resource_reservation_id=record.resource_reservation_id, expires_at=record.expires_at.isoformat(),
@@ -364,7 +364,7 @@ class PreviewEnvironmentApplication:
             preview_authorizations.c.environment_id == record.environment_id,
             preview_authorizations.c.subject_id == actor.principal.subject_id,
             preview_authorizations.c.state == "active")).all()
-        if self.installation is None or self.clock.sample()[1] is None:
+        if self.installation is None or self.clock.sample() is None:
             raise TaskBoundaryError("human_test_access_not_current")
         resource_deadline = _active_reservation_deadline(uow.connection, record.resource_reservation_id)
         if (record.state != "ready" or resource_deadline is None or now >= min(record.expires_at, resource_deadline)

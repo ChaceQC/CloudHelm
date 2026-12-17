@@ -85,9 +85,7 @@ export function AgentSpecialistAndRework({
   const [setupEvidenceRevision, setSetupEvidenceRevision] = useState("1");
   const [setupEvidenceAuthority, setSetupEvidenceAuthority] = useState("");
   const [setupEvidenceDigest, setSetupEvidenceDigest] = useState("");
-  const [maxDuration, setMaxDuration] = useState(180);
   const [maxTokens, setMaxTokens] = useState(8192);
-  const [perRequestCost, setPerRequestCost] = useState("2.0");
   const [humanMessage, setHumanMessage] = useState("");
   const [catalog, setCatalog] = useState<ModelConfigCatalogView | null>(null);
   const [selectedConfigId, setSelectedConfigId] = useState("");
@@ -208,10 +206,7 @@ export function AgentSpecialistAndRework({
     if (maxTokens > selectedModel.max_output_tokens) {
       setMaxTokens(selectedModel.max_output_tokens);
     }
-    if (selectedModel.pricing.basis === "free" && perRequestCost === "2.0") {
-      setPerRequestCost("0");
-    }
-  }, [selectedModel?.model_id, selectedModel?.max_output_tokens, selectedModel?.pricing.basis, isContinuing]);
+  }, [selectedModel?.model_id, selectedModel?.max_output_tokens, isContinuing]);
 
   const setupBaseUrlInvalid = role === "verifier" && includeSetup && !isValidVerificationBaseUrl(setupBaseUrl);
   const setupEvidenceMissing = role === "verifier" && includeSetup && (!setupEvidenceId.trim() || !setupEvidenceRevision.trim());
@@ -262,9 +257,7 @@ export function AgentSpecialistAndRework({
       body.session_id = selectedResumeSession.session_id;
       body.expected_session_version = selectedResumeSession.version;
     } else {
-      body.max_duration_seconds = maxDuration;
       body.max_output_tokens = maxTokens;
-      body.per_request_cost_upper_bound = perRequestCost.trim();
       if (selectedConfig) body.model_config_id = selectedConfig.config_id;
       if (selectedModel) body.model_name = selectedModel.model_id;
       if (reasoningEffort) body.reasoning_effort = reasoningEffort;
@@ -365,7 +358,7 @@ export function AgentSpecialistAndRework({
             <button
               type="button"
               className={`ch-btn ch-btn-sm ${role === "reviewer" ? "ch-btn-primary" : ""}`}
-              onClick={() => { setRole("reviewer"); setResumeSessionId(""); setMaxDuration(180); onClearResumeTarget?.(); }}
+              onClick={() => { setRole("reviewer"); setResumeSessionId(""); onClearResumeTarget?.(); }}
             >
               <IconEye size={12} />
               <span>{ROLE_LABELS.reviewer}</span>
@@ -373,7 +366,7 @@ export function AgentSpecialistAndRework({
             <button
               type="button"
               className={`ch-btn ch-btn-sm ${role === "verifier" ? "ch-btn-primary" : ""}`}
-              onClick={() => { setRole("verifier"); setResumeSessionId(""); setMaxDuration(300); onClearResumeTarget?.(); }}
+              onClick={() => { setRole("verifier"); setResumeSessionId(""); onClearResumeTarget?.(); }}
             >
               <IconFileCheck size={12} />
               <span>{ROLE_LABELS.verifier}</span>
@@ -588,23 +581,11 @@ export function AgentSpecialistAndRework({
               />
             </div>
 
-            <div className="ch-form-row-3">
-              <label className="ch-field">
-                <span className="ch-field-label">时长上限（秒）</span>
-                <input className="ch-input ch-input-mono" type="number" min={1} max={86400} value={maxDuration}
-                  onChange={e => setMaxDuration(Number(e.target.value))} required />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">输出 Token 上限（≤ {maxOutputLimit.toLocaleString()}）</span>
-                <input className="ch-input ch-input-mono" type="number" min={1} max={maxOutputLimit} value={maxTokens}
-                  onChange={e => setMaxTokens(Number(e.target.value))} required />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">单次预留上限（{currency}）</span>
-                <input className="ch-input ch-input-mono" value={perRequestCost}
-                  onChange={e => setPerRequestCost(e.target.value)} required />
-              </label>
-            </div>
+            <label className="ch-field">
+              <span className="ch-field-label">输出 Token 上限（≤ {maxOutputLimit.toLocaleString()}）</span>
+              <input className="ch-input ch-input-mono" type="number" min={1} max={maxOutputLimit} value={maxTokens}
+                onChange={e => setMaxTokens(Number(e.target.value))} required />
+            </label>
 
             {currencyMismatch && (
               <Callout tone="warn">

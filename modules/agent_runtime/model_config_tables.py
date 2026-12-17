@@ -57,6 +57,7 @@ model_config_revisions = Table(
     Column("created_by_user_id", String(160), ForeignKey("cloudhelm.users.user_id"), nullable=False),
     Column("source_command_id", String(160)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("deleted_at", DateTime(timezone=True)),
     CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="revision_positive"),
     CheckConstraint("scope_kind IN ('global', 'project')", name="scope_kind"),
     CheckConstraint(

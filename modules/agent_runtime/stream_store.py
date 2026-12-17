@@ -306,7 +306,11 @@ def read_run_stream_batch(
         run = uow.connection.execute(
             select(agent_runs.c.run_id, agent_runs.c.state, agent_runs.c.request_count)
             .join(agent_sessions)
-            .where(agent_runs.c.run_id == run_id, agent_sessions.c.task_id == task_id)
+            .where(
+                agent_runs.c.run_id == run_id,
+                agent_sessions.c.task_id == task_id,
+                agent_sessions.c.deleted_at.is_(None),
+            )
         ).mappings().one_or_none()
         if run is None:
             raise TaskBoundaryError("agent_run_not_found", status_code=404)

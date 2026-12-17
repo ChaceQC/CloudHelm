@@ -40,6 +40,7 @@ def _read_sessions(
     session = agent_sessions.c
     rows = connection.execute(select(session.session_id, session.version, session.state).where(
         session.task_id == task_id,
+        session.deleted_at.is_(None),
     ).order_by(session.created_at.desc(), session.session_id.desc()).limit(_SESSION_LIMIT + 1)).mappings().all()
     if not rows:
         return (), False
@@ -62,9 +63,7 @@ def _read_sessions(
         policy["model_name"].astext.label("model_name"),
         policy["reasoning_effort"].astext.label("reasoning_effort"),
         policy["service_tier"].astext.label("service_tier"),
-        policy["max_duration_seconds"].as_integer().label("max_duration_seconds"),
         policy["max_output_tokens"].as_integer().label("max_output_tokens"),
-        policy["per_request_cost_upper_bound"].astext.label("per_request_cost_upper_bound"),
     ).where(run.session_id == session.session_id).correlate(agent_sessions).order_by(
         run.created_at.desc(), run.run_id.desc(),
     ).limit(_RUN_LIMIT + 1).lateral("recent_agent_runs")
@@ -105,9 +104,7 @@ def _read_sessions(
                 pricing_currency=pricing_currency,
                 reasoning_effort=latest["reasoning_effort"],
                 service_tier=latest["service_tier"],
-                max_duration_seconds=latest["max_duration_seconds"],
                 max_output_tokens=latest["max_output_tokens"],
-                per_request_cost_upper_bound=_amount(Decimal(latest["per_request_cost_upper_bound"])),
             )
         else:
             policy_summary = None

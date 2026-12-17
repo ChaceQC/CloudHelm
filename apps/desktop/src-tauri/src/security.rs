@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r11";
+pub const API_SCHEMA: &str = "p1-hub-api-r12";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -170,16 +170,19 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
+        ("POST", ["", "api", "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
             "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"
             | "role-bindings" | "source-imports" | "git-source-imports" | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
+        ("POST", ["", "api", "projects", _, "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
-            "start" | "cancel" | "reconcile" | "complete" | "agent-runs" | "review-runs"
+            "start" | "cancel" | "reconcile" | "complete" | "delete" | "agent-runs" | "review-runs"
             | "verification-runs" | "human-tests" | "merge-queue" | "verification-selection"
             | "candidates" | "builds" | "final-verifications" | "release-validations"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
+        ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
         ("POST", ["", "api", "workspaces", _, action]) => matches!(*action,
@@ -233,9 +236,11 @@ mod tests {
             ("GET", "/api/model-configs"),
             ("POST", "/api/model-configs"),
             ("POST", "/api/model-configs/default"),
+            ("POST", "/api/model-configs/cfg-1/delete"),
             ("GET", "/api/projects/p1/model-configs"),
             ("POST", "/api/projects/p1/model-configs"),
             ("POST", "/api/projects/p1/model-configs/default"),
+            ("POST", "/api/projects/p1/model-configs/cfg-1/delete"),
             ("GET", "/api/projects/p1/merge-queue"),
             ("GET", "/api/merge-queue/merge-entry-1"),
             ("POST", "/api/tasks/t1/merge-queue"),
@@ -247,6 +252,7 @@ mod tests {
             ("GET", "/api/tasks/t1/candidates/fixed-candidate-1"),
             ("POST", "/api/tasks/t1/work-items/accept"),
             ("POST", "/api/tasks/t1/complete"),
+            ("POST", "/api/tasks/t1/delete"),
             ("GET", "/api/tasks/t1/completion-report"),
             ("POST", "/api/projects/p1/releases"),
             ("POST", "/api/projects/p1/environments"),
@@ -257,6 +263,7 @@ mod tests {
             ("POST", "/api/tasks/t1/review-runs"),
             ("POST", "/api/tasks/t1/verification-runs"),
             ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
+            ("POST", "/api/tasks/t1/agent-sessions/sess-1/delete"),
             ("GET", "/api/tasks/t1/rework"),
             ("POST", "/api/tasks/t1/rework/receive"),
             ("POST", "/api/tasks/t1/rework/resolve"),

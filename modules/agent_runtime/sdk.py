@@ -3,8 +3,12 @@
 import asyncio
 import hashlib
 import json
+import sys
+import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -43,7 +47,13 @@ from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import DevelopmentHandoff
 from packages.contracts.p2.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
 from packages.contracts.p2.verification_agent import VerificationHandoff
-from .sse_parser import SSEUsageAccumulator, extract_usage_from_json, is_sse_content_type
+from .sse_parser import (
+    SSEFrameNormalizer,
+    SSEUsageAccumulator,
+    extract_usage_from_json,
+    is_sse_content_type,
+    safe_identifier,
+)
 from .task_run_detail import _tool_return_summary
 
 RequestAdmission = Callable[[str, int], Awaitable[str]]
@@ -91,7 +101,16 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
         self._record_response = record_response
         self._stop_reason = stop_reason
         self._accumulator = SSEUsageAccumulator()
+        self._normalizer = SSEFrameNormalizer()
         self._finalized = False
+
+    def diagnostic_summary(self) -> dict[str, Any]:
+        return {
+            "sse_saw_event": self._accumulator.saw_event,
+            "sse_saw_terminal": self._accumulator.saw_terminal,
+            "sse_saw_error": self._accumulator.saw_error,
+            "sse_error_code": self._accumulator.error_code,
+        }
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         async for chunk in self._inner:
@@ -100,9 +119,14 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
             self._accumulator.feed(chunk)
             if self._accumulator.saw_terminal and not self._finalized:
                 await self._finalize(strict=True)
-            yield chunk
+            normalized = self._normalizer.feed(chunk)
+            if normalized:
+                yield normalized
+        tail = self._normalizer.finish()
         if not self._finalized:
             await self._finalize(strict=True)
+        if tail:
+            yield tail
 
     async def aclose(self) -> None:
         try:
@@ -166,6 +190,14 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         self._admit_request = admit_request
         self._record_response = record_response
         self._stop_reason = stop_reason
+        self._last_stream: _ObservedSSEStream | None = None
+        self._last_http_status: int | None = None
+
+    def last_diagnostics(self) -> dict[str, Any]:
+        summary: dict[str, Any] = {"http_status": self._last_http_status}
+        if self._last_stream is not None:
+            summary.update(self._last_stream.diagnostic_summary())
+        return summary
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._stop_reason is not None and (reason := self._stop_reason()):
@@ -190,6 +222,8 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         except Exception:
             raise _RuntimeStop("request_admission_denied") from None
         response = await self._inner.handle_async_request(request)
+        self._last_http_status = response.status_code
+        self._last_stream = None
         if response.status_code >= 400 or not is_sse_content_type(response.headers):
             try:
                 await response.aread()
@@ -220,6 +254,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             record_response=self._record_response,
             stop_reason=self._stop_reason,
         )
+        self._last_stream = wrapped
         return httpx.Response(
             status_code=response.status_code,
             headers=response.headers,
@@ -343,7 +378,7 @@ async def run_turn(
     request_options: ModelRequestOptions | None = None,
     prompt: str | None,
     message_history: Sequence[ModelMessage],
-    max_seconds: float,
+    max_seconds: float | None = None,
     max_output_tokens: int,
     admit_request: RequestAdmission,
     record_response: ResponseRecorder,
@@ -359,6 +394,7 @@ async def run_turn(
     """Inputs and history live only in memory; persistence belongs to the caller."""
     captured: list[ModelMessage] = []
     history_length = len(message_history)
+    admitted: _AdmittedTransport | None = None
     try:
         calls, returned_ids = tool_call_frontier(message_history)
         call_ids = {call.tool_call_id for call in calls}
@@ -484,7 +520,40 @@ async def run_turn(
         return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=reason or "turn_limit_reached")
     except RuntimeFailure as error:
         code = error.code
-    except Exception:
+    except Exception as error:
+        _log_model_failure(error, model_name=model_name, api_protocol=api_protocol, transport=admitted)
         code = "model_request_failed"
     # Raise outside the handler so provider, callback, and history exceptions are not chained.
     raise RuntimeFailure(code, _committed_messages(captured, history_length))
+
+
+def _log_model_failure(
+    error: Exception,
+    *,
+    model_name: str,
+    api_protocol: ApiProtocol,
+    transport: _AdmittedTransport | None,
+) -> None:
+    """Emit a strictly desensitized JSON diagnostic line (never secrets, headers, or provider text)."""
+    try:
+        frame_label = None
+        frames = traceback.extract_tb(error.__traceback__)
+        if frames:
+            top = frames[-1]
+            frame_label = f"{Path(top.filename).name}:{top.lineno}:{top.name}"
+        status = getattr(error, "status_code", None)
+        payload: dict[str, Any] = {
+            "event": "model_request_failed",
+            "time": datetime.now(UTC).isoformat(),
+            "model_name": safe_identifier(model_name),
+            "api_protocol": api_protocol,
+            "error_type": type(error).__name__,
+            "cause_type": type(error.__cause__).__name__ if error.__cause__ is not None else None,
+            "error_status_code": status if type(status) is int else None,
+            "frame": frame_label,
+        }
+        if transport is not None:
+            payload.update(transport.last_diagnostics())
+        print(json.dumps(payload, ensure_ascii=False), file=sys.stderr, flush=True)
+    except Exception:
+        pass

@@ -225,7 +225,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r11，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r12，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -251,16 +251,16 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请检查工作项能力矩阵中的具体原因及前置证据。",
   },
   model_budget_exhausted: {
-    title: "Task 预算或单次预留额度不足",
-    hint: "请核对已知费用与未知预留金额；需要继续推进时需评估预算策略。",
+    title: "Task 总预算额度不足",
+    hint: "请核对当前任务已花费用与预算上限。",
   },
   model_reservation_bound_insufficient: {
-    title: "单次请求预留上限低于当前模型最坏情况费用下限",
-    hint: "请调高单次预留上限，或检查该模型自定义单价与输出上限设置。",
+    title: "历史预留上限校验未通过",
+    hint: "请检查模型定价和任务预算设置。",
   },
   model_reservation_bound_exceeded: {
-    title: "已有请求实际用量或金额超出原预留上限，已阻断推进",
-    hint: "请先在 Run 明细核对超额请求记录后再决定后续处置。",
+    title: "历史请求超出原预留上限",
+    hint: "请在 Run 明细里核对对应请求记录。",
   },
   agent_budget_currency_unsupported: {
     title: "当前所选模型计价币种与 Task 预算币种不匹配",
@@ -298,8 +298,63 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "该 Run 已结束，无需取消",
   },
   agent_session_policy_change_requires_new_session: {
-    title: "修改时长上限、输出上限或单次预留上限需要新建 Session",
+    title: "修改输出 Token 上限需要新建 Session",
     hint: "同一 Agent Session 内保持初始运行策略不变；如需调整请启动新 Session。",
+  },
+  task_deleted: {
+    title: "任务已删除",
+  },
+  task_has_active_agent_runs: {
+    title: "任务下还有排队或运行中的 Agent Run，暂不能删除",
+    hint: "请先等它们结束，或在「Agent 推进」里取消对应 Run 后再删。",
+  },
+  task_has_active_dev_environments: {
+    title: "任务下还有未销毁的开发环境，暂不能删除",
+    hint: "请先在工作区抽屉里销毁开发环境。",
+  },
+  task_has_active_previews: {
+    title: "任务下还有运行中的预览环境，暂不能删除",
+    hint: "请先停止对应的应用预览。",
+  },
+  task_has_active_human_tests: {
+    title: "任务下还有进行中的人工测试，暂不能删除",
+    hint: "请先结束或取消当前人工测试轮次。",
+  },
+  task_has_active_merge_queue: {
+    title: "任务在合并队列里还有未结束的条目，暂不能删除",
+    hint: "请先等待合入完成或从合并队列撤回。",
+  },
+  task_has_unreleased_resources: {
+    title: "任务还有未结束或结果不明的操作，或有资源未确认释放，暂不能删除",
+    hint: "请先到「操作状态查询」核对相关操作结果。",
+  },
+  task_referenced_by_release: {
+    title: "已有 Release 关联到该任务，不能删除",
+    hint: "已被 Release 引用的任务会保留以便发布追溯。",
+  },
+  agent_session_deleted: {
+    title: "Session 已删除",
+  },
+  agent_session_not_found: {
+    title: "未找到该 Session（可能已被删除）",
+  },
+  agent_session_version_conflict: {
+    title: "Session 版本已变化，请刷新后再操作",
+  },
+  agent_session_has_active_run: {
+    title: "该 Session 还有排队或运行中的 Run，暂不能删除",
+    hint: "请先取消正在运行的 Run 或等它结束。",
+  },
+  agent_session_has_pending_wait: {
+    title: "该 Session 还有正在等待的后台操作，暂不能删除",
+    hint: "请等关联操作返回并处理完后再删除。",
+  },
+  model_config_deleted: {
+    title: "模型配置已删除",
+  },
+  model_config_in_use: {
+    title: "有排队或运行中的 Agent Run 正在使用该模型配置，暂不能删除",
+    hint: "请先等这些 Run 结束或取消它们后再删。",
   },
   check_passed: {
     title: "开发自测/静态检查通过（仅供参考）",

@@ -52,7 +52,7 @@ class TaskCommandResult(Contract):
     command_id: Identifier
     task_id: Identifier
     outcome: Literal[
-        "created", "started", "completed", "cancellation_requested", "cancelled",
+        "created", "started", "completed", "cancellation_requested", "cancelled", "deleted",
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
         "reconciliation_requested", "input_bound", "work_item_accepted",

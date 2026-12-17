@@ -17,9 +17,9 @@ EXTENSION = "cloudhelm.preview.transport"
 
 
 def clock_mark(clock: PreviewClock):
-    ns, digest = clock.sample()
-    if ns is not None and digest is not None:
-        return {"epoch": clock.epoch, "evidence_digest": digest, "boottime_ns": ns}
+    ns = clock.sample()
+    if ns is not None:
+        return {"epoch": clock.epoch, "boottime_ns": ns}
     return None
 
 

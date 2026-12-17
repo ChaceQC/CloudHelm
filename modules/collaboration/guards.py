@@ -14,9 +14,13 @@ from modules.identity.actors import AuthoritativeResource
 MAX_REVISION = 9007199254740991
 
 
-def read_task(connection: Connection, task_id: str, *, for_update: bool = False) -> Mapping[str, Any]:
+def read_task(
+    connection: Connection, task_id: str, *, for_update: bool = False, include_deleted: bool = False,
+) -> Mapping[str, Any]:
     require_transaction(connection)
     statement = select(tasks).where(tasks.c.task_id == task_id)
+    if not include_deleted:
+        statement = statement.where(tasks.c.deleted_at.is_(None))
     if for_update:
         statement = statement.with_for_update()
     row = connection.execute(statement).mappings().one_or_none()

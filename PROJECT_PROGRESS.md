@@ -2,12 +2,72 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-17 开发前复查已有改动
+
+- **已完成**　复查 `dev / 6edda41` 的 91 个本地文件和 5 个未推送提交。在原有删除功能上修正四处问题。删除会话后仍统计它的费用，旧会话不能沿用已删除的模型配置，删除非默认配置时保留实际默认项，删除任务前核对未结束的写入和资源。涉及 `modules/agent_runtime/{admission,model_config_application}.py`、`modules/collaboration/delete_commands.py`、桌面端提示和运行手册。其余原有改动范围见 12 月 14～15 日的记录。
+- **验证**　WSL Ubuntu-24.04 的 `.venv/bin/python -B -m scripts.p1.check_public_contracts` 核对三份 OpenAPI 一致。用内存 SQLite 和模拟执行上下文复现并拦截了 8 个已删除会话费用或配置相关场景。模拟数据库返回的操作记录，确认待核对的写入阻止删除，已查清的旧操作不阻止删除。Windows 上 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 和 `npm.cmd --prefix apps/desktop run build` 通过，Vite 提示主包超过 500 kB。检查待推送路径与新增行，未发现私密文件或常见凭据格式。
+- **限制和下一步**　删除非默认配置的返回值经代码核对，未重跑完整数据库、模型服务或原生窗口验收。继续便签项目的 P01 准备工作。
+
+## 2026-12-15 重写核心设计文档与开发手册写作风格
+
+- **已完成**：
+  - 修订 `AGENTS.md §7`，补充面向人读的写作检查规则（明确把[摘要必要性评审](docs/architecture/2026-11-28-hash-necessity-review.md)和[多 Agent 协作执行计划](docs/implementation/p3-multi-agent-plan.md)作为范例，禁换皮黑话、“有权人类”腔调、压缩电报体和段尾堆砌免责套话），并清理 `AGENTS.md` 自身措辞。
+  - 重写整套 `v4.7` 设计文档：[云舵 CloudHelm 毕设设计书 v4.7.md](云舵%20CloudHelm%20毕设设计书%20v4.7.md)、[docs/design/README.md](docs/design/README.md) 以及 `D01`～`D06a`（`docs/design/01-domain-collaboration.md` 至 `06a-workpackages.md`），保留全部版本号、字段名、状态枚举、协议参数与现有未提交改动事实（含 2026-12-14 移除外部时钟证明与单轮时长/单次预留上限），拆短长段并改为直白工程表述。
+  - 重写常用开发与维护手册：`docs/development/{demo-workflow,p1-hub,p1-desktop,p1-delivery,p1-remote-agent,p1-engineering,p1-resources,p1-independent-runner,p2-runtime,p2-previews,p2-candidates,p2-verification,p2-handoffs,p2-merge-queue,p2-review,p2-rework}.md`。
+  - 清理活跃文档与入口：[docs/acceptance/support-matrix.md](docs/acceptance/support-matrix.md)、[README.md](README.md)、[apps/desktop/README.md](apps/desktop/README.md) 及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 的当前入口与 P2 出口～P6/未决项/交付流程，顺带修复 16 处历史失效章节锚点。早期 P0/P1/P2 验收归档与历史流水日志保持原貌。
+- **核验（UTC `2026-12-15T12:31Z～12:32Z`）**：
+  - 30 份改动文档及全仓库追踪文件 UTF-8 编码、仓库必需文件、相对路径与章节锚点、全库反向锚点引用及 `git diff --check` 全部通过（30 份文档 0 坏链、失效锚点 16→0，0 新增跨文档断链，0 格式告警）。
+  - 28 份核心重写文档统计（相对 `HEAD`，不含 `AGENTS.md §7` 示例词）：总行数从 4270 行精简至 3878 行（-9.2%），典型黑话/生硬换皮表达从 216 处降至 12 处（-94.4%，剩余为“准入”、显式缓存/显式 `null`、现有 UI 按钮名或历史锚点），防御式免责句式从 146 处降至 63 处（-56.8%），220 字以上长段从 241 段降至 96 段（-60.2%）。
+- **未执行与下一步**：本次仅改文档，未运行后端数据库、构建、模型或桌面端测试；当前无阻塞，改动保留在本地 `dev` 工作区。
+
+## 2026-12-14 新增任务/会话/模型配置删除并移除单轮时长与单次预留上限
+
+- **已完成**：
+  - **新增软删除与墓碑同步**：
+    - 在 `cloudhelm.tasks`、`cloudhelm.agent_sessions`、`cloudhelm.model_config_revisions` 增加 `deleted_at` 列（同步 `database/migrations/hub_baseline.sql` 与 ORM 表定义），为 `cloudhelm_api` 补齐 `agent_sessions(deleted_at)` 更新权限。
+    - 新增 `POST /api/tasks/{task_id}/delete`（[delete_commands.py](modules/collaboration/delete_commands.py)）：删除前拦截活跃 Agent Run、未销毁开发环境、运行中预览、进行中人工测试、活跃合并队列条目、未释放资源占用以及被 Release 引用的任务；删除后级联软删除下属 Session、发出 `task.deleted` 事件并在 `SyncSnapshot.tombstones` 中返回已删任务 ID。
+    - 新增 `POST /api/tasks/{task_id}/agent-sessions/{session_id}/delete`（[session_delete.py](modules/agent_runtime/session_delete.py)）：拦截有活跃 Run 或未闭合等待操作的 Session；删除后清除 `work_items.owner_session_id`、发出 `task.agent_session_deleted` 事件，摘要/明细/流接口不再返回已删 Session。
+    - 新增 `POST /api/model-configs/{config_id}/delete` 与 `POST /api/projects/{project_id}/model-configs/{config_id}/delete`（[model_config_application.py](modules/agent_runtime/model_config_application.py)）：拦截正被活跃 Run 使用的配置；删除后追加带 `deleted_at` 的新修订、吊销关联加密密钥、清理默认指针，同时保留历史已固定修订可读，且允许同 `config_id` 重建。
+  - **移除单轮时长上限与单次请求预留上限**：
+    - 从开发/审查/验证启动请求与 `TaskAgentPolicySummary` 移除 `max_duration_seconds` 与 `per_request_cost_upper_bound`（`RunPolicy` 保留可选字段以兼容历史已存记录），不再设置 `deadline_at` 与单轮超时中断，不再在单次请求前强制预留或因超单次预留阻断任务；Task 总预算、币种核对与单模型 `max_output_tokens` 继续生效。
+  - **协议与桌面端联动**：
+    - Hub API 协议升至 `p1-hub-api-r12`（120 路径 / 131 操作 / 276 Schema），刷新 `packages/contracts/p1/hub-openapi.json`、`apps/desktop/src/agent-contract.generated.ts` 及 `apps/desktop/src-tauri/src/security.rs` 路由白名单。
+    - 桌面端在任务详情、Agent Session 卡片与模型配置卡片补齐带二次确认的删除按钮，`useHub.ts` 接入 `task.deleted` / `task.agent_session_deleted` 同步处理；移除新开开发与专家 Run 表单中的时长/单次预留输入框，并在 Run 行与详情中隐藏 0 预留与空截止时间。
+    - 同步更新 `apps/desktop/README.md`、`docs/development/{p1-hub,p1-desktop,p2-runtime,demo-workflow}.md` 及 `docs/acceptance/support-matrix.md`。
+- **演示库对齐与验证（UTC `2026-12-14T14:22Z～14:48Z`）**：
+  - **WSL 演示库对齐**：对现有 `demo-full` PostgreSQL 幂等补加三张表的 `deleted_at` 列并重刷角色权限，保留原有数据。
+  - **WSL（Ubuntu 24.04 / Python 3.12.13 / Docker PostgreSQL 16.13）**：
+    - `scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（Hub/Remote/Runner 三份快照一致）、`scripts.p1.check_database`（72 张业务表与最小角色权限）及改动 Python 文件 `py_compile` 全部通过。
+    - 隔离真库 + FastAPI 端到端集成验证通过：覆盖无时长/单次预留启动 Run、`deadline_at=None`、`reserved_cost=0`、总预算耗尽拦截 `model_budget_exhausted`、模型配置活跃拦截/删除/吊销密钥/历史修订可读/同 ID 重建、Session 活跃 Run 与未闭合等待拦截/删除/幂等重放/清理 `owner_session_id`/明细与流 404、Task 活跃 Run 与 Release 引用拦截/删除/幂等重放/快照移除与墓碑写入（验证中一并发现并修复了 `session_delete.py` `request_digest` 传参类型错误与 `DeleteTaskRequest` 继承 `StartTaskRequest` 导致分发冲突两处问题）。
+  - **Windows**：`node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（5/5 通过）及 `git diff --check` 全部通过。
+- **未执行与下一步**：未重启用户前台终端中正在运行的 `demo-full` Hub 与 Windows Desktop 进程，也未在 Tauri 原生窗口手工点按删除按钮；重启演示后端和桌面端即可生效。当前无阻塞。
+
+## 2026-12-14 修复 Responses SSE 安全缓冲空事件导致模型请求失败
+
+- **已完成**：排查并修复 `gpt-6.3-astra` 在 Responses API 下启用安全缓冲（`safety_buffering: true`）时触发 `model_request_failed` 的问题。上游在工具调用参数缓冲期间发送只含 `event:` 与注释行、无 `data:` 的占位块，`openai` Python SDK `3.29.0` 的 `SSEDecoder` 会将其派发为 `data=""` 导致 `JSONDecodeError`。
+  - 在 `modules/agent_runtime/sse_parser.py` 新增按 WHATWG SSE 规则工作的 `SSEFrameNormalizer`（丢弃无有效 `data:` 的空事件块，并对超大块保持 2 MiB 内存上限），在 `modules/agent_runtime/sdk.py` 的 `_ObservedSSEStream` 中接入过滤。
+  - 在 `modules/agent_runtime/sdk.py` 捕获意外模型请求异常时向 `stderr` 输出脱敏 JSON 诊断行（只记录异常类名、原因类型、HTTP 状态码、SSE 观测标志和最深栈帧位置，不记录密钥、请求头或响应正文）。
+- **验证（UTC `2026-12-14T13:57Z～13:58Z`）**：
+  - WSL（Ubuntu 24.04 / Python 3.12.13）：`SSEFrameNormalizer` 与脱敏诊断日志定向单测通过（覆盖安全缓冲占位块、多余空行、`id:` 后空块、多 `event:` 覆盖、超 2 MiB 合法帧透传及超大注释块丢弃）；`py_compile` 与 `git diff --check` 通过。
+  - WSL 实机直连 `demo-full` 当前项目配置调用正式 `modules.agent_runtime.sdk.run_turn`（工具桩拦截、不写库不扣预算）：`gpt-6.3-astra` 完整通过流式工具调用 `workspace.repo_map`（`streaming` → `executing` → `returned`），并准确记录 `service_tier: priority` 与 `usage`（3758 input / 39 output）。
+- **未执行与下一步**：未重启当前正在前台运行的 `demo-full` Worker，也未在 Desktop 页面重跑完整任务；当前无阻塞，重启演示后端并新建开发 Session 后即可生效。
+
 ## 2026-12-14 多 Agent 协作执行计划
 
 - **已完成**　新增[多 Agent 协作分步计划](docs/implementation/p3-multi-agent-plan.md)，在 [PROJECT_PLAN.md 第 6 节](PROJECT_PLAN.md#6-p3-多-agent-协作)加入入口。按 P01～P09 拆成 52 步，列出负责人、要改的代码和每阶段可以核对的结果。
 - **进行中与限制**　当前仍在核对 G01f 的独立目标机交付。计划编写无阻塞。P3 尚未开工，正式开发仍等待 P2 完成。便签示例默认的前端构建范围不含搜索页源码，P01.4 要先解决这个问题。
 - **验证**　Windows 下用 Node.js 逐项核对 UTF-8、阶段和步骤编号、完成标志及计划正文的 53 个链接，均通过。Git 差异格式检查通过。本次只改文档，未运行模型、构建或业务验收。
 - **下一步**　按 P01.1 核对 P2 剩余工作，准备两轮搜索样例和独立检查方法。
+
+## 2026-12-14：移除预览访问与代理控制的外部时钟证明
+
+- **已完成**：按项目所有者要求，将预览访问撤销与代理控制计时与普通远端部署（`8b72cb7`）对齐，彻底移除外部硬件时钟证明要求（`PreviewClockSupport` 与 `cloudhelm_preview_clock` 依赖）及 `PreviewAuthorizationRecord.revocation_clock_evidence_digest` 字段。
+  - 源码改动：`modules/workspaces/preview_timing.py` 改为直接使用当前 Linux 进程的 `CLOCK_BOOTTIME` 单调时钟与默认策略误差余量（读写余量各 1 µs、相对速率余量 2,000 ppm），保留跨进程重启 `pending_time_unknown` 与单调回拨永久失信封闭入口规则；同步更新 `modules/workspaces/{preview_access,preview_environments}.py`、`packages/contracts/p2/previews.py`、`services/hub-api/{app,preview_proxy,preview_server,preview_transport}.py` 及 `apps/desktop/src/HumanTestPanel.tsx`。
+  - 契约与文档同步：刷新 `packages/contracts/p1/hub-openapi.json`（仍为 `p1-hub-api-r11`，Hub 116 路径 / 127 操作 / 272 Schema）；升级设计文档至 D05 `v4.7.4`、D06/D06a `v4.7.5`、索引 `v4.7.13` 并同步 `AGENTS.md`、`docs/decisions/p0/preview-access.md`、`docs/development/{demo-workflow,p2-previews}.md`、`PROJECT_PLAN.md`（修订 127）及 `docs/acceptance/support-matrix.md`（r19）。
+- **自动验证（UTC `2026-12-13T22:05Z～22:21Z`）**：
+  - **WSL（Ubuntu 24.04 / Python 3.12.13）**：定向脚本验证 6 项全部通过（默认无外部证明读取真实 `CLOCK_BOOTTIME`、保守 `upper_ms` 余量计算、同纪元撤销待确认→超时与跨纪元重启转 `pending_time_unknown`、时钟回拨永久失信、`PreviewProxy` 3 秒控制间隔超时封闭、`create_app`/`preview_server` 去除外部提供方且仅在 `CLOCK_BOOTTIME` 不可用时拒启）；`scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（Hub/Remote/Runner 三份快照匹配）及受管 Python 源码 UTF-8/AST 检查全部通过。
+  - **Windows**：`node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`（Vite 仍有主包 >500 kB 提示）、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（5/5 通过）及 `git diff --check` 全部通过。
+- **未执行与下一步**：未执行带独立域名与真实 TLS 证书的正式预览代理实机联调（E07e），正式客户端预览在满足域名/TLS/隔离条件前仍保持关闭。当前无阻塞，改动保留在本地 `dev` 工作区待确认提交。
 
 ## 2026-12-13 桌面操作与演示环境恢复
 

@@ -310,6 +310,12 @@ class SetDefaultModelConfigRequest(Contract):
     config_id: ConfigId | None = None
 
 
+class DeleteModelConfigRequest(Contract):
+    """Soft-delete one model configuration when no active Agent Run references it."""
+
+    expected_revision: Revision | None = None
+
+
 class ModelConfigView(Contract):
     """Non-secret public projection of one versioned model configuration."""
 

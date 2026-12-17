@@ -83,14 +83,14 @@ def _save(connection, record, **columns):
 
 def _request_revocation(record, at, clock: PreviewClock):
     # Called before commit, so this earlier anchor includes the commit overhead.
-    started, evidence = clock.sample()
+    started = clock.sample()
     revocation = PreviewRevocation(binding=record.binding,
         revoke_revision=record.binding.authorization_revision + 1,
         requested_at=at, deadline_at=at + timedelta(milliseconds=REVOKE_TIMEOUT_MS),
         hub_clock_epoch=clock.epoch, observed_hub_clock_epoch=clock.epoch, elapsed_upper_ms=0,
-        timing_evidence_current=evidence is not None, required_proxies=record.required_proxies)
+        timing_evidence_current=started is not None, required_proxies=record.required_proxies)
     return record.model_copy(update={"state": "revoking", "revocation": revocation,
-        "revocation_started_boottime_ns": started, "revocation_clock_evidence_digest": evidence})
+        "revocation_started_boottime_ns": started})
 
 
 def revoke_environment_in_uow(uow, environment_id, now=None, *, clock: PreviewClock = preview_clock):
@@ -237,7 +237,7 @@ class PreviewAccessApplication:
                 preview_authorizations.c.state.in_(("active", "revoking"))).limit(1))
             if existing_open is not None:
                 raise WorkspaceError("preview_previous_authorization_open")
-            if self.clock.sample()[1] is None:
+            if self.clock.sample() is None:
                 raise WorkspaceError("preview_clock_unavailable", status_code=503)
             ticket = SecretStr(secrets.token_urlsafe(32))
             record = PreviewAuthorizationRecord(command_id=command.command_id, environment_id=environment_id,

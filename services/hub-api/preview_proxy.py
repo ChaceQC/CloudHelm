@@ -92,7 +92,7 @@ class PreviewProxy:
 
     def _upper_ms(self, start, end):
         if (start is None or end is None or start["epoch"] != end["epoch"]
-                or end["epoch"] != self.clock.epoch or start["evidence_digest"] != end["evidence_digest"]):
+                or end["epoch"] != self.clock.epoch):
             return None
         return self.clock.upper_ms(start["boottime_ns"], end["boottime_ns"])
 

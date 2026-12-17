@@ -102,7 +102,15 @@ class ReconcileTaskRequest(Contract):
     purpose: Literal["completion", "cancellation"]
 
 
+class DeleteTaskRequest(Contract):
+    """Soft-delete a Task once no active Run, environment, reservation, or Release dependency remains."""
+
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+
+
 TaskCommandRequest = (
     CreateTaskRequest | StartTaskRequest | CompleteTaskRequest
-    | AcceptWorkItemResultRequest | CancelTaskRequest | ReconcileTaskRequest
+    | AcceptWorkItemResultRequest | CancelTaskRequest | ReconcileTaskRequest | DeleteTaskRequest
 )

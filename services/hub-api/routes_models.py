@@ -5,9 +5,9 @@ from starlette.responses import JSONResponse
 
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p2.model_configs import (
-    CreateModelSecretRequest, ModelConfigCatalogView, ModelConfigCommandResult,
-    ModelConfigTestResult, ModelSecretReceipt, SetDefaultModelConfigRequest,
-    TestModelConfigRequest, UpsertModelConfigRequest,
+    ConfigId, CreateModelSecretRequest, DeleteModelConfigRequest, ModelConfigCatalogView,
+    ModelConfigCommandResult, ModelConfigTestResult, ModelSecretReceipt,
+    SetDefaultModelConfigRequest, TestModelConfigRequest, UpsertModelConfigRequest,
 )
 from .auth import get_runtime
 from .contracts import ApiErrorResponse
@@ -60,6 +60,18 @@ def set_global_default_model_config(
 ):
     status, result = get_runtime(request).model_configs.set_default(
         actor, body, idempotency_key=idempotency_key, project_id=None,
+    )
+    return JSONResponse(status_code=status, content=result.model_dump(mode="json"))
+
+
+@router.post("/api/model-configs/{config_id}/delete", response_model=ModelConfigCommandResult,
+             responses=_COMMAND_RESPONSES, name="model_configs.global_delete")
+def delete_global_model_config(
+    request: Request, config_id: ConfigId, actor: NormalActor, idempotency_key: IdempotencyKey,
+    body: DeleteModelConfigRequest = Depends(strict_body(DeleteModelConfigRequest)),
+):
+    status, result = get_runtime(request).model_configs.delete_config(
+        actor, config_id, body, idempotency_key=idempotency_key, project_id=None,
     )
     return JSONResponse(status_code=status, content=result.model_dump(mode="json"))
 
@@ -117,5 +129,18 @@ def set_project_default_model_config(
 ):
     status, result = get_runtime(request).model_configs.set_default(
         actor, body, idempotency_key=idempotency_key, project_id=project_id,
+    )
+    return JSONResponse(status_code=status, content=result.model_dump(mode="json"))
+
+
+@router.post("/api/projects/{project_id}/model-configs/{config_id}/delete", response_model=ModelConfigCommandResult,
+             responses=_COMMAND_RESPONSES, name="model_configs.project_delete")
+def delete_project_model_config(
+    request: Request, project_id: Identifier, config_id: ConfigId, actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: DeleteModelConfigRequest = Depends(strict_body(DeleteModelConfigRequest)),
+):
+    status, result = get_runtime(request).model_configs.delete_config(
+        actor, config_id, body, idempotency_key=idempotency_key, project_id=project_id,
     )
     return JSONResponse(status_code=status, content=result.model_dump(mode="json"))

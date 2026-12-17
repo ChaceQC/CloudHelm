@@ -251,3 +251,115 @@ class SSEUsageAccumulator:
             or payload["service_tier"] is not None
             or any(value is not None for value in payload["usage"].values())
         )
+
+
+class SSEFrameNormalizer:
+    """Drop empty-data SSE blocks per WHATWG SSE rules before openai-python decodes them.
+
+    Some OpenAI-compatible gateways (e.g. safety-buffered Responses streams) emit blocks with
+    ``event:`` and comment lines but no ``data:`` payload. ``openai._streaming.SSEDecoder``
+    dispatches those as ``data=""``, triggering ``JSONDecodeError`` on ``sse.json()``.
+    """
+
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._line_buffer = ""
+        self._block_lines: list[str] = []
+        self._block_bytes = 0
+        self._has_data = False
+        self._passthrough = False
+        self._drop = False
+
+    def feed(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return b""
+        out = bytearray()
+        self._consume_text(self._decoder.decode(chunk, final=False), out)
+        return bytes(out)
+
+    def finish(self) -> bytes:
+        out = bytearray()
+        tail = self._decoder.decode(b"", final=True)
+        if tail:
+            self._consume_text(tail, out)
+        if self._line_buffer:
+            self._process_line(self._line_buffer, out)
+            self._line_buffer = ""
+        if self._passthrough:
+            out.extend(b"\n")
+            self._reset_block()
+        else:
+            self._flush_block(out)
+        return bytes(out)
+
+    def _reset_block(self) -> None:
+        self._block_lines = []
+        self._block_bytes = 0
+        self._has_data = False
+        self._passthrough = False
+        self._drop = False
+
+    def _consume_text(self, text: str, out: bytearray) -> None:
+        data = self._line_buffer + text
+        lines = data.split("\n")
+        self._line_buffer = lines.pop()
+        for raw_line in lines:
+            self._process_line(raw_line, out)
+        if self._line_buffer and len(self._line_buffer.encode("utf-8")) > MAX_SSE_EVENT_BYTES:
+            if self._passthrough:
+                out.extend(self._line_buffer.encode("utf-8"))
+                self._line_buffer = ""
+            elif self._has_data or (self._line_buffer.startswith("data:") and self._line_buffer[5:].strip()):
+                if self._block_lines:
+                    out.extend(("\n".join(self._block_lines) + "\n").encode("utf-8"))
+                out.extend(self._line_buffer.encode("utf-8"))
+                self._block_lines = []
+                self._block_bytes = 0
+                self._line_buffer = ""
+                self._has_data = True
+                self._passthrough = True
+            else:
+                self._line_buffer = ""
+                self._reset_block()
+                self._drop = True
+
+    def _process_line(self, raw_line: str, out: bytearray) -> None:
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        if not line:
+            if self._passthrough:
+                out.extend(b"\n")
+                self._reset_block()
+            else:
+                self._flush_block(out)
+            return
+        if self._drop:
+            return
+        if self._passthrough:
+            out.extend((line + "\n").encode("utf-8"))
+            return
+        if line.startswith(":"):
+            return
+        if line.startswith("data:") and line[5:].strip():
+            self._has_data = True
+        encoded_len = len(line.encode("utf-8")) + 1
+        if self._block_bytes + encoded_len > MAX_SSE_EVENT_BYTES:
+            if self._has_data:
+                if self._block_lines:
+                    out.extend(("\n".join(self._block_lines) + "\n").encode("utf-8"))
+                out.extend((line + "\n").encode("utf-8"))
+                self._block_lines = []
+                self._block_bytes = 0
+                self._passthrough = True
+            else:
+                self._reset_block()
+                self._drop = True
+            return
+        self._block_lines.append(line)
+        self._block_bytes += encoded_len
+
+    def _flush_block(self, out: bytearray) -> None:
+        lines = self._block_lines
+        has_data = self._has_data
+        self._reset_block()
+        if has_data and lines:
+            out.extend(("\n".join(lines) + "\n\n").encode("utf-8"))

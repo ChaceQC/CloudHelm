@@ -10,6 +10,7 @@ from modules.collaboration.command_support import (
     prepare_task_command, rejected_result,
 )
 from modules.collaboration.control_commands import cancel_task, complete_task, reconcile_task
+from modules.collaboration.delete_commands import delete_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_completion_report
 from modules.collaboration.guards import read_task
@@ -27,7 +28,7 @@ from packages.contracts.p1.task_internal import (
 )
 from packages.contracts.p1.task_requests import (
     AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    ReconcileTaskRequest, StartTaskRequest,
+    DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult, TaskView
 
@@ -68,6 +69,9 @@ class TaskApplication:
     def reconcile(self, actor: Actor, task_id: str, request: ReconcileTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, ReconcileTaskRequest, idempotency_key, self.control_engine)
 
+    def delete(self, actor: Actor, task_id: str, request: DeleteTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, DeleteTaskRequest, idempotency_key, self.control_engine)
+
     def invalidate_input(self, actor: Actor, task_id: str, request: InvalidateTaskInputRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, InvalidateTaskInputRequest, idempotency_key, self.control_engine)
 
@@ -91,6 +95,8 @@ class TaskApplication:
             return cancel_task(context, request, self.dbos_client)
         if isinstance(request, ReconcileTaskRequest):
             return reconcile_task(context, request, self.dbos_client)
+        if isinstance(request, DeleteTaskRequest):
+            return delete_task(context, request)
         if isinstance(request, InvalidateTaskInputRequest):
             return invalidate_input(context, request)
         return register_write_intent(context, request)
@@ -110,7 +116,10 @@ class TaskApplication:
                     with uow.connection.begin_nested():
                         result, status = self._apply(context, request)
                 except TaskBoundaryError as error:
-                    context.task = read_task(uow.connection, task_id, for_update=True)
+                    context.task = read_task(
+                        uow.connection, task_id, for_update=True,
+                        include_deleted=isinstance(request, DeleteTaskRequest),
+                    )
                     result, status = rejected_result(context, error)
                 return persist_result(context, result, status)
         except CommandConflict as error:
