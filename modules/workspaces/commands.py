@@ -100,7 +100,13 @@ def _guard(context, request, workspace):
     item = context.uow.connection.execute(select(work_items).where(
         work_items.c.work_item_id == binding.work_item_id, work_items.c.task_id == context.task["task_id"],
     ).with_for_update()).mappings().one()
-    if request.kind == "mutate":
+    assignment = item["run_requirements_json"].get("assignment")
+    if assignment and assignment["key"] == "integration":
+        from modules.integration.composition import require_composition_workspace
+
+        grant = context.actor.command_id if context.actor.authentication_source == "recorded_command" else None
+        require_composition_workspace(context.uow.connection, context.task, binding, grant)
+    elif request.kind == "mutate":
         require_assigned_path(item["run_requirements_json"], request.path)
     if item["state"] not in {"ready", "running", "submitted"}:
         raise WorkspaceError("workspace_work_item_closed")
@@ -179,6 +185,8 @@ def _accept(context, request, workspace, item, runtime_scope_for, has_enqueue):
     value = WorkspaceOperationIntent(
         request=request, result=provisional, materialization_operation_id=workspace["materialization_operation_id"],
         runtime_scope_id=runtime_scope,
+        composition_command_id=context.actor.command_id if (
+            (item["run_requirements_json"].get("assignment") or {}).get("key") == "integration") else None,
     )
     result = provisional.model_copy(update={"request_digest": operation_request_digest(value)})
     value = WorkspaceOperationIntent.model_validate({**value.model_dump(mode="python"), "result": result})

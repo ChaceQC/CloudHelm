@@ -54,6 +54,7 @@ from .operations import (
     OperationGateway, load_deferred_results_in_uow, load_interrupted_tool_results_in_uow,
     register_wait_in_uow, resume_ready_waits_in_uow,
 )
+from .peer_diff import developer_collaboration, read_peer_diff
 from .registration import WORKSPACE_PREPARATION_CALL, start_run
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .stream_store import AgentRunStreamWriter
@@ -238,7 +239,11 @@ class AgentRuntimeApplication:
         async def task_read(arguments, tool_call_id):
             nonlocal coordinator_read
             with UnitOfWork(self.engine) as uow:
-                task = read_task(uow.connection, request.runtime_input.task_id)
+                if spec.contacts is not None:
+                    task, _, run, current, _ = current_run(uow, run_id)
+                    work_item["collaboration"] = developer_collaboration(uow, task, run, current)
+                else:
+                    task = read_task(uow.connection, request.runtime_input.task_id)
                 if request.policy.role == "coordinator":
                     from .coordinator import read_work_plan
 
@@ -246,10 +251,6 @@ class AgentRuntimeApplication:
                         raise GatewayFailure("agent_no_progress")
                     coordinator_read = True
                     return safe_context_value(read_work_plan(uow.connection, task))
-                if spec.contacts is not None:
-                    from modules.collaboration.messages import developer_contacts
-
-                    work_item["collaboration"] = developer_contacts(uow.connection, request)
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"],
                     workspaces.c.work_item_id == request.context.work_item_id))
@@ -283,8 +284,12 @@ class AgentRuntimeApplication:
             async def await_answer(arguments, tool_call_id):
                 return inbox.await_answer(run_id, arguments.question_id)
 
+            async def peer_diff(arguments, tool_call_id):
+                return read_peer_diff(self.engine, run_id, self.candidate_reader, arguments)
+
             routes.update({"message.send": send_message, "message.inbox": read_inbox,
-                           "message.process": mark_processed, "message.await": await_answer})
+                           "message.process": mark_processed, "message.await": await_answer,
+                           "peer.diff": peer_diff})
         workspace_tools = WorkspaceCodeGateway(self.engine, self.workspace_reader)
         for name in WORKSPACE_TOOL_SCHEMAS:
             async def read_code(arguments, tool_call_id, route=name):

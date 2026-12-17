@@ -18,6 +18,16 @@ export interface WorkItem {
   assignment: WorkAssignment | null; waiting_for: string[]; owner_session_id: string | null;
   submitted_candidate_id: string | null; dependency_candidates: Record<string, string>;
 }
+export interface CompositionView {
+  operation_id: string; state: "queued" | "ready" | "blocked"; code: string; workspace_id: string;
+  input_validity_revision: number; contract_revision: number; base_commit: string;
+  sources: {
+    key: string; work_item_id: string; workspace_id: string; owner_session_id: string | null;
+    candidate_id: string; candidate_commit: string; plan_revision: number; contract_revision: number;
+  }[];
+  candidate_id: string | null; candidate_commit: string | null;
+  conflict_path: string | null; conflict_owners: string[];
+}
 export interface Task {
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
@@ -26,6 +36,7 @@ export interface Task {
   latest_requirement_change: (RequirementChange & {
     input_revision: number; previous_goal: string; confirmed_at: string; confirmed_by: string;
   }) | null;
+  latest_composition: CompositionView | null;
   work_items: WorkItem[];
 }
 export interface PrincipalRef { kind: string; subject_id: string }

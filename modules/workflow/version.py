@@ -27,6 +27,7 @@ WORKFLOW_QUEUES: dict[WorkflowName | EngineeringWorkflowName, str] = {
     BUILD_WORKFLOW: "engineering",
     DEPLOYMENT_STAGE_WORKFLOW: "control",
     "integration.merge_queue.v1": "engineering",
+    "integration.compose.v1": "engineering",
     "integration.final_check.v1": "validation",
     "delivery.release_check.v1": "validation",
 }

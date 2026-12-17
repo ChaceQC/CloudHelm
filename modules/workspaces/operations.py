@@ -40,6 +40,7 @@ class WorkspaceOperationIntent(Contract):
     result: WorkspaceCommandResult
     materialization_operation_id: Identifier | None = None
     runtime_scope_id: Identifier | None = None
+    composition_command_id: Identifier | None = None
 
     @model_validator(mode="after")
     def check_operation(self):
@@ -234,7 +235,11 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
         current_engineering_input(uow.connection, task, intent.request.input_set_ref)
         if WorkspaceBinding.model_validate(workspace["binding_json"]) != intent.result.binding:
             raise WorkspaceError("workspace_operation_binding_stale")
-        if intent.request.kind == "mutate":
+        if intent.composition_command_id:
+            from modules.integration.composition import require_composition_workspace
+
+            require_composition_workspace(uow.connection, task, intent.result.binding, intent.composition_command_id)
+        elif intent.request.kind == "mutate":
             requirements = uow.connection.execute(select(work_items.c.run_requirements_json).where(
                 work_items.c.task_id == task["task_id"], work_items.c.work_item_id == workspace["work_item_id"],
             )).scalar_one()

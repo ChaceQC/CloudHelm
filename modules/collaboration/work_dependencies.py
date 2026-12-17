@@ -54,17 +54,21 @@ def _update_waiters(connection, items):
     submitted = current_submissions(item for _, item in items.values())
     for row, item in items.values():
         assignment = item.assignment
-        if not assignment.depends_on or row.state not in {"ready", "blocked"}:
+        integration = assignment.key == "integration"
+        if not assignment.depends_on or (not integration and row.state not in {"ready", "blocked"}):
             continue
         if row.state == "blocked" and row.blocked_reason not in {
             "work_item_dependencies_pending", "work_item_integration_pending",
         }:
             continue
         available = {key: submitted[key] for key in assignment.depends_on if key in submitted}
-        # Integration has not chosen a combination yet. Developers keep their original inputs.
-        integration = assignment.key == "integration"
+        # 来源未变时保留正在组合或已经保存的结果。
+        if integration and row.state in {"running", "ready", "submitted", "accepted"} and (
+                available == item.dependency_candidates):
+            continue
         selected = available if integration else available | item.dependency_candidates
-        updated = item.model_copy(update={"dependency_candidates": selected})
+        updated = item.model_copy(update={"dependency_candidates": selected,
+            "submitted_candidate_id": None if integration else item.submitted_candidate_id})
         reason = "work_item_integration_pending" if integration else None
         if waiting_for(updated, submitted):
             reason = "work_item_dependencies_pending"
@@ -72,6 +76,7 @@ def _update_waiters(connection, items):
             continue
         connection.execute(update(work_items).where(work_items.c.work_item_id == row.work_item_id).values(
             revision=work_items.c.revision + 1, state="blocked" if reason else "ready", blocked_reason=reason,
+            accepted_input_set_key=None, acceptance_evidence_key=None,
             run_requirements_json=updated.model_dump(mode="json"),
         ))
 

@@ -186,7 +186,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
-        ("POST", ["", "api", "tasks", _, "work-plan", "transfer" | "revise" | "expand" | "consolidate"]) => true,
+        ("POST", ["", "api", "tasks", _, "work-plan", "transfer" | "revise" | "expand" | "consolidate" | "compose"]) => true,
         ("POST", ["", "api", "workspaces", _, action]) => matches!(*action,
             "handoffs" | "files" | "materialize" | "candidates" | "development-environments"),
         ("POST", ["", "api", "workspaces", _, "handoffs", _, "confirm-input"]) => true,
@@ -258,6 +258,7 @@ mod tests {
             ("POST", "/api/tasks/t1/work-plan/revise"),
             ("POST", "/api/tasks/t1/work-plan/expand"),
             ("POST", "/api/tasks/t1/work-plan/consolidate"),
+            ("POST", "/api/tasks/t1/work-plan/compose"),
             ("POST", "/api/tasks/t1/pause"),
             ("POST", "/api/tasks/t1/resume"),
             ("POST", "/api/tasks/t1/complete"),
@@ -324,6 +325,7 @@ mod tests {
         assert!(!route_allowed("DELETE", "/api/tasks/t1"));
         assert!(!route_allowed("GET", "/api/tasks/t1/pause"));
         assert!(!route_allowed("GET", "/api/tasks/t1/resume"));
+        assert!(!route_allowed("GET", "/api/tasks/t1/work-plan/compose"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050&limit=50"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050"));
         assert!(route_allowed("GET", "/api/projects?limit=100"));

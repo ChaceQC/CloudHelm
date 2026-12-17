@@ -32,6 +32,8 @@ def _control_blockers(context, declaration, head):
 
 
 def task_view(context) -> TaskView:
+    from modules.integration.composition import latest_composition
+
     task = context.task
     declaration = read_declaration(context.uow.connection, task)
     head = read_control_head(context.uow.connection, task)
@@ -71,6 +73,7 @@ def task_view(context) -> TaskView:
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
         declaration=declaration, latest_requirement_change=last_change,
+        latest_composition=latest_composition(context.uow.connection, task),
         cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
         input_status=task["input_status"], ordinary_progress_closed=task["ordinary_progress_closed"],
         work_items=tuple(items), blockers=visible_blockers(context, blockers),

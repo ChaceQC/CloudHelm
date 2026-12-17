@@ -167,6 +167,10 @@ def _applicable(connection, task, intent):
         return False
     try:
         current_engineering_input(connection, task, intent.request.input_set_ref)
+        if intent.composition_command_id:
+            from modules.integration.composition import require_composition_workspace
+
+            require_composition_workspace(connection, task, intent.result.binding, intent.composition_command_id)
     except TaskBoundaryError:
         return False
     return True

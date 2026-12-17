@@ -65,6 +65,12 @@ class OperationLookup(Contract):
     operation_id: Identifier
 
 
+class PeerDiff(CandidateDiff):
+    """按同一任务中其他开发项提交的候选编号，分页查看相对起始提交的改动。"""
+
+    candidate_id: Identifier
+
+
 @dataclass(frozen=True)
 class NamedToolDeclaration:
     action: str
@@ -176,6 +182,9 @@ NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration
                              description="将已处理的来信标记为已处理。回复问题时平台会自动标记。"),
         NamedToolDeclaration("message.await", "message_await", AwaitAnswer, role="developer", read_only=False,
                              description="需要答案才能继续时，用提问返回的 message_id 等待回复。有答案就返回，否则结束本轮，收到后续接。"),
+        NamedToolDeclaration("peer.diff", "peer_diff", PeerDiff, role="developer", read_only=True,
+                             description="用 task_read 返回的 collaboration.peer_candidates 中的候选编号查看同事的代码差异。"
+                                         "翻页时沿用候选编号、路径和页大小，把 next_offset 和 next_cursor 分别传给 offset 和 cursor。"),
     ),
     NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
     NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,

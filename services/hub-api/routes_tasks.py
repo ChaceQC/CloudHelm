@@ -13,6 +13,7 @@ from packages.contracts.p1.task_requests import (
     DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
+from packages.contracts.p2.composition import ComposeCandidatesRequest
 from packages.contracts.p2.work_plan import (
     ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
 )
@@ -102,6 +103,13 @@ def expand_plan(request: Request, task_id: Identifier, actor: NormalActor, idemp
 def consolidate_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                      body: ConsolidatePlanRequest = Depends(strict_body(ConsolidatePlanRequest))):
     return _result(get_runtime(request).tasks.consolidate_plan(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan/compose", response_model=TaskCommandResult, status_code=202,
+             responses=_COMMAND_RESPONSES, name="tasks.compose_candidates")
+def compose_candidates(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                       body: ComposeCandidatesRequest = Depends(strict_body(ComposeCandidatesRequest))):
+    return _result(get_runtime(request).tasks.compose_candidates(actor, task_id, body, idempotency_key=idempotency_key))
 
 
 @router.post("/api/tasks/{task_id}/work-plan/transfer", response_model=TaskCommandResult,

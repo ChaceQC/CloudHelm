@@ -61,6 +61,11 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from functools import partial
     from modules.integration.check_execution import execute_check
 
+    def compose(operation_id: str):
+        from modules.integration.composition_runtime import execute_composition
+
+        return execute_composition(engineering, operation_id)
+
     check = partial(execute_check, engineering)
     register_task_workflows(application)
     register_source_workflows(engineering.source_import)
@@ -69,7 +74,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     register_deployment_workflows(application.control_engine)
     register_development_environment_workflows(engineering.development_environment)
     register_agent_workflows(agent_runtime)
-    register_merge_workflows(engineering.merge_operation, check)
+    register_merge_workflows(engineering.merge_operation, check, compose)
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()

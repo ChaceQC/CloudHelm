@@ -34,6 +34,7 @@ from packages.contracts.p1.task_requests import (
     DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult, TaskView
+from packages.contracts.p2.composition import ComposeCandidatesRequest
 from packages.contracts.p2.work_plan import (
     ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
 )
@@ -77,6 +78,9 @@ class TaskApplication:
     def consolidate_plan(self, actor, task_id, request: ConsolidatePlanRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, ConsolidatePlanRequest, idempotency_key, self.engine)
 
+    def compose_candidates(self, actor, task_id, request: ComposeCandidatesRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, ComposeCandidatesRequest, idempotency_key, self.engine)
+
     def transfer_path(self, actor: Actor, task_id: str, request: TransferPathRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, TransferPathRequest, idempotency_key, self.engine)
 
@@ -112,6 +116,10 @@ class TaskApplication:
         return self._execute(actor, task_id, request, RegisterTaskWriteIntentRequest, idempotency_key, self.engine)
 
     def _apply(self, context, request, assets):
+        if isinstance(request, ComposeCandidatesRequest):
+            from modules.integration.composition import select_composition
+
+            return select_composition(context, request, self.dbos_client)
         if isinstance(request, ReviseWorkPlanRequest):
             from modules.collaboration.requirement_change import revise_work_plan
 

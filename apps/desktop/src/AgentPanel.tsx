@@ -5,6 +5,7 @@ import { AgentSessionModal } from "./AgentSessionModal";
 import { codeOf, sessionChanged, taskPath } from "./api";
 import { AgentRunLiveStream } from "./components/AgentRunLiveStream";
 import { AgentSpecialistAndRework } from "./components/AgentSpecialistAndRework";
+import { CompositionPanel } from "./components/CompositionPanel";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DiffViewer } from "./components/DiffViewer";
 import {
@@ -114,6 +115,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const detail = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const coordination = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const diff = useAgentQuery<AgentDiff>(scope, hub.query);
+  const sourceDiff = useAgentQuery<AgentDiff>(scope, hub.query);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">("sessions");
   const [specialistResume, setSpecialistResume] = useState<{ role: "reviewer" | "verifier"; sessionId: string } | null>(null);
@@ -449,6 +451,24 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           onConsolidate={decision => hub.command(`${route}/work-plan/consolidate`, { ...version, ...decision })}
           onTransfer={transfer => hub.command(`${route}/work-plan/transfer`, { ...version, ...transfer })}
         />
+      )}
+
+      {subTab === "sessions" && (
+        <>
+          <CompositionPanel
+            key={taskId}
+            task={task}
+            disabledReason={hub.whyCannot("task.command") ?? hub.whyCannot("workspace.write")
+              ?? hub.whyCannot("candidate.submit") ?? hub.whyCannot("operation.query")}
+            onSave={candidate_ids => hub.command(`${route}/work-plan/compose`, { ...version, candidate_ids })}
+            onRefresh={() => void hub.refresh()}
+            onInspect={canQuery && !sourceDiff.current?.loading
+              ? id => sourceDiff.load(`${route}/agent-diff/${encodeURIComponent(id)}`) : undefined}
+          />
+          {sourceDiff.current?.loading && <span role="status">正在读取工作区当前差异…</span>}
+          {sourceDiff.current?.error && <ErrorNotice code={sourceDiff.current.error} prefix="工作区差异查询失败" />}
+          {sourceDiff.current?.value && <DiffViewer key={sourceDiff.current.route} diff={sourceDiff.current.value} onClose={sourceDiff.close} />}
+        </>
       )}
 
       {subTab === "sessions" && currentAgent && <AgentMessages agent={currentAgent} />}

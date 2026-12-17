@@ -12,6 +12,7 @@ EngineeringWorkflowName = Literal[
     "workspaces.preview.v1",
     "delivery.deployment_stage.v1",
     "integration.merge_queue.v1",
+    "integration.compose.v1",
     "integration.final_check.v1",
     "delivery.release_check.v1",
 ]
@@ -44,6 +45,7 @@ class EngineeringWorkflowDispatch(Contract):
             "delivery.build.v1": "build",
             "delivery.deployment_stage.v1": "deployment",
             "integration.merge_queue.v1": "project",
+            "integration.compose.v1": "project",
             "integration.final_check.v1": "project",
             "delivery.release_check.v1": "project",
         }

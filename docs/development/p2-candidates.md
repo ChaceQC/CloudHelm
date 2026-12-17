@@ -2,6 +2,18 @@
 
 先冻结并登记候选版本，再按[正式验收说明](p2-verification.md)跑验收。需要人工改代码时先按[写入权说明](p2-handoffs.md)接管，改完交还。初始化环境见 [Hub 说明](p1-hub.md#2-数据库初始化)。
 
+## 多人开发时组合候选
+
+在“Agent 推进”查看集成项还缺哪些开发候选。提交代码后逐项勾选具体编号，确认本次要联调的版本。服务端用同一任务的起始提交逐份比较候选，检查文件归属，再写入单独的集成工作区，逐文件核对后保存组合候选。工作区当前差异可能已经变化，复查原版本要看组合记录中的候选编号和提交。
+
+调用 `POST /api/tasks/{task_id}/work-plan/compose` 时带上幂等键、三个任务版本和 `candidate_ids`。其中每个开发项的名称对应本次选定的候选编号。需要 `task.command`、`workspace.write`、`candidate.submit` 和 `operation.query`。收到 202 后刷新任务详情，用 `latest_composition` 核对来源和结果。
+
+- `queued` 表示本次选择已保存，工程队列将按原编号执行。
+- `ready` 会给出集成候选和 Git 提交。合入要另走[项目合并队列](p2-merge-queue.md)。
+- `blocked` 表示无法继续。遇到文件冲突时查看 `conflict_path` 和 `conflict_owners`，指定一人处理。开发者提交新版本后重新勾选，其他仍有效的候选可以继续使用。
+
+开发会话可以通过 `task_read` 查看 `collaboration.peer_candidates`，再用 `peer_diff` 按候选编号读取同事的差异。两轮实际输入和结果见 [P06](../acceptance/p3/p06.md)。
+
 ## 提交流程
 
 1. **冻结工作区源码**：通过 Workspace 接口检出、改代码并提交工作区候选。采集在工作区写锁内锁定源码、commit 和写入者清单，之后恢复开发；构建读独立候选目录。

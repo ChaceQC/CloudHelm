@@ -334,7 +334,7 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
     "sandbox.exec", "compose.validate", "workspace.dependency_plan",
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
-    "review.evidence", "verification.result", "message.inbox",
+    "review.evidence", "verification.result", "message.inbox", "peer.diff",
 })
 
 

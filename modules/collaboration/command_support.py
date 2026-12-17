@@ -30,6 +30,7 @@ from packages.contracts.p1.task_requests import (
     PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
+from packages.contracts.p2.composition import ComposeCandidatesRequest
 from packages.contracts.p2.work_plan import (
     ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
 )
@@ -74,6 +75,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         ReviseWorkPlanRequest: "p3-work-plan-revise-r1",
         ExpandPlanRequest: "p3-work-plan-expand-r1",
         ConsolidatePlanRequest: "p3-work-plan-consolidate-r1",
+        ComposeCandidatesRequest: "p3-compose-candidates-r1",
         TransferPathRequest: "p3-work-plan-transfer-r1",
         DeleteTaskRequest: "p1-task-delete-r1",
         AcceptWorkItemResultRequest: "p2-work-item-accept-r1",
@@ -109,8 +111,12 @@ def prepare_task_command(uow: UnitOfWork, actor: Actor, task_id: str, request: C
     )
     schema, body = normalized_request(request)
     resource = task_resource(task)
-    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest, ReviseWorkPlanRequest, ConsolidatePlanRequest)):
+    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest, ReviseWorkPlanRequest,
+                            ConsolidatePlanRequest, ComposeCandidatesRequest)):
         authorize_current(uow, actor, resource, "workspace.write")
+    if isinstance(request, ComposeCandidatesRequest):
+        authorize_current(uow, actor, resource, "candidate.submit")
+        authorize_current(uow, actor, resource, "operation.query")
     if isinstance(request, (ReviseWorkPlanRequest, ExpandPlanRequest, ConsolidatePlanRequest)):
         if actor.principal.kind != "human":
             raise TaskBoundaryError("work_plan_user_required", status_code=403)

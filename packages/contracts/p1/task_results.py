@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.task_control_contracts import CancellationIntent, TaskState
 from packages.contracts.p1.task_requests import TaskDeclaration
+from packages.contracts.p2.composition import CompositionView
 from packages.contracts.p2.work_plan import Assignment, RequirementChange
 
 WorkItemState = Literal[
@@ -45,6 +46,7 @@ class TaskView(Contract):
     input_validity_revision: Revision
     declaration: TaskDeclaration
     latest_requirement_change: RequirementChange | None = None
+    latest_composition: CompositionView | None = None
     cancellation: CancellationIntent | None = None
     completion_report_id: Identifier | None = None
     input_status: Literal["valid", "needs_review", "superseded"]
