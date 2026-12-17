@@ -354,7 +354,7 @@ export function AgentSessionModal({
           </div>
 
           <label className="ch-field">
-            <span className="ch-field-label">人类补充说明 / 初始指令（可选，≤ 4096 字）</span>
+            <span className="ch-field-label">补充说明或初始指令（最多 4096 字，返工暂停时请写明处理意见）</span>
             <textarea
               className="ch-textarea"
               rows={3}

@@ -10,7 +10,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress, task_resource
-from modules.collaboration.rework_records import read_rework_issues, rework_view
+from modules.collaboration.rework_records import read_rework_issues, rework_needs_decision, rework_view
 from modules.collaboration.tables import work_items
 from modules.identity.actors import actor_for_command
 from modules.integration.rework_resolution import verify_rework_resolution_in_uow
@@ -22,6 +22,7 @@ from packages.contracts.p2.rework import (
     REWORK_SCHEMA, ReceiveReworkRequest, ReworkIssue, ReworkReceipt,
     ReworkResolutionEvent, ReworkResolutionReceipt,
 )
+from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
 def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_id=None, human_session=None):
@@ -48,15 +49,20 @@ def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_
     if len(previous) + len(new) > 128:
         raise TaskBoundaryError("rework_projection_scope_too_large")
     if new:
-        if any(issue.severity == "blocking" for issue in new):
+        blocking = [issue for issue in new if issue.severity == "blocking"]
+        if blocking:
             item = uow.connection.execute(select(work_items).where(
                 work_items.c.task_id == task["task_id"],
                 work_items.c.work_item_id == source["work_item_id"]).with_for_update()).mappings().one()
             if item["revision"] == MAX_REVISION:
                 raise TaskBoundaryError("revision_exhausted")
+            assignment = WorkItemRequirements.model_validate(item["run_requirements_json"]).assignment
+            stalled = assignment is not None and rework_needs_decision(
+                uow.connection, task, previous, blocking, assignment.rework_limit)
             uow.connection.execute(update(work_items).where(
                 work_items.c.work_item_id == item["work_item_id"]).values(
-                state="ready", revision=item["revision"] + 1, required=True, blocked_reason=None,
+                state="blocked" if stalled else "ready", revision=item["revision"] + 1, required=True,
+                blocked_reason="rework_needs_decision" if stalled else None,
                 accepted_input_set_key=None, acceptance_evidence_key=None))
         update_task(context)
         for issue in new:

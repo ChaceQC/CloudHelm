@@ -67,6 +67,18 @@ class StartTaskRequest(Contract):
     expected_input_validity_revision: Revision
 
 
+class PauseTaskRequest(Contract):
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+
+
+class ResumeTaskRequest(Contract):
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+
+
 class CompleteTaskRequest(Contract):
     expected_version: Revision
     expected_control_revision: Revision
@@ -111,6 +123,6 @@ class DeleteTaskRequest(Contract):
 
 
 TaskCommandRequest = (
-    CreateTaskRequest | StartTaskRequest | CompleteTaskRequest
+    CreateTaskRequest | StartTaskRequest | PauseTaskRequest | ResumeTaskRequest | CompleteTaskRequest
     | AcceptWorkItemResultRequest | CancelTaskRequest | ReconcileTaskRequest | DeleteTaskRequest
 )

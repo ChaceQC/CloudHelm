@@ -9,7 +9,7 @@ from modules.collaboration.command_support import (
     TaskAccessContext, assert_result_read_access, lock_task_access, persist_result,
     prepare_task_command, rejected_result,
 )
-from modules.collaboration.control_commands import cancel_task, complete_task, reconcile_task
+from modules.collaboration.control_commands import cancel_task, complete_task, reconcile_task, set_task_paused
 from modules.collaboration.delete_commands import delete_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_completion_report
@@ -30,7 +30,7 @@ from packages.contracts.p1.task_internal import (
 )
 from packages.contracts.p1.task_requests import (
     AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
+    DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult, TaskView
 from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
@@ -55,6 +55,12 @@ class TaskApplication:
 
     def start(self, actor: Actor, task_id: str, request: StartTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, StartTaskRequest, idempotency_key, self.engine)
+
+    def pause(self, actor: Actor, task_id: str, request: PauseTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, PauseTaskRequest, idempotency_key, self.control_engine)
+
+    def resume(self, actor: Actor, task_id: str, request: ResumeTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, ResumeTaskRequest, idempotency_key, self.control_engine)
 
     def set_work_plan(self, actor: Actor, task_id: str, request: SetWorkPlanRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, SetWorkPlanRequest, idempotency_key, self.engine)
@@ -100,6 +106,8 @@ class TaskApplication:
             return transfer_path(context, request)
         if isinstance(request, StartTaskRequest):
             return start_task(context, request, self.dbos_client)
+        if isinstance(request, (PauseTaskRequest, ResumeTaskRequest)):
+            return set_task_paused(context, request, self.dbos_client)
         if isinstance(request, CompleteTaskRequest):
             return complete_task(context, request)
         if isinstance(request, AcceptWorkItemResultRequest):

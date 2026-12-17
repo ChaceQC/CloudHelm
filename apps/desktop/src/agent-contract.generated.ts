@@ -16,6 +16,7 @@ type TaskAgentSummary = {
   "work_items": Array<TaskAgentWorkItemSummary>;
   "sessions": Array<TaskAgentSessionSummary>;
   "waits": Array<TaskAgentWait>;
+  "messages": Array<MessageView>;
   "budget": TaskAgentBudgetSummary;
   "fees": TaskAgentFeeSummary;
   "truncated": boolean;
@@ -31,7 +32,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "named-collaboration-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "task_id": string;
@@ -80,6 +81,29 @@ type TaskAgentWait = {
   "state": "waiting" | "satisfied" | "closed";
   "continuation_run_id": string | null;
   "required_for_completion": boolean;
+  "reply_deadline": string | null;
+  "timed_out_at": string | null;
+};
+
+type MessageView = {
+  "message_id": string;
+  "task_id": string;
+  "sender_session_id": string;
+  "sender_key": string;
+  "recipient_key": string;
+  "recipient_session_id": string;
+  "from_run_id": string;
+  "kind": "question" | "answer";
+  "conversation_id": string;
+  "correlation_id": string;
+  "body": string;
+  "path": string | null;
+  "plan_revision": number;
+  "contract_revision": number;
+  "created_at": string;
+  "state": "queued" | "delivered" | "processed";
+  "delivered_at": string | null;
+  "processed_at": string | null;
 };
 
 type TaskAgentBudgetSummary = {
@@ -185,12 +209,14 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "named-collaboration-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
 };
 
 type WorkPlan = {
+  "reply_timeout_minutes"?: number;
+  "rework_limit"?: number;
   "contract": string;
   "developers": Array<DeveloperAssignment>;
 };

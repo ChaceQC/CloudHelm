@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
 from modules.collaboration.facts import read_declaration
+from modules.collaboration.messages import task_messages
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.tables import workspaces
@@ -227,12 +228,13 @@ def query_agent_summary_in_uow(
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
         preview_installation=preview_installation, descriptors=descriptors)
     sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
+    messages, messages_truncated = task_messages(connection, task_id)
     budget, item_budgets = _read_budgets(connection, task_id, read_declaration(connection, task).budget,
         {row["work_item_id"]: row["budget_limit"] for row in items})
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
     waits = connection.execute(select(
         wait.wait_condition_id, wait.from_run_id, wait.tool_call_id, wait.operation_id, condition.state,
-        wait.continuation_run_id, condition.required_for_completion,
+        wait.continuation_run_id, condition.required_for_completion, wait.reply_deadline, wait.timed_out_at,
     ).select_from(task_wait_conditions.join(agent_operation_waits)).where(
         condition.task_id == task_id, condition.state.in_(("waiting", "satisfied")),
         wait.continuation_run_id.is_(None),
@@ -247,6 +249,6 @@ def query_agent_summary_in_uow(
             workspace_id=row["workspace_id"], materialization_operation_id=row["materialization_operation_id"],
             capabilities=capability, budget=item_budgets[row["work_item_id"]],
         ) for row, capability in zip(items, capabilities, strict=True)), sessions=sessions,
-        waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]),
+        waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]), messages=messages,
         budget=budget, fees=_read_fees(connection, budget.currency, [run.run_id for session in sessions for run in session.runs]),
-        truncated=sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)
+        truncated=messages_truncated or sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)

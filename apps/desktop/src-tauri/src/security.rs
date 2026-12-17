@@ -178,8 +178,9 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
-            "start" | "cancel" | "reconcile" | "complete" | "delete" | "work-plan" | "agent-runs" | "review-runs"
-            | "verification-runs" | "human-tests" | "merge-queue" | "verification-selection"
+            "start" | "pause" | "resume" | "cancel" | "reconcile" | "complete" | "delete"
+            | "work-plan" | "agent-runs" | "review-runs" | "verification-runs"
+            | "human-tests" | "merge-queue" | "verification-selection"
             | "candidates" | "builds" | "final-verifications" | "release-validations"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
@@ -254,6 +255,8 @@ mod tests {
             ("POST", "/api/tasks/t1/work-items/accept"),
             ("POST", "/api/tasks/t1/work-plan"),
             ("POST", "/api/tasks/t1/work-plan/transfer"),
+            ("POST", "/api/tasks/t1/pause"),
+            ("POST", "/api/tasks/t1/resume"),
             ("POST", "/api/tasks/t1/complete"),
             ("POST", "/api/tasks/t1/delete"),
             ("GET", "/api/tasks/t1/completion-report"),
@@ -316,6 +319,8 @@ mod tests {
         assert!(!route_allowed("GET", "/api/tasks/t1/verifications/../other/markdown"));
         assert!(!route_allowed("POST", "/api/projects/p1/verification-impacts"));
         assert!(!route_allowed("DELETE", "/api/tasks/t1"));
+        assert!(!route_allowed("GET", "/api/tasks/t1/pause"));
+        assert!(!route_allowed("GET", "/api/tasks/t1/resume"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050&limit=50"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050"));
         assert!(route_allowed("GET", "/api/projects?limit=100"));

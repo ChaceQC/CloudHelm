@@ -29,7 +29,7 @@ class RunDisqualified(TaskBoundaryError):
     _stop_run = True
 
 
-def current_run(uow, run_id):
+def current_run(uow, run_id, *, receiving_reply=False):
     """Identity/policy -> Task -> Session/Run, in the existing lock order."""
     assert_runtime_ready(uow.connection, role="worker")
     source, start = uow.connection.execute(select(agent_runs.c.source_command_id, agent_runs.c.start_json).where(
@@ -45,6 +45,7 @@ def current_run(uow, run_id):
         raise RunDisqualified("agent_context_permission_changed")
     try:
         check_ordinary_progress(task, expected_version=task["version"],
+            allowed_states=("active", "paused") if receiving_reply else ("active",),
             expected_control_revision=incoming.expected_task_control_revision,
             expected_input_validity_revision=incoming.expected_input_validity_revision)
     except TaskBoundaryError as error:
@@ -64,6 +65,8 @@ def current_run(uow, run_id):
         raise RunDisqualified("agent_run_not_current")
     if run.get("cancel_requested_at") is not None:
         raise RunDisqualified("agent_run_cancelled")
+    if task["state"] == "paused" and run["state"] != "running":
+        raise RunDisqualified("task_paused")
     if (session["version"] != incoming.expected_session_version
             or session["history_key"] != incoming.committed_history.digest
             or session["task_id"] != incoming.task_id or run["state"] not in {"queued", "running"}):

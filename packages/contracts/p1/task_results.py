@@ -58,7 +58,7 @@ class TaskCommandResult(Contract):
     command_id: Identifier
     task_id: Identifier
     outcome: Literal[
-        "created", "started", "completed", "cancellation_requested", "cancelled", "deleted",
+        "created", "started", "paused", "resumed", "completed", "cancellation_requested", "cancelled", "deleted",
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
         "reconciliation_requested", "input_bound", "work_item_accepted", "planned", "ready",
@@ -71,7 +71,7 @@ class TaskCommandResult(Contract):
     completion_report_id: Identifier | None = None
     original_command_id: Identifier | None = None
     workflow_id: Identifier | None = None
-    control_purpose: Literal["completion", "cancellation"] | None = None
+    control_purpose: Literal["completion", "cancellation", "pause"] | None = None
     operation_id: Identifier | None = None
     blockers: tuple[TaskBlocker, ...] = Field(default=(), max_length=128)
 

@@ -110,6 +110,7 @@ def _read_waits(connection, task_id, run, deferred_result):
         ordering.insert(0, incoming.desc())
     return connection.execute(select(
         waits.c.wait_condition_id, waits.c.from_run_id, waits.c.tool_call_id, waits.c.operation_id,
+        waits.c.reply_deadline, waits.c.timed_out_at,
         waits.c.continuation_run_id, conditions.c.state, conditions.c.required_for_completion,
     ).select_from(waits.join(conditions)).where(
         scope, waits.c.session_id == run["session_id"], conditions.c.task_id == task_id,
@@ -198,6 +199,8 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
             operation_id = operation_id or result_operation
         elif kind == "retry":
             summary = call["result"]
+        if operation_id is not None and operation_id.startswith("msg-"):
+            operation_id = None
         if operation_id is not None:
             operation_ids.append(operation_id)
         if len(events) == _TOOL_LIMIT:
@@ -242,7 +245,7 @@ def query_agent_run_in_uow(uow, task, run_id):
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
         *(wait["operation_id"] for wait in waits[:_WAIT_LIMIT]),
         candidate.get("freeze_operation_id"), review.get("build_operation_id"), *tool_operations,
-    ) if operation_id is not None))
+    ) if operation_id is not None and not operation_id.startswith("msg-")))
     return TaskAgentRunDetail(
         task_id=task_id, session_id=run["session_id"], run_id=run_id, work_item_id=context["work_item_id"],
         workspace_id=workspace["workspace_id"] if workspace else None,

@@ -49,7 +49,7 @@ class TaskAdvanceRequest(Contract):
     expected_version: Revision
     expected_control_revision: Revision
     expected_input_validity_revision: Revision
-    purpose: Literal["initial", "completion", "cancellation"]
+    purpose: Literal["initial", "completion", "cancellation", "pause"]
 
 
 class TaskChangedEvent(Contract):

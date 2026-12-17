@@ -1,18 +1,19 @@
-"""Original engineering operations and their durable, on-demand result waits."""
+"""工程操作与会话回复共用的等待登记、唤醒和恢复。"""
 
 import hashlib
-from datetime import UTC
+from datetime import UTC, timedelta
 
 import rfc8785
 from pydantic import ValidationError
 from pydantic_ai.exceptions import CallDeferred, ToolFailed
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
 from database.commands import commands, get_by_id
 from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import require_ordinary_progress
+from modules.collaboration.messages import read_answer
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_wait_conditions
 from modules.identity.actors import actor_for_command
@@ -32,9 +33,11 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentCommandResult
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
+from packages.contracts.p2.messages import AwaitAnswer
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from .admission import current_run
+from .inbox import check_reply_cycle, require_inbox_access
 from .operation_tables import agent_operation_waits
 from .registration import WORKSPACE_PREPARATION_CALL, enqueue_wait_continuation_in_uow
 from .tables import agent_runs, agent_sessions
@@ -185,6 +188,18 @@ class OperationGateway:
         return result
 
 
+def _wait_result_in_uow(uow, run, request, operation_id, *, process=False):
+    if not operation_id.startswith("msg-"):
+        return _result_in_uow(uow, run["source_command_id"], request, operation_id)
+    if "message.await" not in request.context.tool_names:
+        raise TaskBoundaryError("agent_tool_not_allowed")
+    require_inbox_access(uow.connection, request, question_id=operation_id)
+    incoming = request.runtime_input
+    answer = read_answer(uow.connection, incoming.task_id, incoming.session_id, operation_id, process=process)
+    # 摘要只包含只读的回复内容，收件箱状态变化不影响重启后核对。
+    return answer.model_dump(mode="json") if answer is not None else None
+
+
 def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
                          engineering_registration=None, preview_installation=None):
     """Call after saving the old Run history and releasing its active state in this transaction."""
@@ -202,16 +217,22 @@ def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
     if (run["state"] in {"queued", "running"} or session["version"] != request.runtime_input.expected_session_version + 1
             or session["task_id"] != task["task_id"]):
         raise TaskBoundaryError("agent_wait_run_not_committed")
-    _result_in_uow(uow, run["source_command_id"], request, operation_id)
+    result = _wait_result_in_uow(uow, run, request, operation_id)
     previous = uow.connection.execute(select(agent_operation_waits).where(
         agent_operation_waits.c.wait_condition_id == wait_id)).mappings().one_or_none()
     if previous is None:
+        reply_deadline = None
+        if operation_id.startswith("msg-"):
+            if result is None:
+                check_reply_cycle(uow.connection, task["task_id"], operation_id)
+            minutes = request.context.work_item_spec.assignment.reply_timeout_minutes
+            reply_deadline = func.statement_timestamp() + timedelta(minutes=minutes)
         uow.connection.execute(insert(task_wait_conditions).values(wait_condition_id=wait_id,
             task_id=task["task_id"], required_for_completion=False, state="waiting",
             input_set_key=reference_key(task["project_id"], request.context.input_set_ref)))
         uow.connection.execute(insert(agent_operation_waits).values(wait_condition_id=wait_id,
             session_id=session["session_id"], from_run_id=run_id, tool_call_id=tool_call_id,
-            operation_id=operation_id, control_revision=task["control_revision"],
+            operation_id=operation_id, reply_deadline=reply_deadline, control_revision=task["control_revision"],
             input_validity_revision=task["input_validity_revision"]))
     elif previous["operation_id"] != operation_id:
         raise TaskBoundaryError("agent_wait_identity_conflict")
@@ -235,7 +256,7 @@ def resume_ready_waits_in_uow(uow, client, session_id, *,
                 run = uow.connection.execute(select(agent_runs).where(
                     agent_runs.c.run_id == wait["from_run_id"])).mappings().one()
                 request = RuntimeStartRequest.model_validate(run["start_json"])
-                result = _result_in_uow(uow, run["source_command_id"], request, wait["operation_id"])
+                result = _wait_result_in_uow(uow, run, request, wait["operation_id"])
                 if result is None:
                     continue
                 values = {wait["tool_call_id"]: result}
@@ -266,6 +287,17 @@ def notify_operation_in_uow(uow, client, operation_id, *, engineering_registrati
                                   preview_installation=preview_installation)
 
 
+def resume_task_waits_in_uow(uow, client, task):
+    """任务恢复时按原等待检查到达的回复和操作结果，沿用原会话的授权。"""
+    waits = agent_operation_waits.c
+    sessions = uow.connection.scalars(select(waits.session_id).join(task_wait_conditions).where(
+        task_wait_conditions.c.task_id == task["task_id"], task_wait_conditions.c.state == "waiting",
+        waits.continuation_run_id.is_(None), waits.control_revision == task["control_revision"],
+        waits.input_validity_revision == task["input_validity_revision"]).distinct())
+    for session_id in sessions:
+        resume_ready_waits_in_uow(uow, client, session_id)
+
+
 def load_deferred_results_in_uow(uow, run, request):
     require_transaction(uow.connection)
     reference = request.runtime_input.deferred_results
@@ -276,7 +308,7 @@ def load_deferred_results_in_uow(uow, run, request):
         agent_operation_waits.c.continuation_run_id == run["run_id"])).mappings().one_or_none()
     if wait is None or wait["session_id"] != request.runtime_input.session_id:
         raise TaskBoundaryError("agent_deferred_results_not_found")
-    result = _result_in_uow(uow, run["source_command_id"], request, wait["operation_id"])
+    result = _wait_result_in_uow(uow, run, request, wait["operation_id"], process=True)
     if result is None:
         raise TaskBoundaryError("agent_operation_unsettled")
     values = {wait["tool_call_id"]: result}
@@ -301,7 +333,7 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
     "sandbox.exec", "compose.validate", "workspace.dependency_plan",
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
-    "review.evidence", "verification.result",
+    "review.evidence", "verification.result", "message.inbox",
 })
 
 
@@ -331,6 +363,27 @@ def _recover_write_command_in_uow(uow, actor, task, origin_run_id: str, tool_cal
         return _receipt(result)
     except ValidationError:
         return ToolFailed(f"tool_execution_interrupted: previous {action} receipt unreadable")
+
+
+def _recover_message_in_uow(uow, run, request, call, action, origin_run_id):
+    if action in {"message.send", "message.process"}:
+        return ToolFailed(
+            f"tool_execution_interrupted: {action} result unknown; retry only with the same message_id and arguments"
+        )
+    pending = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).where(
+        agent_operation_waits.c.from_run_id == origin_run_id,
+        agent_operation_waits.c.tool_call_id == call.tool_call_id,
+        agent_operation_waits.c.continuation_run_id.is_(None)))
+    if pending is not None:
+        return None
+    try:
+        query = AwaitAnswer.model_validate(call.args_as_dict())
+    except ValidationError:
+        return ToolFailed("tool_execution_interrupted: previous message.await arguments invalid")
+    answer = _wait_result_in_uow(uow, run, request, query.question_id, process=True)
+    if answer is None:
+        return ToolFailed("tool_execution_interrupted: await the same question_id again if still needed")
+    return answer
 
 
 def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returned_ids):
@@ -376,6 +429,11 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
             resolved[call.tool_call_id] = ToolFailed(
                 f"tool_execution_interrupted: previous {action} did not finish; retry if still needed"
             )
+        elif action in {"message.send", "message.process", "message.await"}:
+            recovered = _recover_message_in_uow(uow, run, request, call, action, origin.run_id)
+            if recovered is None:
+                return None
+            resolved[call.tool_call_id] = recovered
         elif action == "await_operation":
             has_wait = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).where(
                 agent_operation_waits.c.from_run_id == origin.run_id,

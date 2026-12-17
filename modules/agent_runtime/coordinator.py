@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.fact_reads import bounded_rows
 from modules.collaboration.facts import read_declaration
+from modules.collaboration.messages import task_messages
 from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
@@ -47,15 +48,19 @@ def read_work_plan(connection, task):
             "submitted_candidate_id": item.submitted_candidate_id,
             "dependency_candidates": item.dependency_candidates,
         })
+    messages, truncated = task_messages(connection, task["task_id"])
     return {
         "task_id": task["task_id"], "task_version": task["version"], "state": task["state"],
+        "recent_messages": [{"from": m.sender_key, "to": m.recipient_key, "question": m.correlation_id,
+                             "kind": m.kind, "body": m.body[:256], "state": m.state} for m in messages],
+        "messages_truncated": truncated,
         "goal": read_declaration(connection, task).goal,
         "contract": shared.contract if shared else None,
         "contract_revision": shared.contract_revision if shared else None,
         "buildable_paths": REFERENCE_BUILD_MUTABLE_PATHS,
         "work_items": progress, "current_submissions": submitted,
         "rework": [{key: issue[key] for key in (
-            "issue_id", "work_item_id", "candidate_id", "state", "severity", "title", "path", "line",
+            "issue_id", "work_item_id", "candidate_id", "state", "severity", "title", "path", "line", "previous_issue_ids",
         )} for issue in unresolved_rework(connection, task)],
     }
 

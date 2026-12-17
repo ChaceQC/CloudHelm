@@ -12,7 +12,9 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 启动按以下顺序执行：校验数据库维护基线与 worker 角色 -> 获取当前安装 ID 对应的进程锁 -> 构造唯一 DBOS 应用 -> 注册各领域工作流 -> 配置监听队列 -> 执行 `DBOS.launch()` -> 注册并发限制。其中 `run_migrations=False`，序列化使用公开的 `DBOSPortableJSONSerializer`。工作流参数只传最小 ID：Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。领域工作流在所属模块中注册，工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
 
-连接池配置为：普通业务池 2、控制池 1、DBOS 池 4、池外 LISTEN 连接 1，均不启用 overflow。`orchestration`、`control`、`engineering`、`models` 和 `maintenance` 五个队列的 worker 级和全局并发均为 1，SDK executor 线程上限为 4；其中 `maintenance` 队列同时运行每分钟一次的预览维护定时任务 `cloudhelm-preview-maintenance-v1`。这些队列共用同一个 worker 进程，不会启动第二个 worker。API 进程使用独立的 DBOSClient，不导入本入口。
+普通业务池有 2 个连接，控制池 1 个，DBOS 池 4 个，另有 1 个池外 LISTEN 连接。各池不启用 overflow。五个队列默认在进程内和全局都一次处理一项工作。仅在隔离实验库使用 `--experimental-parallel-models` 时，`models` 队列两处并发才会调到 2。`orchestration`、`control`、`engineering` 和 `maintenance` 仍逐项执行。SDK executor 最多使用 4 个线程。
+
+`maintenance` 每分钟运行预览维护 `cloudhelm-preview-maintenance-v1` 和回复超时检查 `cloudhelm-reply-timeouts-v1`。一次最多标记 32 个到期的回复等待，已收到回复或已经关闭的等待会跳过。两项维护共用同一个 Worker。API 进程通过 DBOSClient 提交工作。
 
 工程执行器通过 `CLOUDHELM_ENGINEERING_REGISTRY_FILE` 注册，配置格式、示例便签项目与种子仓库要求、同一挂载命名空间及开发存储约定见 [工程开发说明](../../docs/development/p1-engineering.md)。每次发起新的外部副作用前，worker 都会重新校验当前权限、Task 控制状态与输入以及原操作 ID；崩溃恢复时先按原操作 ID 查询实际结果，结果未知则保持阻塞。
 

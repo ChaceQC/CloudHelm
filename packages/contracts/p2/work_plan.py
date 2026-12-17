@@ -22,7 +22,12 @@ class DeveloperAssignment(Contract):
     budget_limit: BudgetAmount | None = None
 
 
-class WorkPlan(Contract):
+class CollaborationSettings(Contract):
+    reply_timeout_minutes: int = Field(default=30, strict=True, ge=1, le=525600)
+    rework_limit: int = Field(default=3, strict=True, ge=2, le=128)
+
+
+class WorkPlan(CollaborationSettings):
     contract: NonBlankText
     developers: tuple[DeveloperAssignment, ...] = Field(min_length=2, max_length=8)
 
@@ -43,7 +48,7 @@ class TransferPathRequest(Contract):
     path: WritablePath
 
 
-class Assignment(Contract):
+class Assignment(CollaborationSettings):
     key: AssignmentKey
     deliverable: NonBlankText
     writable_paths: tuple[WritablePath, ...]

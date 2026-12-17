@@ -45,7 +45,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.projects.workflows import register_source_workflows
     from modules.workspaces.workflows import register_workspace_workflows
     from modules.workspaces.development_workflows import register_development_environment_workflows
-    from modules.agent_runtime.workflows import register_agent_workflows
+    from modules.agent_runtime.workflows import REPLY_TIMEOUT_WORKFLOW, register_agent_workflows, reply_timeouts
     from modules.integration.workflows import register_merge_workflows
     from modules.workspaces.preview_workflows import preview_maintenance, register_preview_workflows
 
@@ -77,14 +77,17 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         limit = 2 if queue == "models" and experimental_parallel_models else 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)
-    schedule = DBOS.get_schedule("cloudhelm-preview-maintenance-v1")
-    if schedule is None:
-        DBOS.create_schedule(schedule_name="cloudhelm-preview-maintenance-v1",
-            workflow_fn=preview_maintenance, schedule="* * * * *", queue_name="maintenance")
-    elif (schedule["workflow_name"] != "workspaces.preview.maintenance.v1"
-          or schedule["schedule"] != "* * * * *" or schedule["queue_name"] != "maintenance"
-          or schedule["status"] != "ACTIVE"):
-        raise WorkerRuntimeError("preview_maintenance_schedule_mismatch")
+    for name, workflow_fn, workflow_name in (
+        ("cloudhelm-preview-maintenance-v1", preview_maintenance, "workspaces.preview.maintenance.v1"),
+        ("cloudhelm-reply-timeouts-v1", reply_timeouts, REPLY_TIMEOUT_WORKFLOW),
+    ):
+        schedule = DBOS.get_schedule(name)
+        if schedule is None:
+            DBOS.create_schedule(schedule_name=name, workflow_fn=workflow_fn,
+                                 schedule="* * * * *", queue_name="maintenance")
+        elif (schedule["workflow_name"] != workflow_name or schedule["schedule"] != "* * * * *"
+              or schedule["queue_name"] != "maintenance" or schedule["status"] != "ACTIVE"):
+            raise WorkerRuntimeError(f"{workflow_fn.__name__}_schedule_mismatch")
 
 
 def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,

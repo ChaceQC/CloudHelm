@@ -10,6 +10,7 @@ from packages.contracts.p0.task_control_contracts import TaskState
 from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal, StartTaskRequest
 from packages.contracts.p1.task_results import WorkItemState
 
+from .messages import MessageView
 from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
 from .model_usage import SafeIdentifier
 from .tool_protocol import AgentToolProtocolRevision
@@ -238,6 +239,8 @@ class TaskAgentWait(Contract):
     state: Literal["waiting", "satisfied", "closed"]
     continuation_run_id: Identifier | None
     required_for_completion: bool
+    reply_deadline: UtcTimestamp | None
+    timed_out_at: UtcTimestamp | None
 
 
 class TaskAgentFeeSummary(Contract):
@@ -276,6 +279,7 @@ class TaskAgentSummary(Contract):
     work_items: tuple[TaskAgentWorkItemSummary, ...] = Field(max_length=32)
     sessions: tuple[TaskAgentSessionSummary, ...] = Field(max_length=8)
     waits: tuple[TaskAgentWait, ...] = Field(max_length=8)
+    messages: tuple[MessageView, ...] = Field(max_length=32)
     budget: TaskAgentBudgetSummary
     fees: TaskAgentFeeSummary
     truncated: bool

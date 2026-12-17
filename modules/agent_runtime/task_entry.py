@@ -28,7 +28,8 @@ from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
+    COLLABORATION_TOOL_PROTOCOL_REVISION, NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
 )
 from .admission import check_new_run_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
@@ -212,7 +213,10 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     check_ordinary_progress(task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision)
-    item = lock_run_work_item(uow.connection, task["task_id"], request.work_item_id, starting=True, role=request.role)
+    decision = (request.role == "developer" and context.actor.principal.kind == "human"
+                and request.human_message and request.human_message.strip())
+    item = lock_run_work_item(uow.connection, task["task_id"], request.work_item_id, starting=True, role=request.role,
+                              decision_session_id=request.session_id if decision else None)
     if active_work_item_run(uow.connection, task["task_id"], request.work_item_id, request.session_id) is not None:
         raise TaskBoundaryError("agent_work_item_has_active_run")
     waiting = select(agent_operation_waits.c.wait_condition_id).join(agent_runs,
@@ -338,6 +342,8 @@ def _session_for_run(context, request, item):
     )
     if request.role == "coordinator":
         epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
+    elif item["run_requirements_json"].get("assignment"):
+        epoch_id, protocol = "agent-collaboration-r1", COLLABORATION_TOOL_PROTOCOL_REVISION
     else:
         epoch_id, protocol = "agent-development-r2", NAMED_FULL_TOOL_PROTOCOL_REVISION
     policy = RunPolicy(

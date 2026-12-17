@@ -22,6 +22,7 @@ _ACTIONS = {
     "projects.roles": "project.manage", "projects.rename": "project.manage",
     "projects.grant_role": "project.manage", "projects.revoke_role": "project.manage",
     "tasks.create": "task.command", "tasks.start": "task.command",
+    "tasks.pause": "task.command", "tasks.resume": "task.command",
     "tasks.complete": "task.command", "tasks.accept_work_item": "task.command", "tasks.cancel": "task.cancel",
     "tasks.reconcile": "operation.reconcile", "tasks.query": "resource.read",
     "tasks.report": "resource.read",

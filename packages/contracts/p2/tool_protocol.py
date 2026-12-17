@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from packages.contracts.p0.decision_common import Contract, Identifier
+from packages.contracts.p2.messages import AwaitAnswer, InboxQuery, ProcessMessage, SendMessage
 from packages.contracts.p2.review_agent import CandidateDiff, ReviewEvidence
 from packages.contracts.p2.verification_agent import (
     CandidateListDirectory,
@@ -40,12 +41,15 @@ from packages.contracts.p2.workspace_tools import (
 
 
 NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r3"
+COLLABORATION_TOOL_PROTOCOL_REVISION = "named-collaboration-r1"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
 NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r1"
 
 AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator"]
-AgentToolProtocolRevision = Literal["named-r3", "named-review-r1", "named-verify-r1", "named-coordinator-r1"]
+AgentToolProtocolRevision = Literal[
+    "named-r3", "named-review-r1", "named-verify-r1", "named-coordinator-r1", "named-collaboration-r1",
+]
 
 
 class TaskReadRequest(Contract):
@@ -164,6 +168,17 @@ NAMED_COORDINATOR_TOOLS: tuple[NamedToolDeclaration, ...] = (
 
 NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration, ...]] = {
     NAMED_FULL_TOOL_PROTOCOL_REVISION: NAMED_FULL_DEVELOPER_TOOLS,
+    COLLABORATION_TOOL_PROTOCOL_REVISION: (
+        *NAMED_FULL_DEVELOPER_TOOLS,
+        NamedToolDeclaration("message.send", "message_send", SendMessage, role="developer", read_only=False,
+                             description="向同任务的开发项提问或回复。重试沿用原 message_id。回复时将原问题编号传入 reply_to。"),
+        NamedToolDeclaration("message.inbox", "message_inbox", InboxQuery, role="developer", read_only=False,
+                             description="读取自己的收件箱并登记送达。返回消息数组，含发件人、原问题编号和处理状态。"),
+        NamedToolDeclaration("message.process", "message_process", ProcessMessage, role="developer", read_only=False,
+                             description="将已处理的来信标记为已处理。回复问题时平台会自动标记。"),
+        NamedToolDeclaration("message.await", "message_await", AwaitAnswer, role="developer", read_only=False,
+                             description="需要答案才能继续时，用提问返回的 message_id 等待回复。有答案就返回，否则结束本轮，收到后续接。"),
+    ),
     NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
     NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION: NAMED_COORDINATOR_TOOLS,

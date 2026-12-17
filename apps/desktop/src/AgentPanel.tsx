@@ -13,6 +13,7 @@ import {
 } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
 import { WorkPlanPanel } from "./components/WorkPlanPanel";
+import { AgentMessages } from "./components/AgentMessages";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
 import { parseNumberSafe } from "./lib/format";
 import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
@@ -213,7 +214,9 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   // Identify latest resumable developer session for quick first-screen continue action
   const resumableSession = useMemo(() => {
     if (!currentAgent) return null;
-    return currentAgent.sessions.find(session => sessionResumeState(session).ok) ?? null;
+    return currentAgent.sessions.find(session => sessionResumeState(session).ok
+      && !currentAgent.work_items.some(item => item.work_item_id === session.work_item_id
+        && item.blocked_reason === "rework_needs_decision")) ?? null;
   }, [currentAgent, task.work_items]);
 
   // Budget bar calculation: separates calculated/billed vs unknown reserved while matching backend admission total
@@ -432,11 +435,11 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         />
       )}
 
-      {/* Uncontinued Waits */}
+      {subTab === "sessions" && currentAgent && <AgentMessages agent={currentAgent} />}
       {subTab === "sessions" && currentAgent && currentAgent.waits.length > 0 && (
         <section className="ch-section">
           <div className="ch-section-head">
-            <h3 className="ch-section-title">正在等待的操作 ({currentAgent.waits.length})</h3>
+            <h3 className="ch-section-title">正在等待的回复和操作 ({currentAgent.waits.length})</h3>
           </div>
           <div className="ch-blocker-list">
             {currentAgent.waits.map(wait => {
@@ -472,6 +475,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
               {currentAgent.sessions.map(session => {
                 const { policy, work_item_id: workItemId } = session;
                 const item = currentAgent.work_items.find(w => w.work_item_id === workItemId);
+                const decisionRequired = item?.blocked_reason === "rework_needs_decision";
                 const workspaceId = item?.workspace_id;
                 const prepared = item?.materialization_operation_id;
                 const preparing = currentAgent.waits.find(wait => wait.operation_id.startsWith("workspace-materialize-")
@@ -535,8 +539,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                 <ActionButton
                                   size="sm"
                                   variant="primary"
-                                  disabled={!canAdvance || !canResumeThis}
-                                  disabledReason={continueReason}
+                                  disabled={!canAdvance || !canResumeThis || decisionRequired}
+                                  disabledReason={decisionRequired ? "请先补充处理意见" : continueReason}
                                   onClick={() => {
                                     void hub.command(runRoute, {
                                       ...version,
@@ -559,7 +563,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                     setReplyMessage("");
                                   }}
                                 >
-                                  <span>{replySessionId === session.session_id ? "收起回复" : "附言回复继续"}</span>
+                                  <span>{replySessionId === session.session_id ? "收起回复" : "补充意见并继续"}</span>
                                 </ActionButton>
                               </>
                             )}
@@ -635,12 +639,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                         }}
                       >
                         <label className="ch-field">
-                          <span className="ch-field-label">向该 Session 传递人类决策或补充说明（≤ 4096 字）</span>
+                          <span className="ch-field-label">给当前会话补充处理意见（最多 4096 字）</span>
                           <textarea
                             className="ch-textarea"
                             rows={2}
                             maxLength={4096}
-                            placeholder="例如：采用方案 B，先补齐单元测试并运行 workspace.run_tests 后再生成候选版本。"
+                            placeholder="请先确认空搜索词会返回全部便签，再按已确认的接口继续。"
                             value={replyMessage}
                             onChange={e => setReplyMessage(e.target.value)}
                             required
@@ -661,7 +665,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                         {preparing
                           ? prepared ? "代码已就绪，仍在等待服务端恢复本次会话。"
                             : "正在等待原准备操作的回执。确认代码就绪后会自动开始开发，无需重复提交。"
-                          : "服务端收到操作结果后会自动继续执行。"}
+                          : "服务端收到回复或操作结果后，会检查任务状态、权限和预算再继续。"}
                       </Callout>
                     )}
 

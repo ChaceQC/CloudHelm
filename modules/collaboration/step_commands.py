@@ -48,6 +48,10 @@ def _source(uow, command_id, workflow_name):
         valid = (command.envelope.request_schema_revision == "p1-task-start-r1" and result.outcome == "started"
                  and command.envelope.action == "task.command")
         purpose = "initial"
+    elif command.envelope.request_schema_revision == "p3-task-pause-r1":
+        valid = (result.outcome == "paused" and result.state == "paused" and result.control_purpose == "pause"
+                 and command.envelope.action == "task.command")
+        purpose = "pause"
     else:
         pairs = {"p0-task-control-r1": "cancellation_requested", "p1-task-reconcile-r1": "reconciliation_requested"}
         valid = (pairs.get(command.envelope.request_schema_revision) == result.outcome
@@ -89,7 +93,7 @@ def _restore_record(uow, context, stored, source_command_id, purpose):
 
 
 def _new_invocation(source_command_id, original, task, purpose):
-    if purpose == "initial":
+    if purpose in {"initial", "pause"}:
         version, control, inputs = original.version, original.control_revision, original.input_validity_revision
     else:
         # A control request observes current state; old completion inputs cannot

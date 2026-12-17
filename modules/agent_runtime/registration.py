@@ -36,7 +36,7 @@ MODEL_QUEUE = "models"
 WORKSPACE_PREPARATION_CALL = "prepare-workspace"
 
 
-def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, role="developer"):
+def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, role="developer", decision_session_id=None):
     item = connection.execute(select(work_items).where(
         work_items.c.task_id == task_id, work_items.c.work_item_id == work_item_id,
     ).with_for_update()).mappings().one_or_none()
@@ -51,6 +51,10 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
                     workspaces.c.task_id == task_id).limit(1))):
             raise TaskBoundaryError("agent_coordinator_item_invalid")
         return item
+    if item["state"] == "blocked" and item["blocked_reason"] == "rework_needs_decision":
+        if decision_session_id and item["owner_session_id"] == decision_session_id:
+            return item
+        raise TaskBoundaryError("rework_needs_decision")
     if item["state"] not in {"ready", "running", "submitted"} and not (starting and item["state"] == "pending"):
         raise TaskBoundaryError("agent_work_item_not_current")
     return item

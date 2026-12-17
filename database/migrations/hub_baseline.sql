@@ -9,6 +9,43 @@ CREATE TABLE cloudhelm.agent_histories (
     CONSTRAINT ck_agent_histories_value_bounded CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
+CREATE TABLE cloudhelm.agent_inbox_deliveries (
+    message_id character varying(160) NOT NULL,
+    recipient_session_id character varying(160) NOT NULL,
+    state character varying(16) DEFAULT 'queued'::character varying NOT NULL,
+    delivered_at timestamp with time zone,
+    processed_at timestamp with time zone,
+    CONSTRAINT ck_agent_inbox_deliveries_state CHECK (
+        (state = 'queued' AND delivered_at IS NULL AND processed_at IS NULL) OR
+        (state = 'delivered' AND delivered_at IS NOT NULL AND processed_at IS NULL) OR
+        (state = 'processed' AND delivered_at IS NOT NULL AND processed_at IS NOT NULL)
+    )
+);
+
+CREATE TABLE cloudhelm.agent_messages (
+    message_id character varying(160) NOT NULL,
+    task_id character varying(160) NOT NULL,
+    sender_session_id character varying(160) NOT NULL,
+    recipient_session_id character varying(160) NOT NULL,
+    recipient_key character varying(32) NOT NULL,
+    from_run_id character varying(160) NOT NULL,
+    kind character varying(16) NOT NULL,
+    conversation_id character varying(160) NOT NULL,
+    correlation_id character varying(160) NOT NULL,
+    body character varying(4096) NOT NULL,
+    path character varying(1024),
+    plan_revision bigint NOT NULL,
+    contract_revision bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_agent_messages_contract_revision CHECK (contract_revision BETWEEN 0 AND 9007199254740991),
+    CONSTRAINT ck_agent_messages_distinct_sessions CHECK (sender_session_id <> recipient_session_id),
+    CONSTRAINT ck_agent_messages_plan_revision CHECK (plan_revision BETWEEN 0 AND 9007199254740991),
+    CONSTRAINT ck_agent_messages_question_reference CHECK (
+        conversation_id = correlation_id AND ((kind = 'question' AND correlation_id = message_id)
+        OR (kind = 'answer' AND correlation_id <> message_id))
+    )
+);
+
 CREATE TABLE cloudhelm.agent_model_request_results (
     request_record_id character varying(160) NOT NULL,
     revision integer NOT NULL,
@@ -50,6 +87,8 @@ CREATE TABLE cloudhelm.agent_operation_waits (
     control_revision bigint NOT NULL,
     input_validity_revision bigint NOT NULL,
     continuation_run_id character varying(160),
+    reply_deadline timestamp with time zone,
+    timed_out_at timestamp with time zone,
     CONSTRAINT ck_agent_operation_waits_control_revision CHECK (((control_revision >= 0) AND (control_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_agent_operation_waits_input_revision CHECK (((input_validity_revision >= 0) AND (input_validity_revision <= '9007199254740991'::bigint)))
 );
@@ -1164,6 +1203,12 @@ ALTER TABLE ONLY cloudhelm.merge_queue
 ALTER TABLE ONLY cloudhelm.agent_histories
     ADD CONSTRAINT pk_agent_histories PRIMARY KEY (history_key, session_id);
 
+ALTER TABLE ONLY cloudhelm.agent_inbox_deliveries
+    ADD CONSTRAINT pk_agent_inbox_deliveries PRIMARY KEY (message_id, recipient_session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT pk_agent_messages PRIMARY KEY (message_id);
+
 ALTER TABLE ONLY cloudhelm.agent_model_request_results
     ADD CONSTRAINT pk_agent_model_request_results PRIMARY KEY (request_record_id, revision);
 
@@ -1338,6 +1383,12 @@ ALTER TABLE ONLY cloudhelm.sync_streams
 ALTER TABLE ONLY cloudhelm.sync_streams
     ADD CONSTRAINT sync_streams_stream_id_key UNIQUE (stream_id);
 
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT uq_agent_messages_recipient UNIQUE (message_id, recipient_session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT uq_agent_messages_task_thread UNIQUE (task_id, message_id, conversation_id);
+
 ALTER TABLE ONLY cloudhelm.agent_model_requests
     ADD CONSTRAINT uq_agent_model_requests_run_sequence UNIQUE (run_id, request_sequence);
 
@@ -1488,6 +1539,10 @@ ALTER TABLE ONLY cloudhelm.workspaces
 ALTER TABLE ONLY cloudhelm.workspace_handoffs
     ADD CONSTRAINT workspace_handoffs_pkey PRIMARY KEY (handoff_id);
 
+CREATE INDEX ix_agent_inbox_deliveries_recipient_state ON cloudhelm.agent_inbox_deliveries USING btree (recipient_session_id, state);
+
+CREATE INDEX ix_agent_operation_waits_reply_deadline ON cloudhelm.agent_operation_waits USING btree (reply_deadline, wait_condition_id) WHERE ((reply_deadline IS NOT NULL) AND (timed_out_at IS NULL) AND (continuation_run_id IS NULL));
+
 CREATE INDEX ix_build_runner_dispatches_open ON cloudhelm.build_runner_dispatches USING btree (executor_instance_id) WHERE ((state)::text = 'open'::text);
 
 CREATE INDEX ix_build_runner_inspections_operation ON cloudhelm.build_runner_inspections USING btree (operation_id, "position");
@@ -1511,6 +1566,8 @@ CREATE INDEX ix_verification_dependencies_task_id ON cloudhelm.verification_depe
 CREATE INDEX ix_workspace_development_environment_operations_task_state ON cloudhelm.workspace_development_environment_operations USING btree (task_id, operation_state);
 
 CREATE INDEX ix_workspace_handoffs_task_id ON cloudhelm.workspace_handoffs USING btree (task_id);
+
+CREATE UNIQUE INDEX uq_agent_messages_answer ON cloudhelm.agent_messages USING btree (correlation_id) WHERE (kind = 'answer');
 
 CREATE UNIQUE INDEX uq_agent_runs_active_session ON cloudhelm.agent_runs USING btree (session_id) WHERE ((state)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]));
 
@@ -1598,6 +1655,24 @@ ALTER TABLE ONLY cloudhelm.environment_revisions
 
 ALTER TABLE ONLY cloudhelm.agent_histories
     ADD CONSTRAINT fk_agent_histories_session_id_agent_sessions FOREIGN KEY (session_id) REFERENCES cloudhelm.agent_sessions(session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_inbox_deliveries
+    ADD CONSTRAINT fk_agent_inbox_deliveries_recipient FOREIGN KEY (message_id, recipient_session_id) REFERENCES cloudhelm.agent_messages(message_id, recipient_session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT fk_agent_messages_from_run_id_agent_runs FOREIGN KEY (from_run_id) REFERENCES cloudhelm.agent_runs(run_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT fk_agent_messages_question FOREIGN KEY (task_id, correlation_id, conversation_id) REFERENCES cloudhelm.agent_messages(task_id, message_id, conversation_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT fk_agent_messages_recipient_session_id_agent_sessions FOREIGN KEY (recipient_session_id) REFERENCES cloudhelm.agent_sessions(session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT fk_agent_messages_sender_session_id_agent_sessions FOREIGN KEY (sender_session_id) REFERENCES cloudhelm.agent_sessions(session_id);
+
+ALTER TABLE ONLY cloudhelm.agent_messages
+    ADD CONSTRAINT fk_agent_messages_task_id_tasks FOREIGN KEY (task_id) REFERENCES cloudhelm.tasks(task_id);
 
 ALTER TABLE ONLY cloudhelm.agent_model_request_results
     ADD CONSTRAINT fk_agent_model_request_results_request_record_id_agent_model_re FOREIGN KEY (request_record_id) REFERENCES cloudhelm.agent_model_requests(request_record_id);

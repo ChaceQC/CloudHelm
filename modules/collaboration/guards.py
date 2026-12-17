@@ -78,7 +78,7 @@ def check_ordinary_progress(
     if (task["state"] in {"completed", "cancelled"} or task["cancel_requested_at"] is not None
             or task["ordinary_progress_closed"]):
         raise TaskBoundaryError("task_progress_closed")
-    if task["state"] == "paused":
+    if task["state"] == "paused" and "paused" not in allowed_states:
         raise TaskBoundaryError("task_paused")
     if task["state"] not in allowed_states:
         raise TaskBoundaryError("task_source_not_allowed")

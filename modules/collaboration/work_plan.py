@@ -97,6 +97,7 @@ def set_work_plan(context: TaskCommandContext, request: SetWorkPlanRequest):
     update_task(context)
     common = dict(plan_revision=context.task["version"], base_commit=declaration.source_ref.revision,
                   contract=plan.contract, contract_revision=1,
+                  reply_timeout_minutes=plan.reply_timeout_minutes, rework_limit=plan.rework_limit,
                   confirmed_by=context.actor.principal.subject_id, command_id=context.envelope.command_id)
     integration = Assignment(key="integration", writable_paths=(), **common,
         deliverable="可构建的完整版本和各工作项的候选版本记录",

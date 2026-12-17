@@ -6,6 +6,7 @@ export interface WorkAssignment {
   key: string; deliverable: string; writable_paths: string[]; depends_on: string[];
   budget_limit: string | null; base_commit: string; plan_revision: number; contract: string; contract_revision: number;
   confirmed_by: string; command_id: string;
+  reply_timeout_minutes: number; rework_limit: number;
 }
 export interface WorkItem {
   work_item_id: string; revision: number; state: string; required: boolean;

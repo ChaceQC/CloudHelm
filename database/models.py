@@ -9,6 +9,7 @@ from database.metadata import metadata
 TABLE_MODULES = (
     "database.tables", "database.commands", "modules.sync.tables", "modules.workflow.tables",
     "modules.identity.tables", "modules.projects.tables", "modules.collaboration.tables",
+    "modules.collaboration.message_tables",
     "modules.projects.source_tables", "modules.projects.source_import_tables", "modules.workspaces.tables",
     "modules.workspaces.development_tables", "modules.delivery.tables", "modules.execution.tables",
     "modules.delivery.deployment_tables",

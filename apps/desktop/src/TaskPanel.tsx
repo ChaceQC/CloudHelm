@@ -56,6 +56,7 @@ export function TaskPanel({
     expected_input_validity_revision: task.input_validity_revision,
   };
   const closed = task.ordinary_progress_closed || !!task.cancellation;
+  const paused = task.state === "paused";
   const acceptedWorkItems = task.work_items.filter(w => w.state === "accepted").length;
   const cancellation = task.cancellation as Json | null;
 
@@ -79,7 +80,7 @@ export function TaskPanel({
   const stepStates: ("done" | "active" | "pending" | "warn")[] = (() => {
     if (task.state === "draft") return ["active", "pending", "pending", "pending"];
     if (task.state === "completed") return ["done", "done", "done", "done"];
-    if (task.state === "cancelled" || task.state === "failed" || task.cancellation) return ["done", "warn", "pending", "pending"];
+    if (paused || task.state === "cancelled" || task.state === "failed" || task.cancellation) return ["done", "warn", "pending", "pending"];
     if (task.blockers.length === 0 && allWorkItemsAccepted) return ["done", "done", "done", "active"];
     if (submittedWorkItems > 0 || allWorkItemsAccepted) return ["done", "done", "active", "pending"];
     return ["done", "active", "pending", "pending"];
@@ -105,6 +106,13 @@ export function TaskPanel({
         tone: "warn" as const,
         title: task.cancellation ? "已提交取消请求，等待停止核对" : `任务已结束（${statusInfo(task.state).label}）`,
         desc: "可通过右上角「核对控制状态」确认远端进程与资源释放进度。",
+      };
+    }
+    if (paused) {
+      return {
+        tone: "warn" as const,
+        title: "任务已暂停",
+        desc: "暂停期间不再派发新工作，收到的回复会先保存。已启动的操作仍需在「操作状态查询与核对」中确认结果。恢复后，系统会重新检查哪些工作可以继续。",
       };
     }
     if (task.blockers.length === 0 && canCompleteState) {
@@ -143,7 +151,7 @@ export function TaskPanel({
               <IdChip value={task.task_id} label="Task" />
               <span className="ch-tabular" title="任务业务数据版本号">业务 v{task.version}</span>
               <span>·</span>
-              <span className="ch-tabular" title="任务控制状态修订号（启动、取消、完成等变更时递增）">控制 r{task.control_revision}</span>
+              <span className="ch-tabular" title="提交暂停、恢复、取消或完成请求时，系统会核对任务的控制修订号">控制 r{task.control_revision}</span>
               <span>·</span>
               <span title="任务输入有效性状态与修订号">输入 <StatusBadge value={task.input_status} /> r{task.input_validity_revision}</span>
             </div>
@@ -159,6 +167,18 @@ export function TaskPanel({
               >
                 <IconPlay size={12} />
                 <span>启动任务</span>
+              </ActionButton>
+            )}
+            {!closed && (task.state === "active" || paused) && (
+              <ActionButton
+                variant={paused ? "primary" : "default"}
+                disabled={!hub.can("task.command")}
+                disabledReason={hub.whyCannot("task.command")}
+                title={paused ? "重新检查哪些工作可以继续" : "暂停后不再派发新工作，仍需核对正在运行的操作"}
+                onClick={() => { void hub.command(`${taskPath(task.task_id)}/${paused ? "resume" : "pause"}`, version); }}
+              >
+                {paused && <IconPlay size={12} />}
+                <span>{paused ? "恢复任务" : "暂停任务"}</span>
               </ActionButton>
             )}
             {canCompleteState && !closed && (
@@ -293,9 +313,9 @@ export function TaskPanel({
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">普通推进资格</span>
+                <span className="ch-stat-label">任务推进</span>
                 <span className="ch-stat-value">
-                  {task.ordinary_progress_closed ? "已关闭" : "开放"}
+                  {closed ? "已关闭" : paused ? "已暂停" : "开放"}
                 </span>
               </div>
             </div>
@@ -412,7 +432,7 @@ export function TaskPanel({
                         )}
                       </div>
                       <div className="ch-btn-group" style={{ flexShrink: 0 }}>
-                        {item.state === "submitted" && !closed && (
+                        {item.state === "submitted" && !closed && !paused && (
                           <ActionButton
                             size="sm"
                             variant="primary"

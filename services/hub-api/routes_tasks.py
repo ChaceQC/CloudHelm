@@ -10,7 +10,7 @@ from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p0.task_control_contracts import TaskCompletionReport
 from packages.contracts.p1.task_requests import (
     AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
+    DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
 from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
@@ -58,6 +58,20 @@ def task_report(request: Request, task_id: Identifier, actor: ControlActor):
 def task_start(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                body: StartTaskRequest = Depends(strict_body(StartTaskRequest))):
     return _result(get_runtime(request).tasks.start(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/pause", response_model=TaskCommandResult, status_code=202,
+             responses=_COMMAND_RESPONSES, name="tasks.pause")
+def task_pause(request: Request, task_id: Identifier, actor: ControlActor, idempotency_key: IdempotencyKey,
+               body: PauseTaskRequest = Depends(strict_body(PauseTaskRequest))):
+    return _result(get_runtime(request).tasks.pause(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/resume", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.resume")
+def task_resume(request: Request, task_id: Identifier, actor: ControlActor, idempotency_key: IdempotencyKey,
+                body: ResumeTaskRequest = Depends(strict_body(ResumeTaskRequest))):
+    return _result(get_runtime(request).tasks.resume(actor, task_id, body, idempotency_key=idempotency_key))
 
 
 @router.post("/api/tasks/{task_id}/work-plan", response_model=TaskCommandResult,

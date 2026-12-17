@@ -20,15 +20,20 @@ from .operations import _digest, _identity, _receipt
 
 
 def _find_previous_edit(uow, actor, task, query, prefix: str, key: str):
+    # 优先核对原调用编号。框架换号后，只复用动作和完整参数摘要相同的已受理编辑。
+    same_call = commands.c.idempotency_key.startswith(prefix)
+    same_edit = (commands.c.idempotency_key.like("agent-tool-%" + key[len(prefix):])
+                 & commands.c.result_json.contains({"kind": "mutate", "outcome": "accepted"}))
     previous_id = uow.connection.scalar(select(commands.c.command_id).where(
-        commands.c.idempotency_key.startswith(prefix), commands.c.project_id == task["project_id"],
+        same_call | same_edit, commands.c.project_id == task["project_id"],
         commands.c.resource_kind == "task", commands.c.resource_id == task["task_id"],
         commands.c.caller_kind == actor.principal.kind, commands.c.subject_id == actor.principal.subject_id,
-        commands.c.delegator_id == actor.principal.delegator_id))
+        commands.c.delegator_id == actor.principal.delegator_id).order_by(same_call.desc()).limit(1))
     if previous_id is None:
         return None
     previous = get_by_id(uow.connection, previous_id)
-    if previous.envelope.idempotency_key != key:
+    stored_key = previous.envelope.idempotency_key
+    if stored_key.startswith(prefix) and stored_key != key:
         raise TaskBoundaryError("agent_tool_call_identity_conflict")
     result = WorkspaceCommandResult.model_validate(previous.result)
     if result.kind != "mutate" or result.workspace_id != query.workspace_id:

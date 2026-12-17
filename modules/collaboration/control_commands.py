@@ -1,4 +1,4 @@
-"""Task completion, cancellation and independent bounded control transitions."""
+"""Task pause, resume, completion, cancellation and control queue inspections."""
 
 from datetime import UTC
 from uuid import uuid4
@@ -10,7 +10,8 @@ from modules.collaboration.command_support import (
 )
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import (
-    load_cancellation_facts, load_task_control_facts, read_completion_report, read_control_head,
+    _read_task_operation_projection, load_cancellation_facts, load_task_control_facts,
+    read_completion_report, read_control_head,
 )
 from modules.collaboration.guards import check_task_revisions
 from modules.collaboration.records import contract_digest
@@ -18,9 +19,10 @@ from modules.collaboration.tables import task_completion_reports, task_run_links
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import CONTROL_WORKFLOW
 from packages.contracts.p0.task_control_contracts import (
-    CurrentTaskAccess, TaskCompletionReport, TaskControlCommand, cancellation_readiness, decide_completion,
+    CurrentTaskAccess, TaskCompletionReport, TaskControlCommand, _settled, cancellation_readiness, decide_completion,
 )
 from packages.contracts.p1.commands import WorkflowDispatch
+from packages.contracts.p1.task_requests import PauseTaskRequest, ResumeTaskRequest
 from packages.contracts.p1.task_results import TaskBlocker
 
 
@@ -110,6 +112,35 @@ def _dispatch_control(context, client):
     return workflow_id
 
 
+def set_task_paused(context, request: PauseTaskRequest | ResumeTaskRequest, client):
+    task = context.task
+    if task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None:
+        raise TaskBoundaryError("task_progress_closed")
+    pausing = isinstance(request, PauseTaskRequest)
+    if task["state"] != ("active" if pausing else "paused"):
+        raise TaskBoundaryError("task_source_not_allowed")
+    check_task_revisions(task, expected_version=request.expected_version,
+                         expected_control_revision=request.expected_control_revision,
+                         expected_input_validity_revision=request.expected_input_validity_revision)
+    if pausing:
+        # 暂停只停止派发。保留原控制版本，让等待和已登记的操作仍可核对。
+        update_task(context, state="paused")
+        workflow_id = _dispatch_control(context, client)
+        result = command_result(context, "paused", "task_paused", workflow_id=workflow_id, control_purpose="pause")
+        record_event(context, result, "task.paused")
+        return result, 202
+
+    from modules.agent_runtime.operations import resume_task_waits_in_uow
+
+    if task["input_status"] != "valid":
+        raise TaskBoundaryError("input_not_current")
+    update_task(context, state="active")
+    result = command_result(context, "resumed", "task_resumed")
+    record_event(context, result, "task.resumed")
+    resume_task_waits_in_uow(context.uow, client, context.task)
+    return result, 200
+
+
 def cancel_task(context, request, client):
     if context.task["state"] == "completed":
         return completed_result(context)
@@ -172,6 +203,13 @@ def advance_control(context, request):
                          expected_control_revision=request.expected_control_revision)
     if request.purpose == "cancellation":
         return _advance_cancellation(context, request)
+    if request.purpose == "pause":
+        operations = _read_task_operation_projection(context.uow.connection, context.task, None, for_cancellation=True)
+        blockers = tuple(TaskBlocker(code="writes_unsettled", object_kind="operation",
+                                     object_id=operation.operation_ref.object_id)
+                         for operation in operations if operation.owner_kind == "task" and not _settled(operation))
+        return command_result(context, "blocked" if blockers else "reconciled", "task_pause_inspected",
+                              blockers=visible_blockers(context, blockers)), 200
     snapshot = load_task_control_facts(context.uow.connection, context.task["task_id"])
     result = command_result(context, "blocked" if snapshot.blockers else "reconciled",
                             "task_control_blocked" if snapshot.blockers else "task_control_inspected",

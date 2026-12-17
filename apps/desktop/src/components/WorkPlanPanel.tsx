@@ -45,7 +45,9 @@ function WorkPlanForm({ suggestion, currency, disabledReason, onSave }: FormProp
       return;
     }
     setError("");
-    const result = await onSave(suggestion && !edited ? suggestion : { contract, developers: items });
+    const result = await onSave(suggestion && !edited ? suggestion : {
+      contract, developers: items, reply_timeout_minutes: Number(read("timeout")), rework_limit: Number(read("rework")),
+    });
     if (result.error) setError(result.error);
   };
 
@@ -57,6 +59,18 @@ function WorkPlanForm({ suggestion, currency, disabledReason, onSave }: FormProp
         <textarea className="ch-textarea" name="contract" rows={3} required defaultValue={suggestion?.contract}
           placeholder="写清请求方式、路径、参数和返回值，以及参数为空时如何处理。" />
       </label>
+      <div className="ch-form-row">
+        <label className="ch-field">
+          <span className="ch-field-label">等待回复多少分钟后提醒</span>
+          <input className="ch-input" name="timeout" type="number" min={1} max={525600} required
+            defaultValue={suggestion?.reply_timeout_minutes ?? 30} />
+        </label>
+        <label className="ch-field">
+          <span className="ch-field-label">同一问题无进展时，第几次返工请你决定</span>
+          <input className="ch-input" name="rework" type="number" min={2} max={128} required
+            defaultValue={suggestion?.rework_limit ?? 3} />
+        </label>
+      </div>
       <div className="ch-section-head">
         <span className="ch-field-hint">可写文件请填相对仓库根目录的路径，每行一个文件。同一文件只能交给一方。</span>
         {!suggestion && <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
@@ -251,6 +265,7 @@ export function WorkPlanPanel({ task, agent, coordinator, onTransfer, ...form }:
         <div className="ch-btn-group">
           <IdChip label="起始提交" value={plan.base_commit} />
           <IdChip label="确认人" value={plan.confirmed_by} />
+          <span className="ch-muted">等待回复 {plan.reply_timeout_minutes} 分钟后提醒，重复返工 {plan.rework_limit} 次请你决定。</span>
           <IdChip label="确认命令" value={plan.command_id} />
         </div>
         <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{plan.contract}</div>

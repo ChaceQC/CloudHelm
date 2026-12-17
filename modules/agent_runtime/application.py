@@ -28,7 +28,8 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
+    COLLABORATION_TOOL_PROTOCOL_REVISION, NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
@@ -44,6 +45,7 @@ from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
 from .compose_tools import WorkspaceInspectGateway
 from .context import assemble_context, read_context_spec_in_uow, safe_context_value
 from .development import DevelopmentLoop, resolve_candidate_handoff_in_uow
+from .inbox import InboxGateway
 from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
 from .source_context import safe_context_text
 from .operations import (
@@ -108,7 +110,7 @@ class AgentRuntimeApplication:
     def _require_named_tools(self, protocol):
         if protocol == NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION:
             return
-        if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
+        if protocol in {NAMED_FULL_TOOL_PROTOCOL_REVISION, COLLABORATION_TOOL_PROTOCOL_REVISION}:
             if self.workspace_reader is None:
                 raise TaskBoundaryError("agent_workspace_reader_unavailable")
             if self.workspace_editor is None or self.stage_workspace_content is None:
@@ -187,8 +189,8 @@ class AgentRuntimeApplication:
                 uow.connection, request.policy, project_id=task["project_id"],
             )
             self._validate_binding(binding, request.policy)
-            spec = read_context_spec_in_uow(uow, task, run, request)
             deferred_results = load_deferred_results_in_uow(uow, run, request)
+            spec = read_context_spec_in_uow(uow, task, run, request)
             resume_sdk_call = deferred_results is not None
             if request.policy.role == "developer":
                 if spec.workspace is None:
@@ -220,6 +222,8 @@ class AgentRuntimeApplication:
             spec, self.source_loader, self.handoff_loader, self.candidate_reader)
         work_item = {key: context[key] for key in (
             "work_item", "work_item_goal", "assignment", "writable_paths", "dependency_candidates")}
+        if spec.contacts is not None:
+            work_item["collaboration"] = spec.contacts
         if resume_sdk_call:
             # Keep the tool results and refresh the assignment without resending the full source context.
             prompt = json.dumps(work_item, ensure_ascii=False) if work_item["assignment"] is not None else None
@@ -237,6 +241,10 @@ class AgentRuntimeApplication:
                         raise GatewayFailure("agent_no_progress")
                     coordinator_read = True
                     return safe_context_value(read_work_plan(uow.connection, task))
+                if spec.contacts is not None:
+                    from modules.collaboration.messages import developer_contacts
+
+                    work_item["collaboration"] = developer_contacts(uow.connection, request)
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"],
                     workspaces.c.work_item_id == request.context.work_item_id))
@@ -254,6 +262,24 @@ class AgentRuntimeApplication:
 
         routes = {"task.read": task_read, "submit_operation": submit_operation,
                   "query_operation": query_operation, "await_operation": await_operation}
+        if request.policy.tool_protocol_revision == COLLABORATION_TOOL_PROTOCOL_REVISION:
+            inbox = InboxGateway(self.engine, self.client, engineering_registration=self.engineering_registration,
+                                 preview_installation=self.preview_installation)
+
+            async def send_message(arguments, tool_call_id):
+                return inbox.send_message(run_id, arguments)
+
+            async def read_inbox(arguments, tool_call_id):
+                return inbox.read_inbox(run_id)
+
+            async def mark_processed(arguments, tool_call_id):
+                return inbox.mark_processed(run_id, arguments.message_id)
+
+            async def await_answer(arguments, tool_call_id):
+                return inbox.await_answer(run_id, arguments.question_id)
+
+            routes.update({"message.send": send_message, "message.inbox": read_inbox,
+                           "message.process": mark_processed, "message.await": await_answer})
         workspace_tools = WorkspaceCodeGateway(self.engine, self.workspace_reader)
         for name in WORKSPACE_TOOL_SCHEMAS:
             async def read_code(arguments, tool_call_id, route=name):
@@ -530,9 +556,14 @@ class AgentRuntimeApplication:
                         waits = tuple(register_wait_in_uow(uow, self.client, run_id, tool_call_id, operation_id,
                             engineering_registration=self.engineering_registration,
                             preview_installation=self.preview_installation) for tool_call_id, operation_id in pending)
-                except (IdentityError, TaskBoundaryError):
+                except (IdentityError, TaskBoundaryError) as error:
                     if preparation_uow is not None:
                         raise
+                    if error.code == "agent_wait_cycle":
+                        failure = error.code
+                        handoff = {"reason": failure, "summary": "双方都需要对方先回答，已暂停本轮并保留对话。",
+                                   "next_action": "核对任务对话，指定一方先按现有约定答复，或补充新的处理意见后继续。",
+                                   "sessions": error.object_ids}
                     current, state = False, "interrupted"
                     uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(state=state))
                     uow.connection.execute(update(agent_sessions).where(
@@ -542,6 +573,7 @@ class AgentRuntimeApplication:
                 history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
                 reason_code="agent_run_cancelled" if run_cancelled else (failure or (
                     "agent_workspace_preparing" if waits and preparation_uow is not None else
+                    "agent_reply_waiting" if waits and pending[0][1].startswith("msg-") else
                     "agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else
                     "agent_turn_committed" if current else "agent_result_requires_review")))

@@ -27,7 +27,7 @@ from packages.contracts.p1.task_internal import (
 )
 from packages.contracts.p1.task_requests import (
     AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, DeleteTaskRequest,
-    ReconcileTaskRequest, StartTaskRequest,
+    PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
 from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
@@ -67,6 +67,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         )
     schemas = {
         StartTaskRequest: "p1-task-start-r1", ReconcileTaskRequest: "p1-task-reconcile-r1",
+        PauseTaskRequest: "p3-task-pause-r1", ResumeTaskRequest: "p3-task-resume-r1",
         SetWorkPlanRequest: "p3-work-plan-r1",
         TransferPathRequest: "p3-work-plan-transfer-r1",
         DeleteTaskRequest: "p1-task-delete-r1",
