@@ -40,15 +40,14 @@ from packages.contracts.p2.workspace_tools import (
 )
 
 
-NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r3"
-COLLABORATION_TOOL_PROTOCOL_REVISION = "named-collaboration-r1"
+NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r4"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
 NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r1"
 
 AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator"]
 AgentToolProtocolRevision = Literal[
-    "named-r3", "named-review-r1", "named-verify-r1", "named-coordinator-r1", "named-collaboration-r1",
+    "named-r4", "named-review-r1", "named-verify-r1", "named-coordinator-r1",
 ]
 
 
@@ -167,8 +166,7 @@ NAMED_COORDINATOR_TOOLS: tuple[NamedToolDeclaration, ...] = (
 )
 
 NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration, ...]] = {
-    NAMED_FULL_TOOL_PROTOCOL_REVISION: NAMED_FULL_DEVELOPER_TOOLS,
-    COLLABORATION_TOOL_PROTOCOL_REVISION: (
+    NAMED_FULL_TOOL_PROTOCOL_REVISION: (
         *NAMED_FULL_DEVELOPER_TOOLS,
         NamedToolDeclaration("message.send", "message_send", SendMessage, role="developer", read_only=False,
                              description="向同任务的开发项提问或回复。重试沿用原 message_id。回复时将原问题编号传入 reply_to。"),

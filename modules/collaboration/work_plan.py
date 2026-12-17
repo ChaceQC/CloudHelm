@@ -1,4 +1,4 @@
-"""Save the first developer assignments and reuse the original item for integration."""
+"""Confirm a work plan before development or add colleagues to a solo workspace."""
 
 from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
@@ -7,19 +7,23 @@ from uuid import uuid4
 
 from sqlalchemy import insert, select, update
 
+from modules.agent_runtime.task_summary import _read_budgets
 from modules.collaboration.command_support import TaskCommandContext, command_result, record_event, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import require_ordinary_progress
+from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress
+from modules.collaboration.path_transfer import _require_idle_items
 from modules.collaboration.tables import work_items
+from modules.sync.tables import event_log
+from modules.workspaces.receipts import RECEIPT_SCHEMA
 from modules.workspaces.tables import workspaces
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.task_results import TaskBlocker
 from packages.contracts.p2.work_item_run import WorkItemRequirements
-from packages.contracts.p2.work_plan import Assignment, SetWorkPlanRequest, WorkPlan
+from packages.contracts.p2.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
 
 
-def _plan_conflict(plan: WorkPlan, budget: str) -> tuple[str, ...] | None:
+def _plan_conflict(plan: WorkPlan, budget: str | Decimal) -> tuple[str, ...] | None:
     dependencies, owners = {}, {}
     allocated = Decimal(0)
     for developer in plan.developers:
@@ -52,25 +56,63 @@ def _plan_conflict(plan: WorkPlan, budget: str) -> tuple[str, ...] | None:
     return None
 
 
-def _initial_item(connection, task_id):
+def _initial_item(connection, task):
     items = connection.execute(select(work_items).where(
-        work_items.c.task_id == task_id,
+        work_items.c.task_id == task["task_id"],
     ).limit(2).with_for_update()).mappings().all()
     if len(items) != 1:
         raise TaskBoundaryError("work_plan_already_started")
     item = items[0]
     requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
-    workspace = connection.scalar(select(workspaces.c.workspace_id).where(
-        workspaces.c.task_id == task_id,
-    ).limit(1))
-    if (item["state"] not in {"pending", "ready"} or item["owner_session_id"] is not None
-            or requirements.assignment is not None or workspace is not None):
+    if requirements.assignment is not None or item["declaration_id"] != task["declaration_id"]:
         raise TaskBoundaryError("work_plan_already_started")
-    return item, requirements
+    workspace = connection.execute(select(workspaces.c.workspace_id, workspaces.c.base_commit).where(
+        workspaces.c.task_id == task["task_id"],
+    )).first()
+    return item, requirements, workspace
+
+
+def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
+    """曾经写入又撤回的文件也留给原开发者，只统计实际写入过的可分工文件。"""
+    receipt = event_log.c.payload["receipt"]
+    path = receipt["path"].astext
+    return tuple(connection.scalars(select(path).where(
+        event_log.c.aggregate_id == workspace_id, event_log.c.schema_version == RECEIPT_SCHEMA,
+        receipt["outcome"].astext == "applied", path.in_(REFERENCE_BUILD_MUTABLE_PATHS),
+    ).distinct().order_by(path)))
+
+
+def _check_expansion(connection, item, workspace, declaration, plan):
+    if workspace is None:
+        raise TaskBoundaryError("work_plan_not_started")
+    if item["state"] not in {"ready", "running", "submitted"}:
+        raise TaskBoundaryError("agent_work_item_not_current")
+    if workspace.base_commit != declaration.source_ref.revision:
+        raise TaskBoundaryError("workspace_source_input_mismatch")
+    if item["revision"] == MAX_REVISION:
+        raise TaskBoundaryError("revision_exhausted")
+    task_id, item_id = item["task_id"], item["work_item_id"]
+    _require_idle_items(connection, task_id, (item_id,))
+
+    first = plan.developers[0]
+    if not set(written_paths(connection, workspace.workspace_id)).issubset(first.writable_paths):
+        raise TaskBoundaryError("work_plan_path_already_changed")
+
+    # 单项上限包含之前的费用。只有首项设了上限时，这笔费用才已经包含在分工总额里。
+    task_budget, items = _read_budgets(connection, task_id, declaration.budget, {item_id: None})
+    remaining = Decimal(declaration.budget.amount) - Decimal(task_budget.effective_budget_cost)
+    if first.budget_limit is not None:
+        spent = Decimal(items[item_id].effective_budget_cost)
+        if Decimal(first.budget_limit) < spent:
+            raise TaskBoundaryError("work_plan_budget_exceeded", status_code=422)
+        remaining += spent
+    return remaining
 
 
 def _item_values(requirements: WorkItemRequirements, assignment: Assignment):
-    payload = requirements.model_copy(update={"assignment": assignment}).model_dump(mode="json")
+    payload = requirements.model_copy(update={
+        "assignment": assignment, "submitted_candidate_id": None, "dependency_candidates": {},
+    }).model_dump(mode="json")
     if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 32768:
         raise TaskBoundaryError("work_plan_too_large", status_code=422)
     return dict(revision=assignment.plan_revision, run_requirements_json=payload,
@@ -79,15 +121,28 @@ def _item_values(requirements: WorkItemRequirements, assignment: Assignment):
 
 
 def set_work_plan(context: TaskCommandContext, request: SetWorkPlanRequest):
+    return _save_plan(context, request, expanding=False)
+
+
+def expand_plan(context: TaskCommandContext, request: ExpandPlanRequest):
+    return _save_plan(context, request, expanding=True)
+
+
+def _save_plan(context, request, *, expanding):
     connection, plan = context.uow.connection, request.plan
     task = require_ordinary_progress(
         connection, context.task["task_id"], expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision,
     )
-    initial, requirements = _initial_item(connection, task["task_id"])
+    initial, requirements, workspace = _initial_item(connection, task)
     declaration = read_declaration(connection, task)
-    conflict = _plan_conflict(plan, declaration.budget.amount)
+    budget = declaration.budget.amount
+    if expanding:
+        budget = _check_expansion(connection, initial, workspace, declaration, plan)
+    elif initial["state"] not in {"pending", "ready"} or initial["owner_session_id"] or workspace is not None:
+        raise TaskBoundaryError("work_plan_already_started")
+    conflict = _plan_conflict(plan, budget)
     if conflict:
         code, *keys = conflict
         blockers = tuple(TaskBlocker(code=code, object_kind="assignment", object_id=key)
@@ -102,15 +157,26 @@ def set_work_plan(context: TaskCommandContext, request: SetWorkPlanRequest):
     integration = Assignment(key="integration", writable_paths=(), **common,
         deliverable="可构建的完整版本和各工作项的候选版本记录",
         depends_on=tuple(developer.key for developer in plan.developers))
-    connection.execute(update(work_items).where(
-        work_items.c.work_item_id == initial["work_item_id"],
-    ).values(**_item_values(requirements, integration)))
+    integration_item = dict(goal=initial["goal"], **_item_values(requirements, integration))
     rows = []
     for developer in plan.developers:
         assignment = Assignment(**developer.model_dump(exclude={"goal"}), **common)
-        rows.append(dict(work_item_id=uuid4().hex, task_id=task["task_id"], declaration_id=task["declaration_id"],
-                         goal=developer.goal, required=True, **_item_values(requirements, assignment)))
-    connection.execute(insert(work_items), rows)
-    result = command_result(context, "planned", "work_plan_saved")
-    record_event(context, result, "task.work_plan_saved")
+        rows.append(dict(goal=developer.goal, **_item_values(requirements, assignment)))
+    if expanding:
+        # 原项保留会话和工作区，集成另建一项。
+        original = rows.pop(0)
+        original["revision"] = initial["revision"] + 1
+        rows.append(integration_item)
+    else:
+        original = integration_item
+    connection.execute(update(work_items).where(
+        work_items.c.work_item_id == initial["work_item_id"],
+    ).values(**original))
+    connection.execute(insert(work_items), [
+        dict(work_item_id=uuid4().hex, task_id=task["task_id"], declaration_id=task["declaration_id"],
+             required=True, **row) for row in rows
+    ])
+    code = "work_plan_expanded" if expanding else "work_plan_saved"
+    result = command_result(context, "planned", code)
+    record_event(context, result, "task." + code)
     return result, 200

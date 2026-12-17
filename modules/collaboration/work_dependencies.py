@@ -23,7 +23,8 @@ def waiting_for(requirements: WorkItemRequirements, submitted: Mapping[str, str]
 
 def current_submissions(requirements: Iterable[WorkItemRequirements]) -> dict[str, str]:
     """A candidate made with an outdated dependency cannot satisfy the next item."""
-    plan = {item.assignment.key: item for item in requirements if item.assignment}
+    plan = {item.assignment.key: item for item in requirements
+            if item.assignment and item.assignment.transferred_to is None}
     graph = TopologicalSorter({key: item.assignment.depends_on for key, item in plan.items()})
     submitted = {}
     for key in graph.static_order():

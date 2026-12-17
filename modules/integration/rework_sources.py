@@ -67,7 +67,8 @@ def _work_item(uow, task, snapshot):
                         & (workspaces.c.work_item_id == work_items.c.work_item_id)),
     ).where(workspaces.c.workspace_id == binding.workspace_id, workspaces.c.project_id == task["project_id"],
             workspaces.c.task_id == task["task_id"], workspaces.c.work_item_id == binding.work_item_id,
-            work_items.c.task_id == task["task_id"])).mappings().one_or_none()
+            work_items.c.task_id == task["task_id"],
+            work_items.c.run_requirements_json["assignment"]["transferred_to"].astext.is_(None))).mappings().one_or_none()
     if row is None or binding.project_id != task["project_id"] or binding.task_id != task["task_id"]:
         raise TaskBoundaryError("rework_source_work_item_unavailable")
     return row["work_item_id"], row["owner_session_id"]

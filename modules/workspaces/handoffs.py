@@ -111,6 +111,10 @@ class WorkspaceHandoffApplication:
                 expected_input_validity_revision=request.expected_input_validity_revision)
         current_engineering_input(connection, task, request.input_set_ref)
         binding = WorkspaceBinding.model_validate(workspace["binding_json"])
+        if request.action == "takeover" and connection.scalar(select(
+            work_items.c.run_requirements_json["assignment"]["transferred_to"].astext
+        ).where(work_items.c.work_item_id == binding.work_item_id)):
+            raise WorkspaceError("workspace_work_item_closed")
         if (binding.workspace_revision != request.expected_workspace_revision
                 or binding.write_generation != request.expected_write_generation):
             raise WorkspaceError("workspace_revision_conflict")

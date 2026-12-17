@@ -18,6 +18,7 @@ from modules.collaboration.guards import read_task
 from modules.collaboration.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
+from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -28,7 +29,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
-    COLLABORATION_TOOL_PROTOCOL_REVISION, NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
@@ -46,6 +47,7 @@ from .compose_tools import WorkspaceInspectGateway
 from .context import assemble_context, read_context_spec_in_uow, safe_context_value
 from .development import DevelopmentLoop, resolve_candidate_handoff_in_uow
 from .inbox import InboxGateway
+from .input_scope import continued_work_item, request_for_current_input
 from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
 from .source_context import safe_context_text
 from .operations import (
@@ -110,7 +112,7 @@ class AgentRuntimeApplication:
     def _require_named_tools(self, protocol):
         if protocol == NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION:
             return
-        if protocol in {NAMED_FULL_TOOL_PROTOCOL_REVISION, COLLABORATION_TOOL_PROTOCOL_REVISION}:
+        if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
             if self.workspace_reader is None:
                 raise TaskBoundaryError("agent_workspace_reader_unavailable")
             if self.workspace_editor is None or self.stage_workspace_content is None:
@@ -120,17 +122,12 @@ class AgentRuntimeApplication:
                                     if protocol == NAMED_REVIEW_TOOL_PROTOCOL_REVISION
                                     else "agent_verification_candidate_reader_unavailable")
 
-    def _check_cancellation_sync(
-        self,
-        run_id: str,
-        task_id: str,
-        expected_control_revision: int,
-        expected_input_validity_revision: int,
-    ) -> str | None:
+    def _check_cancellation_sync(self, request: RuntimeStartRequest) -> str | None:
+        incoming = request.runtime_input
         with UnitOfWork(self.control_engine) as uow:
             run_row = uow.connection.execute(
                 select(agent_runs.c.state, agent_runs.c.cancel_requested_at).where(
-                    agent_runs.c.run_id == run_id,
+                    agent_runs.c.run_id == incoming.run_id,
                 )
             ).mappings().one_or_none()
             if run_row is None:
@@ -142,12 +139,15 @@ class AgentRuntimeApplication:
             task_row = uow.connection.execute(
                 select(
                     tasks_table.c.state,
+                    tasks_table.c.declaration_id,
                     tasks_table.c.ordinary_progress_closed,
                     tasks_table.c.cancel_requested_at,
                     tasks_table.c.input_status,
                     tasks_table.c.control_revision,
                     tasks_table.c.input_validity_revision,
-                ).where(tasks_table.c.task_id == task_id)
+                    project_policies.c.authorization_revision,
+                ).join(project_policies, project_policies.c.project_id == tasks_table.c.project_id)
+                .where(tasks_table.c.task_id == incoming.task_id)
             ).mappings().one_or_none()
             if task_row is None:
                 return "agent_run_not_current"
@@ -156,10 +156,15 @@ class AgentRuntimeApplication:
                 or task_row["ordinary_progress_closed"]
                 or task_row["cancel_requested_at"] is not None
                 or task_row["input_status"] != "valid"
-                or task_row["control_revision"] != expected_control_revision
-                or task_row["input_validity_revision"] != expected_input_validity_revision
+                or task_row["control_revision"] != incoming.expected_task_control_revision
+                or task_row["authorization_revision"] != request.context.permission_revision
             ):
                 return "agent_result_requires_review"
+            if task_row["input_validity_revision"] != incoming.expected_input_validity_revision:
+                try:
+                    continued_work_item(uow.connection, task_row, request)
+                except TaskBoundaryError:
+                    return "agent_result_requires_review"
         return None
 
     def advance_session(self, run_id):
@@ -262,7 +267,7 @@ class AgentRuntimeApplication:
 
         routes = {"task.read": task_read, "submit_operation": submit_operation,
                   "query_operation": query_operation, "await_operation": await_operation}
-        if request.policy.tool_protocol_revision == COLLABORATION_TOOL_PROTOCOL_REVISION:
+        if spec.contacts is not None:
             inbox = InboxGateway(self.engine, self.client, engineering_registration=self.engineering_registration,
                                  preview_installation=self.preview_installation)
 
@@ -354,7 +359,7 @@ class AgentRuntimeApplication:
                     return result
 
                 routes[name] = observed_tool
-        gateway = ToolGateway({name: routes[name] for name in request.context.tool_names}, admission.tool,
+        gateway = ToolGateway({name: routes[name] for name in request.context.tool_names if name in routes}, admission.tool,
                               protocol_revision=request.policy.tool_protocol_revision)
         failure = None
         stream_writer = AgentRunStreamWriter(self.control_engine, run_id)
@@ -372,13 +377,7 @@ class AgentRuntimeApplication:
             while not cancel_event.is_set():
                 await asyncio.sleep(0.4)
                 try:
-                    reason = await asyncio.to_thread(
-                        self._check_cancellation_sync,
-                        run_id,
-                        request.runtime_input.task_id,
-                        request.runtime_input.expected_task_control_revision,
-                        request.runtime_input.expected_input_validity_revision,
-                    )
+                    reason = await asyncio.to_thread(self._check_cancellation_sync, request)
                 except Exception:
                     continue
                 if reason is not None:
@@ -466,10 +465,10 @@ class AgentRuntimeApplication:
             stored = uow.connection.execute(select(agent_runs).where(
                 agent_runs.c.run_id == run_id)).mappings().one()
             request = RuntimeStartRequest.model_validate(stored["start_json"])
-            authorized = True
             try:
                 actor = actor_for_command(uow, stored["source_command_id"])
-                task, _ = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")
+                task, authorization = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")
+                authorized = request.context.permission_revision == authorization.envelope.permission_revision
             except IdentityError:
                 authorized = False
                 task = read_task(uow.connection, request.runtime_input.task_id, for_update=True)
@@ -487,8 +486,12 @@ class AgentRuntimeApplication:
             current = (not run_cancelled and authorized and task["state"] == "active"
                 and not task["ordinary_progress_closed"]
                 and task["cancel_requested_at"] is None and task["input_status"] == "valid"
-                and task["control_revision"] == request.runtime_input.expected_task_control_revision
-                and task["input_validity_revision"] == request.runtime_input.expected_input_validity_revision)
+                and task["control_revision"] == request.runtime_input.expected_task_control_revision)
+            if current:
+                try:
+                    request = request_for_current_input(uow.connection, task, request)
+                except TaskBoundaryError:
+                    current = False
             if current and request.policy.role == "developer":
                 from modules.workspaces.handoff_gates import active_handoff
 

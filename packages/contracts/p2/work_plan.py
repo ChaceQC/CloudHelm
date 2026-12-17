@@ -1,10 +1,11 @@
 """Developer work plans and the confirmed assignment stored on each work item."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
+from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal
 from packages.contracts.p1.workspace_git import GitObjectId, workspace_path
 
@@ -39,6 +40,46 @@ class SetWorkPlanRequest(Contract):
     plan: WorkPlan
 
 
+class ExpandPlanRequest(SetWorkPlanRequest):
+    """The first developer continues in the existing workspace."""
+
+
+class ConsolidatePlanRequest(Contract):
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+    target_key: AssignmentKey
+    reason: NonBlankText
+
+
+class WorkItemChange(Contract):
+    key: AssignmentKey
+    action: Literal["modify", "recheck", "unchanged"]
+    goal: NonBlankText
+
+
+class RequirementRevision(Contract):
+    profile: Literal["title", "body", "keyword"]
+    goal: NonBlankText
+    contract: NonBlankText
+    changes: tuple[WorkItemChange, ...] = Field(min_length=1, max_length=8)
+
+
+class ReviseWorkPlanRequest(RequirementRevision):
+    expected_version: Revision
+    expected_control_revision: Revision
+    expected_input_validity_revision: Revision
+
+
+class RequirementChange(RequirementRevision):
+    input_revision: Revision
+    previous_goal: PublicGoal
+    confirmed_at: UtcTimestamp
+    confirmed_by: Identifier
+    previous_declaration_id: Identifier
+    declaration_id: Identifier
+
+
 class TransferPathRequest(Contract):
     expected_version: Revision
     expected_control_revision: Revision
@@ -50,6 +91,7 @@ class TransferPathRequest(Contract):
 
 class Assignment(CollaborationSettings):
     key: AssignmentKey
+    transferred_to: AssignmentKey | None = None
     deliverable: NonBlankText
     writable_paths: tuple[WritablePath, ...]
     depends_on: tuple[AssignmentKey, ...]
@@ -63,6 +105,6 @@ class Assignment(CollaborationSettings):
 
     @model_validator(mode="after")
     def check_writable_paths(self):
-        if (self.key == "integration") != (not self.writable_paths):
+        if (self.key == "integration" or self.transferred_to is not None) != (not self.writable_paths):
             raise ValueError("assignment_writable_paths_invalid")
         return self

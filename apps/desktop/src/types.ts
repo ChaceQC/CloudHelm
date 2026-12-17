@@ -5,8 +5,12 @@ export interface Blocker { code: string; object_kind: string; object_id: string 
 export interface WorkAssignment {
   key: string; deliverable: string; writable_paths: string[]; depends_on: string[];
   budget_limit: string | null; base_commit: string; plan_revision: number; contract: string; contract_revision: number;
-  confirmed_by: string; command_id: string;
+  confirmed_by: string; command_id: string; transferred_to: string | null;
   reply_timeout_minutes: number; rework_limit: number;
+}
+export interface RequirementChange {
+  profile: "title" | "body" | "keyword"; goal: string; contract: string;
+  changes: { key: string; action: "modify" | "recheck" | "unchanged"; goal: string }[];
 }
 export interface WorkItem {
   work_item_id: string; revision: number; state: string; required: boolean;
@@ -19,6 +23,9 @@ export interface Task {
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
   declaration: { title: string; goal: string; budget: { amount: string; currency: string } };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
+  latest_requirement_change: (RequirementChange & {
+    input_revision: number; previous_goal: string; confirmed_at: string; confirmed_by: string;
+  }) | null;
   work_items: WorkItem[];
 }
 export interface PrincipalRef { kind: string; subject_id: string }

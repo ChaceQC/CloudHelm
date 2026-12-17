@@ -38,6 +38,7 @@ from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
 from .admission import current_run
 from .inbox import check_reply_cycle, require_inbox_access
+from .input_scope import request_for_current_input
 from .operation_tables import agent_operation_waits
 from .registration import WORKSPACE_PREPARATION_CALL, enqueue_wait_continuation_in_uow
 from .tables import agent_runs, agent_sessions
@@ -209,6 +210,7 @@ def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
     request = RuntimeStartRequest.model_validate(run["start_json"])
     actor = actor_for_command(uow, run["source_command_id"])
     task, _ = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")
+    request = request_for_current_input(uow.connection, task, request)
     require_ordinary_progress(uow.connection, task["task_id"], expected_version=task["version"],
         expected_control_revision=request.runtime_input.expected_task_control_revision,
         expected_input_validity_revision=request.runtime_input.expected_input_validity_revision)
@@ -292,8 +294,7 @@ def resume_task_waits_in_uow(uow, client, task):
     waits = agent_operation_waits.c
     sessions = uow.connection.scalars(select(waits.session_id).join(task_wait_conditions).where(
         task_wait_conditions.c.task_id == task["task_id"], task_wait_conditions.c.state == "waiting",
-        waits.continuation_run_id.is_(None), waits.control_revision == task["control_revision"],
-        waits.input_validity_revision == task["input_validity_revision"]).distinct())
+        waits.continuation_run_id.is_(None), waits.control_revision == task["control_revision"]).distinct())
     for session_id in sessions:
         resume_ready_waits_in_uow(uow, client, session_id)
 
@@ -370,10 +371,13 @@ def _recover_message_in_uow(uow, run, request, call, action, origin_run_id):
         return ToolFailed(
             f"tool_execution_interrupted: {action} result unknown; retry only with the same message_id and arguments"
         )
-    pending = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).where(
+    pending = uow.connection.scalar(select(task_wait_conditions.c.state).select_from(
+        agent_operation_waits.join(task_wait_conditions)).where(
         agent_operation_waits.c.from_run_id == origin_run_id,
         agent_operation_waits.c.tool_call_id == call.tool_call_id,
         agent_operation_waits.c.continuation_run_id.is_(None)))
+    if pending == "closed":
+        return ToolFailed("原需求已变更，请按当前分工重新核对问题和代码。")
     if pending is not None:
         return None
     try:
@@ -435,9 +439,10 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
                 return None
             resolved[call.tool_call_id] = recovered
         elif action == "await_operation":
-            has_wait = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).where(
+            has_wait = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).join(task_wait_conditions).where(
                 agent_operation_waits.c.from_run_id == origin.run_id,
                 agent_operation_waits.c.tool_call_id == call.tool_call_id,
+                task_wait_conditions.c.state != "closed",
             ).limit(1))
             if has_wait is not None:
                 return None

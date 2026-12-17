@@ -11,6 +11,7 @@ from modules.collaboration.facts import (
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
+from modules.sync.tables import event_log
 from packages.contracts.p0.task_control_contracts import cancellation_readiness
 from packages.contracts.p1.task_results import TaskBlocker, TaskView, WorkItemView
 from packages.contracts.p2.work_item_run import WorkItemRequirements
@@ -62,10 +63,15 @@ def task_view(context) -> TaskView:
     blockers = tuple(dict.fromkeys((*_control_blockers(context, declaration, head), *reader.blockers)))
     if len(blockers) > 128:
         raise TaskBoundaryError("task_fact_projection_scope_too_large")
+    last_change = context.uow.connection.scalar(select(event_log.c.payload).where(
+        event_log.c.project_id == task["project_id"], event_log.c.aggregate_id == task["task_id"],
+        event_log.c.event_type == "task.requirement_changed",
+    ).order_by(event_log.c.aggregate_version.desc()).limit(1))
     return TaskView(
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
-        declaration=declaration, cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
+        declaration=declaration, latest_requirement_change=last_change,
+        cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
         input_status=task["input_status"], ordinary_progress_closed=task["ordinary_progress_closed"],
         work_items=tuple(items), blockers=visible_blockers(context, blockers),
     )

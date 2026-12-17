@@ -30,7 +30,9 @@ from packages.contracts.p1.task_requests import (
     PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
-from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
+from packages.contracts.p2.work_plan import (
+    ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
+)
 
 
 @dataclass
@@ -69,6 +71,9 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         StartTaskRequest: "p1-task-start-r1", ReconcileTaskRequest: "p1-task-reconcile-r1",
         PauseTaskRequest: "p3-task-pause-r1", ResumeTaskRequest: "p3-task-resume-r1",
         SetWorkPlanRequest: "p3-work-plan-r1",
+        ReviseWorkPlanRequest: "p3-work-plan-revise-r1",
+        ExpandPlanRequest: "p3-work-plan-expand-r1",
+        ConsolidatePlanRequest: "p3-work-plan-consolidate-r1",
         TransferPathRequest: "p3-work-plan-transfer-r1",
         DeleteTaskRequest: "p1-task-delete-r1",
         AcceptWorkItemResultRequest: "p2-work-item-accept-r1",
@@ -104,8 +109,12 @@ def prepare_task_command(uow: UnitOfWork, actor: Actor, task_id: str, request: C
     )
     schema, body = normalized_request(request)
     resource = task_resource(task)
-    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest)):
+    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest, ReviseWorkPlanRequest, ConsolidatePlanRequest)):
         authorize_current(uow, actor, resource, "workspace.write")
+    if isinstance(request, (ReviseWorkPlanRequest, ExpandPlanRequest, ConsolidatePlanRequest)):
+        if actor.principal.kind != "human":
+            raise TaskBoundaryError("work_plan_user_required", status_code=403)
+        authorize_current(uow, actor, resource, "operation.query")
     intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
                            scope=resource.scope, target=resource.target_scope, action=action,
                            expected_resource_revision=request.expected_version)

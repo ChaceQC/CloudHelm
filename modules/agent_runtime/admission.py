@@ -18,6 +18,7 @@ from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from .billing import minimum_reservation, model_request_cost
 from .context import ContextReadSpec, check_context_binding_in_uow
+from .input_scope import request_for_current_input
 from .model_config_store import ResolvedModelBinding, effective_request_options, load_binding_for_policy
 from .model_config_tables import model_config_revisions
 from .tables import agent_model_requests, agent_runs, agent_sessions
@@ -44,10 +45,12 @@ def current_run(uow, run_id, *, receiving_reply=False):
     if request.context.permission_revision != authorization.envelope.permission_revision:
         raise RunDisqualified("agent_context_permission_changed")
     try:
+        # 先检查整个任务能否继续，再按工作项核对原 Run 的输入版本。
         check_ordinary_progress(task, expected_version=task["version"],
             allowed_states=("active", "paused") if receiving_reply else ("active",),
             expected_control_revision=incoming.expected_task_control_revision,
-            expected_input_validity_revision=incoming.expected_input_validity_revision)
+            expected_input_validity_revision=task["input_validity_revision"])
+        request = request_for_current_input(uow.connection, task, request)
     except TaskBoundaryError as error:
         raise RunDisqualified(error.code, status_code=error.status_code) from None
     from modules.workspaces.handoff_gates import require_agent_workspace
@@ -116,7 +119,9 @@ def check_new_run_budget(
     cost = model_request_cost(budget.currency)
     remaining = [budget_limit - func.coalesce(func.sum(cost), 0)]
     if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
-        same_item = agent_runs.c.start_json["context"]["work_item_id"].astext == item["work_item_id"]
+        start = agent_runs.c.start_json
+        same_item = ((start["context"]["work_item_id"].astext == item["work_item_id"])
+                     & (start["policy"]["role"].astext != "coordinator"))
         remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
     available = connection.scalar(select(func.least(*remaining))
         .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
@@ -162,8 +167,10 @@ class RuntimeAdmission:
                     Decimal(declaration.budget.amount) - func.coalesce(func.sum(cost), 0),
                     context.budget_limit - func.coalesce(func.sum(cost).filter(same_run), 0),
                 ]
-                if assignment is not None and assignment.budget_limit is not None:
-                    same_item = agent_runs.c.start_json["context"]["work_item_id"].astext == context.work_item_id
+                if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
+                    start = agent_runs.c.start_json
+                    same_item = ((start["context"]["work_item_id"].astext == context.work_item_id)
+                                 & (start["policy"]["role"].astext != "coordinator"))
                     remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
                 available = uow.connection.scalar(select(func.least(*remaining))
                     .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))

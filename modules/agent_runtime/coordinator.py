@@ -8,6 +8,7 @@ from modules.collaboration.messages import task_messages
 from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
+from modules.workspaces.tables import workspaces
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p2.runtime import ContextSourceRead
 from packages.contracts.p2.work_item_run import WorkItemRequirements
@@ -19,6 +20,7 @@ COORDINATOR_INSTRUCTIONS = (
     "只在需要核对最新进度时调用一次 task_read。不要轮询、写代码、派发工作或代替用户批准。"
     "返回一份 CoordinatorHandoff 供审核，然后结束本轮。用简体中文写明 summary 和 next_action。"
     "尚未分工且目标明确时用 plan_ready，提供完整的 plan。contract 要写清接口、输入输出和关键行为。"
+    "如已有一人开工，第一项由原开发者继续，必须包含 written_paths 的全部文件。按剩余预算给尚未修改的文件增派同事。"
     "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_paths。"
     "每项至少分到一个 buildable_paths 里的文件，同一文件只交给一人。平台另建 integration，不要分配该名称。"
     "只有确实需要对方先交代码才填 depends_on，不能循环依赖。可选的 budget_limit 合计不得超过任务预算。"
@@ -30,19 +32,26 @@ COORDINATOR_INSTRUCTIONS = (
 
 def read_work_plan(connection, task):
     """Read the shared interface once and distinguish stale submissions from usable dependencies."""
+    from modules.collaboration.work_plan import written_paths
+    from .task_summary import _read_budgets
+
     rows = bounded_rows(connection, select(work_items).where(
         work_items.c.task_id == task["task_id"],
     ).order_by(work_items.c.work_item_id), "work_items_scope_too_large")
     items = [WorkItemRequirements.model_validate(row["run_requirements_json"]) for row in rows]
     submitted = current_submissions(items)
-    shared = next((item.assignment for item in items if item.assignment), None)
+    shared = next((item.assignment for item in items if item.assignment and item.assignment.key == "integration"), None)
+    declaration = read_declaration(connection, task)
+    budget, _ = _read_budgets(connection, task["task_id"], declaration.budget, {})
+    solo = None if shared else connection.scalar(select(workspaces.c.workspace_id).where(
+        workspaces.c.task_id == task["task_id"]))
     progress = []
     for row, item in zip(rows, items, strict=True):
         progress.append({
             "work_item_id": row["work_item_id"], "goal": row["goal"], "revision": row["revision"],
             "state": row["state"], "blocked_reason": row["blocked_reason"],
             "assignment": item.assignment.model_dump(mode="json", include={
-                "key", "deliverable", "writable_paths", "depends_on", "budget_limit", "plan_revision",
+                "key", "deliverable", "writable_paths", "depends_on", "budget_limit", "plan_revision", "transferred_to",
             }) if item.assignment else None,
             "waiting_for": waiting_for(item, submitted),
             "submitted_candidate_id": item.submitted_candidate_id,
@@ -54,7 +63,8 @@ def read_work_plan(connection, task):
         "recent_messages": [{"from": m.sender_key, "to": m.recipient_key, "question": m.correlation_id,
                              "kind": m.kind, "body": m.body[:256], "state": m.state} for m in messages],
         "messages_truncated": truncated,
-        "goal": read_declaration(connection, task).goal,
+        "goal": declaration.goal, "budget": budget.model_dump(mode="json"),
+        "written_paths": written_paths(connection, solo) if solo else (),
         "contract": shared.contract if shared else None,
         "contract_revision": shared.contract_revision if shared else None,
         "buildable_paths": REFERENCE_BUILD_MUTABLE_PATHS,

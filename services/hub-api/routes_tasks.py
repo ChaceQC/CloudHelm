@@ -13,7 +13,9 @@ from packages.contracts.p1.task_requests import (
     DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
-from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
+from packages.contracts.p2.work_plan import (
+    ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
+)
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .requests import strict_body
@@ -79,6 +81,27 @@ def task_resume(request: Request, task_id: Identifier, actor: ControlActor, idem
 def task_set_work_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                        body: SetWorkPlanRequest = Depends(strict_body(SetWorkPlanRequest))):
     return _result(get_runtime(request).tasks.set_work_plan(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan/revise", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.revise_work_plan")
+def revise_work_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                     body: ReviseWorkPlanRequest = Depends(strict_body(ReviseWorkPlanRequest))):
+    return _result(get_runtime(request).tasks.revise_work_plan(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan/expand", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.expand_plan")
+def expand_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                body: ExpandPlanRequest = Depends(strict_body(ExpandPlanRequest))):
+    return _result(get_runtime(request).tasks.expand_plan(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan/consolidate", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.consolidate_plan")
+def consolidate_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                     body: ConsolidatePlanRequest = Depends(strict_body(ConsolidatePlanRequest))):
+    return _result(get_runtime(request).tasks.consolidate_plan(actor, task_id, body, idempotency_key=idempotency_key))
 
 
 @router.post("/api/tasks/{task_id}/work-plan/transfer", response_model=TaskCommandResult,

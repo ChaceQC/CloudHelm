@@ -28,7 +28,7 @@ from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
-    COLLABORATION_TOOL_PROTOCOL_REVISION, NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
 )
 from .admission import check_new_run_budget
@@ -342,8 +342,6 @@ def _session_for_run(context, request, item):
     )
     if request.role == "coordinator":
         epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
-    elif item["run_requirements_json"].get("assignment"):
-        epoch_id, protocol = "agent-collaboration-r1", COLLABORATION_TOOL_PROTOCOL_REVISION
     else:
         epoch_id, protocol = "agent-development-r2", NAMED_FULL_TOOL_PROTOCOL_REVISION
     policy = RunPolicy(

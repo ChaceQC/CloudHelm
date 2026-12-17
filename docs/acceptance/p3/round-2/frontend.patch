@@ -1,0 +1,5 @@
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -189 +189 @@
+-            placeholder="按标题搜索"
++            placeholder="搜索标题或正文"

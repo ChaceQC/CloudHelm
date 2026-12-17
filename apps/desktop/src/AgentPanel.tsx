@@ -12,6 +12,7 @@ import {
   IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders, IconTrash,
 } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
+import { RequirementRevision } from "./components/RequirementRevision";
 import { WorkPlanPanel } from "./components/WorkPlanPanel";
 import { AgentMessages } from "./components/AgentMessages";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
@@ -153,7 +154,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const canAdvance = !advanceDisabledReason;
   const launchItems = currentAgent?.work_items.filter(item => {
     const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
-    return work && work.assignment?.key !== "integration" && !work.waiting_for.length
+    return work && work.state !== "cancelled" && !work.assignment?.transferred_to
+      && work.assignment?.key !== "integration" && !work.waiting_for.length
       && !(coordinating && coordinatorRun.work_item_id === item.work_item_id)
       && work.blocked_reason !== "work_item_dependencies_pending" && item.blocked_reason !== "work_item_dependencies_pending";
   }) ?? [];
@@ -414,6 +416,18 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         />
       </div>
 
+      {subTab === "sessions" && task.work_items.some(item => item.assignment) && (
+        <RequirementRevision
+          key={`${taskId}:${task.input_validity_revision}`}
+          task={task}
+          disabledReason={hub.whyCannot("task.command") ?? hub.whyCannot("workspace.write")
+            ?? hub.whyCannot("project.manage") ?? hub.whyCannot("fact.archive")
+            ?? (task.input_status !== "valid" ? "请先核对任务当前的输入" : undefined)}
+          onInspect={id => nav.openOperation(buildOperationJump(id, { taskId }))}
+          onSave={change => hub.command(`${route}/work-plan/revise`, { ...version, ...change })}
+        />
+      )}
+
       {subTab === "sessions" && (
         <WorkPlanPanel
           key={taskId}
@@ -431,6 +445,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           }}
           disabledReason={advanceDisabledReason}
           onSave={plan => hub.command(`${route}/work-plan`, { ...version, plan })}
+          onExpand={plan => hub.command(`${route}/work-plan/expand`, { ...version, plan })}
+          onConsolidate={decision => hub.command(`${route}/work-plan/consolidate`, { ...version, ...decision })}
           onTransfer={transfer => hub.command(`${route}/work-plan/transfer`, { ...version, ...transfer })}
         />
       )}

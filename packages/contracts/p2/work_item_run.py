@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, model_validator
 
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
+from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.workspace_git import GitObjectId, WorkspaceBinding
 from packages.contracts.p2.work_plan import Assignment
@@ -35,6 +35,8 @@ class WorkItemRequirements(Contract):
     formal_preview_required: StrictBool = False
     assignment: Assignment | None = None
     submitted_candidate_id: Identifier | None = None
+    continued_from: Revision | None = None
+    continued_through: Revision | None = None
     dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
 
 

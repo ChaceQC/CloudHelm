@@ -27,6 +27,7 @@ from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
 from .admission import check_new_run_budget
 from .compaction import epoch_family
+from .input_scope import request_for_current_input
 from .operation_tables import agent_operation_waits
 from .tables import agent_runs, agent_sessions
 from .work_item_capabilities import require_formal_preview_in_uow
@@ -46,9 +47,7 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
         assignment = item["run_requirements_json"].get("assignment")
         if assignment and assignment["key"] == "integration" and item["state"] == "blocked":
             return item
-        if (assignment or item["state"] not in {"pending", "ready"} or item["owner_session_id"]
-                or connection.scalar(select(workspaces.c.workspace_id).where(
-                    workspaces.c.task_id == task_id).limit(1))):
+        if assignment or item["state"] not in {"pending", "ready", "running", "submitted"}:
             raise TaskBoundaryError("agent_coordinator_item_invalid")
         return item
     if item["state"] == "blocked" and item["blocked_reason"] == "rework_needs_decision":
@@ -202,7 +201,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     task, authorization = lock_task_access(uow, actor, old.runtime_input.task_id, "task.command")
     check_ordinary_progress(task, expected_version=task["version"],
         expected_control_revision=wait["control_revision"],
-        expected_input_validity_revision=wait["input_validity_revision"])
+        expected_input_validity_revision=task["input_validity_revision"])
     work_item_id = old.context.work_item_id
     item = lock_run_work_item(uow.connection, task["task_id"], work_item_id)
     session = uow.connection.execute(select(agent_sessions).where(
@@ -218,6 +217,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
             agent_operation_waits.c.wait_condition_id == wait["wait_condition_id"])) is not None:
         return None
     inputs = read_work_item_run_inputs(uow.connection, task, item)
+    old = request_for_current_input(uow.connection, task, old, item=item, inputs=inputs)
     declaration = inputs.declaration
     if (old.context.input_set_ref != inputs.input_set_ref
             or old.context.requirement_ref != declaration.requirement_ref
