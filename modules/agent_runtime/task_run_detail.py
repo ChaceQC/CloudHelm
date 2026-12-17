@@ -83,6 +83,7 @@ def _project_handoff(raw_handoff) -> TaskAgentHandoffSummary | None:
     try:
         return TaskAgentHandoffSummary(
             reason=reason,
+            plan=raw_handoff.get("plan") if reason == "agent_plan_ready" else None,
             summary=safe_context_text(summary)[:2048],
             next_action=safe_context_text(next_action)[:1024],
             candidate_operation_id=cand_op if isinstance(cand_op, str) and 1 <= len(cand_op) <= 160 else None,

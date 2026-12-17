@@ -92,8 +92,7 @@ def _review(uow, actor, task, run_id, request, handoff):
     from modules.agent_runtime.review import read_review_evidence_in_uow
     from modules.agent_runtime.source_context import secret_context_path
 
-    build, facts = read_review_evidence_in_uow(uow, actor, task, request)
-    candidate = _read(uow.connection, task, request.context.review.candidate_id)
+    candidate, build, facts = read_review_evidence_in_uow(uow, actor, task, request)
     stored = handoff.get("review") or {}
     keys = ("candidate_id", "candidate_commit", "baseline_commit", "input_set_ref",
             "source_input_set_ref", "environment_ref", "evidence_refs")

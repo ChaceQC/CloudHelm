@@ -33920,6 +33920,15 @@
             "minLength": 1,
             "title": "Work Item Id"
           },
+          "role": {
+            "type": "string",
+            "enum": [
+              "developer",
+              "coordinator"
+            ],
+            "title": "Role",
+            "default": "developer"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -34850,6 +34859,68 @@
         ],
         "title": "TargetRegistration"
       },
+      "TaskAgentBudgetSummary": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY"
+            ],
+            "title": "Currency"
+          },
+          "budget_limit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 25,
+                "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,8})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Limit",
+            "description": "Null for a WorkItem sharing the Task ceiling."
+          },
+          "effective_budget_cost": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$",
+            "title": "Effective Budget Cost"
+          },
+          "remaining_budget": {
+            "type": "string",
+            "maxLength": 29,
+            "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,12})?$",
+            "title": "Remaining Budget",
+            "description": "Available now, capped by the Task balance."
+          },
+          "unknown_request_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown Request Count"
+          },
+          "unknown_reserved_cost": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$",
+            "title": "Unknown Reserved Cost"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "budget_limit",
+          "effective_budget_cost",
+          "remaining_budget",
+          "unknown_request_count",
+          "unknown_reserved_cost"
+        ],
+        "title": "TaskAgentBudgetSummary",
+        "description": "All requests in this scope, including reservations and deleted sessions."
+      },
       "TaskAgentCommandResult": {
         "properties": {
           "command_id": {
@@ -35103,6 +35174,16 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Reason"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "summary": {
             "type": "string",
@@ -35524,7 +35605,8 @@
             "enum": [
               "named-r3",
               "named-review-r1",
-              "named-verify-r1"
+              "named-verify-r1",
+              "named-coordinator-r1"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -35775,7 +35857,8 @@
             "enum": [
               "named-r3",
               "named-review-r1",
-              "named-verify-r1"
+              "named-verify-r1",
+              "named-coordinator-r1"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -35974,6 +36057,9 @@
             "maxItems": 8,
             "title": "Waits"
           },
+          "budget": {
+            "$ref": "#/components/schemas/TaskAgentBudgetSummary"
+          },
           "fees": {
             "$ref": "#/components/schemas/TaskAgentFeeSummary"
           },
@@ -35996,6 +36082,7 @@
           "work_items",
           "sessions",
           "waits",
+          "budget",
           "fees",
           "truncated"
         ],
@@ -36230,6 +36317,9 @@
           },
           "capabilities": {
             "$ref": "#/components/schemas/WorkItemCapabilities"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskAgentBudgetSummary"
           }
         },
         "additionalProperties": false,
@@ -36244,7 +36334,8 @@
           "blocked_reason",
           "workspace_id",
           "materialization_operation_id",
-          "capabilities"
+          "capabilities",
+          "budget"
         ],
         "title": "TaskAgentWorkItemSummary"
       },

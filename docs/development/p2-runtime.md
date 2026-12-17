@@ -2,7 +2,7 @@
 
 对应源码在 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，开发环境按 [Hub 说明](p1-hub.md) 从空库初始化。
 
-运行时目前支持单轮开发、只读审查、独立验证和返工交接，分别使用 `named-r3`、`named-review-r1` 和 `named-verify-r1` 三套工具协议。相关文档：
+运行时支持开发、只读审查、独立验证和返工交接。隔离协作任务还可以让协调 Agent 建议分工。开发、审查、验证和协调分别使用 `named-r3`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。
 
 - 早期单 Agent 端到端记录（便签项目）：[A11 记录](../acceptance/p2/p2-1-a11.md)
 - 早期单 Agent 费用与耗时数据（非 P3.4 正式对照）：[P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)
@@ -20,7 +20,13 @@
 - **推理强度与档位**：支持 7 档 `reasoning_effort`（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）和标准/自定义 `service_tier`（`auto`/`default`/`flex`/`priority`/`fast`/`ultrafast`/`scale` 等）。新建 Session 时按 **启动参数 > 单模型默认 > Provider 默认** 锁定进 `RunPolicy`，同一 Session 续接不能改配置（换配置新建 Session）。
 - **版本化修改**：改配置生成新修订，不用重启 API 或 worker；老 Session 和历史请求继续绑原修订。
 
-内部启动入口 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)` 要求来源命令已落库且调用者仍有权限；新 Session 的 `RunPolicy` 锁定配置修订、模型名、推理强度、档位和密钥版本引用（不含明文）。启动在单个短事务里写 Session、Run、`WorkflowBinding` 并经 `enqueue_in_transaction` 入队；同一 Session 同时最多一个 `queued`/`running` Run，当前 worker 的 `models` 队列并发为 1。
+内部启动入口 `AgentRuntimeApplication.start(source_command_id, RuntimeStartRequest)` 要求来源命令已落库且调用者仍有权限。新 Session 的 `RunPolicy` 锁定配置修订、模型名、推理强度、档位和密钥版本引用。启动在同一个短事务里写 Session、Run、`WorkflowBinding` 并经 `enqueue_in_transaction` 入队。同一 Session 同时最多一个 `queued` 或 `running` Run。
+
+### 隔离任务中试用双开发会话
+
+1. 新任务尚未开始写代码时，在“Agent 推进”里选择“请协调 Agent 建议分工”。这会以 `role=coordinator` 启动一轮只读会话，不创建工作区。它能看起始代码、任务进度、依赖和返工记录，不能批准或修改文件。
+2. 核对并按需修改建议中的接口、目标、文件、依赖和单项预算，再保存分工。也可以[手工分工](../acceptance/p3/p02.md)。分工保存后分别选择两个开发项启动，每次使用最新任务版本。重复发送同一次启动命令要沿用原 `Idempotency-Key`。
+3. Worker 默认每次执行一个模型工作流。只在隔离库启动 Worker 时添加 `--experimental-parallel-models`，可把 `models` 队列的本机和全局并发调到 2。工程队列仍一次执行一项。在集成等待期间可另请协调 Agent 检查返工依据。实际执行记录见 [P03](../acceptance/p3/p03.md)。
 
 ### Task 页面与 HTTP 入口
 
@@ -67,7 +73,8 @@
 **预算与计费规则**：
 - `free` 模型不扣 Task 预算。
 - `custom` / `official_snapshot` 要求计价币种和 Task 预算币种一致（`USD`/`CNY`），按实测 usage、上下文档位和 `service_tier_multipliers` 算费，累计花费达到或超过 Task 总预算后停发新请求。
-- `unpriced` 或未收录档位的费用保持 `unknown`（`null`），只记请求次数，待独立账单核对。不再在单次请求前卡预留上限。
+- 协调和已分工工作项要能计算预留费用。缺单价或档位时，启动返回 `model_pricing_unavailable`。每次发请求前，按请求字节数加 8192、输出上限和费率计算预留，检查任务、工作项和本轮剩余额度。单人任务使用 `unpriced` 模型时仍只记次数，费用待核。
+- `agent-summary` 中的 `budget` 覆盖整项历史，各工作项也有自己的 `budget`。协调费用只计入任务。未返回用量时保留该次预留，返回用量后按计算费用和同币种账单的较大值扣减。预算不足会停止新请求，已有工作区和历史仍可查看。
 
 ## 工程上下文加载
 

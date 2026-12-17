@@ -7,7 +7,7 @@ from pydantic import Field, JsonValue, field_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p0.task_control_contracts import TaskState
-from packages.contracts.p1.task_requests import PublicGoal, StartTaskRequest
+from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal, StartTaskRequest
 from packages.contracts.p1.task_results import WorkItemState
 
 from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
@@ -15,12 +15,13 @@ from .model_usage import SafeIdentifier
 from .tool_protocol import AgentToolProtocolRevision
 from .verification_agent import VerificationSetup
 from .work_item_capabilities import WorkItemCapabilities
+from .work_plan import WorkPlan
 
 
 TaskAgentAmount = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,12})?$", max_length=29),
 ]
-# Aggregate amounts at storage precision across the listed Runs.
+# Aggregate amounts at storage precision across Runs.
 TaskAgentTotalAmount = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]{0,18})(\.[0-9]{1,12})?$", max_length=32),
 ]
@@ -28,6 +29,7 @@ TaskAgentTotalAmount = Annotated[
 
 class StartTaskAgentRequest(StartTaskRequest):
     work_item_id: Identifier
+    role: Literal["developer", "coordinator"] = "developer"
     session_id: Identifier | None = None
     expected_session_version: Revision = 0
     model_config_id: SafeIdentifier | None = None
@@ -162,6 +164,17 @@ class TaskAgentDiff(Contract):
     truncated: bool
 
 
+class TaskAgentBudgetSummary(Contract):
+    """All requests in this scope, including reservations and deleted sessions."""
+
+    currency: BudgetCurrency
+    budget_limit: BudgetAmount | None = Field(description="Null for a WorkItem sharing the Task ceiling.")
+    effective_budget_cost: TaskAgentTotalAmount
+    remaining_budget: TaskAgentAmount = Field(description="Available now, capped by the Task balance.")
+    unknown_request_count: int = Field(strict=True, ge=0)
+    unknown_reserved_cost: TaskAgentTotalAmount
+
+
 class TaskAgentWorkItemSummary(Contract):
     work_item_id: Identifier
     revision: Revision
@@ -175,6 +188,7 @@ class TaskAgentWorkItemSummary(Contract):
         description="Original preparation operation only after its verified file receipt has been registered.",
     )
     capabilities: WorkItemCapabilities
+    budget: TaskAgentBudgetSummary
 
 
 class TaskAgentPolicySummary(Contract):
@@ -262,6 +276,7 @@ class TaskAgentSummary(Contract):
     work_items: tuple[TaskAgentWorkItemSummary, ...] = Field(max_length=32)
     sessions: tuple[TaskAgentSessionSummary, ...] = Field(max_length=8)
     waits: tuple[TaskAgentWait, ...] = Field(max_length=8)
+    budget: TaskAgentBudgetSummary
     fees: TaskAgentFeeSummary
     truncated: bool
 
@@ -303,6 +318,7 @@ class TaskAgentHandoffSummary(Contract):
     """Bounded, redacted projection of the Run's structured handoff for human review."""
 
     reason: Identifier
+    plan: WorkPlan | None = None
     summary: Annotated[str, Field(min_length=1, max_length=2048)]
     next_action: Annotated[str, Field(min_length=1, max_length=1024)]
     candidate_operation_id: Identifier | None = None

@@ -177,14 +177,20 @@ export function AgentWaitCard({
   nav: AppNavigation;
 }) {
   const preparingFiles = wait.operation_id.startsWith("workspace-materialize-");
+  const waitingForBuild = wait.state === "waiting" && wait.operation_id.startsWith("build-operation-");
   return (
     <div className="ch-blocker-card">
       <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <strong style={{ fontSize: 13 }}>{preparingFiles ? "等待准备工作区代码" : "等待外部操作完成"}</strong>
+          <strong style={{ fontSize: 13 }}>
+            {preparingFiles ? "等待准备工作区代码" : waitingForBuild ? "等待构建结果" : "等待外部操作完成"}
+          </strong>
           <StatusBadge value={wait.state} />
           {wait.required_for_completion && <span className="ch-code-tag">完成任务必需</span>}
         </div>
+        {waitingForBuild && (
+          <span className="ch-muted">工程队列一次只处理一项操作，忙时需要排队。点击构建操作 ID 查看进度。</span>
+        )}
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <IdChip value={wait.wait_condition_id} label="等待" />
           <IdChip value={wait.from_run_id} label="来源 Run" />
@@ -195,7 +201,7 @@ export function AgentWaitCard({
       <div style={{ flexShrink: 0 }}>
         <IdChip
           value={wait.operation_id}
-          label={preparingFiles ? "准备操作" : "操作 ID"}
+          label={preparingFiles ? "准备操作" : waitingForBuild ? "构建操作" : "操作 ID"}
           onClick={() => nav.openOperation(buildOperationJump(wait.operation_id, { taskId, workspaceId }))}
           jumpTitle="前往操作状态查询核对该等待操作"
         />

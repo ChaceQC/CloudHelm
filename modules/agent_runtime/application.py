@@ -19,7 +19,7 @@ from modules.collaboration.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
 from modules.sync.events import append_event
-from modules.tool_gateway.gateway import ToolGateway
+from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import workspaces
 from pydantic_ai.tools import DeferredToolResults
@@ -28,7 +28,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
@@ -42,7 +42,7 @@ from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
 from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
 from .compose_tools import WorkspaceInspectGateway
-from .context import assemble_context, read_context_spec_in_uow
+from .context import assemble_context, read_context_spec_in_uow, safe_context_value
 from .development import DevelopmentLoop, resolve_candidate_handoff_in_uow
 from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
 from .source_context import safe_context_text
@@ -106,6 +106,8 @@ class AgentRuntimeApplication:
             raise TaskBoundaryError("agent_model_output_limit_exceeded")
 
     def _require_named_tools(self, protocol):
+        if protocol == NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION:
+            return
         if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
             if self.workspace_reader is None:
                 raise TaskBoundaryError("agent_workspace_reader_unavailable")
@@ -222,9 +224,19 @@ class AgentRuntimeApplication:
             # Keep the tool results and refresh the assignment without resending the full source context.
             prompt = json.dumps(work_item, ensure_ascii=False) if work_item["assignment"] is not None else None
 
+        coordinator_read = False
+
         async def task_read(arguments, tool_call_id):
+            nonlocal coordinator_read
             with UnitOfWork(self.engine) as uow:
                 task = read_task(uow.connection, request.runtime_input.task_id)
+                if request.policy.role == "coordinator":
+                    from .coordinator import read_work_plan
+
+                    if coordinator_read:
+                        raise GatewayFailure("agent_no_progress")
+                    coordinator_read = True
+                    return safe_context_value(read_work_plan(uow.connection, task))
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"],
                     workspaces.c.work_item_id == request.context.work_item_id))
@@ -404,9 +416,19 @@ class AgentRuntimeApplication:
                 )
         if len(raw) > HISTORY_HARD_LIMIT_BYTES:
             return self._finish(run_id, None, "agent_history_limit")
-        handoff = (review_handoff(output.review, output.stop_reason) if reviewer else
-                   verification_handoff(output.verification, output.stop_reason) if verifier else
-                   loop.handoff(output.handoff, output.stop_reason))
+        if request.policy.role == "coordinator":
+            handoff = None
+            if output.coordination is not None:
+                handoff = safe_context_value(output.coordination.model_dump(mode="json", exclude_none=True))
+                handoff["reason"] = "agent_" + handoff["reason"]
+                if len(json.dumps(handoff, ensure_ascii=False).encode("utf-8")) > 12000:
+                    failure, handoff = "work_plan_too_large", None
+            elif not failure:
+                failure = output.stop_reason or "agent_coordinator_output_missing"
+        else:
+            handoff = (review_handoff(output.review, output.stop_reason) if reviewer else
+                       verification_handoff(output.verification, output.stop_reason) if verifier else
+                       loop.handoff(output.handoff, output.stop_reason))
         deferred = output.deferred
         pending = tuple((call.tool_call_id, deferred.metadata[call.tool_call_id]["operation_id"])
                         for call in deferred.calls) if deferred else ()
@@ -441,7 +463,7 @@ class AgentRuntimeApplication:
                 and task["cancel_requested_at"] is None and task["input_status"] == "valid"
                 and task["control_revision"] == request.runtime_input.expected_task_control_revision
                 and task["input_validity_revision"] == request.runtime_input.expected_input_validity_revision)
-            if current and request.context.verification is None and request.context.review is None:
+            if current and request.policy.role == "developer":
                 from modules.workspaces.handoff_gates import active_handoff
 
                 workspace_id = uow.connection.scalar(select(workspaces.c.workspace_id).where(
@@ -470,7 +492,7 @@ class AgentRuntimeApplication:
                 }
             elif not current and handoff is not None:
                 handoff = {**handoff, "reason": "agent_result_requires_review"}
-            if current and handoff is not None:
+            if current and handoff is not None and request.policy.role != "coordinator":
                 try:
                     with uow.connection.begin_nested():
                         resolve_candidate_handoff_in_uow(uow, run, request, handoff)
@@ -493,6 +515,7 @@ class AgentRuntimeApplication:
             paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
+                "agent_plan_ready", "agent_rework_suggested",
                 "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded"}
             state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(

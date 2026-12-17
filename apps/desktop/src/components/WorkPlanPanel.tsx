@@ -1,25 +1,29 @@
 import { useState } from "react";
-import type { AgentSummary } from "../agent-contract.generated";
-import type { Task, WorkAssignment } from "../types";
+import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
+import type { Task, WorkAssignment, WorkItem } from "../types";
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, ErrorNotice, IdChip, KeyValueGrid, StatusBadge } from "./Primitives";
 
-const developers = ["frontend", "backend"] as const;
 const labels: Record<string, string> = { frontend: "前端", backend: "后端", integration: "集成" };
 const roleName = (key: string) => labels[key] ?? key;
 
-type Plan = {
-  contract: string;
-  developers: { key: typeof developers[number]; goal: string; deliverable: string; writable_paths: string[] }[];
-};
-
+type Plan = NonNullable<NonNullable<AgentRunDetail["handoff"]>["plan"]>;
 type Transfer = { from_key: string; to_key: string; path: string };
 type FormProps<T> = { disabledReason?: string; onSave: (value: T) => Promise<CommandOutcome> };
+const manualDevelopers: Plan["developers"] = ["frontend", "backend"].map(key => ({
+  key, goal: "", deliverable: "", writable_paths: [],
+}));
 
-function WorkPlanForm({ disabledReason, onSave }: FormProps<Plan>) {
-  const [paths, setPaths] = useState({ frontend: "", backend: "" });
+function WorkPlanForm({ suggestion, currency, disabledReason, onSave }: FormProps<Plan> & {
+  suggestion?: Plan; currency: string;
+}) {
+  const developers = suggestion?.developers ?? manualDevelopers;
+  const [paths, setPaths] = useState<Record<string, string>>(() => Object.fromEntries(
+    developers.map(item => [item.key, item.writable_paths.join("\n")]),
+  ));
+  const [edited, setEdited] = useState(false);
   const [error, setError] = useState("");
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -28,47 +32,65 @@ function WorkPlanForm({ disabledReason, onSave }: FormProps<Plan>) {
     const fields = new FormData(event.currentTarget);
     const read = (name: string) => String(fields.get(name)).trim();
     const contract = read("contract");
-    const items = developers.map(key => ({
+    const items = developers.map(({ key }) => ({
       key, goal: read(`${key}-goal`), deliverable: read(`${key}-deliverable`),
       writable_paths: paths[key].split("\n").map(path => path.trim()).filter(Boolean),
+      ...(suggestion && {
+        depends_on: read(`${key}-dependencies`).split(/[,，\s]+/).filter(Boolean),
+        budget_limit: read(`${key}-budget`) || null,
+      }),
     }));
     if (!contract || items.some(item => !item.goal || !item.deliverable || !item.writable_paths.length)) {
-      setError("请填写接口约定，并为前后端分别填写目标、交付物和可写文件。");
+      setError("请填写接口约定，并为每个工作项填写目标、交付物和可写文件。");
       return;
     }
     setError("");
-    const result = await onSave({ contract, developers: items });
+    const result = await onSave(suggestion && !edited ? suggestion : { contract, developers: items });
     if (result.error) setError(result.error);
   };
 
   return (
-    <form className="ch-disclosure-body ch-form-stack" onSubmit={submit}>
-      <span className="ch-muted">确认后，前后端共用这份接口约定。原工作项改为集成，等待双方交付代码。</span>
+    <form className="ch-disclosure-body ch-form-stack" onSubmit={submit} onChange={() => setEdited(true)}>
+      <span className="ch-muted">确认后，各工作项共用这份接口约定。原工作项改为集成，等待各方交付代码。</span>
       <label className="ch-field">
         <span className="ch-field-label">接口约定</span>
-        <textarea className="ch-textarea" name="contract" rows={3} required
+        <textarea className="ch-textarea" name="contract" rows={3} required defaultValue={suggestion?.contract}
           placeholder="写清请求方式、路径、参数和返回值，以及参数为空时如何处理。" />
       </label>
       <div className="ch-section-head">
         <span className="ch-field-hint">可写文件请填相对仓库根目录的路径，每行一个文件。同一文件只能交给一方。</span>
-        <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
+        {!suggestion && <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
           disabledReason="先清空两边的文件列表，再填入示例"
           onClick={() => setPaths({
             frontend: "frontend/src/api.ts\nfrontend/src/App.tsx",
             backend: "backend/app/routes.py\nbackend/openapi.json",
-          })}>填入便签示例路径</ActionButton>
+          })}>填入便签示例路径</ActionButton>}
       </div>
       <div className="ch-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}>
-        {developers.map(key => (
+        {developers.map(({ key, goal, deliverable, depends_on, budget_limit }) => (
           <div className="ch-card" key={key}>
+            {suggestion && <strong className="ch-mono">{key}</strong>}
             <label className="ch-field">
               <span className="ch-field-label">{roleName(key)}目标</span>
-              <textarea className="ch-textarea" name={`${key}-goal`} rows={2} maxLength={4096} required />
+              <textarea className="ch-textarea" name={`${key}-goal`} rows={2} maxLength={4096} required defaultValue={goal} />
             </label>
             <label className="ch-field">
               <span className="ch-field-label">{roleName(key)}交付物</span>
-              <input className="ch-input" name={`${key}-deliverable`} required />
+              <textarea className="ch-textarea" name={`${key}-deliverable`} rows={2} required defaultValue={deliverable} />
             </label>
+            {suggestion && (
+              <>
+                <label className="ch-field">
+                  <span className="ch-field-label">依赖的工作项（多个标识用逗号分隔）</span>
+                  <input className="ch-input" name={`${key}-dependencies`} placeholder="无" defaultValue={depends_on?.join(", ")} />
+                </label>
+                <label className="ch-field">
+                  <span className="ch-field-label">预算上限（{currency}）</span>
+                  <input className="ch-input" name={`${key}-budget`} inputMode="decimal" placeholder="沿用任务预算"
+                    defaultValue={budget_limit ?? ""} />
+                </label>
+              </>
+            )}
             <label className="ch-field">
               <span className="ch-field-label">{roleName(key)}可写文件</span>
               <textarea className="ch-textarea ch-input-mono" name={`${key}-paths`} rows={3} required spellCheck={false}
@@ -80,7 +102,7 @@ function WorkPlanForm({ disabledReason, onSave }: FormProps<Plan>) {
       {error && <ErrorNotice code={error} prefix="提交分工" />}
       <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
         <ActionButton type="submit" variant="primary" disabled={!!disabledReason} disabledReason={disabledReason}>
-          确认接口并保存分工
+          {suggestion && !edited ? "确认建议并保存分工" : "确认接口并保存分工"}
         </ActionButton>
       </div>
     </form>
@@ -139,9 +161,57 @@ function FileTransfer({ assignment, targets, disabledReason, onSave }: FormProps
   );
 }
 
-export function WorkPlanPanel({ task, agent, onTransfer, ...form }: FormProps<Plan> & {
-  task: Task; agent?: AgentSummary; onTransfer: FormProps<Transfer>["onSave"];
+type CoordinatorProps = {
+  run?: AgentSummary["sessions"][number]["runs"][number];
+  result: { value?: AgentRunDetail; loading: boolean; error?: string } | null;
+  disabledReason?: string;
+  onStart: (workItemId: string) => Promise<CommandOutcome>;
+};
+
+function Coordinator({ item, run, result, disabledReason, onStart }: CoordinatorProps & { item: WorkItem }) {
+  const [error, setError] = useState("");
+  const handoff = result?.value?.handoff;
+  const reason = disabledReason ?? (item.assignment && item.state !== "blocked"
+    ? "仅在集成工作项等待开发交付时才能请求返工建议" : undefined);
+  return (
+    <div className="ch-card" style={{ overflowWrap: "anywhere" }}>
+      <div className="ch-btn-group">
+        <ActionButton disabled={!!reason} disabledReason={reason} onClick={async () => {
+          setError("");
+          const outcome = await onStart(item.work_item_id);
+          if (outcome.error) setError(outcome.error);
+        }}>
+          {item.assignment ? "请协调 Agent 查看进度并提出返工建议" : "请协调 Agent 建议分工"}
+        </ActionButton>
+        <span className="ch-muted">使用项目默认模型，每次只运行一轮。</span>
+      </div>
+      {error && <ErrorNotice code={error} prefix="启动协调 Agent" />}
+      {run?.state === "queued" && <span role="status">协调 Agent 正在排队…</span>}
+      {run?.state === "running" && <span role="status">协调 Agent 正在整理建议…</span>}
+      {(run?.state === "failed" || run?.state === "interrupted") && (
+        <div className="ch-btn-group">
+          <StatusBadge value={run.state} />
+          {run.reason_code && <ErrorNotice code={run.reason_code} prefix="协调 Agent" />}
+        </div>
+      )}
+      {result?.loading && <span role="status">正在读取协调建议…</span>}
+      {result?.error && <ErrorNotice code={result.error} prefix="读取协调建议" />}
+      {result?.value && !handoff && <span>{run?.handoff_summary ?? "本轮未返回协调建议，可展开运行详情查看原因。"}</span>}
+      {handoff && !(item.assignment && handoff.plan) && (
+        <div style={{ whiteSpace: "pre-wrap" }}>
+          <strong>{handoff.reason === "agent_human_decision_required" ? "需要你决定" : "协调 Agent 的建议"}</strong>
+          <div>{handoff.summary}</div>
+          <div>{handoff.next_action}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function WorkPlanPanel({ task, agent, coordinator, onTransfer, ...form }: FormProps<Plan> & {
+  task: Task; agent?: AgentSummary; coordinator: CoordinatorProps; onTransfer: FormProps<Transfer>["onSave"];
 }) {
+  const currency = task.declaration.budget.currency;
   const plan = task.work_items.reduce<WorkAssignment | null>((latest, item) =>
     item.assignment && (!latest || item.assignment.plan_revision > latest.plan_revision)
       ? item.assignment : latest, null);
@@ -149,22 +219,35 @@ export function WorkPlanPanel({ task, agent, onTransfer, ...form }: FormProps<Pl
     const [item] = task.work_items;
     if (task.state !== "active" || task.ordinary_progress_closed || task.cancellation
       || task.work_items.length !== 1 || !["pending", "ready"].includes(item.state) || item.owner_session_id
-      || !agent || agent.sessions.length || !agent.work_items.some(work => work.work_item_id === item.work_item_id
+      || !agent || agent.sessions.some(session => session.policy?.role !== "coordinator")
+      || !agent.work_items.some(work => work.work_item_id === item.work_item_id
         && !work.workspace_id && !work.owner_session_id)) return null;
+    const suggestion = coordinator.result?.value?.handoff?.plan;
     return (
-      <details className="ch-disclosure">
-        <summary><span>手动分工 · 前端与后端</span><span className="ch-muted">单人开发可直接启动新 Session</span><IconChevronDown size={14} /></summary>
-        <WorkPlanForm {...form} />
-      </details>
+      <>
+        <Coordinator item={item} {...coordinator} />
+        {suggestion && (
+          <details className="ch-disclosure" key={coordinator.run?.run_id} open>
+            <summary><span>分工建议 · 确认前可调整</span><IconChevronDown size={14} /></summary>
+            <WorkPlanForm {...form} currency={currency} suggestion={suggestion} />
+          </details>
+        )}
+        <details className="ch-disclosure">
+          <summary><span>手动分工 · 前端与后端</span><span className="ch-muted">单人开发可直接启动新 Session</span><IconChevronDown size={14} /></summary>
+          <WorkPlanForm {...form} currency={currency} />
+        </details>
+      </>
     );
   }
 
+  const integration = task.work_items.find(item => item.assignment?.key === "integration");
   const developerKeys = task.work_items.flatMap(({ assignment }) =>
     assignment && assignment.key !== "integration" ? [assignment.key] : []);
   return (
     <details className="ch-disclosure" open>
       <summary><span>任务分工 v{plan.plan_revision} · 接口约定 v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
       <div className="ch-disclosure-body ch-form-stack">
+        {agent && integration && <Coordinator item={integration} {...coordinator} />}
         <div className="ch-btn-group">
           <IdChip label="起始提交" value={plan.base_commit} />
           <IdChip label="确认人" value={plan.confirmed_by} />
@@ -193,6 +276,7 @@ export function WorkPlanPanel({ task, agent, onTransfer, ...form }: FormProps<Pl
               <KeyValueGrid items={[
                 { label: "目标", value: item.goal },
                 { label: "交付物", value: assignment.deliverable },
+                { label: "预算上限", value: assignment.budget_limit ? `${assignment.budget_limit} ${currency}` : "沿用任务预算" },
                 { label: "候选版本", value: item.submitted_candidate_id
                   ? <IdChip label="候选" value={item.submitted_candidate_id} /> : "尚未提交" },
                 { label: "可写文件", value: assignment.writable_paths.length

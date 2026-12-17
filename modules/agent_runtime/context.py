@@ -26,6 +26,7 @@ from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.tool_protocol import NAMED_TOOL_PROTOCOLS
 from packages.contracts.p2.verification_agent import CandidateListDirectory
 from packages.contracts.p2.work_item_run import WorkItemRunHandoff
+from .coordinator import COORDINATOR_INSTRUCTIONS, read_coordinator_source, read_work_plan
 from .source_context import safe_context_text
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ class ContextReadSpec:
     verification: VerificationContextSpec | None
     review: dict | None
     rework: list[dict] | None
+    work_plan: dict | None
 
 
 def _workspace_binding(connection, task_id, work_item_id):
@@ -147,7 +149,7 @@ def read_context_spec_in_uow(uow, task, run, request):
     if item["revision"] != context.work_item_revision:
         raise TaskBoundaryError("agent_work_item_not_current")
     work_item = context.work_item_spec
-    workspace = handoff = source = candidate = build_inputs = verification = review = rework = None
+    workspace = handoff = source = candidate = build_inputs = verification = review = rework = work_plan = None
     if context.verification is not None or context.review is not None:
         actor = actor_for_command(uow, run["source_command_id"])
         if context.verification is not None:
@@ -161,8 +163,11 @@ def read_context_spec_in_uow(uow, task, run, request):
         build_inputs = build.fixed_inputs
         candidate = read_current_candidate_spec(connection, task, build_inputs)
     else:
-        workspace = _workspace_binding(connection, task_id, context.work_item_id)
-        handoff = read_returned_handoff_spec(connection, workspace) if workspace is not None else None
+        if request.policy.role == "coordinator":
+            work_plan = read_work_plan(connection, task)
+        else:
+            workspace = _workspace_binding(connection, task_id, context.work_item_id)
+            handoff = read_returned_handoff_spec(connection, workspace) if workspace is not None else None
         if work_item is not None and (work_item.workspace, work_item.handoff) != (workspace, handoff):
             raise TaskBoundaryError("agent_work_item_spec_not_current")
         row = connection.execute(select(project_git_sources.c.source_json, project_git_sources.c.source_digest).where(
@@ -180,9 +185,10 @@ def read_context_spec_in_uow(uow, task, run, request):
             "issue_id", "source_kind", "source_id", "candidate_id", "candidate_commit", "evidence_refs",
             "title", "reason", "severity", "path", "line", "check_ids", "previous_issue_ids", "state")}
             for issue in unresolved_rework(connection, task, work_item_id=context.work_item_id)]
-    return ContextReadSpec(request, read_declaration(connection, task).goal,
+    task_goal = work_plan["goal"] if work_plan is not None else read_declaration(connection, task).goal
+    return ContextReadSpec(request, task_goal,
         work_item.goal if work_item is not None else item["goal"], item["state"], requirement, acceptance,
-        method, documents, workspace, handoff, source, candidate, build_inputs, verification, review, rework)
+        method, documents, workspace, handoff, source, candidate, build_inputs, verification, review, rework, work_plan)
 
 
 def check_context_binding_in_uow(uow, task, run, spec: ContextReadSpec):
@@ -197,7 +203,7 @@ def check_context_binding_in_uow(uow, task, run, spec: ContextReadSpec):
             work_items.c.task_id == task["task_id"], work_items.c.work_item_id == context.work_item_id))
         if revision != context.work_item_revision:
             raise TaskBoundaryError("agent_work_item_not_current")
-        if spec.source is not None and _workspace_binding(
+        if spec.request.policy.role == "developer" and _workspace_binding(
                 uow.connection, task["task_id"], context.work_item_id) != spec.workspace:
             raise TaskBoundaryError("agent_work_item_spec_not_current")
 
@@ -244,7 +250,10 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     # Native SDK tool declarations carry full JSON schemas; keep prompt compact within 64 KiB.
     payload["tools"] = [{"name": tool.model_name, "action": tool.action, "read_only": tool.read_only}
                         for tool in named_tools]
-    payload["operation_protocol"] = "Submit returns accepted only. Await when needed; batch only read_only tools (max 8)."
+    if spec.work_plan is not None:
+        payload["work_plan"] = spec.work_plan
+    else:
+        payload["operation_protocol"] = "Submit returns accepted only. Await when needed; batch only read_only tools (max 8)."
     if verifier:
         from .verification import render_verification_context
 
@@ -259,7 +268,10 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     else:
         if source_loader is None:
             raise TaskBoundaryError("agent_context_source_loader_unavailable")
-        payload["source"] = source_loader(spec.source, context.baseline_commit, context.source_reads)
+        if spec.work_plan is not None:
+            payload["source"] = read_coordinator_source(source_loader, spec.source, context)
+        else:
+            payload["source"] = source_loader(spec.source, context.baseline_commit, context.source_reads)
     if spec.handoff is not None:
         if handoff_loader is None:
             raise TaskBoundaryError("agent_context_handoff_loader_unavailable")
@@ -275,7 +287,8 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
             "message": context.human_message,
         }
     role_instructions = (VERIFICATION_INSTRUCTIONS if verifier else
-                         REVIEW_INSTRUCTIONS if reviewer else NAMED_FULL_INSTRUCTIONS)
+                         REVIEW_INSTRUCTIONS if reviewer else
+                         COORDINATOR_INSTRUCTIONS if spec.work_plan is not None else NAMED_FULL_INSTRUCTIONS)
     instructions = (COMMON_INSTRUCTIONS + "\n" + request.policy.role + "/" +
                     request.policy.instruction_revision.removeprefix("agent-") + ". " + role_instructions)
     # Filter free text before it can enter model messages or persisted SDK history.

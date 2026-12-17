@@ -110,6 +110,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const canQuery = !!generation && canRead;
   const summary = useAgentQuery<AgentSummary>(scope, hub.query);
   const detail = useAgentQuery<AgentRunDetail>(scope, hub.query);
+  const coordination = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const diff = useAgentQuery<AgentDiff>(scope, hub.query);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">("sessions");
@@ -127,6 +128,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const runRoute = `${route}/agent-runs`;
   const lastSeenEvent = useRef(hub.events[0]?.cursor ?? 0);
   const currentAgent = summary.current?.value;
+  const coordinatorRun = currentAgent?.sessions
+    .flatMap(session => session.policy?.role === "coordinator" ? session.runs : [])
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const coordinatorRoute = coordinatorRun?.state === "succeeded"
+    ? `${runRoute}/${encodeURIComponent(coordinatorRun.run_id)}` : undefined;
+  const coordinating = coordinatorRun?.state === "queued" || coordinatorRun?.state === "running";
   const currentDiff = diff.current?.value;
   const currency = task.declaration.budget.currency;
   const version = {
@@ -135,28 +142,29 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     expected_input_validity_revision: task.input_validity_revision,
   };
 
-  const canAdvance = hub.can("task.command") && hub.can("workspace.write")
-    && (currency === "USD" || currency === "CNY")
-    && task.state === "active" && task.input_status === "valid"
-    && !task.ordinary_progress_closed && !task.cancellation && !!currentAgent;
-  const launchItems = currentAgent?.work_items.filter(item => {
-    const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
-    return work && work.assignment?.key !== "integration" && !work.waiting_for.length
-      && work.blocked_reason !== "work_item_dependencies_pending" && item.blocked_reason !== "work_item_dependencies_pending";
-  }) ?? [];
-  const canLaunch = canAdvance && launchItems.length > 0;
-
-  const advanceDisabledReason = hub.whyCannot("task.command")
-    ?? hub.whyCannot("workspace.write")
+  const coordinateDisabledReason = hub.whyCannot("task.command")
     ?? (currency !== "USD" && currency !== "CNY" ? `当前不支持 ${currency} 预算币种的 Task`
       : task.state !== "active" ? `当前任务为「${statusInfo(task.state).label}」，需处于进行中状态`
         : task.input_status !== "valid" ? `当前输入状态为「${statusInfo(task.input_status).label}」，需确认有效后继续`
           : task.ordinary_progress_closed || task.cancellation ? "当前任务已关闭普通推进或已请求取消"
             : !currentAgent ? "正在加载 Agent 状态" : undefined);
+  const advanceDisabledReason = coordinateDisabledReason ?? hub.whyCannot("workspace.write");
+  const canAdvance = !advanceDisabledReason;
+  const launchItems = currentAgent?.work_items.filter(item => {
+    const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
+    return work && work.assignment?.key !== "integration" && !work.waiting_for.length
+      && !(coordinating && coordinatorRun.work_item_id === item.work_item_id)
+      && work.blocked_reason !== "work_item_dependencies_pending" && item.blocked_reason !== "work_item_dependencies_pending";
+  }) ?? [];
+  const canLaunch = canAdvance && launchItems.length > 0;
 
   useEffect(() => {
     if (canQuery) summary.load(summaryRoute);
   }, [scope, canQuery, task.version, task.control_revision, task.input_validity_revision]);
+
+  useEffect(() => {
+    if (canQuery && coordinatorRoute) coordination.load(coordinatorRoute);
+  }, [scope, canQuery, coordinatorRoute]);
 
   useEffect(() => {
     if (!canLaunch) setLaunchOpen(false);
@@ -302,7 +310,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <ActionButton
               variant={resumableSession ? "default" : "primary"}
               disabled={!canLaunch}
-              disabledReason={advanceDisabledReason ?? "当前没有可启动的开发工作项，请查看分工中的依赖"}
+              disabledReason={advanceDisabledReason ?? (coordinating && task.work_items.length === 1
+                ? "请等待协调 Agent 完成本轮分工建议" : "当前没有可启动的开发工作项，请查看分工中的依赖")}
               onClick={() => setLaunchOpen(true)}
             >
               <IconPlus size={13} />
@@ -318,6 +327,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
               onClick={() => {
                 summary.load(summaryRoute);
                 if (detail.current?.route) detail.load(detail.current.route);
+                if (coordinatorRoute) coordination.load(coordinatorRoute);
               }}
             >
               <IconRefresh size={13} />
@@ -377,7 +387,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       {/* Notices */}
       {!canRead && <Callout tone="warn">当前会话缺少 `operation.query` 或 `resource.read` 权限，不能读取 Agent 状态。</Callout>}
       {canRead && !snapshot?.available_actions.includes("workspace.write") && (
-        <Callout tone="info">当前为只读模式；启动或继续开发需要项目工作区写入权限 (`workspace.write`)。</Callout>
+        <Callout tone="info">保存分工、启动或继续开发需要项目工作区写入权限 (`workspace.write`)。</Callout>
       )}
       {currency !== "USD" && currency !== "CNY" && (
         <Callout tone="warn">当前模型与计费仅支持 USD/CNY 预算的 Task，当前任务币种为 {currency}。</Callout>
@@ -406,6 +416,16 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           key={taskId}
           task={task}
           agent={currentAgent}
+          coordinator={{
+            run: coordinatorRun,
+            result: coordination.current?.route === coordinatorRoute ? coordination.current : null,
+            disabledReason: coordinating ? "请等待协调 Agent 完成本轮建议" : coordinateDisabledReason,
+            onStart: async workItemId => {
+              const outcome = await hub.command(runRoute, { ...version, work_item_id: workItemId, role: "coordinator" });
+              if (outcome.ok) summary.load(summaryRoute);
+              return outcome;
+            },
+          }}
           disabledReason={advanceDisabledReason}
           onSave={plan => hub.command(`${route}/work-plan`, { ...version, plan })}
           onTransfer={transfer => hub.command(`${route}/work-plan/transfer`, { ...version, ...transfer })}
@@ -494,7 +514,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                       </div>
 
                       <div className="ch-btn-group">
-                        {workItemId && (
+                        {workItemId && policy?.role !== "coordinator" && (
                           <>
                             {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
                               <ActionButton
@@ -730,7 +750,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                                 {detail.current?.error && <ErrorNotice code={detail.current.error} prefix="Run 详情查询失败" />}
                                 {detail.current?.value && (
                                   <>
-                                    <RunProgress run={detail.current.value} />
+                                    {policy?.role !== "coordinator" && <RunProgress run={detail.current.value} />}
                                     <AgentRunDetailView run={detail.current.value} currency={currency} nav={nav} hub={hub} task={task} />
                                   </>
                                 )}

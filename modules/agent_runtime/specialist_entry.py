@@ -14,7 +14,7 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_ordinary_progress, task_resource
 from modules.collaboration.records import contract_digest
-from modules.collaboration.work_item_run import read_work_item_run_inputs
+from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
@@ -274,7 +274,8 @@ def start_specialist_run(
                 session_id, version, history_key, policy, tools, binding = _specialist_session(
                     uow, task, envelope.command_id, request, role=role, protocol=protocol,
                 )
-                check_new_run_budget(uow.connection, task, declaration.budget, policy, binding=binding)
+                check_new_run_budget(uow.connection, task, declaration.budget, policy,
+                                     item=item, assignment=inputs.requirements.assignment, binding=binding)
                 update_task(context)
 
                 history = EngineeringRef(
@@ -301,6 +302,7 @@ def start_specialist_run(
                     input_set_ref=input_ref,
                     work_item_id=item["work_item_id"],
                     work_item_revision=item["revision"],
+                    work_item_spec=build_work_item_run_spec(uow.connection, item, inputs, None),
                     requirement_ref=declaration.requirement_ref,
                     acceptance_assets_ref=declaration.acceptance_assets_ref,
                     source_ref=declaration.source_ref,

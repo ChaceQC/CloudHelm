@@ -27,7 +27,9 @@ from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandInt
 from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
-from packages.contracts.p2.tool_protocol import NAMED_FULL_DEVELOPER_TOOLS, NAMED_FULL_TOOL_PROTOCOL_REVISION
+from packages.contracts.p2.tool_protocol import (
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
+)
 from .admission import check_new_run_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
 from .operation_tables import agent_operation_waits
@@ -53,7 +55,7 @@ class TaskAgentApplication:
             assert_runtime_ready(uow.connection, role="api")
             task, authorization = lock_task_access(uow, actor, task_id, "task.command")
             resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-task-agent-start-r2", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision="p2-task-agent-start-r3", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="task.command",
                 expected_resource_revision=request.expected_version)
             envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
@@ -210,7 +212,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     check_ordinary_progress(task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision)
-    item = lock_run_work_item(uow.connection, task["task_id"], request.work_item_id, starting=True)
+    item = lock_run_work_item(uow.connection, task["task_id"], request.work_item_id, starting=True, role=request.role)
     if active_work_item_run(uow.connection, task["task_id"], request.work_item_id, request.session_id) is not None:
         raise TaskBoundaryError("agent_work_item_has_active_run")
     waiting = select(agent_operation_waits.c.wait_condition_id).join(agent_runs,
@@ -220,32 +222,45 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
         agent_operation_waits.c.continuation_run_id.is_(None))
     if uow.connection.scalar(waiting.limit(1)):
         raise TaskBoundaryError("agent_operation_waiting")
-    if item["revision"] == MAX_REVISION:
-        raise TaskBoundaryError("revision_exhausted")
-    write_access = authorize_current(uow, context.actor, task_resource(task), "workspace.write")
-    session_id, version, history_key, policy, tools, binding = _session_for_run(context, request, item)
     authorize_current(uow, context.actor, task_resource(task), "operation.query")
-    permission_scopes = ("task.command", "workspace.write", "resource.read", "operation.query")
-    inputs = read_work_item_run_inputs(uow.connection, task, item)
+    inputs = read_work_item_run_inputs(uow.connection, task, item, role=request.role)
+    write_access = None
+    if request.role == "developer":
+        if item["revision"] == MAX_REVISION:
+            raise TaskBoundaryError("revision_exhausted")
+        if (inputs.requirements.assignment is not None and item["owner_session_id"] is not None
+                and request.session_id is None):
+            raise TaskBoundaryError("agent_session_work_item_mismatch")
+        write_access = authorize_current(uow, context.actor, task_resource(task), "workspace.write")
+    session_id, version, history_key, policy, tools, binding = _session_for_run(context, request, item)
     input_ref, declaration = inputs.input_set_ref, inputs.declaration
-    check_new_run_budget(uow.connection, task, declaration.budget, policy, binding=binding)
-    require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
-                                  preview_installation=preview_installation)
-    workspace = read_agent_workspace(uow.connection, task["task_id"], item["work_item_id"])
-    if workspace is None:
-        workspace_context = TaskCommandContext(uow, context.actor, task, write_access, context.envelope)
-        workspace_request = CreateWorkspaceRequest(expected_version=task["version"],
-            expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"],
-            input_set_ref=input_ref, goal=item["goal"])
-        registration = current_engineering_input(uow.connection, task, input_ref)
-        result, _ = _create(workspace_context, workspace_request, registration, work_item=item)
-        workspace = result.binding
-        context.task = workspace_context.task
-    else:
+    check_new_run_budget(uow.connection, task, declaration.budget, policy,
+                         item=item, assignment=inputs.requirements.assignment, binding=binding)
+    if write_access is None:
+        permission_scopes = ("task.command", "resource.read", "operation.query")
+        workspace = None
+        work_item_revision = item["revision"]
         update_task(context)
-    work_item_revision = item["revision"] + 1
-    uow.connection.execute(update(work_items).where(work_items.c.work_item_id == item["work_item_id"]).values(
-        revision=work_item_revision, state="running", blocked_reason=None, owner_session_id=session_id))
+    else:
+        permission_scopes = ("task.command", "workspace.write", "resource.read", "operation.query")
+        require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
+                                      preview_installation=preview_installation)
+        workspace = read_agent_workspace(uow.connection, task["task_id"], item["work_item_id"])
+        if workspace is None:
+            workspace_context = TaskCommandContext(uow, context.actor, task, write_access, context.envelope)
+            workspace_request = CreateWorkspaceRequest(expected_version=task["version"],
+                expected_control_revision=task["control_revision"],
+                expected_input_validity_revision=task["input_validity_revision"],
+                input_set_ref=input_ref, goal=item["goal"])
+            registration = current_engineering_input(uow.connection, task, input_ref)
+            result, _ = _create(workspace_context, workspace_request, registration, work_item=item)
+            workspace = result.binding
+            context.task = workspace_context.task
+        else:
+            update_task(context)
+        work_item_revision = item["revision"] + 1
+        uow.connection.execute(update(work_items).where(work_items.c.work_item_id == item["work_item_id"]).values(
+            revision=work_item_revision, state="running", blocked_reason=None, owner_session_id=session_id))
     history = EngineeringRef(kind="history", object_id=session_id, revision=str(version), digest=history_key,
                              digest_algorithm="sha256")
     run_id = "agent-run-" + context.envelope.command_id
@@ -281,7 +296,7 @@ def _session_for_run(context, request, item):
             agent_runs.c.session_id == session["session_id"]).order_by(
                 agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc()).limit(1))
         old = RuntimeStartRequest.model_validate(previous)
-        if old.context.work_item_id != request.work_item_id or old.policy.role != "developer":
+        if old.context.work_item_id != request.work_item_id or old.policy.role != request.role:
             raise TaskBoundaryError("agent_session_work_item_mismatch")
         if (request.model_config_id is not None and request.model_config_id != old.policy.model_config_id) or (
             request.model_name is not None and request.model_name != old.policy.model_name
@@ -321,6 +336,10 @@ def _session_for_run(context, request, item):
         reasoning_effort=request.reasoning_effort,
         service_tier=request.service_tier,
     )
+    if request.role == "coordinator":
+        epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
+    else:
+        epoch_id, protocol = "agent-development-r2", NAMED_FULL_TOOL_PROTOCOL_REVISION
     policy = RunPolicy(
         model_config_id=binding.config_id,
         model_config_revision=binding.config_revision,
@@ -328,9 +347,10 @@ def _session_for_run(context, request, item):
         secret_version_ref=secret_ref,
         reasoning_effort=effective_effort,
         service_tier=effective_tier,
-        epoch_id="agent-development-r2",
-        tool_protocol_revision=NAMED_FULL_TOOL_PROTOCOL_REVISION,
+        epoch_id=epoch_id,
+        role=request.role,
+        tool_protocol_revision=protocol,
         max_output_tokens=request.max_output_tokens,
     )
-    tools = tuple(tool.action for tool in NAMED_FULL_DEVELOPER_TOOLS)
+    tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol])
     return "agent-session-" + context.envelope.command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

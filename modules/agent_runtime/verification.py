@@ -59,6 +59,7 @@ def read_verification_candidate_in_uow(uow, actor, task, request):
         raise TaskBoundaryError("agent_verification_candidate_not_current")
     _, build = read_build_intent(uow.connection, candidate.build_operation_id)
     if (build.project_id != candidate.project_id or build.task_id != candidate.task_id
+            or build.fixed_inputs.candidate.binding.work_item_id != request.context.work_item_id
             or build.control_revision != candidate.control_revision
             or build.input_validity_revision != candidate.input_validity_revision
             or build.fixed_inputs.source_input_set_ref != candidate.source_input_set_ref):

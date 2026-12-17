@@ -14,6 +14,7 @@ from .review_agent import ReviewContext
 from .tool_protocol import AgentRunRole, AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS
 from .verification_agent import VerificationContext
 from .work_item_run import WorkItemRunSpec
+from .work_plan import WorkPlan
 
 
 Amount = Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=8, allow_inf_nan=False)]
@@ -133,6 +134,21 @@ class DevelopmentHandoff(Contract):
     def check_candidate(self):
         if (self.reason == "candidate_ready") != (self.candidate_operation_id is not None):
             raise ValueError("agent_handoff_candidate_required")
+        return self
+
+
+class CoordinatorHandoff(Contract):
+    """Propose a work plan only for plan_ready. Other outcomes describe a decision or rework."""
+
+    reason: Literal["plan_ready", "human_decision_required", "rework_suggested"]
+    summary: str = Field(min_length=1, max_length=2048)
+    next_action: str = Field(min_length=1, max_length=1024)
+    plan: WorkPlan | None = None
+
+    @model_validator(mode="after")
+    def check_plan(self):
+        if (self.reason == "plan_ready") != (self.plan is not None):
+            raise ValueError("coordinator_handoff_plan_required")
         return self
 
 

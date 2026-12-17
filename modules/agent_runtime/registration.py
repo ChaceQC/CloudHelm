@@ -36,12 +36,21 @@ MODEL_QUEUE = "models"
 WORKSPACE_PREPARATION_CALL = "prepare-workspace"
 
 
-def lock_run_work_item(connection, task_id, work_item_id, *, starting=False):
+def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, role="developer"):
     item = connection.execute(select(work_items).where(
         work_items.c.task_id == task_id, work_items.c.work_item_id == work_item_id,
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
+    if role == "coordinator":
+        assignment = item["run_requirements_json"].get("assignment")
+        if assignment and assignment["key"] == "integration" and item["state"] == "blocked":
+            return item
+        if (assignment or item["state"] not in {"pending", "ready"} or item["owner_session_id"]
+                or connection.scalar(select(workspaces.c.workspace_id).where(
+                    workspaces.c.task_id == task_id).limit(1))):
+            raise TaskBoundaryError("agent_coordinator_item_invalid")
+        return item
     if item["state"] not in {"ready", "running", "submitted"} and not (starting and item["state"] == "pending"):
         raise TaskBoundaryError("agent_work_item_not_current")
     return item
@@ -92,8 +101,9 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     check_ordinary_progress(task, expected_version=task["version"],
         expected_control_revision=incoming.expected_task_control_revision,
         expected_input_validity_revision=incoming.expected_input_validity_revision)
-    item = lock_run_work_item(uow.connection, incoming.task_id, request.context.work_item_id, starting=True)
-    inputs = read_work_item_run_inputs(uow.connection, task, item)
+    item = lock_run_work_item(uow.connection, incoming.task_id, request.context.work_item_id,
+                              starting=True, role=policy.role)
+    inputs = read_work_item_run_inputs(uow.connection, task, item, role=policy.role)
     _check_context(uow, task, authorization, request, item, inputs, actor=actor)
     workspace = None
     if policy.role == "developer":
@@ -104,13 +114,13 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         if item["owner_session_id"] != incoming.session_id:
             raise TaskBoundaryError("agent_session_work_item_mismatch")
         authorize_current(uow, actor, task_resource(task), "operation.query")
-    if ((policy.role == "developer" or request.context.work_item_spec is not None)
-            and request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace)):
+    if request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
-    require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
-                                  preview_installation=preview_installation)
+    if policy.role != "coordinator":
+        require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
+                                      preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, inputs.declaration.budget, policy,
-                         context_limit=request.context.budget_limit)
+                         item=item, assignment=inputs.requirements.assignment, context_limit=request.context.budget_limit)
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == incoming.session_id).with_for_update()).mappings().one_or_none()
     if session is None:
@@ -213,7 +223,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                   preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, declaration.budget, old.policy,
-                         context_limit=old.context.budget_limit)
+                         item=item, assignment=inputs.requirements.assignment, context_limit=old.context.budget_limit)
     workspace = None
     if old.policy.role == "developer":
         authorize_current(uow, actor, task_resource(task), "workspace.write")

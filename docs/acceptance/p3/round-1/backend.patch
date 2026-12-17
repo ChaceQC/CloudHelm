@@ -1,0 +1,39 @@
+--- a/backend/app/routes.py
++++ b/backend/app/routes.py
+@@ -20,2 +20,2 @@
+-@router.get("", response_model=list[NoteRead])
+-def list_notes(session: DatabaseSession) -> list[NoteRecord]:
++@router.get("", response_model=list[NoteRead], responses={422: {"model": SafeError}})
++def list_notes(session: DatabaseSession, q: str = "") -> list[NoteRecord]:
+@@ -22,0 +23,5 @@
++    if q:
++        # PostgreSQL's C collation limits case folding to ASCII.
++        statement = statement.where(
++            NoteRecord.title.collate("C").icontains(q, autoescape=True)
++        )
+--- a/backend/openapi.json
++++ b/backend/openapi.json
+@@ -14,0 +15,12 @@
++        "parameters": [
++          {
++            "name": "q",
++            "in": "query",
++            "required": false,
++            "schema": {
++              "type": "string",
++              "default": "",
++              "title": "Q"
++            }
++          }
++        ],
+@@ -25,0 +38,10 @@
++                }
++              }
++            }
++          },
++          "422": {
++            "description": "Unprocessable Entity",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SafeError"

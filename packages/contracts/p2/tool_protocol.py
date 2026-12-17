@@ -42,9 +42,10 @@ from packages.contracts.p2.workspace_tools import (
 NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r3"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
+NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r1"
 
-AgentRunRole = Literal["developer", "verifier", "reviewer"]
-AgentToolProtocolRevision = Literal["named-r3", "named-review-r1", "named-verify-r1"]
+AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator"]
+AgentToolProtocolRevision = Literal["named-r3", "named-review-r1", "named-verify-r1", "named-coordinator-r1"]
 
 
 class TaskReadRequest(Contract):
@@ -156,10 +157,16 @@ NAMED_VERIFY_TOOLS: tuple[NamedToolDeclaration, ...] = (
                          description="Query an existing verification report for this candidate and round."),
 )
 
+NAMED_COORDINATOR_TOOLS: tuple[NamedToolDeclaration, ...] = (
+    NamedToolDeclaration("task.read", "task_read", TaskReadRequest, role="coordinator", read_only=True,
+                         description="Read the current task goal and work item progress to propose assignments or rework."),
+)
+
 NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration, ...]] = {
     NAMED_FULL_TOOL_PROTOCOL_REVISION: NAMED_FULL_DEVELOPER_TOOLS,
     NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
     NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION: NAMED_COORDINATOR_TOOLS,
 }
 
 NAMED_TOOL_ACTIONS = {tool.model_name: tool.action for tools in NAMED_TOOL_PROTOCOLS.values() for tool in tools}

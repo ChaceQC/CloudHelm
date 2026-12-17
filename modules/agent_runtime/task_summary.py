@@ -8,14 +8,17 @@ from sqlalchemy import BigInteger, case, cast, func, select, true
 from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
-from modules.collaboration.tables import task_declarations, task_wait_conditions, work_items
+from modules.collaboration.facts import read_declaration
+from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.tables import workspaces
 from packages.contracts.p0.identity_contracts import canonical_decimal
+from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p2.task_agent import (
-    TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
+    TaskAgentBudgetSummary, TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
     TaskAgentSummary, TaskAgentWait, TaskAgentWorkItemSummary,
 )
+from .billing import model_request_cost, model_request_unknown
 from .billing_tables import agent_model_request_results
 from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits
@@ -127,11 +130,48 @@ def _read_sessions(
     return tuple(sessions), truncated
 
 
-def _read_fees(connection: Connection, task: Mapping[str, Any], run_ids: list[str]) -> TaskAgentFeeSummary:
-    declaration = task_declarations.c
-    currency = select(declaration.declaration_json["budget"]["currency"].astext).where(
-        declaration.project_id == task["project_id"], declaration.declaration_id == task["declaration_id"],
-    ).scalar_subquery()
+def _read_budgets(
+    connection: Connection, task_id: str, budget: TaskBudget, limits: dict[str, str | None],
+) -> tuple[TaskAgentBudgetSummary, dict[str, TaskAgentBudgetSummary]]:
+    start = agent_runs.c.start_json
+    # 协调者借用原工作项启动，费用只从任务预算扣除。
+    charges = select(
+        case((start["policy"]["role"].astext != "coordinator",
+              start["context"]["work_item_id"].astext)).label("work_item_id"),
+        model_request_cost(budget.currency).label("used"),
+        model_request_unknown().label("unknown"),
+        agent_model_requests.c.reserved_cost,
+    ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
+        agent_sessions.c.task_id == task_id,
+    ).subquery().c
+    # ROLLUP 在同一次汇总中保留整个任务的总额，只有工作项明细受列表限制。
+    totals = connection.execute(select(
+        charges.work_item_id,
+        func.coalesce(func.sum(charges.used), 0).label("used"),
+        func.count().filter(charges.unknown).label("pending"),
+        func.coalesce(func.sum(charges.reserved_cost).filter(charges.unknown), 0).label("reserved"),
+    ).group_by(func.rollup(charges.work_item_id)).having(
+        (func.grouping(charges.work_item_id) == 1) | charges.work_item_id.in_(list(limits)),
+    ))
+    by_item = {row.work_item_id: row for row in totals}
+    task_remaining = max(Decimal(0), Decimal(budget.amount) - by_item[None].used)
+
+    def summary(item_id: str | None, limit: str | None) -> TaskAgentBudgetSummary:
+        row = by_item.get(item_id)
+        used = row.used if row else Decimal(0)
+        remaining = task_remaining
+        if item_id is not None and limit is not None:
+            remaining = max(Decimal(0), min(remaining, Decimal(limit) - used))
+        return TaskAgentBudgetSummary(
+            currency=budget.currency, budget_limit=limit, effective_budget_cost=_amount(used),
+            remaining_budget=_amount(remaining), unknown_request_count=row.pending if row else 0,
+            unknown_reserved_cost=_amount(row.reserved) if row else "0",
+        )
+
+    return summary(None, budget.amount), {key: summary(key, limit) for key, limit in limits.items()}
+
+
+def _read_fees(connection: Connection, currency: str, run_ids: list[str]) -> TaskAgentFeeSummary:
     request, observation = agent_model_requests.c, agent_model_request_results.c
     requests = select(request.request_record_id, request.reserved_cost).where(request.run_id.in_(run_ids)).subquery()
     latest = select(
@@ -149,7 +189,6 @@ def _read_fees(connection: Connection, task: Mapping[str, Any], run_ids: list[st
         else_=func.greatest(latest.c.calculated_cost, billed_or_zero),
     )
     row = connection.execute(select(
-        currency.label("currency"),
         func.sum(latest.c.calculated_cost).label("known_calculated_cost"),
         func.sum(same_currency_billed).label("known_billed_cost"),
         func.count().filter(unknown).label("unknown_request_count"),
@@ -160,7 +199,7 @@ def _read_fees(connection: Connection, task: Mapping[str, Any], run_ids: list[st
     known_billed = row["known_billed_cost"]
     return TaskAgentFeeSummary(
         scope="listed_runs",
-        currency=row["currency"],
+        currency=currency,
         known_calculated_cost=_amount(known) if known is not None else None,
         known_billed_cost=_amount(known_billed) if known_billed is not None else None,
         unknown_request_count=row["unknown_request_count"],
@@ -179,6 +218,7 @@ def query_agent_summary_in_uow(
     item_rows = connection.execute(select(
         item.work_item_id, item.revision, item.state, item.required, item.goal,
         item.owner_session_id, item.blocked_reason, item.run_requirements_json,
+        item.run_requirements_json["assignment"]["budget_limit"].astext.label("budget_limit"),
         workspaces.c.workspace_id, workspaces.c.materialization_operation_id,
     ).select_from(work_items.outerjoin(workspaces)).where(item.task_id == task_id)
         .order_by(item.work_item_id).limit(_WORK_ITEM_LIMIT + 1)).mappings().all()
@@ -187,6 +227,8 @@ def query_agent_summary_in_uow(
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
         preview_installation=preview_installation, descriptors=descriptors)
     sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
+    budget, item_budgets = _read_budgets(connection, task_id, read_declaration(connection, task).budget,
+        {row["work_item_id"]: row["budget_limit"] for row in items})
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
     waits = connection.execute(select(
         wait.wait_condition_id, wait.from_run_id, wait.tool_call_id, wait.operation_id, condition.state,
@@ -203,8 +245,8 @@ def query_agent_summary_in_uow(
             work_item_id=row["work_item_id"], revision=row["revision"], state=row["state"], required=row["required"],
             goal=row["goal"], owner_session_id=row["owner_session_id"], blocked_reason=row["blocked_reason"],
             workspace_id=row["workspace_id"], materialization_operation_id=row["materialization_operation_id"],
-            capabilities=capability,
+            capabilities=capability, budget=item_budgets[row["work_item_id"]],
         ) for row, capability in zip(items, capabilities, strict=True)), sessions=sessions,
         waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]),
-        fees=_read_fees(connection, task, [run.run_id for session in sessions for run in session.runs]),
+        budget=budget, fees=_read_fees(connection, budget.currency, [run.run_id for session in sessions for run in session.runs]),
         truncated=sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)

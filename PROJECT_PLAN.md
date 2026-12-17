@@ -10,7 +10,7 @@
 
 ### P3 多 Agent 协作
 
-按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，[P02 分工与文件权限](docs/acceptance/p3/p02.md)已完成，下一步在隔离任务验证 P03 双开发会话。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
+按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，[P02 分工与文件权限](docs/acceptance/p3/p02.md)和 [P03 双开发会话](docs/acceptance/p3/p03.md)已在隔离任务验证，下一步接入 P04 消息和等待恢复。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
 
 ### 桌面演示与交付
 

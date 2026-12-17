@@ -37,7 +37,8 @@ def _local_environment() -> None:
         raise WorkerRuntimeError("external_dbos_environment_not_supported")
 
 
-def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime) -> None:
+def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime, *,
+                experimental_parallel_models: bool) -> None:
     from modules.collaboration.workflows import register_task_workflows
     from modules.delivery.workflows import register_build_workflows
     from modules.delivery.deployment_workflows import register_deployment_workflows
@@ -73,7 +74,8 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()
     for queue in WORKER_QUEUES:
-        DBOS.register_queue(queue, worker_concurrency=1, global_concurrency=1,
+        limit = 2 if queue == "models" and experimental_parallel_models else 1
+        DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)
     schedule = DBOS.get_schedule("cloudhelm-preview-maintenance-v1")
     if schedule is None:
@@ -85,7 +87,8 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         raise WorkerRuntimeError("preview_maintenance_schedule_mismatch")
 
 
-def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
+def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
+               experimental_parallel_models: bool = False) -> None:
     """Process entry only. No API imports, schema migration, lease or forced takeover."""
     if not 0 <= shutdown_grace_seconds <= 30:
         raise WorkerRuntimeError("worker_shutdown_grace_invalid")
@@ -137,7 +140,8 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
                                                engineering_registration=engineering.registry.registration,
                                                preview_installation=engineering.preview_installation)
         dbos_attempted = True
-        _start_dbos(application, system_engine, baseline.installation_id, engineering, agent_runtime)
+        _start_dbos(application, system_engine, baseline.installation_id, engineering, agent_runtime,
+                    experimental_parallel_models=experimental_parallel_models)
         if not stop.is_set():
             emit_status("ready", installation_id=baseline.installation_id,
                         application_name=APPLICATION_NAME, application_version=APPLICATION_VERSION,

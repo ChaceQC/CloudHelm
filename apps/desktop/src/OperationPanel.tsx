@@ -309,6 +309,16 @@ export function OperationPanel({
                 </button>
               </div>
 
+              {result.kind === "build" && resultState === "accepted" && (
+                <Callout title="构建已受理，执行状态待确认">
+                  {parsedResult.contentVerified
+                    ? "制品内容已通过校验，仍需等待执行器确认构建结果。"
+                    : "工程队列一次只处理一项操作，忙时需要排队。同一台机器上的任务共享资源，剩余资源不足时无法启动新构建。"}
+                  {hub.stackHealth?.worker.online === false && "最近一次健康检查未确认 Worker 在线，请先检查后台服务。"}
+                  稍后点击「重新核对」查看进度，无需重复提交。
+                </Callout>
+              )}
+
               {isUnknown && (
                 <Callout tone="warn" title="当前结果为 unknown / 待核对">
                   执行尚未确认结束，请继续使用原操作 ID 查询核对，不要更换 ID 重试或强行释放尚未确认停止的资源。

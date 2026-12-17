@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import case, exists, func, insert, select, update
+from sqlalchemy import exists, func, insert, select, update
 
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
@@ -16,9 +16,9 @@ from modules.identity.errors import IdentityError
 from modules.sync.events import append_event
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
-from .billing import model_request_cost
+from .billing import minimum_reservation, model_request_cost
 from .context import ContextReadSpec, check_context_binding_in_uow
-from .model_config_store import ResolvedModelBinding, load_binding_for_policy
+from .model_config_store import ResolvedModelBinding, effective_request_options, load_binding_for_policy
 from .model_config_tables import model_config_revisions
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
@@ -51,7 +51,7 @@ def current_run(uow, run_id):
         raise RunDisqualified(error.code, status_code=error.status_code) from None
     from modules.workspaces.handoff_gates import require_agent_workspace
 
-    if request.context.verification is None and request.context.review is None:
+    if request.policy.role == "developer":
         try:
             require_agent_workspace(uow.connection, incoming.task_id, request.context.work_item_id)
         except TaskBoundaryError as error:
@@ -84,9 +84,10 @@ def _check_config_deletion(connection, binding: ResolvedModelBinding) -> None:
 
 
 def check_new_run_budget(
-    connection, task, budget, policy, *, context_limit=None, binding: ResolvedModelBinding | None = None,
+    connection, task, budget, policy, *, item, assignment, context_limit=None,
+    binding: ResolvedModelBinding | None = None,
 ):
-    """Check Task budget room before queueing; per-request reservation caps are no longer enforced."""
+    """Check both budgets before claiming a workspace or resuming a waiting session."""
     if budget.currency not in {"USD", "CNY"}:
         raise TaskBoundaryError("agent_budget_currency_unsupported")
     resolved = binding if binding is not None else load_binding_for_policy(
@@ -103,11 +104,21 @@ def check_new_run_budget(
         return
     if budget_limit <= 0:
         raise TaskBoundaryError("model_budget_exhausted")
-    spent = connection.scalar(select(
-        func.coalesce(func.sum(model_request_cost(budget.currency)), 0))
+    minimum = Decimal(0)
+    if assignment is not None or policy.role == "coordinator":
+        minimum = minimum_reservation(resolved.model, 0, policy.max_output_tokens,
+            service_tier=effective_request_options(resolved, policy).service_tier)
+        if minimum is None:
+            raise TaskBoundaryError("model_pricing_unavailable")
+    cost = model_request_cost(budget.currency)
+    remaining = [budget_limit - func.coalesce(func.sum(cost), 0)]
+    if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
+        same_item = agent_runs.c.start_json["context"]["work_item_id"].astext == item["work_item_id"]
+        remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
+    available = connection.scalar(select(func.least(*remaining))
         .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
         .where(agent_sessions.c.task_id == task["task_id"]))
-    if spent >= budget_limit:
+    if available <= 0 or minimum > available:
         raise TaskBoundaryError("model_budget_exhausted")
 
 
@@ -131,21 +142,33 @@ class RuntimeAdmission:
                     or context.budget_currency != budget_currency
                     or (pricing.basis in {"custom", "official_snapshot"} and pricing.currency != budget_currency)):
                 raise TaskBoundaryError("agent_budget_currency_unsupported")
-            cost = model_request_cost(budget_currency)
-            spent, run_spent = uow.connection.execute(select(
-                func.coalesce(func.sum(cost), 0),
-                func.coalesce(func.sum(case((agent_model_requests.c.run_id == self.run_id, cost), else_=0)), 0))
-                .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
-                .where(agent_sessions.c.task_id == task["task_id"])).one()
-            task_budget = Decimal(declaration.budget.amount)
+            reserved = Decimal(0)
             if pricing.basis != "free":
-                if context.budget_limit <= 0 or task_budget <= 0:
-                    raise TaskBoundaryError("model_budget_exhausted")
-                if run_spent >= context.budget_limit or spent >= task_budget:
+                assignment = context.work_item_spec.assignment if context.work_item_spec else None
+                if assignment is not None or policy.role == "coordinator":
+                    reserved = minimum_reservation(
+                        binding.model, body_bytes, policy.max_output_tokens,
+                        service_tier=effective_request_options(binding, policy).service_tier,
+                    )
+                    if reserved is None:
+                        raise TaskBoundaryError("model_pricing_unavailable")
+                # 任务锁一直持有到请求登记提交，结算也使用这把锁。
+                cost = model_request_cost(budget_currency)
+                same_run = agent_model_requests.c.run_id == self.run_id
+                remaining = [
+                    Decimal(declaration.budget.amount) - func.coalesce(func.sum(cost), 0),
+                    context.budget_limit - func.coalesce(func.sum(cost).filter(same_run), 0),
+                ]
+                if assignment is not None and assignment.budget_limit is not None:
+                    same_item = agent_runs.c.start_json["context"]["work_item_id"].astext == context.work_item_id
+                    remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
+                available = uow.connection.scalar(select(func.least(*remaining))
+                    .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
+                    .where(agent_sessions.c.task_id == task["task_id"]))
+                if available <= 0 or reserved > available:
                     raise TaskBoundaryError("model_budget_exhausted")
             record_id = "request-" + uuid4().hex
             next_count = run["request_count"] + 1
-            reserved = Decimal("0")
             uow.connection.execute(insert(agent_model_requests).values(
                 request_record_id=record_id, run_id=self.run_id,
                 request_sequence=next_count, body_digest=body_digest,

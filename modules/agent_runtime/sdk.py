@@ -44,7 +44,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
-from packages.contracts.p2.runtime import DevelopmentHandoff
+from packages.contracts.p2.runtime import CoordinatorHandoff, DevelopmentHandoff
 from packages.contracts.p2.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
 from packages.contracts.p2.verification_agent import VerificationHandoff
 from .sse_parser import (
@@ -70,6 +70,7 @@ class TurnOutput:
     stop_reason: str | None = None
     verification: VerificationHandoff | None = None
     review: ReviewHandoff | None = None
+    coordination: CoordinatorHandoff | None = None
 
 
 class RuntimeFailure(Exception):
@@ -443,10 +444,14 @@ async def run_turn(
                         model_settings["openai_reasoning_summary"] = "auto"
                     if options.send_openai_store is not None:
                         model_settings["openai_store"] = options.send_openai_store
+                handoff_type = {
+                    "developer": DevelopmentHandoff,
+                    "verifier": VerificationHandoff,
+                    "reviewer": ReviewHandoff,
+                    "coordinator": CoordinatorHandoff,
+                }[role]
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
-                              output_type=[ReviewHandoff if role == "reviewer" else
-                                           VerificationHandoff if role == "verifier" else DevelopmentHandoff,
-                                           DeferredToolRequests])
+                              output_type=[handoff_type, DeferredToolRequests])
 
                 async def _handle_stream_events(_ctx, event_stream) -> None:
                     async for ev in event_stream:
@@ -506,14 +511,15 @@ async def run_turn(
                                   result.output if isinstance(result.output, DeferredToolRequests) else None,
                                   handoff=result.output if isinstance(result.output, DevelopmentHandoff) else None,
                                   verification=result.output if isinstance(result.output, VerificationHandoff) else None,
-                                  review=result.output if isinstance(result.output, ReviewHandoff) else None)
+                                  review=result.output if isinstance(result.output, ReviewHandoff) else None,
+                                  coordination=result.output if isinstance(result.output, CoordinatorHandoff) else None)
     except TimeoutError:
         return TurnOutput(_committed_messages(captured, history_length), None, stop_reason="turn_timeout")
     except _RuntimeStop as error:
         return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=str(error))
     except GatewayFailure as error:
         code = str(error)
-        if code in {"tool_admission_denied", "agent_run_cancelled", "agent_run_deadline_exceeded"}:
+        if code in {"tool_admission_denied", "agent_run_cancelled", "agent_run_deadline_exceeded", "agent_no_progress"}:
             return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=code)
     except UsageLimitExceeded:
         reason = stop_reason() if stop_reason is not None else None

@@ -1,0 +1,94 @@
+--- a/frontend/src/api.ts
++++ b/frontend/src/api.ts
+@@ -42,2 +42,3 @@
+-export function listNotes(): Promise<Note[]> {
+-  return request<Note[]>("/api/notes", 200);
++export function listNotes(q?: string): Promise<Note[]> {
++  const query = q ? `?q=${encodeURIComponent(q)}` : "";
++  return request<Note[]>(`/api/notes${query}`, 200);
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -1 +1 @@
+-import { useCallback, useEffect, useState, type FormEvent } from "react";
++import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+@@ -7,0 +8,3 @@
++  const [draftQuery, setDraftQuery] = useState("");
++  const [submittedQuery, setSubmittedQuery] = useState("");
++  const latestLoad = useRef(0);
+@@ -20 +23,2 @@
+-  const load = useCallback(async () => {
++  const load = useCallback(async (query: string, afterSave = false) => {
++    const requestId = ++latestLoad.current;
+@@ -24 +28,3 @@
+-      setNotes(await listNotes());
++      const results = await listNotes(query);
++      if (requestId !== latestLoad.current) return;
++      setNotes(results);
+@@ -27 +33,3 @@
+-      setLoadError(cause instanceof Error ? cause.message : "载入便签失败，请重试。");
++      if (requestId !== latestLoad.current) return;
++      const message = cause instanceof Error ? cause.message : "载入便签失败，请重试。";
++      setLoadError(afterSave ? `便签已保存，但列表刷新失败。${message}` : message);
+@@ -33 +41 @@
+-    void load();
++    void load("");
+@@ -34,0 +43,7 @@
++
++  function search(query: string) {
++    if (saving || deletingId !== null) return;
++    setSubmittedQuery(query);
++    setNotice("");
++    void load(query);
++  }
+@@ -77,5 +92 @@
+-        const created = await createNote({ title: cleanTitle, body });
+-        setNotes((current) => [...current, created].sort((a, b) => a.id - b.id));
+-        setNotice("便签已新增。");
+-        setTitle("");
+-        setBody("");
++        await createNote({ title: cleanTitle, body });
+@@ -83,6 +94 @@
+-        const updated = await updateNote(editingId, { title: cleanTitle, body });
+-        setNotes((current) => current.map((note) => note.id === updated.id ? updated : note));
+-        setNotice("便签已保存。");
+-        setEditingId(null);
+-        setTitle("");
+-        setBody("");
++        await updateNote(editingId, { title: cleanTitle, body });
+@@ -89,0 +96,3 @@
++      resetForm();
++      setNotice(editingId === null ? "便签已新增。" : "便签已保存。");
++      await load(submittedQuery, true);
+@@ -170,0 +180,26 @@
++        <form role="search" onSubmit={(event) => {
++          event.preventDefault();
++          search(draftQuery);
++        }}>
++          <label htmlFor="note-search">搜索便签</label>
++          <input
++            id="note-search"
++            type="search"
++            placeholder="按标题搜索"
++            value={draftQuery}
++            onChange={(event) => setDraftQuery(event.target.value)}
++          />
++          <div className="note-actions">
++            <button className="button button-primary" type="submit" disabled={saving || deletingId !== null}>搜索</button>
++            <button
++              className="button button-quiet"
++              type="button"
++              disabled={saving || deletingId !== null}
++              onClick={() => {
++                setDraftQuery("");
++                search("");
++              }}
++            >清空</button>
++          </div>
++        </form>
++
+@@ -175 +210 @@
+-            <button className="button button-quiet" type="button" onClick={() => void load()}>重新载入</button>
++            <button className="button button-quiet" type="button" onClick={() => void load(submittedQuery)}>重新载入</button>
+@@ -179 +214 @@
+-          <div className="empty-state"><p>还没有便签，使用上方表单新增一条。</p></div>
++          <div className="empty-state"><p>{submittedQuery ? "没有标题匹配的便签。" : "还没有便签，使用上方表单新增一条。"}</p></div>

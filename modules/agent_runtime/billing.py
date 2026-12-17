@@ -1,6 +1,6 @@
 """Per-request supplier observations and versioned custom/snapshot price calculations."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, localcontext
 
 from pydantic import TypeAdapter
 from sqlalchemy import case, func, insert, select
@@ -18,6 +18,7 @@ from .model_config_store import effective_request_options, load_binding_for_poli
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
 _EVIDENCE_REF = TypeAdapter(SafeIdentifier)
+_COST_UNIT = Decimal("1e-12")
 
 
 def _latest(column):
@@ -94,20 +95,20 @@ def minimum_reservation(
         return Decimal("0")
     if pricing.basis == "unpriced":
         return None
-    tier = pricing.long if pricing.long is not None else pricing.short
-    if tier is None:
-        return None
     multiplier = _reservation_multiplier(pricing, service_tier)
     if multiplier is None:
         return None
-    input_rates = [Decimal(tier.input_rate)]
-    if tier.cached_input_rate is not None:
-        input_rates.append(Decimal(tier.cached_input_rate))
-    if tier.cache_write_rate is not None:
-        input_rates.append(Decimal(tier.cache_write_rate))
-    base = (Decimal(body_bytes + 8192) * max(input_rates)
-            + Decimal(max_output_tokens) * Decimal(tier.output_rate)) / Decimal(pricing.token_unit)
-    return base * multiplier
+    # 自定义长上下文费率可能更低，比较两档总额后再按数据库精度向上取整。
+    with localcontext(prec=48):
+        maximum = Decimal(0)
+        for tier in (pricing.short, pricing.long):
+            if tier is None:
+                continue
+            rates = (tier.input_rate, tier.cached_input_rate, tier.cache_write_rate)
+            input_rate = max(Decimal(rate) for rate in rates if rate is not None)
+            amount = (body_bytes + 8192) * input_rate + max_output_tokens * Decimal(tier.output_rate)
+            maximum = max(maximum, amount)
+        return (maximum * multiplier / pricing.token_unit).quantize(_COST_UNIT, rounding=ROUND_CEILING)
 
 
 def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsageResult:
@@ -297,10 +298,16 @@ class RuntimeBilling:
             details, calculated = _calculate_custom(
                 merged, source["start_json"], binding.model, requested_tier=eff_opts.service_tier,
             )
-
+            reserved = source["reserved_cost"]
+            if reserved and calculated is not None:
+                calculated = calculated.quantize(_COST_UNIT, rounding=ROUND_CEILING)
             if previous and previous["calculated_cost"] is not None and previous["calculated_cost"] != calculated:
                 raise TaskBoundaryError("model_result_conflict")
-            exceeded = False
+            exceeded = reserved > 0 and (
+                (calculated is not None and calculated > reserved)
+                or (merged.billed_currency == source["start_json"]["context"]["budget_currency"]
+                    and merged.billed_amount > reserved)
+            )
             connection.execute(insert(agent_model_request_results).values(
                 request_record_id=request_record_id, revision=previous["revision"] + 1 if previous else 1,
                 result_json=merged.model_dump(mode="json"), price_revision=price_revision,

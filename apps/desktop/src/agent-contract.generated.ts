@@ -16,6 +16,7 @@ type TaskAgentSummary = {
   "work_items": Array<TaskAgentWorkItemSummary>;
   "sessions": Array<TaskAgentSessionSummary>;
   "waits": Array<TaskAgentWait>;
+  "budget": TaskAgentBudgetSummary;
   "fees": TaskAgentFeeSummary;
   "truncated": boolean;
 };
@@ -30,7 +31,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "task_id": string;
@@ -59,6 +60,7 @@ type TaskAgentWorkItemSummary = {
   "workspace_id": string | null;
   "materialization_operation_id": string | null;
   "capabilities": WorkItemCapabilities;
+  "budget": TaskAgentBudgetSummary;
 };
 
 type TaskAgentSessionSummary = {
@@ -78,6 +80,15 @@ type TaskAgentWait = {
   "state": "waiting" | "satisfied" | "closed";
   "continuation_run_id": string | null;
   "required_for_completion": boolean;
+};
+
+type TaskAgentBudgetSummary = {
+  "currency": "USD" | "CNY";
+  "budget_limit": string | null;
+  "effective_budget_cost": string;
+  "remaining_budget": string;
+  "unknown_request_count": number;
+  "unknown_reserved_cost": string;
 };
 
 type TaskAgentFeeSummary = {
@@ -122,6 +133,7 @@ type TaskAgentRequestSummary = {
 
 type TaskAgentHandoffSummary = {
   "reason": string;
+  "plan"?: WorkPlan | null;
   "summary": string;
   "next_action": string;
   "candidate_operation_id"?: string | null;
@@ -173,9 +185,14 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1";
+  "tool_protocol_revision": "named-r3" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
+};
+
+type WorkPlan = {
+  "contract": string;
+  "developers": Array<DeveloperAssignment>;
 };
 
 type TaskAgentHandoffFinding = {
@@ -199,4 +216,13 @@ type WorkItemCapability = {
   "evidence_refs"?: Array<EngineeringRef>;
   "runner_evidence_ref"?: string | null;
   "policy_ref"?: EngineeringRef | null;
+};
+
+type DeveloperAssignment = {
+  "key": string;
+  "goal": string;
+  "deliverable": string;
+  "writable_paths": Array<string>;
+  "depends_on"?: Array<string>;
+  "budget_limit"?: string | null;
 };

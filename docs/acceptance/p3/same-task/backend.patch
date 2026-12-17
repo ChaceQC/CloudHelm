@@ -1,0 +1,44 @@
+--- a/backend/app/routes.py
++++ b/backend/app/routes.py
+@@ -0,0 +1 @@
++from string import ascii_lowercase, ascii_uppercase
+@@ -4 +5 @@
+-from sqlalchemy import select
++from sqlalchemy import func, select
+@@ -20,2 +21,2 @@
+-@router.get("", response_model=list[NoteRead])
+-def list_notes(session: DatabaseSession) -> list[NoteRecord]:
++@router.get("", response_model=list[NoteRead], responses={422: {"model": SafeError}})
++def list_notes(session: DatabaseSession, q: str = "") -> list[NoteRecord]:
+@@ -22,0 +24,5 @@
++    if q:
++        # Use the same ASCII-only mapping on both sides, independent of locale.
++        title = func.translate(NoteRecord.title, ascii_uppercase, ascii_lowercase)
++        term = q.translate(str.maketrans(ascii_uppercase, ascii_lowercase))
++        statement = statement.where(title.contains(term, autoescape=True))
+--- a/backend/openapi.json
++++ b/backend/openapi.json
+@@ -14,0 +15,12 @@
++        "parameters": [
++          {
++            "name": "q",
++            "in": "query",
++            "required": false,
++            "schema": {
++              "type": "string",
++              "default": "",
++              "title": "Q"
++            }
++          }
++        ],
+@@ -25,0 +38,10 @@
++                }
++              }
++            }
++          },
++          "422": {
++            "description": "Unprocessable Entity",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SafeError"

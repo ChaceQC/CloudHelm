@@ -31,7 +31,7 @@ class WorkItemRunInputs:
 
 
 def read_work_item_run_inputs(
-    connection: Connection, task: Mapping[str, Any], item: Mapping[str, Any],
+    connection: Connection, task: Mapping[str, Any], item: Mapping[str, Any], *, role="developer",
 ) -> WorkItemRunInputs:
     """Resolve the current Task input and check its WorkItem's declared prerequisites."""
     current = connection.execute(select(task_inputs.c.input_set_key, task_inputs.c.source_key).where(
@@ -62,7 +62,8 @@ def read_work_item_run_inputs(
         requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
     except ValidationError:
         raise TaskBoundaryError("agent_work_item_requirements_invalid") from None
-    require_current_dependencies(connection, task["task_id"], requirements)
+    if role != "coordinator":
+        require_current_dependencies(connection, task["task_id"], requirements)
     for prerequisite in requirements.prerequisites:
         try:
             metadata = read_registered_reference(connection, project_id, prerequisite.evidence_ref).metadata
