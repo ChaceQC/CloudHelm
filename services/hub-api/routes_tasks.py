@@ -13,6 +13,7 @@ from packages.contracts.p1.task_requests import (
     DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
+from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .requests import strict_body
@@ -57,6 +58,20 @@ def task_report(request: Request, task_id: Identifier, actor: ControlActor):
 def task_start(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                body: StartTaskRequest = Depends(strict_body(StartTaskRequest))):
     return _result(get_runtime(request).tasks.start(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.set_work_plan")
+def task_set_work_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                       body: SetWorkPlanRequest = Depends(strict_body(SetWorkPlanRequest))):
+    return _result(get_runtime(request).tasks.set_work_plan(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.post("/api/tasks/{task_id}/work-plan/transfer", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.transfer_path")
+def task_transfer_path(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                       body: TransferPathRequest = Depends(strict_body(TransferPathRequest))):
+    return _result(get_runtime(request).tasks.transfer_path(actor, task_id, body, idempotency_key=idempotency_key))
 
 
 @router.post("/api/tasks/{task_id}/complete", response_model=TaskCommandResult,

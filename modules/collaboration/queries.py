@@ -10,8 +10,10 @@ from modules.collaboration.facts import (
 )
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
+from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from packages.contracts.p0.task_control_contracts import cancellation_readiness
 from packages.contracts.p1.task_results import TaskBlocker, TaskView, WorkItemView
+from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
 def _control_blockers(context, declaration, head):
@@ -38,7 +40,9 @@ def task_view(context) -> TaskView:
     ).order_by(work_items.c.work_item_id), "work_items_scope_too_large")
     frozen = head.completion_report.basis.input_set_ref if head.completion_report else None
     items = []
-    for row in rows:
+    plans = [WorkItemRequirements.model_validate(row["run_requirements_json"]) for row in rows]
+    submitted = current_submissions(plans)
+    for row, requirements in zip(rows, plans, strict=True):
         accepted_ref = None
         key = row["accepted_input_set_key"]
         if key is not None and frozen is not None and reference_key(task["project_id"], frozen) == key:
@@ -48,6 +52,10 @@ def task_view(context) -> TaskView:
             accepted_ref = record.reference if record else None
         items.append(WorkItemView(
             work_item_id=row["work_item_id"], revision=row["revision"], state=row["state"],
+            owner_session_id=row["owner_session_id"], assignment=requirements.assignment,
+            waiting_for=waiting_for(requirements, submitted),
+            submitted_candidate_id=requirements.submitted_candidate_id,
+            dependency_candidates=requirements.dependency_candidates,
             required=row["required"], goal=row["goal"], blocked_reason=row["blocked_reason"],
             accepted_input_set_ref=accepted_ref,
         ))

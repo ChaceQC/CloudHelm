@@ -30,6 +30,7 @@ from packages.contracts.p1.task_requests import (
     ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
+from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
 
 
 @dataclass
@@ -66,6 +67,8 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         )
     schemas = {
         StartTaskRequest: "p1-task-start-r1", ReconcileTaskRequest: "p1-task-reconcile-r1",
+        SetWorkPlanRequest: "p3-work-plan-r1",
+        TransferPathRequest: "p3-work-plan-transfer-r1",
         DeleteTaskRequest: "p1-task-delete-r1",
         AcceptWorkItemResultRequest: "p2-work-item-accept-r1",
         BindInitialTaskInputRequest: "p1-task-initial-input-bind-r1",
@@ -100,6 +103,8 @@ def prepare_task_command(uow: UnitOfWork, actor: Actor, task_id: str, request: C
     )
     schema, body = normalized_request(request)
     resource = task_resource(task)
+    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest)):
+        authorize_current(uow, actor, resource, "workspace.write")
     intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
                            scope=resource.scope, target=resource.target_scope, action=action,
                            expected_resource_revision=request.expected_version)

@@ -7,6 +7,7 @@ from pydantic import model_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.task_results import TaskCommandResult
+from packages.contracts.p2.work_plan import TransferPathRequest
 
 
 class BindInitialTaskInputRequest(Contract):
@@ -53,6 +54,7 @@ class TaskAdvanceRequest(Contract):
 
 class TaskChangedEvent(Contract):
     result: TaskCommandResult
+    path_transfer: TransferPathRequest | None = None
     source_command_id: Identifier | None = None
     change_ref: EngineeringRef | None = None
     operation_ref: EngineeringRef | None = None

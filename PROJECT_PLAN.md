@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：128
+> 计划修订：129
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-17（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P3。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -10,7 +10,7 @@
 
 ### P3 多 Agent 协作
 
-按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，下一步用 P02 给同一任务分工并限制写入范围。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
+按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，[P02 分工与文件权限](docs/acceptance/p3/p02.md)已完成，下一步在隔离任务验证 P03 双开发会话。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
 
 ### 桌面演示与交付
 

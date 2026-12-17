@@ -13,7 +13,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import require_ordinary_progress
 from modules.collaboration.initial_inputs import validate_initial_input_set
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs
+from modules.collaboration.tables import task_inputs, work_items
 from modules.identity.actors import actor_for_command
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_receipts import read_source_registration
@@ -206,6 +206,12 @@ def current_engineering_input(connection, task, input_set_ref):
     return registration
 
 
+def require_assigned_path(requirements, path: str) -> None:
+    assignment = requirements.get("assignment")
+    if assignment is not None and path not in (assignment.get("writable_paths") or ()):
+        raise WorkspaceError("workspace_path_not_assigned")
+
+
 def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=False):
     """Reconciliation permits original-result queries only, never a new side effect."""
     intent, _ = read_workspace_operation(uow.connection, operation_id)
@@ -228,6 +234,11 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
         current_engineering_input(uow.connection, task, intent.request.input_set_ref)
         if WorkspaceBinding.model_validate(workspace["binding_json"]) != intent.result.binding:
             raise WorkspaceError("workspace_operation_binding_stale")
+        if intent.request.kind == "mutate":
+            requirements = uow.connection.execute(select(work_items.c.run_requirements_json).where(
+                work_items.c.task_id == task["task_id"], work_items.c.work_item_id == workspace["work_item_id"],
+            )).scalar_one()
+            require_assigned_path(requirements, intent.request.path)
         from modules.workspaces.receipts import read_workspace_registration
 
         if read_workspace_registration(uow.connection, intent) is not None:

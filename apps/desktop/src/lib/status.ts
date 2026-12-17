@@ -225,7 +225,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r12，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r13，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -246,9 +246,27 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   json_object_required: {
     title: "TaskDeclaration 必须是 JSON 对象（以 { 开头）",
   },
-  capability_not_enabled: {
-    title: "所需平台能力尚未启用或未登记",
-    hint: "请检查工作项能力矩阵中的具体原因及前置证据。",
+  work_plan_already_started: { title: "已有分工、会话或工作区，请刷新后查看当前工作项" },
+  work_plan_transfer_invalid: { title: "只能在两个不同的开发工作项之间转交文件" },
+  work_plan_last_path: { title: "转出方至少需要保留一个可写文件" },
+  workspace_work_item_closed: { title: "该工作项已结束，不能再写入或转交文件" },
+  workspace_write_ownership_conflict: { title: "工作区正在交接或已由用户接管，暂时不能转交" },
+  agent_work_item_has_active_run: { title: "相关工作项仍在运行或排队，请等本轮结束" },
+  agent_operation_waiting: { title: "相关会话还在等待操作结果，请先核对原操作" },
+  work_item_integration_pending: { title: "开发候选已齐，等待组合代码和准备联调环境" },
+  work_plan_path_conflict: { title: "同一文件只能交给一人，请检查重复的路径" },
+  work_plan_path_not_allowed: { title: "有文件不在便签项目的可构建范围内" },
+  work_plan_dependency_cycle: { title: "工作项正在互相等待，请调整依赖关系" },
+  work_plan_dependency_unknown: { title: "依赖的工作项不在本次分工里" },
+  work_plan_key_duplicate: { title: "工作项名称重复" },
+  work_plan_key_reserved: { title: "integration 已留给平台集成" },
+  work_plan_budget_exceeded: { title: "分给各项的预算合计超过任务预算" },
+  work_plan_too_large: { title: "单项分工超过 32 KiB，请精简说明或文件列表" },
+  work_item_dependencies_pending: { title: "正在等待其他工作项提交候选版本" },
+  agent_work_item_not_development: { title: "集成项由平台组合代码，不能启动开发会话" },
+  workspace_path_not_assigned: {
+    title: "该文件未分配给当前工作项，未写入任何改动",
+    hint: "请在「Agent 推进」查看可写文件，需要时先转交文件。",
   },
   model_budget_exhausted: {
     title: "Task 总预算额度不足",

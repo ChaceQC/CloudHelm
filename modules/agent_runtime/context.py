@@ -45,6 +45,9 @@ COMMON_INSTRUCTIONS = (
 )
 NAMED_FULL_INSTRUCTIONS = (
     "The platform has already prepared this workspace. Do not resubmit its materialization. "
+    "Follow the current assignment and its interface contract. Create, edit or delete only the exact files in "
+    "writable_paths ('.' means the workspace root). You may read related files outside this list. "
+    "Use task_read to check the assignment and writable_paths when needed. "
     "Use the native named tools on the current work item's workspace. Start with workspace_repo_map, "
     "workspace_list_directory, workspace_status, workspace_search (supports case_sensitive, regex and glob) and "
     "workspace_read_file to locate callers before editing; you may batch up to 8 read-only calls in one turn. "
@@ -203,6 +206,8 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     """Read pinned content and assemble the prompt outside business transactions."""
     request = spec.request
     context, incoming = request.context, request.runtime_input
+    work_item = context.work_item_spec
+    assignment = work_item.assignment if work_item is not None else None
     verifier, reviewer = spec.verification is not None, spec.review is not None
     named_tools = NAMED_TOOL_PROTOCOLS[request.policy.tool_protocol_revision]
     payload = {
@@ -217,6 +222,9 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
                        "unresolved": [ref.model_dump(mode="json") for ref in context.unresolved_refs]},
         "task_id": incoming.task_id, "task_goal": spec.task_goal, "work_item_goal": spec.work_item_goal,
         "work_item": {"id": context.work_item_id, "revision": context.work_item_revision, "state": spec.work_item_state},
+        "assignment": assignment.model_dump(mode="json", exclude={"writable_paths"}) if assignment else None,
+        "writable_paths": work_item.writable_paths if work_item is not None else (),
+        "dependency_candidates": work_item.dependency_candidates if work_item is not None else {},
         "requirement": {"reference": context.requirement_ref.model_dump(mode="json"),
                         "content": spec.requirement.metadata.model_dump(mode="json")},
         "acceptance": {"reference": context.acceptance_assets_ref.model_dump(mode="json"),

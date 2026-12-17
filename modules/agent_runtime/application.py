@@ -176,7 +176,7 @@ class AgentRuntimeApplication:
 
     async def _advance(self, run_id):
         admission = RuntimeAdmission(self.engine, run_id)
-        request, goal, deadline = admission.begin()
+        request, _, _ = admission.begin()
         self._require_named_tools(request.policy.tool_protocol_revision)
         operations = OperationGateway(self.engine, self.client)
         with UnitOfWork(self.engine) as uow:
@@ -216,6 +216,11 @@ class AgentRuntimeApplication:
                     deferred_results = recovered
         context, prompt, instructions = assemble_context(
             spec, self.source_loader, self.handoff_loader, self.candidate_reader)
+        work_item = {key: context[key] for key in (
+            "work_item", "work_item_goal", "assignment", "writable_paths", "dependency_candidates")}
+        if resume_sdk_call:
+            # Keep the tool results and refresh the assignment without resending the full source context.
+            prompt = json.dumps(work_item, ensure_ascii=False) if work_item["assignment"] is not None else None
 
         async def task_read(arguments, tool_call_id):
             with UnitOfWork(self.engine) as uow:
@@ -223,8 +228,7 @@ class AgentRuntimeApplication:
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"],
                     workspaces.c.work_item_id == request.context.work_item_id))
-                return {"task_id": task["task_id"], "state": task["state"],
-                        "goal": safe_context_text(goal), "work_item_goal": context["work_item_goal"],
+                return {"task_id": task["task_id"], "state": task["state"], "goal": context["task_goal"], **work_item,
                         "workspace_id": workspace_id, "human_changes": context["human_changes"]}
 
         async def submit_operation(arguments, tool_call_id):
@@ -365,7 +369,7 @@ class AgentRuntimeApplication:
             output = await run_turn(model_name=binding.model.model_id, base_url=binding.base_url,
                 api_key=api_key, api_protocol=binding.api_protocol,
                 request_options=eff_opts,
-                prompt=None if resume_sdk_call else prompt, message_history=history,
+                prompt=prompt, message_history=history,
                 max_seconds=None,
                 max_output_tokens=request.policy.max_output_tokens,
                 admit_request=admit_with_stream,

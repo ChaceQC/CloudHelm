@@ -42,9 +42,7 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False):
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
-    if item["state"] not in {"ready", "running", "submitted"} and not (starting and (
-            item["state"] == "pending" or
-            (item["state"] == "blocked" and item["blocked_reason"] == "capability_not_enabled"))):
+    if item["state"] not in {"ready", "running", "submitted"} and not (starting and item["state"] == "pending"):
         raise TaskBoundaryError("agent_work_item_not_current")
     return item
 
@@ -106,7 +104,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         if item["owner_session_id"] != incoming.session_id:
             raise TaskBoundaryError("agent_session_work_item_mismatch")
         authorize_current(uow, actor, task_resource(task), "operation.query")
-    if (request.context.work_item_spec is not None
+    if ((policy.role == "developer" or request.context.work_item_spec is not None)
             and request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace)):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
     require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
@@ -220,6 +218,8 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     if old.policy.role == "developer":
         authorize_current(uow, actor, task_resource(task), "workspace.write")
         workspace = read_agent_workspace(uow.connection, task["task_id"], work_item_id)
+        if workspace is None:
+            raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
     suffix = sha256(wait["wait_condition_id"].encode("utf-8")).hexdigest()
     run_id = "agent-cont-" + suffix
     preparing = previous["request_count"] == 0 and wait["tool_call_id"] == WORKSPACE_PREPARATION_CALL

@@ -2,7 +2,13 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r12` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r13` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+
+## 给同一任务分工
+
+在任务的「Agent 推进」中，单人开发可直接启动会话。要拆成两项工作，先绑定便签项目输入并启动任务，在创建工作区或开发会话前展开「手动分工」。填入共同的接口约定，以及前端和后端各自的目标、交付物和可写文件。点击「填入便签示例路径」可填入四个文件名，确认后保存。
+
+分工生效后，两人各启动一个开发会话。工作区都包含完整项目，只有分配给自己的文件可写。集成项列出还缺哪一方以及已登记的候选。要转交某个文件，先等相关写入结束，再选择文件和新负责人，核对后点击「确认转交」。已经修改的内容仍在原工作区，转交只更改后续的写入权限。
 
 ## 启动与连接
 

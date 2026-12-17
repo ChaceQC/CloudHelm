@@ -12,6 +12,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs
+from modules.collaboration.work_dependencies import require_current_dependencies
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.preview_environments import work_item_environment_ready
 from packages.contracts.p0.engineering_contracts import EngineeringRef
@@ -61,6 +62,7 @@ def read_work_item_run_inputs(
         requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
     except ValidationError:
         raise TaskBoundaryError("agent_work_item_requirements_invalid") from None
+    require_current_dependencies(connection, task["task_id"], requirements)
     for prerequisite in requirements.prerequisites:
         try:
             metadata = read_registered_reference(connection, project_id, prerequisite.evidence_ref).metadata
@@ -80,9 +82,18 @@ def build_work_item_run_spec(
     connection: Connection, item: Mapping[str, Any], inputs: WorkItemRunInputs, workspace: WorkspaceBinding | None,
 ) -> WorkItemRunSpec:
     """Use only registered facts; the caller holds the Task and gates workspace ownership."""
+    assignment = inputs.requirements.assignment
+    writable_paths = ()
+    if workspace is not None:
+        if assignment is not None and assignment.key == "integration":
+            raise TaskBoundaryError("agent_work_item_not_development")
+        if assignment is not None and assignment.base_commit != workspace.base_commit:
+            raise TaskBoundaryError("agent_input_not_current")
+        writable_paths = assignment.writable_paths if assignment is not None else (".",)
     return WorkItemRunSpec(
         goal=item["goal"], acceptance_method_ref=inputs.acceptance.method_ref,
         required_check_ids=inputs.acceptance.required_check_ids, prerequisites=inputs.requirements.prerequisites,
-        workspace=workspace, writable_paths=(".",) if workspace is not None else (),
+        workspace=workspace, assignment=assignment, writable_paths=writable_paths,
+        dependency_candidates=inputs.requirements.dependency_candidates,
         handoff=read_returned_handoff_spec(connection, workspace) if workspace is not None else None,
     )

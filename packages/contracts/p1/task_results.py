@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.task_control_contracts import CancellationIntent, TaskState
 from packages.contracts.p1.task_requests import TaskDeclaration
+from packages.contracts.p2.work_plan import Assignment
 
 WorkItemState = Literal[
     "pending", "ready", "running", "blocked", "submitted", "accepted", "failed", "cancelled",
@@ -28,6 +29,11 @@ class WorkItemView(Contract):
     goal: str = Field(min_length=1, max_length=4096)
     blocked_reason: Identifier | None = None
     accepted_input_set_ref: EngineeringRef | None = None
+    owner_session_id: Identifier | None
+    assignment: Assignment | None
+    waiting_for: tuple[Identifier, ...]
+    submitted_candidate_id: Identifier | None
+    dependency_candidates: dict[str, Identifier]
 
 
 class TaskView(Contract):
@@ -55,7 +61,7 @@ class TaskCommandResult(Contract):
         "created", "started", "completed", "cancellation_requested", "cancelled", "deleted",
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
-        "reconciliation_requested", "input_bound", "work_item_accepted",
+        "reconciliation_requested", "input_bound", "work_item_accepted", "planned", "ready",
     ]
     code: Identifier
     state: TaskState

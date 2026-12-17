@@ -2,9 +2,16 @@ export type Json = Record<string, unknown>;
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
 export interface Project { project_id: string; name: string; revision: number; permission_revision: number; policy_revision: number }
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
+export interface WorkAssignment {
+  key: string; deliverable: string; writable_paths: string[]; depends_on: string[];
+  budget_limit: string | null; base_commit: string; plan_revision: number; contract: string; contract_revision: number;
+  confirmed_by: string; command_id: string;
+}
 export interface WorkItem {
   work_item_id: string; revision: number; state: string; required: boolean;
   goal: string; blocked_reason: string | null; accepted_input_set_ref: EngineeringRef | null;
+  assignment: WorkAssignment | null; waiting_for: string[]; owner_session_id: string | null;
+  submitted_candidate_id: string | null; dependency_candidates: Record<string, string>;
 }
 export interface Task {
   task_id: string; project_id: string; state: string; version: number; control_revision: number;

@@ -12,6 +12,7 @@ import {
   IconEye, IconFolder, IconPlay, IconPlus, IconRefresh, IconSliders, IconTrash,
 } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
+import { WorkPlanPanel } from "./components/WorkPlanPanel";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
 import { parseNumberSafe } from "./lib/format";
 import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
@@ -138,6 +139,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     && (currency === "USD" || currency === "CNY")
     && task.state === "active" && task.input_status === "valid"
     && !task.ordinary_progress_closed && !task.cancellation && !!currentAgent;
+  const launchItems = currentAgent?.work_items.filter(item => {
+    const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
+    return work && work.assignment?.key !== "integration" && !work.waiting_for.length
+      && work.blocked_reason !== "work_item_dependencies_pending" && item.blocked_reason !== "work_item_dependencies_pending";
+  }) ?? [];
+  const canLaunch = canAdvance && launchItems.length > 0;
 
   const advanceDisabledReason = hub.whyCannot("task.command")
     ?? hub.whyCannot("workspace.write")
@@ -152,8 +159,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   }, [scope, canQuery, task.version, task.control_revision, task.input_validity_revision]);
 
   useEffect(() => {
-    if (!canAdvance) setLaunchOpen(false);
-  }, [canAdvance]);
+    if (!canLaunch) setLaunchOpen(false);
+  }, [canLaunch]);
 
   useEffect(() => {
     const after = lastSeenEvent.current;
@@ -187,7 +194,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       || session.runs.some(r => ["queued", "running"].includes(r.state));
     const terminal = ["completed", "failed", "cancelled"].includes(session.state);
     const nonDeveloper = !!session.policy && session.policy.role !== "developer";
-    const ok = !!session.work_item_id && !!session.policy && !nonDeveloper && !terminal && !active && !waiting;
+    const ok = launchItems.some(item => item.work_item_id === session.work_item_id)
+      && !!session.policy && !nonDeveloper && !terminal && !active && !waiting;
     const specialistResumable = !!session.work_item_id
       && (session.policy?.role === "reviewer" || session.policy?.role === "verifier")
       && !terminal && !active && !waiting;
@@ -198,7 +206,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const resumableSession = useMemo(() => {
     if (!currentAgent) return null;
     return currentAgent.sessions.find(session => sessionResumeState(session).ok) ?? null;
-  }, [currentAgent]);
+  }, [currentAgent, task.work_items]);
 
   // Budget bar calculation: separates calculated/billed vs unknown reserved while matching backend admission total
   const budgetCap = parseNumberSafe(task.declaration.budget.amount);
@@ -293,8 +301,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             )}
             <ActionButton
               variant={resumableSession ? "default" : "primary"}
-              disabled={!canAdvance || !currentAgent?.work_items.length}
-              disabledReason={advanceDisabledReason ?? (!currentAgent?.work_items.length ? "当前没有可见工作项" : undefined)}
+              disabled={!canLaunch}
+              disabledReason={advanceDisabledReason ?? "当前没有可启动的开发工作项，请查看分工中的依赖"}
               onClick={() => setLaunchOpen(true)}
             >
               <IconPlus size={13} />
@@ -393,6 +401,17 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         />
       </div>
 
+      {subTab === "sessions" && (
+        <WorkPlanPanel
+          key={taskId}
+          task={task}
+          agent={currentAgent}
+          disabledReason={advanceDisabledReason}
+          onSave={plan => hub.command(`${route}/work-plan`, { ...version, plan })}
+          onTransfer={transfer => hub.command(`${route}/work-plan/transfer`, { ...version, ...transfer })}
+        />
+      )}
+
       {/* Uncontinued Waits */}
       {subTab === "sessions" && currentAgent && currentAgent.waits.length > 0 && (
         <section className="ch-section">
@@ -425,7 +444,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <EmptyState
               icon={<IconCpu size={18} />}
               title="尚未启动 Agent Session"
-              description="确认下方工作项能力后，点击「启动新 Session」开始首轮开发推进。"
+              description={launchItems.length ? "确认下方工作项能力后，点击「启动新 Session」开始首轮开发。"
+                : "当前没有可启动的开发工作项。请查看工作项状态和依赖。"}
             />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -446,7 +466,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
                     : nonDeveloper ? `请前往「审查 / 验证与返工」标签继续 ${ROLE_LABELS[policy.role] ?? policy.role} Session`
                       : terminal ? `该 Session 已结束（${statusInfo(session.state).label}），不可再继续`
                         : active ? "该 Session 当前已有排队或运行中的 Run"
-                          : waiting ? "仍有未完成的等待条件，等待结束后会由服务端自动继续" : undefined);
+                          : waiting ? "仍有未完成的等待条件，等待结束后会由服务端自动继续"
+                            : !canResumeThis ? "请先查看分工中仍在等待的工作项" : undefined);
 
                 return (
                   <div className="ch-card" key={session.session_id}>
@@ -831,7 +852,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           runRoute={runRoute}
           version={version}
           currency={currency}
-          workItems={currentAgent.work_items}
+          workItems={launchItems}
           canAdvance={canAdvance}
           advanceDisabledReason={advanceDisabledReason}
           onOpenModels={() => { setLaunchOpen(false); nav.goPage("models"); }}

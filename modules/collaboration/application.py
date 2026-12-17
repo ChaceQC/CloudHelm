@@ -16,9 +16,11 @@ from modules.collaboration.facts import read_completion_report
 from modules.collaboration.guards import read_task
 from modules.collaboration.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
 from modules.collaboration.lifecycle_commands import create_task, start_task
+from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
 from modules.collaboration.step_commands import pending_cancellation_builds, run_step
 from modules.collaboration.work_item_acceptance import accept_work_item
+from modules.collaboration.work_plan import set_work_plan
 from modules.identity.actors import Actor, validate_actor
 from modules.identity.errors import IdentityError
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
@@ -31,6 +33,7 @@ from packages.contracts.p1.task_requests import (
     DeleteTaskRequest, ReconcileTaskRequest, StartTaskRequest,
 )
 from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult, TaskView
+from packages.contracts.p2.work_plan import SetWorkPlanRequest, TransferPathRequest
 
 
 class TaskApplication:
@@ -52,6 +55,12 @@ class TaskApplication:
 
     def start(self, actor: Actor, task_id: str, request: StartTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, StartTaskRequest, idempotency_key, self.engine)
+
+    def set_work_plan(self, actor: Actor, task_id: str, request: SetWorkPlanRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, SetWorkPlanRequest, idempotency_key, self.engine)
+
+    def transfer_path(self, actor: Actor, task_id: str, request: TransferPathRequest, *, idempotency_key: str) -> TaskHttpResult:
+        return self._execute(actor, task_id, request, TransferPathRequest, idempotency_key, self.engine)
 
     def complete(self, actor: Actor, task_id: str, request: CompleteTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, CompleteTaskRequest, idempotency_key, self.control_engine)
@@ -85,6 +94,10 @@ class TaskApplication:
         return self._execute(actor, task_id, request, RegisterTaskWriteIntentRequest, idempotency_key, self.engine)
 
     def _apply(self, context, request):
+        if isinstance(request, SetWorkPlanRequest):
+            return set_work_plan(context, request)
+        if isinstance(request, TransferPathRequest):
+            return transfer_path(context, request)
         if isinstance(request, StartTaskRequest):
             return start_task(context, request, self.dbos_client)
         if isinstance(request, CompleteTaskRequest):

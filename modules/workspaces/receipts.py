@@ -12,6 +12,7 @@ from modules.collaboration.command_support import TaskCommandContext, update_tas
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import MAX_REVISION
 from modules.collaboration.tables import work_items
+from modules.collaboration.work_dependencies import submit_work_item_candidate
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workspaces.file_operations import WorkspaceFileService
@@ -227,12 +228,13 @@ def register_workspace_receipt_in_uow(uow, operation_id, verified):
     command = get_by_id(uow.connection, intent.result.command_id)
     context = TaskCommandContext(uow, actor_for_command(uow, intent.result.command_id), task, authorization, command.envelope)
     update_task(context, operation_set_revision=task["operation_set_revision"] + 1)
-    if applicable:
-        state = "submitted" if intent.result.kind == "candidate" else "running"
+    if applicable and type(verified.receipt) is CandidateFreezeReceipt:
+        applicable = submit_work_item_candidate(uow.connection, verified.receipt.snapshot)
+    elif applicable:
         uow.connection.execute(update(work_items).where(
             work_items.c.work_item_id == binding.work_item_id,
             work_items.c.state.in_(("ready", "running", "submitted")),
-        ).values(revision=work_items.c.revision + 1, state=state))
+        ).values(revision=work_items.c.revision + 1, state="running"))
     value = WorkspaceOperationRegistration(
         operation_id=operation_id, request_digest=intent.result.request_digest, receipt_digest=receipt_digest(verified.receipt),
         receipt=verified.receipt, applicable=applicable, binding_after=binding, registered_task_version=context.task["version"],

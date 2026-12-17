@@ -7,6 +7,7 @@ from pydantic import Field, StrictBool, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.workspace_git import GitObjectId, WorkspaceBinding
+from packages.contracts.p2.work_plan import Assignment
 
 
 class WorkItemPrerequisite(Contract):
@@ -32,6 +33,9 @@ class WorkItemRequirements(Contract):
     schema_revision: Literal["p2-work-item-requirements-r1"] = "p2-work-item-requirements-r1"
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(default=(), max_length=32)
     formal_preview_required: StrictBool = False
+    assignment: Assignment | None = None
+    submitted_candidate_id: Identifier | None = None
+    dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
 
 
 class WorkItemRunHandoff(Contract):
@@ -53,7 +57,9 @@ class WorkItemRunSpec(Contract):
     required_check_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(default=(), max_length=32)
     workspace: WorkspaceBinding | None = None
-    writable_paths: tuple[Literal["."], ...] = Field(default=(), max_length=1)
+    assignment: Assignment | None = None
+    dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
+    writable_paths: tuple[str, ...] = ()
     handoff: WorkItemRunHandoff | None = None
 
     @model_validator(mode="after")
@@ -61,4 +67,7 @@ class WorkItemRunSpec(Contract):
         expect_kind(self.acceptance_method_ref, "method", "acceptance_assets")
         if self.workspace is None and (self.writable_paths or self.handoff is not None):
             raise ValueError("work_item_run_workspace_required")
+        allowed_paths = self.assignment.writable_paths if self.assignment else (".",)
+        if self.writable_paths and self.writable_paths != allowed_paths:
+            raise ValueError("work_item_run_writable_paths_invalid")
         return self

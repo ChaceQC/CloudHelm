@@ -125,17 +125,13 @@ def advance_initial(context, request):
     )
     declaration = read_declaration(context.uow.connection, context.task)
     validate_declaration_references(context.uow.connection, context.task["project_id"], declaration)
-    count = context.uow.connection.scalar(select(work_items.c.work_item_id).where(
-        work_items.c.task_id == context.task["task_id"], work_items.c.state.in_(("pending", "ready")),
-    ).limit(1))
-    if count is None:
-        raise TaskBoundaryError("initial_work_item_missing")
     update_task(context)
-    context.uow.connection.execute(update(work_items).where(
-        work_items.c.task_id == context.task["task_id"], work_items.c.state.in_(("pending", "ready")),
-    ).values(state="blocked", blocked_reason="capability_not_enabled"))
-    result = command_result(context, "blocked", "capability_not_enabled", blockers=(
-        TaskBlocker(code="capability_not_enabled", object_id=context.task["task_id"]),
-    ))
-    record_event(context, result, "task.initial_progress_blocked", source_command_id=request.source_command_id)
+    initial = context.uow.connection.execute(update(work_items).where(
+        work_items.c.task_id == context.task["task_id"], work_items.c.state == "pending",
+        work_items.c.run_requirements_json["assignment"].astext.is_(None),
+    ).values(state="ready"))
+    if not initial.rowcount:
+        raise TaskBoundaryError("initial_work_item_missing")
+    result = command_result(context, "ready", "work_item_ready")
+    record_event(context, result, "task.initial_work_item_ready", source_command_id=request.source_command_id)
     return result, 200

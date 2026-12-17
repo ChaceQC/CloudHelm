@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r12";
+pub const API_SCHEMA: &str = "p1-hub-api-r13";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -178,13 +178,14 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
-            "start" | "cancel" | "reconcile" | "complete" | "delete" | "agent-runs" | "review-runs"
+            "start" | "cancel" | "reconcile" | "complete" | "delete" | "work-plan" | "agent-runs" | "review-runs"
             | "verification-runs" | "human-tests" | "merge-queue" | "verification-selection"
             | "candidates" | "builds" | "final-verifications" | "release-validations"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
+        ("POST", ["", "api", "tasks", _, "work-plan", "transfer"]) => true,
         ("POST", ["", "api", "workspaces", _, action]) => matches!(*action,
             "handoffs" | "files" | "materialize" | "candidates" | "development-environments"),
         ("POST", ["", "api", "workspaces", _, "handoffs", _, "confirm-input"]) => true,
@@ -251,6 +252,8 @@ mod tests {
             ("POST", "/api/tasks/t1/verification-selection"),
             ("GET", "/api/tasks/t1/candidates/fixed-candidate-1"),
             ("POST", "/api/tasks/t1/work-items/accept"),
+            ("POST", "/api/tasks/t1/work-plan"),
+            ("POST", "/api/tasks/t1/work-plan/transfer"),
             ("POST", "/api/tasks/t1/complete"),
             ("POST", "/api/tasks/t1/delete"),
             ("GET", "/api/tasks/t1/completion-report"),
