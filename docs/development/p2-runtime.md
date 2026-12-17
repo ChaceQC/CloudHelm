@@ -132,7 +132,7 @@ worker 通过平台存储和 `GitObjectStore` 从精确 commit 装配上下文�
 |`build.request`|`workspace_id`、`candidate_id`|对当前工作项已登记候选发起 `BuildRun`|
 |`build.result`|`operation_id`；可选 `log_role=backend/frontend`、`log_offset=0`、`max_bytes=8192`（4～8192）|查 `BuildView` 和分页日志（每条命令末尾 ≤ 64KiB，按 `next_offset` 翻页）|
 
-先提交候选、`await_operation` 拿 `candidate_id`，再发起构建。示例项目允许修改的既有文件见 [reference_build_scope.py](../../packages/contracts/p1/reference_build_scope.py)（`backend/app/` 原 7 个 Python 文件、`backend/openapi.json` 和 `frontend/index.html`），不能增删成员，改了前端锁文件直接报 `frontend_fixed_source_digest_mismatch`。变体 `fixed-notes-python-offline-r3` 在独立 `runtime-check` 阶段导入候选应用，最终镜像从未跑过候选代码的层继承。`build` 是业务状态、`diagnostics` 是底层即时账本，两者可能有时差。正式验收环境登记仍走 `FixedCandidateApplication.fix`。
+先提交候选、`await_operation` 拿 `candidate_id`，再发起构建。示例项目允许修改的既有文件见 [reference_build_scope.py](../../packages/contracts/p1/reference_build_scope.py)（`backend/app/` 原 7 个 Python 文件、`backend/openapi.json`、`frontend/index.html`、`frontend/src/api.ts` 和 `frontend/src/App.tsx`），不能增删成员，改了前端锁文件直接报 `frontend_fixed_source_digest_mismatch`。变体 `fixed-notes-python-offline-r3` 在独立 `runtime-check` 阶段导入候选应用，最终镜像从未跑过候选代码的层继承。`build` 是业务状态、`diagnostics` 是底层即时账本，两者可能有时差。正式验收环境登记仍走 `FixedCandidateApplication.fix`。
 
 ## 项目自测与静态检查
 

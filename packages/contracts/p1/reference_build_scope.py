@@ -10,6 +10,8 @@ REFERENCE_BUILD_MUTABLE_PATHS: tuple[str, ...] = (
     "backend/app/schemas.py",
     "backend/openapi.json",
     "frontend/index.html",
+    "frontend/src/api.ts",
+    "frontend/src/App.tsx",
 )
 
 REFERENCE_BUILD_PREFLIGHT_CODES = (

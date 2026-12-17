@@ -1,12 +1,16 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：127
+> 计划修订：128
 > 建立日期：2026-10-13（Asia/Shanghai）
-> 修订日期：2026-12-14（Asia/Shanghai）
-> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前入口是 G01f；普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
+> 修订日期：2026-12-17（Asia/Shanghai）
+> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P3。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
 > 计划说明：本计划拆解 P0～P6 的实施任务与完成标准；当前推进中的入口见第 1 节，实际进展、验证结论与阻塞统一记在 [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) 和验收记录里。
 
 ## 1. 当前入口与计划范围
+
+### P3 多 Agent 协作
+
+按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，下一步用 P02 给同一任务分工并限制写入范围。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
 
 ### 桌面演示与交付
 
@@ -1500,6 +1504,8 @@ P2.4-01 的入口与支持子集见[预览与人测说明](docs/development/p2-p
 P2.5-03 已接通独立验证角色、固定候选读取及原正式验收工具，实际方法与支持限制见 [验证记录](docs/acceptance/p2/p2-5-03.md)。P2.5-04 已接通只读固定差异、代码/证据及结构化反馈，见[审查记录](docs/acceptance/p2/p2-5-04.md)。P2.5-01 已消费原 Run/报告及候选反馈，接通原工作项与开发会话通知、新候选正式重验/必要复查和关闭依据，见[返工记录](docs/acceptance/p2/p2-5-01.md)；正式批准仍按当前人类策略。落点复用现有 Runtime、Gateway、integration 和 collaboration，增量待估。P2.5-02 已按 A11 的全部现存安全记录保存脱敏早期基线、失败/未知及时间/人工采集缺口，见[基线记录](docs/acceptance/p2/p2-5-02.md)；不另起运行框架，不混入反馈链夹具或冒充正式研究。
 
 ### 5.1 P2 阶段出口
+
+[2026-12-17 核对记录](docs/acceptance/p3/p01-readiness.md)列出正式预览与人测、独立交付、同一任务全程记录、容量等缺项的负责人和下一步。正式验收仍待完成。
 
 真实需求跑通 Agent 改代码、人工接管交还、独立验收、只读审查、项目合入、制品验证和部署审批；可选人工测试的开启/关闭两条路径和资源回收跑通，六组预览隔离实测绑定实际客户端版本；模型费用和 SDK 出站全受预算与权限控制，Task 完成与未结束写操作核对有实测记录，单 Agent 基线和容量数据齐备（审查角色不算 P3 的双开发协作）。
 

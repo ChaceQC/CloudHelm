@@ -1,0 +1,40 @@
+{
+  "initial": [
+    {"title": "周报草稿", "body": "发给小组"},
+    {"title": "会议记录", "body": "附周报"},
+    {"title": "购物清单", "body": ""}
+  ],
+  "query": "周报",
+  "rename": {"index": 0, "title": "总结"},
+  "create": {"title": "旅行安排", "body": ""},
+  "clearQuery": "",
+  "rounds": {
+    "title": {
+      "requirement": "第一轮由服务端只查标题。改名或新增后，按当前搜索词重新查询。",
+      "search": ["周报草稿"],
+      "afterRename": [],
+      "afterCreate": [],
+      "clear": ["总结", "会议记录", "购物清单", "旅行安排"]
+    },
+    "body": {
+      "requirement": "第二轮由服务端查标题和正文，任一处包含搜索词就返回。改名或新增后，按当前搜索词重新查询。",
+      "search": ["周报草稿", "会议记录"],
+      "afterRename": ["会议记录"],
+      "afterCreate": ["会议记录"],
+      "clear": ["总结", "会议记录", "购物清单", "旅行安排"]
+    }
+  },
+  "a00c": {
+    "initial": [
+      {"title": "A00C Alder"},
+      {"title": "a00c ALMANAC"},
+      {"title": "A00C Birch"}
+    ],
+    "checks": [
+      {"q": null, "titles": ["A00C Alder", "a00c ALMANAC", "A00C Birch"]},
+      {"q": "AL", "titles": ["A00C Alder", "a00c ALMANAC"]},
+      {"q": "%", "titles": []},
+      {"create": {"title": "完成 50%"}, "q": "%", "titles": ["完成 50%"]}
+    ]
+  }
+}

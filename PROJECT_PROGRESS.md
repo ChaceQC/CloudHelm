@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-17 P01 确定便签起点和独立检查
+
+- **完成 P01.1～P01.2**　从 `dev / 6edda41` 开始，由项目负责人、示例维护者和独立验收人员分别[复查 P2、导入和运行示例](docs/acceptance/p3/README.md)。导入提交 `7ec1ab8`，32 个文件与种子树一致。WSL Ubuntu 上从空库迁移并启动，原有 HTTP 检查默认阶段 43/43 通过。联网安装未完成，使用锁文件校验通过的 20 个 wheel 离线构建后端。
+- **完成 P01.3～P01.5**　新增 `docs/acceptance/p3/` 下的两轮样例和独立 HTTP、Edge 检查。修改 `packages/contracts/p1/reference_build_scope.py` 并更新运行手册。Runner 实测四份文件可单独或一起改，锁文件和构建脚本仍受保护。调整只影响 CloudHelm，起始便签代码没有试改内容。
+- **验证和限制**　[命令与原始返回](docs/acceptance/p3/p01-baseline.md)表明，改动前搜索“周报”得到 HTTP 200 和三条记录，第一轮只应返回一条。Windows Edge 缺搜索框，两条新检查均按预期失败，数据已清理。尚未执行候选版本的正式验收。P01 无阻塞，P2 缺项另记。下一步按 P02 落实分工、工作区和文件权限。
+
 ## 2026-12-17 开发前复查已有改动
 
 - **已完成**　复查 `dev / 6edda41` 的 91 个本地文件和 5 个未推送提交。在原有删除功能上修正四处问题。删除会话后仍统计它的费用，旧会话不能沿用已删除的模型配置，删除非默认配置时保留实际默认项，删除任务前核对未结束的写入和资源。涉及 `modules/agent_runtime/{admission,model_config_application}.py`、`modules/collaboration/delete_commands.py`、桌面端提示和运行手册。其余原有改动范围见 12 月 14～15 日的记录。
