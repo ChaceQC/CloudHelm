@@ -1,0 +1,1 @@
+run_id,original_run_id,protocol,task,group,outcome,unknown_cost_reason,elapsed_s,queue_s,human_minutes,passive_wait_s,known_usd,human_interventions,reworks,conflicts,requests,unknown_cost_requests,usage_requests,messages,valid_messages,duplicates,expired,misdirected,unactionable,residual_defects,input_tokens,cached_tokens,output_tokens

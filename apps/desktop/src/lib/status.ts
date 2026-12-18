@@ -253,7 +253,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   work_plan_path_already_changed: { title: "原开发者已写过部分文件，请把这些文件留给原开发者" },
   work_plan_consolidation_invalid: { title: "至少要有两个开发项，请从当前开发项中选择一方继续" },
   task_requirement_changed: { title: "新需求和检查方式已生效，工作区和已有代码已保留" },
-  requirement_plan_required: { title: "请先确认任务分工，再变更需求" },
+  requirement_plan_required: { title: "请核对当前的单人工作项或多人分工后再变更需求" },
   requirement_scope_incomplete: { title: "请按最新分工逐项确认所有开发工作，排除集成项和已移交的工作" },
   requirement_change_invalid: { title: "请至少选择一项需要修改或复查的工作" },
   requirement_current_writes: {

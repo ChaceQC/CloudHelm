@@ -461,7 +461,7 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
         />
       </div>
 
-      {subTab === "sessions" && !selected && task.work_items.some(item => item.assignment) && (
+      {subTab === "sessions" && !selected && (
         <RequirementRevision
           key={`${taskId}:${task.input_validity_revision}`}
           task={task}

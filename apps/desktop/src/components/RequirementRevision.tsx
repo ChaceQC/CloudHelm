@@ -25,7 +25,7 @@ const profiles = {
     check: "检查页面请求只传 keyword。搜索「周报」只返回「周报草稿」，搜索「无匹配」返回空列表。",
   },
 };
-const itemName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key;
+const itemName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key === "solo" ? "单人开发" : key;
 
 function ChangeSummary({ change, previous }: { change: RequirementChange; previous: string }) {
   const profile = profiles[change.profile];
@@ -110,6 +110,7 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
       const action = read(`${item.key}-action`) as Action;
       return { key: item.key, action, goal: action === "unchanged" ? item.goal : read(`${item.key}-goal`) };
     });
+    if (!developers.length) changes.push({ key: "solo", action: "modify", goal });
     if (!goal || !contract || changes.some(item => !item.goal)) {
       setError("请写明新要求、接口约定和每个开发项的目标。");
       return;
@@ -141,7 +142,9 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
             <textarea className="ch-textarea" name="contract" rows={3} maxLength={4096} required
               defaultValue={`GET /api/notes?${param}=周报，${match}。按子串匹配，英文忽略大小写，% 按字面匹配。${param} 为空或省略时返回全部。返回便签数组，按数字 ID 升序排列，每条只返回一次。`} />
           </label>
-          <span className="ch-field-hint">请逐项核对。只有目标和依赖都没变的工作才选「不受影响」，该项会按原目标继续。</span>
+          <span className="ch-field-hint">{developers.length
+            ? "请逐项核对。只有目标和依赖都没变的工作才选「不受影响」，该项会按原目标继续。"
+            : "由一人按新要求修改，保留原会话和工作区。已有候选需要重新提交。"}</span>
           <div className="ch-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}>
             {developers.map(item => <DeveloperFields key={`${item.key}:${item.planRevision}`} item={item}
               profile={profile} previousProfile={previousProfile} />)}
@@ -191,6 +194,9 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
 export function RequirementRevision(props: RevisionProps) {
   const { task } = props;
   const latest = task.latest_requirement_change;
+  const solo = task.work_items.length === 1 && !task.work_items[0].assignment
+    && !["failed", "cancelled"].includes(task.work_items[0].state)
+    && (task.declaration.acceptance_assets_ref.object_id === "reference-acceptance-r1" || !!latest);
   const developers = task.work_items.flatMap(({ assignment, state, goal }) =>
     assignment && assignment.key !== "integration" && !assignment.transferred_to && state !== "cancelled"
       ? [{ key: assignment.key, goal, paths: assignment.writable_paths, planRevision: assignment.plan_revision }] : []);
@@ -208,7 +214,7 @@ export function RequirementRevision(props: RevisionProps) {
           </div>
         </details>
       )}
-      {developers.length > 0 && (task.state === "active" || task.state === "paused")
+      {(developers.length > 0 || solo) && (task.state === "active" || task.state === "paused")
         && !task.ordinary_progress_closed && !task.cancellation && (
           <RevisionForm {...props} developers={developers} />
         )}

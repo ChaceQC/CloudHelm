@@ -1,0 +1,5 @@
+source,checkpoint,consumer,evidence,finished,observed,expected,reason
+p07-exercise,目标前进后重新生成 fa3f734,审批新提交,verification-9f75350683254cb88ab97b2bcd747be7,yes,deny,deny,旧报告只检查过 e6f80cf，新增 team-notes.md 后完整提交已改变
+p07-exercise,fa3f734 通过 52 项后尚未重新批准,合入新提交,merge-review-6a0449ecf32546ecb0d5b0367793612c,yes,deny,deny,原审批只针对 e6f80cf，新的验收报告不能代替审批
+p08-return,前端原样交还且输入已确认,组合前端候选,接管前已提交的前端候选,yes,deny,deny,前端工作区写入版本已增加，原候选与当前工作区不匹配
+p08-return,前端已重新提交,组合后端候选,接管前已提交的后端候选,yes,allow,allow,后端不依赖前端，后端的输入、分工、权限和工作区都没有变化

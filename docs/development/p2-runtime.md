@@ -54,7 +54,7 @@
 
 | 接口 | 处理方式 |
 | --- | --- |
-| `/api/tasks/{task_id}/work-plan/revise` | 另需 `project.manage`、`fact.archive`。提交 `profile`（`title`、`body` 或 `keyword`）、`goal`、`contract` 和覆盖全部在岗开发项的 `changes`。每项填 `key`、`goal` 及 `action`。修改代码用 `modify`，保留并复查用 `recheck`，确实无关才用 `unchanged`。 |
+| `/api/tasks/{task_id}/work-plan/revise` | 另需 `project.manage`、`fact.archive`。提交 `profile`（`title`、`body` 或 `keyword`）、`goal`、`contract` 和覆盖全部在岗开发项的 `changes`。单人任务只传一项，`key` 为 `solo`，`action` 为 `modify`，`goal` 写变更后的开发目标。多人任务按实际分工填写 `key`、`goal` 及 `action`。修改代码用 `modify`，保留并复查用 `recheck`，确实无关才用 `unchanged`。 |
 | `/api/tasks/{task_id}/work-plan/expand` | 单人工作区已有改动时，请协调者建议或手动提交 `plan`。排在第一位的开发者继续使用原会话和工作区，必须保留已写过的文件。先核对剩余预算和未结束的操作。 |
 | `/api/tasks/{task_id}/work-plan/consolidate` | 传接手人所在工作项 `target_key` 和原因 `reason`。接手人在自己的工作区逐份合并已有成果，旧工作区和差异保留供查看，旧项不能再写。请先处理仍须原工作区提供证据的阻断返工。 |
 

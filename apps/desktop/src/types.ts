@@ -31,7 +31,7 @@ export interface CompositionView {
 export interface Task {
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
-  declaration: { title: string; goal: string; budget: { amount: string; currency: string } };
+  declaration: { title: string; goal: string; budget: { amount: string; currency: string }; acceptance_assets_ref: EngineeringRef };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
   latest_requirement_change: (RequirementChange & {
     input_revision: number; previous_goal: string; confirmed_at: string; confirmed_by: string;

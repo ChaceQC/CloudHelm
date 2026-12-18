@@ -26,16 +26,21 @@ from packages.contracts.p2.work_plan import RequirementChange, ReviseWorkPlanReq
 def _review_scope(connection, task, request, assets):
     rows = connection.execute(select(work_items).where(
         work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
-        work_items.c.state != "cancelled").with_for_update()).mappings()
+        work_items.c.state != "cancelled").with_for_update()).mappings().all()
     items = {}
+    solo = False
     for row in rows:
         spec = WorkItemRequirements.model_validate(row["run_requirements_json"])
-        if spec.assignment is None:
-            raise TaskBoundaryError("requirement_plan_required")
         if row["revision"] == MAX_REVISION:
             raise TaskBoundaryError("revision_exhausted")
-        items[spec.assignment.key] = row, spec
-    if "integration" not in items:
+        if spec.assignment is None:
+            if len(rows) != 1:
+                raise TaskBoundaryError("requirement_plan_required")
+            solo = True
+            items["solo"] = row, spec
+        else:
+            items[spec.assignment.key] = row, spec
+    if not solo and "integration" not in items:
         raise TaskBoundaryError("requirement_plan_required")
     changes = {change.key: change for change in request.changes}
     if len(changes) != len(request.changes) or changes.keys() != items.keys() - {"integration"}:
@@ -43,6 +48,10 @@ def _review_scope(connection, task, request, assets):
     unchanged = {key for key, change in changes.items() if change.action == "unchanged"}
     if len(unchanged) == len(changes):
         raise TaskBoundaryError("requirement_change_invalid", status_code=422)
+    if solo:
+        if changes["solo"].action != "modify":
+            raise TaskBoundaryError("requirement_profile_mismatch", status_code=422)
+        return items, changes
     for key, change in changes.items():
         row, spec = items[key]
         paths = set(spec.assignment.writable_paths)
@@ -59,7 +68,7 @@ def _review_scope(connection, task, request, assets):
 
 def _update_items(context, items, changes, new_input):
     connection, task = context.uow.connection, context.task
-    integration = items["integration"][1].assignment
+    integration = items["integration"][1].assignment if "integration" in items else None
     affected = []
     for key, (row, spec) in items.items():
         change = changes.get(key)
@@ -73,19 +82,23 @@ def _update_items(context, items, changes, new_input):
                 values["state"] = "submitted" if spec.submitted_candidate_id else "ready"
         else:
             affected.append(row["work_item_id"])
-            assignment = spec.assignment.model_copy(update={
-                "plan_revision": task["version"], "contract_revision": integration.contract_revision + 1,
-                "contract": new_input.contract, "confirmed_by": new_input.confirmed_by,
-                "command_id": context.envelope.command_id,
-            })
+            assignment = spec.assignment
+            if integration:
+                assignment = assignment.model_copy(update={
+                    "plan_revision": task["version"], "contract_revision": integration.contract_revision + 1,
+                    "contract": new_input.contract, "confirmed_by": new_input.confirmed_by,
+                    "command_id": context.envelope.command_id,
+                })
             spec = spec.model_copy(update={"assignment": assignment, "submitted_candidate_id": None,
                 "dependency_candidates": {}, "continued_from": None, "continued_through": None})
+            pending = assignment is not None and bool(assignment.depends_on)
             values.update(goal=change.goal if change else new_input.goal, revision=row["revision"] + 1,
-                          state="blocked" if assignment.depends_on else "ready",
-                          blocked_reason="work_item_dependencies_pending" if assignment.depends_on else None)
+                          state="blocked" if pending else "ready",
+                          blocked_reason="work_item_dependencies_pending" if pending else None)
         connection.execute(update(work_items).where(work_items.c.work_item_id == row["work_item_id"])
             .values(**values, run_requirements_json=spec.model_dump(mode="json")))
-    refresh_work_dependencies(connection, task["task_id"])
+    if integration:
+        refresh_work_dependencies(connection, task["task_id"])
     # 原回复和工程记录留在旧轮次。已改需求的会话再次启动时会读回原工具调用及失效原因。
     waits = select(agent_operation_waits.c.wait_condition_id).join(
         agent_runs, agent_runs.c.run_id == agent_operation_waits.c.from_run_id).where(
