@@ -91,6 +91,7 @@ class AcceptWorkItemResultRequest(Contract):
     expected_input_validity_revision: Revision
     work_item_id: Identifier
     expected_work_item_revision: Revision
+    expected_candidate_id: Identifier
     report_id: Identifier
     input_set_ref: EngineeringRef
 

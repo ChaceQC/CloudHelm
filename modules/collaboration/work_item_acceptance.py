@@ -49,7 +49,7 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
     if report.evidence.input_set_ref != request.input_set_ref:
         raise TaskBoundaryError("work_item_acceptance_input_mismatch")
     candidate = current_merge_candidates(connection, task, merge.candidate).get(item["work_item_id"])
-    if candidate is None:
+    if candidate is None or candidate.candidate_id != request.expected_candidate_id:
         raise TaskBoundaryError("work_item_acceptance_candidate_mismatch")
     if item["run_requirements_json"].get("assignment"):
         # 组合来源已逐项核对冻结结果和当前工作区。这里检查申请人能否查看本项的冻结操作。

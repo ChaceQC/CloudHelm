@@ -2,7 +2,7 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r13` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r14` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
 
 ## 给同一任务分工
 
@@ -42,7 +42,7 @@ Hub、PostgreSQL 和 worker 跑在 WSL `Ubuntu-24.04`，先按 [Hub 说明](p1-h
   - 任务详情展示各工作项、三类版本号和具体阻塞项，支持完成任务、看唯一完成报告，以及在无活跃 Run/开发环境/预览/人测/合并队列/未释放资源且没被 Release 引用时删任务。取消任务须填原因，界面分开显示“已请求取消”“等待停止确认”和“已取消”。
 
 - **验证报告**：
-  - 列出任务下所有正式验收报告，并可登记项目「验证环境元数据」；点开看结构化明细、Markdown 报告和关联候选。有权限用户可选用适用报告并结合合入结果接受 `submitted` 工作项。
+  - 列出任务下所有正式验收报告，并可登记项目「验证环境元数据」。点开可看结构化明细、Markdown 报告和关联候选。选用合入报告后，有权限的用户可以[逐项确认交付](p2-verification.md#逐项确认交付)。确认前核对“本项候选”和“本项原始提交”，前后端各自显示参加组合的版本。
 
 - **远端节点**：
   - 显示节点心跳、配额和运行中操作数；提供「SSH 自动引导新节点」和「重启后重新登记」。密码和私钥走不落本地日志的 `hub_submit_secret` 通道（超时 300s、上限 64 KiB、绕过 `commands.sqlite3`），引导时强制先探指纹并人工确认，支持直连 HTTPS 和 SSH 反向隧道。

@@ -22772,6 +22772,12 @@
             "minimum": 0.0,
             "title": "Expected Work Item Revision"
           },
+          "expected_candidate_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Expected Candidate Id"
+          },
           "report_id": {
             "type": "string",
             "maxLength": 160,
@@ -22790,6 +22796,7 @@
           "expected_input_validity_revision",
           "work_item_id",
           "expected_work_item_revision",
+          "expected_candidate_id",
           "report_id",
           "input_set_ref"
         ],
@@ -41870,5 +41877,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r13"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r14"
 }

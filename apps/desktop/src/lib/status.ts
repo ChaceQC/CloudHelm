@@ -225,7 +225,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r13，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r14，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -568,6 +568,10 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   work_item_acceptance_report_not_selected: {
     title: "尚未选用该正式验收报告",
     hint: "请先在「验证报告」标签执行「选用为当前正式验收报告」，再接受工作项。",
+  },
+  work_item_acceptance_candidate_mismatch: {
+    title: "所选候选版本与该工作项提交的版本不一致",
+    hint: "请刷新任务，核对该工作项的候选版本和合入记录后再确认接受。",
   },
   work_item_acceptance_evidence_not_current: {
     title: "验收报告或合入证据已不再适用当前输入",

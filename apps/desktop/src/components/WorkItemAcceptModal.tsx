@@ -71,13 +71,14 @@ export function WorkItemAcceptModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!report || disabledReason) return;
+    if (!match || !report || disabledReason) return;
     setError("");
     setSubmitting(true);
     const outcome = await hub.command(`${taskPath(task.task_id)}/work-items/accept`, {
       ...revisions,
       work_item_id: workItem.work_item_id,
       expected_work_item_revision: workItem.revision,
+      expected_candidate_id: match.source.candidate_id,
       report_id: report.report_id,
       input_set_ref: report.evidence.input_set_ref,
     });

@@ -78,7 +78,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         ComposeCandidatesRequest: "p3-compose-candidates-r1",
         TransferPathRequest: "p3-work-plan-transfer-r1",
         DeleteTaskRequest: "p1-task-delete-r1",
-        AcceptWorkItemResultRequest: "p2-work-item-accept-r1",
+        AcceptWorkItemResultRequest: "p2-work-item-accept-r2",
         BindInitialTaskInputRequest: "p1-task-initial-input-bind-r1",
         InvalidateTaskInputRequest: "p1-task-input-invalidate-r1",
         RegisterTaskWriteIntentRequest: "p1-task-write-intent-r1", TaskAdvanceRequest: "p1-task-advance-r1",

@@ -47,7 +47,13 @@
 - `GET /api/tasks/{task_id}/verifications/{report_id}/markdown` 返回可读报告，按本次登记的方法逐项列出场景、判定和标准。
 - `POST /api/tasks/{task_id}/verification-selection`：传幂等键、Task 三版本和 `report_id`（需 `task.command`），只有当前有效的 `passed` 报告可选用。
 
-**接受工作项**：合并队列合入并选用同一正式报告后，调 `POST /api/tasks/{task_id}/work-items/accept`（带幂等键、Task 三版本、`work_item_id`、`expected_work_item_revision`、`report_id` 和报告的 `evidence.input_set_ref`）。服务端校验权限、归属、报告覆盖全部必需检查且无未关闭阻塞返工，通过后同事务更新工作项和 Task 版本并返回 `work_item_accepted`。接受只满足这个工作项的条件，Task 整体完成仍走 `complete_task`。
+### 逐项确认交付
+
+合入后选用该次合入的正式报告，再调 `POST /api/tasks/{task_id}/work-items/accept`。每次只确认一个工作项。请求带上幂等键、任务的三个版本号、`work_item_id`、`expected_work_item_revision`、`expected_candidate_id`、`report_id` 和报告的 `evidence.input_set_ref`（填入 `input_set_ref`）。
+
+桌面端把“本项候选”显示的编号填入 `expected_candidate_id`。单人任务使用入队的工作区候选，集成项使用组合候选，开发项使用这次组合为该项选定的原始候选。三个工作项可以共用同一份正式报告，各自的候选编号不同。
+
+Hub 根据已合入的记录核对候选、权限、必需检查和阻塞返工。候选不符时返回 HTTP 409 和 `work_item_acceptance_candidate_mismatch`，请刷新任务，核对[该项的合入来源](p2-merge-queue.md#合入后确认各项交付)后再提交。通过后在同一事务更新工作项和任务版本，返回 `work_item_accepted`。完成任务仍需单独提交 `complete_task`。
 
 ## 依赖变更与报告失效
 
