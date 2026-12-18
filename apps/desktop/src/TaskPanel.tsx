@@ -11,6 +11,7 @@ import { HumanTestPanel } from "./HumanTestPanel";
 import type { AppNavigation, TaskTab, VerificationJumpTarget } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
 import { explainCode, statusInfo } from "./lib/status";
+import { mergeItemName } from "./lib/useTaskMergeQueue";
 import type { Json, Task, WorkItem } from "./types";
 import type { Hub } from "./useHub";
 import { VerificationPanel } from "./VerificationPanel";
@@ -57,7 +58,8 @@ export function TaskPanel({
   };
   const closed = task.ordinary_progress_closed || !!task.cancellation;
   const paused = task.state === "paused";
-  const acceptedWorkItems = task.work_items.filter(w => w.state === "accepted").length;
+  const requiredItems = task.work_items.filter(item => item.required && !item.assignment?.transferred_to);
+  const acceptedWorkItems = requiredItems.filter(w => w.state === "accepted").length;
   const cancellation = task.cancellation as Json | null;
 
   const startDisabledReason = hub.whyCannot("task.command")
@@ -75,8 +77,8 @@ export function TaskPanel({
   const cancelDisabledReason = hub.whyCannot("task.cancel")
     ?? (task.cancellation ? "已存在取消请求，请通过「核对控制状态」查看停止进度" : !cancelReason.trim() ? "请先填写取消原因" : undefined);
 
-  const submittedWorkItems = task.work_items.filter(w => w.state === "submitted").length;
-  const allWorkItemsAccepted = task.work_items.length > 0 && acceptedWorkItems === task.work_items.length;
+  const submittedWorkItems = requiredItems.filter(w => w.state === "submitted").length;
+  const allWorkItemsAccepted = requiredItems.length > 0 && acceptedWorkItems === requiredItems.length;
   const stepStates: ("done" | "active" | "pending" | "warn")[] = (() => {
     if (task.state === "draft") return ["active", "pending", "pending", "pending"];
     if (task.state === "completed") return ["done", "done", "done", "done"];
@@ -301,9 +303,9 @@ export function TaskPanel({
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">工作项进度</span>
+                <span className="ch-stat-label">必需工作项进度</span>
                 <span className="ch-stat-value">
-                  {task.work_items.length > 0 ? `${acceptedWorkItems} / ${task.work_items.length} 已接受` : "尚未拆解"}
+                  {requiredItems.length > 0 ? `${acceptedWorkItems} / ${requiredItems.length} 已接受` : "尚未拆解"}
                 </span>
               </div>
               <div className="ch-stat-tile">
@@ -414,7 +416,8 @@ export function TaskPanel({
                       <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <StatusBadge value={item.state} />
-                          <span className="ch-code-tag">{item.required === false ? "可选" : "必需"}</span>
+                          {item.assignment && <strong>{mergeItemName(item.assignment.key)}</strong>}
+                          <span className="ch-code-tag">{item.assignment?.transferred_to ? "已移交" : item.required ? "必需" : "可选"}</span>
                           {item.revision != null && <span className="ch-muted ch-tabular" style={{ fontSize: 11 }}>r{item.revision}</span>}
                           <span style={{ fontWeight: 500 }}>{item.goal}</span>
                         </div>
@@ -432,7 +435,7 @@ export function TaskPanel({
                         )}
                       </div>
                       <div className="ch-btn-group" style={{ flexShrink: 0 }}>
-                        {item.state === "submitted" && !closed && !paused && (
+                        {item.state === "submitted" && requiredItems.includes(item) && !closed && !paused && (
                           <ActionButton
                             size="sm"
                             variant="primary"

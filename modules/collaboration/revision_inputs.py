@@ -15,7 +15,7 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.projects.reference_assets import _digest, _read_public_file, load_reference_assets
 from modules.workspaces.reference_seed import _seed_root
-from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
+from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.p1.task_facts import (
     AcceptanceMetadata, InputSetMetadata, MethodMetadata, RequirementMetadata, TaskFactSource,
 )
@@ -46,8 +46,11 @@ class SearchAssets:
     def required_check_ids(self) -> tuple[str, ...]:
         return self.reference_check_ids + _SEARCH_CHECKS[self.profile]
 
+    def acceptance(self, method_ref: EngineeringRef) -> AcceptanceMetadata:
+        return AcceptanceMetadata(required_check_ids=self.required_check_ids, method_ref=method_ref)
 
-def load_search_assets(profile: str) -> SearchAssets:
+
+def load_search_assets(profile: str, repository=_REPOSITORY) -> SearchAssets:
     """在事务外读取 Hub 仓库的检查脚本和样例，只登记本轮所用的文件。"""
     if profile not in _SEARCH_CHECKS:
         raise TaskBoundaryError("search_profile_invalid", status_code=422)
@@ -55,8 +58,8 @@ def load_search_assets(profile: str) -> SearchAssets:
     parameter = "keyword" if keyword else "q"
     sample = "title" if keyword else profile
     try:
-        base = load_reference_assets(_REPOSITORY)
-        with _seed_root(_REPOSITORY) as root:
+        base = load_reference_assets(repository)
+        with _seed_root(repository) as root:
             files = {path: _read_public_file(root, path) for path in (_CASES, _HTTP, _KEYWORD if keyword else _PAGE)}
         rule = json.loads(files[_CASES].decode("utf-8"))["rounds"][sample]["requirement"]
     except (ValueError, KeyError, TypeError):
@@ -97,7 +100,7 @@ def register_revision_inputs(
     method_ref = _ref("method", name + "-method", revision, "integration", assets.method)
     requirement = RequirementMetadata(statement=goal)
     requirement_ref = _ref("requirement", name + "-requirement", revision, "projects", requirement)
-    acceptance = AcceptanceMetadata(required_check_ids=assets.required_check_ids, method_ref=method_ref)
+    acceptance = assets.acceptance(method_ref)
     acceptance_ref = _ref("acceptance_assets", name + "-acceptance", revision, "integration", acceptance)
     declaration = TaskDeclaration(
         title=previous.title, goal=goal, budget=previous.budget, requirement_ref=requirement_ref,

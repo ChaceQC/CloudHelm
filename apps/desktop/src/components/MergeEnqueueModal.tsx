@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import { statusInfo } from "../lib/status";
-import { useTaskMergeQueue } from "../lib/useTaskMergeQueue";
+import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
 import type { Task } from "../types";
 import type { Hub } from "../useHub";
 import { IconClose } from "./Icons";
@@ -46,6 +46,8 @@ export function MergeEnqueueModal({
   const candidate = candidateId
     ? available.find(item => item.candidate_id === candidateId)
     : available.length === 1 ? available[0] : undefined;
+  const hasIntegration = selectedTask?.work_items.some(item => item.assignment?.key === "integration");
+  const composition = selectedTask?.latest_composition;
   const taskBlockedReason = !selectedTask
     ? "请先选择任务"
     : selectedTask.ordinary_progress_closed || selectedTask.cancellation
@@ -58,9 +60,10 @@ export function MergeEnqueueModal({
 
   const disabledReason = hub.whyCannot("candidate.submit")
     ?? taskBlockedReason
-    ?? (!candidate ? "请选择当前任务的有效原始候选" : undefined);
+    ?? (!candidate ? "请选择当前任务的有效候选" : undefined);
   const unavailable = taskBlockedReason
     ?? (view && initialCandidateId && !candidate ? "这个候选已入队或不再适用，请返回任务核对合入记录和工作区版本。" : undefined)
+    ?? (view && !available.length && hasIntegration ? "当前没有可入队的组合候选。请核对合入历史，或在「Agent 推进」中查看组合结果。" : undefined)
     ?? (view && !available.length ? "当前没有可入队的原始候选。请在任务中查看合入记录，或让开发 Agent 保存当前工作区的候选。" : undefined);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -129,7 +132,7 @@ export function MergeEnqueueModal({
           {!view && !loadError && !unavailable && <p className="ch-muted">正在核对当前任务和工作区的候选…</p>}
           {view && !unavailable && (
             <label className="ch-field">
-              <span className="ch-field-label">工作区保存的原始候选</span>
+              <span className="ch-field-label">{hasIntegration ? "本次组合候选" : "工作区保存的原始候选"}</span>
               <select className="ch-select" value={candidate?.candidate_id ?? ""}
                 disabled={!!initialCandidateId || submitting} onChange={e => setCandidateId(e.target.value)} required>
                 <option value="" disabled>选择要集成的候选</option>
@@ -143,11 +146,23 @@ export function MergeEnqueueModal({
           )}
           {candidate && (
             <KeyValueGrid items={[
-              { label: "原始候选", value: <IdChip value={candidate.candidate_id} /> },
+              { label: hasIntegration ? "组合候选" : "原始候选", value: <IdChip value={candidate.candidate_id} /> },
               { label: "提交", value: <IdChip value={candidate.candidate_commit} /> },
               { label: "工作项", value: <IdChip value={candidate.binding.work_item_id} /> },
               { label: "工作区", value: <IdChip value={candidate.binding.workspace_id} /> },
             ]} />
+          )}
+          {candidate && composition?.candidate_id === candidate.candidate_id && (
+            <div className="ch-card-subtle">
+              <strong>以下版本随组合候选一起入队</strong>
+              {composition.sources.map(source => (
+                <div className="ch-btn-group" key={source.work_item_id}>
+                  {mergeItemName(source.key)}
+                  <IdChip label="候选" value={source.candidate_id} />
+                  <IdChip label="原始提交" value={source.candidate_commit} />
+                </div>
+              ))}
+            </div>
           )}
 
           {error && <ErrorNotice code={error} prefix="加入合并队列失败" />}

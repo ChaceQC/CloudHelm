@@ -8,6 +8,7 @@ import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, VerificationJumpTarget } from "./lib/navigation";
 import { explainCode } from "./lib/status";
+import { mergeItemName, useTaskMergeQueue } from "./lib/useTaskMergeQueue";
 import type { FixedCandidateView, Task, VerificationListView, VerificationSummaryItem, VerificationView, WorkItem } from "./types";
 import type { Hub } from "./useHub";
 
@@ -50,7 +51,8 @@ export function VerificationPanel({
   const canRead = !!hub.snapshot?.available_actions.includes("resource.read")
     && !!hub.snapshot?.available_actions.includes("operation.query");
   const closed = task.ordinary_progress_closed || !!task.cancellation;
-  const submittedWorkItems = task.work_items.filter(w => w.state === "submitted");
+  const { acceptances, error: queueError } = useTaskMergeQueue(hub, canRead && !closed && view?.usable ? task : undefined);
+  const toAccept = acceptances.filter(({ entry }) => entry.verification_report_id === view?.report.report_id);
 
   const loadReportList = () => {
     if (!canRead || !hub.generation) return;
@@ -270,16 +272,18 @@ export function VerificationPanel({
                 >
                   选用为当前正式报告
                 </ActionButton>
-                {submittedWorkItems.length === 1 && (
+                {toAccept.map(({ item }) => (
                   <ActionButton
+                    key={item.work_item_id}
                     size="sm"
-                    disabled={!hub.can("task.command") || closed || !view.usable}
+                    title={item.goal}
+                    disabled={!!selectDisabledReason}
                     disabledReason={selectDisabledReason}
-                    onClick={() => setAcceptTarget(submittedWorkItems[0])}
+                    onClick={() => setAcceptTarget(item)}
                   >
-                    用此报告接受工作项
+                    用此报告接受{mergeItemName(item.assignment?.key)}
                   </ActionButton>
-                )}
+                ))}
                 <button
                   type="button"
                   className="ch-btn ch-btn-sm"
@@ -292,6 +296,7 @@ export function VerificationPanel({
               </div>
             </div>
 
+            {queueError && <ErrorNotice code={queueError} prefix="核对报告对应的工作项失败" />}
             {!view.usable && (
               <Callout tone="warn" title={`当前报告不可用于选用或完成：${view.reason_code}`}>
                 报告原始结论与历史证据保持不变；输入失效、上游变更或未覆盖全部必需检查时须重新完成正式验收。

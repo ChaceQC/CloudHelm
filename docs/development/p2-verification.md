@@ -31,12 +31,20 @@
 
 准备证据要求（`product` 生产者）：`EvidenceRecord.result=passed`，绑同候选、`InputSet` 和环境；`support_scope` 含当前阶段；`fact_digest` 匹配 `delivery_digest({"base_url": origin, "phase": phase, "candidate_id": id, "input_set_digest": digest})`；`base_url` 仅限带端口的 `127.0.0.1`/`localhost`/`::1`。
 
-**隔离与幂等**：脚本用 `python -I -S` 在私有临时目录跑四阶段共 50 项（43 + 3 + 2 + 2）。只要出现缺项、跳过、额外检查或输出不全，就算退出码 0 也判失败。执行前先写操作意图，同键重发返回原结果，有意图无结果报 `verification_phase_outcome_unknown` 不自动重跑。
+原便签项目分四个阶段执行 50 项检查（43 + 3 + 2 + 2）。执行前先写操作意图，同一幂等键重发返回原结果。已有意图但没有结果时会返回 `verification_phase_outcome_unknown`，需要先查清原操作。缺少必需结果或有完整性错误时不能通过。
+
+### 三种搜索验收
+
+确认 `title`、`body` 或 `keyword` 后，原有 50 项之外还要核对搜索接口和 Edge 页面，合计 52 项。Worker 从目标分支与候选合并后的提交重新构建，加载已校验的前端、后端和 PostgreSQL 归档。专用搜索验收库不预填预览便签，预览环境仍沿用原示例数据。
+
+基础阶段先跑原有 43 项，再用[独立搜索样例](../acceptance/p3/README.md)检查接口和页面。脚本在私有临时目录运行。Linux 端需要能通过 WSL 调用 Windows 的 `python.exe` 和 `wslpath`，Windows Python 需安装 Playwright 和 Edge。缺少环境时保留缺项，不能把 API 成功当成页面通过。后续三个阶段仍要写入标记、重启后端、停止数据库，核对数据保留和故障响应。
+
+若出现 `search_database_not_empty`，先核对本轮验收实例和初始化记录。检查脚本只清理自己创建的便签，不会删除预先存在的记录。
 
 ## 报告查询与采用
 
 - `GET /api/tasks/{task_id}/verifications/{report_id}`：查原报告、证据引用、当前 `applicability` 和 `usable`。
-- `GET /api/tasks/{task_id}/verifications/{report_id}/markdown`：取可读 Markdown 报告（顶部给结论和是否可用，下方分阶段列 50 项中文场景、判定和标准）。
+- `GET /api/tasks/{task_id}/verifications/{report_id}/markdown` 返回可读报告，按本次登记的方法逐项列出场景、判定和标准。
 - `POST /api/tasks/{task_id}/verification-selection`：传幂等键、Task 三版本和 `report_id`（需 `task.command`），只有当前有效的 `passed` 报告可选用。
 
 **接受工作项**：合并队列合入并选用同一正式报告后，调 `POST /api/tasks/{task_id}/work-items/accept`（带幂等键、Task 三版本、`work_item_id`、`expected_work_item_revision`、`report_id` 和报告的 `evidence.input_set_ref`）。服务端校验权限、归属、报告覆盖全部必需检查且无未关闭阻塞返工，通过后同事务更新工作项和 Task 版本并返回 `work_item_accepted`。接受只满足这个工作项的条件，Task 整体完成仍走 `complete_task`。

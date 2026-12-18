@@ -36,6 +36,7 @@ class CandidatePreview:
     """One immutable candidate and one stable physical execution identity."""
 
     profile = PROFILE
+    include_sample = True
     operation_prefix = "candidate-preview-"
     envelope = PREVIEW_ENVELOPE
 
@@ -94,11 +95,13 @@ class CandidatePreview:
         self.start_gate = start_gate
         self.directory = admission.directory / (self.operation_prefix + hashlib.sha256(operation_id.encode()).hexdigest()[:32])
         self.binding = {"profile": self.profile, "operation_id": operation_id, "candidate_id": candidate.candidate_id,
+                        "include_sample": self.include_sample,
                         "input_set_digest": candidate.input_set.set_digest, "build_input_digest": record.build_input_digest,
                         "resource_binding": group.binding,
                         "artifacts": {role: item.model_dump(mode="json") for role, item in sorted(artifacts.items())}}
         self.binding_digest = content_digest(json.dumps(self.binding, sort_keys=True, separators=(",", ":")).encode())
-        self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, artifacts)
+        self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, artifacts,
+                                             include_sample=self.include_sample)
 
     def _gate(self):
         if self.group.stopped or not callable(self.start_gate):

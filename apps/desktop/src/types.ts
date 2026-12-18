@@ -131,7 +131,7 @@ export interface IntegrationReview {
 }
 export interface MergeQueueView {
   entry: MergeQueueEntry; attempt: IntegrationAttempt | null; review: IntegrationReview | null;
-  eligible_report_ids: string[];
+  composition: CompositionView | null; eligible_report_ids: string[];
 }
 export interface AgentDiff {
   workspace_id: string | null; work_item_id: string; truncated: boolean;

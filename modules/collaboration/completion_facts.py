@@ -144,9 +144,11 @@ def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: Co
 def read_acceptance_facts(
     reader: FactReader, task: Mapping[str, Any], inputs: CompletionInputs,
 ) -> AcceptanceFacts:
-    evidence, current = _applicable_evidence(reader, task, inputs)
+    from modules.collaboration.errors import TaskBoundaryError
     from modules.collaboration.rework_records import unresolved_rework
+    from modules.integration.merge_validity import current_merge_candidates
 
+    evidence, current = _applicable_evidence(reader, task, inputs)
     rework = [issue for issue in unresolved_rework(reader.connection, task) if issue["severity"] == "blocking"]
     for issue in rework:
         reader.block("rework_unresolved", issue["issue_id"], "rework_issue")
@@ -157,9 +159,16 @@ def read_acceptance_facts(
     items_accepted = bool(required_items and inputs.row is not None and not rework)
     if not required_items:
         reader.block("required_work_items_unaccepted")
+    candidates = {}
+    if inputs.merge is not None and any(item["state"] == "accepted" for item in required_items):
+        try:
+            candidates = current_merge_candidates(reader.connection, task, inputs.merge.candidate)
+        except TaskBoundaryError as error:
+            reader.block(error.code)
     for item in required_items:
         proof = evidence.get(item["acceptance_evidence_key"])
-        valid = (item["state"] == "accepted" and item["declaration_id"] == task["declaration_id"]
+        valid = (item["state"] == "accepted" and item["work_item_id"] in candidates
+                 and item["declaration_id"] == task["declaration_id"]
                  and inputs.row is not None and item["accepted_input_set_key"] == inputs.row["input_set_key"]
                  and proof is not None and proof.metadata.role == "work_item_acceptance"
                  and proof.metadata.work_item_id == item["work_item_id"]

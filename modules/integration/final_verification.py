@@ -1,4 +1,4 @@
-"""Worker 用队首集成提交的构建结果固定候选，再执行独立的便签 HTTP 验收。"""
+"""Worker 对队首集成提交的构建执行已登记的验收方法。"""
 
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -20,8 +20,9 @@ from modules.identity.authorization import authorize_current
 from modules.integration.candidates import FixedCandidateApplication
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head
-from modules.integration.verification import VerificationApplication, check_verification_asset_records
-from modules.projects.reference_assets import load_reference_assets
+from modules.integration.verification import (
+    VerificationApplication, check_verification_asset_records, verification_assets, verification_scope,
+)
 from packages.contracts.p0.engineering_contracts import EvidenceRecord
 from packages.contracts.p1.task_facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
 from packages.contracts.p2.candidates import FixCandidateRequest
@@ -51,19 +52,18 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, runner_
     record = build.record
     project_id = record.project_id
     resource = AuthoritativeResource(project_id, "project", project_id)
-    assets = load_reference_assets(_REPOSITORY)
-    if len(assets.required_check_ids) != 50:
-        raise TaskBoundaryError("verification_asset_revision_unsupported")
+    assets = verification_assets(_REPOSITORY, record.fixed_inputs.definition.acceptance_assets_ref)
     runner = _REPOSITORY / "services" / "dev-runner"
     scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
-               runner / "candidate_preview_docker.py")
+               runner / "candidate_preview_docker.py", runner / "workspace_development_recipe.py",
+               Path(__file__).with_name("search_acceptance.py"))
     digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
     setup = MethodMetadata(description=f"加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。执行代码摘要 {digest}。")
     method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(project_id=project_id, source_id=f"{run_id}-execution", producer_domain="execution",
         authority="execution", purpose="product", principal=actor.principal, method_ref=method_ref,
         executor_ids=(runner_id,))
-    environment = EnvironmentMetadata(support_scope=("reference_http",), description=(
+    environment = EnvironmentMetadata(support_scope=verification_scope(assets), description=(
         f"独立 PostgreSQL 和本机 HTTP，Linux {platform.release()}，Python {platform.python_version()}。"
         f"运行器 {runner_id}，构建 {record.operation_id}，集成提交 {record.fixed_inputs.candidate.candidate_commit}。"))
     env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)

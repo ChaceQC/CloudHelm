@@ -51,6 +51,12 @@ class CandidateVerification(CandidatePreview):
     operation_prefix = "candidate-verification-"
     envelope = ENVELOPE
 
+    @property
+    def include_sample(self):
+        # 搜索检查从空库生成并清理自己的便签。预览和原有非搜索任务仍保留示例。
+        acceptance = self.build.record.fixed_inputs.definition.acceptance_assets_ref
+        return not acceptance.object_id.startswith("p3-search-")
+
     @contextmanager
     def serve(self):
         if self.directory.exists():

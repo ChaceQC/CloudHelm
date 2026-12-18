@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p0.identity_contracts import Principal
 from packages.contracts.p1.workspace_git import CandidateSnapshot, GitObjectId, RegisteredGitSource
+from packages.contracts.p2.composition import CompositionView
 
 MERGE_SCHEMA = "p2-project-merge-r1"
 
@@ -84,6 +85,7 @@ class IntegrationReview(Contract):
 
 class MergeQueueView(Contract):
     entry: MergeQueueEntry
+    composition: CompositionView | None = None
     attempt: IntegrationAttempt | None = None
     review: IntegrationReview | None = None
     eligible_report_ids: tuple[Identifier, ...] = Field(default=(), max_length=128)

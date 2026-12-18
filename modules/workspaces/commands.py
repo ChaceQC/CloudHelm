@@ -176,7 +176,7 @@ def _accept(context, request, workspace, item, runtime_scope_for, has_enqueue):
             ["submitted_candidate_id"]))
     context.uow.connection.execute(change.values(revision=work_items.c.revision + 1, state="running"))
     if invalidate_candidate:
-        refresh_work_dependencies(context.uow.connection, task["task_id"])
+        refresh_work_dependencies(context.uow.connection, binding.task_id)
     provisional = _result(
         context, request, "accepted", "workspace_operation_queued" if has_enqueue else "workspace_awaiting_executor",
         workspace_id=binding.workspace_id, binding=binding, operation_id=operation_id,

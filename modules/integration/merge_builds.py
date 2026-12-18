@@ -97,6 +97,8 @@ def read_current_integration_snapshot(
 
 def verify_integration_snapshot(connection, task, snapshot):
     """Keep the build gate and its established rejection codes."""
+    from modules.integration.merge_validity import current_merge_candidates
+
     try:
         attempt, entry = read_current_integration_snapshot(connection, task, snapshot)
     except TaskBoundaryError as error:
@@ -107,6 +109,7 @@ def verify_integration_snapshot(connection, task, snapshot):
         raise TaskBoundaryError("integration_candidate_not_current") from None
     if task["state"] != "active" or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None:
         raise TaskBoundaryError("integration_candidate_not_current")
+    current_merge_candidates(connection, task, entry.candidate)
     return attempt, entry
 
 

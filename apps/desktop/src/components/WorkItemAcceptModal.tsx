@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
-import { useTaskMergeQueue } from "../lib/useTaskMergeQueue";
+import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
 import type { Task, VerificationView, WorkItem } from "../types";
 import type { Hub } from "../useHub";
 import { IconClose } from "./Icons";
@@ -19,14 +19,14 @@ export function WorkItemAcceptModal({
   initialReport?: VerificationView | null;
   close: () => void;
 }) {
-  const { view, merged, error: queueError } = useTaskMergeQueue(hub, task);
+  const { view, acceptances, error: queueError } = useTaskMergeQueue(hub, task);
   const [loadedView, setLoadedView] = useState<VerificationView | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const options = merged.filter(entry => entry.candidate.binding.work_item_id === workItem.work_item_id);
-  const entry = initialReport
-    ? options.find(item => item.verification_report_id === initialReport.report.report_id)
-    : options.find(item => item.verification_report_id === view?.selected_report_id) ?? options[0];
+  const options = acceptances.filter(({ item }) => item.work_item_id === workItem.work_item_id);
+  const match = options.find(({ entry }) => entry.verification_report_id === (initialReport?.report.report_id ?? view?.selected_report_id))
+    ?? (initialReport ? undefined : options[0]);
+  const entry = match?.entry;
   const reportId = entry?.verification_report_id;
   const report = loadedView?.report.report_id === reportId ? loadedView?.report : undefined;
   const selected = !!reportId && reportId === view?.selected_report_id;
@@ -110,7 +110,7 @@ export function WorkItemAcceptModal({
         <div className="ch-modal-body">
           <div className="ch-card-subtle">
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <IdChip value={workItem.work_item_id} label="工作项" />
+              <IdChip value={workItem.work_item_id} label={mergeItemName(workItem.assignment?.key)} />
               <StatusBadge value={workItem.state} />
               <span className="ch-code-tag">{workItem.required ? "必需工作项" : "可选工作项"}</span>
             </div>
@@ -122,14 +122,17 @@ export function WorkItemAcceptModal({
           {view && !entry && (
             <Callout tone="warn">
               {initialReport
-                ? "这份报告没有对应本工作项当前工作区的已合入记录，请从任务概览核对合入历史。"
-                : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成验收、审查和合入。"}
+                ? "这份报告未覆盖本工作项当前提交的版本，请从任务概览核对合入历史。"
+                : workItem.assignment ? "本工作项当前提交的版本尚无有效合入记录。请核对组合来源和合入进度。"
+                  : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成验收、审查和合入。"}
             </Callout>
           )}
-          {entry && report && loadedView && (
+          {match && report && loadedView && (
             <>
               <KeyValueGrid items={[
-                { label: "合入记录", value: <IdChip value={entry.entry_id} /> },
+                { label: "本项候选", value: <IdChip value={match.source.candidate_id} /> },
+                { label: "本项原始提交", value: <IdChip value={match.source.candidate_commit} /> },
+                { label: "合入记录", value: <IdChip value={match.entry.entry_id} /> },
                 { label: "最终提交", value: <IdChip value={report.source_ref.revision} /> },
                 { label: "正式报告", value: <IdChip value={report.report_id} /> },
                 { label: "检查结果", value: <><StatusBadge value={report.evidence.result} /> {report.passed_check_ids.length}/{report.expected_check_ids.length}</> },
@@ -138,7 +141,7 @@ export function WorkItemAcceptModal({
               {!loadedView.usable ? (
                 <Callout tone="warn">合入时的报告已不适用，请核对当前输入并重新验收。{loadedView.reason_code}</Callout>
               ) : selected ? (
-                <Callout tone="success">已带入当前选用的合入报告及其输入集。接受工作项后，仍需单独确认完成任务。</Callout>
+                <Callout tone="success">已带入任务选用的正式报告及其输入集。本次只接受这一项，完成任务仍需单独确认。</Callout>
               ) : (
                 <Callout tone="info" title="请先选用这份报告"
                   action={<ActionButton type="button" size="sm" disabled={submitting || !!blocked} disabledReason={blocked}

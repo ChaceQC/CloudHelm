@@ -2,6 +2,12 @@
 
 `ReworkApplication` 复用现有 Task/WorkItem、Session/Run、事件/Outbox、工作区和候选表，不新增表或执行器。配套接口为 `GET /api/tasks/{task_id}/rework` 和 `POST /api/tasks/{task_id}/rework/{receive,resolve}`。本流程针对开发工作区候选，最终集成走[合并队列](p2-merge-queue.md)。
 
+## 组合版本的搜索问题
+
+在合并队列仍为 `awaiting_evidence` 时，先按原报告编号接收失败。Hub 会核对队首提交和当时选定的组合。搜索接口失败交给 `backend/app/routes.py` 的负责人。接口已通过、页面检查失败时交给 `frontend/src/App.tsx` 的负责人。缺项或证据不足时先核对环境，不能直接推定哪一项要返工。
+
+确认目标分支没有写入后撤回旧条目。修复方提交新候选，另一方仍有效的候选可以保留。重新选择组合、排队、构建并运行完整验收。关闭问题时平台会核对修复方确实提交了新版本、参与本次组合并通过原失败项。首次失败报告和原提交仍可查。
+
 ## 问题接收与继续开发
 
 - **触发**：验证或审查 Run 交接时同事务自动建返工项；也可通过 `ReworkApplication.receive` 对已有交接或正式报告手动接收（传 Task 三版本，在 `source_run_id` 和 `verification_report_id` 中二选一，不能手填问题正文）。

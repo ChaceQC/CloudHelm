@@ -24,10 +24,13 @@ from packages.contracts.p2.work_item_run import WorkItemRequirements
 SCHEMA = "p3-composition-r1"
 
 
-def latest_composition(connection, task):
-    raw = connection.scalar(select(event_log.c.payload).where(
+def latest_composition(connection, task, *, candidate_id=None):
+    query = select(event_log.c.payload).where(
         event_log.c.project_id == task["project_id"], event_log.c.aggregate_id == task["task_id"],
-        event_log.c.schema_version == SCHEMA).order_by(event_log.c.aggregate_version.desc()).limit(1))
+        event_log.c.schema_version == SCHEMA)
+    if candidate_id is not None:
+        query = query.where(event_log.c.payload["candidate_id"].astext == candidate_id)
+    raw = connection.scalar(query.order_by(event_log.c.aggregate_version.desc()).limit(1))
     return CompositionView.model_validate(raw) if raw else None
 
 

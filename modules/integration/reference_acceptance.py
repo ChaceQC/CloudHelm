@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from urllib.parse import urlsplit
 
 from modules.projects.reference_assets import (
@@ -13,6 +14,7 @@ from modules.projects.reference_assets import (
     load_reference_assets,
 )
 from modules.workspaces.reference_seed import _seed_root
+from modules.collaboration.revision_inputs import SearchAssets, load_search_assets
 
 
 _ENTRY = ACCEPTANCE_ROOT + "verify_http.py"
@@ -38,13 +40,44 @@ _PHASE_CHECKS = {
 @dataclass(frozen=True, slots=True)
 class CollectedPhase:
     phase: str
-    assets: ReferenceAssets
+    assets: ReferenceAssets | SearchAssets
     passed_check_ids: tuple[str, ...]
     failed_check_ids: tuple[str, ...]
     integrity_errors: tuple[str, ...]
     exit_code: int | None
     output_digest: str
     observed_at: datetime
+
+
+def collect_candidate_phase(repository, assets, *, base_url, phase, timeout_seconds):
+    """四个阶段使用同一份登记资产。基础检查清完便签后再运行两项搜索检查。"""
+    started = monotonic()
+    original = collect_reference_phase(repository, base_url=base_url, phase=phase, timeout_seconds=timeout_seconds)
+    if not isinstance(assets, SearchAssets):
+        return original
+    from .search_acceptance import collect_search_checks
+
+    passed, failed, errors = original.passed_check_ids, original.failed_check_ids, original.integrity_errors
+    registered = dict(assets.file_digests)
+    if any(registered.get(path) != digest for path, digest in original.assets.file_digests):
+        errors += ("verification_asset_bundle_changed",)
+    digest, code = original.output_digest, original.exit_code
+    if phase == "baseline" and not errors:
+        remaining = timeout_seconds - (monotonic() - started)
+        if remaining <= 0:
+            errors += ("reference_execution_timeout",)
+        else:
+            successes, failures, problems, output = collect_search_checks(
+                repository, assets, base_url=base_url, timeout_seconds=remaining)
+            passed += successes
+            failed += failures
+            errors += problems
+            digest = _digest(f"{digest}\n{output}".encode("ascii"))
+            if failures:
+                code = 1
+    if load_search_assets(assets.profile, repository) != assets:
+        errors += ("reference_assets_after_execution_changed",)
+    return CollectedPhase(phase, assets, passed, failed, errors, code, digest, datetime.now(UTC))
 
 
 def collect_reference_phase(repository, *, base_url: str, phase: str,

@@ -4,6 +4,10 @@
 
 ## 合并流程
 
+有多人分工的任务只把[组合候选](p2-candidates.md#多人开发时组合候选)排进队列。服务端核对每项的候选、分工、提交和工作区版本。当前组合已有未撤回的排队记录时，重复提交会返回原条目。单人任务仍可直接排入自己的候选。
+
+在队列详情里看 `composition`，可以查回入队时使用的开发候选和提交，即使后来已经改过分工。若某一方重新提交，请先核对旧条目，撤回尚未合入的尝试，再从新组合开始验收。
+
 所有写请求都要带当前 Task 的 `expected_version`、`expected_control_revision`、`expected_input_validity_revision` 和 `Idempotency-Key`（同键重发返回上次响应；HTTP `202` 只表示已受理）。
 
 1. **入队**：冻结工作区候选后，调 `POST /api/tasks/{task_id}/merge-queue` 传 `candidate_id`（需 `candidate.submit`）。
@@ -12,6 +16,10 @@
 4. **最终候选构建与验收**：对这个最终集成候选重新做构建、候选登记和独立正式验收（原工作区候选的报告不能顶替），见[候选说明](p2-candidates.md)和[验收说明](p2-verification.md)。
 5. **人工审查**：调 `POST /api/merge-queue/{entry_id}/review` 传 `attempt_id`、`verification_report_id`、`conclusion=approved|changes_requested` 和 `reason`。项目 owner 可直接审；reviewer 须有 `resource.read` 和 `review.submit`，Agent 不能代填。
 6. **条件合入**：调 `POST /api/merge-queue/{entry_id}/advance` 传 `attempt_id`、`action=merge` 和同一 `verification_report_id`。合入前复核权限、输入、队首身份、验收报告和 `approved` 审查，再用预期旧 SHA 条件更新目标分支。
+
+## 合入后确认各项交付
+
+选用合入时的正式报告，再按提交结果逐项确认。集成工作项指向组合候选，开发项分别指向组合选定的原始候选，三者使用同一个最终报告。平台会重查每个工作区版本、冻结结果和必需检查。未参与验收的新候选不能借用这份报告。已移交的旧工作项保留历史，由接手人负责剩余目标。
 
 ## 并发冲突、返工与状态核对
 

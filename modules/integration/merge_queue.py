@@ -12,10 +12,11 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
 from modules.collaboration.records import reference_key
 from modules.integration.candidates import _current_input
+from modules.integration.composition import latest_composition
 from modules.integration.merge_options import eligible_report_ids, original_candidate, task_queue_view
 from modules.integration.merge_records import queue_head, read_attempt, read_entry, read_review, save_entry
 from modules.integration.merge_tables import merge_queue
-from modules.integration.merge_validity import verified_final
+from modules.integration.merge_validity import current_merge_candidates, verified_final
 from modules.sync.events import append_event
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -42,6 +43,7 @@ def check_entry_task(connection, task, entry):
             or entry.input_validity_revision != task["input_validity_revision"]
             or _current_input(connection, task) != reference_key(entry.project_id, entry.source_input_set_ref)):
         raise TaskBoundaryError("merge_inputs_not_current")
+    current_merge_candidates(connection, task, entry.candidate)
 
 
 class MergeQueueApplication:
@@ -82,7 +84,16 @@ class MergeQueueApplication:
             require_ordinary_progress(uow.connection, task_id, expected_version=request.expected_version,
                 expected_control_revision=request.expected_control_revision,
                 expected_input_validity_revision=request.expected_input_validity_revision)
-            candidate, source, input_set = original_candidate(uow.connection, task, request.candidate_id)
+            candidate, source, input_set, composed = original_candidate(uow.connection, task, request.candidate_id)
+            if composed:
+                # _prepare 已锁住任务。换一个命令编号重复提交时也只排一次。
+                existing = uow.connection.scalar(select(merge_queue.c.record_json).where(
+                    merge_queue.c.task_id == task_id, merge_queue.c.state != "withdrawn",
+                    merge_queue.c.record_json["candidate"]["candidate_id"].astext == candidate.candidate_id))
+                if existing is not None:
+                    entry = MergeQueueEntry.model_validate(existing)
+                    save_result(uow.connection, command, entry, status_code=202, authorization=context.authorization.envelope)
+                    return entry
             update_task(context)
             entry = MergeQueueEntry(entry_id="merge-entry-" + command.command_id, command_id=command.command_id,
                 project_id=task["project_id"], task_id=task_id, version=context.task["version"],
@@ -104,7 +115,7 @@ class MergeQueueApplication:
                 return IntegrationReview.model_validate(previous.result)
             entry = read_entry(uow.connection, entry_id, for_update=True)
             self._guard(context, entry, request)
-            if actor.principal.kind != "human" or entry.state != "awaiting_evidence":
+            if actor.authentication_source != "device_session" or entry.state != "awaiting_evidence":
                 raise TaskBoundaryError("integration_human_review_required", status_code=403)
             attempt, view = verified_final(uow.connection, context.task, entry, request.verification_report_id)
             review = IntegrationReview(review_id="merge-review-" + context.envelope.command_id,
@@ -194,7 +205,9 @@ class MergeQueueApplication:
             entry = read_entry(uow.connection, entry_id)
             task, _ = lock_task_access(uow, actor, entry.task_id, "resource.read")
             attempt = read_attempt(uow.connection, entry.attempt_id)
-            return MergeQueueView(entry=entry, attempt=attempt, review=read_review(uow.connection, entry.review_id),
+            composition = latest_composition(uow.connection, task, candidate_id=entry.candidate.candidate_id)
+            return MergeQueueView(entry=entry, attempt=attempt, composition=composition,
+                                  review=read_review(uow.connection, entry.review_id),
                                   eligible_report_ids=eligible_report_ids(uow.connection, task, entry, attempt))
 
     def for_task(self, actor, task_id):

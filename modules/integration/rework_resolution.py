@@ -36,11 +36,28 @@ def _human_test_current(connection, task, report, session_id, expected_evidence=
         and (expected_evidence is None or session.conclusion.evidence_ref.model_dump(mode="json") == expected_evidence))
 
 
-def _binding_snapshot(connection, task, view, snapshot, source_kind):
+def _binding_snapshot(connection, task, view, snapshot, source_kind, composition_item_id):
     if source_kind == "human_test":
         from modules.integration.merge_validity import require_merged_report
 
         return require_merged_report(connection, task, view).candidate
+    if source_kind == "verification" and composition_item_id is not None:
+        from modules.integration.merge_builds import read_current_integration_snapshot
+        from modules.integration.merge_validity import current_merge_candidates
+
+        if not snapshot.freeze_operation_id.startswith("merge-attempt-"):
+            raise TaskBoundaryError("integration_final_candidate_required")
+        if task["state"] == "completed":
+            # 完成时控制版本加一。verification_view 已确认完成报告引用了这份验收证据。
+            task = {**task, "control_revision": view.report.control_revision}
+        # 只核对本次验收所用的最终提交和组合来源，合入仍需单独审批。
+        _, entry = read_current_integration_snapshot(connection, task, snapshot)
+        if entry.source_input_set_ref != view.report.source_input_set_ref:
+            raise TaskBoundaryError("rework_candidate_binding_mismatch")
+        original = current_merge_candidates(connection, task, entry.candidate).get(composition_item_id)
+        if original is None or original == entry.candidate:
+            raise TaskBoundaryError("rework_candidate_binding_mismatch")
+        return original
     if (snapshot.freeze_operation_id.startswith("merge-attempt-")
             or snapshot.candidate_id.startswith("integration-candidate-")):
         raise TaskBoundaryError("rework_workspace_candidate_required")
@@ -57,7 +74,10 @@ def verify_rework_resolution_in_uow(uow, actor, task, issue, request):
     candidate = _read(connection, task, report.candidate_id)
     _, build = read_build_intent(connection, report.build_operation_id)
     snapshot = build.fixed_inputs.candidate
-    original = _binding_snapshot(connection, task, view, snapshot, issue.source_kind)
+    # 组合失败记录责任工作项的开发候选，单人验收记录构建后的 fixed-candidate。
+    composed = issue.source_kind == "verification" and issue.candidate_id.startswith("candidate-")
+    original = _binding_snapshot(connection, task, view, snapshot, issue.source_kind,
+                                 issue.work_item_id if composed else None)
     binding = original.binding
     _operation_access(uow, actor, task, build.operation_id)
     _operation_access(uow, actor, task, original.freeze_operation_id)
@@ -76,7 +96,9 @@ def verify_rework_resolution_in_uow(uow, actor, task, issue, request):
             or candidate.input_validity_revision != report.input_validity_revision
             or report.source_ref.revision != snapshot.candidate_commit):
         raise TaskBoundaryError("rework_candidate_binding_mismatch")
-    if candidate.candidate_id == issue.candidate_id or snapshot.candidate_commit == issue.candidate_commit:
+    new_id = original.candidate_id if composed else candidate.candidate_id
+    new_commit = original.candidate_commit if composed else snapshot.candidate_commit
+    if new_id == issue.candidate_id or new_commit == issue.candidate_commit:
         raise TaskBoundaryError("rework_new_candidate_required")
     passed = set(report.passed_check_ids)
     if (report.failed_check_ids or report.missing_check_ids or report.integrity_errors
@@ -111,7 +133,7 @@ def verify_rework_resolution_in_uow(uow, actor, task, issue, request):
                        for item in feedback["issues"])):
             raise TaskBoundaryError("rework_review_incomplete")
 
-    return {
+    resolution = {
         "issue_id": issue.issue_id, "source_kind": issue.source_kind, "work_item_id": issue.work_item_id,
         "candidate_id": candidate.candidate_id, "candidate_commit": snapshot.candidate_commit,
         "build_operation_id": build.operation_id, "verification_report_id": report.report_id,
@@ -121,6 +143,10 @@ def verify_rework_resolution_in_uow(uow, actor, task, issue, request):
         "source_input_set_ref": report.source_input_set_ref.model_dump(mode="json"),
         "control_revision": report.control_revision, "input_validity_revision": report.input_validity_revision,
     }
+    if composed:
+        resolution.update(failed_report_id=issue.source_id, developer_candidate_id=new_id,
+                          developer_candidate_commit=new_commit)
+    return resolution
 
 
 def resolution_is_current(connection, task, resolution: dict) -> bool:
@@ -130,15 +156,22 @@ def resolution_is_current(connection, task, resolution: dict) -> bool:
         return False
     try:
         view = verification_view(connection, task, resolution["verification_report_id"])
+        if not view.usable:
+            return False
         report = view.report
         _, build = read_build_intent(connection, report.build_operation_id)
         snapshot = build.fixed_inputs.candidate
-        original = _binding_snapshot(connection, task, view, snapshot, resolution["source_kind"])
+        composed = "developer_candidate_id" in resolution
+        original = _binding_snapshot(connection, task, view, snapshot, resolution["source_kind"],
+                                     resolution["work_item_id"] if composed else None)
+        if composed and (original.candidate_id != resolution["developer_candidate_id"]
+                         or original.candidate_commit != resolution.get("developer_candidate_commit")):
+            return False
         binding = original.binding
         workspace = connection.execute(select(
             workspaces.c.project_id, workspaces.c.task_id, workspaces.c.work_item_id,
         ).where(workspaces.c.workspace_id == binding.workspace_id)).mappings().one_or_none()
-        if (not view.usable or report.candidate_id != resolution.get("candidate_id")
+        if (report.candidate_id != resolution.get("candidate_id")
                 or report.build_operation_id != resolution.get("build_operation_id")
                 or report.source_ref.revision != snapshot.candidate_commit
                 or snapshot.candidate_commit != resolution.get("candidate_commit")

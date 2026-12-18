@@ -118,8 +118,57 @@ def _review(uow, actor, task, run_id, request, handoff):
         issues.append({"fingerprint": _fingerprint("review", finding.path, str(finding.line), finding.title),
                        "title": finding.title, "reason": finding.reason, "severity": finding.severity,
                        "path": finding.path, "line": finding.line, "check_ids": [], "evidence_refs": refs})
-    return candidate, build, {"source_id": run_id, "source_kind": "review", "issues": issues,
-                              "evidence_refs": facts["evidence_refs"], "uncovered": handoff["uncovered"]}
+    return candidate, build.fixed_inputs.candidate, {
+        "source_id": run_id, "source_kind": "review", "candidate_id": candidate.candidate_id,
+        "issues": issues, "evidence_refs": facts["evidence_refs"], "uncovered": handoff["uncovered"]}
+
+
+def _search_failure(connection, task, snapshot, report, report_refs):
+    """只把完整报告中能定位到一份开发代码的搜索失败交回原工作项。"""
+    from modules.collaboration.revision_inputs import _SEARCH_CHECKS
+    from modules.integration.composition import latest_composition
+    from modules.integration.merge_builds import read_current_integration_snapshot
+    from modules.integration.merge_validity import merge_composition
+
+    checks = {key for key in report.expected_check_ids if key.startswith("P3-search.")}
+    profile = next((name for name, pair in _SEARCH_CHECKS.items() if checks == set(pair)), None)
+    failed = set(report.failed_check_ids)
+    if (profile is None or report.evidence.result != "failed" or report.integrity_errors
+            or report.missing_check_ids or not failed or failed - checks):
+        raise TaskBoundaryError("rework_workspace_candidate_required")
+    http, page = _SEARCH_CHECKS[profile]
+    if http in failed:
+        path, check, title = "backend/app/routes.py", http, "便签搜索接口验收失败"
+    elif http in report.passed_check_ids:
+        path, check, title = "frontend/src/App.tsx", page, "便签搜索接口已通过，页面验收失败"
+    else:
+        raise TaskBoundaryError("rework_verification_incomplete")
+
+    _, entry = read_current_integration_snapshot(connection, task, snapshot)
+    current = merge_composition(connection, task)
+    if entry.state != "awaiting_evidence" or current is None:
+        raise TaskBoundaryError("rework_workspace_candidate_required")
+    combined, _, inputs, by_item = current
+    if combined != entry.candidate or inputs != entry.source_input_set_ref or inputs != report.source_input_set_ref:
+        raise TaskBoundaryError("rework_verification_binding_mismatch")
+    # 同一任务锁下，merge_composition 已核对最新组合、每份开发候选及文件分工。
+    sources = latest_composition(connection, task).sources
+    owners = [source for source in sources if path in source.writable_paths]
+    if len(owners) != 1:
+        raise TaskBoundaryError("rework_source_work_item_unavailable")
+    original = by_item[owners[0].work_item_id]
+    if profile == "keyword":
+        steps = "用 keyword 参数分别搜索“周报”和“无匹配”，核对请求、返回的标题和页面列表。"
+    else:
+        scope = "标题或正文" if profile == "body" else "标题"
+        steps = (f"用 q 参数搜索“周报”，应返回{scope}包含该词的便签。把“周报草稿”改为“总结”并保存，"
+                 "再新增“旅行安排”，核对每次保存后重新查询的结果，最后清空搜索词。")
+    issue = {"fingerprint": _fingerprint("verification", "check", check), "title": title,
+        "reason": f"组合 {entry.candidate.candidate_id} 的最终提交 {snapshot.candidate_commit} 未通过 {check}。"
+                  f"使用 docs/acceptance/p3/search-cases.json 中的样例。{steps}",
+        "severity": "blocking", "path": path, "line": None, "check_ids": list(report.failed_check_ids),
+        "evidence_refs": report_refs}
+    return original, issue
 
 
 def _verification(uow, actor, task, report_id, request=None, handoff=None):
@@ -129,7 +178,8 @@ def _verification(uow, actor, task, report_id, request=None, handoff=None):
         raise TaskBoundaryError("rework_verification_not_current")
     candidate, build = _candidate(uow, actor, task, report.candidate_id)
     snapshot = build.fixed_inputs.candidate
-    if (report.build_operation_id != build.operation_id or report.source_ref.revision != snapshot.candidate_commit
+    if (report.report_id != report_id or report.build_operation_id != build.operation_id
+            or report.source_ref.revision != snapshot.candidate_commit
             or report.source_input_set_ref != candidate.source_input_set_ref
             or report.control_revision != candidate.control_revision
             or report.input_validity_revision != candidate.input_validity_revision):
@@ -146,8 +196,13 @@ def _verification(uow, actor, task, report_id, request=None, handoff=None):
                 or stored.get("evidence_ref") != view.evidence_ref.model_dump(mode="json")
                 or stored.get("applicability") != "valid"):
             raise TaskBoundaryError("rework_verification_binding_mismatch")
-    issues = []
     report_refs = [view.evidence_ref.model_dump(mode="json")]
+    refs = [item.evidence_ref.model_dump(mode="json") for item in candidate.evidence] + report_refs
+    source = {"source_id": report_id, "source_kind": "verification", "evidence_refs": refs, "uncovered": []}
+    if snapshot.freeze_operation_id.startswith("merge-attempt-"):
+        original, issue = _search_failure(uow.connection, task, snapshot, report, report_refs)
+        return candidate, original, {**source, "candidate_id": original.candidate_id, "issues": [issue]}
+    issues = []
     for status, ids in (("failed", report.failed_check_ids), ("missing", report.missing_check_ids)):
         for check_id in ids:
             issues.append({"fingerprint": _fingerprint("verification", "check", check_id),
@@ -168,10 +223,7 @@ def _verification(uow, actor, task, report_id, request=None, handoff=None):
             "evidence_refs": report_refs})
     if len(issues) > 128:
         raise TaskBoundaryError("rework_source_issue_limit")
-    refs = [item.evidence_ref.model_dump(mode="json") for item in candidate.evidence]
-    refs.extend(report_refs)
-    return candidate, build, {"source_id": report_id, "source_kind": "verification", "issues": issues,
-                              "evidence_refs": refs, "uncovered": []}
+    return candidate, snapshot, {**source, "candidate_id": candidate.candidate_id, "issues": issues}
 
 
 def load_feedback_source(uow, actor, task, *, source_run_id=None, verification_report_id=None):
@@ -183,13 +235,13 @@ def load_feedback_source(uow, actor, task, *, source_run_id=None, verification_r
     if source_run_id is not None:
         kind, request, handoff = _run_source(uow, task, source_run_id)
         if kind == "review":
-            candidate, build, result = _review(uow, actor, task, source_run_id, request, handoff)
+            candidate, snapshot, result = _review(uow, actor, task, source_run_id, request, handoff)
         else:
-            candidate, build, result = _verification(uow, actor, task, handoff["report_id"], request, handoff)
+            candidate, snapshot, result = _verification(uow, actor, task, handoff["report_id"], request, handoff)
     else:
-        candidate, build, result = _verification(uow, actor, task, verification_report_id)
-    work_item_id, owner_session_id = _work_item(uow, task, build.fixed_inputs.candidate)
-    result.update(candidate_id=candidate.candidate_id, candidate_commit=build.fixed_inputs.candidate.candidate_commit,
+        candidate, snapshot, result = _verification(uow, actor, task, verification_report_id)
+    work_item_id, owner_session_id = _work_item(uow, task, snapshot)
+    result.update(candidate_commit=snapshot.candidate_commit,
                   source_input_set_ref=candidate.source_input_set_ref.model_dump(mode="json"),
                   work_item_id=work_item_id, owner_session_id=owner_session_id,
                   control_revision=candidate.control_revision, input_validity_revision=candidate.input_validity_revision)

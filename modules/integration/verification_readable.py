@@ -17,6 +17,7 @@ _PHASE = {
     "other": "其他检查",
 }
 _INTEGRITY = {
+    "search_database_not_empty": "搜索检查需要空便签库，已有记录未被改动。请核对验收实例的初始数据。",
     "verification_execution_unavailable": "未能执行指定的验收阶段。",
     "verification_phase_unfinished": "有验收阶段缺少执行完成记录。",
     "verification_duplicate_phase": "同一轮包含重复的阶段记录。",
@@ -69,7 +70,17 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
     reference_method = method.object_id == "reference-http-r1" and method.revision in {
         "reference-http-r1.1", f"reference-http-r1.1-{report.asset_bundle_digest[7:]}",
     }
-    words = REFERENCE_CHECK_WORDS if reference_method else {}
+    search = next((key for key in ("title", "body", "keyword")
+                   if method.object_id == f"p3-search-{key}-method"), None)
+    words = dict(REFERENCE_CHECK_WORDS) if reference_method or search else {}
+    if search:
+        scope = "标题和正文" if search == "body" else "标题"
+        parameter = "keyword" if search == "keyword" else "q"
+        words[f"P3-search.{search}.http"] = (
+            "baseline", "便签搜索接口", f"按 {parameter} 搜索{scope}，核对命中、无匹配和返回顺序。")
+        words[f"P3-search.{search}.page"] = (
+            "baseline", "Edge 搜索页面", "实际提交搜索，页面列表与接口一致。" if search == "keyword" else
+            "提交搜索、改名、新增和清空后逐次核对请求参数、返回值与页面列表。")
     expected = set(report.expected_check_ids)
     passed, failed = set(report.passed_check_ids), set(report.failed_check_ids)
     groups: dict[str, list[tuple[str, str, str]]] = {phase: [] for phase in _PHASE}
@@ -83,7 +94,9 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
         groups[phase].append((label, status, criterion))
 
     lines = ["# 正式验收报告", "", f"**{summary}**", ""]
-    if reference_method:
+    if search:
+        lines.extend(("在原有 50 项检查上增加搜索接口和 Edge 页面操作，以下各项均按本轮验收方法核对。", ""))
+    elif reference_method:
         lines.extend(("独立验收的范围包括页面资源、便签操作及输入校验、后端重启与数据库故障。"
                       "页面检查的通过标准是资源可访问，不涉及浏览器内的交互。", ""))
     if report.integrity_errors:

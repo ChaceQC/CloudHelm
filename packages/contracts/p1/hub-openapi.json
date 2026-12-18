@@ -29995,6 +29995,16 @@
           "entry": {
             "$ref": "#/components/schemas/MergeQueueEntry"
           },
+          "composition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompositionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "attempt": {
             "anyOf": [
               {

@@ -19,6 +19,8 @@ from packages.contracts.p1.task_requests import AcceptWorkItemResultRequest
 
 
 def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultRequest):
+    from modules.integration.merge_validity import current_merge_candidates
+
     connection, task = context.uow.connection, context.task
     require_ordinary_progress(connection, task["task_id"], expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
@@ -46,14 +48,19 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
         raise TaskBoundaryError("work_item_acceptance_evidence_not_current")
     if report.evidence.input_set_ref != request.input_set_ref:
         raise TaskBoundaryError("work_item_acceptance_input_mismatch")
-    binding = merge.candidate.binding
-    if binding.work_item_id != item["work_item_id"]:
+    candidate = current_merge_candidates(connection, task, merge.candidate).get(item["work_item_id"])
+    if candidate is None:
         raise TaskBoundaryError("work_item_acceptance_candidate_mismatch")
-    workspace = read_workspace_row(connection, binding.workspace_id)
-    if (workspace["workspace_revision"], workspace["write_generation"]) != (
-        binding.workspace_revision, binding.write_generation,
-    ):
-        raise TaskBoundaryError("work_item_acceptance_candidate_stale")
+    if item["run_requirements_json"].get("assignment"):
+        # 组合来源已逐项核对冻结结果和当前工作区。这里检查申请人能否查看本项的冻结操作。
+        _operation_access(context.uow, context.actor, task, candidate.freeze_operation_id)
+    else:
+        binding = candidate.binding
+        workspace = read_workspace_row(connection, binding.workspace_id)
+        if (workspace["workspace_revision"], workspace["write_generation"]) != (
+            binding.workspace_revision, binding.write_generation,
+        ):
+            raise TaskBoundaryError("work_item_acceptance_candidate_stale")
     proof = reader.read(view.evidence_ref, "evidence")
     if (proof is None or report.acceptance_assets_ref != assets.reference
             or report.evidence.method_ref != assets.metadata.method_ref

@@ -29,9 +29,10 @@ ROLES = ("postgres", "migration", "backend", "frontend")
 
 
 class CandidatePreviewDocker:
-    def __init__(self, operation_id, binding_digest, group, directory, artifacts):
+    def __init__(self, operation_id, binding_digest, group, directory, artifacts, *, include_sample):
         self.operation_id, self.binding_digest, self.group = operation_id, binding_digest, group
         self.directory, self.artifacts = directory, artifacts
+        self.include_sample = include_sample
         kind = operation_id.rsplit("-", 1)[0]
         self.name = kind + "-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32]
         self.labels = {"cloudhelm.method": METHOD, "cloudhelm.operation_id": operation_id,
@@ -170,7 +171,7 @@ class CandidatePreviewDocker:
         else:
             raise ProbeFailure("candidate_preview_migration_unconfirmed")
         gate()
-        initialize, _, _, _ = data_statements(DATA_REVISION)
+        initialize, _, _, _ = data_statements(DATA_REVISION, include_sample=self.include_sample)
         self._sql(initialize.replace("{password}", app_password))
         for role in ("backend", "frontend"):
             self._create_start(role, owner_password, app_password, client, gate)
@@ -254,7 +255,7 @@ class CandidatePreviewDocker:
         facts = {role: self._inspect_running(role) for role in ("postgres", "backend", "frontend")}
         _, seed, _, security = data_statements(DATA_REVISION)
         for statement, expected in (("SELECT version_num FROM alembic_version;", MIGRATION_REVISION.encode()),
-                                    (seed, b"1"), (security, b"t")):
+                                    (seed, b"1" if self.include_sample else b"0"), (security, b"t")):
             result = self._sql(statement, required=False)
             if result.returncode or result.stdout.strip() != expected:
                 return {"state": "preparing"}

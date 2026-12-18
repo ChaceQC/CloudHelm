@@ -8,7 +8,7 @@ RUN --network=none --mount=type=bind,from=npmseed,source=/,target=/seed,ro --mou
     && for tarball in /seed/*.tgz; do npm cache add --offline --ignore-scripts --no-audit --no-fund "$tarball" || exit; done \
     && npm ci --offline --ignore-scripts --include=dev --include=optional --no-audit --no-fund \
     && npm run build \
-    && node -e 'const fs=require("fs"),c=require("crypto"); const files=[]; function walk(p){for(const d of fs.readdirSync(p,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){const n=p+"/"+d.name; if(d.isDirectory())walk(n); else if(d.isFile()){const b=fs.readFileSync(n);files.push({path:n.slice(5),bytes:b.length,sha256:"sha256:"+c.createHash("sha256").update(b).digest("hex")});}else process.exit(25);}} walk("dist");if(!files.some(f=>f.path==="index.html")||files.length<3)process.exit(26);console.log("CLOUDHELM_FRONTEND_DIST="+JSON.stringify(files));'
+    && node -e 'const fs=require("fs"),c=require("crypto"); const files=[]; function walk(p){for(const d of fs.readdirSync(p,{withFileTypes:true})){const n=p+"/"+d.name; if(d.isDirectory())walk(n); else if(d.isFile()){const b=fs.readFileSync(n);files.push({path:n.slice(5),bytes:b.length,sha256:"sha256:"+c.createHash("sha256").update(b).digest("hex")});}else process.exit(25);}} walk("dist");files.sort((a,b)=>Buffer.compare(Buffer.from(a.path),Buffer.from(b.path)));if(!files.some(f=>f.path==="index.html")||files.length<3)process.exit(26);console.log("CLOUDHELM_FRONTEND_DIST="+JSON.stringify(files));'
 
 FROM nginxbase AS runtime
 RUN --network=none ["rm", "-f", "/usr/share/nginx/html/index.html", "/usr/share/nginx/html/50x.html"]

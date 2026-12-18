@@ -18,10 +18,11 @@ from modules.integration.candidate_read import read_current_candidate_spec
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
 from modules.integration.verification import (
     VerificationApplication, _assets, _event, check_verification_asset_records, read_verification_asset_records,
+    verification_assets,
 )
 from modules.integration.verification_readable import verification_headline, verification_report_path
 from modules.integration.validity import verification_view
-from modules.projects.reference_assets import ReferenceAssetError, load_reference_assets
+from modules.projects.reference_assets import ReferenceAssetError
 from modules.sync.tables import event_log
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.engineering_contracts import EngineeringRef
@@ -108,8 +109,8 @@ def load_verification_context_in_uow(uow, actor, task, request):
 
 def render_verification_context(verification_spec: VerificationContextSpec, repository):
     """Check the fixed files against the registered records and render the original context."""
-    assets = load_reference_assets(repository)
     acceptance, method = verification_spec.acceptance, verification_spec.method
+    assets = verification_assets(repository, acceptance.reference)
     check_verification_asset_records(assets, acceptance, method)
     setup_evidence_ref = verification_spec.setup_evidence_ref
     return {

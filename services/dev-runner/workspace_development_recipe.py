@@ -66,7 +66,7 @@ def seed_count_statement(revision: str) -> str:
     return f"SELECT count(*) FROM notes WHERE title='{title}' AND body='{body}';"
 
 
-def data_statements(revision: str) -> tuple[str, str, str, str]:
+def data_statements(revision: str, *, include_sample=True) -> tuple[str, str, str, str]:
     """Return fixed SQL; the caller replaces the password placeholder privately."""
     seed = seed_count_statement(revision)
     title, body = DATASET_SEEDS[revision]
@@ -79,10 +79,13 @@ def data_statements(revision: str) -> tuple[str, str, str, str]:
         "GRANT SELECT,INSERT,UPDATE,DELETE ON notes TO reference_app; "
         "GRANT SELECT ON alembic_version TO reference_app; "
         "GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO reference_app;\n"
-        f"INSERT INTO notes(title,body,created_at,updated_at) SELECT '{title}','{body}',"
-        "'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' WHERE NOT EXISTS "
-        f"(SELECT 1 FROM notes WHERE title='{title}' AND body='{body}');"
     )
+    if include_sample:
+        initialize += (
+            f"INSERT INTO notes(title,body,created_at,updated_at) SELECT '{title}','{body}',"
+            "'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' WHERE NOT EXISTS "
+            f"(SELECT 1 FROM notes WHERE title='{title}' AND body='{body}');"
+        )
     other = (
         f"SELECT count(*) FROM notes WHERE title IN ({','.join(repr(value[0]) for value in DATASET_SEEDS.values())}) "
         f"AND title <> '{title}';"

@@ -3,9 +3,57 @@
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.tables import work_items
 from modules.delivery.queries import read_build_intent
+from modules.integration.composition import current_selection, latest_composition
+from modules.integration.developer_candidate import read_developer_candidate
 from modules.integration.merge_records import entry_for_attempt, read_attempt, read_review
 from modules.integration.merge_tables import merge_queue
+from packages.contracts.p1.workspace_git import CandidateSnapshot
+
+
+def merge_composition(connection, task):
+    """单人任务沿用工作区候选。有集成分工时，只认本次组合及其原始来源。"""
+    item_id = connection.scalar(select(work_items.c.work_item_id).where(
+        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.run_requirements_json["assignment"]["key"].astext == "integration"))
+    if item_id is None:
+        return None
+    composition = latest_composition(connection, task)
+    if (composition is None or composition.state != "ready" or not composition.candidate_id
+            or composition.work_item_id != item_id or composition.control_revision != task["control_revision"]
+            or composition.input_validity_revision != task["input_validity_revision"]):
+        raise TaskBoundaryError("merge_inputs_not_current")
+
+    selected = {item.key: item.candidate_id for item in composition.sources}
+    try:
+        row, plan, sources, selections, source, inputs = current_selection(connection, task, selected)
+        candidate, registered, frozen_inputs = read_developer_candidate(connection, task, composition.candidate_id)
+    except TaskBoundaryError:
+        # Worker 用此错误码在写入分支前停止已经受理的合入。
+        raise TaskBoundaryError("merge_inputs_not_current") from None
+    if (row["state"] not in {"submitted", "accepted"} or plan.submitted_candidate_id != candidate.candidate_id
+            or plan.dependency_candidates != selected or sources != composition.sources
+            or plan.assignment.contract_revision != composition.contract_revision
+            or candidate.binding.work_item_id != item_id or candidate.binding.workspace_id != composition.workspace_id
+            or candidate.candidate_commit != composition.candidate_commit or candidate.parent_commit != composition.base_commit
+            or inputs != composition.input_set_ref or frozen_inputs != inputs
+            or registered != source or source.access_mode != "read_write"):
+        raise TaskBoundaryError("merge_inputs_not_current")
+    by_item = {snapshot.binding.work_item_id: snapshot for snapshot, _ in selections.values()}
+    by_item[item_id] = candidate
+    return candidate, source, inputs, by_item
+
+
+def current_merge_candidates(connection, task, candidate: CandidateSnapshot) -> dict[str, CandidateSnapshot]:
+    """按工作项查本条队列记录实际使用的工作区候选。"""
+    composition = merge_composition(connection, task)
+    if composition is None:
+        return {candidate.binding.work_item_id: candidate}
+    current, _, _, by_item = composition
+    if current != candidate:
+        raise TaskBoundaryError("merge_inputs_not_current")
+    return by_item
 
 
 def verified_final(connection, task, entry, report_id):

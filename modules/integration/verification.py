@@ -14,7 +14,8 @@ from modules.collaboration.guards import check_task_revisions, require_ordinary_
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key, register_reference
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
-from modules.integration.reference_acceptance import CollectedPhase, collect_reference_phase
+from modules.integration.reference_acceptance import CollectedPhase, collect_candidate_phase
+from modules.collaboration.revision_inputs import SearchAssets, load_search_assets
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
 from modules.projects.reference_assets import ReferenceAssetError, load_reference_assets
@@ -64,14 +65,26 @@ def read_verification_asset_records(connection, project_id, candidate):
     return acceptance, method
 
 
+def verification_assets(repository, acceptance_ref):
+    name = acceptance_ref.object_id
+    if name.startswith("p3-search-") and name.endswith("-acceptance"):
+        return load_search_assets(name.removeprefix("p3-search-").removesuffix("-acceptance"), repository)
+    return load_reference_assets(repository)
+
+
+def verification_scope(assets):
+    return ("reference_http", "notes_search_http", "notes_search_edge") if isinstance(
+        assets, SearchAssets) else ("reference_http",)
+
+
 def check_verification_asset_records(assets, acceptance, method):
     if acceptance.metadata != assets.acceptance(method.reference) or method.metadata != assets.method:
         raise TaskBoundaryError("verification_asset_revision_unsupported")
 
 
 def _assets(connection, project_id, candidate, repository):
-    assets = load_reference_assets(repository)
     acceptance, method = read_verification_asset_records(connection, project_id, candidate)
+    assets = verification_assets(repository, acceptance.reference)
     check_verification_asset_records(assets, acceptance, method)
     return assets, acceptance, method
 
@@ -131,9 +144,9 @@ class VerificationApplication:
             _append(uow, command.command_id, task, phase_id + "-intent", "verification.phase_started", request)
             save_result(uow.connection, command, request, status_code=202, authorization=authorization.envelope)
         try:
-            collected = collect_reference_phase(self.repository, base_url=base_url, phase=request.phase,
+            collected = collect_candidate_phase(self.repository, assets, base_url=base_url, phase=request.phase,
                                                 timeout_seconds=timeout_seconds)
-        except (ReferenceAssetError, ValueError):
+        except (ReferenceAssetError, TaskBoundaryError, ValueError):
             collected = CollectedPhase(request.phase, assets, (), (), ("verification_execution_unavailable",),
                                        None, "", datetime.now(UTC))
         result = VerificationPhase(phase_id=phase_id, project_id=task["project_id"], task_id=task_id,
@@ -198,7 +211,7 @@ class VerificationApplication:
                 subject_ref=_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate),
                 input_set_ref=_ref("input_set", inputs.input_set_id, VERIFICATION_SCHEMA, "integration", inputs),
                 method_ref=method.reference, environment_ref=candidate.environment_ref, result=result,
-                observed_at=datetime.now(UTC), support_scope=("reference_http",))
+                observed_at=datetime.now(UTC), support_scope=verification_scope(assets))
             report = VerificationReport(report_id=report_id, project_id=task["project_id"], task_id=task_id,
                 candidate_id=candidate.candidate_id, build_operation_id=candidate.build_operation_id, round_id=request.round_id,
                 source_input_set_ref=candidate.source_input_set_ref, source_ref=source_ref, input_set=inputs,

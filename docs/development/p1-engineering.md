@@ -12,6 +12,8 @@
 
 ## 2. 工程授权
 
+便签项目的离线前端构建按 UTF-8 路径字节顺序输出文件清单。若看到 `frontend_dist_manifest_not_unique_or_bounded`，核对路径顺序、重复项、`index.html` 和总字节数。文件名含大小写混排的内容摘要，按本机语言习惯排序可能和执行器的比较结果不同。调整配方后需要重新构建。
+
 工程操作权限需单独授予：写工作区 `workspace.write`、提交候选 `candidate.submit`、发起构建 `operation.request`，通过项目角色管理接口授予 `developer`。项目 owner 默认不自动带这些权限，要操作代码也需绑 `developer`。每次执行和回读结果都重验当前权限。
 
 ## 3. Runner 构建机制与历史脚本

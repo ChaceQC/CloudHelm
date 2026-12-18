@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import type { AppNavigation } from "../lib/navigation";
 import { statusInfo } from "../lib/status";
+import { mergeItemName } from "../lib/useTaskMergeQueue";
 import type { MergeQueueView, Task } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -95,7 +96,7 @@ export function MergeQueueDetail({
     );
   }
 
-  const { entry, attempt, review } = view;
+  const { entry, attempt, review, composition } = view;
   const task = tasks.find(t => t.task_id === entry.task_id);
   const taskRevs = task
     ? {
@@ -266,9 +267,9 @@ export function MergeQueueDetail({
         <KeyValueGrid
           items={[
             { label: "当前尝试 ID", value: <IdChip value={entry.attempt_id} /> },
-            { label: "原始候选 ID", value: <IdChip value={entry.candidate.candidate_id} /> },
-            { label: "原始候选提交", value: <IdChip value={entry.candidate.candidate_commit} /> },
-            { label: "所属工作项", value: <IdChip value={entry.candidate.binding.work_item_id} /> },
+            { label: composition ? "组合候选 ID" : "原始候选 ID", value: <IdChip value={entry.candidate.candidate_id} /> },
+            { label: composition ? "组合提交" : "原始候选提交", value: <IdChip value={entry.candidate.candidate_commit} /> },
+            { label: composition ? "集成工作项" : "所属工作项", value: <IdChip value={entry.candidate.binding.work_item_id} /> },
             { label: "入队时间", value: <TimeText value={entry.created_at} /> },
             { label: "来源输入集", value: <IdChip value={entry.source_input_set_ref.object_id} /> },
             {
@@ -284,6 +285,35 @@ export function MergeQueueDetail({
             { label: "合入命令 ID", value: <IdChip value={entry.apply_command_id} /> },
           ]}
         />
+
+        {composition && (
+          <section className="ch-section">
+            <div className="ch-section-head">
+              <h3 className="ch-section-title">本次入队的组合来源</h3>
+              <IdChip label="组合操作" value={composition.operation_id} />
+            </div>
+            <div className="ch-btn-group">
+              <IdChip label="起始提交" value={composition.base_commit} />
+              <IdChip label="集成工作区" value={composition.workspace_id} />
+              <span className="ch-muted">输入 r{composition.input_validity_revision} · 接口约定 v{composition.contract_revision}</span>
+            </div>
+            {composition.sources.map(source => (
+              <div key={source.work_item_id} className="ch-card-subtle">
+                <div className="ch-btn-group">
+                  <strong>{mergeItemName(source.key)}</strong>
+                  <IdChip value={source.work_item_id} />
+                  <span className="ch-muted">分工 v{source.plan_revision} · 接口约定 v{source.contract_revision}</span>
+                </div>
+                <div className="ch-btn-group">
+                  <IdChip label="原始候选" value={source.candidate_id} />
+                  <IdChip label="原始提交" value={source.candidate_commit} />
+                  <IdChip label="原工作区" value={source.workspace_id} />
+                  {source.owner_session_id && <IdChip label="负责会话" value={source.owner_session_id} />}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         {/* Integration Attempt */}
         <section className="ch-section">
@@ -316,7 +346,7 @@ export function MergeQueueDetail({
               <KeyValueGrid
                 items={[
                   { label: "目标基线 SHA", value: <IdChip value={attempt.base_commit} /> },
-                  { label: "原始候选 SHA", value: <IdChip value={attempt.candidate_commit} /> },
+                  { label: composition ? "组合提交 SHA" : "原始候选 SHA", value: <IdChip value={attempt.candidate_commit} /> },
                   { label: "最终集成候选 ID", value: <IdChip value={attempt.snapshot?.candidate_id} /> },
                   { label: "最终集成提交 SHA", value: <IdChip value={attempt.snapshot?.candidate_commit} /> },
                 ]}
