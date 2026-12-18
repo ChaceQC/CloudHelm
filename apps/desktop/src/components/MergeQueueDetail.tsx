@@ -295,14 +295,14 @@ export function MergeQueueDetail({
             <div className="ch-btn-group">
               <IdChip label="起始提交" value={composition.base_commit} />
               <IdChip label="集成工作区" value={composition.workspace_id} />
-              <span className="ch-muted">输入 r{composition.input_validity_revision} · 接口约定 v{composition.contract_revision}</span>
+              <span className="ch-muted">输入 r{composition.input_validity_revision} · 共同约定 v{composition.contract_revision}</span>
             </div>
             {composition.sources.map(source => (
               <div key={source.work_item_id} className="ch-card-subtle">
                 <div className="ch-btn-group">
                   <strong>{mergeItemName(source.key)}</strong>
                   <IdChip value={source.work_item_id} />
-                  <span className="ch-muted">分工 v{source.plan_revision} · 接口约定 v{source.contract_revision}</span>
+                  <span className="ch-muted">分工 v{source.plan_revision} · 共同约定 v{source.contract_revision}</span>
                 </div>
                 <div className="ch-btn-group">
                   <IdChip label="原始候选" value={source.candidate_id} />

@@ -12,12 +12,13 @@ from modules.collaboration.facts import _read_task_operation_projection, read_de
 from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress
 from modules.collaboration.initial_inputs import validate_initial_input_set
 from modules.collaboration.records import contract_digest, reference_key
-from modules.collaboration.revision_inputs import SearchAssets, register_revision_inputs
+from modules.collaboration.revision_inputs import RevisionAssets, register_revision_inputs
 from modules.collaboration.tables import task_declarations, task_inputs, task_wait_conditions, work_items
 from modules.collaboration.work_dependencies import refresh_work_dependencies
 from modules.sync.events import append_event
 from packages.contracts.p0.task_control_contracts import _settled
 from packages.contracts.p1.commands import MAX_RESULT_BYTES
+from packages.contracts.p1.migration_chain import NOTES_TITLE_PATH
 from packages.contracts.p1.task_results import TaskBlocker
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 from packages.contracts.p2.work_plan import RequirementChange, ReviseWorkPlanRequest
@@ -52,17 +53,30 @@ def _review_scope(connection, task, request, assets):
         if changes["solo"].action != "modify":
             raise TaskBoundaryError("requirement_profile_mismatch", status_code=422)
         return items, changes
+    # 按文件识别受影响的工作项。文案追加时只需修改首页一级标题。
+    required = set()
+    if assets.family == "copy":
+        required.add("frontend/src/App.tsx")
+        if assets.profile == "copy-initial":
+            required.add("frontend/index.html")
+    elif assets.family == "migration":
+        required = {"backend/app/models.py", NOTES_TITLE_PATH}
     for key, change in changes.items():
         row, spec = items[key]
         paths = set(spec.assignment.writable_paths)
         if key in unchanged and (change.goal != row["goal"] or not unchanged.issuperset(spec.assignment.depends_on)):
             raise TaskBoundaryError("requirement_assignment_changed", status_code=422)
-        # 搜索入口由文件归属决定，不能靠改工作项名称跳过接口复核。
+        if assets.family != "search":
+            if change.action == "modify":
+                required.difference_update(paths)
+            continue
         server = bool(paths & {"backend/app/routes.py", "backend/openapi.json"})
         page = bool(paths & {"frontend/src/api.ts", "frontend/src/App.tsx"})
         if ((server or page) and key in unchanged
                 or (server or page and assets.parameter == "keyword") and change.action != "modify"):
             raise TaskBoundaryError("requirement_profile_mismatch", status_code=422)
+    if required:
+        raise TaskBoundaryError("requirement_profile_mismatch", status_code=422)
     return items, changes
 
 
@@ -110,7 +124,7 @@ def _update_items(context, items, changes, new_input):
             state="closed", closed_control_revision=task["control_revision"]))
 
 
-def revise_work_plan(context, request: ReviseWorkPlanRequest, assets: SearchAssets):
+def revise_work_plan(context, request: ReviseWorkPlanRequest, assets: RevisionAssets):
     connection, task = context.uow.connection, context.task
     check_ordinary_progress(task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision, allowed_states=("active", "paused"),

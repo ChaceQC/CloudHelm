@@ -18,9 +18,7 @@ class WorkspaceSubmitCandidate(Contract):
 
 
 class BuildRequest(Contract):
-    """Request a build for a frozen candidate. If the notes recipe is installed, only the listed
-    existing files under backend/ and frontend/ may change. Preflight checks the actual candidate.
-    """
+    """构建已提交的候选。便签项目只能修改清单内的文件，可新增 0003_notes_title.py。构建前按候选内容检查。"""
 
     model_config = ConfigDict(json_schema_extra={"x-mutable-source-paths": list(REFERENCE_BUILD_MUTABLE_PATHS)})
 

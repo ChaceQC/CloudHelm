@@ -1,3 +1,9 @@
+const workItemLabels: Record<string, string> = {
+  frontend: "前端", backend: "后端", integration: "集成", solo: "单人开发",
+  tab: "标签页", heading: "首页标题", model: "数据模型", migration: "迁移脚本",
+};
+export const workItemName = (key: string) => workItemLabels[key] ?? key;
+
 export function shortenId(value: string, head = 14, tail = 6): string {
   if (value.length <= head + tail + 2) return value;
   if (value.startsWith("sha256:") && value.length > 24) {

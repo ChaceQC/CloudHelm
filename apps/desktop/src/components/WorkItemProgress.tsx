@@ -1,5 +1,5 @@
 import type { AgentSummary } from "../agent-contract.generated";
-import { shortenId } from "../lib/format";
+import { shortenId, workItemName as roleName } from "../lib/format";
 import { explainCode } from "../lib/status";
 import type { Task, WorkItem } from "../types";
 import { IconChevronDown, IconChevronRight, IconFolder } from "./Icons";
@@ -15,8 +15,6 @@ type Props = {
   onWorkspace: (workspaceId: string) => void;
 };
 
-const names: Record<string, string> = { frontend: "前端", backend: "后端", integration: "集成" };
-const roleName = (key: string) => names[key] ?? key;
 const activities = {
   developer: "正在开发", coordinator: "正在协调", reviewer: "正在审查", verifier: "正在验证", operator: "正在运维",
 };

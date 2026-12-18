@@ -16,12 +16,11 @@ import stat
 from modules.artifacts.content_store import ArtifactStore
 from modules.delivery.queries import _loaded_content_matches
 from packages.contracts.p1.build_records import BuildView, build_artifact_record, build_digest
-from packages.contracts.p1.development_environment import POSTGRES_MANIFEST
+from packages.contracts.p1.development_environment import POSTGRES_MANIFEST, candidate_migration_revision
 from packages.contracts.p1.workspace_git import content_digest
 from packages.contracts.p2.candidates import FixedCandidateRecord
 
 from .artifact_environment_images import load
-from .backend_build_inputs import SOURCE_DIGESTS
 from .candidate_preview_docker import CandidatePreviewDocker
 from .candidate_preview_journal import read, write
 from .development_storage import StorageAdmission
@@ -71,9 +70,7 @@ class CandidatePreview:
         build_refs = [item for item in refs if item.kind == "build" and item.object_id == record.build_run_id]
         artifacts = {item.role: item for item in content.artifacts}
         runtime = record.fixed_inputs.definition.runtime_contract_ref
-        migration_inputs = {item.path.removeprefix("backend/"): item.digest
-                            for item in record.fixed_inputs.definition.migrations}
-        migrations = {name: digest for name, digest in SOURCE_DIGESTS.items() if name.startswith("migrations/")}
+        migration = candidate_migration_revision(record.fixed_inputs.definition)
         evidence = {item.scope: item for item in candidate.evidence}
         if (len(build_refs) != 1 or build_refs[0].authority != "delivery"
                 or build_refs[0].digest != build_digest(record)
@@ -88,7 +85,7 @@ class CandidatePreview:
                 or runtime.object_id != "reference-local-artifact-verification"
                 or runtime.revision != "p1-reference-runtime-r1" or runtime.authority != "runner"
                 or runtime.digest != content_digest(_controlled("runtime.compose.yaml"))
-                or migration_inputs != migrations):
+                or migration is None):
             raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
         self.operation_id, self.candidate, self.build = operation_id, candidate, build
         self.store, self.admission, self.group, self.artifacts = store, admission, group, artifacts
@@ -101,7 +98,7 @@ class CandidatePreview:
                         "artifacts": {role: item.model_dump(mode="json") for role, item in sorted(artifacts.items())}}
         self.binding_digest = content_digest(json.dumps(self.binding, sort_keys=True, separators=(",", ":")).encode())
         self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, artifacts,
-                                             include_sample=self.include_sample)
+                                             include_sample=self.include_sample, migration_revision=migration)
 
     def _gate(self):
         if self.group.stopped or not callable(self.start_gate):

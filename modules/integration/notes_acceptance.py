@@ -1,4 +1,4 @@
-"""在本轮验收的临时空库上运行已登记的搜索检查。"""
+"""从独立目录核对本轮验收文件，执行便签任务的附加检查。"""
 
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ import tempfile
 from time import monotonic
 
 from modules.collaboration.revision_inputs import (
-    SearchAssets, _CASES, _HTTP, _KEYWORD, _PAGE, _SEARCH_CHECKS,
+    RevisionAssets, _CASES, _COPY, _HTTP, _KEYWORD, _MIGRATION, _ORM, _PAGE, _SEED, _UPGRADE,
 )
 from modules.projects.reference_assets import _digest, _read_public_file
 from modules.workspaces.reference_seed import _seed_root
@@ -78,15 +78,20 @@ def _execute(entry: Path, profile: str, base_url: str, deadline: float) -> bytes
     return run([*interpreter, "-I", "-B", "-X", "utf8", "-c", _RUN_CHECK, script, *args])
 
 
-def collect_search_checks(
-    repository, assets: SearchAssets, *, base_url: str, timeout_seconds: float,
+def collect_notes_checks(
+    repository, assets: RevisionAssets, *, base_url: str, deadline: float, instance,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], str]:
     """调用方已核对本机验收地址。缺少完整结果的检查留给报告列为待核。"""
-    deadline = monotonic() + timeout_seconds
-    http, page = _SEARCH_CHECKS[assets.profile]
-    keyword = assets.profile == "keyword"
-    entries = ((_KEYWORD, (http, page)),) if keyword else ((_HTTP, (http,)), (_PAGE, (page,)))
-    paths = (_CASES, _HTTP, _KEYWORD if keyword else _PAGE)
+    if assets.family == "migration":
+        paths = (_MIGRATION, _SEED, _ORM, _UPGRADE)
+    elif assets.family == "copy":
+        paths = (_COPY, _HTTP)
+        entries = ((_COPY, assets.extra_check_ids),)
+    else:
+        http, page = assets.extra_check_ids
+        keyword = assets.profile == "keyword"
+        entries = ((_KEYWORD, (http, page)),) if keyword else ((_HTTP, (http,)), (_PAGE, (page,)))
+        paths = (_CASES, _HTTP, _KEYWORD if keyword else _PAGE)
     expected = dict(assets.file_digests)
     try:
         with _seed_root(repository) as root:
@@ -96,20 +101,34 @@ def collect_search_checks(
     if any(_digest(data) != expected.get(path) for path, data in files.items()):
         return (), (), ("reference_assets_before_execution_invalid",), _digest(b"")
 
+    if assets.family == "migration":
+        if instance is None:
+            return (), (), ("verification_migration_instance_required",), _digest(b"")
+        checks, output = instance.check_migration(
+            assets.profile.removeprefix("migration-"), files[_MIGRATION], files[_SEED], files[_ORM], files[_UPGRADE],
+            deadline=deadline,
+        )
+        results = dict(zip(assets.extra_check_ids, checks, strict=True))
+        return (tuple(key for key, ok in results.items() if ok),
+                tuple(key for key, ok in results.items() if not ok), (), _digest(output))
+
     passed, failed, errors, outputs = [], [], [], []
     try:
-        with tempfile.TemporaryDirectory(prefix="cloudhelm-search-", dir="/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="cloudhelm-notes-", dir="/tmp") as directory:
             for path, data in files.items():
-                (Path(directory) / Path(path).name).write_bytes(data)
+                target = Path(directory) / Path(path).parent.name / Path(path).name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data)
             for path, checks in entries:
-                output = _execute(Path(directory) / Path(path).name, assets.profile, base_url, deadline)
+                entry = Path(directory) / Path(path).parent.name / Path(path).name
+                output = _execute(entry, assets.profile.removeprefix("copy-"), base_url, deadline)
                 if not re.fullmatch(rb"(passed|http|page|timeout|not_empty) [0-9a-f]{64}", output):
                     errors.append("reference_output_invalid")
                     break
                 outputs.append(output)
                 status = output.partition(b" ")[0]
                 if status == b"not_empty":
-                    errors.append("search_database_not_empty")
+                    errors.append("copy_database_not_empty" if assets.family == "copy" else "search_database_not_empty")
                     break
                 if status == b"timeout":
                     errors.append("reference_execution_timeout")

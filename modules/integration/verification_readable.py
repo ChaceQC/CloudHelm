@@ -18,6 +18,8 @@ _PHASE = {
 }
 _INTEGRITY = {
     "search_database_not_empty": "搜索检查需要空便签库，已有记录未被改动。请核对验收实例的初始数据。",
+    "copy_database_not_empty": "文案检查需要空便签库，请核对验收实例的初始数据。",
+    "verification_migration_instance_required": "迁移检查需要在队首构建的独立验收实例内执行。",
     "verification_execution_unavailable": "未能执行指定的验收阶段。",
     "verification_phase_unfinished": "有验收阶段缺少执行完成记录。",
     "verification_duplicate_phase": "同一轮包含重复的阶段记录。",
@@ -72,7 +74,21 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
     }
     search = next((key for key in ("title", "body", "keyword")
                    if method.object_id == f"p3-search-{key}-method"), None)
-    words = dict(REFERENCE_CHECK_WORDS) if reference_method or search else {}
+    stage = next((stage for stage in ("initial", "revised")
+                  if method.object_id in {f"p3-copy-{stage}-method", f"p3-migration-{stage}-method"}), None)
+    words = dict(REFERENCE_CHECK_WORDS) if reference_method or search or stage else {}
+    if stage and method.object_id.startswith("p3-copy-"):
+        heading = "我的便签" if stage == "initial" else "随手记"
+        words[f"P3-copy.{stage}.page"] = ("baseline", "Edge 文案与便签操作",
+            f"标签页显示“我的便签”，唯一可见一级标题为“{heading}”。新增、改名、刷新和删除后核对标题与列表。")
+    elif stage:
+        columns = "title" if stage == "initial" else "title, id"
+        words[f"P3-migration.{stage}.empty"] = ("baseline", "空库升级",
+            f"升级到 0003_notes_title，保留原索引，新增非唯一 B-tree 索引 ix_notes_title({columns})，便签表为空。")
+        words[f"P3-migration.{stage}.existing"] = ("baseline", "带数据升级与重启",
+            "0002 库的 /ready 返回 503。升级后核对版本、索引和两条同名便签的全部字段，重启前后读写成功。")
+        words[f"P3-migration.{stage}.orm"] = ("baseline", "ORM 与迁移终点",
+            f"ORM 声明原索引及 ix_notes_title({columns})，Alembic 只有一个终点 0003_notes_title。")
     if search:
         scope = "标题和正文" if search == "body" else "标题"
         parameter = "keyword" if search == "keyword" else "q"

@@ -1,11 +1,11 @@
 import { useState } from "react";
+import { workItemName as itemName } from "../lib/format";
 import type { CompositionView, Task, WorkItem } from "../types";
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconRefresh } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
 
-const itemName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key;
 type Choice = { key: string; item?: WorkItem; candidateId: string | null };
 type CompositionProps = {
   task: Task; disabledReason?: string; onRefresh: () => void;
@@ -81,7 +81,7 @@ function CompositionResult({ result, stale, onInspect }: {
       <div className="ch-btn-group">
         <strong>最近一次组合</strong>
         <StatusBadge value={result.state} />
-        <span>输入 v{result.input_validity_revision} · 接口约定 v{result.contract_revision}</span>
+        <span>输入 v{result.input_validity_revision} · 共同约定 v{result.contract_revision}</span>
         <IdChip label="起始提交" value={result.base_commit} />
         <IdChip label="集成工作区" value={result.workspace_id} />
         <IdChip label="操作" value={result.operation_id} />
@@ -104,7 +104,7 @@ function CompositionResult({ result, stale, onInspect }: {
       {result.sources.map(source => (
         <div key={source.key} className="ch-btn-group">
           <strong>{itemName(source.key)}</strong><IdChip label="候选" value={source.candidate_id} full />
-          <span className="ch-muted">分工 v{source.plan_revision} · 接口约定 v{source.contract_revision}</span>
+          <span className="ch-muted">分工 v{source.plan_revision} · 共同约定 v{source.contract_revision}</span>
           <IdChip label="提交" value={source.candidate_commit} />
           <IdChip label="工作项" value={source.work_item_id} />
           <IdChip label="原工作区" value={source.workspace_id} />

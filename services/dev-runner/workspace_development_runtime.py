@@ -24,6 +24,7 @@ from packages.contracts.p1.development_environment import (
     WorkspaceDevelopmentRuntimeFact, WorkspaceDevelopmentStopFact,
     WorkspaceDevelopmentEnvironmentSpec, workspace_development_operation_digest,
 )
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
 
@@ -41,7 +42,7 @@ from .workspace_development_docker import (
 )
 from .workspace_development_recipe import (
     DATABASE_NAME, DATABASE_OWNER, DATASET_REVISIONS, MIGRATION_HEAD_QUERY,
-    MIGRATION_REVISION as FIXED_MIGRATION_REVISION, POSTGRES_IMAGE_DIGEST,
+    MIGRATION_REVISIONS, POSTGRES_IMAGE_DIGEST,
     POSTGRES_REFERENCE, PYTHON_IMAGE_DIGEST, PYTHON_REFERENCE, data_statements,
     seed_count_statement,
 )
@@ -50,9 +51,10 @@ from .workspace_development_inputs import (
     workspace_storage_id,
 )
 from .workspace_development_probe import probe_workspace_backend, workspace_server_process_id
-from .workspace_development_source import WorkspaceSourceObservation, observe_workspace_source
+from .workspace_development_source import (
+    MIGRATION_DIGEST_FILE, RUNTIME_DIRECTORY, WorkspaceSourceObservation, observe_workspace_source,
+)
 
-RUNTIME_DIRECTORY = "runtime-environments"
 MAX_DATABASE_PASSWORD_BYTES = 256
 
 
@@ -249,7 +251,7 @@ class WorkspaceDevelopmentRuntime:
                 or spec.toolchain.artifact_digest != WORKSPACE_PYTHON_TOOLCHAIN.digest
                 or spec.source_mount != "workspace_read_only_dynamic"
                 or spec.file_mutation_authority != "controlled_workspace_service"
-                or spec.migration_revision != FIXED_MIGRATION_REVISION
+                or spec.migration_revision not in MIGRATION_REVISIONS
                 or spec.data_revision not in DATASET_REVISIONS):
             raise ProbeFailure("workspace_development_spec_outside_fixed_profile")
 
@@ -318,9 +320,11 @@ class WorkspaceDevelopmentRuntime:
                 raise ProbeFailure("workspace_development_private_credentials_invalid")
             self.owner_password, self.app_password = owner, app
 
-    def _open_workspace_files(self, storage: EngineeringStorage, binding: WorkspaceBinding) -> WorkspaceSourceObservation:
+    def _open_workspace_files(self, storage: EngineeringStorage, binding: WorkspaceBinding, *,
+                              check_migration=False) -> WorkspaceSourceObservation:
         self._validate_storage(storage)
-        observed = observe_workspace_source(storage, binding)
+        observed = observe_workspace_source(storage, binding, resolve_migration=check_migration,
+            existing_environment_id=self.spec.environment_id if check_migration else None)
         if self._workspace_files_fd >= 0:
             if observed.source_path != self.workspace_source:
                 raise ProbeFailure("workspace_development_source_path_changed")
@@ -592,13 +596,21 @@ class WorkspaceDevelopmentRuntime:
                        operation_id: str, gate=None) -> None:
         if self.docker is None:
             raise ProbeFailure("workspace_development_migration_docker_unavailable")
+        preparing = operation_id == self.prepare_operation_id
+        source = observe_workspace_source(storage, spec.binding, resolve_migration=True,
+            existing_environment_id=None if preparing else spec.environment_id)
+        if (source.manifest_digest != spec.source_manifest_digest
+                or source.migration.revision != spec.migration_revision):
+            raise ProbeFailure("workspace_development_migration_source_mismatch")
         if "migration" in self.docker.containers:
             observed = self.docker.inspect("migration")
             if observed["State"].get("Running") is True:
                 raise ProbeFailure("workspace_development_previous_migration_unsettled")
             self.docker.remove_exited("migration")
         _invoke_gate(gate, operation_id)
-        self.docker.create_migration(spec.migration_revision)
+        if preparing and source.migration.revision == NOTES_TITLE_HEAD:
+            _write_private_file(self._runtime_fd, MIGRATION_DIGEST_FILE, source.migration.digest.encode("ascii"))
+        self.docker.create_migration(source.migration.revision)
         _invoke_gate(gate, operation_id)
         self.docker.start("migration")
         deadline = time.monotonic() + 45
@@ -862,8 +874,10 @@ class WorkspaceDevelopmentRuntime:
         self._hold_pin(storage)
         self._validate_storage(storage)
         self.spec, self.binding = current_spec, current_spec.binding
-        source = observe_workspace_source(storage, current_spec.binding)
-        if source.manifest_digest != current_spec.source_manifest_digest:
+        source = observe_workspace_source(storage, current_spec.binding, resolve_migration=True,
+            existing_environment_id=current_spec.environment_id)
+        if (source.manifest_digest != current_spec.source_manifest_digest
+                or source.migration.revision != current_spec.migration_revision):
             return None
         if self.docker is None:
             selected_prepare = prepare_operation_id or self.prepare_operation_id
@@ -1000,8 +1014,9 @@ class WorkspaceDevelopmentRuntime:
             raise ProbeFailure("workspace_development_refresh_workspace_changed")
         self._hold_pin(storage)
         self._validate_storage(storage)
-        source = self._open_workspace_files(storage, current_spec.binding)
-        if source.manifest_digest != current_spec.source_manifest_digest:
+        source = self._open_workspace_files(storage, current_spec.binding, check_migration=True)
+        if (source.manifest_digest != current_spec.source_manifest_digest
+                or source.migration.revision != current_spec.migration_revision):
             raise ProbeFailure("workspace_development_refresh_source_spec_stale")
         previous_digest, previous_process = self.last_source_digest, self.last_process_id
         if self.group.lock is None:

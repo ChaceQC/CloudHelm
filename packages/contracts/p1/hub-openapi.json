@@ -33921,7 +33921,11 @@
             "enum": [
               "title",
               "body",
-              "keyword"
+              "keyword",
+              "copy-initial",
+              "copy-revised",
+              "migration-initial",
+              "migration-revised"
             ],
             "title": "Profile"
           },
@@ -34684,7 +34688,11 @@
             "enum": [
               "title",
               "body",
-              "keyword"
+              "keyword",
+              "copy-initial",
+              "copy-revised",
+              "migration-initial",
+              "migration-revised"
             ],
             "title": "Profile"
           },
@@ -42301,5 +42309,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r15"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r16"
 }

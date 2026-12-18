@@ -11,15 +11,34 @@ from pydantic import Field, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.p1.build_artifacts import ArtifactContent
+from packages.contracts.p1.build_requests import BuildDefinition
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
+from packages.contracts.p1.migration_chain import (
+    NOTES_TITLE_HEAD, NOTES_TITLE_PATH, REFERENCE_CHAIN, REFERENCE_HEAD, REFERENCE_MIGRATION_FILES,
+)
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 
 DATA_REVISION = "reference-synthetic-r1"
-MIGRATION_REVISION = "0002_add_updated_at_index"
+MIGRATION_REVISION = REFERENCE_HEAD
 POSTGRES_REFERENCE = "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59"
 POSTGRES_MANIFEST = "sha256:3102b2114b39383b61fa194e5929734c72a56ce366dbb391509b1f07aef10f9f"
 ROLES = ("postgres", "backend", "frontend")
 EnvironmentState = Literal["preparing", "ready", "suspended", "failed", "disposed"]
+
+
+def candidate_migration_revision(definition: BuildDefinition) -> str | None:
+    """便签预览和验收只支持原迁移链，或在其后追加标题索引。"""
+    files = {item.path: item.digest for item in definition.migrations if item.origin == "candidate"}
+    if len(files) != len(definition.migrations):
+        return None
+    chain = definition.migration_chain or REFERENCE_CHAIN
+    if chain == REFERENCE_CHAIN:
+        return REFERENCE_HEAD if files == REFERENCE_MIGRATION_FILES else None
+    head = chain[-1]
+    if (chain[:-1] == REFERENCE_CHAIN and head.revision == NOTES_TITLE_HEAD and head.path == NOTES_TITLE_PATH
+            and files == REFERENCE_MIGRATION_FILES | {head.path: head.digest}):
+        return head.revision
+    return None
 
 
 class ArtifactEnvironmentSpec(Contract):

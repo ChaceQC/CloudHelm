@@ -12,13 +12,14 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from packages.contracts.p1.development_environment import DATA_REVISION, MIGRATION_REVISION
+from packages.contracts.p1.development_environment import DATA_REVISION
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
 
 from .artifact_environment_docker import METHOD, docker, engine, stop as stop_container
 from .candidate_preview_journal import read, write
 from .toolchain import DockerClient, ProbeFailure
 from .preview_network import IPV6_DISABLED, addresses, endpoint
-from .workspace_development_recipe import DATABASE_SQL_COMMAND, data_statements
+from .workspace_development_recipe import DATABASE_SQL_COMMAND, MIGRATION_HEAD_QUERY, data_statements
 
 LIMITS = {"postgres": (256 * 1024**2, 50000, 64), "backend": (512 * 1024**2, 75000, 128),
           "frontend": (128 * 1024**2, 25000, 64)}
@@ -29,10 +30,11 @@ ROLES = ("postgres", "migration", "backend", "frontend")
 
 
 class CandidatePreviewDocker:
-    def __init__(self, operation_id, binding_digest, group, directory, artifacts, *, include_sample):
+    def __init__(self, operation_id, binding_digest, group, directory, artifacts, *, include_sample, migration_revision):
         self.operation_id, self.binding_digest, self.group = operation_id, binding_digest, group
         self.directory, self.artifacts = directory, artifacts
         self.include_sample = include_sample
+        self.migration_revision = migration_revision
         kind = operation_id.rsplit("-", 1)[0]
         self.name = kind + "-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32]
         self.labels = {"cloudhelm.method": METHOD, "cloudhelm.operation_id": operation_id,
@@ -112,7 +114,7 @@ class CandidatePreviewDocker:
             config["Env"] = [f"DATABASE_URL=postgresql+psycopg://{username}:{password}@postgres:5432/reference_notes",
                              "PYTHONDONTWRITEBYTECODE=1"]
             if role == "migration":
-                config["Entrypoint"], config["Cmd"] = ["alembic"], ["upgrade", MIGRATION_REVISION]
+                config["Entrypoint"], config["Cmd"] = ["alembic"], ["upgrade", self.migration_revision]
         else:
             host["CapAdd"] = ["SETUID", "SETGID", "CHOWN"]
             config["ExposedPorts"] = {"80/tcp": {}}
@@ -142,7 +144,10 @@ class CandidatePreviewDocker:
         (self.directory / "secrets").mkdir(mode=0o700)
         owner_password, app_password = secrets.token_hex(32), secrets.token_hex(32)
         self._secret("owner", owner_password)
-        self._secret("owner.pgpass", "localhost:5432:reference_notes:reference_owner:" + owner_password + "\n")
+        pgpass = f"localhost:5432:reference_notes:reference_owner:{owner_password}\n"
+        if self.migration_revision == NOTES_TITLE_HEAD:
+            pgpass += f"localhost:5432:reference_existing:reference_owner:{owner_password}\n"
+        self._secret("owner.pgpass", pgpass)
         client = DockerClient.create(self.directory)
         gate()
         self.network_id = engine("POST", "/networks/create", {"Name": self.name, "Driver": "bridge",
@@ -244,7 +249,7 @@ class CandidatePreviewDocker:
                 or migration_value["Image"] not in {self.artifacts["backend"].manifest_digest,
                                                      self.artifacts["backend"].config_digest}
                 or config["Image"] != self.artifacts["backend"].manifest_digest
-                or config["Entrypoint"] != ["alembic"] or config["Cmd"] != ["upgrade", MIGRATION_REVISION]
+                or config["Entrypoint"] != ["alembic"] or config["Cmd"] != ["upgrade", self.migration_revision]
                 or host["CgroupParent"] != self.group.unit or host["NetworkMode"] != self.network_id
                 or host["Memory"] != LIMITS["backend"][0] or host["MemorySwap"] != LIMITS["backend"][0]
                 or host["CpuQuota"] != LIMITS["backend"][1] or host["CpuPeriod"] != 100000
@@ -254,7 +259,7 @@ class CandidatePreviewDocker:
             return {"state": "preparing"}
         facts = {role: self._inspect_running(role) for role in ("postgres", "backend", "frontend")}
         _, seed, _, security = data_statements(DATA_REVISION)
-        for statement, expected in (("SELECT version_num FROM alembic_version;", MIGRATION_REVISION.encode()),
+        for statement, expected in ((MIGRATION_HEAD_QUERY, self.migration_revision.encode()),
                                     (seed, b"1" if self.include_sample else b"0"), (security, b"t")):
             result = self._sql(statement, required=False)
             if result.returncode or result.stdout.strip() != expected:
@@ -274,7 +279,7 @@ class CandidatePreviewDocker:
             elif not re.search(rb"^\s*Content-Type:\s*text/html(?:[;\s]|$)", result.stderr,
                                re.IGNORECASE | re.MULTILINE):
                 return {"state": "preparing"}
-        return {"state": "ready", "data_revision": DATA_REVISION, "migration_revision": MIGRATION_REVISION,
+        return {"state": "ready", "data_revision": DATA_REVISION, "migration_revision": self.migration_revision,
                 "containers": facts, "targets": {"frontend": {"ipv4": facts["frontend"]["ipv4"], "port": 80},
                                                     "backend": {"ipv4": facts["backend"]["ipv4"], "port": 8000}},
                 "network_id": self.network_id, "host_ports_published": False}

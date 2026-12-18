@@ -56,7 +56,7 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, runner_
     runner = _REPOSITORY / "services" / "dev-runner"
     scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
                runner / "candidate_preview_docker.py", runner / "workspace_development_recipe.py",
-               Path(__file__).with_name("search_acceptance.py"))
+               Path(__file__).with_name("notes_acceptance.py"), Path(__file__).with_name("reference_acceptance.py"))
     digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
     setup = MethodMetadata(description=f"加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。执行代码摘要 {digest}。")
     method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
@@ -177,7 +177,8 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
                 _archive(uow, candidate.project_id, execution.source_id, setup, metadata,
                          f"{identity}-{delivery_digest(facts)}", archive)
             request = VerificationPhaseRequest(**versions, **binding, phase=phase, setup_evidence_ref=setup)
-            result = verifier.run_phase(actor, task_id, request, base_url=origin, idempotency_key=identity)
+            result = verifier.run_phase(actor, task_id, request, base_url=origin, idempotency_key=identity,
+                                        instance=instance)
             phase_ids.append(result.phase_id)
             previous = result.observed_at
 

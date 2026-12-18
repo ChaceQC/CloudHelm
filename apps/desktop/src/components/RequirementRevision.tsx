@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { workItemName as itemName } from "../lib/format";
+import { availableProfiles, profiles } from "../lib/noteRequirements";
 import type { RequirementChange, Task } from "../types";
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -8,24 +10,6 @@ import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, TimeText } fr
 type Profile = RequirementChange["profile"];
 type Action = RequirementChange["changes"][number]["action"];
 const actions = { modify: "修改代码", recheck: "保留代码并复查", unchanged: "不受影响" };
-const profiles = {
-  title: {
-    label: "第一轮 · 只搜标题（q）",
-    match: "只查标题",
-    check: "搜索「周报」只返回「周报草稿」。改名或新增后按当前搜索词重查，清空后显示全部。",
-  },
-  body: {
-    label: "第二轮 · 搜标题和正文（q）",
-    match: "查标题和正文，任一处命中就返回",
-    check: "搜索「周报」返回「周报草稿」和「会议记录」。改名或新增后按当前搜索词重查，清空后显示全部。",
-  },
-  keyword: {
-    label: "独立演练 · 只搜标题（keyword）",
-    match: "只查标题",
-    check: "检查页面请求只传 keyword。搜索「周报」只返回「周报草稿」，搜索「无匹配」返回空列表。",
-  },
-};
-const itemName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key === "solo" ? "单人开发" : key;
 
 function ChangeSummary({ change, previous }: { change: RequirementChange; previous: string }) {
   const profile = profiles[change.profile];
@@ -35,7 +19,7 @@ function ChangeSummary({ change, previous }: { change: RequirementChange; previo
         { label: "原要求", value: previous },
         { label: "新要求", value: change.goal },
       ]} />
-      <div><strong>接口约定</strong>　{change.contract}</div>
+      <div><strong>{"developers" in profile ? "共同约定" : "接口约定"}</strong>　{change.contract}</div>
       <div><strong>{profile.label}</strong>　{profile.check}</div>
       {change.changes.map(item => (
         <div key={item.key}><strong>{itemName(item.key)} · {actions[item.action]}</strong>　{item.goal}</div>
@@ -44,34 +28,52 @@ function ChangeSummary({ change, previous }: { change: RequirementChange; previo
   );
 }
 
-type Developer = { key: string; goal: string; paths: string[]; planRevision: number };
+type Developer = { key: string; goal: string; paths: string[]; independent: boolean; planRevision: number };
 
-function DeveloperFields({ item, profile, previousProfile }: {
-  item: Developer; profile: Profile; previousProfile?: Profile;
-}) {
-  const { key, goal, paths } = item;
+function suggestedChange(item: Developer, profile: Profile, previousProfile?: Profile) {
+  const { goal, paths } = item;
+  const preset = profiles[profile];
+  if ("developers" in preset) {
+    const work = preset.developers.filter(developer => paths.includes(developer.writable_paths[0]));
+    const tabOnly = profile === "copy-revised" && paths.length === 1 && work[0]?.key === "tab";
+    const action: Action = tabOnly && item.independent ? "unchanged" : tabOnly || !work.length ? "recheck" : "modify";
+    return { action, target: work.map(developer => developer.goal).join("") || goal, mustModify: action === "modify" };
+  }
   const param = profile === "keyword" ? "keyword" : "q";
   const keepRequest = profile === "body" && previousProfile !== "keyword";
   const server = paths.includes("backend/app/routes.py");
   const spec = paths.includes("backend/openapi.json");
   const api = paths.includes("frontend/src/api.ts");
   const page = paths.includes("frontend/src/App.tsx");
-  const [action, setAction] = useState<Action>(server || spec || page || (api && !keepRequest) ? "modify" : "recheck");
-  const [target, setTarget] = useState(() => [
-    server && `按 ${param} 查询便签，${profiles[profile].match}。`,
+  const action: Action = server || spec || page || (api && !keepRequest) ? "modify" : "recheck";
+  const target = [
+    server && `按 ${param} 查询便签，${preset.match}。`,
     spec && `在 OpenAPI 中写明 ${param} 参数和匹配范围。`,
     api && (keepRequest ? "核对请求仍用 q，保留请求代码。" : `使用 ${param} 请求便签列表。`),
     page && (profile === "body"
       ? "把「按标题搜索」改为「搜索标题或正文」，复查无匹配时的提示。"
       : `页面用 ${param} 搜索便签，展示服务端结果。改名或新增后按当前搜索词重查。`),
-  ].filter(Boolean).join("") || goal);
+  ].filter(Boolean).join("") || goal;
+  return { action, target, mustModify: false };
+}
+
+function DeveloperFields({ item, profile, previousProfile }: {
+  item: Developer; profile: Profile; previousProfile?: Profile;
+}) {
+  const { key, goal } = item;
+  const suggested = suggestedChange(item, profile, previousProfile);
+  const [action, setAction] = useState<Action>(suggested.action);
+  const [target, setTarget] = useState(suggested.target);
   return (
     <div className="ch-card">
+      <span className="ch-field-hint ch-input-mono" style={{ overflowWrap: "anywhere" }}>{item.paths.join("、")}</span>
       <label className="ch-field">
         <span className="ch-field-label">{itemName(key)}如何处理</span>
         <select className="ch-select" name={`${key}-action`} value={action}
           onChange={event => setAction(event.target.value as Action)}>
-          {Object.entries(actions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(actions).map(([value, label]) => (
+            <option key={value} value={value} disabled={suggested.mustModify && value !== "modify"}>{label}</option>
+          ))}
         </select>
       </label>
       <label className="ch-field">
@@ -89,14 +91,17 @@ type RevisionProps = {
   onSave: (change: RequirementChange) => Promise<CommandOutcome>;
 };
 
-function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: RevisionProps & { developers: Developer[] }) {
+function RevisionForm({ task, developers, choices, disabledReason, onInspect, onSave }: RevisionProps & {
+  developers: Developer[]; choices: Profile[];
+}) {
   const previousProfile = task.latest_requirement_change?.profile;
-  const [profile, setProfile] = useState<Profile>(previousProfile === "title" ? "body" : previousProfile ?? "title");
+  const [profile, setProfile] = useState<Profile>(previousProfile === "title" ? "body"
+    : previousProfile && choices.includes(previousProfile) ? previousProfile : choices[0]);
   const [pending, setPending] = useState<{ change: RequirementChange; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const param = profile === "keyword" ? "keyword" : "q";
-  const { match, check } = profiles[profile];
+  const preset = profiles[profile];
+  const agreement = "developers" in preset ? "共同约定" : "接口约定";
   const writes = task.blockers.filter(blocker => blocker.code === "writes_unsettled");
 
   const preview = (event: React.FormEvent<HTMLFormElement>) => {
@@ -112,7 +117,7 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
     });
     if (!developers.length) changes.push({ key: "solo", action: "modify", goal });
     if (!goal || !contract || changes.some(item => !item.goal)) {
-      setError("请写明新要求、接口约定和每个开发项的目标。");
+      setError(`请写明新要求、${agreement}和每个开发项的目标。`);
       return;
     }
     setError("");
@@ -121,30 +126,33 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
 
   return (
     <details className="ch-disclosure">
-      <summary><span>变更需求 · 便签搜索</span><IconChevronDown size={14} /></summary>
+      <summary><span>变更需求 · 便签项目</span><IconChevronDown size={14} /></summary>
       <form className="ch-disclosure-body ch-form-stack" onSubmit={preview}>
         <div className="ch-goal-box" style={{ overflowWrap: "anywhere" }}>当前要求　{task.declaration.goal}</div>
         <label className="ch-field">
           <span className="ch-field-label">检查方式</span>
           <select className="ch-select" value={profile} onChange={event => setProfile(event.target.value as Profile)}>
-            {Object.entries(profiles).map(([value, item]) => <option key={value} value={value}>{item.label}</option>)}
+            {choices.map(value => <option key={value} value={value}>{profiles[value].label}</option>)}
           </select>
-          <span className="ch-field-hint">切换检查方式会重新填写下方建议。{check}</span>
+          <span className="ch-field-hint">{choices.length > 1 ? "切换检查方式会重新填写下方建议。"
+            : "等所有人提交初版候选、写入结束后，再确认追加要求。请在进入合并队列前完成这一步。"}{preset.check}</span>
         </label>
         <div className="ch-form-stack" key={profile}>
           <label className="ch-field">
             <span className="ch-field-label">新要求</span>
             <textarea className="ch-textarea" name="goal" rows={2} maxLength={4096} required
-              defaultValue={`便签搜索由服务端${match}。页面用 ${param} 传入搜索词，改名或新增后按当前搜索词重查。`} />
+              defaultValue={preset.goal} />
           </label>
           <label className="ch-field">
-            <span className="ch-field-label">新接口约定</span>
+            <span className="ch-field-label">新{agreement}</span>
             <textarea className="ch-textarea" name="contract" rows={3} maxLength={4096} required
-              defaultValue={`GET /api/notes?${param}=周报，${match}。按子串匹配，英文忽略大小写，% 按字面匹配。${param} 为空或省略时返回全部。返回便签数组，按数字 ID 升序排列，每条只返回一次。`} />
+              defaultValue={preset.contract} />
           </label>
           <span className="ch-field-hint">{developers.length
             ? "请逐项核对。只有目标和依赖都没变的工作才选「不受影响」，该项会按原目标继续。"
-            : "由一人按新要求修改，保留原会话和工作区。已有候选需要重新提交。"}</span>
+            : profile === "copy-initial" || profile === "migration-initial"
+              ? "确认初始要求后，可直接开始单人开发，也可展开「手动分工」按文件分给两人。"
+              : "由一人按新要求修改，保留原会话和工作区。已有候选需要重新提交。"}</span>
           <div className="ch-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}>
             {developers.map(item => <DeveloperFields key={`${item.key}:${item.planRevision}`} item={item}
               profile={profile} previousProfile={previousProfile} />)}
@@ -194,12 +202,14 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
 export function RequirementRevision(props: RevisionProps) {
   const { task } = props;
   const latest = task.latest_requirement_change;
+  const choices = availableProfiles(latest?.profile);
   const solo = task.work_items.length === 1 && !task.work_items[0].assignment
     && !["failed", "cancelled"].includes(task.work_items[0].state)
     && (task.declaration.acceptance_assets_ref.object_id === "reference-acceptance-r1" || !!latest);
   const developers = task.work_items.flatMap(({ assignment, state, goal }) =>
     assignment && assignment.key !== "integration" && !assignment.transferred_to && state !== "cancelled"
-      ? [{ key: assignment.key, goal, paths: assignment.writable_paths, planRevision: assignment.plan_revision }] : []);
+      ? [{ key: assignment.key, goal, paths: assignment.writable_paths, independent: !assignment.depends_on.length,
+           planRevision: assignment.plan_revision }] : []);
   return (
     <>
       {latest && (
@@ -214,9 +224,9 @@ export function RequirementRevision(props: RevisionProps) {
           </div>
         </details>
       )}
-      {(developers.length > 0 || solo) && (task.state === "active" || task.state === "paused")
+      {choices.length > 0 && (developers.length > 0 || solo) && (task.state === "active" || task.state === "paused")
         && !task.ordinary_progress_closed && !task.cancellation && (
-          <RevisionForm {...props} developers={developers} />
+          <RevisionForm key={latest?.input_revision} {...props} developers={developers} choices={choices} />
         )}
     </>
   );

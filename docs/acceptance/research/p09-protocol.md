@@ -1,10 +1,12 @@
 # P09 单人和双人开发对照实验准备稿
 
-准备稿 r1，2026-12-18（Asia/Shanghai）。按 [P09.1～P09.2](../../implementation/p3-multi-agent-plan.md#p09-算清两个人一起做值不值) 和 [D06 v4.7.5 §11](../../design/06-implementation-validation.md#11-多-agent-与版本化证据实验设计) 整理。**[P08](../p3/p08.md) 已完成隔离演示。P09 尚未冻结，正式采样为 0 次。** 下文的题目、顺序和上限都是建议。P01～P08 的开发试跑只用来核对准备条件。
+准备稿 r2，2026-12-18（Asia/Shanghai）。按 [P09.1～P09.2](../../implementation/p3-multi-agent-plan.md#p09-算清两个人一起做值不值) 和 [D06 v4.7.5 §11](../../design/06-implementation-validation.md#11-多-agent-与版本化证据实验设计) 整理。**[P08](../p3/p08.md) 已完成隔离演示。P09 尚未冻结，正式采样为 0 次。** 下文的题目、顺序和上限都是建议。本次用已知代码验证平台能力，未调用开发模型。
+
+r1 保存在 `b8c1df9`。r2 记录文案和迁移题在平台上的实际检查方法。迁移题已用原项目构建和验收，无需更换起始提交。题目、变更时机、运行顺序、统计方法和建议预算保持不变。
 
 ## 三道题怎么做
 
-建议三题、两组和所有重跑都从 [P01 导入的便签提交](../p3/p01-import.md) `7ec1ab83bdc963b4d6521d832f7f53f7a874dc11` 开始，树为 `44fb9a050992e7e0e858f8eee535e0d8d151b628`。每次新建隔离项目、目标分支、数据库和会话，不带入前一轮的代码、消息或检查结论。若迁移题需要预置项目描述文件，先为三题统一生成一个新起点，公布差异、提交和树，再冻结方案。
+建议三题、两组和所有重跑都从 [P01 导入的便签提交](../p3/p01-import.md) `7ec1ab83bdc963b4d6521d832f7f53f7a874dc11` 开始，树为 `44fb9a050992e7e0e858f8eee535e0d8d151b628`。每次新建隔离项目、目标分支、数据库和会话，不带入前一轮的代码、消息或检查结论。
 
 每题只在开始时公布初始要求。单人首次提交候选、双人首次交齐两份候选时，记录人员保存各项提交和输入，等本轮写操作结束，在入队前提出一次变更。保留原任务和工作区，记录触发时间、确认时间及新旧输入。初版由独立人员按原要求检查，检查结果不影响变更时机。未达到触发点就到期的运行保留，注明变更未发生。
 
@@ -20,14 +22,14 @@
 
 ## 已知条件与开跑前的缺口
 
-从 CloudHelm `dev / a6ab220` 开始核对。[准备检查记录](p09-readiness.md)列出已执行的检查、命令和限制。
+[分项准备检查](p09-readiness.md)从 `a6ab220` 开始。[队首构建与验收](p09-platform.md)从 `b8c1df9` 开始。两次都使用隔离便签项目。
 
 | 已有能力 | 还要补什么 |
 | --- | --- |
-| [P01 构建检查](../p3/p01-build.md)覆盖 A、B 的路径。[P07](../p3/p07.md) 已在队首准备的最终提交上执行正文搜索的 52 项验收 | [文案检查](check_copy.py)和[数据库检查](check_migration.sql)已验证能识别旧版，尚需接入正式验收。B 用候选自身的 FastAPI 导出结构与候选 `backend/openapi.json` 解析后的对象逐项比对 |
-| B 已支持[单人和双人变更](../../../modules/collaboration/requirement_change.py)。单人用 `solo` 保留原会话及工作区，不新增集成项 | [变更输入](../../../modules/collaboration/revision_inputs.py)目前只登记三种搜索要求。A、C 需要各自的变更和验收资产。两组都要在交齐初版后、入队前切换要求 |
-| P01 项目没有 `cloudhelm.project.json`。[默认清单](../../../packages/contracts/p1/reference_build_scope.py)没有新增迁移路径，[后端构建](../../../services/dev-runner/backend_build_inputs.py)会拒绝新增文件。[带描述文件的构建](../../../services/dev-runner/engineering_definition.py)可按 `p1-build-definition-r2` 读取[线性迁移链](../../../packages/contracts/p1/migration_chain.py)，[部署计划](../../../modules/delivery/deployment_planning.py)可据此确定目标版本 | 先让[分工](../../../modules/collaboration/work_plan.py)、[候选组合](../../../modules/integration/combine_files.py)和构建都接受 C 约定的新增路径，保留对原迁移的保护。仅加描述文件仍过不了分工和组合检查 |
-| [开发环境](../../../services/dev-runner/workspace_development_docker.py)和[正式验收实例](../../../services/dev-runner/candidate_verification.py)所用的[迁移命令与版本检查](../../../services/dev-runner/candidate_preview_docker.py)仍使用 [0002](../../../packages/contracts/p1/development_environment.py) | 用实际候选的迁移目标准备并核对试验库，记录构建、空库和带数据升级的结果。C 未走通时保留原题，整批不采样 |
+| 文案 `copy-initial` → `copy-revised`，保留原标签页候选，用新首页组成最终版本。[Edge 和原有检查共 51 项通过](p09-copy-report.md) | 初版提交后单独保存可检查的副本。只给开发会话提供本轮要求，记录变更前后的候选和检查结果 |
+| 搜索 `title` → `body`，[单人变更](p09-readiness.md)和[双人交付](../p3/p08.md)已分项验证。变更后有 52 项正式检查 | 另用候选自身的 FastAPI 导出结构与候选 `backend/openapi.json` 解析后的对象逐项比对。两个组都在交齐初版候选、入队前收到变更 |
+| 迁移 `migration-initial` → `migration-revised`，保留原脚本，追加 `0003_notes_title.py`。[空库、带数据升级、ORM 和原有检查共 53 项通过](p09-migration-report.md) | 每个版本都用新库，确认初版的 `(title)` 与追加版的 `(title, id)`。即使版本号相同，也不能复用已升到 0003 的旧库 |
+| 三题都可用单人工作项或按文件拆分的双人工作项。变更与验收步骤见[桌面端手册](../../development/p1-desktop.md#给同一任务分工) | 单人工作区默认能写整个项目。开跑前要让两组同题可写范围一致，核对各节点资源与模型修订，确认预算、独立判定和复核人员 |
 
 ## 两组如何安排
 

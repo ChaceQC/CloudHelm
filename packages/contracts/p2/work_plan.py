@@ -59,7 +59,9 @@ class WorkItemChange(Contract):
 
 
 class RequirementRevision(Contract):
-    profile: Literal["title", "body", "keyword"]
+    profile: Literal[
+        "title", "body", "keyword", "copy-initial", "copy-revised", "migration-initial", "migration-revised",
+    ]
     goal: NonBlankText
     contract: NonBlankText
     changes: tuple[WorkItemChange, ...] = Field(min_length=1, max_length=8)

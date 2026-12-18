@@ -1,9 +1,8 @@
 import type { AgentSummary } from "../agent-contract.generated";
-import { formatLocalTime } from "../lib/format";
+import { formatLocalTime, workItemName as roleName } from "../lib/format";
 import { IconChevronDown } from "./Icons";
 import { IdChip } from "./Primitives";
 
-const roleName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key;
 const delivery = { queued: "已发送，待送达", delivered: "已送达", processed: "收件方已处理" };
 
 export function AgentMessages({ agent, workItemId }: { agent: AgentSummary; workItemId: string }) {
@@ -42,7 +41,7 @@ export function AgentMessages({ agent, workItemId }: { agent: AgentSummary; work
               <div style={{ whiteSpace: "pre-wrap" }}>{message.body}</div>
               <div className="ch-btn-group ch-muted">
                 {message.path && <span>相关文件 <code className="ch-mono">{message.path}</code></span>}
-                <span>任务分工 v{message.plan_revision} · 接口约定 v{message.contract_revision}</span>
+                <span>任务分工 v{message.plan_revision} · 共同约定 v{message.contract_revision}</span>
               </div>
               <div className="ch-btn-group ch-muted">
                 <span>发送于 {formatLocalTime(message.created_at)}</span>

@@ -225,7 +225,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r15，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r16，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -262,9 +262,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   requirement_assignment_changed: { title: "只有目标不变、依赖项也不受影响的工作，才能选「不受影响」" },
   requirement_profile_mismatch: {
-    title: "搜索相关的工作需要修改或复查",
-    hint: "后端搜索接口和文档需要修改。改用 keyword 时，前端也要修改。其余搜索页面和请求代码至少要复查。",
+    title: "请按本轮要求核对各项分工和处理方式",
+    hint: "文案初版要改两个标题，追加时可保留独立的标签页项。迁移脚本和 ORM 都要改。搜索接口和文档要修改，前端至少要复查，改用 keyword 时也要修改。",
   },
+  revision_assets_unavailable: { title: "无法读取本轮便签验收文件，请检查 Hub 安装文件" },
+  revision_checks_mismatch: { title: "本轮检查与当前需求不符，请先确认同一题的初始要求，再提交追加要求" },
   search_profile_invalid: { title: "请选择标题搜索、标题和正文搜索或 keyword 演练" },
   search_assets_unavailable: { title: "无法读取便签搜索的验收脚本或样例，请检查 Hub 安装文件" },
   search_checks_mismatch: { title: "当前任务的验收要求与便签项目不符，不能切换搜索检查方式" },
@@ -530,11 +532,15 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   backend_fixed_source_digest_mismatch: {
     title: "后端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许修改的既有文件清单。",
+    hint: "在工作项「参照构建支持」中可查看允许修改的文件清单。",
   },
   frontend_fixed_source_digest_mismatch: {
     title: "前端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许修改的既有文件清单。",
+    hint: "在工作项「参照构建支持」中可查看允许修改的文件清单。",
+  },
+  build_migration_chain_unsupported: {
+    title: "无法确认候选版本的数据库迁移顺序",
+    hint: "请核对每份脚本的 revision 和 down_revision，确保 Alembic 迁移按顺序连接且没有分支。",
   },
   window_not_trusted: {
     title: "当前窗口不在受信任桌面源内",

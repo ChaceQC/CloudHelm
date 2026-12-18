@@ -1,5 +1,7 @@
 """Candidate source scope and public preflight codes for the reference build recipes."""
 
+from packages.contracts.p1.migration_chain import NOTES_TITLE_PATH
+
 REFERENCE_BUILD_MUTABLE_PATHS: tuple[str, ...] = (
     "backend/app/__init__.py",
     "backend/app/database.py",
@@ -8,6 +10,7 @@ REFERENCE_BUILD_MUTABLE_PATHS: tuple[str, ...] = (
     "backend/app/readiness.py",
     "backend/app/routes.py",
     "backend/app/schemas.py",
+    NOTES_TITLE_PATH,
     "backend/openapi.json",
     "frontend/index.html",
     "frontend/src/api.ts",
@@ -25,4 +28,5 @@ REFERENCE_BUILD_PREFLIGHT_CODES = (
     "build_frontend_source_metadata_mismatch",
     "build_candidate_compose_missing",
     "build_candidate_file_missing",
+    "build_migration_chain_unsupported",
 )

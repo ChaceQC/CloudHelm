@@ -214,7 +214,8 @@ def _candidate_operation(runtime, intent, record, *, stopping):
         return {"ready": ready, "state": observed["state"],
                 "actual_revision": build.record.fixed_inputs.candidate.candidate_commit,
                 "reservation_id": reservation_id, "targets": targets,
-                "resource_deadline": deadline.isoformat(), "data_revision": observed.get("data_revision")}, False
+                "resource_deadline": deadline.isoformat(), "data_revision": observed.get("data_revision"),
+                "migration_revision": observed.get("migration_revision")}, False
 
 
 def _development_observation(runtime, intent, record):

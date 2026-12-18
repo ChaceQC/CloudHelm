@@ -11,7 +11,7 @@ from .toolchain import ProbeFailure
 from .workspace_development_inputs import (
     read_workspace_backend_inputs, validate_workspace_dependency_inputs,
 )
-from .workspace_development_recipe import DATA_REVISION, DATASET_REVISIONS, MIGRATION_REVISION
+from .workspace_development_recipe import DATA_REVISION, DATASET_REVISIONS
 from .workspace_development_source import observe_workspace_source
 
 
@@ -22,7 +22,8 @@ def registered_development_spec(*, binding, request, command_id, environment_id,
         raise EngineeringRegistryError("engineering_execution_not_configured")
     registry = EngineeringRegistry(registration)
     with registry.admit(16 * 1024**2) as storage:
-        source = observe_workspace_source(storage, binding)
+        source = observe_workspace_source(storage, binding, resolve_migration=True,
+            existing_environment_id=environment_id if current_environment is not None else None)
         controls = read_workspace_backend_inputs(storage, binding)
         dependency_input = PythonDependencyInput()
         seed = verify_seed(CACHE_ROOT / dependency_input.cache_key, dependency_input,
@@ -49,6 +50,6 @@ def registered_development_spec(*, binding, request, command_id, environment_id,
             environment_id=environment_id, binding=binding, storage_ref=registration.storage,
             toolchain=toolchain, source_manifest_digest=source.manifest_digest,
             original_lock_digest=inputs.lock_digest, dependency_cache_key="sha256:" + inputs.environment_key,
-            migration_revision=MIGRATION_REVISION, data_revision=data_revision,
+            migration_revision=source.migration.revision, data_revision=data_revision,
             data_generation=0 if current_environment is None else current_environment["data_generation"],
         )

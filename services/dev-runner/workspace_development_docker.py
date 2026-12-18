@@ -17,7 +17,7 @@ from .workspace_development_bootstrap import bootstrap_command
 from .workspace_development_recipe import (
     BACKEND_PORT, DATABASE_APPLICATION_USER, DATABASE_COMMAND, DATABASE_ENVIRONMENT,
     DATABASE_NAME, DATABASE_OWNER, DATABASE_SQL_COMMAND, DATA_REVISION, DATASET_REVISIONS,
-    MIGRATION_REVISION, POSTGRES_IMAGE_DIGEST, POSTGRES_REFERENCE, PROFILE,
+    MIGRATION_REVISIONS, POSTGRES_IMAGE_DIGEST, POSTGRES_REFERENCE, PROFILE,
     PYTHON_IMAGE_DIGEST, PYTHON_REFERENCE, WORKING_DIRECTORY,
 )
 
@@ -221,15 +221,15 @@ class WorkspaceDevelopmentDocker:
             raise ProbeFailure("workspace_development_database_identity_invalid")
         return f"postgresql+psycopg://{username}:{password}@postgres:5432/{DATABASE_NAME}"
 
-    def create_migration(self, revision: str = MIGRATION_REVISION) -> str:
-        if revision != MIGRATION_REVISION or self.images.get("python") is None or self.network_id is None:
+    def create_migration(self, revision: str) -> str:
+        if revision not in MIGRATION_REVISIONS or self.images.get("python") is None or self.network_id is None:
             raise ProbeFailure("workspace_development_migration_scope_invalid")
         config = self._base_config("migration", self.images["python"], BACKEND_TMPFS)
         config["HostConfig"]["Mounts"] = self._bootstrap_mounts()
         config["Env"] = ["DATABASE_URL=" + self._database_url(DATABASE_OWNER, self.owner_password),
             "WORKSPACE_SNAPSHOT_SHA256=" + self.snapshot_digest.removeprefix("sha256:"),
             "PYTHONDONTWRITEBYTECODE=1", "HOME=/tmp"]
-        config["Cmd"] = ["/usr/local/bin/python", "-B", "-I", "-c", bootstrap_command(MIGRATION_REVISION)]
+        config["Cmd"] = ["/usr/local/bin/python", "-B", "-I", "-c", bootstrap_command(revision)]
         return self._create("migration", config)
 
     def create_backend(self) -> str:

@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：133
+> 计划修订：134
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-18（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P3。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -12,9 +12,9 @@
 
 按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，[P02 分工与文件权限](docs/acceptance/p3/p02.md)和 [P03 双开发会话](docs/acceptance/p3/p03.md)已在隔离任务验证，[P04 消息和等待恢复](docs/acceptance/p3/p04.md)和 [P05 需求变更与分工调整](docs/acceptance/p3/p05.md)通过定向检查，[P06 组合候选与联调](docs/acceptance/p3/p06.md)两轮通过，[P07 正式验收和返工](docs/acceptance/p3/p07.md)通过。
 
-**[P08 原生接手与交付演示](docs/acceptance/p3/p08.md)已完成。** 标题搜索改为同时搜正文。关窗期间前端仍由用户接手，后端继续运行。交还后两个会话各自提交候选，组合版本通过 52 项，隔离便签项目合入 `5359df6`，确认三项交付并生成唯一完成报告。Hub 和桌面端配对 `p1-hub-api-r15`。
+**[P08 原生接手与交付演示](docs/acceptance/p3/p08.md)已完成。** 标题搜索改为同时搜正文。关窗期间前端仍由用户接手，后端继续运行。交还后两个会话各自提交候选，组合版本通过 52 项，隔离便签项目合入 `5359df6`，确认三项交付并生成唯一完成报告。
 
-**[P09 正在准备单人和双人开发对照](docs/acceptance/research/p09-readiness.md)。** 单人任务已能中途更改搜索要求，文案、迁移和历史决策回放分别通过准备检查。下一步让文案和迁移题使用各自的验收资产，并让新增迁移走完分工、组合、构建和正式验收。按 [D06 §11.3](docs/design/06-implementation-validation.md#113-p34-实验冻结包) 确定[实验方案](docs/acceptance/research/p09-protocol.md)、预算和判定分工后再采样。开发演示不计入样本。
+**[P09 已接通文案和迁移的队首验收](docs/acceptance/research/p09-platform.md)。** 使用原便签项目和已知改动，文案 51 项、迁移 53 项全部通过。Hub 和桌面端配对 `p1-hub-api-r16`。下一步统一单人与双人同题的可写范围，核对版本、整机资源和独立检查方法。按 [D06 §11.3](docs/design/06-implementation-validation.md#113-p34-实验冻结包) 确认[方案 r2](docs/acceptance/research/p09-protocol.md)、预算和判定分工后再采样。
 
 P07 受托操作和 P08 模拟审查均未验收独立人工审批。按项目所有者的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
 

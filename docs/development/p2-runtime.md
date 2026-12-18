@@ -54,11 +54,13 @@
 
 | 接口 | 处理方式 |
 | --- | --- |
-| `/api/tasks/{task_id}/work-plan/revise` | 另需 `project.manage`、`fact.archive`。提交 `profile`（`title`、`body` 或 `keyword`）、`goal`、`contract` 和覆盖全部在岗开发项的 `changes`。单人任务只传一项，`key` 为 `solo`，`action` 为 `modify`，`goal` 写变更后的开发目标。多人任务按实际分工填写 `key`、`goal` 及 `action`。修改代码用 `modify`，保留并复查用 `recheck`，确实无关才用 `unchanged`。 |
+| `/api/tasks/{task_id}/work-plan/revise` | 另需 `project.manage`、`fact.archive`。提交 `profile`、`goal`、`contract` 和覆盖全部在岗开发项的 `changes`。单人只传一项，`key` 为 `solo`，`action` 为 `modify`，`goal` 写变更后的开发目标。多人按实际分工填写 `key`、`goal` 及 `action`。修改代码用 `modify`，保留并复查用 `recheck`，确实无关才用 `unchanged`。 |
 | `/api/tasks/{task_id}/work-plan/expand` | 单人工作区已有改动时，请协调者建议或手动提交 `plan`。排在第一位的开发者继续使用原会话和工作区，必须保留已写过的文件。先核对剩余预算和未结束的操作。 |
 | `/api/tasks/{task_id}/work-plan/consolidate` | 传接手人所在工作项 `target_key` 和原因 `reason`。接手人在自己的工作区逐份合并已有成果，旧工作区和差异保留供查看，旧项不能再写。请先处理仍须原工作区提供证据的阻断返工。 |
 
-任务详情的 `latest_requirement_change` 记录原要求、新要求、确认人、确认时间和各项安排。需要重验或修改的工作请用原开发会话重新读取当前文件和差异。整项暂停和取消仍会拦住所有后续请求。详细结果见 [P05](../acceptance/p3/p05.md)。
+搜索的 `profile` 可用 `title`、`body` 或 `keyword`。从便签原有 50 项验收开始，文案依次用 `copy-initial`、`copy-revised`，迁移依次用 `migration-initial`、`migration-revised`。跨题、跳过初版或重复追加会返回 `revision_checks_mismatch`。文案初版修改两个标题，追加时修改首页标题。迁移两轮都修改 ORM 和迁移脚本，路径见[验收说明](p2-verification.md#文案和迁移验收)。
+
+任务详情的 `latest_requirement_change` 记录原要求、新要求、确认人、确认时间和各项安排。需要复查或修改的工作请用原开发会话重新读取当前文件和差异。只有逐轮确认不受影响、目标与依赖未变的开发项能沿用原候选。组合时还会核对候选编号、工作区和代码来源。新组合统一使用本轮任务输入和验收要求。
 
 ### Task 页面与 HTTP 入口
 
@@ -171,7 +173,11 @@ worker 通过平台存储和 `GitObjectStore` 从精确 commit 装配上下文�
 |`build.request`|`workspace_id`、`candidate_id`|对当前工作项已登记候选发起 `BuildRun`|
 |`build.result`|`operation_id`；可选 `log_role=backend/frontend`、`log_offset=0`、`max_bytes=8192`（4～8192）|查 `BuildView` 和分页日志（每条命令末尾 ≤ 64KiB，按 `next_offset` 翻页）|
 
-先提交候选、`await_operation` 拿 `candidate_id`，再发起构建。示例项目允许修改的既有文件见 [reference_build_scope.py](../../packages/contracts/p1/reference_build_scope.py)（`backend/app/` 原 7 个 Python 文件、`backend/openapi.json`、`frontend/index.html`、`frontend/src/api.ts` 和 `frontend/src/App.tsx`），不能增删成员，改了前端锁文件直接报 `frontend_fixed_source_digest_mismatch`。变体 `fixed-notes-python-offline-r3` 在独立 `runtime-check` 阶段导入候选应用，最终镜像从未跑过候选代码的层继承。`build` 是业务状态、`diagnostics` 是底层即时账本，两者可能有时差。正式验收环境登记仍走 `FixedCandidateApplication.fix`。
+先提交候选，用 `await_operation` 取得 `candidate_id`，再发起构建。默认便签项目可修改[清单](../../packages/contracts/p1/reference_build_scope.py)中的 11 份既有文件，另可新增 `backend/migrations/versions/0003_notes_title.py`。新增脚本必须声明 `revision = "0003_notes_title"`、`down_revision = "0002_add_updated_at_index"`。构建会核对原两份脚本和 `env.py` 的内容。错误的迁移声明会返回 `build_migration_chain_unsupported`。
+
+没有新增脚本时继续使用原来的 0002。追加脚本后，开发环境、候选预览和正式验收按 0003 准备数据库并核对实际版本。要改写尚未发布的同名脚本，先销毁旧开发环境，再准备新库。重置便签数据不会重跑已经执行的迁移。
+
+变体 `fixed-notes-python-offline-r3` 在独立 `runtime-check` 阶段导入候选应用，最终镜像从未跑过候选代码的层继承。`build` 是业务状态，`diagnostics` 是底层即时记录，两者可能有时差。正式验收环境登记仍走 `FixedCandidateApplication.fix`。
 
 ## 项目自测与静态检查
 

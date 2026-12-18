@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
+import { workItemName } from "./format";
 import type { CandidateSnapshot, MergeQueueEntry, Task } from "../types";
 import type { Hub } from "../useHub";
 
@@ -9,8 +10,7 @@ interface TaskMergeQueueView {
   selected_report_id: string | null;
 }
 
-const roles: Record<string, string> = { frontend: "前端", backend: "后端", integration: "集成" };
-export const mergeItemName = (key?: string) => key ? `${roles[key] ?? key}工作项` : "工作项";
+export const mergeItemName = (key?: string) => key ? `${workItemName(key)}工作项` : "工作项";
 
 export function useTaskMergeQueue(hub: Hub, task?: Task) {
   const [view, setView] = useState<TaskMergeQueueView | null>(null);

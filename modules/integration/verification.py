@@ -15,7 +15,7 @@ from modules.collaboration.records import read_fact_source, read_registered_refe
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
 from modules.integration.reference_acceptance import CollectedPhase, collect_candidate_phase
-from modules.collaboration.revision_inputs import SearchAssets, load_search_assets
+from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
 from modules.projects.reference_assets import ReferenceAssetError, load_reference_assets
@@ -67,14 +67,20 @@ def read_verification_asset_records(connection, project_id, candidate):
 
 def verification_assets(repository, acceptance_ref):
     name = acceptance_ref.object_id
-    if name.startswith("p3-search-") and name.endswith("-acceptance"):
-        return load_search_assets(name.removeprefix("p3-search-").removesuffix("-acceptance"), repository)
+    if name.startswith("p3-") and name.endswith("-acceptance"):
+        profile = name.removeprefix("p3-").removesuffix("-acceptance").removeprefix("search-")
+        return load_revision_assets(profile, repository)
     return load_reference_assets(repository)
 
 
 def verification_scope(assets):
-    return ("reference_http", "notes_search_http", "notes_search_edge") if isinstance(
-        assets, SearchAssets) else ("reference_http",)
+    if not isinstance(assets, RevisionAssets):
+        return ("reference_http",)
+    return ("reference_http", *{
+        "search": ("notes_search_http", "notes_search_edge"),
+        "copy": ("notes_copy_edge",),
+        "migration": ("notes_migration_empty", "notes_migration_existing", "notes_orm"),
+    }[assets.family])
 
 
 def check_verification_asset_records(assets, acceptance, method):
@@ -100,7 +106,7 @@ class VerificationApplication:
         self.engine, self.control_engine, self.repository = engine, control_engine, repository
 
     def run_phase(self, actor, task_id, request: VerificationPhaseRequest, *, base_url, idempotency_key,
-                  timeout_seconds=300):
+                  timeout_seconds=300, instance=None):
         """Internal trusted runner entry, never a public endpoint accepting an origin or report.
 
         The setup producer binds the disposable instance and restart/fault preparation.
@@ -145,7 +151,7 @@ class VerificationApplication:
             save_result(uow.connection, command, request, status_code=202, authorization=authorization.envelope)
         try:
             collected = collect_candidate_phase(self.repository, assets, base_url=base_url, phase=request.phase,
-                                                timeout_seconds=timeout_seconds)
+                                                timeout_seconds=timeout_seconds, instance=instance)
         except (ReferenceAssetError, TaskBoundaryError, ValueError):
             collected = CollectedPhase(request.phase, assets, (), (), ("verification_execution_unavailable",),
                                        None, "", datetime.now(UTC))

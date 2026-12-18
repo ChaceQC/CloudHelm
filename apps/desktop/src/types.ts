@@ -9,7 +9,8 @@ export interface WorkAssignment {
   reply_timeout_minutes: number; rework_limit: number;
 }
 export interface RequirementChange {
-  profile: "title" | "body" | "keyword"; goal: string; contract: string;
+  profile: "title" | "body" | "keyword" | "copy-initial" | "copy-revised" | "migration-initial" | "migration-revised";
+  goal: string; contract: string;
   changes: { key: string; action: "modify" | "recheck" | "unchanged"; goal: string }[];
 }
 export interface WorkItem {

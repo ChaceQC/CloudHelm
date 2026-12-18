@@ -13,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from modules.artifacts.content_files import file_shape
+from packages.contracts.p1.migration_chain import NOTES_TITLE_PATH, REFERENCE_MIGRATION_FILES
 from packages.contracts.p1.project_descriptor import ProjectDescriptor, is_path_mutable
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
@@ -35,9 +36,7 @@ SOURCE_DIGESTS = INPUT_DIGESTS | {
     "app/readiness.py": "sha256:37174dd7105c56aa1638503ea00f55e14ed5c54dd24c08b8924e3f1b0a3e2de4",
     "app/routes.py": "sha256:79416f4e1932568abc1819d32176ea8abd4f360a648d3243795f9722d1fca197",
     "app/schemas.py": "sha256:51b4cf3230790f2e18fa6058bc4cff143d6f679e7c1fa63b987937d271e55fa7",
-    "migrations/env.py": "sha256:b051c59170abf1450caf51aa170b533b590d317d9f447263c08705ec1d1a58d8",
-    "migrations/versions/0001_create_notes.py": "sha256:7698b5b5f6554bd89026d808bab8a0acfa07ba02b25a9e28cf65483bf6ef0c6f",
-    "migrations/versions/0002_add_updated_at_index.py": "sha256:5b2961617293966d5b39427ab3a57ddc6bc96ed0ee31d94d997ba07779399f5f",
+    **{path.removeprefix("backend/"): digest for path, digest in REFERENCE_MIGRATION_FILES.items()},
 }
 RUNTIME_SOURCE = tuple(name for name in SOURCE_DIGESTS if name.startswith(("app/", "migrations/"))) + (
     "alembic.ini", "pyproject.toml", "uv.lock", ".python-version")
@@ -77,7 +76,10 @@ def verify_source(
         raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     if descriptor is None:
         required = set(SOURCE_DIGESTS)
-        if not required.issubset(source_files) or not set(source_files).issubset(required | OPTIONAL_DOC_FILES):
+        allowed = required | OPTIONAL_DOC_FILES
+        if allow_candidate_changes:
+            allowed.add(NOTES_TITLE_PATH.removeprefix("backend/"))
+        if not required.issubset(source_files) or not set(source_files).issubset(allowed):
             raise ProbeFailure("backend_source_members_or_bounds_mismatch")
     else:
         if not _BACKEND_ALWAYS_PROTECTED.issubset(source_files):

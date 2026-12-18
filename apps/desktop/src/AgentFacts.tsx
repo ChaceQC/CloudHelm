@@ -117,7 +117,7 @@ export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][n
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <p className="ch-muted">在前后端构建源码中，候选版本仅可修改下列既有文件的内容，能否构建以预检结果为准。</p>
+            <p className="ch-muted">构建时会检查改动是否在下列路径内。已有分工时，只能写入分给当前工作项的文件。</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {mutablePaths.map(path => <span className="ch-code-inline" key={path}>{path}</span>)}
             </div>

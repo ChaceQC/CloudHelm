@@ -4,8 +4,11 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from time import monotonic
 
-from .artifact_environment_docker import engine, metadata
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
+
+from .artifact_environment_docker import docker, engine, metadata
 from .candidate_preview import CandidatePreview
 from .resource_development import ENVELOPE
 from .toolchain import ProbeFailure
@@ -53,9 +56,53 @@ class CandidateVerification(CandidatePreview):
 
     @property
     def include_sample(self):
-        # 搜索检查从空库生成并清理自己的便签。预览和原有非搜索任务仍保留示例。
+        # 这三类任务自己准备验收数据。普通预览仍保留示例。
         acceptance = self.build.record.fixed_inputs.definition.acceptance_assets_ref
-        return not acceptance.object_id.startswith("p3-search-")
+        return not acceptance.object_id.startswith(("p3-search-", "p3-copy-", "p3-migration-"))
+
+    def check_migration(self, stage, sql, seed, orm, upgrade, *, deadline):
+        """主库从空库升级。第二个库使用同一份镜像，先在 0002 写样本并检查就绪响应。"""
+        runtime = self.runtime
+        output = []
+
+        def recorded(result, expected=None):
+            output.append(str(result.returncode).encode() + b"\n" + result.stdout)
+            return result.returncode == 0 and (expected is None or expected in result.stdout.splitlines())
+
+        def backend(*command, script=None, expected=None):
+            self._gate()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ProbeFailure("reference_execution_timeout")
+            # 只在候选容器内切换库名，临时连接信息不经过命令参数或输出。
+            result = docker("exec", "-i", runtime.containers["backend"], "sh", "-ec",
+                'export DATABASE_URL="${DATABASE_URL%/*}/reference_existing"; exec "$@"', "verify", *command,
+                input_bytes=script, timeout=min(30, remaining), required=False)
+            return recorded(result, expected)
+
+        def database(sample):
+            self._gate()
+            prefix = "\\connect reference_existing\n" if sample == "existing" else ""
+            statement = prefix + f"\\set round {stage}\n\\set sample {sample}\n" + sql.decode("utf-8")
+            marker = f"P09.C round={stage} sample={sample} version_ok=t indexes_ok=t notes_ok=t"
+            return recorded(runtime._sql(statement, required=False), marker.encode())
+
+        empty = database("empty")
+        model = backend("python", "-B", "-", stage, script=orm, expected=b"orm_ok")
+        if runtime.migration_revision != NOTES_TITLE_HEAD:
+            return (empty, False, model), b"\n".join(output)
+        self._gate()
+        runtime._sql("CREATE DATABASE reference_existing OWNER reference_app;")
+        existing = backend("alembic", "upgrade", REFERENCE_HEAD)
+        if existing:
+            self._gate()
+            existing = recorded(runtime._sql("\\connect reference_existing\n" + seed.decode("utf-8"), required=False))
+        existing = (existing
+            and backend("python", "-B", "-", "before", script=upgrade, expected=b"old_database_503")
+            and backend("alembic", "upgrade", runtime.migration_revision)
+            and database("existing")
+            and backend("python", "-B", "-", "after", script=upgrade, expected=b"restart_ok"))
+        return (empty, existing, model), b"\n".join(output)
 
     @contextmanager
     def serve(self):

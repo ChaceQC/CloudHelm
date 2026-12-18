@@ -18,7 +18,7 @@ from modules.collaboration.input_commands import bind_initial_input_in_uow, inva
 from modules.collaboration.lifecycle_commands import create_task, start_task
 from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
-from modules.collaboration.revision_inputs import load_search_assets
+from modules.collaboration.revision_inputs import load_revision_assets
 from modules.collaboration.step_commands import pending_cancellation_builds, run_step
 from modules.collaboration.work_item_acceptance import accept_work_item
 from modules.collaboration.work_plan import expand_plan, set_work_plan
@@ -156,7 +156,7 @@ class TaskApplication:
         if type(request) is not schema:
             raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
         validate_actor(actor)
-        assets = load_search_assets(request.profile) if schema is ReviseWorkPlanRequest else None
+        assets = load_revision_assets(request.profile) if schema is ReviseWorkPlanRequest else None
         try:
             with UnitOfWork(engine) as uow:
                 context, existing = prepare_task_command(uow, actor, task_id, request, key)

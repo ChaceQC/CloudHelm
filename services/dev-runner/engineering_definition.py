@@ -7,7 +7,9 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
 from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
-from packages.contracts.p1.migration_chain import is_revision_script, read_migration_revision
+from packages.contracts.p1.migration_chain import (
+    NOTES_TITLE_PATH, REFERENCE_CHAIN, is_revision_script, read_migration_revision, read_notes_title_revision,
+)
 from packages.contracts.p1.project_descriptor import (
     DESCRIPTOR_FILENAME, ProjectDescriptor, parse_project_descriptor_bytes,
 )
@@ -108,12 +110,15 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
         runtime_contract_ref=runtime, config_schema=controlled("config.schema.json")[0],
         migrations=tuple(candidate(path) for path in sorted(files) if path.startswith("backend/migrations/")),
         acceptance_assets_ref=acceptance_ref)
-    if descriptor is None:
+    if descriptor is None and NOTES_TITLE_PATH not in files:
         definition = BuildDefinition(**fixed)
     else:
         try:
-            chain = tuple(read_migration_revision(item.path, files[item.path])
-                          for item in fixed["migrations"] if is_revision_script(item.path))
+            if descriptor is None:
+                chain = (*REFERENCE_CHAIN, read_notes_title_revision(files[NOTES_TITLE_PATH]))
+            else:
+                chain = tuple(read_migration_revision(item.path, files[item.path])
+                              for item in fixed["migrations"] if is_revision_script(item.path))
             definition = BuildDefinition(schema_revision="p1-build-definition-r2", migration_chain=chain, **fixed)
         except (SyntaxError, ValueError):
             raise WorkspaceFileError("build_migration_chain_unsupported") from None

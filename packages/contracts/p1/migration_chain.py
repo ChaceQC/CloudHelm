@@ -11,6 +11,8 @@ from packages.contracts.p1.workspace_git import content_digest, workspace_path
 
 VERSIONS = "backend/migrations/versions/"
 REFERENCE_HEAD = "0002_add_updated_at_index"
+NOTES_TITLE_HEAD = "0003_notes_title"
+NOTES_TITLE_PATH = VERSIONS + NOTES_TITLE_HEAD + ".py"
 RevisionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{1,32}$")]
 DECLARATIONS = {"revision", "down_revision", "branch_labels", "depends_on"}
 
@@ -74,6 +76,13 @@ def read_migration_revision(path: str, raw: bytes) -> MigrationRevision:
         raise ValueError("migration_declaration_unsupported")
     return MigrationRevision(path=path, digest=content_digest(raw), revision=declarations["revision"],
         down_revision=declarations["down_revision"])
+
+
+def read_notes_title_revision(raw: bytes) -> MigrationRevision:
+    revision = read_migration_revision(NOTES_TITLE_PATH, raw)
+    if revision.revision != NOTES_TITLE_HEAD or revision.down_revision != REFERENCE_HEAD:
+        raise ValueError("notes_title_migration_revision_mismatch")
+    return revision
 
 
 def order_migration_chain(revisions: tuple[MigrationRevision, ...]) -> tuple[MigrationRevision, ...]:

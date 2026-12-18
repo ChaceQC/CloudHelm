@@ -41,6 +41,25 @@
 
 若出现 `search_database_not_empty`，先核对本轮验收实例和初始化记录。检查脚本只清理自己创建的便签，不会删除预先存在的记录。
 
+### 文案和迁移验收
+
+从[便签项目的需求变更入口](p1-desktop.md#给同一任务分工)选择本轮要求。两题都保留原有 50 项。Worker 先校验队首构建的三份镜像，再加载本轮登记的检查脚本。每次验收使用新库。
+
+| 题目 | 初版 | 追加版 | 总项数 |
+| --- | --- | --- | --- |
+| 文案 | `copy-initial`，标签页与首页一级标题均为“我的便签” | `copy-revised`，标签页仍是“我的便签”，首页一级标题改为“随手记” | 51 |
+| 迁移 | `migration-initial`，索引列为 `title` | `migration-revised`，索引列依次为 `title, id` | 53 |
+
+文案检查对应 `frontend/index.html` 和 `frontend/src/App.tsx`。基础检查清空本轮创建的便签后，用 Windows Edge 执行[页面检查](../acceptance/research/check_copy.py)，核对新增、改名、刷新和删除后的标题和列表。出现 `copy_database_not_empty` 时先核对初始化数据。
+
+迁移检查对应 `backend/app/models.py` 和 `backend/migrations/versions/0003_notes_title.py`。在本轮首次写入便签前，Worker 执行三项检查。
+
+1. 主库从空库升级，用[只读 SQL](../acceptance/research/check_migration.sql)检查实际版本、新旧索引、列序、唯一性和空表。
+2. 在同一隔离 PostgreSQL 实例里新建第二个数据库，先升到 0002 并[写入两条同名便签](../acceptance/research/seed_migration.sql)。用候选后端检查 `/ready` 返回 503，再升到 0003，核对两条记录的全部字段和索引，运行[重启前后读写检查](../acceptance/research/verify_upgrade.py)。
+3. 在候选后端容器中[读取 ORM](../acceptance/research/check_orm.py)，检查原索引和新索引的声明，并确认 Alembic 只有一个终点。
+
+迁移检查须从队首执行。仅给验证 Agent 提供 HTTP 地址时无法检查数据库，报告会记录 `verification_migration_instance_required` 并列出缺项。
+
 ## 报告查询与采用
 
 - `GET /api/tasks/{task_id}/verifications/{report_id}`：查原报告、证据引用、当前 `applicability` 和 `usable`。

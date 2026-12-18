@@ -1,13 +1,12 @@
 import { useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
+import { workItemName as roleName } from "../lib/format";
+import { profiles } from "../lib/noteRequirements";
 import type { Task, WorkAssignment, WorkItem } from "../types";
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, ErrorNotice, IdChip, KeyValueGrid, StatusBadge } from "./Primitives";
-
-const labels: Record<string, string> = { frontend: "前端", backend: "后端", integration: "集成" };
-const roleName = (key: string) => labels[key] ?? key;
 
 type Plan = NonNullable<NonNullable<AgentRunDetail["handoff"]>["plan"]>;
 type Transfer = { from_key: string; to_key: string; path: string };
@@ -17,10 +16,11 @@ const manualDevelopers: Plan["developers"] = ["frontend", "backend"].map(key => 
   key, goal: "", deliverable: "", writable_paths: [],
 }));
 
-function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave }: FormProps<Plan> & {
-  suggestion?: Plan; currency: string; expanding: boolean;
+function WorkPlanForm({ suggestion, template, currency, expanding, disabledReason, onSave }: FormProps<Plan> & {
+  suggestion?: Plan; template?: Plan; currency: string; expanding: boolean;
 }) {
-  const choices = suggestion?.developers ?? manualDevelopers;
+  const choices = suggestion?.developers ?? template?.developers ?? manualDevelopers;
+  const agreement = template ? "共同约定" : "接口约定";
   const [first, setFirst] = useState(0);
   const developers = [choices[first], ...choices.filter((_, index) => index !== first)];
   const showOptions = !!suggestion || expanding;
@@ -45,7 +45,7 @@ function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave 
       }),
     }));
     if (!contract || items.some(item => !item.goal || !item.deliverable || !item.writable_paths.length)) {
-      setError("请填写接口约定，并为每个工作项填写目标、交付物和可写文件。");
+      setError(`请填写${agreement}，并为每个工作项填写目标、交付物和可写文件。`);
       return;
     }
     setError("");
@@ -67,11 +67,11 @@ function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave 
             所选工作项排在第一位，沿用原会话和工作区。请把原开发者写过的文件全部留给这一项，包括写过又撤回的文件。
           </span>
         </label>
-      ) : <span className="ch-muted">确认后，各工作项共用这份接口约定。原工作项改为集成，等待各方交付代码。</span>}
+      ) : <span className="ch-muted">确认后，各工作项共用这份约定。原工作项改为集成，等待各方交付代码。</span>}
       <label className="ch-field">
-        <span className="ch-field-label">接口约定</span>
-        <textarea className="ch-textarea" name="contract" rows={3} required defaultValue={suggestion?.contract}
-          placeholder="写清请求方式、路径、参数和返回值，以及参数为空时如何处理。" />
+        <span className="ch-field-label">{agreement}</span>
+        <textarea className="ch-textarea" name="contract" rows={3} required defaultValue={suggestion?.contract ?? template?.contract}
+          placeholder={template ? "写清两项工作都要遵守的要求。" : "写清请求方式、路径、参数和返回值，以及参数为空时如何处理。"} />
       </label>
       <div className="ch-form-row">
         <label className="ch-field">
@@ -87,7 +87,7 @@ function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave 
       </div>
       <div className="ch-section-head">
         <span className="ch-field-hint">可写文件请填相对仓库根目录的路径，每行一个文件。同一文件只能交给一方。</span>
-        {!suggestion && <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
+        {!suggestion && !template && <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
           disabledReason="先清空两边的文件列表，再填入示例"
           onClick={() => setPaths({
             frontend: "frontend/src/api.ts\nfrontend/src/App.tsx",
@@ -130,7 +130,8 @@ function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave 
       {error && <ErrorNotice code={error} prefix="提交分工" />}
       <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
         <ActionButton type="submit" variant="primary" disabled={!!disabledReason} disabledReason={disabledReason}>
-          {expanding ? "确认分工并增加开发项" : suggestion && !edited ? "确认建议并保存分工" : "确认接口并保存分工"}
+          {expanding ? "确认分工并增加开发项" : suggestion && !edited ? "确认建议并保存分工"
+            : template ? "确认并保存分工" : "确认接口并保存分工"}
         </ActionButton>
       </div>
     </form>
@@ -293,6 +294,11 @@ export function WorkPlanPanel({
   onExpand: FormProps<Plan>["onSave"]; onConsolidate: FormProps<Consolidation>["onSave"];
 }) {
   const currency = task.declaration.budget.currency;
+  const latest = task.latest_requirement_change;
+  const preset = latest && profiles[latest.profile];
+  const template = latest && preset && "developers" in preset
+    ? { developers: preset.developers, contract: latest.contract } : undefined;
+  const agreement = template ? "共同约定" : "接口约定";
   const integration = task.work_items.find(item => item.assignment?.key === "integration");
   const plan = integration?.assignment;
   const runningReason = agent?.sessions.some(session => session.runs.some(run => run.state === "queued" || run.state === "running"))
@@ -310,7 +316,7 @@ export function WorkPlanPanel({
       || agent.sessions.some(session => session.policy?.role !== "coordinator")) return null;
     const result = coordinator.run?.work_item_revision === item.revision ? coordinator.result : null;
     const suggestion = result?.value?.handoff?.plan;
-    const form = { currency, expanding, disabledReason: disabledReason ?? runningReason, onSave: expanding ? onExpand : onSave };
+    const form = { currency, expanding, template, disabledReason: disabledReason ?? runningReason, onSave: expanding ? onExpand : onSave };
     return (
       <>
         {expanding && <span className="ch-muted">
@@ -326,11 +332,12 @@ export function WorkPlanPanel({
         )}
         <details className="ch-disclosure">
           <summary>
-            <span>{expanding ? "手动增加开发项" : "手动分工"} · 前端与后端</span>
+            <span>{expanding ? "手动增加开发项" : "手动分工"} · {template
+              ? template.developers.map(item => roleName(item.key)).join("与") : "前端与后端"}</span>
             {!expanding && <span className="ch-muted">单人开发可直接启动新 Session</span>}
             <IconChevronDown size={14} />
           </summary>
-          <WorkPlanForm {...form} />
+          <WorkPlanForm key={template ? latest?.input_revision : undefined} {...form} />
         </details>
       </>
     );
@@ -342,7 +349,7 @@ export function WorkPlanPanel({
       && !["accepted", "failed", "cancelled"].includes(state) ? [assignment.key] : []);
   return (
     <details className="ch-disclosure">
-      <summary><span>查看或调整分工 v{planRevision} · 接口约定 v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
+      <summary><span>查看或调整分工 v{planRevision} · {agreement} v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
       <div className="ch-disclosure-body ch-form-stack">
         {agent && integration && <Coordinator item={integration} {...coordinator} />}
         <div className="ch-btn-group">
@@ -364,7 +371,7 @@ export function WorkPlanPanel({
                 <StatusBadge value={item.state} />
                 {assignment.transferred_to && <strong>已移交给{roleName(assignment.transferred_to)}</strong>}
                 {assignment.contract_revision !== plan.contract_revision && (
-                  <span className="ch-muted">本项确认时使用接口约定 v{assignment.contract_revision}</span>
+                  <span className="ch-muted">本项确认时使用{agreement} v{assignment.contract_revision}</span>
                 )}
                 <IdChip label="工作项" value={item.work_item_id} />
                 {item.owner_session_id

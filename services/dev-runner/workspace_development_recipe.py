@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 
 from packages.contracts.p1.development_environment import (
-    DATA_REVISION, MIGRATION_REVISION, POSTGRES_REFERENCE,
+    DATA_REVISION, POSTGRES_REFERENCE,
     WORKSPACE_DEVELOPMENT_PROFILE as PROFILE,
 )
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
 
 from .offline_images import SOURCE_DIGEST as PYTHON_IMAGE_DIGEST, SOURCE_REFERENCE as PYTHON_REFERENCE
 from .toolchain import ProbeFailure
@@ -37,6 +38,7 @@ DATABASE_SQL_COMMAND = (
     "--set=ON_ERROR_STOP=1",
 )
 MIGRATION_HEAD_QUERY = "SELECT version_num FROM alembic_version;"
+MIGRATION_REVISIONS = frozenset({REFERENCE_HEAD, NOTES_TITLE_HEAD})
 DATASET_SEEDS = {
     "reference-synthetic-r1": (
         "CloudHelm synthetic seed reference-synthetic-r1",
@@ -54,8 +56,8 @@ def application_command(action: str) -> list[str]:
     if action == "serve":
         return ["/environment/bin/python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0",
                 "--port", "8000", "--reload", "--reload-dir", "/workspace/backend/app"]
-    if action == MIGRATION_REVISION:
-        return ["/environment/bin/python", "-m", "alembic", "upgrade", MIGRATION_REVISION]
+    if action in MIGRATION_REVISIONS:
+        return ["/environment/bin/python", "-m", "alembic", "upgrade", action]
     raise ProbeFailure("workspace_development_bootstrap_action_invalid")
 
 
