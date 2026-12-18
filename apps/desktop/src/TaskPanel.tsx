@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { AgentPanel } from "./AgentPanel";
+import { AgentPanel, useAgentProgress, type AgentTarget } from "./AgentPanel";
 import { taskPath } from "./api";
 import { CompletionReportView } from "./components/CompletionReportView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks, IconTrash } from "./components/Icons";
 import { MergeTaskProgress } from "./components/MergeTaskProgress";
 import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { WorkItemProgress } from "./components/WorkItemProgress";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { HumanTestPanel } from "./HumanTestPanel";
 import type { AppNavigation, TaskTab, VerificationJumpTarget } from "./lib/navigation";
@@ -32,6 +33,13 @@ export function TaskPanel({
   nav: AppNavigation;
 }) {
   const [tab, setTab] = useState<TaskTab>(tabIntent?.tab ?? "overview");
+  const [agentTarget, setAgentTarget] = useState<AgentTarget | null>(null);
+  const progress = useAgentProgress(hub, task, tab === "agent" || (tab === "overview" && task?.state !== "draft"));
+  const agent = progress.canQuery ? progress.summary.current?.value : undefined;
+  const openAgent = (itemId: string | null, workspace = false) => {
+    setAgentTarget(itemId ? { itemId, workspace } : null);
+    setTab("agent");
+  };
   const [cancelReason, setCancelReason] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmComplete, setConfirmComplete] = useState(false);
@@ -40,7 +48,7 @@ export function TaskPanel({
   const [acceptingItem, setAcceptingItem] = useState<WorkItem | null>(null);
 
   useEffect(() => {
-    if (tabIntent) setTab(tabIntent.tab);
+    if (tabIntent) { setAgentTarget(null); setTab(tabIntent.tab); }
   }, [tabIntent?.nonce]);
 
   if (!task) {
@@ -233,7 +241,7 @@ export function TaskPanel({
             <span>概览与控制</span>
             {task.blockers.length > 0 && <span className="ch-nav-badge warn">{task.blockers.length}</span>}
           </button>
-          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "agent"} onClick={() => setTab("agent")}>
+          <button type="button" role="tab" className="ch-tab" aria-selected={tab === "agent"} onClick={() => openAgent(null)}>
             <span>Agent 推进</span>
           </button>
           <button type="button" role="tab" className="ch-tab" aria-selected={tab === "verification"} onClick={() => setTab("verification")}>
@@ -278,7 +286,7 @@ export function TaskPanel({
                 <div className="ch-btn-group">
                   {task.state !== "draft" && !closed && (
                     <>
-                      <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setTab("agent")}>
+                      <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => openAgent(null)}>
                         前往 Agent 推进
                       </button>
                       <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTab("verification")}>
@@ -293,7 +301,11 @@ export function TaskPanel({
               </div>
             </section>
 
-            <div className="ch-goal-box">{task.declaration.goal}</div>
+            {agent ? (
+              <WorkItemProgress task={task} agent={agent} selectedId={null} onSelect={openAgent}
+                onWorkspace={id => openAgent(agent.work_items.find(item => item.workspace_id === id)?.work_item_id ?? null, true)} />
+            ) : <div className="ch-goal-box">{task.declaration.goal}</div>}
+            {progress.summary.current?.error && <Callout tone="warn">暂时无法读取工作项费用和会话进度。请在「Agent 推进」里刷新状态。</Callout>}
 
             <div className="ch-stat-strip">
               <div className="ch-stat-tile">
@@ -350,7 +362,7 @@ export function TaskPanel({
             )}
 
             {task.blockers.length > 0 && (
-              <details className="ch-disclosure" open>
+              <details className="ch-disclosure">
                 <summary>
                   <span className="ch-btn-group">
                     <IconAlert size={15} style={{ color: "var(--warn-fg)" }} />
@@ -392,16 +404,18 @@ export function TaskPanel({
               </details>
             )}
 
-            <section className="ch-section">
+            <details className="ch-disclosure" open={!agent}>
+              <summary>工作项编号与交付确认 ({task.work_items.length})<IconChevronDown size={14} /></summary>
+              <div className="ch-disclosure-body ch-form-stack">
               <div className="ch-section-head">
-                <h3 className="ch-section-title">工作项 ({task.work_items.length})</h3>
+                <h3 className="ch-section-title">逐项确认</h3>
                 <div className="ch-btn-group">
                   <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openMergeQueue(undefined, task.task_id)}>
                     <IconGitMerge size={12} />
                     <span>合并队列</span>
                   </button>
                   {task.work_items.length > 0 && (
-                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTab("agent")}>
+                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => openAgent(null)}>
                       进入 Agent 推进
                     </button>
                   )}
@@ -452,7 +466,8 @@ export function TaskPanel({
                   ))}
                 </div>
               )}
-            </section>
+              </div>
+            </details>
 
             {!task.ordinary_progress_closed && (
               <section className="ch-section">
@@ -501,7 +516,7 @@ export function TaskPanel({
           </>
         )}
 
-        {tab === "agent" && <AgentPanel hub={hub} task={task} nav={nav} />}
+        {tab === "agent" && <AgentPanel hub={hub} task={task} nav={nav} progress={progress} initialTarget={agentTarget} />}
         {tab === "verification" && <VerificationPanel hub={hub} task={task} jumpTarget={verificationIntent} nav={nav} />}
         {tab === "human_test" && <HumanTestPanel hub={hub} task={task} nav={nav} />}
       </div>

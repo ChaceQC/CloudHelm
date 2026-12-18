@@ -1,0 +1,132 @@
+--- a/backend/app/routes.py
++++ b/backend/app/routes.py
+@@ -0,0 +1 @@
++from string import ascii_lowercase, ascii_uppercase
+@@ -3,2 +4,2 @@
+-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+-from sqlalchemy import select
++from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
++from sqlalchemy import func, select
+@@ -20,2 +21,8 @@
+-@router.get("", response_model=list[NoteRead])
+-def list_notes(session: DatabaseSession) -> list[NoteRecord]:
++@router.get("", response_model=list[NoteRead], responses={422: {"model": SafeError}})
++def list_notes(
++    session: DatabaseSession,
++    q: Annotated[str, Query(description=(
++        "Literal substring in title or body, ignoring ASCII case. "
++        "% and _ are literal. Empty or omitted returns all notes."
++    ))] = "",
++) -> list[NoteRecord]:
+@@ -22,0 +30,7 @@
++    if q:
++        title = func.translate(NoteRecord.title, ascii_uppercase, ascii_lowercase)
++        body = func.translate(NoteRecord.body, ascii_uppercase, ascii_lowercase)
++        term = q.translate(str.maketrans(ascii_uppercase, ascii_lowercase))
++        statement = statement.where(
++            title.contains(term, autoescape=True) | body.contains(term, autoescape=True)
++        )
+--- a/backend/openapi.json
++++ b/backend/openapi.json
+@@ -14,0 +15,14 @@
++        "parameters": [
++          {
++            "name": "q",
++            "in": "query",
++            "required": false,
++            "schema": {
++              "type": "string",
++              "description": "Literal substring in title or body, ignoring ASCII case. % and _ are literal. Empty or omitted returns all notes.",
++              "default": "",
++              "title": "Q"
++            },
++            "description": "Literal substring in title or body, ignoring ASCII case. % and _ are literal. Empty or omitted returns all notes."
++          }
++        ],
+@@ -25,0 +40,10 @@
++                }
++              }
++            }
++          },
++          "422": {
++            "description": "Unprocessable Entity",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SafeError"
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -1 +1 @@
+-import { useCallback, useEffect, useState, type FormEvent } from "react";
++import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+@@ -6,0 +7,3 @@
++  const [searchInput, setSearchInput] = useState("");
++  const [submittedQuery, setSubmittedQuery] = useState("");
++  const latestRequest = useRef(0);
+@@ -20 +23,2 @@
+-  const load = useCallback(async () => {
++  const load = useCallback(async (query: string) => {
++    const requestId = ++latestRequest.current;
+@@ -24 +28,3 @@
+-      setNotes(await listNotes());
++      const results = await listNotes(query);
++      if (requestId !== latestRequest.current) return;
++      setNotes(results);
+@@ -26,0 +33 @@
++      if (requestId !== latestRequest.current) return;
+@@ -33 +40 @@
+-    void load();
++    void load("");
+@@ -34,0 +42,6 @@
++
++  function search(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    setSubmittedQuery(searchInput);
++    void load(searchInput);
++  }
+@@ -77,2 +90 @@
+-        const created = await createNote({ title: cleanTitle, body });
+-        setNotes((current) => [...current, created].sort((a, b) => a.id - b.id));
++        await createNote({ title: cleanTitle, body });
+@@ -80,2 +91,0 @@
+-        setTitle("");
+-        setBody("");
+@@ -83,2 +93 @@
+-        const updated = await updateNote(editingId, { title: cleanTitle, body });
+-        setNotes((current) => current.map((note) => note.id === updated.id ? updated : note));
++        await updateNote(editingId, { title: cleanTitle, body });
+@@ -87,2 +95,0 @@
+-        setTitle("");
+-        setBody("");
+@@ -89,0 +97,3 @@
++      setTitle("");
++      setBody("");
++      await load(submittedQuery);
+@@ -170,0 +181,13 @@
++        <form role="search" onSubmit={search}>
++          <input
++            type="search"
++            aria-label="搜索便签"
++            placeholder="搜索标题或正文，例如周报"
++            value={searchInput}
++            onChange={(event) => setSearchInput(event.target.value)}
++          />
++          <button className="button button-primary" type="submit" disabled={saving || deletingId !== null}>
++            搜索
++          </button>
++        </form>
++
+@@ -175 +198 @@
+-            <button className="button button-quiet" type="button" onClick={() => void load()}>重新载入</button>
++            <button className="button button-quiet" type="button" onClick={() => void load(submittedQuery)}>重新载入</button>
+@@ -179 +202 @@
+-          <div className="empty-state"><p>还没有便签，使用上方表单新增一条。</p></div>
++          <div className="empty-state"><p>{submittedQuery ? "没有匹配的便签。" : "还没有便签，使用上方表单新增一条。"}</p></div>
+--- a/frontend/src/api.ts
++++ b/frontend/src/api.ts
+@@ -42,2 +42,3 @@
+-export function listNotes(): Promise<Note[]> {
+-  return request<Note[]>("/api/notes", 200);
++export function listNotes(q = ""): Promise<Note[]> {
++  const search = q ? `?${new URLSearchParams({ q })}` : "";
++  return request<Note[]>(`/api/notes${search}`, 200);

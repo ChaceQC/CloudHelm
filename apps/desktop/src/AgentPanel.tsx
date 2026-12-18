@@ -14,6 +14,7 @@ import {
 } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
 import { RequirementRevision } from "./components/RequirementRevision";
+import { WorkItemProgress } from "./components/WorkItemProgress";
 import { WorkPlanPanel } from "./components/WorkPlanPanel";
 import { AgentMessages } from "./components/AgentMessages";
 import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
@@ -99,9 +100,9 @@ function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
   return { load, close, current: result?.scope === scope ? result : null };
 }
 
-export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppNavigation }) {
+export function useAgentProgress(hub: Hub, task: Task | undefined, visible: boolean) {
   const { snapshot, generation } = hub;
-  const taskId = task.task_id;
+  const taskId = task?.task_id ?? "";
   const projectId = snapshot?.project.project_id ?? null;
   const permissionRevision = snapshot?.project.permission_revision ?? null;
   const scope = useMemo(
@@ -110,14 +111,59 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   );
   const canRead = !!snapshot?.available_actions.includes("operation.query")
     && snapshot.available_actions.includes("resource.read");
-  const canQuery = !!generation && canRead;
+  const canQuery = !!generation && canRead && visible && !!taskId;
   const summary = useAgentQuery<AgentSummary>(scope, hub.query);
+  const summaryRoute = `${taskPath(taskId)}/agent-summary`;
+  const lastSeenEvent = useRef(hub.events[0]?.cursor ?? 0);
+  const currentAgent = summary.current?.value;
+  useEffect(() => {
+    if (canQuery) summary.load(summaryRoute);
+  }, [scope, canQuery, task?.version, task?.control_revision, task?.input_validity_revision]);
+
+  useEffect(() => {
+    const after = lastSeenEvent.current;
+    lastSeenEvent.current = hub.events[0]?.cursor ?? 0;
+    const freshEvents = hub.events.filter(event => event.cursor > after);
+    if (!canQuery || freshEvents.length === 0) return;
+    const newRunEvents = freshEvents.filter(event => event.aggregate_kind === "agent_run");
+    const taskQueuedForMe = freshEvents.some(
+      event => event.aggregate_kind === "task"
+        && event.aggregate_id === taskId
+        && (event.event_type === "task.agent_run_queued" || event.event_type === "task.agent_session_deleted"),
+    );
+    const knownRunIds = new Set(currentAgent?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? []);
+    const hasPendingWaits = (currentAgent?.waits.length ?? 0) > 0;
+    const runEventRelevant = newRunEvents.some(
+      event => knownRunIds.has(event.aggregate_id)
+        || (hasPendingWaits && event.aggregate_id.startsWith("agent-cont-")),
+    );
+    const workspaceChanged = freshEvents.some(event => event.aggregate_kind === "workspace"
+      && currentAgent?.work_items.some(item => item.workspace_id === event.aggregate_id));
+    if (workspaceChanged || taskQueuedForMe || (newRunEvents.length > 0 && (knownRunIds.size === 0 || runEventRelevant))) {
+      summary.load(summaryRoute);
+    }
+  }, [hub.events]);
+
+  return { scope, canRead, canQuery, summary, summaryRoute };
+}
+
+export type AgentTarget = { itemId: string; workspace: boolean };
+
+export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
+  hub: Hub; task: Task; nav: AppNavigation; progress: ReturnType<typeof useAgentProgress>;
+  initialTarget: AgentTarget | null;
+}) {
+  const { generation, snapshot } = hub;
+  const taskId = task.task_id;
+  const { scope, canRead, canQuery, summary, summaryRoute } = progress;
+  const [selectedId, setSelectedId] = useState(initialTarget?.itemId ?? null);
+  const lastDetailCursor = useRef(hub.events[0]?.cursor ?? 0);
   const detail = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const coordination = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const diff = useAgentQuery<AgentDiff>(scope, hub.query);
   const sourceDiff = useAgentQuery<AgentDiff>(scope, hub.query);
   const [launchOpen, setLaunchOpen] = useState(false);
-  const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">("sessions");
+  const [subTab, setSubTab] = useState<"sessions" | "specialist" | "workspace">(initialTarget?.workspace ? "workspace" : "sessions");
   const [specialistResume, setSpecialistResume] = useState<{ role: "reviewer" | "verifier"; sessionId: string } | null>(null);
   const [replySessionId, setReplySessionId] = useState<string | null>(null);
   const [replyMessage, setReplyMessage] = useState("");
@@ -128,10 +174,8 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const [deletingSession, setDeletingSession] = useState(false);
 
   const route = taskPath(taskId);
-  const summaryRoute = `${route}/agent-summary`;
   const runRoute = `${route}/agent-runs`;
-  const lastSeenEvent = useRef(hub.events[0]?.cursor ?? 0);
-  const currentAgent = summary.current?.value;
+  const currentAgent = canQuery ? summary.current?.value : undefined;
   const coordinatorRun = currentAgent?.sessions
     .flatMap(session => session.policy?.role === "coordinator" ? session.runs : [])
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
@@ -156,16 +200,17 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   const canAdvance = !advanceDisabledReason;
   const launchItems = currentAgent?.work_items.filter(item => {
     const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
-    return work && work.state !== "cancelled" && !work.assignment?.transferred_to
+    return work && !["cancelled", "accepted", "failed"].includes(work.state) && !work.assignment?.transferred_to
+      && (!item.handoff_state || item.handoff_state === "agent_owned")
       && work.assignment?.key !== "integration" && !work.waiting_for.length
       && !(coordinating && coordinatorRun.work_item_id === item.work_item_id)
       && work.blocked_reason !== "work_item_dependencies_pending" && item.blocked_reason !== "work_item_dependencies_pending";
   }) ?? [];
-  const canLaunch = canAdvance && launchItems.length > 0;
-
-  useEffect(() => {
-    if (canQuery) summary.load(summaryRoute);
-  }, [scope, canQuery, task.version, task.control_revision, task.input_validity_revision]);
+  const newItems = launchItems.filter(item => {
+    const assignment = task.work_items.find(work => work.work_item_id === item.work_item_id)?.assignment;
+    return (!selectedId || selectedId === item.work_item_id) && !(assignment && item.owner_session_id);
+  });
+  const canLaunch = canAdvance && newItems.length > 0;
 
   useEffect(() => {
     if (canQuery && coordinatorRoute) coordination.load(coordinatorRoute);
@@ -176,29 +221,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
   }, [canLaunch]);
 
   useEffect(() => {
-    const after = lastSeenEvent.current;
-    lastSeenEvent.current = hub.events[0]?.cursor ?? 0;
-    const freshEvents = hub.events.filter(event => event.cursor > after);
-    if (!canQuery || freshEvents.length === 0) return;
-    const newRunEvents = freshEvents.filter(event => event.aggregate_kind === "agent_run");
-    const taskQueuedForMe = freshEvents.some(
-      event => event.aggregate_kind === "task"
-        && event.aggregate_id === taskId
-        && (event.event_type === "task.agent_run_queued" || event.event_type === "task.agent_session_deleted"),
-    );
     const opened = detail.current?.route;
-    if (opened && newRunEvents.some(event => `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) {
+    if (canQuery && opened && hub.events.some(event => event.cursor > lastDetailCursor.current
+      && event.aggregate_kind === "agent_run" && `${runRoute}/${encodeURIComponent(event.aggregate_id)}` === opened)) {
       detail.load(opened);
     }
-    const knownRunIds = new Set(currentAgent?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? []);
-    const hasPendingWaits = (currentAgent?.waits.length ?? 0) > 0;
-    const runEventRelevant = newRunEvents.some(
-      event => knownRunIds.has(event.aggregate_id)
-        || (hasPendingWaits && event.aggregate_id.startsWith("agent-cont-")),
-    );
-    if (taskQueuedForMe || (newRunEvents.length > 0 && (knownRunIds.size === 0 || runEventRelevant))) {
-      summary.load(summaryRoute);
-    }
+    lastDetailCursor.current = hub.events[0]?.cursor ?? 0;
   }, [hub.events]);
 
   const sessionResumeState = (session: AgentSummary["sessions"][number]) => {
@@ -217,18 +245,19 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
 
   // Identify latest resumable developer session for quick first-screen continue action
   const resumableSession = useMemo(() => {
-    if (!currentAgent) return null;
-    return currentAgent.sessions.find(session => sessionResumeState(session).ok
+    if (!currentAgent || (!selectedId && task.work_items.length > 1)) return null;
+    return currentAgent.sessions.find(session => (!selectedId || session.work_item_id === selectedId)
+      && sessionResumeState(session).ok
       && !currentAgent.work_items.some(item => item.work_item_id === session.work_item_id
-        && item.blocked_reason === "rework_needs_decision")) ?? null;
-  }, [currentAgent, task.work_items]);
+        && (item.blocked_reason === "rework_needs_decision" || item.state === "submitted"))) ?? null;
+  }, [currentAgent, task.work_items, selectedId]);
 
   // Budget bar calculation: separates calculated/billed vs unknown reserved while matching backend admission total
   const budgetCap = parseNumberSafe(task.declaration.budget.amount);
-  const knownCost = parseNumberSafe(currentAgent?.fees.known_calculated_cost);
-  const knownBilled = parseNumberSafe(currentAgent?.fees.known_billed_cost);
-  const unknownReserved = parseNumberSafe(currentAgent?.fees.unknown_reserved_cost);
-  const effectiveBudgetCost = parseNumberSafe(currentAgent?.fees.effective_budget_cost);
+  const knownCost = parseNumberSafe(currentAgent?.budget.known_calculated_cost);
+  const knownBilled = parseNumberSafe(currentAgent?.budget.known_billed_cost);
+  const unknownReserved = parseNumberSafe(currentAgent?.budget.unknown_reserved_cost);
+  const effectiveBudgetCost = parseNumberSafe(currentAgent?.budget.effective_budget_cost);
   const conservativeKnown = Math.max(knownCost, effectiveBudgetCost - unknownReserved);
   const knownPct = budgetCap > 0 ? Math.min(100, (conservativeKnown / budgetCap) * 100) : 0;
   const unknownPct = budgetCap > 0 ? Math.min(100 - knownPct, (unknownReserved / budgetCap) * 100) : 0;
@@ -280,19 +309,33 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
     }
   };
 
-  const suggestedInputRef = detail.current?.value?.input_set_ref
-    ?? task.work_items.find(w => w.accepted_input_set_ref)?.accepted_input_set_ref
-    ?? null;
+  const selected = currentAgent?.work_items.find(item => item.work_item_id === selectedId);
+  const sessions = currentAgent?.sessions.filter(session => session.work_item_id === selectedId) ?? [];
+  const waits = currentAgent?.waits.filter(wait => sessions.some(session =>
+    session.runs.some(run => run.run_id === wait.from_run_id))) ?? [];
+  const workspaceItems = currentAgent?.work_items.filter(item => item.workspace_id) ?? [];
+  const workspaceItem = selected ?? (workspaceItems.length === 1 ? workspaceItems[0] : null);
+  const selectItem = (id: string | null, workspace = false) => {
+    setSelectedId(id);
+    setSubTab(workspace ? "workspace" : "sessions");
+    detail.close();
+    diff.close();
+    setReplySessionId(null);
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* First-screen Operational Posture & Budget Card */}
+      {currentAgent && <WorkItemProgress task={task} agent={currentAgent} selectedId={selectedId}
+        onSelect={selectItem} onWorkspace={id => {
+          const item = workspaceItems.find(entry => entry.workspace_id === id);
+          if (item) selectItem(item.work_item_id, true);
+        }} />}
       <div className="ch-budget-card">
         <div className="ch-budget-top">
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <strong style={{ fontSize: 14 }}>Agent 运行状态与费用预算</strong>
+            <strong style={{ fontSize: 14 }}>任务预算与开发操作</strong>
             <span className="ch-muted">
-              首次开发会先准备工作区，确认代码就绪后才调用模型。展开一轮可分别查看自测、候选、构建和验收结果。
+              {task.work_items.length > 1 && !selected ? "点「查看详情」选择工作项，再启动或继续对应会话。" : "首次开发先准备工作区。代码就绪后才调用模型。"}
             </span>
           </div>
           <div className="ch-btn-group">
@@ -318,7 +361,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
               variant={resumableSession ? "default" : "primary"}
               disabled={!canLaunch}
               disabledReason={advanceDisabledReason ?? (coordinating && task.work_items.length === 1
-                ? "请等待协调 Agent 完成本轮分工建议" : "当前没有可启动的开发工作项，请查看分工中的依赖")}
+                ? "请等待协调 Agent 完成本轮分工建议" : "请继续已有会话，或选择一个可启动的工作项")}
               onClick={() => setLaunchOpen(true)}
             >
               <IconPlus size={13} />
@@ -351,23 +394,23 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         <div className="ch-budget-legend">
           <span>
             <span className="ch-legend-dot" style={{ background: "var(--accent)" }} />
-            已知计算费用小计（已列 Run）：
+            已知计算费用（含协调）：
             <strong className="ch-mono">
               {currentAgent
-                ? currentAgent.fees.known_calculated_cost === null
+                ? currentAgent.budget.known_calculated_cost === null
                   ? "暂无已知金额"
-                  : `${currentAgent.fees.known_calculated_cost} ${currentAgent.fees.currency}`
+                  : `${currentAgent.budget.known_calculated_cost} ${currentAgent.budget.currency}`
                 : "—"}
             </strong>
           </span>
-          {currentAgent?.fees.known_billed_cost != null && (
+          {currentAgent?.budget.known_billed_cost != null && (
             <span>
               已核对账单金额：
               <strong className="ch-mono">
-                {currentAgent.fees.known_billed_cost} {currentAgent.fees.currency}
+                {currentAgent.budget.known_billed_cost} {currentAgent.budget.currency}
               </strong>
               {knownBilled > knownCost && (
-                <span className="ch-muted">（按预算预扣较高值计入 {currentAgent.fees.effective_budget_cost} {currentAgent.fees.currency}）</span>
+                <span className="ch-muted">（按预算预扣较高值计入 {currentAgent.budget.effective_budget_cost} {currentAgent.budget.currency}）</span>
               )}
             </span>
           )}
@@ -377,15 +420,15 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
             <strong className="ch-mono">
               {currentAgent
                 ? unknownReserved > 0
-                  ? `${currentAgent.fees.unknown_reserved_cost} ${currentAgent.fees.currency}（${currentAgent.fees.unknown_request_count} 笔）`
-                  : `${currentAgent.fees.unknown_request_count} 笔`
+                  ? `${currentAgent.budget.unknown_reserved_cost} ${currentAgent.budget.currency}（${currentAgent.budget.unknown_request_count} 笔）`
+                  : `${currentAgent.budget.unknown_request_count} 笔`
                 : "—"}
             </strong>
           </span>
           <span style={{ marginLeft: "auto" }}>
             Task 预算上限：<strong className="ch-mono">{task.declaration.budget.amount} {currency}</strong>
             {currentAgent?.truncated && (
-              <span className="ch-muted" style={{ marginLeft: 6 }}>（当前进度仅统计已列 Run，实际累计可能更高）</span>
+              <span className="ch-muted" style={{ marginLeft: 6 }}>（仅展示部分会话，费用按整个任务统计）</span>
             )}
           </span>
         </div>
@@ -411,14 +454,14 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           onChange={setSubTab}
           ariaLabel="Agent 子功能切换"
           options={[
-            { value: "sessions", label: "开发会话与能力矩阵", icon: <IconCpu size={13} /> },
+            { value: "sessions", label: "分工与开发", icon: <IconCpu size={13} /> },
             { value: "specialist", label: "审查 / 验证与返工", icon: <IconEye size={13} /> },
             { value: "workspace", label: "工作区接管与开发环境", icon: <IconFolder size={13} /> },
           ]}
         />
       </div>
 
-      {subTab === "sessions" && task.work_items.some(item => item.assignment) && (
+      {subTab === "sessions" && !selected && task.work_items.some(item => item.assignment) && (
         <RequirementRevision
           key={`${taskId}:${task.input_validity_revision}`}
           task={task}
@@ -430,7 +473,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         />
       )}
 
-      {subTab === "sessions" && (
+      {subTab === "sessions" && !selected && (
         <WorkPlanPanel
           key={taskId}
           task={task}
@@ -453,7 +496,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         />
       )}
 
-      {subTab === "sessions" && (
+      {subTab === "sessions" && !selected && (
         <>
           <CompositionPanel
             key={taskId}
@@ -471,14 +514,14 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
         </>
       )}
 
-      {subTab === "sessions" && currentAgent && <AgentMessages agent={currentAgent} />}
-      {subTab === "sessions" && currentAgent && currentAgent.waits.length > 0 && (
+      {subTab === "sessions" && currentAgent && selected && <AgentMessages agent={currentAgent} workItemId={selected.work_item_id} />}
+      {subTab === "sessions" && currentAgent && waits.length > 0 && (
         <section className="ch-section">
           <div className="ch-section-head">
-            <h3 className="ch-section-title">正在等待的回复和操作 ({currentAgent.waits.length})</h3>
+            <h3 className="ch-section-title">正在等待的回复和操作 ({waits.length})</h3>
           </div>
           <div className="ch-blocker-list">
-            {currentAgent.waits.map(wait => {
+            {waits.map(wait => {
               const session = currentAgent.sessions.find(s => s.runs.some(run => run.run_id === wait.from_run_id));
               const item = currentAgent.work_items.find(w => w.work_item_id === session?.work_item_id);
               return <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={taskId}
@@ -489,26 +532,26 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       )}
 
       {/* Sessions & Runs */}
-      {subTab === "sessions" && currentAgent && (
+      {subTab === "sessions" && currentAgent && selected && (
         <section className="ch-section">
           <div className="ch-section-head">
             <h3 className="ch-section-title">
               <IconCpu size={15} />
-              <span>Agent Sessions ({currentAgent.sessions.length})</span>
+              <span>本项会话 ({sessions.length})</span>
             </h3>
             <span className="ch-muted">展开单条 Run 按需加载工具时间线与模型请求明细</span>
           </div>
 
-          {currentAgent.sessions.length === 0 ? (
+          {sessions.length === 0 ? (
             <EmptyState
               icon={<IconCpu size={18} />}
-              title="尚未启动 Agent Session"
-              description={launchItems.length ? "确认下方工作项能力后，点击「启动新 Session」开始首轮开发。"
+              title="本项还没有会话"
+              description={newItems.length ? "确认下方工作项能力后，点击「启动新 Session」开始首轮开发。"
                 : "当前没有可启动的开发工作项。请查看工作项状态和依赖。"}
             />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {currentAgent.sessions.map(session => {
+              {sessions.map(session => {
                 const { policy, work_item_id: workItemId } = session;
                 const item = currentAgent.work_items.find(w => w.work_item_id === workItemId);
                 const decisionRequired = item?.blocked_reason === "rework_needs_decision";
@@ -812,20 +855,11 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       {subTab === "sessions" && diff.current?.error && <ErrorNotice code={diff.current.error} prefix="工作区差异查询失败" />}
       {subTab === "sessions" && currentDiff && <DiffViewer diff={currentDiff} onClose={diff.close} />}
 
-      {/* Work Item Capability Matrix */}
-      {subTab === "sessions" && currentAgent && (
-        <section className="ch-section">
-          <div className="ch-section-head">
-            <h3 className="ch-section-title">可见工作项与能力矩阵 ({currentAgent.work_items.length})</h3>
-          </div>
-          {currentAgent.work_items.length === 0 ? (
-            <p className="ch-muted">当前没有可见工作项。</p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {currentAgent.work_items.map(item => <AgentWorkItemCard key={item.work_item_id} item={item} />)}
-            </div>
-          )}
-        </section>
+      {subTab === "sessions" && selected && (
+        <details className="ch-disclosure">
+          <summary>查看本项支持的操作和前置条件<IconChevronDown size={14} /></summary>
+          <AgentWorkItemCard item={selected} />
+        </details>
       )}
 
       {/* Specialist Reviewer / Verifier & Rework Queue */}
@@ -848,17 +882,12 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
       )}
 
       {/* Workspace Handoff & Development Environment */}
-      {subTab === "workspace" && (
-        <WorkspaceControlDrawer
-          hub={hub}
-          task={task}
-          nav={nav}
-          version={version}
-          suggestedWorkspaceId={currentDiff?.workspace_id ?? detail.current?.value?.workspace_id
-            ?? (currentAgent?.work_items.length === 1 ? currentAgent.work_items[0].workspace_id : null)}
-          suggestedInputSetRef={suggestedInputRef}
-        />
-      )}
+      {subTab === "workspace" && (workspaceItem ? (
+        <WorkspaceControlDrawer key={workspaceItem.workspace_id} hub={hub} task={task} nav={nav}
+          version={version} item={workspaceItem} onRefresh={() => summary.load(summaryRoute)} />
+      ) : (
+        <Callout tone="info">{workspaceItems.length ? "请在上方选择要接手的工作项。" : "开发会话准备好工作区后，就可以在这里接手。"}</Callout>
+      ))}
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}
@@ -873,7 +902,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
               <input
                 className="ch-input"
                 maxLength={256}
-                placeholder="例如：方向偏离，先补充人类指示后继续"
+                placeholder="例如：方向偏离，先补充操作说明后继续"
                 value={cancelReason}
                 onChange={e => setCancelReason(e.target.value)}
               />
@@ -912,7 +941,7 @@ export function AgentPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppN
           runRoute={runRoute}
           version={version}
           currency={currency}
-          workItems={launchItems}
+          workItems={newItems}
           canAdvance={canAdvance}
           advanceDisabledReason={advanceDisabledReason}
           onOpenModels={() => { setLaunchOpen(false); nav.goPage("models"); }}

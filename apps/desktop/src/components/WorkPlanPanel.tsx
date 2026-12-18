@@ -341,8 +341,8 @@ export function WorkPlanPanel({
     assignment && assignment.key !== "integration" && !assignment.transferred_to
       && !["accepted", "failed", "cancelled"].includes(state) ? [assignment.key] : []);
   return (
-    <details className="ch-disclosure" open>
-      <summary><span>任务分工 v{planRevision} · 接口约定 v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
+    <details className="ch-disclosure">
+      <summary><span>查看或调整分工 v{planRevision} · 接口约定 v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
       <div className="ch-disclosure-body ch-form-stack">
         {agent && integration && <Coordinator item={integration} {...coordinator} />}
         <div className="ch-btn-group">

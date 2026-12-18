@@ -16,7 +16,7 @@ from modules.platform_paths import state_path
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
 
-from .development_storage import DevelopmentStorage
+from .development_storage import DevelopmentStorage, DevelopmentStorageError
 from .development_storage_pin import pin_reference
 
 REGISTRY_ENV = "CLOUDHELM_ENGINEERING_REGISTRY_FILE"
@@ -113,8 +113,10 @@ class EngineeringRegistry:
             raise EngineeringRegistryError("engineering_storage_admission_nested")
         reference = self.registration.storage
         owner = DevelopmentStorage(reference.storage_id)
+        # The desktop and concurrent developers share this lock. Wait only before admission,
+        # never repeat an operation that has already entered its storage context.
         admission = (pin_reference(owner, reference, 0, build_journal=True) if build_pin else
-                     owner.admit_ref(reference, requested_bytes=requested_bytes))
+                     owner.admit_ref(reference, requested_bytes=requested_bytes, wait_seconds=2))
         with admission as admitted:
             registration = admitted.snapshot.registration
             if (registration.scope != "local_controlled_development"

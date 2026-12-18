@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r14";
+pub const API_SCHEMA: &str = "p1-hub-api-r15";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -137,6 +137,7 @@ pub fn is_readonly_post(method: &str, route: &str) -> bool {
     matches!(
         (method, parts.as_slice()),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, "preflight"])
+            | ("POST", ["", "api", "workspaces", _, "editor"])
     )
 }
 
@@ -168,6 +169,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
+        ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "model-configs", _, "delete"]) => true,
@@ -188,7 +190,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
         ("POST", ["", "api", "tasks", _, "work-plan", "transfer" | "revise" | "expand" | "consolidate" | "compose"]) => true,
         ("POST", ["", "api", "workspaces", _, action]) => matches!(*action,
-            "handoffs" | "files" | "materialize" | "candidates" | "development-environments"),
+            "editor" | "handoffs" | "files" | "materialize" | "candidates" | "development-environments"),
         ("POST", ["", "api", "workspaces", _, "handoffs", _, "confirm-input"]) => true,
         ("POST", ["", "api", "development-environments", _, action]) => matches!(*action,
             "suspend" | "resume" | "reset-data" | "dispose"),
@@ -282,6 +284,8 @@ mod tests {
             ("GET", "/api/workspaces/ws-1/handoffs/ho-1"),
             ("POST", "/api/workspaces/ws-1/handoffs/ho-1/confirm-input"),
             ("POST", "/api/workspaces/ws-1/files"),
+            ("POST", "/api/workspaces/ws-1/editor"),
+            ("GET", "/api/workspaces/ws-1/handoffs/ho-1/diff"),
             ("POST", "/api/workspaces/ws-1/development-environments"),
             ("GET", "/api/development-environments/dev-1"),
             ("POST", "/api/development-environments/dev-1/suspend"),
@@ -316,6 +320,8 @@ mod tests {
         assert_eq!(secret_route_limits("/api/projects/p1/targets/ssh-probe"), (65536, Duration::from_secs(60)));
         assert_eq!(secret_route_limits("/api/model-configs/secrets"), (16384, Duration::from_secs(20)));
         assert!(is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/preflight"));
+        assert!(is_readonly_post("POST", "/api/workspaces/ws-1/editor"));
+        assert!(!is_readonly_post("POST", "/api/workspaces/ws-1/files"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/closeout"));
         assert!(is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1/markdown"));
         assert!(!is_markdown_route("POST", "/api/tasks/t1/verifications/rep-1/markdown"));

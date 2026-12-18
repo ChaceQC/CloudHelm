@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：131
+> 计划修订：132
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-18（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P3。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -12,7 +12,9 @@
 
 按[九阶段计划](docs/implementation/p3-multi-agent-plan.md)顺序开发同版组件。P01 已核对开工条件并确定[导入提交、两轮样例和检查方法](docs/acceptance/p3/README.md)，[P02 分工与文件权限](docs/acceptance/p3/p02.md)和 [P03 双开发会话](docs/acceptance/p3/p03.md)已在隔离任务验证，[P04 消息和等待恢复](docs/acceptance/p3/p04.md)和 [P05 需求变更与分工调整](docs/acceptance/p3/p05.md)通过定向检查，[P06 组合候选与联调](docs/acceptance/p3/p06.md)两轮通过，[P07 正式验收和返工](docs/acceptance/p3/p07.md)通过。
 
-**P07 隔离演示已完成，按安排暂停。** [原任务](docs/acceptance/p3/p07.md#原任务的合入与完成)按项目所有者的委托将 `fb7268f` 合入便签项目，确认三项交付并生成唯一完成报告。[独立项目](docs/acceptance/p3/p07-exercise.md)验证了目标前进后的重新验收和模拟重审。演示账号的操作单独记录，独立人工审批未验收。Hub 与桌面端配对 `p1-hub-api-r14`。下一阶段为 P08，本轮未启动。按项目所有者 2026-12-17 的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
+**[P08 原生接手与交付演示](docs/acceptance/p3/p08.md)已完成。** 标题搜索改为同时搜正文。关窗期间前端仍由用户接手，后端继续运行。交还后两个会话各自提交候选，组合版本通过 52 项，隔离便签项目合入 `5359df6`，确认三项交付并生成唯一完成报告。Hub 和桌面端配对 `p1-hub-api-r15`。
+
+下一步是 P09 单人和双人开发对照。按 D06 §11.3 准备三道题、独立检查和实验安排。开发演示和正式样本分开记录。P07 受托操作、P08 模拟审查都没有验收独立人工审批。按项目所有者的安排，P2 尚未实测的项目单独保留，不阻塞 P3 代码开发。
 
 ### 桌面演示与交付
 

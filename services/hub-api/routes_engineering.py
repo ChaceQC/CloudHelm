@@ -1,14 +1,16 @@
-"""Authenticated engineering intents and observations; no physical work in HTTP."""
+"""Authenticated engineering intents and observations."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from starlette.responses import JSONResponse, Response
 
+from modules.agent_runtime.task_files import read_returned_diff
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
 from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
+from modules.workspaces.handoff_editor import read_workspace_editor
 from modules.workspaces.queries import WorkspaceOperationView
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.build_records import BuildView
@@ -28,11 +30,13 @@ from packages.contracts.p2.candidates import (
     FixCandidateCommandResult, FixCandidateRequest, FixedCandidateView,
     RegisterVerificationEnvironmentRequest, VerificationEnvironmentListView, VerificationEnvironmentView,
 )
+from packages.contracts.p2.task_agent import TaskAgentDiff
 from packages.contracts.p2.verification import (
     AcceptVerificationRequest, DependencyImpactRequest, DependencyImpactResult,
     VerificationListView, VerificationSelection, VerificationView,
 )
 from packages.contracts.p2.handoffs import (
+    WorkspaceEditorRequest, WorkspaceEditorView,
     WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffInputConfirmationResult,
     WorkspaceHandoffRecord, WorkspaceHandoffRequest, WorkspaceHandoffResult,
 )
@@ -121,6 +125,12 @@ def workspace_status(request: Request, workspace_id: Identifier, actor: ControlA
     return get_runtime(request).workspaces.query(actor, workspace_id)
 
 
+@router.post("/workspaces/{workspace_id}/editor", response_model=WorkspaceEditorView)
+def workspace_editor(request: Request, workspace_id: Identifier, actor: ControlActor,
+                     body: WorkspaceEditorRequest = Depends(strict_body(WorkspaceEditorRequest))):
+    return read_workspace_editor(get_runtime(request).pools.control, actor, workspace_id, body)
+
+
 @router.post("/workspaces/{workspace_id}/handoffs", response_model=WorkspaceHandoffResult, status_code=202)
 def request_handoff(request: Request, workspace_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                     body: WorkspaceHandoffRequest = Depends(strict_body(WorkspaceHandoffRequest))):
@@ -130,6 +140,11 @@ def request_handoff(request: Request, workspace_id: Identifier, actor: NormalAct
 @router.get("/workspaces/{workspace_id}/handoffs/{handoff_id}", response_model=WorkspaceHandoffRecord)
 def handoff_status(request: Request, workspace_id: Identifier, handoff_id: Identifier, actor: ControlActor):
     return get_runtime(request).handoffs.query(actor, workspace_id, handoff_id)
+
+
+@router.get("/workspaces/{workspace_id}/handoffs/{handoff_id}/diff", response_model=TaskAgentDiff)
+def returned_diff(request: Request, workspace_id: Identifier, handoff_id: Identifier, actor: ControlActor):
+    return read_returned_diff(get_runtime(request).pools.control, actor, workspace_id, handoff_id)
 
 
 @router.post("/workspaces/{workspace_id}/handoffs/{handoff_id}/confirm-input",

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -135,13 +136,18 @@ def instance_descriptors(storage_id: str):
 
 
 @contextmanager
-def instance_lock(instance: int):
+def instance_lock(instance: int, *, wait_seconds: float = 0):
     descriptor = regular_at(instance, "admission.lock", flags=os.O_RDWR)
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise DevelopmentStorageError("storage_admission_busy") from None
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise DevelopmentStorageError("storage_admission_busy") from None
+                time.sleep(0.05)
         yield
     finally:
         os.close(descriptor)
@@ -314,11 +320,11 @@ class DevelopmentStorage:
                 instance_revision=registration.instance_revision, purpose=purpose)
 
     @contextmanager
-    def admit_ref(self, reference: DevelopmentStorageRef, *, requested_bytes: int):
+    def admit_ref(self, reference: DevelopmentStorageRef, *, requested_bytes: int, wait_seconds: float = 0):
         if not isinstance(reference, DevelopmentStorageRef) or reference.storage_id != self.storage_id:
             raise DevelopmentStorageError("storage_reference_identity_mismatch")
         with self.admit(expected_instance_revision=reference.instance_revision,
-                        requested_bytes=requested_bytes, purpose=reference.purpose) as admission:
+                        requested_bytes=requested_bytes, purpose=reference.purpose, wait_seconds=wait_seconds) as admission:
             yield admission
 
     @contextmanager
@@ -338,11 +344,12 @@ class DevelopmentStorage:
             yield lifetime
 
     @contextmanager
-    def admit(self, *, expected_instance_revision: str, requested_bytes: int, purpose: StoragePurpose):
+    def admit(self, *, expected_instance_revision: str, requested_bytes: int, purpose: StoragePurpose,
+              wait_seconds: float = 0):
         if (os.getuid() != UID or type(requested_bytes) is not int or requested_bytes < 0
                 or purpose not in PURPOSE_DIRECTORIES):
             raise DevelopmentStorageError("storage_admission_request_invalid")
-        with instance_descriptors(self.storage_id) as (_, instance), instance_lock(instance):
+        with instance_descriptors(self.storage_id) as (_, instance), instance_lock(instance, wait_seconds=wait_seconds):
             registration = registration_at(instance, self.storage_id)
             if registration.instance_revision != expected_instance_revision:
                 raise DevelopmentStorageError("storage_instance_revision_stale")

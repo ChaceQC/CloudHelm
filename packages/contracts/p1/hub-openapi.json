@@ -10134,6 +10134,155 @@
         }
       }
     },
+    "/api/workspaces/{workspace_id}/editor": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Workspace Editor",
+        "operationId": "workspace_editor_api_workspaces__workspace_id__editor_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceEditorRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceEditorView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/workspaces/{workspace_id}/handoffs": {
       "post": {
         "tags": [
@@ -10337,6 +10486,156 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkspaceHandoffRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspace_id}/handoffs/{handoff_id}/diff": {
+      "get": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Returned Diff",
+        "operationId": "returned_diff_api_workspaces__workspace_id__handoffs__handoff_id__diff_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "handoff_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Handoff Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskAgentDiff"
                 }
               }
             }
@@ -36927,6 +37226,32 @@
             "title": "Budget Limit",
             "description": "Null for a WorkItem sharing the Task ceiling."
           },
+          "known_calculated_cost": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Calculated Cost"
+          },
+          "known_billed_cost": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Billed Cost"
+          },
           "effective_budget_cost": {
             "type": "string",
             "maxLength": 32,
@@ -36957,6 +37282,8 @@
         "required": [
           "currency",
           "budget_limit",
+          "known_calculated_cost",
+          "known_billed_cost",
           "effective_budget_cost",
           "remaining_budget",
           "unknown_request_count",
@@ -38380,6 +38707,36 @@
             ],
             "title": "Workspace Id"
           },
+          "handoff_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Id"
+          },
+          "handoff_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "handoff_pending",
+                  "human_owned",
+                  "return_pending",
+                  "agent_owned"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff State"
+          },
           "materialization_operation_id": {
             "anyOf": [
               {
@@ -38412,6 +38769,8 @@
           "owner_session_id",
           "blocked_reason",
           "workspace_id",
+          "handoff_id",
+          "handoff_state",
           "materialization_operation_id",
           "capabilities",
           "budget"
@@ -41113,6 +41472,71 @@
         ],
         "title": "WorkspaceDevelopmentStopFact"
       },
+      "WorkspaceEditorRequest": {
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WorkspaceEditorRequest"
+      },
+      "WorkspaceEditorView": {
+        "properties": {
+          "input_set_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/WorkspaceBinding"
+          },
+          "manifest_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Digest"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content_utf8": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 49152
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Utf8"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "input_set_ref",
+          "binding",
+          "manifest_digest",
+          "file",
+          "content_utf8"
+        ],
+        "title": "WorkspaceEditorView"
+      },
       "WorkspaceFile": {
         "properties": {
           "path": {
@@ -41877,5 +42301,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r14"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r15"
 }

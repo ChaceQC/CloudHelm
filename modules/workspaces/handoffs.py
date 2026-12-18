@@ -17,7 +17,7 @@ from modules.identity.actors import actor_for_command
 from modules.integration.tables import verification_dependencies
 from modules.sync.events import append_event
 from modules.workspaces.handoff_gates import active_handoff, read_handoff
-from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation
+from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation, reset_returned_work
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError, current_engineering_input, pending_workspace_operations, read_workspace_row
 from modules.workspaces.queries import lock_workspace_read
@@ -252,8 +252,7 @@ class WorkspaceHandoffApplication:
                 _advance_input_validity(context, operation_set_revision=task["operation_set_revision"] + 1)
                 uow.connection.execute(update(verification_dependencies).where(
                     verification_dependencies.c.task_id == record.task_id).values(applicability="needs_review"))
-                uow.connection.execute(update(work_items).where(work_items.c.work_item_id == binding.work_item_id).values(
-                    state="ready", revision=work_items.c.revision + 1))
+                reset_returned_work(uow.connection, binding)
             else:
                 update_task(context, operation_set_revision=task["operation_set_revision"] + 1)
             record = record.model_copy(update={"state": "agent_owned" if returning else "human_owned",

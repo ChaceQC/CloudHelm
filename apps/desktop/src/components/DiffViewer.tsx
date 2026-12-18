@@ -4,7 +4,7 @@ import type { AgentDiff } from "../types";
 import { IconChevronDown, IconChevronRight, IconClose, IconCode } from "./Icons";
 import { Callout, IdChip } from "./Primitives";
 
-export function DiffViewer({ diff, onClose }: { diff: AgentDiff; onClose?: () => void }) {
+export function DiffViewer({ diff, onClose, title = "工作区差异" }: { diff: AgentDiff; title?: string; onClose?: () => void }) {
   const parsedFiles = useMemo(
     () => diff.files.map(file => ({
       file,
@@ -39,7 +39,7 @@ export function DiffViewer({ diff, onClose }: { diff: AgentDiff; onClose?: () =>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <h3 className="ch-section-title">
             <IconCode size={15} />
-            <span>工作区差异 ({diff.files.length} 个文件)</span>
+            <span>{title} ({diff.files.length} 个文件)</span>
           </h3>
           <span className="ch-diff-stats">
             <span className="ch-diff-stat-add">+{totals.add}</span>

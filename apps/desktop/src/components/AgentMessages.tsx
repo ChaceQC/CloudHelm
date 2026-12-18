@@ -6,8 +6,11 @@ import { IdChip } from "./Primitives";
 const roleName = (key: string) => key === "frontend" ? "前端" : key === "backend" ? "后端" : key;
 const delivery = { queued: "已发送，待送达", delivered: "已送达", processed: "收件方已处理" };
 
-export function AgentMessages({ agent }: { agent: AgentSummary }) {
-  const { messages, waits } = agent;
+export function AgentMessages({ agent, workItemId }: { agent: AgentSummary; workItemId: string }) {
+  const { waits } = agent;
+  const sessions = new Set(agent.sessions.filter(item => item.work_item_id === workItemId).map(item => item.session_id));
+  const messages = agent.messages.filter(message =>
+    sessions.has(message.sender_session_id) || sessions.has(message.recipient_session_id));
   if (!messages.length) return null;
 
   const questions = new Set(messages.filter(m => m.kind === "question").map(m => m.message_id));
@@ -15,7 +18,7 @@ export function AgentMessages({ agent }: { agent: AgentSummary }) {
   const waiting = new Set(waits.filter(w => w.state === "waiting").map(w => w.operation_id));
   return (
     <details className="ch-disclosure" open>
-      <summary><span>任务对话 · {messages.length} 条消息</span><IconChevronDown size={14} /></summary>
+      <summary><span>本项对话 · {messages.length} 条消息</span><IconChevronDown size={14} /></summary>
       <div className="ch-disclosure-body ch-form-stack">
         {messages.map(message => {
           const question = message.kind === "question";

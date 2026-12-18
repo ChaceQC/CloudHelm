@@ -72,7 +72,7 @@
 |`POST /api/tasks/{task_id}/review-runs` / `verification-runs`|启动或续接只读审查（`named-review-r1`，5 工具）或独立验证（`named-verify-r1`，6 工具，需额外 `fact.archive`，支持可选 `setup`），绑定候选及可选报告/轮次|
 |`GET /api/tasks/{task_id}/rework` 及 `POST .../rework/{receive,resolve}`|查返工队列（`open`/`needs_review`/`resolved`），接收问题或凭新候选验证证据关闭返工|
 |`GET/POST /api/model-configs`、`.../secrets`、`.../test`、`.../{config_id}/delete`（含项目级）|管理模型配置、默认项、加密密钥和只读探测。活跃 Run 使用的配置不能删除。删除时追加带 `deleted_at` 的修订、吊销密钥，只有被删项是默认配置时才清空默认选择。重用 ID 不会恢复旧会话的调用权限。`/test` 支持 `GET /models`（≤ 1 MiB）和流式推理探测，拒绝云元数据和保留地址，项目级默认拒绝内网（除非设置 `CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1`）|
-|`GET /api/tasks/{task_id}/agent-summary`|需 `resource.read`、`operation.query`。返回 Task 版本、工作项与能力（优先读工作区 `cloudhelm.project.json`）、Session、近期 Run、未完等待和费用汇总；不读 SDK 历史|
+|`GET /api/tasks/{task_id}/agent-summary`|需 `resource.read`、`operation.query`。返回 Task 版本、工作项与能力（优先读工作区 `cloudhelm.project.json`）、Session、近期 Run、未完等待和费用汇总。`work_items` 带最近的 `handoff_id` 和 `handoff_state`。任务与工作项的 `budget.known_calculated_cost`、`budget.known_billed_cost` 各自汇总所有请求，缺金额时返回 `null`。协调者费用只计入任务，`fees` 仍限已列轮次|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}`|同权限，核对 Run 归属后返回终止原因、结构化 `handoff`、工具时间线、请求摘要、等待和引用|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0`|建立最长 25 秒的 SSE 流（`p2-agent-stream-r1`，最多 512 帧，每 250ms 轮询且不占 DB 连接），推脱敏实时展示增量|
 |`GET /api/tasks/{task_id}/agent-diff/{work_item_id}`|查看工作区相对检出基线的当前差异（只作开发观察，不算候选或验收证据）|

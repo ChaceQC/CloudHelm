@@ -1,6 +1,6 @@
 # 从原演示环境到桌面交付
 
-本流程使用同版 Windows Desktop、Hub API、Worker 和执行器，Hub 接口版本为 `p1-hub-api-r14`。自动验收和运行验证目前支持内置便签项目的三镜像配方。
+本流程使用同版 Windows Desktop、Hub API、Worker 和执行器，Hub 接口版本为 `p1-hub-api-r15`。自动验收和运行验证目前支持内置便签项目的三镜像配方。
 
 ## 恢复原演示
 

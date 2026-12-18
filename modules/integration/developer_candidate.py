@@ -1,9 +1,10 @@
 """核对开发工作区已保存的候选。读取代码不要求有合入目标分支的权限。"""
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, select
 from sqlalchemy.engine import Connection
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.tables import work_items
 from modules.delivery.commands import _candidate
 from modules.integration.merge_builds import candidate_source_input_is_current, read_registered_candidate_source
 from modules.workspaces.operations import read_workspace_operation
@@ -23,9 +24,20 @@ def read_developer_candidate(
     intent, _ = read_workspace_operation(connection, snapshot.freeze_operation_id)
     inputs = intent.result.input_set_ref
     if (intent.result.kind != "candidate" or intent.result.control_revision != task["control_revision"]
-            or intent.result.input_validity_revision != task["input_validity_revision"]
             or not candidate_source_input_is_current(connection, task, inputs)):
         raise TaskBoundaryError("developer_candidate_not_current")
+    if intent.result.input_validity_revision != task["input_validity_revision"]:
+        # 交还确认只延续其他开发项的原候选。需求变更会更换上面核对的输入引用。
+        requirements = work_items.c.run_requirements_json
+        retained = connection.scalar(select(work_items.c.work_item_id).where(
+            work_items.c.work_item_id == snapshot.binding.work_item_id,
+            work_items.c.declaration_id == task["declaration_id"], work_items.c.state.in_(("submitted", "accepted")),
+            requirements["assignment"]["key"].astext != "integration",
+            requirements["submitted_candidate_id"].astext == candidate_id,
+            requirements["continued_from"].astext.cast(BigInteger) <= intent.result.input_validity_revision,
+            requirements["continued_through"].astext.cast(BigInteger) == task["input_validity_revision"]))
+        if not retained:
+            raise TaskBoundaryError("developer_candidate_not_current")
     saved = read_workspace_registration(connection, intent)
     if saved is None or not saved.applicable or saved.receipt.snapshot != snapshot:
         raise TaskBoundaryError("developer_candidate_not_current")

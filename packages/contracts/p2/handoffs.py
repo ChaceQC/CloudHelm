@@ -5,10 +5,24 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt, CandidateFreezeSpec
-from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceChange
+from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceBinding, WorkspaceChange, WorkspaceFile
 from packages.contracts.p1.workspace_requests import WorkspaceVersionGuard
+from packages.contracts.p1.workspace_uploads import MAX_UPLOAD_BYTES
+from packages.contracts.p2.work_plan import WritablePath
+
+
+class WorkspaceEditorRequest(Contract):
+    path: WritablePath | None = None
+
+
+class WorkspaceEditorView(Contract):
+    input_set_ref: EngineeringRef
+    binding: WorkspaceBinding
+    manifest_digest: Digest
+    file: WorkspaceFile | None
+    content_utf8: str | None = Field(max_length=MAX_UPLOAD_BYTES, repr=False)
 
 
 class WorkspaceHandoffRequest(WorkspaceVersionGuard):

@@ -170,6 +170,8 @@ class TaskAgentBudgetSummary(Contract):
 
     currency: BudgetCurrency
     budget_limit: BudgetAmount | None = Field(description="Null for a WorkItem sharing the Task ceiling.")
+    known_calculated_cost: TaskAgentTotalAmount | None
+    known_billed_cost: TaskAgentTotalAmount | None
     effective_budget_cost: TaskAgentTotalAmount
     remaining_budget: TaskAgentAmount = Field(description="Available now, capped by the Task balance.")
     unknown_request_count: int = Field(strict=True, ge=0)
@@ -185,6 +187,8 @@ class TaskAgentWorkItemSummary(Contract):
     owner_session_id: Identifier | None
     blocked_reason: Identifier | None
     workspace_id: Identifier | None
+    handoff_id: Identifier | None
+    handoff_state: Literal["handoff_pending", "human_owned", "return_pending", "agent_owned"] | None
     materialization_operation_id: Identifier | None = Field(
         description="Original preparation operation only after its verified file receipt has been registered.",
     )

@@ -59,6 +59,8 @@ type TaskAgentWorkItemSummary = {
   "owner_session_id": string | null;
   "blocked_reason": string | null;
   "workspace_id": string | null;
+  "handoff_id": string | null;
+  "handoff_state": "handoff_pending" | "human_owned" | "return_pending" | "agent_owned" | null;
   "materialization_operation_id": string | null;
   "capabilities": WorkItemCapabilities;
   "budget": TaskAgentBudgetSummary;
@@ -109,6 +111,8 @@ type MessageView = {
 type TaskAgentBudgetSummary = {
   "currency": "USD" | "CNY";
   "budget_limit": string | null;
+  "known_calculated_cost": string | null;
+  "known_billed_cost": string | null;
   "effective_budget_cost": string;
   "remaining_budget": string;
   "unknown_request_count": number;

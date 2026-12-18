@@ -6,9 +6,13 @@ from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.guards import task_resource
+from modules.identity.authorization import authorize_current
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import GitObjectStore
+from modules.workspaces.handoff_gates import read_handoff
+from modules.workspaces.queries import lock_workspace_read
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
 from modules.workspaces.workspace_views import file_parent
 from packages.contracts.p1.project_descriptor import (
@@ -16,10 +20,27 @@ from packages.contracts.p1.project_descriptor import (
 )
 from packages.contracts.p1.workspace_git import RegisteredGitSource
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from .handoff_files import handoff_patches
 from .source_context import safe_context_text, secret_context_path
 
 
-def read_task_workspace_diff(engine, spec):
+def read_returned_diff(engine, actor, workspace_id, handoff_id):
+    with UnitOfWork(engine) as uow:
+        task, _ = lock_workspace_read(uow, actor, workspace_id)
+        authorize_current(uow, actor, task_resource(task), "operation.query")
+        record = read_handoff(uow.connection, handoff_id)
+        if record.workspace_id != workspace_id or record.task_id != task["task_id"]:
+            raise TaskBoundaryError("workspace_handoff_not_found", status_code=404)
+        if record.returned is None:
+            raise TaskBoundaryError("workspace_handoff_return_not_registered")
+    result = read_task_workspace_diff(engine, record.return_spec, handoff=record)
+    with UnitOfWork(engine) as uow:
+        task, _ = lock_workspace_read(uow, actor, workspace_id)
+        authorize_current(uow, actor, task_resource(task), "operation.query")
+    return result
+
+
+def read_task_workspace_diff(engine, spec, *, handoff=None):
     with UnitOfWork(engine) as uow:
         row = uow.connection.execute(select(project_git_sources).where(
             project_git_sources.c.project_id == spec.binding.project_id,
@@ -36,6 +57,11 @@ def read_task_workspace_diff(engine, spec):
             service = None
             try:
                 git.register_source(source)
+                if handoff is not None:
+                    _, patches = handoff_patches(storage.workspace_root, git, handoff)
+                    return {"workspace_id": spec.binding.workspace_id, "work_item_id": spec.binding.work_item_id,
+                            "files": patches, "truncated": len(patches) < len(handoff.changes)
+                            or any(item["truncated"] for item in patches)}
                 service = WorkspaceFileService(storage.workspace_root, git, lambda _: spec)
                 status = service.status(spec.materialization_operation_id)
                 changes = [change for change in status.changes if not secret_context_path(change.path)]
@@ -60,7 +86,7 @@ def read_task_workspace_diff(engine, spec):
                 git.close()
     except WorkspaceFileError as error:
         raise TaskBoundaryError(error.code) from None
-    except (OSError, registry_module.EngineeringRegistryError):
+    except (OSError, registry_module.DevelopmentStorageError, registry_module.EngineeringRegistryError):
         raise TaskBoundaryError("agent_workspace_reader_unavailable") from None
 
 
