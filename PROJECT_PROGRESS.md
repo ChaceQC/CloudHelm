@@ -2,6 +2,11 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-18 P07.4 隔离便签项目技术审查
+
+- **技术意见**　建议合入 `fb7268f`。复核了[四份文件的改动](docs/acceptance/p3/p07-reviewed.patch)、[52 项验收报告](docs/acceptance/p3/p07-report.md)和搜索操作约定。WSL Ubuntu 在内存中从 P01 种子重建差异，逐行一致，32 个文件的清单摘要与队首提交匹配。未重复执行构建和验收。
+- **审批状态**　[审查意见](docs/acceptance/p3/p07.md#p074-技术审查意见)已记录。Hub 的 Agent 委托权限不含 `review.submit`，须由有权限的用户在设备会话中提交决定。隔离项目仍待审批，未合入，后续确认与任务完成继续等待。
+
 ## 2026-12-18 P07 组合入队、正式验收和定向返工
 
 - **P07.1～P07.2**　从 `dev / 50979cf` 开始，修改 `modules/integration/`、`modules/agent_runtime/verification.py`、`modules/collaboration/`、Runner 验收实例和离线前端配方、队列接口和桌面端。解决产物清单顺序不一致和验收库预填样例的问题。实际 DBOS 工作流对便签项目队首提交 `fb7268f` 构建三份 OCI 归档并核对，独立 HTTP、Windows Edge、重启和故障检查 [52/52 通过](docs/acceptance/p3/p07-report.md)。
