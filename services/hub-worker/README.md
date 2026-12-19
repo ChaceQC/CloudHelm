@@ -10,9 +10,11 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 数据库连接通过 `CLOUDHELM_WORKER_DATABASE_URL_FILE`（指向权限隔离的 UTF-8 凭据文件）或 `CLOUDHELM_WORKER_DATABASE_URL` 环境变量提供，二者只能配置一个。不要把凭据或连接串写入命令行参数、日志或诊断附件。如果运行环境继承了 `DBOS_*` 变量，进程会在读取其值前直接拒绝启动。
 
-启动按以下顺序执行：校验数据库维护基线与 worker 角色 -> 获取当前安装 ID 对应的进程锁 -> 构造唯一 DBOS 应用 -> 注册各领域工作流 -> 配置监听队列 -> 执行 `DBOS.launch()` -> 注册并发限制。其中 `run_migrations=False`，序列化使用公开的 `DBOSPortableJSONSerializer`。工作流参数只传最小 ID：Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。领域工作流在所属模块中注册，工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
+启动时先校验数据库版本与 Worker 角色，获取当前安装的进程锁，然后通过 DBOS 客户端核对当前应用版本、定时任务和 `ENQUEUED`、`DELAYED`、`PENDING` 工作流。业务工作流必须与 `WorkflowBinding`、应用名、版本和队列相符。核对失败时在 `DBOS.launch()` 前退出，保留原工作流和检查点。
 
-普通业务池有 2 个连接，控制池 1 个，DBOS 池 4 个，另有 1 个池外 LISTEN 连接。各池不启用 overflow。五个队列默认在进程内和全局都一次处理一项工作。仅在隔离实验库使用 `--experimental-parallel-models` 时，`models` 队列两处并发才会调到 2。`orchestration`、`control`、`engineering` 和 `maintenance` 仍逐项执行。SDK executor 最多使用 4 个线程。
+核对通过后，Worker 注册领域工作流、配置监听队列、调用 `DBOS.launch()` 并设置并发限制。启动使用 `run_migrations=False` 和 `DBOSPortableJSONSerializer`。Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
+
+普通业务池有 2 个连接，控制池 1 个，DBOS 池 4 个，另有 1 个池外 LISTEN 连接。各池不启用 overflow。六个队列默认在进程内和全局都一次处理一项工作。仅在隔离实验库使用 `--experimental-parallel-models` 时，`models` 队列两处并发才会调到 2。`orchestration`、`control`、`engineering`、`validation` 和 `maintenance` 仍逐项执行。SDK executor 最多使用 4 个线程。
 
 `maintenance` 每分钟运行预览维护 `cloudhelm-preview-maintenance-v1` 和回复超时检查 `cloudhelm-reply-timeouts-v1`。一次最多标记 32 个到期的回复等待，已收到回复或已经关闭的等待会跳过。两项维护共用同一个 Worker。API 进程通过 DBOSClient 提交工作。
 
@@ -23,3 +25,40 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` 表示进程已完成启动和队列注册；如果配置了模型密钥文件，`ready` 会附带 `agent_model` 字段，标明当前加载的模型名（见 [模型设置](../../docs/development/p2-runtime.md#启动与上下文)）。发送 `SIGTERM` 或 `SIGINT` 触发安全退出，`--shutdown-grace-seconds` 控制等待 SDK 工作流收尾的超时时间（范围 0～30 秒，默认 10 秒）。`shutdown_requested` 只表示已收到停止信号，不代表进程已退出、Task 已完成或外部子进程已停机；集成脚本必须等待子进程真正退出后，再启动下一个实例。
 
 基础生命周期检查借助临时数据库夹具运行：通过 `fixture.environment_for("worker")` 传入凭据文件引用，启动本入口并确认读到 `ready`；在同环境下再启动第二个进程，应返回 `worker_already_running`；向第一个进程发送 `SIGTERM` 并等待其退出，然后验证新实例能正常拿到锁。工作流消费、权限校验、取消与任务结果由各领域集成测试覆盖。
+
+## 还原旧备份
+
+按[备份和还原说明](../../docs/development/p4-backup.md)在隔离实例还原数据库和文件。原 Hub 停写后保持离线。还原工具将新库标为 `recovery_required`，撤销旧设备会话、授权委托、Runner 和 Remote Agent 通道凭据，并更换事件流 ID。客户端下次连接要重新登录并获取快照。
+
+在 Linux 上用 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向还原库的维护连接文件，运行以下命令。工具只通过 DBOS 客户端查询，不启动 Worker。
+
+```bash
+.venv/bin/python -B -m scripts.p4_recovery inspect
+```
+
+1. 对照备份清单检查 `manifest_sha256` 和 `installation_id`。核对备份后发生的任务完成、取消、合入、审批、模型请求、费用、撤权及凭据轮换。旧库无法说明备份后发生了什么，缺少后续记录时先保留隔离。
+2. 对照执行器账本、运行进程、工作盘、服务和实际数据库版本核对原操作。保留用户已接管的工作区和原会话等待条件。检查 `blockers`，其中包括尚未核清的写操作、运行中的 Run、未释放的资源、未结束的预览和不兼容工作流。存在阻塞项时命令返回 1，授权也会拒绝。优先在原环境按原操作 ID 核对后重新备份，或选取已核清的恢复点。不能直接修改 DBOS 表。
+3. 对每个 `runner_pools` 条目，按 [Runner 换绑步骤](../../docs/development/p4-runner.md#还原-hub-后更换登记)，使用本次报告顶层的 `hub_incarnation` 和原 `resource_generation` 加一。在每台宿主完成换绑后，把新的私有登记文件交给维护人员。对每个 `remote_targets` 条目，核对目标安装、服务现状和本机维护锁定，停用旧控制面连接。
+4. 逐项确认 `workflows` 中的工作流可以继续。一个 Worker 会消费整个应用的队列，漏掉任何一项都不能启动。已有操作结果不明时不批准重放。
+
+使用本次的 `review_digest` 授权恢复。每个工作流、Runner 宿主和远端安装各传一次对应参数，没有该类对象时省略对应参数。
+
+```bash
+.venv/bin/python -B -m scripts.p4_recovery authorize \
+  --review-digest "$REVIEW_DIGEST" \
+  --allow-workflow "$WORKFLOW_ID" \
+  --registration-file /etc/cloudhelm/host-recovered.json \
+  --verified-target "$REMOTE_INSTALLATION_ID"
+```
+
+授权时会重查核对内容，把批准的工作流、远端安装和旧资源池登记写入维护审计，同时更新 Runner 登记、恢复 `ready` 并授予 API 与 Worker 连接权限。命令不会启动进程。`--verified-target` 记录维护人员对现场的确认，工具不会远程连接目标机。按[独立 Runner](../../docs/development/p1-independent-runner.md)和 [Remote Agent](../../docs/development/p1-remote-agent.md) 的说明重新登记通道凭据，再恢复普通执行。
+
+## 切换开发版本
+
+先停 API 和其他写入入口，让同版 Worker 处理完队列，再停止 Worker。将维护连接指向旧版库，用旧版代码运行以下只读检查。
+
+```bash
+.venv/bin/python -B -m scripts.p4_recovery check-switch
+```
+
+有未完成工作流、旧进程连接或执行结果待核对时，先留在原版本处理。检查通过后按[开发版切换说明](../../docs/design/05-security-sync-operations.md#102-开发版切换)为新版准备空库。旧版检查点仍由原版本保管。

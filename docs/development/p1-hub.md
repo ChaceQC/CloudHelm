@@ -2,6 +2,8 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
+从旧备份还原时先按[离线备份与隔离还原](p4-backup.md)建立新库，再按 [Worker 恢复说明](../../services/hub-worker/README.md)核对并授权。演示实例恢复脚本只用于重新启动原实例。
+
 本文对应 [P1.1 实施说明](../implementation/p1-1-foundation.md) 与 [工程开发说明](p1-engineering.md)。Hub API 和单 worker 共用同一个 PostgreSQL 数据库：业务表放在 `cloudhelm` schema，DBOS 系统表放在 `dbos` schema。客户端配置见[客户端说明](p1-desktop.md)，单 worker 故障与控制延迟测试见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)。
 
 `s2413` 是临时同机开发组合，开发验证和正式独立机器交付分开记录，详见[开发组合决定](../decisions/p0/s2413-development-envelope.md)和[支持矩阵](../acceptance/support-matrix.md)。

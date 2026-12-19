@@ -14,6 +14,7 @@ from database.connection import create_business_pools, create_engine_from_settin
 from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
+from modules.workflow.preflight import MAINTENANCE_SCHEDULES, workflow_inventory
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, WORKFLOW_QUEUES
 
 from .process_lock import acquire_worker_process_lock
@@ -82,17 +83,11 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         limit = 2 if queue == "models" and experimental_parallel_models else 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)
-    for name, workflow_fn, workflow_name in (
-        ("cloudhelm-preview-maintenance-v1", preview_maintenance, "workspaces.preview.maintenance.v1"),
-        ("cloudhelm-reply-timeouts-v1", reply_timeouts, REPLY_TIMEOUT_WORKFLOW),
-    ):
-        schedule = DBOS.get_schedule(name)
-        if schedule is None:
-            DBOS.create_schedule(schedule_name=name, workflow_fn=workflow_fn,
+    maintenance = {"workspaces.preview.maintenance.v1": preview_maintenance, REPLY_TIMEOUT_WORKFLOW: reply_timeouts}
+    for name, workflow_name in MAINTENANCE_SCHEDULES.items():
+        if DBOS.get_schedule(name) is None:
+            DBOS.create_schedule(schedule_name=name, workflow_fn=maintenance[workflow_name],
                                  schedule="* * * * *", queue_name="maintenance")
-        elif (schedule["workflow_name"] != workflow_name or schedule["schedule"] != "* * * * *"
-              or schedule["queue_name"] != "maintenance" or schedule["status"] != "ACTIVE"):
-            raise WorkerRuntimeError(f"{workflow_fn.__name__}_schedule_mismatch")
 
 
 def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
@@ -127,6 +122,10 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
             use_listen_notify=False, retry_connection_errors=False,
             system_database_polling_concurrency=1, observability_query_timeout_sec=5,
         )
+        with UnitOfWork(pools.control) as uow:
+            inventory = workflow_inventory(uow.connection, client, baseline.installation_id)
+            if inventory["issues"]:
+                raise WorkerRuntimeError(inventory["issues"][0])
         system_engine = create_engine_from_settings(settings, purpose="dbos")
         engineering = create_engineering_runtime(pools, client=client)
         application = TaskApplication(pools.normal, pools.control, client, build_control=engineering)

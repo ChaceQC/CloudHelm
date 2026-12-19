@@ -12,9 +12,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.metadata import BUSINESS_SCHEMA
-from database.tables import (
-    BUSINESS_REVISION, POSTGRESQL_VERSION_NUM, is_supported_postgresql_version, runtime_baseline,
-)
+from database.tables import BUSINESS_REVISION, is_supported_postgresql_version, runtime_baseline
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, DBOS_SDK_VERSION
 
 ROLE_NAMES = {"api": "cloudhelm_api", "worker": "cloudhelm_worker", "migrator": "cloudhelm_migrator"}
@@ -44,11 +42,21 @@ def require_maintenance_role(connection: Connection) -> None:
 
 def assert_schema_ready(connection: Connection) -> RuntimeBaseline:
     """Verify this installation's supported baseline, not a numeric DBOS schema head."""
+    return _check_baseline(connection, "ready")
+
+
+def assert_recovery_baseline(connection: Connection) -> RuntimeBaseline:
+    """Only the maintenance role can inspect a restore before normal startup."""
+    require_maintenance_role(connection)
+    return _check_baseline(connection, "recovery_required")
+
+
+def _check_baseline(connection: Connection, mode: str) -> RuntimeBaseline:
     try:
         if not inspect(connection).has_table("runtime_baseline", schema=BUSINESS_SCHEMA):
             raise DatabaseNotReady("database_not_initialized")
         row = connection.execute(select(runtime_baseline)).mappings().one_or_none()
-        if row is None or row["mode"] != "ready" or not row["dbos_initialized"]:
+        if row is None or row["mode"] != mode or not row["dbos_initialized"]:
             raise DatabaseNotReady("database_recovery_gate_closed")
         expected = {
             "business_revision": BUSINESS_REVISION, "application_name": APPLICATION_NAME,

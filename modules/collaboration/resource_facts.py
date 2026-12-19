@@ -6,6 +6,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.fact_reads import bounded_rows
 from modules.collaboration.operation_projection import MAX_OPERATION_FACTS, merge_operation_facts
 from modules.execution.tables import resource_reservations, resource_runners
+from modules.identity.tables import audit_records
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
 from packages.contracts.p0.task_control_contracts import OperationClosureFact
@@ -60,6 +61,16 @@ def _execution_closed(connection, row):
                 or receipt.sequence == 0 or receipt.sequence != row["receipt_sequence"]
                 or allocation.pending_resource_adjustment_id is not None):
             return False
+        if (allocation.state == "released" and receipt.disk_reclaimed
+                and identity.resource_generation < runner.resource_generation):
+            # 换绑没有改写历史预留。仅认可维护授权实际替换过的旧身份，其他能力照常核对。
+            old = {"hub_incarnation": identity.hub_incarnation, "resource_generation": identity.resource_generation}
+            if connection.scalar(select(audit_records.c.decision_id).where(
+                audit_records.c.authentication_source == "maintenance",
+                audit_records.c.action == "maintenance.hub.authorize", audit_records.c.outcome == "allowed",
+                audit_records.c.scope_json.contains({"retired_pools": {identity.host_resource_pool_id: old}}),
+            ).limit(1)):
+                runner = runner.model_copy(update=old)
         match_runner(runner, request.resources, request.backend)
         if allocation_from_receipt(allocation, receipt) != allocation:
             return False

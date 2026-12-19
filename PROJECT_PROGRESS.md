@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-19 P4-08 分级还原与 P4-09 启动检查
+
+- **已完成**　新增[备份与隔离还原工具](docs/development/p4-backup.md)、[离线核对及授权入口](services/hub-worker/README.md)。还原新库时先禁止运行账号连接，写入 `recovery_required`、撤销旧会话和执行器凭据、更新同步流。核对版本、备份摘要、工作流、等待和在途操作，授权后才恢复连接。更新 `database/readiness.py`、`modules/workflow`、`services/hub-worker` 和换绑后旧预留的核对。
+- **实际还原**　WSL Ubuntu-24.04、PostgreSQL 16.13 运行 `.venv/bin/python -B -m scripts.p4_backup_drill` 通过。Hub、项目、执行器从故障到隔离验数分别用 18.429、22.995、18.429 秒，达到本次小样本目标。详见[备份演练结果](docs/development/p4-backup.md#4-重复演练)。
+- **工作流核对**　另用 `scripts.p1.database_fixture` 临时库、DBOS SDK 和实际 Worker 验证隔离拒启、缺清单、错误核对摘要、漏列工作流和不完整换绑均被拒绝。授权后原定时工作流到达 `SUCCESS`，标记旧版本 `0.6.0` 的工作流保留 `ENQUEUED`，Worker 拒绝自动执行。设备会话撤销、事件流更新和一个池内两项 Runner 换绑通过。
+- **风险与后续**　仅演练本机隔离恢复，不含正式流量切换、生产密钥、异地取回或完整项目规模。未查清的外部操作仍会阻止整库开放。远端现场由维护人员逐项核对。下一步验证多 Agent 等待与恢复。
+
 ## 2026-12-19 P4-06 Runner 账本
 
 - **已完成**　更新 `services/dev-runner` 与 `modules/execution`。初装单独建账，日常启动核对 SQLite 完整性、预留、进程和工作盘。同机控制器比对 Hub 记录，独立控制器重新请求启动时核对原结果。更换 Hub 登记须先确认旧预留全部释放。操作见[资源账本手册](docs/development/p4-runner.md)。
