@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-19 P4-06 Runner 账本
+
+- **已完成**　更新 `services/dev-runner` 与 `modules/execution`。初装单独建账，日常启动核对 SQLite 完整性、预留、进程和工作盘。同机控制器比对 Hub 记录，独立控制器重新请求启动时核对原结果。更换 Hub 登记须先确认旧预留全部释放。操作见[资源账本手册](docs/development/p4-runner.md)。
+- **自动验证**　WSL Ubuntu-24.04 运行 `.venv/bin/python -B -m scripts.p4_runner_check` 通过，临时 SQLite 覆盖多 Runner、丢失、损坏、重复启动、保留磁盘和换绑。Docker、内核读数和 Hub 查询使用模拟输入。定向差异格式检查通过。
+- **风险与后续**　旧安装没有 `configuration.allocation_count`，直接启动将被拒绝。保留原安装核对并按手册切换，未动本机演示数据。尚未执行真实共享宿主重启和跨机断线。下一步联调还原后的 Hub 登记与工作流。
+
 ## 2026-12-19 P4 启动与分工
 
 - **已完成**　从干净的 `dev / 8220234` 开始。核对阶段分析、D04、D05 和现有实现，在[项目计划](PROJECT_PLAN.md#p4-可靠性与恢复)登记十项任务。更新 D04、设计索引和仓库版本表，明确恢复审批、停止确认和原结果上报。

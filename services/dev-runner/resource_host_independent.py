@@ -20,9 +20,8 @@ from packages.contracts.p0.resource_contracts import ResourceRequest
 from packages.contracts.p1.resource_protocol import Backend
 
 from .resource_channel import MAX_MESSAGE, SOCKET
-from .resource_host import _host_lock, boundary_for
-from .resource_ledger import ResourceLedger
-from .resource_runtime import ResourceRunner
+from .resource_host import _host_lock, local_runners
+from .resource_recovery import reconcile_host
 
 GATE_REQUEST = b'{"status":"gate"}\n'
 
@@ -43,17 +42,6 @@ class IndependentRequest(Contract):
         elif not carried or self.request.identity.reservation_id != self.reservation_id:
             raise ValueError("resource_host_request_required")
         return self
-
-
-def local_runners(configuration):
-    runners = {}
-    for entry in configuration.registrations:
-        identity = entry.runner.executor_instance_id
-        if identity in runners:
-            raise ValueError("resource_host_duplicate_runner")
-        ledger = ResourceLedger(entry.pool, entry.runner)
-        runners[identity] = ResourceRunner(ledger, boundary_for(entry, ledger))
-    return runners
 
 
 def _handle(runners, connection, stream):
@@ -115,6 +103,7 @@ def serve_runners(runners, path=None, *, owner=0):
 
 
 def serve_independent(configuration):
-    runners = local_runners(configuration)
     with _host_lock():
+        runners = local_runners(configuration)
+        reconcile_host(runners)
         serve_runners(runners)

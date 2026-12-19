@@ -1,5 +1,7 @@
 # 独立开发 Runner 通道与启用入口
 
+首次启动独立控制器前，按[资源账本初始化与恢复](p4-runner.md)在开发宿主上为整个资源池运行一次 `initialize`。丢失账本时暂停服务并核对原占用。
+
 本文对应 D04，说明如何把便签示例项目的构建交给另一台 Linux 主机上的开发 Runner 执行。Git 仓库、工作区、候选、开发环境和预览仍留在 Hub 宿主机，`engineering` 队列保持单并发。Hub 初始化见 [Hub 说明](p1-hub.md#2-数据库初始化)，验证范围见 [D04 记录](../acceptance/d04.md) 和 [支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 分工与状态归属

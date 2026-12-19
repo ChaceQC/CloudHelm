@@ -2,9 +2,9 @@
 
 import os
 
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceRequest
+from packages.contracts.p0.resource_contracts import ResourceAllocation
 from packages.contracts.p1.resource_protocol import (
-    STORAGE_BACKEND, ExecutorReceipt, RunnerRegistration, allocation_from_receipt, canonical_digest,
+    STORAGE_BACKEND, allocation_from_receipt, canonical_digest,
 )
 from . import development_storage as storage
 from .development_storage_pin import assert_no_container_mounts, backing_pin
@@ -56,18 +56,15 @@ class StorageBoundary:
                 or request.hard_limits.disk_bytes != registration.backing_file_bytes):
             raise ValueError("resource_storage_requires_whole_backing_charge")
         with self.ledger.locked() as db:
-            for raw, fact in db.execute("SELECT request_json, receipt_json FROM allocations"):
-                old = ResourceRequest.model_validate_json(raw)
+            for old, receipt in self.ledger.records(db):
                 if old.identity.reservation_id == request.identity.reservation_id:
                     continue
-                configuration = db.execute("SELECT value FROM configuration WHERE key=?",
-                    ("runner:" + old.identity.executor_instance_id,)).fetchone()
-                previous = RunnerRegistration.model_validate_json(configuration[0])
+                previous = self.ledger.runners[old.identity.executor_instance_id]
                 if previous.backend != STORAGE_BACKEND or previous.storage != self.registration.storage:
                     continue
                 current = ResourceAllocation(identity=old.identity, creation_request_digest=old.request_digest,
                     allocation_revision=1, state="reserved", accounted_vector=old.accounted_vector, hard_limits=old.hard_limits)
-                if allocation_from_receipt(current, ExecutorReceipt.model_validate_json(fact)).accounted_vector.disk_bytes:
+                if allocation_from_receipt(current, receipt).accounted_vector.disk_bytes:
                     raise ValueError("resource_storage_backing_already_owned")
 
     def start(self, request):

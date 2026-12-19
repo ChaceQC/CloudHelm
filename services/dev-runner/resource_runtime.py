@@ -16,14 +16,15 @@ class ResourceRunner:
         if boundary.backend == "linux-development-storage-r1":
             boundary.ledger = ledger
 
-    def _read(self, db, reservation_id):
+    def _read(self, db, reservation_id, *, optional=False):
         stored = self.ledger.read(db, reservation_id)
         if stored is None:
+            if optional:
+                return None
             raise ValueError("resource_local_reservation_not_found")
-        request, receipt = ResourceRequest.model_validate(stored[0]), ExecutorReceipt.model_validate(stored[1])
-        if request.identity.executor_instance_id != self.registration.executor_instance_id:
+        if stored[0].identity.executor_instance_id != self.registration.executor_instance_id:
             raise ValueError("resource_local_executor_mismatch")
-        return request, receipt
+        return stored
 
     def accept(self, request: ResourceRequest, *, backend):
         if request.request_digest != resource_request_digest(request):
@@ -32,14 +33,11 @@ class ResourceRunner:
         with self.ledger.locked() as db:
             previous = self.ledger.read(db, request.identity.reservation_id)
             if previous is not None:
-                if ResourceRequest.model_validate(previous[0]) != request:
+                if previous[0] != request:
                     raise ValueError("resource_local_identity_digest_conflict")
-                return ExecutorReceipt.model_validate(previous[1])
+                return previous[1]
             allocations = []
-            for raw, fact in db.execute("SELECT request_json, receipt_json FROM allocations"):
-                import json
-                old = ResourceRequest.model_validate(json.loads(raw))
-                receipt = ExecutorReceipt.model_validate_json(fact)
+            for old, receipt in self.ledger.records(db):
                 if old.identity.operation_id == request.identity.operation_id:
                     raise ValueError("resource_local_operation_identity_conflict")
                 if (old.identity.resource_group_id == request.identity.resource_group_id
@@ -97,9 +95,10 @@ class ResourceRunner:
 
     def query(self, reservation_id):
         with self.ledger.locked() as db:
-            if self.ledger.read(db, reservation_id) is None:
+            stored = self._read(db, reservation_id, optional=True)
+            if stored is None:
                 return None
-            request, previous = self._read(db, reservation_id)
+            request, previous = stored
             if previous.state == "stopped":
                 observer = getattr(self.boundary, "observe_stopped", None)
                 if previous.disk_reclaimed or not callable(observer):

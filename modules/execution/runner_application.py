@@ -102,7 +102,7 @@ class RunnerChannelApplication:
                 _current_build(uow, dispatch_submission(dispatch))
         try:
             # Its own short transaction: the caller holds the executor's host lock meanwhile.
-            self.resources.check_start(reference.reservation_id)
+            self.resources.check_start(reference.reservation_id, initial_launch=True)
         except _REFUSALS:
             raise _closed() from None
         return RunnerGateResult()

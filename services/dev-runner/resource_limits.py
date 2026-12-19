@@ -19,6 +19,11 @@ def recipe_digest(image_id, argv):
     return canonical_digest({"backend": BACKEND, "image_id": image_id, "argv": list(argv)})
 
 
+def process_binding(request):
+    return "resource-" + canonical_digest({"identity": request.identity.model_dump(mode="json"),
+                                          "digest": request.request_digest})[7:47]
+
+
 class DockerScratchBoundary:
     backend = BACKEND
 
@@ -29,8 +34,7 @@ class DockerScratchBoundary:
             raise ValueError("resource_recipe_registration_mismatch")
 
     def binding(self, request):
-        return "resource-" + canonical_digest({"identity": request.identity.model_dump(mode="json"),
-                                              "digest": request.request_digest})[7:47]
+        return process_binding(request)
 
     def _unit(self, request):
         return "cloudhelmresource" + self.binding(request)[9:] + ".slice"
@@ -140,6 +144,9 @@ class DockerScratchBoundary:
             raise ValueError("resource_unaccounted_writable_mount")
         observed = self._observe_group(request)
         if not container["State"]["Running"]:
+            events = (self._group(request) / "cgroup.events").read_text(encoding="utf-8").splitlines()
+            if container["State"]["Pid"] or "populated 0" not in events:
+                return "unknown", False, {"process_group_stop_unconfirmed": True}
             return "stopped", False, {"process_stopped": True, "disk_cleanup_pending": True}
         pid = container["State"]["Pid"]
         lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()

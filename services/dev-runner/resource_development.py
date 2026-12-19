@@ -7,7 +7,7 @@ from pathlib import Path
 
 from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
 from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, ExecutorReceipt, RunnerRegistration, allocation_from_receipt, canonical_digest,
+    DEVELOPMENT_BACKEND, STORAGE_BACKEND, allocation_from_receipt, canonical_digest,
 )
 from . import development_storage as storage
 from .artifact_environment_docker import command, engine
@@ -90,14 +90,10 @@ class DevelopmentBoundary(DockerScratchBoundary):
             stored = self.ledger.read(db, self.registration.storage_owner_reservation_id)
             if stored is None:
                 raise ValueError("resource_development_storage_owner_missing")
-            from packages.contracts.p0.resource_contracts import ResourceRequest
-
-            owner = ResourceRequest.model_validate(stored[0])
-            configuration = db.execute("SELECT value FROM configuration WHERE key=?",
-                                       ("runner:" + owner.identity.executor_instance_id,)).fetchone()
-            if configuration is None or RunnerRegistration.model_validate_json(configuration[0]).storage != self.registration.storage:
+            owner, receipt = stored
+            registration = self.ledger.runners[owner.identity.executor_instance_id]
+            if registration.backend != STORAGE_BACKEND or registration.storage != self.registration.storage:
                 raise ValueError("resource_development_storage_owner_binding_mismatch")
-            receipt = ExecutorReceipt.model_validate(stored[1])
             allocation = allocation_from_receipt(ResourceAllocation(identity=owner.identity,
                 creation_request_digest=owner.request_digest, allocation_revision=1, state="reserved",
                 accounted_vector=owner.accounted_vector, hard_limits=owner.hard_limits), receipt)

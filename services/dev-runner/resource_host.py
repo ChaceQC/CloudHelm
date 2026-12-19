@@ -24,7 +24,8 @@ from modules.platform_paths import resource_control_socket, runtime_gid, runtime
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.resource_protocol import BACKEND, STORAGE_BACKEND
 from .resource_channel import MAX_MESSAGE, SOCKET
-from .resource_ledger import ResourceLedger
+from .resource_ledger import ResourceLedger, initialize_ledger
+from .resource_recovery import rebind_host, reconcile_host
 from .resource_runtime import ResourceRunner
 from .preview_network import PROXY_CGROUP_PATTERN
 
@@ -87,16 +88,36 @@ def _host_lock():
         os.close(descriptor)
 
 
-def serve(configuration, application):
-    dispatchers = {}
+def initialize(configuration):
+    if os.geteuid() != 0:
+        raise ValueError("resource_host_explicit_root_maintenance_required")
+    pool = configuration.registrations[0].pool
+    for entry in configuration.registrations:
+        if entry.pool != pool:
+            raise ValueError("resource_local_host_registration_mismatch")
+        boundary_for(entry, None)  # Check the recipe before recording an immutable registration.
+    with _host_lock():
+        initialize_ledger(pool, tuple(entry.runner for entry in configuration.registrations))
+
+
+def local_runners(configuration):
+    runners = {}
     for entry in configuration.registrations:
         identity = entry.runner.executor_instance_id
-        if identity in dispatchers:
+        if identity in runners:
             raise ValueError("resource_host_duplicate_runner")
         ledger = ResourceLedger(entry.pool, entry.runner)
-        runner = ResourceRunner(ledger, boundary_for(entry, ledger))
-        dispatchers[identity] = ResourceDispatcher(application, runner)
+        runners[identity] = ResourceRunner(ledger, boundary_for(entry, ledger))
+    if runners.keys() != set(configuration.registrations[0].pool.pool.executor_instance_ids):
+        raise ValueError("resource_ledger_full_registration_required")
+    return runners
+
+
+def serve(configuration, application):
     with _host_lock():
+        runners = local_runners(configuration)
+        reconcile_host(runners, application)
+        dispatchers = {key: ResourceDispatcher(application, runner) for key, runner in runners.items()}
         _serve_dispatchers(dispatchers, configuration.preview_proxy_cgroup)
 
 
@@ -164,8 +185,10 @@ def _serve_dispatchers(dispatchers, preview_proxy_cgroup=None):
 
 def main():
     parser = SafeArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("register", "serve", "serve-independent", "enable-preview-slot", "add-build-storage"))
+    parser.add_argument("action", choices=("register", "initialize", "rebind", "serve", "serve-independent",
+                                          "enable-preview-slot", "add-build-storage"))
     parser.add_argument("--registration-file", required=True)
+    parser.add_argument("--updated-registration-file")
     parser.add_argument("--preview-registration-file")
     parser.add_argument("--build-registration-file")
     arguments = parser.parse_args()
@@ -177,7 +200,19 @@ def main():
             raise ValueError("resource_build_registration_unexpected")
         if arguments.preview_registration_file is not None and arguments.action != "enable-preview-slot":
             raise ValueError("resource_preview_registration_unexpected")
+        if (arguments.updated_registration_file is not None) != (arguments.action == "rebind"):
+            raise ValueError("resource_updated_registration_argument_mismatch")
         configuration = read_registration_file(arguments.registration_file, HostConfiguration)
+        if arguments.action == "rebind":
+            updated = read_registration_file(arguments.updated_registration_file, HostConfiguration)
+            with _host_lock():
+                rebind_host(local_runners(configuration), configuration, updated)
+            print(json.dumps({"status": "rebound", "runner_count": len(configuration.registrations)}))
+            return 0
+        if arguments.action == "initialize":
+            initialize(configuration)
+            print(json.dumps({"status": "initialized", "runner_count": len(configuration.registrations)}))
+            return 0
         if arguments.action == "serve-independent":
             # Another host's Runner: no database settings are read and no engine exists.
             from .resource_host_independent import serve_independent

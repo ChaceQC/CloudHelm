@@ -1,6 +1,6 @@
 """Trusted post-commit Runner channel; receipts are queried, never publicly submitted."""
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
@@ -11,6 +11,41 @@ from packages.contracts.p1.resource_protocol import ExecutorReceipt, ReserveReso
 from .application import read_reservation
 from .registry import lock_pool, read_runner
 from .tables import resource_reservations
+
+
+def check_local_ledger(application, registration, records):
+    """Reject a restored local ledger older than any receipt the Hub already saw."""
+    pool_id = registration.pool.host_resource_pool_id
+    with UnitOfWork(application.control_engine) as uow:
+        assert_schema_ready(uow.connection)
+        if lock_pool(uow, pool_id) != registration:
+            raise ValueError("resource_local_registration_conflict")
+        columns = resource_reservations.c
+        rows = uow.connection.execute(select(
+            columns.reservation_id, columns.request_json, columns.receipt_sequence,
+            columns.receipt_json, columns.allocation_json,
+        ).where(columns.host_resource_pool_id == pool_id)).all()
+    local = {request.identity.reservation_id: (request, receipt) for request, receipt in records}
+    pending = set()
+    for key, request, sequence, fact, allocation in rows:
+        original = local.pop(key, None)
+        if (allocation["state"] == "released"
+                and allocation["identity"]["resource_generation"] < registration.resource_generation):
+            continue
+        if original is None:
+            if sequence:
+                raise ValueError("resource_local_ledger_behind_hub")
+            continue  # Reserved in the Hub, possibly never delivered.
+        resources, receipt = original
+        if (resources != ReserveResourcesRequest.model_validate(request).resources
+                or receipt.sequence < sequence
+                or (receipt.sequence == sequence and receipt != ExecutorReceipt.model_validate(fact))):
+            raise ValueError("resource_local_ledger_behind_hub")
+        if receipt.sequence > sequence or allocation["state"] == "orphaned":
+            pending.add(key)
+    if any(request.identity.resource_generation == registration.resource_generation for request, _ in local.values()):
+        raise ValueError("resource_hub_reservation_missing")
+    return pending
 
 
 class ResourceDispatcher:
@@ -95,8 +130,6 @@ class ResourceDispatcher:
 
 
 def _record_observation(uow, row, allocation):
-    from sqlalchemy import select
-
     project_id = uow.connection.scalar(select(tasks.c.project_id).where(tasks.c.task_id == row["task_id"]))
     append_event(uow.connection, command_id=row["command_id"], project_id=project_id,
                  aggregate_kind="resource_reservation", aggregate_id=row["reservation_id"],

@@ -58,7 +58,7 @@ class ResourceApplication:
                 raise
             raise ResourceError(str(error)) from None
 
-    def check_start(self, reservation_id):
+    def check_start(self, reservation_id, *, initial_launch=False):
         """Called under the executor's host lock immediately before physical start.
 
         This is a current authorization/expiry check, not a remote deployment
@@ -72,8 +72,11 @@ class ResourceApplication:
             request = ReserveResourcesRequest.model_validate(row["request_json"])
             require_resource_progress(uow, actor, task, request, at_start=True)
             registration = lock_pool(uow, row["host_resource_pool_id"])
-            allocation = ResourceAllocation.model_validate(read_reservation(uow, reservation_id)["allocation_json"])
+            current = read_reservation(uow, reservation_id)
+            allocation = ResourceAllocation.model_validate(current["allocation_json"])
             identity = allocation.identity
+            if initial_launch and current["receipt_sequence"] and current["receipt_json"]["state"] != "accepted":
+                raise ValueError("resource_start_gate_closed")
             if (allocation.state not in {"reserved", "active"}
                     or identity.hub_incarnation != registration.hub_incarnation
                     or identity.resource_generation != registration.resource_generation
