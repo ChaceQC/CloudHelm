@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：139
+> 计划修订：140
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-20（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -29,7 +29,7 @@
 
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
-后续按独立交付安排验证实际 SSH 和 systemd 重登记、连续发布不同版本、跨机断网与整机重启。真实 Hub 与桌面端的独立人工验收另行记录。生产应急保持关闭，隔离演练不作为开放依据。
+后续按 [P4-11～P4-17 实施计划](docs/implementation/p4-recovery-plan.md)推进。先做 P4-11，核对旧备份、恢复 API 和 Worker，再处理原库不可用及任务、目标机与备份不一致的情况。P4-13 连续发布可以并行准备。独立主机上的 SSH、systemd、跨机断网、整机重启与真实 Hub 的桌面端人工验收单列。生产应急保持关闭。
 
 ### P3 多 Agent 协作
 
