@@ -167,8 +167,8 @@ def run(db, tasks, prepared):
                 saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
                                  artifacts=archives, tools=tools, backup=backup)
     if backup is not None:
-        # 原 Remote Agent、构建 Runner、归档目录和跨机隧道都已清理。恢复仅使用异机保存的副本。
+        # 原安装和构建盘已清理。新安装只读挂载从目标机密文还原的归档。
         from scripts.p4_node_recovery import recover
-        recover(backup, saved, remote, delivery, task.actor, task.maintenance_engine)
+        recover(backup, saved, remote, delivery, task.actor, task.maintenance_engine, tools)
     assert transfers["download"] == 0
     print("项目镜像下载请求 0，下载 0 字节", flush=True)

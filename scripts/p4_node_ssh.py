@@ -33,6 +33,10 @@ def ssh(command, *, data=None, timeout=120):
             for line in result.stdout.decode("utf-8").splitlines():
                 if line.startswith(("失败 ", "节点下载")) or ".py " in line:
                     print(line, flush=True)
+        if "scripts.p4_node " in command and result.stdout.startswith(b'{"at":'):
+            failure = json.loads(result.stdout)
+            if failure.get("status") == "failed":
+                print("节点执行失败", failure["code"], flush=True)
         raise RuntimeError(f"SSH 命令退出 {result.returncode}")
     return result.stdout.decode("utf-8").strip()
 
@@ -100,8 +104,8 @@ class Node:
         self.port = int(os.environ.get("P4_NODE_PORT", "58089"))
         self.command = f"{tools}/runtime/bin/python3.12 -X utf8 -B -u -m scripts.p4_node"
 
-    def run(self, action):
-        result = ssh(f"cd {self.root} && PYTHONPATH={self.dependencies} {self.command} {action}")
+    def run(self, action, *, data=None):
+        result = ssh(f"cd {self.root} && PYTHONPATH={self.dependencies} {self.command} {action}", data=data)
         print(action, result, flush=True)
         return json.loads(result)
 
@@ -121,13 +125,15 @@ class Node:
         return self.startup()
 
     @contextmanager
-    def service(self, archive, *, artifacts=None):
+    def service(self, archive, *, artifacts=None, restore=None):
         root = self.root
         print("SSH 两端 UTC", datetime.now(UTC).isoformat(), ssh("date -u --iso-8601=ns"),
               datetime.now(UTC).isoformat(), self.unit, flush=True)
         ssh(f"mkdir -m 700 {root}")
         try:
             ssh(f"tar --no-same-owner -xzf - -C {root} && chmod 600 {root}/credential", data=archive.read_bytes())
+            if restore:
+                artifacts = restore(self)
             mount = (f"-p BindReadOnlyPaths={quote(artifacts)} --setenv=CLOUDHELM_NODE_ARTIFACT_ROOT={quote(artifacts)} "
                      if artifacts else "")
             network = f"--setenv=P4_NODE_PORT={self.port} "

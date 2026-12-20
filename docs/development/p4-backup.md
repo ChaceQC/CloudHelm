@@ -11,7 +11,7 @@
 | 范围 | 负责人 | 一次备份包含的内容 | 何时备份 |
 |---|---|---|---|
 | Hub | 平台管理员 | 同一库中的业务和 DBOS 数据、配置记录、托管 Git、制品索引、版本及凭据托管编号 | 在 Hub 和 Git 停写后备份 |
-| OCI 镜像归档 | 制品所在节点的管理员 | 指定制品库中的所有归档及其镜像记录，同一备份内的相同内容只保存一次 | 需保留原版镜像时，确认归档已写完并暂停制品库写入和清理 |
+| OCI 镜像归档 | 制品所在节点的管理员 | 按 `storage_id` 选取的归档及其镜像记录，省略 `--storage-ids` 时备份整个制品库。同一备份内的相同内容只保存一次 | 需保留原版镜像时，确认归档已写完并暂停制品库写入和清理 |
 | 单个项目 | 项目数据负责人 | 独立 PostgreSQL 业务库、上传文件、对象存储导出和业务文件卷 | 业务库和文件同时停写后备份 |
 | 执行器 | 目标机管理员 | 一份 Remote Agent 或 Runner 的 SQLite 账本，另附维护、交还或资源记录目录 | 暂停新操作和维护记录写入后备份 |
 
@@ -27,6 +27,8 @@
 2. 只传专用数据目录。Hub 的 Git 和节点的制品根目录分别由执行备份的账号持有，权限为 `0700`。`$ARTIFACT_ROOT` 指向制品库，里面是按 `oci-<摘要>` 命名的目录。项目将上传文件、对象和业务文件卷按子目录整理到 `$PROJECT_DATA`，不要包含 PostgreSQL 数据目录。没有外部文件时给一个空目录。符号链接、特殊文件和常见密钥路径会被拒绝，其他自定义密钥文件需要提前分开。
 3. 仅在备份或还原数据库时设置 libpq 的 `PGHOST`、`PGPORT`、`PGUSER` 和指向私有凭据文件的 `PGPASSFILE`。凭据文件使用 `0600`，放在备份范围外。命令只接收库名。`--code-ref` 填实际部署的提交或镜像摘要，`--escrow-id` 只填凭据托管登记编号。
 
+下面的 `oci` 示例在制品所在节点执行，只备份一个项目的一版镜像。先核对项目、Release 和构建节点，将该版后端、前端和 PostgreSQL 的 `storage_id` 分别填入三个变量。要保留多个版本，把各版用到的 ID 都列在 `--storage-ids` 后，也可以重复传这个参数。
+
 ```bash
 PGUSER=cloudhelm_migrator python -B -m scripts.p4_backup hub "$BACKUPS/hub-01" \
   --database cloudhelm --git "$GIT_ROOT" \
@@ -34,6 +36,7 @@ PGUSER=cloudhelm_migrator python -B -m scripts.p4_backup hub "$BACKUPS/hub-01" \
 
 python -B -m scripts.p4_backup oci "$BACKUPS/oci-01" \
   --executor-id "$EXECUTOR_ID" --artifacts "$ARTIFACT_ROOT" \
+  --storage-ids "$BACKEND_STORAGE_ID" "$FRONTEND_STORAGE_ID" "$POSTGRES_STORAGE_ID" \
   --code-ref "$EXECUTOR_COMMIT" --freeze-id node-stop-01 --escrow-id node-keys-01
 
 PGUSER="$PROJECT_BACKUP_ROLE" python -B -m scripts.p4_backup project "$BACKUPS/orders-01" \
@@ -50,8 +53,10 @@ python -B -m scripts.p4_backup ledger "$BACKUPS/remote-01" \
 ### 选择镜像的保存方式
 
 - **日常 Hub 备份**逐一检查已登记的 Git 仓库，从同一数据库快照读取 `build.content_verified` 事件。在清单的 `postgresql.hub.artifact_index` 中按事件 ID 保存项目、构建操作和各角色的制品记录，包括 `storage_id`、归档摘要、镜像身份和平台。即使节点离线也能备份索引。
-- **节点独立副本**用 `oci` 命令保存整个指定制品库。`--executor-id` 登记来源，命令只读本机目录，不会按项目筛选。核实有权备份其中的全部项目后再执行。每个归档的 `archives/oci-<摘要>.json` 记录原摘要、长度、镜像身份以及按原顺序排列的 tar 文件头和成员摘要。`sha256/` 按内容摘要保存各成员，同一压缩层只写一次。
+- **节点独立副本**用 `oci` 读取本机制品库。`--executor-id` 只登记来源，命令不会查询项目归属。省略 `--storage-ids` 前，确认有权备份库中所有项目。重复 ID 只处理一次，指定的归档缺失时中止备份，不生成 `manifest.json`。
 - **迁移整包**可在上面的 `hub` 命令中加 `--artifacts "$ARTIFACT_ROOT"`。这会原样复制整个制品目录，按构建登记逐份核对并记录 `verified_artifacts`。若登记的归档缺失或不符，整包备份会中止。已有整包仍按原清单取回。
+
+节点独立副本中的 `archives/oci-<摘要>.json` 记录原摘要、长度、镜像身份以及按原顺序排列的 tar 文件头和成员摘要。`sha256/` 按内容摘要保存各成员，同一压缩层只写一次。
 
 完成时会生成 `manifest.json`。清单记录对象、停写编号、托管编号、UTC 时间、运行版本、目录、权限、文件大小和 SHA-256。Hub 另记业务版本、DBOS SDK、DBOS 迁移表读数、工作流 `application_version` 和 PydanticAI 版本。安装记录的 `dbos_schema_version` 可以为空。把输出的 `manifest_sha256` 单独保存到可信登记处。
 
@@ -254,12 +259,27 @@ python -B -m scripts.p4_recovery restore-completion \
 
 ## 8. 从独立副本恢复便签应用
 
-仅用于可销毁的便签演练。先按[目标机演练说明](../acceptance/p4/node-release.md#演练环境与复核入口)准备独立构建节点和 WSL。WSL 安装 `age`、`age-keygen`，预留本机回环端口 58080。第 7 节的 SSH 账号需能管理本轮专用服务和容器，SFTP 需能从本次临时目录下载密文。
+仅用于可销毁的便签项目。脚本保留本轮 Hub 和三版 Release，清理目标机上的原安装和专用构建盘，再在**同一台目标机的新目录**中安装和恢复。**镜像副本只留在目标机，便签快照另存到 WSL。** 整机丢失时，仅凭 WSL 的快照和 Hub 的制品索引无法恢复原版镜像。
 
-1. **准备工具**　按[节点工具说明](p1-independent-runner.md#p4-演练的节点工具)设置 `P4_NODE_TOOLS`，在目标机安装 `age` 或复用工具目录中的 `age`。在 WSL 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools` 检查环境。为本轮指定可用网段。旧整包还原的 `p4_release_retry --node` 也使用该节点的 Python 和 `deps/`。
-2. **构建并转存**　运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_release_host`。三版发布和升级完成后，脚本停止构建 Runner，在目标机按成员去重、加密并传回 `images.age`。随后核对账本空闲，停止本轮 Remote Agent、前端和后端，导出便签及下一编号，单独加密传回 `notes.age`。两份解密身份留在 WSL，节点只接收公钥。传输量与正常部署的镜像接口计数分开记录。
-3. **恢复并核对**　脚本开始清理原节点时计时。清理后从 WSL 上的两份密文取回内容，核对原项目、安装、部署操作和 Release，逐一核对所有版本的镜像。用新的执行器身份、应用凭据和空库重新审批部署原来的第三版。先核实迁移和索引，再导入业务记录，通过应用接口比对三条旧便签并写入第四条。演练结束后清理临时数据。
+按[目标机演练说明](../acceptance/p4/node-release.md#演练环境与复核入口)准备端口、网段和 SSH 账号，按[节点工具说明](p1-independent-runner.md#p4-演练的节点工具)设置 `P4_NODE_TOOLS`。WSL 和目标机都要安装 `age` 和 `age-keygen`。SSH 账号需能管理本轮专用服务和容器，并能通过 SFTP 下载便签密文。旧整包还原的 `p4_release_retry --node` 也使用该节点的 Python 和 `deps/`。
 
-便签导出只适合这个小样本。它仅保存 `public.notes` 的五个业务字段和下一编号，数据库结构由原 Release 在空库上创建。目标库已有数据或已经用过编号时会拒绝导入。迁移、权限和部署记录沿用新安装的结果。其他项目按第 2 节保存项目库和文件。
+在 WSL 的仓库根目录检查目标机工具，再以 root 运行第二条命令。两条命令使用相同的节点和 SSH 设置。
 
-转存中断或核对失败时，保留日志中的两端私有目录。WSL 的 `offsite/expected.json` 记录原部署信息和远端路径，`*.info.json` 与 `*.age.json` 分别记录已生成的备份信息和传输校验值。解密身份与下载断点也在 `offsite/` 下。远端只在两份密文通过传输校验、节点和部署信息一致后清除本轮副本。中断时可能还没有导出便签，先核对文件是否齐全。
+```bash
+P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools
+P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_release_host
+```
+
+1. **在目标机备份镜像**　三版发布和升级完成后，脚本停止构建 Runner，只选取这三版 Release 引用的归档。目标机按成员去重，在构建盘外加密保存 `images.age`。镜像解密身份由目标机管理员另存，构建账号只拿到公钥。WSL 收到备份信息和清单摘要。
+2. **把便签备份到 WSL**　确认账本空闲后，脚本停止本轮 Remote Agent、前端和后端，保留数据库供导出。WSL 生成另一份解密身份，把公钥发给目标机。目标机加密便签和下一编号，WSL 通过 SFTP 下载 `notes.age`。核对密文长度、SHA-256 和原部署信息后，脚本删除目标机上的 `notes.age`。
+3. **在原机重新安装**　脚本从清理原安装时开始计时。回收专用构建盘后，WSL 解密并核对便签快照。目标机在本机解密镜像副本，将归档还原到新安装目录，逐一比对原三版 Release 的制品记录，供新 Remote Agent 只读挂载。脚本用新的执行器身份和空库，重新审批并部署原来的第三版。
+4. **恢复读写**　新部署健康后，WSL 通过 SSH 将业务数据送回目标机。目标机核对新安装、部署操作、Release、迁移版本和索引，再导入数据。脚本通过应用接口比对三条旧便签，检查前端并写入第四条，分别记录从清理开始到归档核对完成、部署健康和恢复读写的用时。
+
+便签快照只含 `public.notes` 的五个业务字段和下一编号。原 Release 在空库上创建数据库结构，目标表已有数据或已用过编号时拒绝导入。其他项目按第 2 节保存项目库和文件。
+
+**演练成功后**，脚本清理新安装、目标机的临时镜像副本及解密身份、WSL 的临时演练目录。节点工具和公开依赖缓存可继续复用。
+
+**传输中断或恢复失败时**，按日志核对两端已经生成的文件。脚本退出时仍会尝试清理安装目录和构建盘。排查完再清理本轮遗留文件，勿打印或上传解密身份。
+
+- WSL 已创建 `offsite/` 时，脚本在失败退出时保留本轮私有目录。`expected.json` 记录目标机备份路径、原部署和归档 ID，`images.info.json` 和 `notes.info.json` 分别记录两份备份信息。`notes` 是便签解密身份，`notes.age.json` 记录传输校验值，`notes.age` 可能只下载了一部分。
+- 目标机备份目录下的 `images.age` 和 `recipient` 分别是镜像密文和公钥，解密身份在该目录旁的 `<备份目录>.identity`。若尚未完成便签导出或已核对并删除远端便签密文，目录里可能没有 `notes.age`。

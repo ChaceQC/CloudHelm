@@ -101,7 +101,7 @@ def create_backup(args):
     if args.command == "oci":
         metadata["captured_at"] = datetime.now(UTC).isoformat()
         metadata["object_id"] = args.executor_id
-        p4_oci_backup.pack(args.artifacts, root)
+        p4_oci_backup.pack(args.artifacts, root, args.storage_ids)
     else:
         for name, source in sources.items():
             _check_source(source.parent, [source.name])
@@ -194,6 +194,8 @@ def _arguments():
             sub.add_argument("--artifacts", type=Path, help="迁移期间将整个制品库一并保存，默认只备份制品索引")
         if command == "oci":
             sub.add_argument("--artifacts", type=Path, required=True, help="已停写的节点制品库")
+            sub.add_argument("--storage-ids", nargs="+", action="extend", metavar="STORAGE_ID",
+                             help="只备份已按项目核对的归档 ID，省略时备份整个制品库")
         if command == "project":
             sub.add_argument("--project-id", required=True)
             sub.add_argument("--data", type=Path, required=True)

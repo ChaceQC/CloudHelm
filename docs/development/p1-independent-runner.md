@@ -110,6 +110,8 @@ sudo .venv/bin/python -B -m services.dev-runner.resource_host serve-independent 
 3. **检查或安装 Python**　设置[演练 SSH 参数](../acceptance/p4/node-release.md#演练环境与复核入口)后，在 WSL 仓库根目录运行 `python -X utf8 -B -m scripts.p4_node_tools`。默认只检查。缺少节点 Python 环境时，加 `--prepare-python`。WSL 的 uv 从仓库锁文件离线导出版本和哈希，节点的 uv 在 `runtime/` 准备 Python 3.12 与 Playwright 1.59.0，在 `deps/` 安装项目依赖。已有完整环境可跳过安装。
 4. **预热**　启动跨机发布后，节点先申请工作盘和专用引擎。已有的 `bases.tar` 从节点本地导入并核对三个镜像摘要。首次使用时，节点从镜像仓库按摘要拉取 Python、PostgreSQL 和 BuildKit，在本机保存归档。Node.js、Nginx、npm、Python wheel 和 Python 基础镜像索引保存在 `seeds/`。缓存损坏时停止并报告错误，先在节点处置损坏的文件再重试。
 
+进行[便签同机恢复演练](p4-backup.md#8-从独立副本恢复便签应用)时，WSL 和目标机都需提供 `age` 和 `age-keygen`。WSL 从 `PATH` 调用，目标机可用系统命令，也可把两个可执行文件放在 `P4_NODE_TOOLS` 目录的顶层。在 WSL 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -m scripts.p4_node_tools` 会先后检查两端的工具。
+
 如果内核审计显示 `docker-default` 拒绝 rootlesskit 的 `userns_create`，管理员可为 BuildKit 单独加载经审核的 AppArmor 配置，再给 Runner 设置 `CLOUDHELM_BUILDKIT_APPARMOR_PROFILE`。Runner 会检查容器实际使用的配置名。演练用的[专用配置](../../infra/p1/p4-buildkit.apparmor)允许 rootlesskit 在容器内创建用户命名空间并挂载构建目录。它只用于本轮无网络的构建容器，结束后移除。其他容器继续使用原有规则。
 
 ```json

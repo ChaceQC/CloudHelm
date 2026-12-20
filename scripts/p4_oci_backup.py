@@ -26,16 +26,17 @@ class _Archive(BaseModel):
     members: list[_Member]
 
 
-def pack(source: Path, target: Path) -> None:
-    """读取已停写的制品库，调用方提供空的私有备份目录。"""
+def pack(source: Path, target: Path, storage_ids: list[str] | None = None) -> None:
+    """从已停写的制品库读取调用方核定的归档，省略清单时备份整库。"""
     archives, blobs = target / "archives", target / "sha256"
     archives.mkdir(mode=0o700)
     blobs.mkdir(mode=0o700)
     with ArtifactStore(source) as store:
-        for path in sorted(source.iterdir()):
-            receipt = store.query(path.name)
+        selected = {path.name for path in source.iterdir()} if storage_ids is None else set(storage_ids)
+        for storage_id in sorted(selected):
+            receipt = store.query(storage_id)
             members = []
-            with store.open_archive(path.name) as raw, tarfile.open(fileobj=raw, mode="r:") as archive:
+            with store.open_archive(storage_id) as raw, tarfile.open(fileobj=raw, mode="r:") as archive:
                 for entry in archive:
                     raw.seek(entry.offset)
                     header = raw.read(tarfile.BLOCKSIZE)

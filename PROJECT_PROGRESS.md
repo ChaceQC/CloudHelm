@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-15 便签镜像留在目标机
+
+- **已完成**　更新 `scripts/p4_backup.py`、`p4_oci_backup.py`、`p4_node*.py`、`p4_release_host.py` 及[备份手册](docs/development/p4-backup.md#8-从独立副本恢复便签应用)、[节点工具](docs/development/p1-independent-runner.md#p4-演练的节点工具)和项目计划。按三版 Release 选取项目归档，在目标机加密和解密，WSL 只下载便签密文。新安装从独立目录只读挂载已核对的归档。
+- **定向验证**　WSL Ubuntu 24.04 运行 `.venv/bin/python -X utf8 -B -m scripts.p4_oci_selection_check` 通过。检查指定范围、重复编号、共享成员、遗漏归档和逐字节还原。上一轮进程中断后，原临时 Hub 已退出，Debian 13 节点的三个构建操作均有结果。用节点原代码包的 `scripts.p4_node_seal save` 加密 7 份归档，调用 `retrieve_backup` 和 `p4_backup restore` 解密还原，`diff -qr` 无差异。归档 426,908,160 字节，密文 284,331,992 字节，清单 SHA-256 为 `ee69ffbaf2bbc5ba0009b79f4a445ce8c92c7e32a820afd537bfc4b7344b49fb`。没有传回镜像。
+- **清理**　核对两端账本，WSL 没有预留，节点 10 项执行资源均已停止，按原预留停止并回收节点构建盘。节点和 WSL 分别确认回收 9,663,692,800 和 9,663,688,704 字节。复查挂载、进程后移除本轮临时文件和专用 AppArmor 配置，节点原有容器 ID 集合未变。
+- **进行中与风险**　第一次重开临时项目时收到 `authentication_failed`，已确认构建盘回收。再次启动后首版完成，第二版在构建。两端均已核对 `age` 与 `age-keygen`，运行中复查工具时专用盘已占用 9 GiB，不满足再开一轮所需的 18 GiB 空闲空间。下一步验证同机新安装恢复读写。未测试整机丢失后找回镜像，按本项目选择，丢失整机需重新构建、验收和发布。
+
 ## 2026-12-20 P4-12 还原交还审批前的备份
 
 - **已完成**　增加 `scripts/p4_emergency_restore.py`，复用 `scripts/p4_emergency_restart.py` 的审批和重新部署流程。同步[交还记录](docs/acceptance/p4/emergency.md)、阶段报告、支持矩阵和[后续计划](docs/implementation/p4-recovery-plan.md)。

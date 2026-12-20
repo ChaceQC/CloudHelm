@@ -1,5 +1,6 @@
 """给 P4 临时还原库接入一次性 SSH 节点。"""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 import time
 from types import SimpleNamespace
@@ -83,17 +84,25 @@ def upgrade(node, delivery, actor, binding, config, releases, maintenance, root)
     return {**third, "operation_id": final}
 
 
-def exercise(root, address, actor, delivery, engine, versions, *, tools, artifacts=None, backup=None):
-    target, binding, config = provision(root, engine, delivery, actor, versions[0], identity="oci_config")
+@contextmanager
+def installation(root, address, actor, delivery, engine, release, *, tools, artifacts=None, restore=None):
+    target, binding, config = provision(root, engine, delivery, actor, release, identity="oci_config")
     node = Node(target, tools=tools)
     project = binding.project_id
     # 临时登记用于创建环境。正式接入时，使用 systemd 进程上报的实例和下一版本。
     archive = bundle(root, target.model_copy(update={"generation": target.generation + 1}), binding, address[1])
-    with node.service(archive, artifacts=artifacts):
+    with node.service(archive, artifacts=artifacts, restore=restore):
         observed = target.model_copy(update=node.startup())
         proof = collect_target_registration(SimpleNamespace(read_registration=lambda: observed))
         with UnitOfWork(engine) as uow:
             replace_unplanned_target_executor(uow, project, target.executor_instance, proof)
+        yield node, binding, config, observed
+
+
+def exercise(root, address, actor, delivery, engine, versions, *, tools, artifacts=None, backup=None):
+    with installation(root, address, actor, delivery, engine, versions[0], tools=tools, artifacts=artifacts) as installed:
+        node, binding, config, observed = installed
+        project = binding.project_id
         with tunnel(address[0], node.port):
             original = wait_observation(delivery, actor, binding)
         print("已断开本轮跨机通道", datetime.now(UTC), flush=True)
@@ -107,23 +116,23 @@ def exercise(root, address, actor, delivery, engine, versions, *, tools, artifac
             initial = node.run("check")
             assert initial["notes"] == 1
             fingerprint = ssh("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
-            selection = ExecutorReconcileSelection(installation_id=target.installation_id, generation=observed.generation,
+            selection = ExecutorReconcileSelection(installation_id=observed.installation_id, generation=observed.generation,
                 host_key_sha256=fingerprint, restart_service_if_stopped=True)
             with UnitOfWork(engine) as uow:
                 intent, stopped = begin_target_executor_reconciliation(
-                    uow.connection, project, target.target_id, selection)
+                    uow.connection, project, observed.target_id, selection)
                 assert not stopped
             startup = ExecutorStartup(**node.restart(observed.model_copy(update={"generation": intent.next_generation})))
             with UnitOfWork(engine) as uow:
                 completed = complete_target_executor_reconciliation(
-                    uow.connection, project, target.target_id, intent, startup)
+                    uow.connection, project, observed.target_id, intent, startup)
             assert completed.generation == observed.generation + 1
             wait_observation(delivery, actor, binding)
             final = upgrade(node, delivery, actor, binding, config, versions, IdentityMaintenance(engine), root)
             assert initial["postgres"] == final["postgres"]
         if backup is not None:
             from scripts.p4_node_recovery import capture
-            return capture(backup, node, binding, versions[-1], final, artifacts)
+            return capture(backup, node, binding, versions, final, artifacts)
 
 
 def run_node(root, hub, engine, versions, store):

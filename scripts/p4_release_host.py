@@ -326,7 +326,7 @@ def main():
     parser.add_argument("--desktop", action="store_true", help="联调后等待原生窗口审批恢复")
     args = parser.parse_args()
     if os.environ.get("P4_NODE_RECOVERY") == "1" and not os.environ.get("P4_NODE_TOOLS"):
-        parser.error("异机恢复演练需先指定 P4_NODE_TOOLS。")
+        parser.error("目标机新安装恢复演练需先指定 P4_NODE_TOOLS。")
     if os.environ.get("P4_NODE_TOOLS") and (args.integrate or args.desktop):
         parser.error("独立节点发布直接使用本轮 Hub，请单独运行旧库还原演练。")
     if not __debug__:

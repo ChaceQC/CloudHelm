@@ -1,4 +1,4 @@
-"""P4-14 跨机演练节点。在本次安装的私有目录中启动、检查或清理。"""
+"""P4-14、P4-15 跨机演练节点。在本次安装的私有目录中启动、检查、备份、恢复或清理。"""
 
 import argparse
 import hashlib
@@ -7,9 +7,10 @@ import os
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from datetime import UTC, datetime
 from importlib import import_module
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetReg
 from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
 from packages.contracts.p1.remote_delivery import RemotePlan
 from scripts.p4_delivery_check import LocalResources, database_facts, local, request
-from scripts.p4_integrated import TargetBackend, channel, ledger, runtime
+from scripts.p4_integrated import TargetBackend, channel, check_frontend, ledger, runtime
 from scripts.stack_runtime_io import write_private_file
 
 containers = import_module("services.remote-agent.containers")
@@ -118,6 +119,40 @@ def snapshot(root, docker, deployment):
            database_revision=revision, sha256=digest)
 
 
+def restore(root, docker, deployment):
+    from scripts.p4_notes_data import restore_notes
+
+    # SSH 标准输入首行描述新安装的部署，后续字节是源端导出的 notes.json。
+    metadata = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+    data = sys.stdin.buffer.read()
+    binding = deployment.plan.binding
+    assert metadata["project_id"] == deployment.manifest.project_id
+    assert metadata["release_id"] == deployment.manifest.release_id
+    assert metadata["operation_id"] == deployment.operation_id
+    assert metadata["installation_id"] == binding.installation_id
+    assert hashlib.sha256(data).hexdigest() == metadata["sha256"]
+    expected = metadata["notes_digest"]
+    facts = database_facts(docker, binding.namespace)
+    revision, xmin, oid = facts
+    assert revision == metadata["database_revision"] == deployment.plan.step_inputs["health_verify"]["database_revision"]
+    assert request("/api/notes") == []
+    with TemporaryDirectory(dir=root) as temp:
+        directory = Path(temp)
+        write_private_file(directory / "notes.json", data.decode("utf-8"))
+        restore_notes(docker, binding.namespace, directory)
+
+    before = request("/api/notes")
+    assert len(before) == 3 and delivery_digest(before) == expected
+    with redirect_stdout(StringIO()):
+        check_frontend("我的便签", "我的便签")
+    payload = {"title": "新安装恢复", "body": uuid4().hex}
+    added = request("/api/notes", payload, 201)
+    assert added["id"] == 4 and payload.items() <= added.items()
+    assert request("/api/notes") == [*before, added]
+    assert database_facts(docker, binding.namespace) == facts
+    report("restored", notes=4, database_revision=revision, xmin=xmin, index_oid=oid)
+
+
 def clean(docker, binding, records, labels):
     namespace = binding.namespace
     if records:
@@ -149,7 +184,7 @@ def clean(docker, binding, records, labels):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("serve", "check", "snapshot", "clean", "idle", "startup"))
+    parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup"))
     mode = parser.parse_args().mode
     root = ledger.private_directory(Path.cwd())
     binding = EnvironmentBinding.model_validate_json((root / "binding.json").read_bytes())
@@ -168,7 +203,7 @@ def main():
         target = TargetRegistration.model_validate_json((root / "target.json").read_bytes())
         return report("observed", **observe_startup(unit, binding.target_id, binding.installation_id, target.generation))
 
-    # 检查和清理只读账本，避免触发 Agent 启动时对未使用许可的处理。
+    # 只读账本，避免触发 Agent 启动时对未使用许可的处理。
     uri = (root / "state" / "ledger.sqlite3").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         assert db.execute("SELECT installation FROM lineage").fetchall() == [(binding.installation_id,)]
@@ -193,6 +228,8 @@ def main():
     assert records and status == "succeeded" and names == set(records[-1].plan.normalized_spec.services)
     if mode == "snapshot":
         return snapshot(root, docker, records[-1])
+    if mode == "restore":
+        return restore(root, docker, records[-1])
     check(docker, records[-1])
 
 

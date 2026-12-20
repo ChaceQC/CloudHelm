@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 from shlex import quote
+import shutil
 import subprocess
 import tomllib
 
@@ -39,7 +40,10 @@ def check_tools(root):
     required.extend("bin/" + name for name in (
         "docker", "dockerd", "docker-proxy", "containerd", "containerd-shim-runc-v2", "ctr", "runc"))
     if os.environ.get("P4_NODE_RECOVERY") == "1":
-        required.append("age")
+        for name in ("age", "age-keygen"):
+            if not shutil.which(name):
+                raise SystemExit(f"WSL 缺少 {name}，请先安装 age。")
+            required.append(name)
     packages = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
     versions = {spec.partition("==")[0].partition("[")[0]: spec.partition("==")[2] for spec in packages}
     probe = f"""from importlib.metadata import distributions
