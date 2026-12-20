@@ -256,7 +256,7 @@ python -B -m scripts.p4_recovery restore-completion \
 
 仅用于可销毁的便签演练。先按[目标机演练说明](../acceptance/p4/node-release.md#演练环境与复核入口)准备独立构建节点和 WSL。WSL 安装 `age`、`age-keygen`，预留本机回环端口 58080。第 7 节的 SSH 账号需能管理本轮专用服务和容器，SFTP 需能从本次临时目录下载密文。
 
-1. **准备工具**　在 WSL 以 root 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools`。此选项会将 `/usr/bin/age` 一同传到工具目录，请使用兼容的 Linux 主机。为该目录的 Python 配好 Playwright 和 Edge。设好 `P4_NODE_TOOLS` 和本轮网段。
+1. **准备工具**　按[节点工具说明](p1-independent-runner.md#p4-演练的节点工具)设置 `P4_NODE_TOOLS`，在目标机安装 `age` 或复用工具目录中的 `age`。在 WSL 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools` 检查环境。为本轮指定可用网段。旧整包还原的 `p4_release_retry --node` 也使用该节点的 Python 和 `deps/`。
 2. **构建并转存**　运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_release_host`。三版发布和升级完成后，脚本停止构建 Runner，在目标机按成员去重、加密并传回 `images.age`。随后核对账本空闲，停止本轮 Remote Agent、前端和后端，导出便签及下一编号，单独加密传回 `notes.age`。两份解密身份留在 WSL，节点只接收公钥。传输量与正常部署的镜像接口计数分开记录。
 3. **恢复并核对**　脚本开始清理原节点时计时。清理后从 WSL 上的两份密文取回内容，核对原项目、安装、部署操作和 Release，逐一核对所有版本的镜像。用新的执行器身份、应用凭据和空库重新审批部署原来的第三版。先核实迁移和索引，再导入业务记录，通过应用接口比对三条旧便签并写入第四条。演练结束后清理临时数据。
 

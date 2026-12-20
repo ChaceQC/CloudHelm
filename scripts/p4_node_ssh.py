@@ -7,11 +7,9 @@ from io import BytesIO
 from ipaddress import IPv4Network
 import json
 import os
-from pathlib import Path
 from shlex import quote
 import shutil
 import subprocess
-import sysconfig
 import tarfile
 from threading import Event
 from urllib.parse import urlsplit
@@ -26,14 +24,14 @@ def ssh_args():
             "-oServerAliveCountMax=3", "-i", os.environ["P4_SFTP_IDENTITY_FILE"]]
 
 
-def ssh(command, *, data=None):
+def ssh(command, *, data=None, timeout=120):
     result = subprocess.run([*ssh_args(), "--", os.environ["P4_SFTP_TARGET"], command],
-                            input=data, stdout=subprocess.PIPE, timeout=120)
+                            input=data, stdout=subprocess.PIPE, timeout=timeout)
     if result.returncode:
         # 仅演练脚本输出的类别和调用位置可以显示，配置、命令与通道正文不进入记录。
         if "scripts.p4_build_node " in command:
             for line in result.stdout.decode("utf-8").splitlines():
-                if line.startswith("失败 ") or ".py " in line:
+                if line.startswith(("失败 ", "节点下载")) or ".py " in line:
                     print(line, flush=True)
         raise RuntimeError(f"SSH 命令退出 {result.returncode}")
     return result.stdout.decode("utf-8").strip()
@@ -75,8 +73,8 @@ def tunnel(url, remote_port=58089):
             link.result()
 
 
-def bundle(directory, target, binding, ca, *, dependencies=True):
-    """传送本次临时凭据、公开 CA、Python 源码及对应的 Linux 依赖。"""
+def bundle(directory, target, binding, ca):
+    """仅打包本轮接入文件和仓库源码，第三方依赖由节点准备。"""
     for name, value in (("target", target), ("binding", binding)):
         (directory / f"{name}.json").write_text(value.model_dump_json(), encoding="utf-8")
     shutil.copyfile(ca, directory / "ca.crt")
@@ -84,24 +82,23 @@ def bundle(directory, target, binding, ca, *, dependencies=True):
     with tarfile.open(archive, "w:gz", compresslevel=1) as output:
         for name in ("credential", "ca.crt", "target.json", "binding.json"):
             output.add(directory / name, arcname=name)
-        for path in ("database", "modules", "packages/contracts", "services/remote-agent", "services/dev-runner", "scripts"):
-            for entry in Path(path).rglob("*.py"):
-                output.add(entry)
-        output.add("pyproject.toml")
-        if dependencies:
-            output.add(sysconfig.get_path("purelib"), arcname="deps",
-                       filter=lambda item: None if item.name.endswith("__pycache__") else item)
+        files = subprocess.check_output(["git", "ls-files", "-z", "--",
+            "database/*.py", "modules/*.py", "packages/contracts/*.py", "services/remote-agent/*.py",
+            "services/dev-runner/*.py", "scripts/*.py", "packages/contracts/p0/official-model-prices-*.json",
+            "pyproject.toml"], encoding="utf-8")
+        for name in files.rstrip("\0").split("\0"):
+            output.add(name, recursive=False)
     return archive
 
 
 class Node:
-    def __init__(self, target, *, dependencies=None):
+    def __init__(self, target, *, tools):
         self.unit = "ch-p414-" + target.installation_id
         self.root = "/var/tmp/" + self.unit
-        self.dependencies = dependencies or self.root + "/deps"
+        self.tools = tools
+        self.dependencies = tools + "/deps"
         self.port = int(os.environ.get("P4_NODE_PORT", "58089"))
-        python = ssh("uv python find --no-python-downloads 3.12")
-        self.command = f"{quote(python)} -X utf8 -B -u -m scripts.p4_node"
+        self.command = f"{tools}/runtime/bin/python3.12 -X utf8 -B -u -m scripts.p4_node"
 
     def run(self, action):
         result = ssh(f"cd {self.root} && PYTHONPATH={self.dependencies} {self.command} {action}")

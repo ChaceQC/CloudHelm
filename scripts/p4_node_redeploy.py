@@ -11,6 +11,7 @@ from unittest.mock import patch
 from database.connection import create_engine_from_settings
 from modules.identity.bootstrap import IdentityMaintenance
 from scripts.p4_node_release import DeliveryApplication, RemoteApplication, engineering_enqueuer, exercise, remote_app, serve_https
+from scripts.p4_node_tools import tools_directory
 from scripts.p4_permits_fixture import new_session
 from scripts.p4_release_backup import ReleaseDatabase
 from scripts.p4_release_host import failure
@@ -43,7 +44,7 @@ def retry(args, root):
                 with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                                 CLOUDHELM_REMOTE_CA_FILE=address[1]):
                     exercise(root / "node", address, actor, delivery, engine, versions,
-                             artifacts=args.artifacts, dependencies=os.environ["P4_NODE_TOOLS"] + "/deps")
+                             artifacts=args.artifacts, tools=tools_directory())
             assert requested == 0
             print("新环境三版部署完成，目标机归档下载请求为 0，Hub 制品目录未写入镜像。")
     finally:
@@ -58,7 +59,6 @@ if __name__ == "__main__":
     parser.add_argument("artifacts")
     args = parser.parse_args()
     if (not __debug__ or not re.fullmatch(r"/home/cloudhelm/p4-release-[a-z0-9_]+", str(args.hub))
-            or not re.fullmatch(r"/var/lib/chp4-[0-9a-f]{12}", os.environ["P4_NODE_TOOLS"])
             or not re.fullmatch(r"/var/lib/trial-[0-9a-f]{12}/development-storage/dev-storage-[0-9a-f]{32}/data/archive/artifacts", args.artifacts)):
         parser.error("请启用断言并指定本轮 Hub、临时工具目录和同机归档目录。")
     try:

@@ -6,7 +6,6 @@ from importlib import import_module
 from io import BytesIO
 import json
 import os
-import re
 from secrets import token_urlsafe
 import subprocess
 import tarfile
@@ -27,6 +26,7 @@ from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from scripts.p4_integrated import serve_https
 from scripts.p4_node_hub import exercise
 from scripts.p4_node_ssh import ssh, tunnel
+from scripts.p4_node_tools import check_tools, tools_directory
 from scripts.p4_release_host import runner
 
 
@@ -94,7 +94,7 @@ def independent(task, db, tools, ca):
     loaded = False
     try:
         jobs = enroll(task, host, token)
-        print(ssh(command + " warm", data=jobs), flush=True)
+        print(ssh(command + " warm", data=jobs, timeout=2400), flush=True)
         ssh(f"apparmor_parser -a {profile}")
         loaded = True
         cfg = runner("runner_agent").AgentConfiguration(hub_url="https://127.0.0.1:58088", poll_seconds=1,
@@ -123,9 +123,8 @@ def run(db, tasks, prepared):
     from scripts.p4_release import accept_items, complete_task, release, review, verify, COMMIT
 
     task = tasks[0]
-    tools = os.environ["P4_NODE_TOOLS"]
-    if not re.fullmatch(r"/var/lib/chp4-[0-9a-f]{12}", tools):
-        raise ValueError("node_tools_directory_invalid")
+    tools = tools_directory()
+    check_tools(tools)
     spool = import_module("services.hub-worker.runner_spool").RunnerSpool(task.eng.registry)
     runner = runner_app(RunnerChannelApplication(task.worker.control, spool=spool))
     remote = remote_app(RemoteApplication(task.worker.control, artifact_store=None))
@@ -166,7 +165,7 @@ def run(db, tasks, prepared):
             with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                             CLOUDHELM_REMOTE_CA_FILE=address[1]):
                 saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
-                                 artifacts=archives, dependencies=tools + "/deps", backup=backup)
+                                 artifacts=archives, tools=tools, backup=backup)
     if backup is not None:
         # 原 Remote Agent、构建 Runner、归档目录和跨机隧道都已清理。恢复仅使用异机保存的副本。
         from scripts.p4_node_recovery import recover

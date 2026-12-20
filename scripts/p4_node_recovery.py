@@ -26,7 +26,7 @@ def capture(root, node, binding, release, final, artifacts):
     root.mkdir(mode=0o700)
     vault = root / "vault"
     vault.mkdir(mode=0o700)
-    tools = os.environ["P4_NODE_TOOLS"]
+    tools = node.tools
     trial = Path(artifacts).relative_to("/var/lib").parts[0]
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     remote = "/var/tmp/cloudhelm-p4-" + uuid4().hex

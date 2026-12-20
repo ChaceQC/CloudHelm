@@ -101,6 +101,15 @@ sudo .venv/bin/python -B -m services.dev-runner.resource_host serve-independent 
 
 默认从 `/usr/bin` 启动构建引擎。宿主 Docker 版本不同时，可给控制器与常驻进程设置 `CLOUDHELM_ENGINE_BIN_DIR`，指向 root 管理的专用目录，提供配套的 Docker 客户端、dockerd、containerd、containerd-shim-runc-v2、runc 和 docker-proxy。独立节点需要同版的验收脚本、检查目录和公开构建依赖。涉及页面检查时还要安装 Microsoft Edge 与 Python Playwright。
 
+### P4 演练的节点工具
+
+公开依赖由目标机自行下载或复用。Hub 发送本轮源码、项目锁定信息、验收资料和接入文件。目标机无法取得依赖时，先排查该机的网络、镜像源和工具版本，脚本不会从 Hub 补传。
+
+1. **复用工具目录**　在 WSL 设置 `P4_NODE_TOOLS`，指向目标机已有的 `/var/lib/chp4-` 加 12 位小写十六进制编号的目录。首次使用时，在目标机以 root 创建该目录，权限设为 `0700`。预留超过 18 GiB 的可用空间，专用 UID、GID 58537 留给演练。
+2. **在目标机安装工具**　通过节点的软件源准备 uv、Edge、setfacl 和 apparmor_parser。在工具目录的 `bin/` 放置配套的 docker、dockerd、docker-proxy、containerd、containerd-shim-runc-v2、ctr 和 runc。可使用节点已有的兼容工具。已验证的组合为 Docker 29.1.3 与 containerd 2.2.1。保留宿主原有的 Docker 服务。
+3. **检查或安装 Python**　设置[演练 SSH 参数](../acceptance/p4/node-release.md#演练环境与复核入口)后，在 WSL 仓库根目录运行 `python -X utf8 -B -m scripts.p4_node_tools`。默认只检查。缺少节点 Python 环境时，加 `--prepare-python`。WSL 的 uv 从仓库锁文件离线导出版本和哈希，节点的 uv 在 `runtime/` 准备 Python 3.12 与 Playwright 1.59.0，在 `deps/` 安装项目依赖。已有完整环境可跳过安装。
+4. **预热**　启动跨机发布后，节点先申请工作盘和专用引擎。已有的 `bases.tar` 从节点本地导入并核对三个镜像摘要。首次使用时，节点从镜像仓库按摘要拉取 Python、PostgreSQL 和 BuildKit，在本机保存归档。Node.js、Nginx、npm、Python wheel 和 Python 基础镜像索引保存在 `seeds/`。缓存损坏时停止并报告错误，先在节点处置损坏的文件再重试。
+
 如果内核审计显示 `docker-default` 拒绝 rootlesskit 的 `userns_create`，管理员可为 BuildKit 单独加载经审核的 AppArmor 配置，再给 Runner 设置 `CLOUDHELM_BUILDKIT_APPARMOR_PROFILE`。Runner 会检查容器实际使用的配置名。演练用的[专用配置](../../infra/p1/p4-buildkit.apparmor)允许 rootlesskit 在容器内创建用户命名空间并挂载构建目录。它只用于本轮无网络的构建容器，结束后移除。其他容器继续使用原有规则。
 
 ```json

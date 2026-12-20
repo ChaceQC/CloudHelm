@@ -59,6 +59,12 @@
 ## 演练环境与复核入口
 
 1. 按[独立 Runner 说明](../../development/p1-independent-runner.md)准备公开离线依赖。WSL 使用离线 Python 3.12.13 环境，目标机用 Python 3.12.10、systemd 257 和 cgroup v2。两台机器都有单独的临时盘。目标机构建盘为 9 GiB，构建组限制为 3 核、4 GiB 内存、512 个进程。部署演练通过项目专用标签、网络、数据库卷及临时凭据隔离，用目标机已有的 Docker 26.1.5，没有模拟生产部署专用磁盘和整机配额。
-2. 先核对 SSH 主机公钥。用 `P4_SFTP_TARGET` 和 `P4_SFTP_IDENTITY_FILE` 指定演练节点与私钥文件路径。WSL 调用 Windows OpenSSH 时设 `P4_SFTP_CLIENT=windows`。在 WSL 以 root 运行 `python -X utf8 -B -u -m scripts.p4_node_tools`，准备本次独立工具目录。预置的 Python、PostgreSQL、BuildKit 基础镜像共 327,922,176 字节。传输中断后以 `--resume-bases` 指定原目录，核对已有 231,538,688 字节后续传成功。这些是离线构建依赖，项目镜像传输另行统计。
-3. 目标机需预装 Edge、uv、setfacl 和 apparmor_parser。在该目录的 `runtime` 私有 Python 下安装 `playwright==1.59.0`，核实专用 UID、GID 58537 均空闲。使用 `P4_NODE_TOOLS` 指向该目录，WSL 以 root 运行 `python -X utf8 -B -u -m scripts.p4_release_host`。仅在可清理的测试项目与安装上执行，预留回环端口 58080、58088 和 58089。构建和部署使用不同 HTTPS 通道及不同的 SSH 反向隧道。若默认网段不足，先核对宿主路由和现有 Docker 网络，将 `P4_NODE_SUBNET` 设为不冲突的私有 IPv4 网段。该选项只影响演练内部网桥。
-4. 前几次排查发现容器引擎版本不配套、AppArmor 拒绝创建用户命名空间、工作盘目录过长导致 containerd 使用相对镜像层路径。分别改用临时目录中的 Docker 29.1.3 和 containerd 2.2.1、仅对构建容器加载的[专用规则](../../../infra/p1/p4-buildkit.apparmor)、较短的工作盘路径。保留原挂载校验。创建工作盘前测量容量，避免重复扣减该盘的空间。工具目录供同一轮排查复用，演练全部结束后，确认没有服务和挂载再按本轮目录清理。
+2. 先核对 SSH 主机公钥。用 `P4_SFTP_TARGET` 和 `P4_SFTP_IDENTITY_FILE` 指定演练节点与私钥文件路径。WSL 调用 Windows OpenSSH 时设 `P4_SFTP_CLIENT=windows`。按照[节点工具说明](../../development/p1-independent-runner.md#p4-演练的节点工具)设置 `P4_NODE_TOOLS`，在 WSL 运行 `python -X utf8 -B -u -m scripts.p4_node_tools` 检查目标机。
+3. 核实专用 UID、GID 58537 均空闲。在 WSL 以 root 运行 `python -X utf8 -B -u -m scripts.p4_release_host`。仅在可清理的测试项目与安装上执行，预留回环端口 58080、58088 和 58089。构建和部署使用不同 HTTPS 通道及不同的 SSH 反向隧道。若默认网段不足，先核对宿主路由和现有 Docker 网络，将 `P4_NODE_SUBNET` 设为不冲突的私有 IPv4 网段。该选项只影响演练内部网桥。
+4. 前几次排查发现容器引擎版本不配套、AppArmor 拒绝创建用户命名空间、工作盘目录过长导致 containerd 使用相对镜像层路径。分别改用工具目录中的 Docker 29.1.3 和 containerd 2.2.1、仅对构建容器加载的[专用规则](../../../infra/p1/p4-buildkit.apparmor)、较短的工作盘路径。保留原挂载校验。创建工作盘前测量容量，避免重复扣减该盘的空间。演练退出时清理项目服务和工作盘，保留节点工具和公开缓存供下次复用。
+
+### 公开依赖传输记录
+
+三版交付实测使用了当时的离线工具包。旧脚本传过 327,922,176 字节的 Python、PostgreSQL 和 BuildKit 基础镜像，其中一次从 231,538,688 字节处续传。工具包还包含 Node.js、Nginx、Python 和 npm 依赖。这部分流量未计入上文的项目镜像接口统计。
+
+2026-12-20 移除了上传入口和 `--resume-bases`。改动后在 Debian 13 上只读核对了节点工具和五处缓存路径。WSL 离线验证了示例依赖、前端镜像和两种源码包的内容。尚未从空缓存实测拉取，也未重新执行三版部署。

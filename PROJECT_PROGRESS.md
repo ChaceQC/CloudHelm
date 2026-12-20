@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4 节点自行准备公开依赖
+
+- **已完成**　修改 `scripts/p4_node_tools.py`、`p4_build_node.py`、`p4_node_ssh.py`、`p4_node_hub.py`、`p4_node_release.py`、`p4_node_redeploy.py`、`p4_node_recovery.py`、`p4_release_host.py`。移除基础镜像和工具包上传、Python 依赖打包及旧续传开关。独立模式不再复制 Hub 的示例依赖。同步[节点说明](docs/development/p1-independent-runner.md#p4-演练的节点工具)、恢复手册、计划和[实测记录](docs/acceptance/p4/node-release.md#公开依赖传输记录)。
+- **节点检查**　WSL Ubuntu 24.04 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools`，通过 Windows OpenSSH 只读核对 Debian 13。已有 Docker 29.1.3、containerd 2.2.1、Python 3.12.10、age、Playwright 及五处缓存。前次中断的节点服务已停止，原有 18 个容器的 ID 集合未变。前一会话已回收 WSL 的 9 GiB 构建盘，本轮核对原账本无预留、无挂载、无关联容器或监听后，清理该次剩余临时目录。
+- **定向验证**　WSL Python 3.12.13 用 `python -X utf8 -B -u -c` 检查两个实际生成的源码包，分别含 644、552 个文件，未包含第三方包、工具或镜像。uv 离线导出 22,679 字节的版本和哈希清单。禁用联网和 Docker 调用后，已有 npm、Python、Node.js、Nginx 缓存核对通过。模拟缺少工具、首次拉取和再次导入均符合预期。`git diff --check` 通过。
+- **进行中与风险**　下一步核对反向备份中的公开镜像层。未执行节点冷启动下载、Python 安装和三版重跑，保留现有工具缓存。原节点丢失后的业务恢复待验证。
+
 ## 2026-12-20 P4-15 异机备份传输中断处理
 
 - **已完成**　接续 `89ac36b` 后的审查。修改 `scripts/p4_node_recovery.py`、`p4_release_host.py`、`p4_offsite.py`、`p4_release_backup.py`、`p4_restore_resume.py` 和 `p4_notes_data.py`。日常 Hub 和节点备份在传输中断时保留私有目录、解密身份、已有密文和校验值。同步[手册](docs/development/p4-backup.md#7-取回演练用的加密副本)及计划。

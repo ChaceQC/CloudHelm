@@ -1,12 +1,16 @@
-"""在 P4 临时节点安装独立 Runner、导入公开依赖，结束后按原预留回收。"""
+"""在 P4 节点复用或下载公开依赖，启动独立 Runner，结束后按原预留回收。"""
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
+from modules.execution.docker_endpoint import use_socket
+from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
 from packages.contracts.p1.resource_protocol import ReserveResourcesRequest
 from packages.contracts.p1.runner_channel import RunnerBinding
@@ -18,16 +22,12 @@ STATE = Path(os.environ["CLOUDHELM_STATE_ROOT"])
 UID = int(os.environ["CLOUDHELM_RUNTIME_UID"])
 HOST = runner("resource_host")
 MAINTENANCE = runner("development_storage_maintenance")
+SEEDS = TOOLS / "seeds"
 
 
 def initialize(installation):
     STATE.mkdir(mode=0o700)
     os.chown(STATE, UID, UID)
-    for folder in ("engineering-seeds", "python-dependency-seeds"):
-        target = STATE / folder
-        shutil.copytree(TOOLS / "seeds" / folder, target)
-        for item in [target, *target.rglob("*")]:
-            os.chown(item, UID, UID)
     size = 9 * 1024**3
     # 注册容量包含马上要划给本池的整块盘。建盘后再测会把这 9 GiB 扣两次。
     capacity_before = shutil.disk_usage(STATE).free
@@ -51,6 +51,57 @@ def binding(executor):
                          resource_generation=executor.registration.resource_generation)
 
 
+def prepare_seeds(socket):
+    """以 Runner 身份准备示例依赖。已有的 Node 和 Nginx 归档只做离线校验。"""
+    frontend = runner("frontend_images")
+    maintenance = runner("engineering_seed_maintenance")
+    with use_socket(socket), TemporaryDirectory(dir=STATE) as work:
+        client = runner("toolchain").DockerClient.create(Path(work))
+        for name, image in frontend.BASES.items():
+            if not frontend.frontend_layout_path(name).exists():
+                print("节点下载前端基础镜像", name, flush=True)
+                client.run("pull", "--platform=linux/amd64", image, timeout=240)
+        maintenance.prepare()
+        frontend.prepare_frontend_layouts()
+
+
+def warm_images(socket):
+    tool = runner("toolchain")
+    source = runner("offline_images")
+    refs = (source.SOURCE_REFERENCE, POSTGRES_REFERENCE, tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST)
+    ctr = [TOOLS / "bin/ctr", "-a", socket.parent / "containerd.sock", "-n", "cloudhelm-development"]
+    archive = TOOLS / "bases.tar"
+    cached = archive.exists()
+    if cached:
+        subprocess.run([*ctr, "images", "import", "--no-unpack", "--digests", archive],
+                       stdout=subprocess.DEVNULL, check=True)
+    with use_socket(socket), TemporaryDirectory(dir=STATE) as work:
+        client = tool.DockerClient.create(Path(work))
+        for image in refs:
+            if not cached:
+                print("节点下载基础镜像", image.partition("@")[0], flush=True)
+                client.run("pull", "--platform=linux/amd64", image, timeout=240)
+            observed = client.run("image", "inspect", "--format", "{{.Id}}", image)
+            assert observed.stdout.strip() == image.partition("@")[2], "seed_image_missing"
+    if not cached:
+        names = ["docker.io/library/python", "docker.io/library/postgres", "docker.io/moby/buildkit"]
+        images = [name + "@" + ref.partition("@")[2] for name, ref in zip(names, refs, strict=True)]
+        stage = archive.with_suffix(".part")
+        subprocess.run([*ctr, "images", "export", "--platform", "linux/amd64", stage, *images], check=True)
+        stage.rename(archive)
+
+    # 保留 Registry 返回的原始索引。正式构建可直接核对摘要，无需再访问 Registry。
+    index = SEEDS / "engineering-seeds/python-base-index" / (source.SOURCE_DIGEST[7:] + ".json")
+    if not index.exists():
+        raw = subprocess.check_output([*ctr, "content", "get", source.SOURCE_DIGEST])
+        assert hashlib.sha256(raw).hexdigest() == index.stem, "python_base_index_mismatch"
+        index.parent.mkdir(mode=0o700, exist_ok=True)
+        os.chown(index.parent, UID, UID)
+        index.write_bytes(raw)
+        index.chmod(0o400)
+        os.chown(index, UID, UID)
+
+
 def warm(runners, hub):
     requests = [ReserveResourcesRequest.model_validate(item) for item in json.load(sys.stdin)]
     for job in requests:
@@ -65,16 +116,16 @@ def warm(runners, hub):
         hub.receipt(ref, started)
         assert started.state == "running", started.state
     socket = executor.boundary.socket(job.resources)
-    subprocess.run([TOOLS / "bin/ctr", "-a", socket.parent / "containerd.sock", "-n", "cloudhelm-development",
-                    "images", "import", "--no-unpack", "--digests", TOOLS / "bases.tar"],
-                   stdout=subprocess.DEVNULL, check=True)
-    from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
-    tool = runner("toolchain")
-    for image in (runner("offline_images").SOURCE_REFERENCE, POSTGRES_REFERENCE,
-                  tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST):
-        observed = subprocess.check_output([tool.DOCKER, "--host", "unix://" + str(socket),
-            "image", "inspect", "--format", "{{.Id}}", image], encoding="utf-8")
-        assert observed.strip() == image.partition("@")[2], "seed_image_missing"
+    SEEDS.mkdir(mode=0o700, exist_ok=True)
+    if SEEDS.stat().st_uid != UID:
+        # 首次复用旧工具目录时，把节点上的公开依赖交给专用账号维护。
+        for item in [SEEDS, *SEEDS.rglob("*")]:
+            os.chown(item, UID, UID)
+    subprocess.run([sys.executable, "-X", "utf8", "-B", "-m", "scripts.p4_build_node", "seeds", str(socket)],
+                   user=UID, group=UID, extra_groups=(), check=True, env=os.environ | {"CLOUDHELM_STATE_ROOT": str(SEEDS)})
+    warm_images(socket)
+    for folder in ("engineering-seeds", "python-dependency-seeds"):
+        subprocess.run(["cp", "-R", SEEDS / folder, STATE], user=UID, group=UID, extra_groups=(), check=True)
     stopped = executor.stop(key)
     assert hub.receipt(ref, stopped).state == "released"
     print("目标机专用引擎已核对 Python、PostgreSQL、BuildKit，预热资源已释放")
@@ -112,6 +163,8 @@ def main():
     action = sys.argv[1]
     if action == "init":
         return initialize(sys.argv[2])
+    if action == "seeds":
+        return prepare_seeds(sys.argv[2])
     host = HOST.read_registration_file(ROOT / "host.json", HOST.HostConfiguration)
     runners = HOST.local_runners(host)
     hub = runner("runner_hub_channel").HubChannel("https://127.0.0.1:58088", ROOT / "credential",

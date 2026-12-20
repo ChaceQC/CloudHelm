@@ -121,8 +121,9 @@ def check(connection, directory, account, integrate):
     from scripts.p4_backup_drill import _postgres
     from scripts.p4_release_backup import ReleaseDatabase, capture, upload
     try:
-        for name in ("engineering-seeds", "python-dependency-seeds"):
-            shutil.copytree(Path.home() / ".local/state/cloudhelm" / name, directory / name)
+        if not os.environ.get("P4_NODE_TOOLS"):
+            for name in ("engineering-seeds", "python-dependency-seeds"):
+                shutil.copytree(Path.home() / ".local/state/cloudhelm" / name, directory / name)
         with _postgres(directory / "hub"):
             db = ReleaseDatabase(directory, "hub")
             db.initialize()

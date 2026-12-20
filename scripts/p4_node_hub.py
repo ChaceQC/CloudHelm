@@ -15,6 +15,7 @@ from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.p1.identity_requests import RevokeSessionRequest
 from scripts.p4_integrated import approve_observed, https, provision
 from scripts.p4_node_ssh import Node, bundle, ssh, tunnel
+from scripts.p4_node_tools import tools_directory
 from scripts.p4_permits_fixture import new_session
 
 
@@ -82,14 +83,12 @@ def upgrade(node, delivery, actor, binding, config, releases, maintenance, root)
     return {**third, "operation_id": final}
 
 
-def exercise(root, address, actor, delivery, engine, versions, *, artifacts=None, dependencies=None,
-             backup=None):
+def exercise(root, address, actor, delivery, engine, versions, *, tools, artifacts=None, backup=None):
     target, binding, config = provision(root, engine, delivery, actor, versions[0], identity="oci_config")
-    node = Node(target, dependencies=dependencies)
+    node = Node(target, tools=tools)
     project = binding.project_id
     # 临时登记用于创建环境。正式接入时，使用 systemd 进程上报的实例和下一版本。
-    archive = bundle(root, target.model_copy(update={"generation": target.generation + 1}), binding,
-                     address[1], dependencies=dependencies is None)
+    archive = bundle(root, target.model_copy(update={"generation": target.generation + 1}), binding, address[1])
     with node.service(archive, artifacts=artifacts):
         observed = target.model_copy(update=node.startup())
         proof = collect_target_registration(SimpleNamespace(read_registration=lambda: observed))
@@ -131,5 +130,5 @@ def run_node(root, hub, engine, versions, store):
     delivery = DeliveryApplication(hub.api.normal, hub.api.control,
         enqueue_deployment=engineering_enqueuer(hub.client, "deployment"))
     with https(root, hub.worker, store) as address:
-        exercise(root / "node", address, hub.actor, delivery, engine, versions)
+        exercise(root / "node", address, hub.actor, delivery, engine, versions, tools=tools_directory())
     print("跨机验证与临时节点清理完成", datetime.now(UTC), flush=True)
