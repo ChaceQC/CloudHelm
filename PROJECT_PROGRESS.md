@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P4 完成，安排 P5 持续运维
+
+- **已完成**　按项目所有者确认转入 P5。从 `dev / 5b7fba0` 核对[独立节点交付](docs/acceptance/p4/node-release.md)、环境上报、Desktop 同步、Worker 调度、修复来源和合并队列。更新[项目计划第 149 版](PROJECT_PLAN.md#p5-持续运维)，新增 [P5 执行计划](docs/implementation/p5-operations-plan.md)。本次只调整计划，未实现 P5 功能。
+- **执行顺序**　先验证机内正常、机外读便签失败时的通知、确认、升级和持续恢复。再做运维 Agent 调查、获批重启和维护分支修复。GHCR、GitHub Actions 与独立 Runner 分项验证。
+- **验证**　Windows PowerShell 按 UTF-8 严格读取三份改动文档，核对新增和改写行的 85 个本地链接（含 18 个章节链接），P5-01～15 共 34 个步骤，编号完整且无重复。`git diff --cached --check` 通过。仅改文档，未执行应用测试、部署或故障演练。
+- **进行中与风险**　当前没有阻塞 P5-01a 的问题。机外入口、独立 Hub 监测、可查询的 webhook 接收端及外部集成权限待准备。保留 [P4 报告](docs/acceptance/p4/README.md)的实测范围，生产本机应急保持关闭，生产备份仍未保护。
+- **下一步**　P5-01a 在隔离环境准备数据库修订为 `0003_notes_title` 的便签应用和测试数据，分别记录首页、进程存活、数据库就绪和单条便签读取结果。
+
 ## 2026-12-20 P4-12 销毁临时原库后重新交还
 
 - **已完成**　修改 `modules/delivery/emergency_{application,evidence,recovery}.py`、`modules/identity/bootstrap.py`、`modules/workflow/recovery*.py` 和 `scripts/p4_{emergency_restart,emergency_restore,handback_channel,live_emergency_hub}.py`。在隔离库重新核对、审批、签名交还并盘点。核对时按本次恢复审计查验新审批命令和三条交还事件，其余内容与停写记录比较。同步[演练记录](docs/acceptance/p4/emergency.md)、恢复与交还手册、计划、阶段报告及支持矩阵。
