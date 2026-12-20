@@ -1,9 +1,9 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：140
+> 计划修订：141
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-20（Asia/Shanghai）
-> 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
+> 设计依据：总体设计 v4.8；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
 > 计划说明：本计划拆解 P0～P6 的实施任务与完成标准；当前推进中的入口见第 1 节，实际进展、验证结论与阻塞统一记在 [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) 和验收记录里。
 
 ## 1. 当前入口与计划范围
@@ -29,7 +29,7 @@
 
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
-后续按 [P4-11～P4-17 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。下一步接续完整 Hub 的异机取回、独立节点重新登记与跨机部署。备份后发生新的合入或迁移时仍需独立核对。生产应急保持关闭。
+后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。按 v4.8 先改独立 Runner 的制品交接和备份方式，再接通节点验收与跨机部署。核对断线恢复、镜像传输量和分开还原的结果。生产应急保持关闭。
 
 ### P3 多 Agent 协作
 
@@ -973,7 +973,7 @@ T-SIM-07 本轮仅承接 07a、07b，顺序为：核对同一 UoW 的锁与调�
 |简称|现有输入|用于本计划的范围|
 |---|---|---|
 |规范|[AGENTS.md](AGENTS.md)|UTF-8、文件修改、协作、Git、验证和交付约束|
-|总体|[云舵 CloudHelm 毕设设计书 v4.7](云舵%20CloudHelm%20毕设设计书%20v4.7.md)|完整产品目标、模块化单体、三端边界与核心决策|
+|总体|[云舵 CloudHelm 毕设设计书 v4.8](云舵%20CloudHelm%20毕设设计书%20v4.8.md)|完整产品目标、模块化单体、三端边界与核心决策|
 |索引|[详细设计索引](docs/design/README.md)|规则的唯一归属、设计版本和冲突处理|
 |D01|[领域模型与 Agent 协作](docs/design/01-domain-collaboration.md)|状态、命令事务、Task 完成/取消、Runtime 与证据适用性|
 |D02|[可靠执行与恢复协议](docs/design/02-execution-recovery.md)|DBOS、身份/摘要、实时门禁、停止核对及兼容|

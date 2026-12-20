@@ -4,7 +4,7 @@
 
 ## 当前可用能力
 
-目前可以从源码启动 Hub 和 Windows 开发版 Desktop，尚未打包正式安装包。开发环境使用同版组件和独立空库；安装步骤见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书版本为 `v4.7`。
+目前可以从源码启动 Hub 和 Windows 开发版 Desktop，尚未打包正式安装包。开发环境使用同版组件和独立空库；安装步骤见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书版本为 `v4.8`。
 
 在本地开发环境中，目前已支持以下流程：
 
@@ -41,7 +41,7 @@
 
 ## 文档导航
 
-- [总体设计书：云舵 CloudHelm 毕设设计书 v4.7](./云舵%20CloudHelm%20毕设设计书%20v4.7.md)
+- [总体设计书：云舵 CloudHelm 毕设设计书 v4.8](./云舵%20CloudHelm%20毕设设计书%20v4.8.md)
 - [详细设计索引](./docs/design/README.md)
 - [D06：实施计划与验收标准](./docs/design/06-implementation-validation.md)
 - [项目执行计划](./PROJECT_PLAN.md)

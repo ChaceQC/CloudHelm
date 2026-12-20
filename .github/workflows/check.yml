@@ -41,7 +41,7 @@ jobs:
               ".python-version",
               ".gitignore",
               ".gitattributes",
-              "云舵 CloudHelm 毕设设计书 v4.7.md",
+              "云舵 CloudHelm 毕设设计书 v4.8.md",
               "docs/design/README.md",
               "docs/design/06-implementation-validation.md",
               "docs/GitHub协作与合并流程.md",

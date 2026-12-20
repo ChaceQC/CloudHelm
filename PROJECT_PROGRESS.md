@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 远端构建与镜像备份设计
+
+- **已完成**　总体设计升至 v4.8，更新 [D03～D06a 和索引](docs/design/README.md)、仓库导航、CI 文件检查和 [P4 计划](docs/implementation/p4-recovery-plan.md)。远程交付在目标机上分开运行构建 Runner 和 Remote Agent，日常 Hub 备份分离镜像。
+- **检查**　核对独立 Runner 交接、制品登记、正式验收、部署与备份调用关系。旧路径还会将镜像传回 Hub，正式验收从 Hub 读取归档。WSL Ubuntu 24.04 下核对 8 份专题及索引的版本、总体设计文件路径，运行 `scripts.p1.check_public_contracts`，三份接口定义与改动前代码一致。`git diff --check` 通过。此步未运行构建和跨机演练。
+- **进行中与风险**　接下来修改构建回报、部署读取和备份。节点验收接通前，缺少原镜像的构建不能继续发布。保留上一轮六个文件的未提交改动与原有备份。
+
 ## 2026-12-20 P4 后续恢复、交还与连续发布
 
 - **已完成**　接续 `dev / 35ad797` 已有工作区，更新 D04 至 `v4.7.9`、D05 至 `v4.7.5`、索引至 `v4.7.17`，同步计划、[阶段报告](docs/acceptance/p4/README.md)、支持矩阵和恢复手册。主要改动在 `modules/workflow`、`modules/collaboration`、`modules/delivery`、`services`、`packages/contracts/p1`、`apps/desktop` 及 `scripts/p4_*`。
@@ -173,7 +179,7 @@
 
 - **已完成**：
   - 修订 `AGENTS.md §7`，补充面向人读的写作检查规则（明确把[摘要必要性评审](docs/architecture/2026-11-28-hash-necessity-review.md)和[多 Agent 协作执行计划](docs/implementation/p3-multi-agent-plan.md)作为范例，禁换皮黑话、“有权人类”腔调、压缩电报体和段尾堆砌免责套话），并清理 `AGENTS.md` 自身措辞。
-  - 重写整套 `v4.7` 设计文档：[云舵 CloudHelm 毕设设计书 v4.7.md](云舵%20CloudHelm%20毕设设计书%20v4.7.md)、[docs/design/README.md](docs/design/README.md) 以及 `D01`～`D06a`（`docs/design/01-domain-collaboration.md` 至 `06a-workpackages.md`），保留全部版本号、字段名、状态枚举、协议参数与现有未提交改动事实（含 2026-12-14 移除外部时钟证明与单轮时长/单次预留上限），拆短长段并改为直白工程表述。
+  - 重写整套 `v4.7` 设计文档：[云舵 CloudHelm 毕设设计书（现行版）](云舵%20CloudHelm%20毕设设计书%20v4.8.md)、[docs/design/README.md](docs/design/README.md) 以及 `D01`～`D06a`（`docs/design/01-domain-collaboration.md` 至 `06a-workpackages.md`），保留全部版本号、字段名、状态枚举、协议参数与现有未提交改动事实（含 2026-12-14 移除外部时钟证明与单轮时长/单次预留上限），拆短长段并改为直白工程表述。
   - 重写常用开发与维护手册：`docs/development/{demo-workflow,p1-hub,p1-desktop,p1-delivery,p1-remote-agent,p1-engineering,p1-resources,p1-independent-runner,p2-runtime,p2-previews,p2-candidates,p2-verification,p2-handoffs,p2-merge-queue,p2-review,p2-rework}.md`。
   - 清理活跃文档与入口：[docs/acceptance/support-matrix.md](docs/acceptance/support-matrix.md)、[README.md](README.md)、[apps/desktop/README.md](apps/desktop/README.md) 及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 的当前入口与 P2 出口～P6/未决项/交付流程，顺带修复 16 处历史失效章节锚点。早期 P0/P1/P2 验收归档与历史流水日志保持原貌。
 - **核验（UTC `2026-12-15T12:31Z～12:32Z`）**：
