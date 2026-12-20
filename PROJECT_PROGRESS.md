@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-15 分开备份 Hub 与节点镜像
+
+- **已完成**　更新 `scripts/p4_backup*.py`、`scripts/p4_oci_backup*.py`、`scripts/p4_node_oci_check.py` 和 `scripts/p4_offsite.py`。Hub 默认保存数据库、托管 Git 和制品索引。节点单独保存 OCI 归档，同一备份内复用内容相同的成员。Desktop 的 `BackupViewer.tsx` 支持查看镜像副本。同步[操作说明](docs/development/p4-backup.md)、[Desktop 手册](docs/development/p1-desktop.md)和[计划](PROJECT_PLAN.md)。
+- **自动验证**　WSL Ubuntu 24.04、Python 3.12 运行 `scripts.p4_backup_drill` 用时 32.428 秒，Hub、项目、账本分别在模拟故障后 10.264、13.360、10.264 秒完成核对。`scripts.p4_oci_backup_check` 还原两份合成归档，共 8 份去重成员，损坏共享层时拒绝还原。临时 PostgreSQL 另核对含制品登记的日常备份和迁移整包。Windows 运行 `npm.cmd --prefix apps/desktop run build` 通过，Vite 提示主包 777.15 kB。未另做原生窗口验收。
+- **实机验证**　在 Debian 13 目标机使用专用账号运行 `scripts.p4_node_oci_check`。首版验收期间构建已结束，三份归档共 249,078,272 字节。备份用时 2.898 秒，密文 249,251,432 字节。取回、解密、还原和逐字节比对用时 15.275 秒，清单 SHA-256 为 `30b545dd71c540a75cbbcd1680ba1905d5a8c213d6e470ebb11d8eb374f29860`。临时包第一次缺少两个公开价格文件，补齐后通过。
+- **进行中与风险**　正在核对三版跨机交付。上面的镜像还原使用同机隔离目录。SFTP 断点续传只在本地模拟通道验证，未用生产数据或原有整包。下一步核对节点丢失后在另一台机器取回制品，生产备份仍未保护。
+
 ## 2026-12-20 远端构建与镜像备份设计
 
 - **已完成**　总体设计升至 v4.8，更新 [D03～D06a 和索引](docs/design/README.md)、仓库导航、CI 文件检查和 [P4 计划](docs/implementation/p4-recovery-plan.md)。远程交付在目标机上分开运行构建 Runner 和 Remote Agent，日常 Hub 备份分离镜像。

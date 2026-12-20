@@ -29,7 +29,7 @@
 
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
-后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。按 v4.8 先改独立 Runner 的制品交接和备份方式，再接通节点验收与跨机部署。核对断线恢复、镜像传输量和分开还原的结果。生产应急保持关闭。
+后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。v4.8 已将[日常 Hub 备份和节点镜像](docs/development/p4-backup.md)分开。当前核对独立 Runner 的节点验收、同机部署及跨机传输量。生产应急保持关闭。
 
 ### P3 多 Agent 协作
 

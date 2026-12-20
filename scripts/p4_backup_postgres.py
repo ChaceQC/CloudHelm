@@ -32,10 +32,27 @@ def _hub_evidence(connection, files: Path, baseline) -> dict:
         for source in connection.scalars(select(project_git_sources.c.source_json)):
             git.register_source(RegisteredGitSource.model_validate(source))
 
-    builds = select(event_log.c.payload).where(event_log.c.event_type == "build.content_verified")
+    evidence = {
+        **asdict(baseline), "pydantic_ai_version": version("pydantic-ai-slim"),
+        "dbos_migration": connection.exec_driver_sql("SELECT version FROM dbos.dbos_migrations").scalar_one(),
+    }
+    builds = select(event_log.c.event_id, event_log.c.project_id, event_log.c.payload).where(
+        event_log.c.event_type == "build.content_verified"
+    )
+    if not (files / "artifacts").is_dir():
+        evidence["artifact_index"] = {
+            event_id: {
+                "project_id": project_id,
+                **BuildContentRegistration.model_validate(payload).model_dump(mode="json"),
+            }
+            for event_id, project_id, payload in connection.execute(builds)
+        }
+        return evidence
+
+    # 迁移期间的整包沿用旧清单，逐份核对随包保存的归档。
     checked = {}
     with ArtifactStore(files / "artifacts") as store:
-        for payload in connection.scalars(builds):
+        for _, _, payload in connection.execute(builds):
             for item in BuildContentRegistration.model_validate(payload).artifacts:
                 if item.storage_id not in checked:
                     try:
@@ -44,11 +61,7 @@ def _hub_evidence(connection, files: Path, baseline) -> dict:
                         raise BackupError(f"制品不可用，需补齐并核对 {item.storage_id}") from None
                 if build_artifact_record(item.role, checked[item.storage_id]) != item:
                     raise BackupError(f"制品与构建登记不符，需核对 {item.storage_id}")
-    return {
-        **asdict(baseline), "pydantic_ai_version": version("pydantic-ai-slim"),
-        "dbos_migration": connection.exec_driver_sql("SELECT version FROM dbos.dbos_migrations").scalar_one(),
-        "verified_artifacts": len(checked),
-    }
+    return {**evidence, "verified_artifacts": len(checked)}
 
 
 def dump_database(database: str, hub: bool, destination: Path) -> dict:

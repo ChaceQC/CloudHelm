@@ -1,18 +1,21 @@
 # 离线备份与隔离还原
 
-用 `python -B -m scripts.p4_backup` 分别保存 Hub、单个项目或执行器账本。每次还原都要新建目录，恢复 PostgreSQL 时还要新建库。工具不会启动 API、Worker、Remote Agent，也不会切换项目流量。
+用 `python -B -m scripts.p4_backup` 分别保存 Hub、节点上的 OCI 镜像归档、单个项目或执行器账本。**日常 Hub 备份包含制品索引，默认不带镜像文件。** 需要保留原版镜像时，在保存归档的节点另做一份 `oci` 备份。
+
+每次还原都要新建目录，恢复 PostgreSQL 时还要新建库。工具不会启动 API、Worker、Remote Agent，也不会切换项目流量。
 
 ## 1. 先确定范围和恢复目标
 
-按 [D05 §9](../design/05-security-sync-operations.md#9-备份与旧控制面恢复) 分开登记三份 `BackupPolicy`。恢复项目数据时只处理这个项目。原执行器账本丢失后，用找回的记录核对曾经执行过的操作。
+按 [D05 v4.8.0 §9](../design/05-security-sync-operations.md#9-备份与旧控制面恢复) 分别登记 Hub、项目和执行器的 `BackupPolicy`。需要保留原版镜像时，另记制品所在节点、备份范围和保留期。恢复项目数据时只处理这个项目。原执行器账本丢失后，用找回的记录核对曾经执行过的操作。
 
 | 范围 | 负责人 | 一次备份包含的内容 | 何时备份 |
 |---|---|---|---|
-| Hub | 平台管理员 | 同一库中的业务和 DBOS 数据、托管 Git、制品目录和索引、版本及凭据托管编号 | 本次在写入用户并将工作流入队后停写，备份一次 |
-| 单个项目 | 项目数据负责人 | 独立 PostgreSQL 业务库、上传文件、对象存储导出和业务文件卷 | 本次在删除订单前备份一次 |
-| 执行器 | 目标机管理员 | 一份 Remote Agent 或 Runner 的 SQLite 账本，另附维护、交还或资源记录目录 | 本次在模拟丢失账本前备份一次 |
+| Hub | 平台管理员 | 同一库中的业务和 DBOS 数据、配置记录、托管 Git、制品索引、版本及凭据托管编号 | 在 Hub 和 Git 停写后备份 |
+| OCI 镜像归档 | 制品所在节点的管理员 | 指定制品库中的所有归档及其镜像记录，同一备份内的相同内容只保存一次 | 需保留原版镜像时，确认归档已写完并暂停制品库写入和清理 |
+| 单个项目 | 项目数据负责人 | 独立 PostgreSQL 业务库、上传文件、对象存储导出和业务文件卷 | 业务库和文件同时停写后备份 |
+| 执行器 | 目标机管理员 | 一份 Remote Agent 或 Runner 的 SQLite 账本，另附维护、交还或资源记录目录 | 暂停新操作和维护记录写入后备份 |
 
-本地演练每次保留一套，验完随临时目录清理。三类数据各自要求恢复点距模拟故障不超过 **60 秒**，从故障到隔离环境验数通过不超过 **120 秒**。演练只使用临时数据和私有目录，未建立异地副本，未启用备份加密。生产保护状态仍为**未保护**。
+第 4 节的本地演练每次保留一套，验完随临时目录清理。Hub、单个项目和执行器账本各自要求恢复点距模拟故障不超过 **60 秒**，从故障到隔离环境验数通过不超过 **120 秒**。这次计时不含独立 OCI 副本。演练只使用临时数据和私有目录，未建立异地副本，未启用备份加密。生产保护状态仍为**未保护**。
 
 接入实际环境前，负责人要登记允许停写的时间、备份频率、保留期、异地加密存储位置、密钥托管位置及生产 RPO/RTO。保留与备份匹配的代码提交或镜像，另行保管模型加密密钥、数据库凭据、证书和身份恢复材料。定期在异地副本上复核恢复时间，计入重新建立执行器信任、重新审批和恢复业务流量所需的时间。
 
@@ -20,14 +23,18 @@
 
 在 WSL Ubuntu 24.04 的仓库根目录使用当前版 `uv` 虚拟环境和 PostgreSQL 16 客户端。按[安装说明](p1-hub.md#2-数据库初始化)使用 PostgreSQL 16.13 或更高的 16.x 补丁版本。以下示例假定已激活虚拟环境，路径变量均指向 Linux 文件系统，`$BACKUPS` 和 `$REVIEW` 是已经建好的私有父目录。
 
-1. 先停写。Hub 要停 API、Worker、执行器通道和对 Git、归档目录的写入。项目要同时冻结业务库和文件写入，按同一时间点导出对象和挂载卷。账本要暂停新操作和维护记录写入。核实进程都已停写后登记 `--freeze-id`，直到备份结束再解除。命令本身不会替你暂停服务。
-2. 只传专用数据目录。Hub 的 Git 和制品根目录由当前账号持有，权限为 `0700`。项目将上传文件、对象和业务文件卷按子目录整理到 `$PROJECT_DATA`，不要包含 PostgreSQL 数据目录。没有外部文件时给一个空目录。符号链接、特殊文件和常见密钥路径会被拒绝，其他自定义密钥文件需要提前分开。
-3. 按对象设置 libpq 的 `PGHOST`、`PGPORT`、`PGUSER` 和指向私有凭据文件的 `PGPASSFILE`。凭据文件使用 `0600`，放在备份范围外。命令只接收库名。`--code-ref` 填实际部署的提交或镜像摘要，`--escrow-id` 只填凭据托管登记编号。
+1. 先停写。Hub 要停 API、Worker、执行器通道和对 Git 的写入。备份 OCI 或迁移整包时，另停对应制品库的写入和清理。项目要同时冻结业务库和文件写入，按同一时间点导出对象和挂载卷。账本要暂停新操作和维护记录写入。核实进程都已停写后登记 `--freeze-id`，直到备份结束再解除。命令本身不会替你暂停服务。
+2. 只传专用数据目录。Hub 的 Git 和节点的制品根目录分别由执行备份的账号持有，权限为 `0700`。`$ARTIFACT_ROOT` 指向制品库，里面是按 `oci-<摘要>` 命名的目录。项目将上传文件、对象和业务文件卷按子目录整理到 `$PROJECT_DATA`，不要包含 PostgreSQL 数据目录。没有外部文件时给一个空目录。符号链接、特殊文件和常见密钥路径会被拒绝，其他自定义密钥文件需要提前分开。
+3. 仅在备份或还原数据库时设置 libpq 的 `PGHOST`、`PGPORT`、`PGUSER` 和指向私有凭据文件的 `PGPASSFILE`。凭据文件使用 `0600`，放在备份范围外。命令只接收库名。`--code-ref` 填实际部署的提交或镜像摘要，`--escrow-id` 只填凭据托管登记编号。
 
 ```bash
 PGUSER=cloudhelm_migrator python -B -m scripts.p4_backup hub "$BACKUPS/hub-01" \
-  --database cloudhelm --git "$GIT_ROOT" --artifacts "$ARTIFACT_ROOT" \
+  --database cloudhelm --git "$GIT_ROOT" \
   --code-ref "$HUB_COMMIT" --freeze-id hub-stop-01 --escrow-id hub-keys-01
+
+python -B -m scripts.p4_backup oci "$BACKUPS/oci-01" \
+  --executor-id "$EXECUTOR_ID" --artifacts "$ARTIFACT_ROOT" \
+  --code-ref "$EXECUTOR_COMMIT" --freeze-id node-stop-01 --escrow-id node-keys-01
 
 PGUSER="$PROJECT_BACKUP_ROLE" python -B -m scripts.p4_backup project "$BACKUPS/orders-01" \
   --database orders --project-id orders --data "$PROJECT_DATA" \
@@ -38,7 +45,13 @@ python -B -m scripts.p4_backup ledger "$BACKUPS/remote-01" \
   --code-ref "$EXECUTOR_COMMIT" --freeze-id remote-stop-01 --escrow-id remote-identity-01
 ```
 
-项目备份账号需要读取全部项目数据。Hub 使用维护账号。工具导出 PostgreSQL 只读事务的快照，再用一次 `pg_dump --format=custom --snapshot` 保存整个数据库。Hub 会逐一检查已登记的 Git 仓库和构建制品，制品缺失或与登记不符时报告不可用并中止。执行器用 SQLite 备份接口合并已提交的 WAL 数据，检查完整性并记录表名和版本。没有独立维护记录目录时可省略 `--records`，有多份账本时每份单独备份。
+项目备份账号需要读取全部项目数据。Hub 使用维护账号。工具导出 PostgreSQL 只读事务的快照，再用一次 `pg_dump --format=custom --snapshot` 保存整个数据库。执行器用 SQLite 备份接口合并已提交的 WAL 数据，检查完整性并记录表名和版本。没有独立维护记录目录时可省略 `--records`，有多份账本时每份单独备份。
+
+### 选择镜像的保存方式
+
+- **日常 Hub 备份**逐一检查已登记的 Git 仓库，从同一数据库快照读取 `build.content_verified` 事件。在清单的 `postgresql.hub.artifact_index` 中按事件 ID 保存项目、构建操作和各角色的制品记录，包括 `storage_id`、归档摘要、镜像身份和平台。即使节点离线也能备份索引。
+- **节点独立副本**用 `oci` 命令保存整个指定制品库。`--executor-id` 登记来源，命令只读本机目录，不会按项目筛选。核实有权备份其中的全部项目后再执行。每个归档的 `archives/oci-<摘要>.json` 记录原摘要、长度、镜像身份以及按原顺序排列的 tar 文件头和成员摘要。`sha256/` 按内容摘要保存各成员，同一压缩层只写一次。
+- **迁移整包**可在上面的 `hub` 命令中加 `--artifacts "$ARTIFACT_ROOT"`。这会原样复制整个制品目录，按构建登记逐份核对并记录 `verified_artifacts`。若登记的归档缺失或不符，整包备份会中止。已有整包仍按原清单取回。
 
 完成时会生成 `manifest.json`。清单记录对象、停写编号、托管编号、UTC 时间、运行版本、目录、权限、文件大小和 SHA-256。Hub 另记业务版本、DBOS SDK、DBOS 迁移表读数、工作流 `application_version` 和 PydanticAI 版本。安装记录的 `dbos_schema_version` 可以为空。把输出的 `manifest_sha256` 单独保存到可信登记处。
 
@@ -61,7 +74,7 @@ CLOUDHELM_MIGRATOR_DATABASE_URL_FILE="$CURRENT_HUB_FILE" \
 
 ## 3. 核对和还原
 
-`list` 只列目录中已有清单和备份耗时。`verify` 需要从可信登记处取回的摘要，核对清单和所有文件，并检查 PostgreSQL 归档目录或 SQLite 完整性。实际还原会自动执行同样的检查。
+`list` 只列目录中已有清单和备份耗时。`verify` 使用可信登记处的摘要核对清单、文件内容和权限。对数据库和账本还会检查 PostgreSQL 归档目录或 SQLite 完整性。对 OCI，会核对每份归档记录和去重后的成员文件，实际重建镜像归档在 `restore` 时进行。还原前工具会自动重新执行清单检查。
 
 ```bash
 python -B -m scripts.p4_backup list "$BACKUPS"
@@ -81,11 +94,25 @@ python -B -m scripts.p4_backup restore "$BACKUPS/remote-01" \
   --digest "$LEDGER_SHA256" --to "$REVIEW/remote"
 ```
 
-还原时工具先核对复制出的文件，再创建初始禁止连接的新库，撤销 `PUBLIC` 权限后用 `pg_restore --single-transaction` 写入。已有库和目录不会被覆盖。发生错误时，新建的目录或数据库可能保留供排查，确认原因后换新目标重试。
+还原数据库时，工具先核对复制出的文件，再创建初始禁止连接的新库，撤销 `PUBLIC` 权限后用 `pg_restore --single-transaction` 写入。已有库和目录不会被覆盖。发生错误时，新建的目录或数据库可能保留供排查，确认原因后换新目标重试。
 
-- **Hub** 返回 `recovery_required` 和 `recovery_id`。工具先单独提交隔离状态，再核对版本、Git 和制品。核对通过后，恢复审计记录本次清单摘要。将 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向新库的维护连接文件，执行 `python -B -m scripts.p4_recovery inspect`。核清旧进程、授权、工作流、会话、等待和新身份前，保持 API 与 Worker 停止。
+- **Hub** 返回 `recovery_required` 和 `recovery_id`。工具先单独提交隔离状态，再核对版本和 Git。日常备份从还原库重建制品索引，与清单逐项比对。整包则检查 `$REVIEW/hub/artifacts` 下的原归档。核对通过后，恢复审计记录本次清单摘要。将 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向新库的维护连接文件，执行 `python -B -m scripts.p4_recovery inspect`。核清旧进程、授权、工作流、会话、等待和新身份前，保持 API 与 Worker 停止。
 - **项目** 返回 `isolated`。逐项比对行数、关键记录、迁移版本和上传文件。项目还原未复制原账号授权，切回前要重配权限。获批方案须写明恢复点之后哪些新写入会丢失。
 - **执行器** 返回 `review_only`。只将 `ledger.review.sqlite3` 和附加记录用于盘查，不能把它直接放回运行目录。丢失账本后用新身份接入，核对宿主进程、容器、资源占用和维护锁。无法核清交还记录时保持普通部署和应急禁用。
+
+### 核对节点并按需取回 OCI
+
+还原 Hub 后，先按发布记录和制品索引核对原节点上仍可用的归档。确实缺失时，按执行器 ID 和所需的 `storage_id` 选择独立副本。从登记处取回这份副本自己的 `$OCI_SHA256`，在隔离环境执行以下命令，无需连接数据库。
+
+```bash
+python -B -m scripts.p4_backup verify "$BACKUPS/oci-01" --digest "$OCI_SHA256"
+python -B -m scripts.p4_backup restore "$BACKUPS/oci-01" \
+  --digest "$OCI_SHA256" --to "$REVIEW/oci"
+```
+
+命令按记录顺序重组每份 tar，核对原归档的 SHA-256、长度、各层和镜像身份。返回 `isolated` 后，`$REVIEW/oci` 就是隔离制品库。逐项比对发布记录和 `$REVIEW/oci/<storage_id>/receipt.json` 中的 `archive_digest`、`manifest.digest`、`config.digest`、`image_id` 和 `platform`。工具不会替换节点目录、加载 Docker 镜像或批准部署。
+
+缺少原制品时，仍可查询历史记录，不能凭索引部署或回退。若只剩源码和索引，重新构建后须重新验证并发布。演练时分别记录 Hub 恢复用时，以及找回制品、完成核对并可重新部署所需的总时间。
 
 ## 4. 重复演练
 
@@ -95,19 +122,27 @@ WSL 中使用普通用户，确保本地 Docker 已有仓库指定的 PostgreSQL
 .venv/bin/python -B -m scripts.p4_backup_drill
 ```
 
-演练使用私有 Unix 套接字，关闭容器外部网络，不映射宿主端口。脚本在原库写入用户、通过 DBOS 客户端入队，另建项目库写入两条订单和上传文件，再写 Remote Agent 账本及维护记录。备份后模拟删除订单和丢失原目录，销毁原库容器后再从备份还原。
+演练使用私有 Unix 套接字，关闭容器外部网络，不映射宿主端口。脚本在原库写入用户、通过 DBOS 客户端入队，另建项目库写入两条订单和上传文件，再写 Remote Agent 账本及维护记录。Hub 使用日常备份，检查没有构建记录时清单含空的制品索引，备份目录中没有镜像。备份后模拟删除订单和丢失原目录，销毁原库容器后再从备份还原。
 
-2026-12-19 在 WSL Ubuntu 24.04、Python 3.12.13、PostgreSQL 16.13 和 16.16 客户端上完成演练。各列单位为秒。
+2026-12-19 的演练使用迁移整包，包含空制品目录。2026-12-20 在 `dev` 的 `86561a9` 和本批改动上改用日常备份。两次都使用 WSL Ubuntu 24.04、Python 3.12.13、PostgreSQL 16.13 和 16.16 客户端。下表各列单位为秒。
 
 | 对象 | 备份 | 还原命令内部耗时 | 恢复点距故障 | 故障到隔离验数 | 核对结果 |
 |---|---:|---:|---:|---:|---|
-| Hub | 0.274 | 0.823 | 9.148 | 18.429 | 用户和 Git 仓库找回，队列保持 `ENQUEUED`，运行账号无连接权限，恢复审计的清单摘要相符 |
-| 单项目 | 0.107 | 0.188 | 0.350 | 22.995 | 误删的订单和另一条订单都在，上传文件内容一致 |
-| 执行器 | 0.033 | 0.006 | 0.383 | 18.429 | SQLite 中的环境记录和单独的维护记录都能读取 |
+| 12-20 Hub | 0.167 | 0.455 | 5.985 | 10.264 | 用户和 Git 仓库找回，队列保持 `ENQUEUED`，运行账号无连接权限，恢复审计的清单摘要相符 |
+| 12-20 单项目 | 0.090 | 0.124 | 0.411 | 13.360 | 误删的订单和另一条订单都在，上传文件内容一致 |
+| 12-20 执行器 | 0.013 | 0.005 | 0.316 | 10.264 | SQLite 中的环境记录和单独的维护记录都能读取 |
+| 12-19 Hub | 0.274 | 0.823 | 9.148 | 18.429 | 用户、Git、队列、权限和审计核对通过 |
+| 12-19 单项目 | 0.107 | 0.188 | 0.350 | 22.995 | 订单和上传文件核对通过 |
+| 12-19 执行器 | 0.033 | 0.006 | 0.383 | 18.429 | 环境和维护记录核对通过 |
 
-三项均达到本次演练目标。故障时间取模拟误删或移除原目录的开始时刻，验数时间取三类数据全部核对完成的时刻。该时段包含更换数据库容器、启动还原命令和核对业务数据。完整脚本用时 105.771 秒，还包括初始化、本地列表与清单检查、拒绝覆盖同名库和目录、缺少上传文件时拒绝还原，以及清理临时环境。
+两次演练的三项结果均达标。故障时间取模拟误删或移除原目录的开始时刻，验数时间取三类数据全部核对完成的时刻。该时段包含更换数据库容器、启动还原命令和核对业务数据。完整脚本在 12 月 19 日用时 105.771 秒，20 日用时 32.428 秒，还包括初始化、本地列表与清单检查、拒绝覆盖同名库和目录、缺少上传文件时拒绝还原，以及清理临时环境。
 
-这次只用了一个空的 Git 裸仓库和空制品目录，尚未测量已登记 Git 项目和大体积 OCI 归档的恢复时间。未演练异地取回、密钥找回、新执行器接管、恢复业务流量和正式环境容量。
+计时只用了一个空的 Git 裸仓库，尚未测量已登记 Git 项目和大体积 OCI 归档的恢复时间。未演练异地取回、密钥找回、新执行器接管、恢复业务流量和正式环境容量。
+
+同日另做了两项本机检查，不计入上表耗时。
+
+- 运行 `.venv/bin/python -X utf8 -B -m scripts.p4_oci_backup_check`。两份共享压缩层的合成镜像经备份、列出、核验和隔离还原后与原归档逐字节相同，去重后共保存 8 份成员数据。损坏共享层后，清单核验和制品发布都拒绝了该副本。
+- 在临时 PostgreSQL 中写入一条合成的 `build.content_verified` 事件，让三个角色引用同一份归档。分别用 `age` 加密再取回日常 Hub 备份、节点 OCI 副本和迁移整包。制品目录离线时，日常备份仍保留了完整登记，两个 Hub 还原库都处于 `recovery_required`。独立副本和整包取回的镜像身份均与原记录一致。另用空制品目录尝试迁移整包，工具报告制品缺失并中止。
 
 ## 5. 在 Desktop 离线查看恢复点和演练结果
 
@@ -203,8 +238,12 @@ python -B -m scripts.p4_recovery restore-completion \
 
 ## 7. 取回演练用的加密副本
 
+在已停写的节点演练库上，可运行 `python -X utf8 -B -m scripts.p4_node_oci_check "$ARTIFACT_ROOT" --scratch "$WORK"`。用制品库所属账号执行，临时目录放在制品库外，提前安装 `age` 和 `age-keygen`。脚本单独生成临时身份，加密镜像副本，删除备份工作目录，再从密文恢复到新目录并逐字节比对。结束时删除演练副本和临时身份，保留源归档。
+
 在 WSL 中运行 `python -X utf8 -B -u -m scripts.p4_encrypted_backup`，默认在同一主机的不同临时目录中保存项目和账本密文。需要异机演练时，设置 `P4_SFTP_TARGET` 和 `P4_SFTP_IDENTITY_FILE`，分别指定 SSH 目标和登录身份文件的路径。若使用 Windows OpenSSH，再设 `P4_SFTP_CLIENT=windows` 并使用 Windows 文件路径。先核对主机公钥，演练不会接受未知主机。
 
-对完整 Hub 使用[三版发布入口](../acceptance/p4/release-resume.md)，同样支持这组设置。密文存放在本次 SFTP 私有目录中，`hub.age` 包含数据库、Git 和 OCI，`stopped.age` 包含最后停写记录。age 身份文件和可信摘要不上传。传输中断要保留原目录，核对两端文件大小和已传部分，再用 SFTP 的 `reput` 或 `reget` 续传。接收端必须重新解密并校验全量清单。
+使用[三版发布入口](../acceptance/p4/release-resume.md)演练迁移整包时，同样支持这组设置。该入口传了 `--artifacts`，所以本次 SFTP 私有目录中的 `hub.age` 包含数据库、Git 和 OCI。`stopped.age` 包含最后停写记录。age 身份文件和可信摘要不上传。
+
+目标账号还需要通过 SSH 运行 `stat`、`cat`、`head` 和 `sha256sum`。传输中途连接断开时，工具最多重连 3 次。它先核对两端文件大小和已传部分的 SHA-256，再用 SFTP 的 `reput` 或 `reget` 续传，传完后核对整个密文。断点内容不一致时会中止，请保留原目录排查。取回后还要解密并校验全量清单。
 
 中断发生在构建服务已停、工作盘已回收之后，可以使用 [`scripts.p4_release_retry`](../../scripts/p4_release_retry.py) 重新验证。参数 `source` 是原演练工作目录，`vault` 是本次取回两份密文的目录，两个摘要取自停写时的独立记录。脚本复制已停机的演练账本，重新创建隔离库，不接管生产进程。默认等待 Windows 原生窗口审批。核对执行结果后删除本轮 `desktop/ready.json`，脚本清理临时还原实例。传输中断遗留的临时目录应在核实本轮操作和取回结果后单独清理。

@@ -20,11 +20,14 @@ import psycopg
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.readiness import DatabaseNotReady
+from modules.artifacts.errors import ArtifactContentError
+from scripts import p4_oci_backup
 from scripts.p4_backup_postgres import BackupError, dump_database, restore_database
 
 MANIFEST = "manifest.json"
 LEDGER = "ledger.review.sqlite3"
 PROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
+KINDS = ("hub", "project", "ledger", "oci")
 
 
 def _sha256(path):
@@ -95,9 +98,14 @@ def create_backup(args):
         "code_ref": args.code_ref, "cloudhelm_version": tomllib.loads(PROJECT.read_text("utf-8"))["project"]["version"],
         "started_at": datetime.now(UTC).isoformat(),
     }
-    for name, source in sources.items():
-        _check_source(source.parent, [source.name])
-        shutil.copytree(source, root / name, ignore=_check_source)
+    if args.command == "oci":
+        metadata["captured_at"] = datetime.now(UTC).isoformat()
+        metadata["object_id"] = args.executor_id
+        p4_oci_backup.pack(args.artifacts, root)
+    else:
+        for name, source in sources.items():
+            _check_source(source.parent, [source.name])
+            shutil.copytree(source, root / name, ignore=_check_source)
     if args.command == "ledger":
         _check_source(args.ledger.parent, [args.ledger.name])
         with closing(sqlite3.connect(args.ledger.as_uri() + "?mode=ro", uri=True)) as source, \
@@ -107,7 +115,7 @@ def create_backup(args):
         metadata["ledger"] = _ledger_details(root / LEDGER)
         metadata["sqlite_version"] = sqlite3.sqlite_version
         metadata["object_id"] = args.executor_id
-    else:
+    elif args.command in ("hub", "project"):
         pg = dump_database(args.database, args.command == "hub", root)
         metadata["postgresql"] = pg
         metadata["captured_at"] = pg["captured_at"]
@@ -131,14 +139,14 @@ def verify_backup(root, digest):
     if path.is_symlink() or not path.is_file() or _sha256(path) != digest:
         raise BackupError("备份清单缺失或与单独保管的摘要不符。")
     manifest = json.loads(path.read_text("utf-8"))
-    if manifest["format"] != 1 or manifest["kind"] not in {"hub", "project", "ledger"}:
+    if manifest["format"] != 1 or manifest["kind"] not in KINDS:
         raise BackupError("不支持的备份格式。")
     if manifest["files"] != _inventory(root):
         raise BackupError("备份材料缺失、被改动或包含多余文件。")
     if manifest["kind"] == "ledger":
         if _ledger_details(root / LEDGER) != manifest["ledger"]:
             raise BackupError("执行器账本结构与清单不符。")
-    else:
+    elif manifest["kind"] in ("hub", "project"):
         subprocess.run(["pg_restore", "--list", root / "database.dump"], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return manifest
@@ -146,11 +154,14 @@ def verify_backup(root, digest):
 
 def restore_backup(args, manifest):
     kind = manifest["kind"]
-    if bool(args.database) != (kind != "ledger"):
-        raise BackupError("Hub 和项目还原需指定新库名，账本还原不使用数据库参数。")
+    if bool(args.database) != (kind in ("hub", "project")):
+        raise BackupError("Hub 和项目还原需指定新库名，账本和 OCI 还原不使用数据库参数。")
     if kind == "hub" and tomllib.loads(PROJECT.read_text("utf-8"))["project"]["version"] != manifest["cloudhelm_version"]:
         raise BackupError("请使用与备份匹配的 CloudHelm 版本。")
     _new_directory(args.to, [args.backup])
+    if kind == "oci":
+        p4_oci_backup.unpack(args.backup, args.to)
+        return {"status": "isolated"}
     for path in args.backup.iterdir():
         if path.is_dir():
             shutil.copytree(path, args.to / path.name)
@@ -170,22 +181,25 @@ def restore_backup(args, manifest):
 def _arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("hub", "project", "ledger", "list", "verify", "restore"):
+    for command in (*KINDS, "list", "verify", "restore"):
         sub = commands.add_parser(command)
         sub.add_argument("backup", type=Path)
-        if command in ("hub", "project", "ledger"):
+        if command in KINDS:
             for name in ("freeze-id", "code-ref", "escrow-id"):
                 sub.add_argument("--" + name, required=True)
         if command in ("hub", "project", "restore"):
             sub.add_argument("--database", required=command != "restore")
         if command == "hub":
             sub.add_argument("--git", type=Path, required=True)
-            sub.add_argument("--artifacts", type=Path, required=True)
+            sub.add_argument("--artifacts", type=Path, help="迁移期间将整个制品库一并保存，默认只备份制品索引")
+        if command == "oci":
+            sub.add_argument("--artifacts", type=Path, required=True, help="已停写的节点制品库")
         if command == "project":
             sub.add_argument("--project-id", required=True)
             sub.add_argument("--data", type=Path, required=True)
-        if command == "ledger":
+        if command in ("ledger", "oci"):
             sub.add_argument("--executor-id", required=True)
+        if command == "ledger":
             sub.add_argument("--ledger", type=Path, required=True)
             sub.add_argument("--records", type=Path)
         if command in ("verify", "restore"):
@@ -224,6 +238,8 @@ def main():
         return 0
     except BackupError as error:
         reason = str(error)
+    except ArtifactContentError as error:
+        reason = f"请检查 OCI 制品和制品库权限（{error.code}）。"
     except (FileExistsError, psycopg.errors.DuplicateDatabase):
         reason = "目录或数据库已存在，拒绝覆盖。"
     except (OSError, ValueError, KeyError, TypeError, DatabaseNotReady, psycopg.Error, SQLAlchemyError,

@@ -96,12 +96,14 @@ def _seed_hub():
 def _backups(root):
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     flags = ["--freeze-id", "drill-01", "--escrow-id", "drill-offline", "--code-ref", code]
-    for name in ("git", "artifacts", "uploads", "records"):
+    for name in ("git", "uploads", "records"):
         (root / name).mkdir()
     subprocess.run(["git", "init", "--quiet", "--bare", "--template=", root / "git" / "project.git"], check=True)
     _seed_hub()
-    hub = _run("hub", root / "hub", "--database", "hub", "--git", root / "git",
-               "--artifacts", root / "artifacts", *flags)
+    hub = _run("hub", root / "hub", "--database", "hub", "--git", root / "git", *flags)
+    manifest = json.loads((root / "hub" / "manifest.json").read_text("utf-8"))
+    if manifest["postgresql"]["hub"]["artifact_index"] != {} or (root / "hub" / "artifacts").exists():
+        raise AssertionError("本次 Hub 没有构建记录，日常备份应只包含空制品索引。")
     os.environ["PGUSER"] = "postgres"
     with psycopg.connect(dbname="postgres", autocommit=True) as admin:
         admin.execute("CREATE DATABASE project")
@@ -123,7 +125,7 @@ def _backups(root):
                     root / "original" / "ledger.sqlite3", "--records", root / "records", *flags)
     ledger.db.close()
     hub["failure"] = evidence["failure"] = datetime.now(UTC)
-    for name in ("git", "artifacts", "uploads", "records", "original"):
+    for name in ("git", "uploads", "records", "original"):
         shutil.rmtree(root / name)
     return {"hub": hub, "project": project, "ledger": evidence}
 

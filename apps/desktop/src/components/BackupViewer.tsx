@@ -3,14 +3,14 @@ import { formatLocalTime } from "../lib/format";
 import { IconChevronDown } from "./Icons";
 import { Callout, KeyValueGrid, TimeText } from "./Primitives";
 
-const kinds = ["hub", "project", "ledger"] as const;
-type Kind = typeof kinds[number];
+const drillKinds = ["hub", "project", "ledger"] as const;
+type Kind = keyof typeof scopes;
 const scopes = {
   hub: {
     name: "Hub",
     status: "recovery_required",
     result: "已隔离，等待核对",
-    impact: "还原到新库和新目录。保持 API 与 Worker 停止，核对旧进程、授权、工作流和执行器状态后再恢复服务。",
+    impact: "对于 OCI 镜像，Hub 默认只备份索引，镜像内容需按节点另行备份。还原到新库和新目录后，保持 API 与 Worker 停止，核对旧进程、授权、工作流和执行器状态后再恢复服务。",
   },
   project: {
     name: "单项目",
@@ -23,6 +23,12 @@ const scopes = {
     status: "review_only",
     result: "已还原，仅供盘查",
     impact: "旧账本仅供盘查，不能放回运行目录。用新身份接入，核对进程、容器、资源占用和维护锁。",
+  },
+  oci: {
+    name: "OCI 镜像归档",
+    status: "isolated",
+    result: "已还原到隔离目录",
+    impact: "还原只会在隔离目录中重建镜像归档。部署前还需确认目标节点，按发布记录核对镜像摘要，并完成部署审批。",
   },
 };
 
@@ -58,7 +64,7 @@ function isUtc(value: unknown): value is string {
 function readPoint(item: unknown, elapsed?: number): Point {
   if (!isRecord(item) || "files" in item) throw new Error();
   const { kind, object_id: id, captured_at: at, manifest_sha256: digest, backup_seconds: backup } = item;
-  if ((kind !== "hub" && kind !== "project" && kind !== "ledger")
+  if ((kind !== "hub" && kind !== "project" && kind !== "ledger" && kind !== "oci")
     || typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(id)
     || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)
     || !isUtc(at) || !isSeconds(backup)) throw new Error();
@@ -83,7 +89,7 @@ function readOutput(text: string): { list: Point[] } | { point: Point } | { dril
 
   const { report, finished_at: at, elapsed_seconds: elapsed } = data;
   if (!isRecord(report) || !isUtc(at)) throw new Error();
-  const rows = kinds.map(kind => {
+  const rows = drillKinds.map(kind => {
     const row = report[kind];
     if (!isRecord(row) || row.status !== scopes[kind].status) throw new Error();
     const { backup_seconds: backup, restore_seconds: restore, age_seconds: age,
@@ -100,7 +106,7 @@ function PointDetails({ point }: { point: Point }) {
   return (
     <>
       <KeyValueGrid items={[
-        { label: scope.name + " ID", value: point.id },
+        { label: point.kind === "oci" ? "节点执行器 ID" : scope.name + " ID", value: point.id },
         { label: "恢复点时间", value: <TimeText value={point.at} /> },
         { label: "备份耗时", value: `${point.backup} 秒` },
         { label: "完整性核验", value: point.verified !== undefined ? `核验通过 · ${point.verified} 秒`
