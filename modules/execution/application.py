@@ -2,12 +2,13 @@
 
 from sqlalchemy import func, select
 
+from database.commands import commands
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.identity.actors import actor_for_command
 from packages.contracts.p0.resource_contracts import ResourceAdjustment, ResourceAllocation
-from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, match_runner
+from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, ResourceReservationView, match_runner
 from .commands import reserve_in_uow
 from .errors import ResourceError
 from .registry import lock_pool, read_runner
@@ -46,6 +47,23 @@ class ResourceApplication:
             if type(error) is not ValueError:
                 raise
             raise ResourceError(str(error)) from None
+
+    def list(self, actor, task_id):
+        with UnitOfWork(self.control_engine) as uow:
+            task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+            r = resource_reservations.c
+            rows = uow.connection.execute(select(
+                commands.c.created_at.label("reserved_at"), r.request_json["backend"].astext.label("backend"),
+                r.allocation_json.label("allocation"), r.receipt_sequence,
+                r.receipt_json["state"].astext.label("receipt_state"),
+                r.receipt_json["disk_reclaimed"].label("disk_reclaimed"),
+                r.receipt_json["disk_remaining_bytes"].label("disk_remaining_bytes"),
+            ).select_from(resource_reservations.join(commands)).where(
+                r.task_id == task_id, commands.c.project_id == task["project_id"],
+            ).order_by(
+                r.allocation_json["state"].astext == "released", commands.c.created_at.desc(), r.reservation_id,
+            ).limit(128))
+            return tuple(ResourceReservationView.model_validate(row) for row in rows.mappings())
 
     def query(self, actor, reservation_id):
         try:

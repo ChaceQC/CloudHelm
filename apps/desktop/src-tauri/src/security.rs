@@ -158,7 +158,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
-            | "completion-report" | "verifications" | "merge-queue"),
+            | "completion-report" | "verifications" | "merge-queue" | "resource-reservations"),
         ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
             "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates" | "checks"),
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
@@ -232,6 +232,7 @@ mod tests {
             ("POST", "/api/projects/p1/verification-environments"),
             ("GET", "/api/tasks/t1/verifications"),
             ("GET", "/api/tasks/t1/merge-queue"),
+            ("GET", "/api/tasks/t1/resource-reservations"),
             ("GET", "/api/tasks/t1/checks/attempt1"),
             ("POST", "/api/tasks/t1/final-verifications"),
             ("POST", "/api/tasks/t1/release-validations"),
@@ -331,6 +332,7 @@ mod tests {
         assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-operations/op1/cancel"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/emergency-maintenance/m1/approvals"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance"));
+        assert!(!route_allowed("POST", "/api/tasks/t1/resource-reservations"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/recover"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/unlock"));
         assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/cancel"));

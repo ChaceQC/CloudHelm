@@ -6,6 +6,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconAlert, IconCheckCircle, IconChevronDown, IconGitMerge, IconPlay, IconRefresh, IconTasks, IconTrash } from "./components/Icons";
 import { MergeTaskProgress } from "./components/MergeTaskProgress";
 import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { TaskResources } from "./components/TaskResources";
 import { WorkItemProgress } from "./components/WorkItemProgress";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
 import { HumanTestPanel } from "./HumanTestPanel";
@@ -402,6 +403,10 @@ export function TaskPanel({
                   })}
                 </div>
               </details>
+            )}
+
+            {hub.snapshot?.available_actions.includes("resource.read") && (
+              <TaskResources hub={hub} taskId={task.task_id} />
             )}
 
             <details className="ch-disclosure" open={!agent}>

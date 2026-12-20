@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.resource_contracts import (
-    AllocationIdentity, HostResourcePool, ResourceAdjustment, ResourceAllocation,
+    AllocationIdentity, HostResourcePool, Quantity, ResourceAdjustment, ResourceAllocation,
     ResourceReleaseEvidence, ResourceRequest, ResourceVector, project_release,
 )
 from .development_storage import DevelopmentStorageRef
@@ -20,6 +20,7 @@ BACKEND = "linux-systemd-docker-scratch-r1"
 DEVELOPMENT_BACKEND = "linux-systemd-docker-development-r1"
 STORAGE_BACKEND = "linux-development-storage-r1"
 Backend = Literal[BACKEND, DEVELOPMENT_BACKEND, STORAGE_BACKEND]
+ReceiptState = Literal["accepted", "launching", "running", "unknown", "closed_unstarted", "stopped"]
 
 
 def canonical_digest(value: dict) -> str:
@@ -104,12 +105,22 @@ class ReservationResult(Contract):
     allocation: ResourceAllocation
 
 
+class ResourceReservationView(Contract):
+    reserved_at: AwareDatetime
+    backend: Backend
+    allocation: ResourceAllocation
+    receipt_sequence: Revision
+    receipt_state: ReceiptState | None
+    disk_reclaimed: bool | None
+    disk_remaining_bytes: Quantity | None
+
+
 class ExecutorReceipt(Contract):
     protocol_revision: Literal[PROTOCOL, LIFECYCLE_PROTOCOL] = PROTOCOL
     identity: AllocationIdentity
     request_digest: Digest
     sequence: Revision
-    state: Literal["accepted", "launching", "running", "unknown", "closed_unstarted", "stopped"]
+    state: ReceiptState
     process_binding: Identifier | None = None
     disk_reclaimed: bool = False
     disk_remaining_bytes: int | None = Field(default=None, strict=True, ge=0, le=9007199254740991)

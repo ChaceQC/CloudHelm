@@ -4,6 +4,8 @@
 
 从旧备份还原时先按[离线备份与隔离还原](p4-backup.md)建立新库，再按 [Worker 恢复说明](../../services/hub-worker/README.md)核对并授权。演示实例恢复脚本只用于重新启动原实例。
 
+排查任务为什么仍占用资源时，使用 `GET /api/tasks/{task_id}/resource-reservations`。接口检查当前用户对任务所属项目的 `resource.read` 权限，最多返回 128 条，先列未释放的预留，同类按预留时间倒序。每条包含资源池、执行器、来源操作、预留时间、当前计入额度的资源和上次上报的序号、状态、磁盘回收情况。执行器失联时，旧的上报状态可能仍为 `running`，请按[资源账本手册](p4-runner.md)核对。
+
 本文对应 [P1.1 实施说明](../implementation/p1-1-foundation.md) 与 [工程开发说明](p1-engineering.md)。Hub API 和单 worker 共用同一个 PostgreSQL 数据库：业务表放在 `cloudhelm` schema，DBOS 系统表放在 `dbos` schema。客户端配置见[客户端说明](p1-desktop.md)，单 worker 故障与控制延迟测试见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)。
 
 `s2413` 是临时同机开发组合，开发验证和正式独立机器交付分开记录，详见[开发组合决定](../decisions/p0/s2413-development-envelope.md)和[支持矩阵](../acceptance/support-matrix.md)。

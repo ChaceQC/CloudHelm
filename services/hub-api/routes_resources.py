@@ -8,7 +8,9 @@ from fastapi.responses import JSONResponse
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p0.resource_contracts import ResourceAdjustment, ResourceAllocation
-from packages.contracts.p1.resource_protocol import ReservationResult, ReserveResourcesRequest, ResourceAdjustmentResult
+from packages.contracts.p1.resource_protocol import (
+    ReservationResult, ReserveResourcesRequest, ResourceAdjustmentResult, ResourceReservationView,
+)
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body
 from .contracts import ApiErrorResponse
@@ -24,6 +26,12 @@ IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, ma
 def reserve(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
             body: ReserveResourcesRequest = Depends(strict_body(ReserveResourcesRequest))):
     return get_runtime(request).resources.reserve(actor, task_id, body, idempotency_key=idempotency_key)
+
+
+@router.get("/api/tasks/{task_id}/resource-reservations", response_model=tuple[ResourceReservationView, ...],
+            name="resources.list")
+def list_reservations(request: Request, task_id: Identifier, actor: ControlActor):
+    return get_runtime(request).resources.list(actor, task_id)
 
 
 @router.get("/api/resource-reservations/{reservation_id}", response_model=ResourceAllocation,

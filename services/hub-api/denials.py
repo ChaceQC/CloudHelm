@@ -32,6 +32,7 @@ _ACTIONS = {
     "tasks.complete": "task.command", "tasks.accept_work_item": "task.command", "tasks.cancel": "task.cancel",
     "tasks.reconcile": "operation.reconcile", "tasks.query": "resource.read",
     "tasks.report": "resource.read",
+    "resources.list": "resource.read",
 }
 
 

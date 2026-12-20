@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-10 任务资源与桌面端恢复操作
+
+- **已完成**　接续 `dev / ac46e59` 工作区。Hub 的 `GET /api/tasks/{task_id}/resource-reservations` 按项目权限查询预留，优先显示尚未释放的记录。任务详情显示来源操作、Runner 和当前占用，分开列出已经停止但仍保留磁盘的记录。更新 `modules/execution`、Hub 路由与审计、接口定义、桌面端和[查询说明](docs/development/p1-hub.md)。
+- **已验证**　WSL Ubuntu-24.04 运行 `.venv/bin/python -X utf8 -B -u -m scripts.p4_resource_access`，临时 PostgreSQL 中负责人查到未上报的预留，项目外用户收到 403，拒绝原因写入审计。运行 `.venv/bin/python -X utf8 -B -m scripts.p1.check_public_contracts`，三份 OpenAPI 一致。Windows 运行 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml security::tests`，1 项通过。
+- **限制和下一步**　[Windows 原生窗口](docs/acceptance/p4/desktop.md)使用模拟 Hub 检查资源、恢复审批、交还与离线备份。实际接口权限单独验证，未在同一窗口执行真实部署。资源查询无剩余阻塞。继续核对节点重启后的原操作及部署联调。
+
 ## 2026-12-20 P4-02、P4-07、P4-09 归档清理、应急交还和工作流恢复
 
 - **已完成**　接续 `0cadf96` 工作区。修正 `services/remote-agent/recovery.py` 对 Docker 29 默认用户的比较。镜像省略用户、容器返回空字符串时允许继续核对，仍检查非默认用户、命令和入口。新增归档、应急和工作流演练脚本及记录。
