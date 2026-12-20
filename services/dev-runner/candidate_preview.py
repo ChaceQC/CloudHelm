@@ -14,7 +14,6 @@ import shutil
 import stat
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.delivery.queries import _loaded_content_matches
 from packages.contracts.p1.build_records import BuildView, build_artifact_record, build_digest
 from packages.contracts.p1.development_environment import POSTGRES_MANIFEST, candidate_migration_revision
 from packages.contracts.p1.workspace_git import content_digest
@@ -64,7 +63,7 @@ class CandidatePreview:
                 or execution.observation.request_digest != record.request_digest
                 or execution.observation.build_input_digest != record.build_input_digest
                 or execution.observation.closure != "ended_reconciled" or execution.observation.exit_code != 0
-                or not _loaded_content_matches(content, execution.observation)):
+                or not execution.observation.matches_artifacts(content.artifacts)):
             raise ProbeFailure("candidate_preview_successful_build_required")
         refs = candidate.input_set.references
         build_refs = [item for item in refs if item.kind == "build" and item.object_id == record.build_run_id]

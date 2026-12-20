@@ -33,7 +33,7 @@ def failure(error):
         print(Path(frame.filename).name, frame.lineno, frame.name)
 
 
-def registration(install, ref, backing):
+def registration(install, ref, backing, *, prefix="p4", capacity_before=None):
     from packages.contracts.p0.resource_contracts import HostResourcePool, ResourceVector, vector_sum
     from packages.contracts.p1.resource_protocol import (
         DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
@@ -42,32 +42,34 @@ def registration(install, ref, backing):
     budget = vector_sum((ResourceVector(disk_bytes=backing), dev.ENVELOPE))
     mem = next(line for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
                if line.startswith("MemAvailable:"))
-    remaining = shutil.disk_usage("/mnt/c").free
+    remaining = (min(shutil.disk_usage("/mnt/c").free, shutil.disk_usage(Path.cwd()).free)
+                 if capacity_before is None else capacity_before)
     threads = int(Path("/proc/sys/kernel/threads-max").read_text(encoding="utf-8"))
     threads -= int(Path("/proc/loadavg").read_text(encoding="utf-8").split()[3].split("/")[1])
     measured = ResourceVector(memory_mib=int(mem.split()[1]) // 1024 - 128,
         cpu_millicores=len(os.sched_getaffinity(0)) * 1000, pids=threads,
-        disk_bytes=min(remaining, shutil.disk_usage(Path.cwd()).free) - 1024**3, heavy_slots=1)
+        disk_bytes=remaining - 1024**3, heavy_slots=1)
     assert all(getattr(measured, key) >= getattr(budget, key) for key in ResourceVector.model_fields)
-    identity = dict(host_resource_pool_id="p4-local-pool", physical_host_id=runner("resource_ledger").observed_host_id())
+    identity = dict(host_resource_pool_id=prefix + "-pool", physical_host_id=runner("resource_ledger").observed_host_id())
     binding = dict(hub_incarnation=install, resource_generation=1)
-    evidence = "p4-local-measurement"
+    evidence = prefix + "-measurement"
+    store_id, runner_id, owner = prefix + "-storage", prefix + "-builder", prefix + "-volume"
     pool = PoolRegistration(**binding, pool=HostResourcePool(**identity, capacity_revision=1,
-        executor_instance_ids=["p4-storage", "p4-builder"], configured_budget=budget,
+        executor_instance_ids=[store_id, runner_id], configured_budget=budget,
         measured_allocatable_capacity=measured, unknown_occupancy_upper_bound=ResourceVector(),
         host_identity_evidence_ref=evidence, capacity_evidence_ref=evidence, group_limits_evidence_ref=evidence))
     common = dict(**identity, **binding, protocol_revision="p1-resources-r2", cpu_period_us=100000,
                   capability_evidence_ref=evidence, storage=ref)
-    storage = RunnerRegistration(**common, executor_instance_id="p4-storage", backend=STORAGE_BACKEND,
+    storage = RunnerRegistration(**common, executor_instance_id=store_id, backend=STORAGE_BACKEND,
         maximum=ResourceVector(disk_bytes=backing), recipe_digest=runner("resource_storage").storage_recipe(ref))
-    builder = RunnerRegistration(**common, executor_instance_id="p4-builder", backend=DEVELOPMENT_BACKEND,
-        maximum=dev.ENVELOPE, recipe_digest=dev.development_recipe(ref, "p4-volume"),
-        storage_owner_reservation_id="p4-volume")
+    builder = RunnerRegistration(**common, executor_instance_id=runner_id, backend=DEVELOPMENT_BACKEND,
+        maximum=dev.ENVELOPE, recipe_digest=dev.development_recipe(ref, owner),
+        storage_owner_reservation_id=owner)
     host = runner("resource_host").HostConfiguration(registrations=[
         dict(pool=pool, runner=storage), dict(pool=pool, runner=builder)])
     engineering = runner("engineering_registry").EngineeringRegistration(
-        schema_revision="p1-engineering-registration-r2", storage=ref, resource_runner_id="p4-builder",
-        storage_runner_id="p4-storage", storage_owner_reservation_id="p4-volume")
+        schema_revision="p1-engineering-registration-r2", storage=ref, resource_runner_id=runner_id,
+        storage_runner_id=store_id, storage_owner_reservation_id=owner)
     return host, engineering
 
 
@@ -321,6 +323,8 @@ def main():
     parser.add_argument("--integrate", action="store_true", help="删除原库，从备份找回三版发布资料再演练升级")
     parser.add_argument("--desktop", action="store_true", help="联调后等待原生窗口审批恢复")
     args = parser.parse_args()
+    if os.environ.get("P4_NODE_TOOLS") and (args.integrate or args.desktop):
+        parser.error("独立节点发布直接使用本轮 Hub，请单独运行旧库还原演练。")
     if not __debug__:
         parser.error("本机演练必须启用断言")
     assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")

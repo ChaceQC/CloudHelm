@@ -82,18 +82,7 @@ class EngineeringResources:
         with UnitOfWork(self.application.control_engine) as uow:
             actor = actor_for_command(uow, command_id)
             task = read_task(uow.connection, task_id)
-        identity = AllocationIdentity(reservation_id=reservation_id, operation_id=operation_id,
-            resource_group_id=reservation_id, resource_group_digest=registration.recipe_digest,
-            host_resource_pool_id=registration.host_resource_pool_id,
-            executor_instance_id=registration.executor_instance_id, hub_incarnation=registration.hub_incarnation,
-            resource_generation=registration.resource_generation, cpu_period_us=registration.cpu_period_us,
-            conflict_keys=tuple(sorted(conflicts)))
-        resource = ResourceRequest(identity=identity, request_digest="sha256:" + "0" * 64,
-                                   request_vector=vector, accounted_vector=vector, hard_limits=vector)
-        resource = ResourceRequest.model_validate(resource.model_dump() | {"request_digest": resource_request_digest(resource)})
-        request = ReserveResourcesRequest(protocol_revision="p1-resources-r2", expected_version=task["version"],
-            expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"],
-            expires_at_utc=deadline, resources=resource, backend=registration.backend)
+        request = self.reservation_request(registration, reservation_id, task, operation_id, vector, deadline, conflicts)
         try:
             result = self.application.reserve(actor, task_id, request, idempotency_key=reservation_id)
         except Exception:
@@ -103,6 +92,21 @@ class EngineeringResources:
                 raise
             return existing
         return request, result.allocation
+
+    @staticmethod
+    def reservation_request(registration, reservation_id, task, operation_id, vector, deadline, conflicts):
+        identity = AllocationIdentity(reservation_id=reservation_id, operation_id=operation_id,
+            resource_group_id=reservation_id, resource_group_digest=registration.recipe_digest,
+            host_resource_pool_id=registration.host_resource_pool_id,
+            executor_instance_id=registration.executor_instance_id, hub_incarnation=registration.hub_incarnation,
+            resource_generation=registration.resource_generation, cpu_period_us=registration.cpu_period_us,
+            conflict_keys=tuple(sorted(conflicts)))
+        resource = ResourceRequest(identity=identity, request_digest="sha256:" + "0" * 64,
+                                   request_vector=vector, accounted_vector=vector, hard_limits=vector)
+        resource = ResourceRequest.model_validate(resource.model_dump() | {"request_digest": resource_request_digest(resource)})
+        return ReserveResourcesRequest(protocol_revision="p1-resources-r2", expected_version=task["version"],
+            expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"],
+            expires_at_utc=deadline, resources=resource, backend=registration.backend)
 
     def _storage_owner(self, registration, process, storage, task_id, command_id, deadline):
         identity = registration.storage_owner_reservation_id

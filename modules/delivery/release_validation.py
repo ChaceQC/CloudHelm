@@ -9,43 +9,37 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import register_fact_source
 from modules.collaboration.reference_inputs import _archive as archive_reference
+from modules.delivery.node_runtime import runtime_recipe, verify_node_runtime
 from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.release_commands import _verification
 from modules.delivery.release_human import check_release_human
 from modules.delivery.release_recipe import runtime_verification_digest, variant_digest
 from modules.execution.errors import ResourceError
+from modules.execution.node_checks import NodeChecks, node_runner
 from modules.identity.actors import AuthoritativeResource, RecordedCommandActor
 from modules.identity.authorization import authorize_current
 from modules.integration.candidates import _operation_access, _ref
 from modules.integration.merge_validity import require_merged_report
 from modules.integration.validity import require_verified_report
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p0.engineering_contracts import EvidenceRecord, UtcTimestamp
+from packages.contracts.p0.decision_common import Digest, Identifier, Revision
+from packages.contracts.p0.engineering_contracts import EvidenceRecord
 from packages.contracts.p1.compose_contracts import ComposeEnvironmentConfig
-from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.delivery_requests import CreateReleaseRequest
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
+from packages.contracts.p1.runner_checks import NodeRuntime
 from packages.contracts.p1.task_facts import EvidenceMetadata, MethodMetadata, TaskFactSource
 
 SCHEMA = "artifact-runtime-r1"
 
 
-class ArtifactRuntimeObservation(Contract):
+class ArtifactRuntimeObservation(NodeRuntime):
     operation_id: Identifier
     report_id: Identifier
     resource_task_id: Identifier
     reservation_id: Identifier
     reservation_digest: Digest
     stop_sequence: Revision
-    step_input_digests: dict[str, Digest]
-    archive_digests: dict[str, Digest]
-    configuration_digest: Digest
-    database_postchecks: tuple[Identifier, ...]
-    state: EnvironmentState
-    health_started_at: UtcTimestamp
-    health_finished_at: UtcTimestamp
-    health_samples: Revision
     runtime_verification_digest: Digest
     release_request: CreateReleaseRequest
 
@@ -89,7 +83,7 @@ def _stop(group):
     return receipt
 
 
-def _execute(runtime, resource_actor, operation_id, build, configuration, progress):
+def _execute_local(runtime, resource_actor, operation_id, build, configuration, progress):
     executor = import_module("services.remote-agent.release_validation")
     resources = runtime.resources
     task_id = resource_actor.source_scope.resource_id
@@ -107,8 +101,7 @@ def _execute(runtime, resource_actor, operation_id, build, configuration, progre
             group = group or resources.binding(**binding, start=False)
             if group is not None:
                 receipt = _stop(group)
-    return dict(result, resource_task_id=task_id, reservation_id=receipt.identity.reservation_id,
-                reservation_digest=receipt.request_digest, stop_sequence=receipt.sequence)
+    return result, receipt
 
 
 def _archive(uow, project_actor, operation_id, row, build, view, manage, archive, configuration, facts):
@@ -163,6 +156,7 @@ def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: Rec
                 or "reference_http" not in view.report.evidence.support_scope):
             raise TaskBoundaryError("release_evidence_not_applicable")
         check_release_human(uow.connection, task, read_declaration(uow.connection, task), view.report.evidence.subject_ref)
+        process = node_runner(uow.connection, build)
 
     def start_step(stage):
         progress(stage)
@@ -176,7 +170,18 @@ def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: Rec
     configuration = ComposeEnvironmentConfig(config_revision_id="validation-" + operation_id,
         parameters={"NGINX_WORKER_PROCESSES": nginx_workers}, secret_refs=REFERENCE_DATABASE_REFS)
     progress("reserving_resources")
-    facts = _execute(runtime, resource_actor, operation_id, build, configuration, start_step)
+    task_id = resource_actor.source_scope.resource_id
+    if process is None:
+        result, receipt = _execute_local(runtime, resource_actor, operation_id, build, configuration, start_step)
+    else:
+        checks = NodeChecks(runtime.resources, process, build, operation_id, task_id=task_id,
+            command_id=resource_actor.command_id, configuration=configuration)
+        progress("node_runtime")
+        result = checks.send("runtime")
+        verify_node_runtime(runtime_recipe(operation_id, build, configuration, checks.request.resources), result)
+        receipt = checks.receipt
+    facts = dict(result, resource_task_id=task_id, reservation_id=receipt.identity.reservation_id,
+        reservation_digest=receipt.request_digest, stop_sequence=receipt.sequence)
     progress("recording_evidence")
     with UnitOfWork(runtime.engine) as uow:
         _, row, current, manage, archive = _authorized_build(uow, actor, project_actor, build_operation_id)

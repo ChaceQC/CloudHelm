@@ -1,4 +1,4 @@
-"""Runner daemon side of the independent root controller; it answers the start gate itself."""
+"""Runner 守护进程向 Hub 核实启动和网络授权，独立控制器负责执行。"""
 
 import json
 import socket
@@ -28,8 +28,9 @@ def _read(stream):
 class HostChannel:
     """One registered executor on this host. Requests carry identities and the original request only."""
 
-    def __init__(self, registration, *, socket_path=SOCKET):
+    def __init__(self, registration, *, socket_path=SOCKET, network_gate=None):
         self.registration, self._socket = registration, socket_path
+        self._network_gate = network_gate
 
     def _call(self, action, reservation_id, *, gate=None, **fields):
         request = {"action": action, "executor_id": self.registration.executor_instance_id,
@@ -43,8 +44,7 @@ class HostChannel:
                 if response == {"status": "gate"} and gate is not None:
                     # The controller holds its ledger lock while this side asks the Hub.
                     try:
-                        gate()
-                        answer = "open"
+                        answer = "closed" if gate() is False else "open"
                     except Exception:
                         answer = "closed"
                     connection.sendall(_line({"gate": answer}))
@@ -70,6 +70,12 @@ class HostChannel:
 
     def stop(self, reservation_id):
         return self._call("stop", reservation_id)
+
+    def authorize_network(self, reservation_id, network_id):
+        if self._network_gate is None:
+            raise OSError("resource_network_gate_required")
+        return self._call("network", reservation_id, network_id=network_id,
+                          gate=lambda: self._network_gate(reservation_id))
 
 
 class HostDispatcher:

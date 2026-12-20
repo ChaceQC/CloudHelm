@@ -6,7 +6,7 @@
 
 本机后端跑在 WSL `Ubuntu-24.04`（`/mnt/e/Project/CloudHelm`），用 Python `3.12.13`、uv `0.11.29` 和根目录 `uv.lock`。本机 WSL、`s2413` 同机组合和独立部署机分开验证，状态见[支持矩阵](../acceptance/support-matrix.md)。搭建新环境先按 [Hub 初始化说明](p1-hub.md#2-数据库初始化) 从空库起步。
 
-相关文档：[共享资源说明](p1-resources.md)、[T-SIM-06](../implementation/t-sim-06-resources.md)、[归档交付说明](p1-delivery.md)、[Remote Agent 说明](p1-remote-agent.md)。
+相关文档：[共享资源说明](p1-resources.md)、[T-SIM-06](../implementation/t-sim-06-resources.md)、[独立 Runner 与目标机构建](p1-independent-runner.md)、[归档交付说明](p1-delivery.md)、[Remote Agent 说明](p1-remote-agent.md)。
 
 工作文件、托管 Git 裸仓库、候选、下载缓存、制品和临时构建目录各自隔离，运行数据放 Linux 原生私有目录（不放 `/mnt/e` 仓库里），配置只传受保护文件路径。
 

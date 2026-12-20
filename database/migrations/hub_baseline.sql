@@ -2042,3 +2042,15 @@ ALTER TABLE ONLY cloudhelm.workspace_handoffs
 
 ALTER TABLE ONLY cloudhelm.workspace_handoffs
     ADD CONSTRAINT workspace_handoffs_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES cloudhelm.workspaces(workspace_id);
+
+CREATE TABLE cloudhelm.runner_check_steps (
+    reservation_id character varying(160) NOT NULL REFERENCES cloudhelm.resource_reservations(reservation_id),
+    step_key character varying(48) NOT NULL,
+    run_id character varying(160) NOT NULL REFERENCES cloudhelm.commands(command_id),
+    job_json jsonb NOT NULL,
+    report_json jsonb,
+    CONSTRAINT pk_runner_check_steps PRIMARY KEY (reservation_id, step_key)
+);
+
+CREATE UNIQUE INDEX ix_runner_check_steps_pending ON cloudhelm.runner_check_steps (reservation_id)
+    WHERE report_json IS NULL;

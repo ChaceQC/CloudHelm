@@ -20,7 +20,7 @@ TOOLCHAIN_TAG = "moby/buildkit:v0.34.0-rootless"
 TOOLCHAIN_DIGEST = "sha256:f9fad9251904053271e79f96b918e67f0750f34cd621f439b0c341b66ca31359"
 PLATFORM = "linux/amd64"
 RUNTIME_ROOT = state_path("runner-probe")
-DOCKER = "/usr/bin/docker"
+DOCKER = str(Path(os.environ.get("CLOUDHELM_ENGINE_BIN_DIR", "/usr/bin")) / "docker")
 
 _REGISTRY_READ = """
 import json

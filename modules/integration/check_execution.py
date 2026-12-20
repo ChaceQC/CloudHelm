@@ -13,6 +13,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.delivery.commands import accept_build
 from modules.delivery.queries import build_view, read_build_intent
+from modules.execution.node_checks import recover_node_check
 from modules.identity.actors import actor_for_command
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.product_checks import final_inputs, last_check, record_check
@@ -58,7 +59,7 @@ def _report_result(view):
                 passed_count=len(view.report.passed_check_ids), failed_count=len(view.report.failed_check_ids))
 
 
-def _recover(runtime, run, actor):
+def _recover(runtime, run, actor, progress):
     request = None
     with UnitOfWork(runtime.control_engine) as uow:
         lock_task_access(uow, actor, run.task_id, "operation.query")
@@ -78,12 +79,14 @@ def _recover(runtime, run, actor):
         report = verifier.finalize(actor, run.task_id, FinalizeVerificationRequest.model_validate(request),
                                    idempotency_key=run.command_id + "-report")
         return _report_result(verifier.query(actor, run.task_id, report.report_id))
+    node = recover_node_check(runtime.resources, run, progress)
     if isinstance(run.request, FinalCheckRequest):
         from modules.integration.final_verification import finish_verification_group
 
-        prefix = import_module("services.dev-runner.candidate_verification").CandidateVerification.operation_prefix
-        finish_verification_group(runtime.resources, dict(key=prefix + run.command_id, task_id=run.task_id,
-            command_id=run.command_id, storage=None, deadline=None))
+        if not node:
+            prefix = import_module("services.dev-runner.candidate_verification").CandidateVerification.operation_prefix
+            finish_verification_group(runtime.resources, dict(key=prefix + run.command_id, task_id=run.task_id,
+                command_id=run.command_id, storage=None, deadline=None))
         return dict(state="failed", reason_code="verification_round_interrupted")
     return dict(state="unknown", reason_code="validation_interrupted")
 
@@ -130,7 +133,7 @@ def execute_check(runtime, command_id):
 
     try:
         if run.stage not in {"queued", "building"}:
-            result = _recover(runtime, run, actor)
+            result = _recover(runtime, run, actor, progress)
         elif final:
             from modules.integration.final_verification import run_final_verification
 

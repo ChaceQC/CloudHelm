@@ -14,6 +14,7 @@ from packages.contracts.p1.runner_channel import (
     RunnerArtifactStatus, RunnerBinding, RunnerEnrollment, RunnerGateResult, RunnerInspectionResult, RunnerPoll,
     RunnerPollResult, RunnerReceiptReport, RunnerReceiptResult, RunnerReservationRef, read_source_frame,
 )
+from packages.contracts.p1.runner_checks import NodeCheckJob, NodeCheckPoll, NodeCheckReport
 
 _HUB_ERROR_ACTIONS = {
     code: action
@@ -142,6 +143,16 @@ class HubChannel:
     def receipt(self, binding, receipt):
         return self._post("receipts", RunnerReceiptReport(binding=binding, receipt=receipt),
                           RunnerReceiptResult).allocation
+
+    def next_check(self, binding: RunnerBinding) -> NodeCheckJob | None:
+        return self._post("checks/poll", binding, NodeCheckPoll).job
+
+    def check_gate(self, binding, reservation_id) -> None:
+        self._post("checks/gate", RunnerReservationRef(binding=binding, reservation_id=reservation_id),
+                   RunnerGateResult, timeout=httpx.Timeout(20))
+
+    def check_report(self, report: NodeCheckReport) -> None:
+        self._post("checks/report", report, RunnerAcceptanceResult)
 
     def build_gate(self, reference) -> None:
         self._post("builds/gate", reference, RunnerGateResult, timeout=httpx.Timeout(20))

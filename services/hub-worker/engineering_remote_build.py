@@ -21,7 +21,7 @@ from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.queries import SETTLED_BUILD_CLOSURES, build_view
 from modules.delivery.receipts import (
     register_verified_build_content, register_verified_build_observation, verify_build_content,
-    verify_build_observation,
+    verify_build_observation, verify_node_content,
 )
 from modules.delivery.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
@@ -47,6 +47,7 @@ from .engineering_resources import _reservation_id
 from .runner_spool import RunnerSpool
 
 RUNNER_ENV = "CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"
+DESTINATION_ENV = "CLOUDHELM_BUILD_ARTIFACT_DESTINATION"
 RESERVATION_WINDOW, WAIT_GRACE = timedelta(hours=2), timedelta(minutes=5)
 POLL_SECONDS, STOP_WAIT_SECONDS = 2, 20
 runner_module = "services.dev-runner."
@@ -146,8 +147,12 @@ def _offer_stored(runtime, record, *, stop=None):
         if stop is not None and identity.resource_generation != stop.executor_generation:
             failure = import_module(runner_module + "toolchain").ProbeFailure
             raise failure("engineering_build_resource_binding_mismatch")
+        row = read_dispatch(uow.connection, record.operation_id)
+        destination = (dispatch_submission(row).artifact_destination if row is not None
+                       else os.environ.get(DESTINATION_ENV, "node"))
         row = offer_dispatch(uow.connection, RunnerBuildSubmission(
-            record=record, resources=request, storage_owner=ReserveResourcesRequest.model_validate(owner)))
+            record=record, resources=request, storage_owner=ReserveResourcesRequest.model_validate(owner),
+            artifact_destination=destination))
         if stop is not None and row["state"] == "open":
             stop = request_dispatch_stop(uow.connection, stop)
         return request, process, stop
@@ -196,14 +201,22 @@ def execute_build(runtime, record, *, recovery_runner_id=None):
 class _ChannelProducer:
     """Trusted adapter: the read-back the authenticated channel stored for the original dispatch."""
 
-    def __init__(self, row, record, inspection):
-        identity = dispatch_submission(row).resources.resources.identity
+    def __init__(self, row, submission, inspection):
+        record = submission.record
+        identity = submission.resources.resources.identity
         if (inspection.binding.executor_instance_id != row["executor_instance_id"]
                 or inspection.binding.resource_generation != identity.resource_generation
                 or (inspection.operation_id, inspection.request_digest, inspection.build_input_digest)
                 != (record.operation_id, record.request_digest, record.build_input_digest)):
             raise BuildBoundaryError("runner_dispatch_identity_conflict")
         self._inspection = inspection
+        self._destination = submission.artifact_destination
+
+    def read_node_artifacts(self, operation_id):
+        if (self._destination != "node" or self._inspection.operation_id != operation_id
+                or not self._inspection.node_artifacts):
+            raise BuildBoundaryError("runner_artifact_rejected")
+        return self._inspection.node_artifacts
 
     def read_verified_build_observation(self, operation_id, *, predecessor=False):
         value = self._inspection.predecessor if predecessor else self._inspection.observation
@@ -245,11 +258,12 @@ def register_latest(runtime, record, *, actor=None):
         process = read_runner(uow, row["executor_instance_id"])
         allocation = ResourceAllocation.model_validate(_reservation(uow.connection, operation_id)["allocation_json"])
     registered, view = view.execution, view.model_dump(mode="json")
-    if dispatch_submission(row).record != record:
+    submission = dispatch_submission(row)
+    if submission.record != record:
         raise BuildBoundaryError("runner_dispatch_identity_conflict")
     if inspection is None:
         return view, False
-    producer = _ChannelProducer(row, record, inspection)
+    producer = _ChannelProducer(row, submission, inspection)
     confirmed = import_module(runner_module + "engineering_build_attempt").confirmed_stop(inspection.resource_receipt)
     if confirmed is not None:
         allocation = ResourceDispatcher(runtime.resources.application, RegisteredRunner(process)).reconcile(
@@ -266,7 +280,8 @@ def register_latest(runtime, record, *, actor=None):
                    if inspection.predecessor is not None else None)
     content = None
     if len(observation.artifacts) == 3:
-        content = _verified_content(runtime, record, observation)
+        content = (verify_node_content(record, producer) if submission.artifact_destination == "node"
+                   else _verified_content(runtime, record, observation))
         if content is None:
             return view, False
     return _register(runtime, record, predecessor, content, physical, settled, actor), settled

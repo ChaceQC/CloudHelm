@@ -9,8 +9,8 @@
 | 参与方 | 负责 | 不负责 |
 |---|---|---|
 | Hub Worker | `BuildRun` 记录、资源预留、交接记录、候选源码暂存、构建结果登记 | Runner 进程、cgroup 和本地账本 |
-| 通道 `runner/v1` | 认证、启动资格校验、资源上报入账、受理与状态回查、归档接收 | DBOS、业务结论 |
-| Runner 常驻进程（UID 1000） | 出站轮询、本地尝试日志、跑构建、断线补报 | Hub 数据库凭据、部署权限 |
+| 通道 `runner/v1` | 认证、启动检查、资源上报、传送候选源码、派发验收步骤、接收运行结果 | DBOS、业务结论 |
+| Runner 常驻进程（独立非 root 账号） | 出站轮询、本地日志、构建、核对归档、运行候选验收和发布前验证、断线补报 | Hub 数据库凭据、部署权限 |
 | Runner 资源控制器（root） | 本地 SQLite 账本、cgroup、专属 Docker 启停 | 数据库连接、网络出站 |
 
 Hub 下发交接记录、Runner 本地受理、节点执行状态和最终构建登记是四件分开记录的事。
@@ -25,6 +25,9 @@ Hub 下发交接记录、Runner 本地受理、节点执行状态和最终构建
 | `POST /runner/v1/poll` | `RunnerPoll` → `RunnerPollResult` | 拉最多一条新构建任务、停止请求和已关闭操作 |
 | `POST /runner/v1/gate` | `RunnerReservationRef` → `RunnerGateResult` | 启动前核对权限、Task 控制版本、池版本号（generation）、截止时间和交接状态 |
 | `POST /runner/v1/receipts` | `RunnerReceiptReport` → `RunnerReceiptResult` | 按序号上报本地资源状态写入 Hub 账本 |
+| `POST /runner/v1/checks/poll` | `RunnerBinding` → `NodeCheckPoll` | 领取本机预留对应的一步检查 |
+| `POST /runner/v1/checks/gate` | `RunnerReservationRef` → `RunnerGateResult` | 复查当前权限、资源、队首候选或已合入报告 |
+| `POST /runner/v1/checks/report` | `NodeCheckReport` → `RunnerAcceptanceResult` | 交回本步结果，重复上报必须与已保存内容相同 |
 | `POST /runner/v1/builds/gate` | `RunnerBuildRef` → `RunnerGateResult` | 构建里每次新副作用前复查资格 |
 | `POST /runner/v1/builds/acceptance` | `RunnerBuildAcceptance` → `RunnerAcceptanceResult` | 任务落盘后上报受理（只记一次） |
 | `POST /runner/v1/builds/inspection` | `RunnerBuildInspection` → `RunnerInspectionResult` | 上报执行回查；返回 `registered` 表示已登记最终结果 |
@@ -53,7 +56,7 @@ Hub 下发交接记录、Runner 本地受理、节点执行状态和最终构建
 1. **预留与交接**：Worker 在独立池预留存储和构建资源组，暂存候选源码并写交接记录（同操作 ID 重发读回原记录，摘要不同拒绝）。
 2. **受理**：Runner 拉取任务、核对身份和预留 ID，先落盘再拉源码并逐文件校清单摘要。
 3. **启动**：root 控制器在本地账本受理预留，拉容器前常驻进程向 Hub 查资格（失效则本地写未启动作废标记）；构建内每次新副作用前复查。
-4. **交回**：构建完停进程组，按摘要上传三份归档并交最终回查；Worker 在 Hub 重新核验三份归档后登记结果并关交接。
+4. **交回**　Runner 核对后端、前端、PostgreSQL 三份归档和加载结果，停止进程组，向 Worker 上报归档长度、摘要、镜像身份和停止记录。默认在原节点保留镜像。配置为 `hub` 时，Worker 重新读取回传的三份归档后登记结果。
 5. **停止**：取消 Task 时写停止请求并将预留标 `releasing`，Runner 停进程组并上报，确认停稳前不释放配额。
 6. **断线与重启**：Runner 重启从本地日志恢复，只回查补报不重跑；断网时结果攒在本地连上补报；Worker 重启由 DBOS 读回交接继续等。
 
@@ -79,6 +82,12 @@ uv run --locked --offline --no-sync uvicorn modules.execution.runner_http:create
 
 给 Worker 配 `CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID=<构建 Runner 的 executor_instance_id>` 后，新构建自动路由到该节点；未设时留在 Hub 本机构建。
 
+独立构建默认采用 `CLOUDHELM_BUILD_ARTIFACT_DESTINATION=node`。只有仍需在 Hub 存放和读取归档的安装才设为 `hub`。已有交接按首次登记的去向恢复。节点模式下 Hub 拒绝镜像上传和部署下载。Release 的 `node_runner_id` 记录原构建执行器，目标机必须具备对应归档或经核对的副本，参见[同机交接方式](p1-remote-agent.md)。
+
+候选验收在原节点启动临时实例，依次完成 `baseline`、`seed`、`verify-persisted`、`not-ready`，再关闭实例。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，核对五步输入、数据库版本、服务镜像及健康观察窗口。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
+
+Hub 在 `runner_check_steps` 保存每步请求与结果，Runner 在 `archive/runner-checks/<run_id>/` 保存初始请求和结束记录。遇到断线，先查原步骤，再补报。Worker 中断后只清理原实例、核对已有结果。发布验证缺少完整证据时保留 `unknown`。本次增加了初装表，开发环境应配对使用同版组件并从空库初始化。
+
 ## 5. Runner 主机
 
 独立主机准备同版 Python 环境、systemd/cgroup v2、Docker、专用存储和离线种子，并按[工程说明 §4.3](p1-engineering.md#43-前端基础镜像离线种子)提前导入基础镜像。root 控制器以不连 Hub 数据库的模式运行：
@@ -88,7 +97,11 @@ sudo .venv/bin/python -B -m services.dev-runner.resource_host serve-independent 
   --registration-file /etc/cloudhelm/runner-registrations.json
 ```
 
-UID 1000 跑常驻进程（配置须为 `0600` 普通文件）：
+为常驻进程准备独立账号，配置文件用该账号拥有的 `0600` 普通文件。控制器和常驻进程要使用相同的 `CLOUDHELM_RUNTIME_UID` 和 `CLOUDHELM_RUNTIME_GID`。若账号 UID 与 BuildKit 的 1000 不同，安装 `setfacl`，在工作盘内为容器准备只读输入副本。验收用的 PostgreSQL 按运行账号读写私有数据。
+
+默认从 `/usr/bin` 启动构建引擎。宿主 Docker 版本不同时，可给控制器与常驻进程设置 `CLOUDHELM_ENGINE_BIN_DIR`，指向 root 管理的专用目录，提供配套的 Docker 客户端、dockerd、containerd、containerd-shim-runc-v2、runc 和 docker-proxy。独立节点需要同版的验收脚本、检查目录和公开构建依赖。涉及页面检查时还要安装 Microsoft Edge 与 Python Playwright。
+
+如果内核审计显示 `docker-default` 拒绝 rootlesskit 的 `userns_create`，管理员可为 BuildKit 单独加载经审核的 AppArmor 配置，再给 Runner 设置 `CLOUDHELM_BUILDKIT_APPARMOR_PROFILE`。Runner 会检查容器实际使用的配置名。演练用的[专用配置](../../infra/p1/p4-buildkit.apparmor)允许 rootlesskit 在容器内创建用户命名空间并挂载构建目录。它只用于本轮无网络的构建容器，结束后移除。其他容器继续使用原有规则。
 
 ```json
 {

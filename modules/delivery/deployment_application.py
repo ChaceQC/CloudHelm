@@ -15,7 +15,7 @@ from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_queries import deployment_view, project_deployment_status
-from modules.delivery.deployment_readiness import inspect_delivery, pending_artifacts, review_readiness
+from modules.delivery.deployment_readiness import inspect_delivery, pending_manifest, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import (
     delivery_targets, deployment_approvals, deployment_plans, environment_bindings,
@@ -149,9 +149,9 @@ class DeliveryApplication:
                 context = delivery_context(uow, actor, project_id, "deployment.approve")
                 if previous := _delivery_replay(context, request, idempotency_key, target_id):
                     return previous
-                plan, artifacts = pending_artifacts(context, target_id)
-            if artifacts and request.plan_digest == plan.digest:
-                checks = inspect_delivery(artifacts)
+                plan, manifest = pending_manifest(context, target_id)
+            if manifest is not None and request.plan_digest == plan.digest:
+                checks = inspect_delivery(manifest)
         # Recheck access, command identity and live target state after any file and network I/O.
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
@@ -160,10 +160,10 @@ class DeliveryApplication:
     def readiness(self, actor, project_id, plan_id) -> DeploymentReadiness:
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
-            plan, artifacts = pending_artifacts(context, plan_id)
-            if not artifacts:
+            plan, manifest = pending_manifest(context, plan_id)
+            if manifest is None:
                 raise TaskBoundaryError("deployment_already_approved")
-        checks = inspect_delivery(artifacts)
+        checks = inspect_delivery(manifest)
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
             return review_readiness(context, plan, checks)

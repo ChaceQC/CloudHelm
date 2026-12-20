@@ -15,6 +15,7 @@ from modules.collaboration.records import read_fact_source, read_registered_refe
 from modules.collaboration.reference_inputs import _archive, _ref
 from modules.delivery.commands import BuildApplication
 from modules.delivery.release_recipe import delivery_digest
+from modules.execution.node_checks import NodeChecks, node_runner
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.candidates import FixedCandidateApplication
@@ -45,7 +46,7 @@ def _head_revisions(connection, record, entry_id):
     return {f"expected_{field}": task[field] for field in ("version", "control_revision", "input_validity_revision")}
 
 
-def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, runner_id):
+def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resources, node):
     if (build.state != "succeeded" or not build.content_verified or build.content is None
             or not build.content.applicable or build.execution is None or not build.execution.applicable):
         raise TaskBoundaryError("candidate_build_evidence_unavailable")
@@ -53,18 +54,27 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, runner_
     project_id = record.project_id
     resource = AuthoritativeResource(project_id, "project", project_id)
     assets = verification_assets(_REPOSITORY, record.fixed_inputs.definition.acceptance_assets_ref)
-    runner = _REPOSITORY / "services" / "dev-runner"
-    scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
-               runner / "candidate_preview_docker.py", runner / "workspace_development_recipe.py",
-               Path(__file__).with_name("notes_acceptance.py"), Path(__file__).with_name("reference_acceptance.py"))
-    digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
-    setup = MethodMetadata(description=f"加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。执行代码摘要 {digest}。")
+    if node is None:
+        process, _ = resources._configuration()
+        runner_id = process.executor_instance_id
+        runner = _REPOSITORY / "services" / "dev-runner"
+        scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
+                   runner / "candidate_preview_docker.py", runner / "workspace_development_recipe.py",
+                   Path(__file__).with_name("notes_acceptance.py"), Path(__file__).with_name("reference_acceptance.py"))
+        digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
+        method_detail = f"执行代码摘要 {digest}。"
+        platform_detail = f"Linux {platform.release()}，Python {platform.python_version()}"
+    else:
+        runner_id = node.executor_instance_id
+        method_detail = f"由原构建节点执行，资源配置摘要 {node.recipe_digest}。"
+        platform_detail = f"独立节点 {node.platform}，资源版本 {node.resource_generation}"
+    setup = MethodMetadata(description=f"加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。{method_detail}")
     method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(project_id=project_id, source_id=f"{run_id}-execution", producer_domain="execution",
         authority="execution", purpose="product", principal=actor.principal, method_ref=method_ref,
         executor_ids=(runner_id,))
     environment = EnvironmentMetadata(support_scope=verification_scope(assets), description=(
-        f"独立 PostgreSQL 和本机 HTTP，Linux {platform.release()}，Python {platform.python_version()}。"
+        f"独立 PostgreSQL 和本机 HTTP，{platform_detail}。"
         f"运行器 {runner_id}，构建 {record.operation_id}，集成提交 {record.fixed_inputs.candidate.candidate_commit}。"))
     env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)
     with UnitOfWork(pools.normal) as uow:
@@ -90,7 +100,7 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, runner_
     if fixed.candidate_id is None:
         raise TaskBoundaryError(fixed.code)
     candidate = candidates.query(actor, record.task_id, fixed.candidate_id).record
-    return candidate, source.source_id, execution
+    return candidate, source.source_id, execution, assets.bundle_digest
 
 
 def finish_verification_group(resources, binding, group=None):
@@ -111,7 +121,16 @@ def finish_verification_group(resources, binding, group=None):
 
 
 @contextmanager
-def _instance(resources, build, candidate, entry_id, run_id, progress):
+def _instance(resources, build, candidate, entry_id, run_id, progress, checks):
+    if checks is not None:
+        ready = checks.send("open")
+        try:
+            yield None, ready.origin
+            progress("cleaning")
+        finally:
+            checks.send("close")
+        return
+
     runner = import_module("services.dev-runner.candidate_verification")
     operation_id = runner.CandidateVerification.operation_prefix + run_id
     with resources.registry.admit(0) as storage:
@@ -144,9 +163,10 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
     progress("fixing")
     build = BuildApplication(pools.normal, pools.control).query(actor, task_id, build_operation_id)
     resources = engineering.resources
-    process, _ = resources._configuration()
-    candidate, source_id, execution = _fix_candidate(
-        pools, actor, project_actor, build, entry_id, run_id, process.executor_instance_id)
+    with UnitOfWork(pools.control) as uow:
+        node = node_runner(uow.connection, build)
+    candidate, source_id, execution, asset_digest = _fix_candidate(
+        pools, actor, project_actor, build, entry_id, run_id, resources, node)
     project = AuthoritativeResource(candidate.project_id, "project", candidate.project_id)
     subject = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
     inputs = _ref("input_set", candidate.input_set.input_set_id, candidate.schema_revision, "integration", candidate.input_set)
@@ -155,10 +175,15 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
     phase_ids = []
     previous = None
     progress("preparing")
-    with _instance(resources, build, candidate, entry_id, run_id, progress) as (instance, origin):
+    checks = None
+    if node is not None:
+        checks = NodeChecks(resources, node, build, run_id, task_id=task_id, command_id=run_id,
+                            candidate=candidate, asset_digest=asset_digest)
+    with _instance(resources, build, candidate, entry_id, run_id, progress, checks) as (instance, origin):
         for phase in _PHASES:
             progress(phase)
-            facts = instance.prepare_phase(phase)
+            facts_digest = (checks.send("prepare", phase).facts_digest if checks is not None
+                            else delivery_digest(instance.prepare_phase(phase)))
             observed = datetime.now(UTC)
             if previous is not None and observed <= previous:
                 raise TaskBoundaryError("verification_setup_predates_preceding_phase")
@@ -175,10 +200,10 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
                 archive = authorize_current(uow, project_actor, project, "fact.archive")
                 versions = _head_revisions(uow.connection, build.record, entry_id)
                 _archive(uow, candidate.project_id, execution.source_id, setup, metadata,
-                         f"{identity}-{delivery_digest(facts)}", archive)
+                         f"{identity}-{facts_digest}", archive)
             request = VerificationPhaseRequest(**versions, **binding, phase=phase, setup_evidence_ref=setup)
             result = verifier.run_phase(actor, task_id, request, base_url=origin, idempotency_key=identity,
-                                        instance=instance)
+                                        instance=instance, checks=checks)
             phase_ids.append(result.phase_id)
             previous = result.observed_at
 

@@ -8,15 +8,11 @@ from importlib import import_module
 from json import JSONDecodeError
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from urllib.parse import quote
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import bind_environment_config
-from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import archive_runtime, delivery_digest, parameter_contract_digest
-from packages.contracts.p1.delivery_records import EnvironmentBinding, EnvironmentConfigRevision, EnvironmentState
+from modules.delivery.node_runtime import runtime_recipe
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 
 from . import archives
@@ -124,26 +120,6 @@ class _LocalBackend(Backend):
         return {"status": "succeeded", "archives": facts}
 
 
-def _recipe(operation_id, build, configuration, group):
-    artifacts = tuple(sorted(build.content.artifacts, key=lambda item: item.role))
-    runtime = archive_runtime(artifacts)
-    normalized = bind_environment_config(runtime, configuration)
-    runner = group.request.resources.identity.executor_instance_id
-    binding = EnvironmentBinding(binding_id=operation_id, project_id=build.record.project_id,
-        environment_id=operation_id, target_id=runner, installation_id=operation_id, namespace="ch-" + operation_id)
-    config = EnvironmentConfigRevision(binding_id=operation_id, revision=1, configuration=configuration,
-        parameter_contract_digest=parameter_contract_digest(runtime), resources=group.request.resources.hard_limits)
-    # 复用实际部署的五步输入。验证尚未创建 Release，也没有远端部署计划或审批。
-    manifest = SimpleNamespace(artifacts=artifacts, definition=build.record.fixed_inputs.definition)
-    plan = SimpleNamespace(binding=binding, normalized_spec=normalized, configuration=config,
-        expected_state=EnvironmentState(environment_revision=0), docker_identity_kind="oci_manifest",
-        release_id=runtime.release_id)
-    plan.steps, plan.step_inputs = plan_steps(manifest, binding, config, normalized, plan.expected_state, plan)
-    digest = delivery_digest({"operation_id": operation_id, "build_input_digest": build.record.build_input_digest,
-        "configuration": delivery_digest(config), "steps": plan.step_inputs})
-    return SimpleNamespace(operation_id=operation_id, manifest=manifest, plan=plan, plan_digest=digest)
-
-
 def _migrate(backend, deployment, step):
     try:
         result = backend.execute(deployment, step, 1)
@@ -224,7 +200,7 @@ def _cleanup(docker, deployment):
 
 
 def run(resources, storage, group, operation_id, build, configuration, progress):
-    deployment = _recipe(operation_id, build, configuration, group)
+    deployment = runtime_recipe(operation_id, build, configuration, group.request.resources)
     budget = _RunnerBudget(resources, group, storage)
     with (group.context(), ArtifactStore(storage.archive_root / "artifacts") as store,
           TemporaryDirectory(prefix="release-" + operation_id + "-", dir=storage.workspace_root) as work):

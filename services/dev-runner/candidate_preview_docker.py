@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from modules.platform_paths import runtime_gid, runtime_uid
 from packages.contracts.p1.development_environment import DATA_REVISION
 from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
 
@@ -27,6 +28,7 @@ TMPFS = {"postgres": {"/tmp": 16 * 1024**2, "/var/run/postgresql": 4 * 1024**2},
          "backend": {"/tmp": 16 * 1024**2},
          "frontend": {"/tmp": 8 * 1024**2, "/var/cache/nginx": 16 * 1024**2, "/var/run": 1024**2}}
 ROLES = ("postgres", "migration", "backend", "frontend")
+POSTGRES_USER = f"{runtime_uid()}:{runtime_gid()}"
 
 
 class CandidatePreviewDocker:
@@ -96,7 +98,7 @@ class CandidatePreviewDocker:
                 "Tmpfs": {path: f"rw,nosuid,nodev,noexec,size={size},uid=1000,gid=1000,mode=1777"
                           for path, size in TMPFS[actual_role].items()}}
         config = {"Image": self.artifacts[actual_role].manifest_digest,
-                  "User": "1000:1000" if role == "postgres" else "0:0",
+                  "User": POSTGRES_USER if role == "postgres" else "0:0",
                   "Labels": self.labels | {"cloudhelm.role": role}, "HostConfig": host,
                   "NetworkingConfig": {"EndpointsConfig": {self.network_id: endpoint(self.network_id, role)}}}
         if role == "postgres":
@@ -190,7 +192,7 @@ class CandidatePreviewDocker:
         if (not state["Running"] or state["Pid"] <= 0 or state.get("Paused") or state.get("Restarting")
                 or value["Image"] not in {self.artifacts[role].manifest_digest, self.artifacts[role].config_digest}
                 or value["Config"]["Image"] != self.artifacts[role].manifest_digest
-                or value["Config"]["User"] != ("1000:1000" if role == "postgres" else "0:0")
+                or value["Config"]["User"] != (POSTGRES_USER if role == "postgres" else "0:0")
                 or host["CgroupParent"] != self.group.unit or host["Memory"] != memory
                 or host["MemorySwap"] != memory or host["CpuPeriod"] != 100000 or host["CpuQuota"] != cpu
                 or host["PidsLimit"] != pids or host.get("Privileged") or not host["ReadonlyRootfs"]

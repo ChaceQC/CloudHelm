@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -23,6 +24,15 @@ from scripts.stack_runtime_io import write_private_file
 containers = import_module("services.remote-agent.containers")
 
 
+class TrialDocker(local._RunnerDocker):
+    def api(self, method, path, payload=None, **options):
+        if method == "POST" and path == "/networks/create" and os.environ.get("P4_NODE_SUBNET"):
+            # 只为本次安装创建项目内部网桥，不更改宿主 Docker 的地址池和其他网络。
+            assert payload["Internal"] and payload["Labels"]["cloudhelm.installation"] == self.group.binding
+            payload["IPAM"] = {"Driver": "default", "Config": [{"Subnet": os.environ["P4_NODE_SUBNET"]}]}
+        return super().api(method, path, payload, **options)
+
+
 def report(status, **fields):
     print(json.dumps({"at": datetime.now(UTC).isoformat(), "status": status, **fields}), flush=True)
 
@@ -41,8 +51,10 @@ def serve(root, binding, docker):
     target = target.model_copy(update={"executor_instance": "remote-" + uuid4().hex})
     directory = root / "state"
     initialize = not directory.exists()
+    port = int(os.environ.get("P4_NODE_PORT", "58089"))
     with (closing(ledger.Ledger(directory, target.installation_id, initialize=initialize)) as book,
-          closing(TrialChannel("https://127.0.0.1:58089", root / "credential", verify=str(root / "ca.crt"))) as remote):
+          closing(TrialChannel(f"https://127.0.0.1:{port}", root / "credential", verify=str(root / "ca.crt"))) as remote):
+        remote.client.headers["Connection"] = "close"
         backend = TargetBackend(book, docker, LocalResources(root, docker, binding), remote)
         # 首次启动沿用本机演练生成的两份随机凭据，重启时必须取回同一份。
         secrets = directory / "application.json"
@@ -120,7 +132,7 @@ def main():
     binding = EnvironmentBinding.model_validate_json((root / "binding.json").read_bytes())
     group = SimpleNamespace(unit="p4" + binding.installation_id + ".slice",
         socket="/var/run/docker.sock", binding=binding.installation_id)
-    docker = local._RunnerDocker(root / "docker", group)
+    docker = TrialDocker(root / "docker", group)
     if mode == "serve":
         return serve(root, binding, docker)
     if mode == "idle":

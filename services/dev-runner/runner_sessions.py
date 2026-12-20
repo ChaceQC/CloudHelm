@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at, read_regular
-from packages.contracts.p1.build_records import BuildExecutionObservation
+from packages.contracts.p1.build_records import BuildExecutionObservation, build_artifact_record
 from packages.contracts.p1.resource_protocol import canonical_digest, match_runner
 from packages.contracts.p1.runner_channel import (
     RunnerBinding, RunnerBuildAcceptance, RunnerBuildInspection, RunnerBuildRef, RunnerBuildSubmission,
@@ -103,6 +103,7 @@ class BuildSession:
         self.refused = self.failure = self.source = None
         self.attempts = 0
         self._acknowledged, self._posted, self._registered, self._uploaded = False, None, None, set()
+        self._node_artifacts = {} if submission.artifact_destination == "node" else None
 
     def build_reference(self) -> RunnerBuildRef:
         return RunnerBuildRef(**self.reference)
@@ -114,7 +115,8 @@ class BuildSession:
 
     def original(self, storage):
         """The original attempt's journal for inspection; it never starts anything."""
-        return closing(ControlledBuildRunner(storage, self.record, storage.observe))
+        return closing(ControlledBuildRunner(storage, self.record, storage.observe,
+                                             node_artifacts=self._node_artifacts))
 
     def _directory(self, storage):
         return storage.archive_root / CHANNEL / self.record.command_id
@@ -149,7 +151,7 @@ class BuildSession:
         with self.group().context(), self.original(storage) as runner:
             if runner.exists():
                 self._posted = None
-                self._post(storage, runner.inspect())
+                self._post(storage, runner, runner.inspect())
         self.close(storage)
 
     def startable(self, storage) -> bool:
@@ -211,8 +213,8 @@ class BuildSession:
                 intent = read_attempt_intent(runner.root.fd)
                 send(lambda: host.report_receipt(inspection.resource_receipt))
                 send(lambda: self._acknowledge(intent))
-                if send(lambda: self._upload(runner, inspection.observation)):
-                    send(lambda: self._post(storage, inspection))
+                if self._node_artifacts is not None or send(lambda: self._upload(runner, inspection.observation)):
+                    send(lambda: self._post(storage, runner, inspection))
         if errors:
             raise errors[0]
 
@@ -239,12 +241,16 @@ class BuildSession:
                     hub.upload_artifact(binding, operation_id, artifact.storage_id, archive)
             self._uploaded.add(artifact.storage_id)
 
-    def _post(self, storage, inspection) -> None:
+    def _post(self, storage, runner, inspection) -> None:
+        observation = inspection.observation
+        node_artifacts = ()
+        if self._node_artifacts is not None and observation is not None and len(observation.artifacts) == 3:
+            node_artifacts = tuple(build_artifact_record(item.role, runner.query_retained(item.storage_id))
+                                   for item in observation.artifacts)
         value = RunnerBuildInspection(
             **self.reference, accepted_at=inspection.accepted_at, stop_requested_at=inspection.stop_requested_at,
-            observation=inspection.observation, predecessor=inspection.predecessor,
-            resource_receipt=inspection.resource_receipt)
-        observation = value.observation
+            observation=observation, predecessor=inspection.predecessor,
+            resource_receipt=inspection.resource_receipt, node_artifacts=node_artifacts)
         if value == self._posted and (observation is None or observation == self._registered):
             return
         status = self.host.hub.inspection(value)

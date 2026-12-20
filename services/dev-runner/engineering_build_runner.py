@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from modules.artifacts.content_store import ArtifactStore
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
 from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p1.build_artifacts import ArtifactContent
 from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
 from packages.contracts.p1.workspace_git import content_digest
 
@@ -66,8 +67,10 @@ class ControlledBuildRunner:
     journal never causes a second builder or source export to be launched.
     """
 
-    def __init__(self, storage, record: BuildRunRecord, gate):
+    def __init__(self, storage, record: BuildRunRecord, gate, *,
+                 node_artifacts: dict[str, ArtifactContent] | None = None):
         self.storage, self.record, self._gate = storage, record, gate
+        self._node_artifacts = node_artifacts
         self.directory = storage.archive_root / "build-operations" / record.command_id
         self.root = None
         self._store = None
@@ -88,6 +91,14 @@ class ControlledBuildRunner:
         if self._store is None:
             self._store = ArtifactStore(self.storage.archive_root / "artifacts")
         return self._store
+
+    def query_retained(self, storage_id: str) -> ArtifactContent:
+        """Reuse verified content only while polling the same node-local hand-off."""
+        if self._node_artifacts is None:
+            return self.store.query(storage_id)
+        if storage_id not in self._node_artifacts:
+            self._node_artifacts[storage_id] = self.store.query(storage_id)
+        return self._node_artifacts[storage_id]
 
     def _read(self, name):
         return json.loads(read_regular(self.root.fd, name, 1024**2))
@@ -293,7 +304,7 @@ class ControlledBuildRunner:
         unknown, final = read_observations(self.root.fd, intent)
         if final is not None:
             for artifact in final.artifacts:
-                retained = self.store.query(artifact.storage_id)
+                retained = self.query_retained(artifact.storage_id)
                 if retained.manifest.digest != artifact.manifest_digest or retained.config.digest != artifact.config_digest:
                     raise ProbeFailure("engineering_build_retained_artifact_mismatch")
             return final, unknown

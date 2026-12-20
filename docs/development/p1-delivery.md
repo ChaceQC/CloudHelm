@@ -10,6 +10,8 @@
 
 `reference-notes-archive-linux-amd64-r1` 是内置交付配方，直接用现有构建产出的三个归档文件，沿用原 `BuildDefinition`、工具链、Compose/Descriptor、迁移脚本和配置 schema。远端认证通道、目标账本、逐步骤许可和适配器见 [Remote Agent 说明](p1-remote-agent.md)。常规步骤用在线许可和 Linux 单调时钟，不要求硬件时钟证明。
 
+远端交付按[独立 Runner 说明](p1-independent-runner.md)配置目标机构建。Release 带有 `node_runner_id` 时，审批前检查显示原构建节点和已登记的归档大小。Hub 不读取节点文件。获批后 Remote Agent 核对同机归档和实际加载的镜像。若原镜像丢失，先按[备份说明](p4-backup.md)找回同一摘要的副本。新构建需要重新验收并创建新的 Release。
+
 ## 2. Release 的前提
 
 调用 `POST /api/projects/{project_id}/releases` 需 `project.manage` 权限和 `Idempotency-Key`，请求字段如下：

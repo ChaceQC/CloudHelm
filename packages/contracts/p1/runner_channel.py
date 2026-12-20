@@ -14,7 +14,7 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceAllocation
 from packages.contracts.p1.build_artifacts import ArtifactStorageId
-from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
+from packages.contracts.p1.build_records import BuildArtifactRecord, BuildExecutionObservation, BuildRunRecord
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, ExecutorReceipt, PoolRegistration, ReserveResourcesRequest, RunnerRegistration,
 )
@@ -45,6 +45,8 @@ class RunnerBuildSubmission(Contract):
 
     protocol_revision: Literal[PROTOCOL] = PROTOCOL
     record: BuildRunRecord
+    # 缺少此字段的原交接已约定回传。新任务由 Worker 在首次派发时选择。
+    artifact_destination: Literal["hub", "node"] = "hub"
     resources: ReserveResourcesRequest
     storage_owner: ReserveResourcesRequest
 
@@ -116,6 +118,7 @@ class RunnerBuildInspection(RunnerBuildRef):
     observation: BuildExecutionObservation | None = None
     predecessor: BuildExecutionObservation | None = None
     resource_receipt: ExecutorReceipt | None = None
+    node_artifacts: tuple[BuildArtifactRecord, ...] = Field(default=(), max_length=3)
 
     @model_validator(mode="after")
     def check_observations(self) -> Self:
@@ -132,6 +135,10 @@ class RunnerBuildInspection(RunnerBuildRef):
             raise ValueError("runner_inspection_binding_mismatch")
         if self.predecessor is not None and self.observation is None:
             raise ValueError("runner_inspection_binding_mismatch")
+        if self.node_artifacts and (
+                self.observation is None or not self.observation.matches_artifacts(self.node_artifacts)
+                or any(item.content_ref.revision != "p1-artifact-content-r1" for item in self.node_artifacts)):
+            raise ValueError("runner_artifact_identity_mismatch")
         return self
 
 

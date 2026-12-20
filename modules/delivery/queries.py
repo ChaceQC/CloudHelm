@@ -178,23 +178,9 @@ def build_view(connection, record: BuildRunRecord) -> BuildView:
         elif receipt.closure == "ended_reconciled":
             if receipt.exit_code != 0:
                 state = "failed"
-            elif content is not None and _loaded_content_matches(content, receipt):
+            elif content is not None and receipt.matches_artifacts(content.artifacts):
                 state = "succeeded"
     return BuildView(record=record, state=state, content_verified=content is not None, content=content, execution=execution)
-
-
-def _loaded_content_matches(content, execution):
-    loaded = {item.role: item for item in execution.artifacts}
-    if set(loaded) != {item.role for item in content.artifacts}:
-        return False
-    for item in content.artifacts:
-        actual = loaded[item.role]
-        expected_id = item.manifest_digest if actual.docker_identity_kind == "oci_manifest" else item.config_digest
-        if (actual.storage_id != item.storage_id or actual.manifest_digest != item.manifest_digest
-                or actual.config_digest != item.config_digest or actual.platform != item.platform
-                or actual.loaded_image_id != expected_id):
-            return False
-    return True
 
 
 def pending_build_operations(connection, task_id: str) -> tuple[OperationClosureFact, ...]:

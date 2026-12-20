@@ -221,6 +221,11 @@ class Backend:
         if intent is None or (intent if isinstance(intent, str) else intent["digest"]) != step.input_digest:
             return {"status": "unknown"}
         if step.kind == "database_migrate":
+            # 网络或卷创建失败时数据库可能还不存在，此时启动查询容器也无法核对原操作。
+            postgres = "/" + deployment.plan.binding.namespace + "-postgres"
+            if not any(postgres in item["Names"] and item["State"] == "running"
+                       for item in containers.inventory(self.docker, deployment)):
+                return {"status": "unknown"}
             outcome = self._migration_process(deployment, step, query_only=True)
         elif step.step_id in {"runtime_input_check", "service_update", "health_verify"}:
             outcome = step_receipts.query_completed(self.directory / deployment.operation_id,
@@ -259,24 +264,26 @@ class Backend:
             return step_receipts.SERVICE_FAILURE
         return {"status": "unknown"}
 
-    def _artifacts(self, deployment, step):
-        work_deadline = time.monotonic() + step.max_runtime_seconds
-        directory = self.directory / deployment.operation_id
+    def previous_completion(self, deployment):
         binding = deployment.plan.binding
         row = self.ledger.db.execute(
             "SELECT id, digest, payload FROM operations WHERE binding=? AND status='succeeded' AND id!=? "
             "ORDER BY rowid DESC LIMIT 1", (binding.binding_id, deployment.operation_id)).fetchone()
-        previous_completion = None
         if row is not None:
             try:
                 previous = RemotePlan.model_validate_json(row["payload"])
                 if (previous.operation_id == row["id"] and previous.plan_digest == row["digest"]
                         and previous.plan.binding == binding):
-                    previous_completion = archive_receipts.completion_record(previous)
+                    return archive_receipts.completion_record(previous)
             except (ValidationError, RemoteError):
                 pass
+        return None
+
+    def _artifacts(self, deployment, step):
+        work_deadline = time.monotonic() + step.max_runtime_seconds
+        directory = self.directory / deployment.operation_id
         facts = archives.prepare_bounded(self.channel, self.docker, deployment, directory,
-            resources=self.resources, work_deadline=work_deadline, previous_completion=previous_completion)
+            resources=self.resources, work_deadline=work_deadline, previous_completion=self.previous_completion(deployment))
         return {"status": "succeeded", "archives": facts}
 
     def _check_database_inputs(self, deployment):

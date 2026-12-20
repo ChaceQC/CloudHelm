@@ -98,6 +98,13 @@ def verify_build_observation(
     return _VerifiedBuildObservation(receipt, _EXECUTION_PROOF)
 
 
+def verify_node_content(record: BuildRunRecord, producer) -> _VerifiedBuildContent:
+    """从原派发的认证通道读取节点复核的制品记录，不能把普通构建请求当作来源。"""
+    artifacts = producer.read_node_artifacts(record.operation_id)
+    return _VerifiedBuildContent(record.operation_id, record.build_input_digest,
+                                 tuple(sorted(artifacts, key=lambda item: item.role)), datetime.now(UTC), _CONTENT_PROOF)
+
+
 def _archive_access(uow, operation_id, actor):
     require_transaction(uow.connection)
     row, record = read_build_intent(uow.connection, operation_id)

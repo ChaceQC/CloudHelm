@@ -79,7 +79,7 @@ def review(task, current, ids, view, previous):
     print("来源", [(s.key, s.candidate_commit) for s in pending.composition.sources])
     approval = ReviewMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
         verification_report_id=report.report_id, conclusion="approved",
-        reason=f"P4 本机自动演练。已对照前一版逐文件检查“{version.title}”，队首正式验收 {len(report.passed_check_ids)} 项均通过。")
+        reason=f"P4 受托演练。已对照前一版逐文件检查“{version.title}”，队首正式验收 {len(report.passed_check_ids)} 项均通过。")
     reviewed = queue.review(actor, entry_id, approval, idempotency_key="p4-delegated-review")
     assert reviewed.integrated_commit == commit
     advance = AdvanceMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
@@ -188,6 +188,10 @@ def execute(db, registration, conn, *, integrate):
         with project(db, registry, client) as tasks:
             try:
                 prepared = [develop_candidates(task, task.version) for task in tasks]
+                if os.environ.get("P4_NODE_TOOLS"):
+                    from scripts.p4_node_release import run
+                    start_worker(tasks[0], system, client, db.baseline.installation_id)
+                    return run(db, tasks, prepared)
                 warm_images(tasks[0], registry, conn)
 
                 def start():

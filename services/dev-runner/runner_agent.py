@@ -18,6 +18,7 @@ from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, STORAGE
 from .engineering_registry import EngineeringRegistration, EngineeringRegistry
 from .resource_host import HostConfiguration
 from .runner_build import run_session
+from .runner_checks import run_check
 from .runner_host_channel import HostChannel
 from .runner_hub_channel import CHANNEL_ERROR_ACTIONS, HubChannel, RunnerHubError
 from .runner_sessions import BuildSession, RunnerHost, check_submission, discover, failure_code
@@ -41,14 +42,16 @@ def compose(configuration: AgentConfiguration):
         raise ValueError("runner_registration_unsupported")
     hub = HubChannel(configuration.hub_url, configuration.token_file, verify=configuration.ca_file or True)
     registry = EngineeringRegistry(EngineeringRegistration(storage=process[0].storage))
-    host = RunnerHost(hub, registry, process[0], backing[0], HostChannel(process[0]), HostChannel(backing[0]))
+    channel = HostChannel(process[0], network_gate=lambda reservation_id: hub.check_gate(host.binding(), reservation_id))
+    host = RunnerHost(hub, registry, process[0], backing[0], channel, HostChannel(backing[0]))
     return Agent(host, entries)
 
 
 class Agent:
     def __init__(self, host: RunnerHost, entries):
         self.host, self.entries = host, tuple(entries)
-        self.sessions, self.refused, self.enrolled, self._build = None, {}, False, None
+        self.sessions, self.refused, self.enrolled = None, {}, False
+        self._build, self._check = None, None
 
     def enroll(self) -> None:
         """The Hub's registrations must equal the local ones before any hand-off is taken."""
@@ -61,9 +64,13 @@ class Agent:
     def building(self) -> bool:
         return self._build is not None and self._build.is_alive()
 
-    def wait_build(self) -> None:
-        if self._build is not None:
-            self._build.join()
+    def checking(self) -> bool:
+        return self._check is not None and self._check.is_alive()
+
+    def wait_job(self) -> None:
+        for worker in (self._build, self._check):
+            if worker is not None:
+                worker.join()
 
     def _offer(self, storage, submission) -> None:
         operation_id = submission.record.operation_id
@@ -79,8 +86,8 @@ class Agent:
         self.sessions[operation_id] = session
 
     def _start_next(self, storage) -> None:
-        """At most one build thread; the hand-off tried longest ago goes first, so none is starved."""
-        if self.building():
+        """先启动最久没有尝试的构建，空闲时再领取一轮验收。"""
+        if self.building() or self.checking():
             return
         waiting = [session for session in self.sessions.values() if session.startable(storage)]
         if waiting:
@@ -89,9 +96,13 @@ class Agent:
             self._build = threading.Thread(target=run_session, args=(session,), daemon=True,
                                            name="cloudhelm-runner-build")
             self._build.start()
+        elif (job := self.host.hub.next_check(self.host.binding())) is not None:
+            self._check = threading.Thread(target=run_check, args=(self.host, job), daemon=True,
+                                           name="cloudhelm-runner-check")
+            self._check.start()
 
     def run_once(self, *, start=True) -> dict:
-        """One round: enrollment, poll, stops, reports from the journal, then at most one new build."""
+        """每轮先登记、轮询、处理停止请求和补报，再启动至多一个构建或验收任务。"""
         if not self.enrolled:
             self.enroll()
         hub, issue = self.host.hub, None
@@ -122,7 +133,8 @@ class Agent:
                     issue = issue or (operation_id, error)
             if start:
                 self._start_next(storage)
-        status = {"status": "polling", "sessions": len(self.sessions), "building": self.building()}
+        status = {"status": "polling", "sessions": len(self.sessions),
+                  "building": self.building(), "checking": self.checking()}
         if issue is None:
             # A refused hand-off or a build thread's last failure is shown until it is resolved.
             issue = next(iter(self.refused.items()), None) or next(
@@ -167,8 +179,8 @@ def main() -> None:
         previous = None
         while True:
             result = agent.step()
-            if arguments.once and agent.building():
-                agent.wait_build()
+            if arguments.once and (agent.building() or agent.checking()):
+                agent.wait_job()
                 result = agent.step(start=False)
             line = json.dumps(result, sort_keys=True)
             if line != previous:

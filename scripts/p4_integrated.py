@@ -53,9 +53,9 @@ receipts = import_module("services.remote-agent.archive_receipts")
 
 
 @contextmanager
-def https(root, worker, store):
+def serve_https(root, app):
+    root.mkdir(mode=0o700, exist_ok=True)
     files = ensure_remote_tls(SimpleNamespace(tls_dir=root, remote_tls_san_hosts=(), instance_name="p4"))
-    app = create_app(RemoteApplication(worker.control, artifact_store=store))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -67,12 +67,20 @@ def https(root, worker, store):
             while not server.started and thread.is_alive():
                 time.sleep(0.05)
             assert server.started
-            with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=str(port), CLOUDHELM_REMOTE_CA_FILE=files["ca_cert"],
-                            CLOUDHELM_REMOTE_ARTIFACT_ROOT=os.readlink(f"/proc/self/fd/{store._root.fd}")):
-                yield f"https://127.0.0.1:{port}", files["ca_cert"]
+            yield f"https://127.0.0.1:{port}", files["ca_cert"]
         finally:
             server.should_exit = True
             thread.join()
+
+
+@contextmanager
+def https(root, worker, store):
+    app = create_app(RemoteApplication(worker.control, artifact_store=store))
+    with serve_https(root, app) as address:
+        with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
+                        CLOUDHELM_REMOTE_CA_FILE=address[1],
+                        CLOUDHELM_REMOTE_ARTIFACT_ROOT=os.readlink(f"/proc/self/fd/{store._root.fd}")):
+            yield address
 
 
 class TargetBackend(local._LocalBackend):
@@ -88,6 +96,8 @@ class TargetBackend(local._LocalBackend):
         directory = ledger.private_directory(self.directory / deployment.operation_id)
         facts = local.archives.prepare(self.channel, self.docker, deployment, directory,
             check_resources=lambda: self.resources.verify(deployment.plan.configuration.resources),
+            node_root=os.environ.get("CLOUDHELM_NODE_ARTIFACT_ROOT"),
+            previous_completion=self.previous_completion(deployment),
             work_deadline=time.monotonic() + step.max_runtime_seconds)
         receipts.record_completed(deployment, directory, facts)
         return {"status": "succeeded", "archives": facts}

@@ -3475,6 +3475,19 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Variant Digest"
           },
+          "node_runner_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Runner Id"
+          },
           "artifacts": {
             "items": {
               "$ref": "#/components/schemas/BuildArtifactRecord"

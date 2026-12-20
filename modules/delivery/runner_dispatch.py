@@ -28,6 +28,21 @@ def dispatch_submission(row) -> RunnerBuildSubmission:
     return RunnerBuildSubmission.model_validate(row["submission_json"])
 
 
+def node_executor(connection, build):
+    """构建关闭以后也用原派发的制品去向，不能按当前 Worker 配置改选。"""
+    row = read_dispatch(connection, build.record.operation_id)
+    if row is None:
+        return None
+    submission = dispatch_submission(row)
+    executor = submission.resources.resources.identity
+    observation = build.execution.observation if build.execution else None
+    if (submission.record != build.record or row["executor_instance_id"] != executor.executor_instance_id
+            or observation is None or observation.executor_instance_id != executor.executor_instance_id
+            or observation.executor_generation != executor.resource_generation):
+        raise BuildBoundaryError("runner_dispatch_identity_conflict")
+    return executor if submission.artifact_destination == "node" else None
+
+
 def offer_dispatch(connection, submission: RunnerBuildSubmission):
     """Persist the hand-off once; the same Operation with other content is refused."""
     require_transaction(connection)
@@ -108,7 +123,16 @@ def latest_inspection(connection, operation_id) -> RunnerBuildInspection | None:
 
 def append_inspection(connection, inspection: RunnerBuildInspection) -> bool:
     """Append a changed read-back of the original attempt; an equal one is not repeated."""
-    row, _ = _bound(connection, inspection)
+    row, submission = _bound(connection, inspection)
+    observation = inspection.observation
+    needs_node_records = (submission.artifact_destination == "node" and observation is not None
+                          and len(observation.artifacts) == 3)
+    if bool(inspection.node_artifacts) != needs_node_records:
+        raise BuildBoundaryError("runner_artifact_rejected")
+    if inspection.node_artifacts:
+        acceptance = read_acceptance(row)
+        if acceptance is None or acceptance.accepted_at is None or acceptance.accepted_at != inspection.accepted_at:
+            raise BuildBoundaryError("runner_dispatch_identity_conflict")
     if latest_inspection(connection, inspection.operation_id) == inspection:
         return False
     count = connection.scalar(select(func.count()).select_from(inspections).where(

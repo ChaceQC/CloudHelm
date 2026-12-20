@@ -1,0 +1,159 @@
+"""Worker 在原构建节点上逐步执行候选验收或发布前验证。"""
+
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from time import sleep
+
+from sqlalchemy import insert, select
+
+from database.uow import UnitOfWork
+from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.guards import read_task
+from modules.delivery.runner_dispatch import dispatch_submission, node_executor, read_dispatch
+from modules.execution.application import read_reservation
+from modules.execution.commands import reserve_in_uow
+from modules.execution.tables import resource_runners, runner_check_steps as steps
+from modules.identity.actors import actor_for_command
+from packages.contracts.p1.resource_protocol import ExecutorReceipt, RunnerRegistration
+from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES, RunnerBinding
+from packages.contracts.p1.runner_checks import (
+    NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeCheckStep, NodeClosed, NodeFailure, NodeRuntime,
+)
+
+
+def node_runner(connection, build) -> RunnerRegistration | None:
+    executor = node_executor(connection, build)
+    if executor is None:
+        return None
+    registration = connection.scalar(select(resource_runners.c.registration_json).where(
+        resource_runners.c.executor_instance_id == executor.executor_instance_id))
+    process = RunnerRegistration.model_validate(registration)
+    if (process.resource_generation != executor.resource_generation
+            or process.hub_incarnation != executor.hub_incarnation
+            or process.host_resource_pool_id != executor.host_resource_pool_id
+            or process.recipe_digest != executor.resource_group_digest):
+        raise TaskBoundaryError("runner_executor_stale")
+    return process
+
+
+def stop_receipt(row):
+    if row["allocation_json"]["state"] != "released" or not row["receipt_json"]:
+        raise TaskBoundaryError("runner_check_stop_unconfirmed")
+    receipt = ExecutorReceipt.model_validate(row["receipt_json"])
+    if receipt.state == "closed_unstarted":
+        raise TaskBoundaryError("runner_check_start_rejected")
+    if (receipt.state != "stopped" or not receipt.disk_reclaimed or receipt.disk_remaining_bytes != 0
+            or not all(receipt.evidence.get(key) is True for key in
+                       ("process_group_removed", "runtime_tmpfs_reclaimed", "backing_owner_retained"))):
+        raise TaskBoundaryError("runner_check_stop_unconfirmed")
+    return receipt
+
+
+def recover_node_check(resources, run, progress):
+    """Worker 中断后只向原节点请求清理。没有派发过第一步就没有节点预留。"""
+    application = resources.application
+    with UnitOfWork(application.control_engine) as uow:
+        dispatch = read_dispatch(uow.connection, run.build_operation_id)
+        if dispatch is None or dispatch_submission(dispatch).artifact_destination != "node":
+            return False
+        data = uow.connection.scalar(select(steps.c.job_json).where(
+            steps.c.run_id == run.command_id, steps.c.step_key.in_(("open", "runtime"))))
+        if data is None:
+            return True
+    first = NodeCheckJob.model_validate(data)
+    reservation = first.step.reservation_id
+    progress("cleanup")
+    while True:
+        with UnitOfWork(application.engine) as uow:
+            # 先查待办，再查停止记录。节点回报终态之前必须先交回停止记录。
+            needs_close = first.step.action == "open" and not uow.connection.scalar(select(steps.c.step_key).where(
+                steps.c.reservation_id == reservation, steps.c.report_json.is_(None)))
+            row = read_reservation(uow, reservation)
+            if row["allocation_json"]["state"] == "released":
+                stop_receipt(row)
+                return True
+            if needs_close:
+                close = NodeCheckJob(step=first.step.model_copy(update={"action": "close"}))
+                uow.connection.execute(insert(steps).values(reservation_id=reservation,
+                    run_id=run.command_id, step_key="close", job_json=close.model_dump(mode="json")))
+        if datetime.now(UTC) >= first.resources.expires_at_utc:
+            raise TaskBoundaryError("runner_check_stop_unconfirmed")
+        sleep(1)
+
+
+class NodeChecks:
+    def __init__(self, resources, process, build, run_id, *, task_id, command_id,
+                 candidate=None, asset_digest=None, configuration=None):
+        engineering = import_module("services.hub-worker.engineering_resources")
+        key = ("candidate-verification-" if candidate else "release-validation:") + run_id
+        reservation = engineering._reservation_id(key, process.storage)
+        self.application = resources.application
+        self.task_id, self.command_id = task_id, command_id
+        self.receipt = None
+        self.failed = False
+        with UnitOfWork(self.application.control_engine) as uow:
+            task = read_task(uow.connection, task_id)
+            owner = read_reservation(uow, process.storage_owner_reservation_id)
+            if owner["allocation_json"]["state"] not in {"active", "releasing"}:
+                raise TaskBoundaryError("engineering_backing_ownership_unconfirmed")
+        deadline = datetime.now(UTC) + timedelta(hours=2 if candidate else 1)
+        envelope = import_module("services.dev-runner.resource_development").ENVELOPE
+        self.request = resources.reservation_request(process, reservation, task, reservation, envelope,
+            deadline, ("engineering-storage-" + process.storage.storage_id,))
+        self.first = NodeCheckJob(resources=self.request, build=build, candidate=candidate,
+            step=NodeCheckStep(binding=RunnerBinding(executor_instance_id=process.executor_instance_id,
+                resource_generation=process.resource_generation), run_id=run_id, reservation_id=reservation,
+                build_operation_id=build.record.operation_id, build_input_digest=build.record.build_input_digest,
+                action="open" if candidate else "runtime", candidate_id=candidate.candidate_id if candidate else None,
+                asset_digest=asset_digest, configuration=configuration))
+
+    def _offer(self, job):
+        step = job.step
+        with UnitOfWork(self.application.engine) as uow:
+            stored = uow.connection.scalar(select(steps.c.job_json).where(
+                steps.c.reservation_id == step.reservation_id, steps.c.step_key == step.key))
+            if stored is not None:
+                original = NodeCheckJob.model_validate(stored)
+                if job is self.first:
+                    # 重新构造同一轮时不能延长原预留，也不能用变更后的输入取回结果。
+                    request = self.request.model_copy(update={"expires_at_utc": original.resources.expires_at_utc})
+                    job = job.model_copy(update={"resources": request})
+                if job != original:
+                    raise TaskBoundaryError("runner_dispatch_identity_conflict")
+                if original.resources is not None:
+                    self.request, self.first = original.resources, original
+                return
+            if job is self.first:
+                if len(NodeCheckPoll(job=job).model_dump_json().encode("utf-8")) > MAX_MESSAGE_BYTES:
+                    raise TaskBoundaryError("runner_message_too_large")
+                actor = actor_for_command(uow, self.command_id)
+                reserve_in_uow(uow, actor, self.task_id, self.request, idempotency_key=step.reservation_id)
+            uow.connection.execute(insert(steps).values(reservation_id=step.reservation_id,
+                run_id=step.run_id, step_key=step.key, job_json=job.model_dump(mode="json")))
+
+    def send(self, action, phase=None):
+        # 出错时节点自行清理。仍待核对的步骤不能被后续关闭请求覆盖。
+        if self.failed and action == "close":
+            return
+        self.failed = True
+        job = self.first if action == self.first.step.action else NodeCheckJob(
+            step=self.first.step.model_copy(update={"action": action, "phase": phase}))
+        self._offer(job)
+        step = job.step
+        while True:
+            with UnitOfWork(self.application.control_engine) as uow:
+                data = uow.connection.scalar(select(steps.c.report_json).where(
+                    steps.c.reservation_id == step.reservation_id, steps.c.step_key == step.key))
+                if data:
+                    result = NodeCheckReport.model_validate(data).outcome
+                    if isinstance(result, (NodeClosed, NodeRuntime, NodeFailure)):
+                        self.receipt = stop_receipt(read_reservation(uow, step.reservation_id))
+                    if isinstance(result, NodeFailure):
+                        raise TaskBoundaryError(result.code)
+                    if isinstance(result, NodeClosed) and self.receipt.sequence != result.stop_sequence:
+                        raise TaskBoundaryError("runner_check_stop_unconfirmed")
+                    self.failed = False
+                    return result
+            if datetime.now(UTC) >= self.request.expires_at_utc:
+                raise TaskBoundaryError("runner_check_unconfirmed")
+            sleep(1)

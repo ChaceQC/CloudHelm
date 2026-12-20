@@ -1,9 +1,4 @@
-"""Root resource controller of an independent Runner host; it holds no database connection.
-
-The Hub's reservation arrives with the accept request. The current start gate is
-asked back over the same connection, under the ledger lock, and answered by the
-Runner daemon that alone talks to the Hub.
-"""
+"""独立 Runner 的资源控制器。启动和网络授权时，在账本锁内通过原连接请守护进程向 Hub 核实权限。"""
 
 import json
 import os
@@ -12,29 +7,29 @@ import stat
 import struct
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid
-from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.resource_contracts import ResourceRequest
-from packages.contracts.p1.resource_protocol import Backend
+from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, Backend
 
-from .resource_channel import MAX_MESSAGE, SOCKET
-from .resource_host import _host_lock, local_runners
+from .resource_channel import MAX_MESSAGE
+from .resource_host import HostRequest, _host_lock, local_runners
 from .resource_recovery import reconcile_host
 
 GATE_REQUEST = b'{"status":"gate"}\n'
 
 
-class IndependentRequest(Contract):
-    action: str = Field(pattern="^(accept|start|query|stop)$")
-    executor_id: Identifier
-    reservation_id: Identifier
+class IndependentRequest(HostRequest):
     request: ResourceRequest | None = None
     backend: Backend | None = None
 
     @model_validator(mode="after")
     def check_action(self) -> Self:
+        if self.action == "network" and self.network_id is None:
+            raise ValueError("resource_network_identity_required")
+        if self.action != "network" and self.network_id is not None:
+            raise ValueError("resource_network_identity_unexpected")
         carried = self.request is not None and self.backend is not None
         if self.action != "accept":
             if self.request is not None or self.backend is not None:
@@ -51,7 +46,7 @@ def _handle(runners, connection, stream):
     request = IndependentRequest.model_validate_json(raw)
     runner = runners[request.executor_id]
 
-    def current_start():
+    def check_gate():
         # Called under the ledger lock. Anything but an explicit open answer closes the gate.
         connection.sendall(GATE_REQUEST)
         answer = stream.readline(256)
@@ -61,7 +56,20 @@ def _handle(runners, connection, stream):
     if request.action == "accept":
         runner.accept(request.request, backend=request.backend)
     elif request.action == "start":
-        runner.start(request.reservation_id, current_start)
+        runner.start(request.reservation_id, check_gate)
+    elif request.action == "network":
+        from .resource_network import authorize
+
+        with runner.ledger.locked() as db:
+            resources, receipt = runner._read(db, request.reservation_id)
+            if receipt.state != "running":
+                raise ValueError("resource_network_requires_running_binding")
+            # 验收和发布前验证以预留 ID 作为操作 ID，普通构建使用独立的构建操作 ID。
+            if (runner.registration.backend != DEVELOPMENT_BACKEND or resources.hard_limits.preview_slots
+                    or resources.identity.operation_id != request.reservation_id):
+                raise ValueError("resource_network_scope_mismatch")
+            check_gate()
+            authorize(runner.boundary, resources, request.network_id)
     elif request.action == "stop":
         runner.stop(request.reservation_id)
     receipt = runner.query(request.reservation_id)

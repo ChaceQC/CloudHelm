@@ -25,6 +25,7 @@ from packages.contracts.p1.runner_channel import (
     RunnerEnrollment, RunnerGateResult, RunnerInspectionResult, RunnerPoll, RunnerPollResult, RunnerReceiptReport,
     RunnerReceiptResult, RunnerReservationRef,
 )
+from packages.contracts.p1.runner_checks import NodeCheckPoll, NodeCheckReport
 
 # The only diagnostics that leave the process, each with one fixed status.
 STATUS = {
@@ -201,6 +202,18 @@ def create_app(application=None):
     @app.post("/runner/v1/receipts", response_model=RunnerReceiptResult)
     def receipt(body: RunnerReceiptReport, authorization: str | None = Header(default=None)):
         return app.state.runner.receipt(token(authorization), body)
+
+    @app.post("/runner/v1/checks/poll", response_model=NodeCheckPoll)
+    def next_check(body: RunnerBinding, authorization: str | None = Header(default=None)):
+        return app.state.runner.next_check(token(authorization), body)
+
+    @app.post("/runner/v1/checks/gate", response_model=RunnerGateResult)
+    def check_gate(body: RunnerReservationRef, authorization: str | None = Header(default=None)):
+        return app.state.runner.check_gate(token(authorization), body)
+
+    @app.post("/runner/v1/checks/report", response_model=RunnerAcceptanceResult)
+    def check_report(body: NodeCheckReport, authorization: str | None = Header(default=None)):
+        return app.state.runner.check_report(token(authorization), body)
 
     @app.post("/runner/v1/builds/gate", response_model=RunnerGateResult)
     def build_gate(body: RunnerBuildRef, authorization: str | None = Header(default=None)):

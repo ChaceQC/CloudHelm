@@ -30,6 +30,7 @@ class ReleaseManifest(Contract):
     definition: BuildDefinition
     variant: Literal["reference-notes-archive-linux-amd64-r1"] = ARCHIVE_VARIANT
     variant_digest: Digest
+    node_runner_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     runtime: ComposeReleaseSpec
     build_observation_id: Identifier

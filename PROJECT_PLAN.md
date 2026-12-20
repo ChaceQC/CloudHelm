@@ -29,7 +29,7 @@
 
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
-后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。v4.8 已将[日常 Hub 备份和节点镜像](docs/development/p4-backup.md)分开。当前核对独立 Runner 的节点验收、同机部署及跨机传输量。生产应急保持关闭。
+后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、构建中断、单项目与账本异机取回和原生窗口受托操作。v4.8 已在[独立节点](docs/acceptance/p4/node-release.md)构建、验收、部署三版便签应用，并将[日常 Hub 备份和节点镜像](docs/development/p4-backup.md)分开。后续核对原节点不可用时的异机恢复，以及独立测试宿主重启后的资源接管。生产应急保持关闭。
 
 ### P3 多 Agent 协作
 
@@ -259,12 +259,10 @@ D03a、D03b 已交付。本机主线下一项为 **G01a**，由单 Agent 闭环�
 | 步骤 | 分工与涉及模块 | 完成标准 |
 |---|---|---|
 | D04a 接入独立 Runner 通道 | 接口定义负责 `runner/v1` 类型与 OpenAPI 定义。Hub 通道负责凭据、宿主池与版本号（generation）绑定、提交、当前资格和资源回执。Runner 宿主负责出站客户端、不持数据库凭据的本机资源控制器和常驻进程。 | Runner 用独立凭据主动连接，凭据只对登记的宿主池、执行器和 generation 有效，与 Remote Agent 凭据互不通用。原 Operation 只持久受理一次，锁定源码按清单摘要核对，启动前在线获取当前资格。同操作 ID 重投返回原回执，摘要、generation 不符或越池请求拒绝。 |
-| D04b 接结果交回和停止 | Worker 负责远端构建的预留、交接、等待和登记。通道负责观察、停止请求及归档上传，另接晚到结果的补登。 | 提交后可按原操作 ID 反查。物理终态和三份归档按原摘要进入 Hub 制品库后才登记成功。停止请求与实际停止证据分别记录，停止确认前配额不释放；断线后按原操作 ID 补报。 |
+| D04b 接结果交回和停止 | Worker 负责远端构建的预留、交接、等待和登记。通道接收观察结果和制品身份，处理停止请求及晚到的结果。 | 按原操作 ID 反查，核实停止记录和三份归档后登记结果。v4.8 默认在构建节点保留镜像，只有选择 `hub` 时才回传归档。停止确认前不释放配额，断线后按原操作 ID 补报。 |
 | D04c 验证独立主机重启 | 独立验收与基础设施负责人提供实际独立 Linux 主机、网络路径和安装授权。 | 完成一次实际独立构建。受理后重启执行端，能查回原尝试，冲突资源不重复入场，制品按原摘要取回。容量测试归 G02。 |
 
-D04a、D04b 在 WSL 用分开的进程、账本和存储完成了定向开发核对，实际独立主机的表现留给 D04c 验证；主机和授权未就绪时只阻塞 D04c。
-
-D04a、D04b 已于 2026-11-28 交付，业务迁移为 `0023_d04_runner_channel`，工作流应用版本和软件版本未变。下一项为 **D04c**，目前等待实际独立 Linux 主机、到 Hub 的 TLS 网络路径和安装授权（责任人：独立验收与基础设施负责人）。主机就绪后先补 TLS、`serve-independent` 入口和构建过程中重启三项，再跑独立构建。本机主线的 G01a 不受影响。[D04 定向记录](docs/acceptance/d04.md) · [独立 Runner 说明](docs/development/p1-independent-runner.md)
+D04a、D04b 已于 2026-11-28 在 WSL 完成定向检查，历史迁移为 `0023_d04_runner_channel`。2026-12-20 的 [P4 跨机演练](docs/acceptance/p4/node-release.md)已核对 TLS、`serve-independent` 和独立构建。**D04c** 还需在跨机编译期间重启 Runner，按原操作核对执行结果和资源。[D04 定向记录](docs/acceptance/d04.md) · [独立 Runner 说明](docs/development/p1-independent-runner.md)
 
 ### Agent 与跨端架构重构：G01 跑通新单 Agent 主链
 

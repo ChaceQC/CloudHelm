@@ -16,6 +16,7 @@ from .resource_limits import DockerScratchBoundary
 from .resource_storage import observe_backing
 
 RUNTIME_BYTES = 16 * 1024**2
+ENGINE_BIN = Path(os.environ.get("CLOUDHELM_ENGINE_BIN_DIR", "/usr/bin"))
 ENVELOPE = ResourceVector(memory_mib=4096, cpu_millicores=3000, pids=512,
                           disk_bytes=4 * 1024**3 + RUNTIME_BYTES, heavy_slots=1)
 PREVIEW_ENVELOPE = ResourceVector.model_validate(ENVELOPE.model_dump() | {"preview_slots": 1})
@@ -54,7 +55,8 @@ class DevelopmentBoundary(DockerScratchBoundary):
     def _start_service(self, name, request, argv):
         command(["/usr/bin/busctl", "--", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
-            name, "fail", "11", "Description", "s", self.binding(request),
+            name, "fail", "12", "Description", "s", self.binding(request),
+            "Environment", "as", "1", f"PATH={ENGINE_BIN}:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
             "Slice", "s", self._unit(request), "KillMode", "s", "control-group",
             "StandardOutput", "s", "null", "StandardError", "s", "null",
             "ExecStart", "a(sasb)", "1", argv[0], str(len(argv)), *argv, "false",
@@ -123,9 +125,9 @@ class DevelopmentBoundary(DockerScratchBoundary):
             raise ValueError("resource_existing_group_requires_reconciliation")
         runtime = runtime_directory(self.binding(request))
         runtime.mkdir(mode=0o750)
-        os.chown(runtime, 0, storage.UID)
+        os.chown(runtime, 0, storage.GID)
         command(["/usr/bin/mount", "-t", "tmpfs", "-o",
-                 f"size={RUNTIME_BYTES},mode=0750,uid=0,gid={storage.UID},nosuid,nodev", "tmpfs", str(runtime)])
+                 f"size={RUNTIME_BYTES},mode=0750,uid=0,gid={storage.GID},nosuid,nodev", "tmpfs", str(runtime)])
         data = self._data()
         data.mkdir(mode=0o700, exist_ok=True)
         state = data.lstat()
@@ -149,7 +151,7 @@ class DevelopmentBoundary(DockerScratchBoundary):
             os.close(descriptor)
         containerd_socket = runtime / "containerd.sock"
         self._start_service(self._containerd_service(request), request,
-            ["/usr/bin/containerd", "--config", str(containerd_config), "--root", str(data / "containerd"),
+            [str(ENGINE_BIN / "containerd"), "--config", str(containerd_config), "--root", str(data / "containerd"),
              "--state", str(runtime / "containerd"), "--address", str(containerd_socket), "--log-level", "error"])
         # containerd is capped from its first process and holds the parent
         # alive while the aggregate cap is installed, before Docker starts.
@@ -166,9 +168,9 @@ class DevelopmentBoundary(DockerScratchBoundary):
             time.sleep(0.05)
         else:
             raise ValueError("resource_development_containerd_start_unconfirmed")
-        argv = ["/usr/bin/dockerd", "--config-file=" + str(config), "--data-root=" + str(data),
+        argv = [str(ENGINE_BIN / "dockerd"), "--config-file=" + str(config), "--data-root=" + str(data),
                 "--exec-root=" + str(runtime / "exec"), "--pidfile=" + str(runtime / "daemon.pid"),
-                "--host=unix://" + str(self.socket(request)), "--group=cloudhelm",
+                "--host=unix://" + str(self.socket(request)), f"--group={storage.GID}",
                 "--storage-driver=overlayfs", "--feature=containerd-snapshotter=true",
                 "--containerd=" + str(containerd_socket), "--containerd-namespace=cloudhelm-development",
                 "--containerd-plugins-namespace=cloudhelm-development-plugins",

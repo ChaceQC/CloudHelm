@@ -162,6 +162,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"ON cloudhelm.build_runner_dispatches TO {name}"
             )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.build_runner_inspections TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.runner_check_steps TO {name}")
             connection.exec_driver_sql("GRANT UPDATE (environment_revision, release_id, config_revision_id, active_operation_id) "
                                       f"ON cloudhelm.environment_bindings TO {name}")
     connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA dbos FROM {DBOS_RUNTIME_ROLE}")

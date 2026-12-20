@@ -29,36 +29,44 @@ def wait_observation(delivery, actor, binding, *, after=None):
     raise AssertionError("remote_observation_timeout")
 
 
-def wait_deployment(delivery, actor, binding, operation, *, stopped=False):
+def wait_deployment(delivery, actor, binding, operation, *, until="succeeded"):
     previous = None
-    for _ in range(240):
+    deadline = None
+    while deadline is None or time.monotonic() < deadline:
         view = delivery.deployment_by_operation(actor, binding.project_id, operation)
+        if deadline is None:
+            deadline = time.monotonic() + view.plan.value.max_runtime_seconds
         mark = (view.status, view.cancellation_status, [(s.status, s.reason_code) for s in view.step_progress])
         if mark != previous:
             print(datetime.now(UTC), operation, *mark, flush=True)
             previous = mark
-        if stopped and view.cancellation_status == "stopped" and view.recovery_release_ids:
+        if until == "migration" and any(s.step_id == "database_migrate" and s.status in ("permit_issued", "running")
+                                        for s in view.step_progress):
             return view
-        if not stopped and view.status == "succeeded":
+        if until == "stopped" and view.cancellation_status == "stopped" and view.recovery_release_ids:
+            return view
+        if until == "succeeded" and view.status == "succeeded":
             return view
         assert view.status in ("awaiting_remote_agent", "execution_registered"), view.status
-        time.sleep(1)
+        time.sleep(.2 if until == "migration" and view.step_progress[0].status == "succeeded" else 1)
     raise AssertionError("remote_plan_timeout")
 
 
 def upgrade(node, delivery, actor, binding, config, releases, maintenance, root):
     approver = new_session(maintenance, root / "approver")
     operation = approve_observed(delivery, approver, binding, config, releases[1].release_id)
+    wait_deployment(delivery, actor, binding, operation, until="migration")
     container = binding.namespace + "-migration"
     watch = f"docker ps -q --filter name=^/{container}$ --filter status=running"
-    running = ssh(f"for i in $(seq 1 700); do id=$({watch}); if [ -n \"$id\" ]; then echo $id; break; fi; sleep .1; done")
+    running = ssh(f"for i in $(seq 1 120); do id=$({watch}); if [ -n \"$id\" ]; then echo $id; break; fi; sleep .1; done")
     assert running, "migration_not_observed"
     maintenance.revoke_session(RevokeSessionRequest(session_id=approver.session_id))
     start = time.monotonic()
     print("迁移中撤销审批会话", running, datetime.now(UTC), flush=True)
+    assert ssh(watch) == running, "migration_not_running_after_revocation"
     assert not ssh(f"for i in $(seq 1 200); do test -z \"$({watch})\" && break; sleep .1; done; {watch}")
     exited = time.monotonic() - start
-    view = wait_deployment(delivery, actor, binding, operation, stopped=True)
+    view = wait_deployment(delivery, actor, binding, operation, until="stopped")
     print("撤权到进程停止、Hub 确认（秒）", round(exited, 3), round(time.monotonic() - start, 3), flush=True)
     assert [s.status for s in view.step_progress] == ["succeeded"] * 3 + ["not_started"] * 2
     operation = approve_observed(delivery, actor, binding, config, releases[1].release_id, operation)
@@ -74,30 +82,32 @@ def upgrade(node, delivery, actor, binding, config, releases, maintenance, root)
     return third
 
 
-def exercise(root, address, actor, delivery, engine, versions):
+def exercise(root, address, actor, delivery, engine, versions, *, artifacts=None, dependencies=None):
     target, binding, config = provision(root, engine, delivery, actor, versions[0], identity="oci_config")
-    node = Node(target)
+    node = Node(target, dependencies=dependencies)
     project = binding.project_id
-    archive = bundle(root, target, binding, address[1])
-    with node.service(archive):
+    # 临时登记用于创建环境。正式接入时，使用 systemd 进程上报的实例和下一版本。
+    archive = bundle(root, target.model_copy(update={"generation": target.generation + 1}), binding,
+                     address[1], dependencies=dependencies is None)
+    with node.service(archive, artifacts=artifacts):
         observed = target.model_copy(update=node.startup())
         proof = collect_target_registration(SimpleNamespace(read_registration=lambda: observed))
         with UnitOfWork(engine) as uow:
             replace_unplanned_target_executor(uow, project, target.executor_instance, proof)
-        with tunnel(address[0]):
+        with tunnel(address[0], node.port):
             original = wait_observation(delivery, actor, binding)
         print("已断开本轮跨机通道", datetime.now(UTC), flush=True)
         operation = approve_observed(delivery, actor, binding, config, versions[0].release_id)
         time.sleep(6)
         pending = delivery.deployment_by_operation(actor, project, operation)
         assert all(step.status == "not_started" for step in pending.step_progress)
-        with tunnel(address[0]):
+        with tunnel(address[0], node.port):
             wait_observation(delivery, actor, binding, after=original)
             wait_deployment(delivery, actor, binding, operation)
             initial = node.run("check")
             assert initial["notes"] == 1
             fingerprint = ssh("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
-            selection = ExecutorReconcileSelection(installation_id=target.installation_id, generation=target.generation,
+            selection = ExecutorReconcileSelection(installation_id=target.installation_id, generation=observed.generation,
                 host_key_sha256=fingerprint, restart_service_if_stopped=True)
             with UnitOfWork(engine) as uow:
                 intent, stopped = begin_target_executor_reconciliation(
@@ -107,7 +117,7 @@ def exercise(root, address, actor, delivery, engine, versions):
             with UnitOfWork(engine) as uow:
                 completed = complete_target_executor_reconciliation(
                     uow.connection, project, target.target_id, intent, startup)
-            assert completed.generation == 2
+            assert completed.generation == observed.generation + 1
             wait_observation(delivery, actor, binding)
             final = upgrade(node, delivery, actor, binding, config, versions, IdentityMaintenance(engine), root)
             assert initial["postgres"] == final["postgres"]

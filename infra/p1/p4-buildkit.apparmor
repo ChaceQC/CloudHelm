@@ -1,0 +1,25 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# 专用构建容器无网络，使用 rootlesskit 和 native snapshotter。
+# 允许在子用户命名空间内创建构建沙箱，不改宿主 docker-default。
+profile cloudhelm-p4-buildkit flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+  userns,
+  capability,
+  file,
+  network,
+  mount,
+  umount,
+  pivot_root,
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=cloudhelm-p4-buildkit,
+  ptrace (trace,read,tracedby,readby) peer=cloudhelm-p4-buildkit,
+  deny @{PROC}/* w,
+  deny @{PROC}/sys/** wklx,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/{kcore,mem,kmem} rwklx,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+}

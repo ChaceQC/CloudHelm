@@ -229,6 +229,174 @@
         }
       }
     },
+    "/runner/v1/checks/poll": {
+      "post": {
+        "summary": "Next Check",
+        "operationId": "next_check_runner_v1_checks_poll_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerBinding"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeCheckPoll"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/runner/v1/checks/gate": {
+      "post": {
+        "summary": "Check Gate",
+        "operationId": "check_gate_runner_v1_checks_gate_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerReservationRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerGateResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/runner/v1/checks/report": {
+      "post": {
+        "summary": "Check Report",
+        "operationId": "check_report_runner_v1_checks_report_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeCheckReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerAcceptanceResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/runner/v1/builds/gate": {
       "post": {
         "summary": "Build Gate",
@@ -724,6 +892,115 @@
         ],
         "title": "AllocationIdentity"
       },
+      "BuildArtifactRecord": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "frontend",
+              "backend",
+              "postgres"
+            ],
+            "title": "Role"
+          },
+          "storage_id": {
+            "type": "string",
+            "pattern": "^oci-[0-9a-f]{64}$",
+            "title": "Storage Id"
+          },
+          "content_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "archive_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Archive Digest"
+          },
+          "archive_bytes": {
+            "type": "integer",
+            "maximum": 2147483648.0,
+            "minimum": 1024.0,
+            "title": "Archive Bytes"
+          },
+          "platform": {
+            "type": "string",
+            "const": "linux/amd64",
+            "title": "Platform",
+            "default": "linux/amd64"
+          },
+          "manifest_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Digest"
+          },
+          "config_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Config Digest"
+          },
+          "image_id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Image Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "storage_id",
+          "content_ref",
+          "archive_digest",
+          "archive_bytes",
+          "manifest_digest",
+          "config_digest",
+          "image_id"
+        ],
+        "title": "BuildArtifactRecord"
+      },
+      "BuildContentRegistration": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "build_input_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Build Input Digest"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/BuildArtifactRecord"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Artifacts"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "applicable": {
+            "type": "boolean",
+            "title": "Applicable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "build_input_digest",
+          "artifacts",
+          "observed_at",
+          "applicable"
+        ],
+        "title": "BuildContentRegistration"
+      },
       "BuildDefinition": {
         "properties": {
           "schema_revision": {
@@ -1086,6 +1363,24 @@
         ],
         "title": "BuildFixedInputs"
       },
+      "BuildObservationRegistration": {
+        "properties": {
+          "observation": {
+            "$ref": "#/components/schemas/BuildExecutionObservation"
+          },
+          "applicable": {
+            "type": "boolean",
+            "title": "Applicable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "observation",
+          "applicable"
+        ],
+        "title": "BuildObservationRegistration"
+      },
       "BuildRunRecord": {
         "properties": {
           "build_run_id": {
@@ -1173,6 +1468,83 @@
         ],
         "title": "BuildRunRecord"
       },
+      "BuildView": {
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/BuildRunRecord"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "failed",
+              "succeeded",
+              "unknown"
+            ],
+            "title": "State"
+          },
+          "content_verified": {
+            "type": "boolean",
+            "title": "Content Verified",
+            "default": false
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildContentRegistration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildObservationRegistration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record",
+          "state"
+        ],
+        "title": "BuildView"
+      },
+      "CandidateEvidenceLink": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "source_snapshot",
+              "build_execution",
+              "artifact_content"
+            ],
+            "title": "Scope"
+          },
+          "evidence_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "subject_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "evidence_ref",
+          "subject_ref"
+        ],
+        "title": "CandidateEvidenceLink"
+      },
       "CandidateSnapshot": {
         "properties": {
           "binding": {
@@ -1223,6 +1595,38 @@
           "manifest_digest"
         ],
         "title": "CandidateSnapshot"
+      },
+      "ComposeEnvironmentConfig": {
+        "properties": {
+          "config_revision_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Config Revision Id"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Parameters"
+          },
+          "secret_refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Secret Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "config_revision_id"
+        ],
+        "title": "ComposeEnvironmentConfig"
       },
       "DevelopmentStorageRef": {
         "properties": {
@@ -1370,6 +1774,80 @@
         ],
         "title": "EngineeringRef"
       },
+      "EnvironmentState": {
+        "properties": {
+          "environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Environment Revision"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "services": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ObservedService"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Services"
+          },
+          "database_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Revision"
+          },
+          "unregistered_resources": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Unregistered Resources",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "environment_revision"
+        ],
+        "title": "EnvironmentState"
+      },
       "ExecutorReceipt": {
         "properties": {
           "protocol_revision": {
@@ -1466,6 +1944,105 @@
           "state"
         ],
         "title": "ExecutorReceipt"
+      },
+      "FixedCandidateRecord": {
+        "properties": {
+          "schema_revision": {
+            "type": "string",
+            "const": "p2-fixed-candidate-r1",
+            "title": "Schema Revision",
+            "default": "p2-fixed-candidate-r1"
+          },
+          "candidate_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Candidate Id"
+          },
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "task_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Task Version"
+          },
+          "control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Control Revision"
+          },
+          "input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Input Validity Revision"
+          },
+          "source_input_set_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "build_operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Build Operation Id"
+          },
+          "input_set": {
+            "$ref": "#/components/schemas/InputSet"
+          },
+          "environment_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateEvidenceLink"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Evidence"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_id",
+          "command_id",
+          "project_id",
+          "task_id",
+          "task_version",
+          "control_revision",
+          "input_validity_revision",
+          "source_input_set_ref",
+          "build_operation_id",
+          "input_set",
+          "environment_ref",
+          "evidence",
+          "created_at"
+        ],
+        "title": "FixedCandidateRecord"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1673,6 +2250,524 @@
           "down_revision"
         ],
         "title": "MigrationRevision"
+      },
+      "NodeCheckJob": {
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/NodeCheckStep"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReserveResourcesRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FixedCandidateRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step"
+        ],
+        "title": "NodeCheckJob"
+      },
+      "NodeCheckPoll": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeCheckJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NodeCheckPoll"
+      },
+      "NodeCheckReport": {
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/NodeCheckStep"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeReady"
+              },
+              {
+                "$ref": "#/components/schemas/NodeSetup"
+              },
+              {
+                "$ref": "#/components/schemas/NodePhase"
+              },
+              {
+                "$ref": "#/components/schemas/NodeClosed"
+              },
+              {
+                "$ref": "#/components/schemas/NodeRuntime"
+              },
+              {
+                "$ref": "#/components/schemas/NodeFailure"
+              }
+            ],
+            "title": "Outcome"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "outcome"
+        ],
+        "title": "NodeCheckReport"
+      },
+      "NodeCheckStep": {
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/RunnerBinding"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id"
+          },
+          "reservation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Reservation Id"
+          },
+          "build_operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Build Operation Id"
+          },
+          "build_input_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Build Input Digest"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "prepare",
+              "collect",
+              "close",
+              "runtime"
+            ],
+            "title": "Action"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "seed",
+                  "verify-persisted",
+                  "not-ready"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "asset_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Digest"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComposeEnvironmentConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding",
+          "run_id",
+          "reservation_id",
+          "build_operation_id",
+          "build_input_digest",
+          "action"
+        ],
+        "title": "NodeCheckStep"
+      },
+      "NodeClosed": {
+        "properties": {
+          "stop_sequence": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Stop Sequence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stop_sequence"
+        ],
+        "title": "NodeClosed"
+      },
+      "NodeFailure": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "runner_check_failed",
+              "runner_check_unconfirmed"
+            ],
+            "title": "Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "NodeFailure"
+      },
+      "NodePhase": {
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "seed",
+              "verify-persisted",
+              "not-ready"
+            ],
+            "title": "Phase"
+          },
+          "asset_bundle_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Asset Bundle Digest"
+          },
+          "passed_check_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Passed Check Ids"
+          },
+          "failed_check_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Failed Check Ids"
+          },
+          "integrity_errors": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Integrity Errors"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "output_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Digest"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "phase",
+          "asset_bundle_digest",
+          "passed_check_ids",
+          "failed_check_ids",
+          "integrity_errors",
+          "exit_code",
+          "output_digest",
+          "observed_at"
+        ],
+        "title": "NodePhase"
+      },
+      "NodeReady": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "pattern": "^http://127\\.0\\.0\\.1:[0-9]{1,5}$",
+            "title": "Origin"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin"
+        ],
+        "title": "NodeReady"
+      },
+      "NodeRuntime": {
+        "properties": {
+          "step_input_digests": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "type": "object",
+            "title": "Step Input Digests"
+          },
+          "archive_digests": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "type": "object",
+            "title": "Archive Digests"
+          },
+          "configuration_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Configuration Digest"
+          },
+          "database_postchecks": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Database Postchecks"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnvironmentState"
+          },
+          "health_started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Health Started At"
+          },
+          "health_finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Health Finished At"
+          },
+          "health_samples": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Health Samples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step_input_digests",
+          "archive_digests",
+          "configuration_digest",
+          "database_postchecks",
+          "state",
+          "health_started_at",
+          "health_finished_at",
+          "health_samples"
+        ],
+        "title": "NodeRuntime"
+      },
+      "NodeSetup": {
+        "properties": {
+          "facts_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Facts Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "facts_digest"
+        ],
+        "title": "NodeSetup"
+      },
+      "ObservedService": {
+        "properties": {
+          "manifest_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Digest"
+          },
+          "config_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Digest"
+          },
+          "loaded_image_id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Loaded Image Id"
+          },
+          "docker_identity_kind": {
+            "type": "string",
+            "enum": [
+              "oci_config",
+              "oci_manifest"
+            ],
+            "title": "Docker Identity Kind"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ],
+            "title": "State"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "manifest_digest",
+          "config_digest",
+          "loaded_image_id",
+          "docker_identity_kind",
+          "state"
+        ],
+        "title": "ObservedService"
       },
       "PoolRegistration": {
         "properties": {
@@ -2149,6 +3244,15 @@
                 "type": "null"
               }
             ]
+          },
+          "node_artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/BuildArtifactRecord"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Node Artifacts",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -2240,6 +3344,15 @@
           },
           "record": {
             "$ref": "#/components/schemas/BuildRunRecord"
+          },
+          "artifact_destination": {
+            "type": "string",
+            "enum": [
+              "hub",
+              "node"
+            ],
+            "title": "Artifact Destination",
+            "default": "hub"
           },
           "resources": {
             "$ref": "#/components/schemas/ReserveResourcesRequest"

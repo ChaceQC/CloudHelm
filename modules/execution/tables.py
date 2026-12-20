@@ -61,3 +61,15 @@ resource_runner_credentials = Table(
     Column("revoked", Boolean, nullable=False, server_default="false"),
     Column("lock_revision", Integer, nullable=False, server_default="0"),
 )
+
+# 每轮验收只在第一步附上构建和候选。后续步骤沿用预留，结果仅写入一次。
+runner_check_steps = Table(
+    "runner_check_steps", metadata,
+    Column("reservation_id", String(160), ForeignKey("cloudhelm.resource_reservations.reservation_id"), primary_key=True),
+    Column("step_key", String(48), primary_key=True),
+    Column("run_id", String(160), ForeignKey("cloudhelm.commands.command_id"), nullable=False),
+    Column("job_json", JSONB, nullable=False),
+    Column("report_json", JSONB(none_as_null=True)),
+)
+Index("ix_runner_check_steps_pending", runner_check_steps.c.reservation_id, unique=True,
+      postgresql_where=text("report_json IS NULL"))

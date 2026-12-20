@@ -19,6 +19,7 @@ from modules.execution.application import ResourceApplication, read_reservation
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.errors import ResourceError
 from modules.execution.runner_auth import RegisteredRunner, RunnerChannelError, authenticate_runner, read_enrollment
+from modules.execution.runner_check_dispatch import check_authority, poll_check, record_report
 from modules.identity.errors import IdentityError
 from packages.contracts.p1.runner_channel import (
     RunnerAcceptanceResult, RunnerArtifactStatus, RunnerEnrollment, RunnerGateResult, RunnerInspectionResult,
@@ -42,7 +43,7 @@ def _reservation(uow, reservation_id, registration):
     return row
 
 
-def _dispatch(uow, operation_id, binding, *, need_open=False):
+def _dispatch(uow, operation_id, binding, *, need_open=False, hub_artifact=False):
     """The hand-off a stream or status request names, bound to the speaking executor."""
     row = read_dispatch(uow.connection, operation_id)
     if row is None:
@@ -51,6 +52,8 @@ def _dispatch(uow, operation_id, binding, *, need_open=False):
     if (row["executor_instance_id"] != binding.executor_instance_id
             or submission.resources.resources.identity.resource_generation != binding.resource_generation):
         raise RunnerChannelError("runner_dispatch_identity_conflict")
+    if hub_artifact and submission.artifact_destination != "hub":
+        raise RunnerChannelError("runner_artifact_rejected")
     if need_open and row["state"] != "open":
         raise _closed()
     return row, submission
@@ -100,12 +103,38 @@ class RunnerChannelApplication:
                         or dispatch["executor_instance_id"] != registration.executor_instance_id):
                     raise _closed()
                 _current_build(uow, dispatch_submission(dispatch))
+            elif reservation["operation_id"] == reference.reservation_id:
+                check_authority(uow, reference, required=False)
         try:
             # Its own short transaction: the caller holds the executor's host lock meanwhile.
             self.resources.check_start(reference.reservation_id, initial_launch=True)
         except _REFUSALS:
             raise _closed() from None
         return RunnerGateResult()
+
+    def next_check(self, token, binding):
+        with UnitOfWork(self.engine) as uow:
+            authenticate_runner(uow, token, binding)
+            return poll_check(uow.connection, binding)
+
+    def check_gate(self, token, reference):
+        try:
+            with UnitOfWork(self.engine) as uow:
+                _, registration = authenticate_runner(uow, token, reference.binding)
+                _reservation(uow, reference.reservation_id, registration)
+                check_authority(uow, reference, required=True)
+            self.resources.check_start(reference.reservation_id)
+        except RunnerChannelError:
+            raise
+        except (*_REFUSALS, TaskBoundaryError):
+            raise _closed() from None
+        return RunnerGateResult()
+
+    def check_report(self, token, report):
+        with UnitOfWork(self.engine) as uow:
+            authenticate_runner(uow, token, report.step.binding)
+            record_report(uow.connection, report)
+        return RunnerAcceptanceResult()
 
     def receipt(self, token, report) -> RunnerReceiptResult:
         reservation_id = report.receipt.identity.reservation_id
@@ -153,7 +182,7 @@ class RunnerChannelApplication:
     def artifact_status(self, token, reference) -> RunnerArtifactStatus:
         with UnitOfWork(self.engine) as uow:
             authenticate_runner(uow, token, reference.binding)
-            _dispatch(uow, reference.operation_id, reference.binding)
+            _dispatch(uow, reference.operation_id, reference.binding, hub_artifact=True)
         return RunnerArtifactStatus(storage_id=reference.storage_id,
                                     present=self._storage().artifact_present(reference.storage_id))
 
@@ -177,7 +206,7 @@ class RunnerChannelApplication:
         """Only an accepted, still open attempt may hand archives to the Hub store."""
         with UnitOfWork(self.engine) as uow:
             authenticate_runner(uow, token, binding)
-            row, submission = _dispatch(uow, operation_id, binding, need_open=True)
+            row, submission = _dispatch(uow, operation_id, binding, need_open=True, hub_artifact=True)
             if row["acceptance_json"] is None:
                 raise _closed()
         spool = self._storage()

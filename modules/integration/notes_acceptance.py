@@ -60,7 +60,7 @@ def _execute(entry: Path, profile: str, base_url: str, deadline: float) -> bytes
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, 0)
         return subprocess.run(
-            command, cwd=entry.parent, env={"LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL,
+            command, cwd=entry.parent, env={"LANG": "C.UTF-8", "HOME": str(entry.parent)}, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=remaining,
         ).stdout.strip()
 
@@ -69,12 +69,14 @@ def _execute(entry: Path, profile: str, base_url: str, deadline: float) -> bytes
         args.extend(["--round", profile])
     if entry.name == Path(_HTTP).name:
         interpreter, script = [sys.executable, "-S"], str(entry)
-    else:
-        python = shutil.which("python.exe")
-        if not python:
-            raise FileNotFoundError
+    elif python := shutil.which("python.exe"):
         interpreter = [python]
         script = run(["/usr/bin/wslpath", "-w", str(entry)]).decode("utf-8")
+    else:
+        # 独立 Linux Runner 使用当前 Python 安装的 Playwright 和宿主的 Edge。
+        if not shutil.which("microsoft-edge"):
+            raise FileNotFoundError
+        interpreter, script = [sys.executable], str(entry)
     return run([*interpreter, "-I", "-B", "-X", "utf8", "-c", _RUN_CHECK, script, *args])
 
 

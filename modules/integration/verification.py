@@ -14,7 +14,7 @@ from modules.collaboration.guards import check_task_revisions, require_ordinary_
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key, register_reference
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
-from modules.integration.reference_acceptance import CollectedPhase, collect_candidate_phase
+from modules.integration.reference_acceptance import _PHASE_CHECKS, CollectedPhase, collect_candidate_phase
 from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
@@ -23,6 +23,7 @@ from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.engineering_contracts import EvidenceRecord, InputSet, input_set_digest
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p1.runner_checks import NodePhase
 from packages.contracts.p1.task_facts import EvidenceMetadata, RegisteredReference, SourceMetadata
 from packages.contracts.p2.verification import (
     VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
@@ -101,12 +102,34 @@ def report_evidence_ref(report):
     return _ref("evidence", report.report_id, VERIFICATION_SCHEMA, "integration", metadata)
 
 
+def _node_phase(assets, phase, result: NodePhase) -> CollectedPhase:
+    if result.phase != phase or result.asset_bundle_digest != assets.bundle_digest:
+        raise TaskBoundaryError("runner_check_phase_mismatch")
+    required = set(assets.required_check_ids)
+    expected = required.difference(*_PHASE_CHECKS.values()) if phase == "baseline" else _PHASE_CHECKS[phase]
+    checks = result.passed_check_ids + result.failed_check_ids
+    reported = set(checks)
+    if len(checks) != len(reported) or not reported <= expected <= required:
+        raise TaskBoundaryError("runner_check_ids_mismatch")
+    errors = result.integrity_errors
+    if not errors:
+        if reported != expected:
+            errors = ("reference_check_set_incomplete",)
+        elif not result.output_digest:
+            errors = ("reference_output_invalid",)
+        elif result.exit_code != (1 if result.failed_check_ids else 0):
+            errors = ("reference_exit_code_mismatch",)
+    # 准备证据由 Hub 记时。阶段完成也用 Hub 收到结果的时间，避免跨机器比较时钟。
+    return CollectedPhase(phase, assets, result.passed_check_ids, result.failed_check_ids, errors,
+                          result.exit_code, result.output_digest or "", datetime.now(UTC))
+
+
 class VerificationApplication:
     def __init__(self, engine, control_engine, repository):
         self.engine, self.control_engine, self.repository = engine, control_engine, repository
 
     def run_phase(self, actor, task_id, request: VerificationPhaseRequest, *, base_url, idempotency_key,
-                  timeout_seconds=300, instance=None):
+                  timeout_seconds=300, instance=None, checks=None):
         """Internal trusted runner entry, never a public endpoint accepting an origin or report.
 
         The setup producer binds the disposable instance and restart/fault preparation.
@@ -149,12 +172,15 @@ class VerificationApplication:
             phase_id = "verification-phase-" + command.command_id
             _append(uow, command.command_id, task, phase_id + "-intent", "verification.phase_started", request)
             save_result(uow.connection, command, request, status_code=202, authorization=authorization.envelope)
-        try:
-            collected = collect_candidate_phase(self.repository, assets, base_url=base_url, phase=request.phase,
-                                                timeout_seconds=timeout_seconds, instance=instance)
-        except (ReferenceAssetError, TaskBoundaryError, ValueError):
-            collected = CollectedPhase(request.phase, assets, (), (), ("verification_execution_unavailable",),
-                                       None, "", datetime.now(UTC))
+        if checks is not None:
+            collected = _node_phase(assets, request.phase, checks.send("collect", request.phase))
+        else:
+            try:
+                collected = collect_candidate_phase(self.repository, assets, base_url=base_url, phase=request.phase,
+                                                    timeout_seconds=timeout_seconds, instance=instance)
+            except (ReferenceAssetError, TaskBoundaryError, ValueError):
+                collected = CollectedPhase(request.phase, assets, (), (), ("verification_execution_unavailable",),
+                                           None, "", datetime.now(UTC))
         result = VerificationPhase(phase_id=phase_id, project_id=task["project_id"], task_id=task_id,
             candidate_id=candidate.candidate_id, round_id=request.round_id, phase=request.phase,
             setup_evidence_ref=request.setup_evidence_ref, asset_bundle_digest=collected.assets.bundle_digest,

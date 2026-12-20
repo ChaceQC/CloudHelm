@@ -1,6 +1,7 @@
 """Fresh process for one archive step; no ledger or inherited network clients."""
 
 import json
+import os
 import sys
 import time
 
@@ -26,6 +27,7 @@ def main():
         directory = private_directory(request["directory"])
         facts = archives.prepare(channel, docker, deployment, directory,
             check_resources=lambda: resources.verify(deployment.plan.configuration.resources),
+            node_root=os.environ.get("CLOUDHELM_NODE_ARTIFACT_ROOT"),
             work_deadline=work_deadline, previous_completion=request["previous_completion"])
         if time.monotonic() >= work_deadline:
             raise RemoteError("remote_archive_deadline_exceeded")

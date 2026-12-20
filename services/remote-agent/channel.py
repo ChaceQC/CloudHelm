@@ -33,7 +33,7 @@ _HUB_ERROR_ACTIONS = {
             "remote_sample_nonce_rebound", "remote_plan_digest_mismatch", "remote_previous_execution_unresolved",
             "remote_original_execution_needs_reconciliation", "remote_execution_gate_closed",
             "remote_intermediate_state_drift", "remote_grant_limit", "remote_old_start_path_not_closed",
-            "remote_environment_execution_conflict", "remote_artifact_not_in_plan",
+            "remote_environment_execution_conflict", "remote_artifact_not_in_plan", "remote_artifact_node_only",
             "remote_message_identity_conflict", "remote_terminal_fact_conflict", "remote_result_unbound",
             "emergency_disabled", "emergency_binding_invalid", "emergency_decision_pending",
             "emergency_maintenance_not_found", "emergency_handback_mismatch", "emergency_reconciliation_required",

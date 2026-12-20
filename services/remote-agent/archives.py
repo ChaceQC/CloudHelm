@@ -11,6 +11,7 @@ import time
 import zlib
 from contextlib import ExitStack, contextmanager
 
+from modules.artifacts.content_files import _absolute_parts, file_shape
 from modules.artifacts.errors import ArtifactContentError
 from packages.contracts.p1.build_artifacts import OCI_LAYER_GZIP
 from . import archive_receipts, deadline
@@ -108,17 +109,43 @@ def _download_with_resume(channel, operation, artifact, directory_fd, *, check_r
     return evidence
 
 
-def _copy_previous_archive(previous_fd, directory_fd, artifact, budget):
+@contextmanager
+def _node_archive(root, artifact):
+    # Runner 和 Remote Agent 可以属于不同用户。逐级打开目录，只读访问获批编号下的普通文件。
+    flags = os.O_PATH | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        directory = None
+        for part in ("/", *_absolute_parts(root)):
+            directory = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            stack.callback(os.close, directory)
+        stored = os.open(artifact.storage_id, flags | os.O_DIRECTORY, dir_fd=directory)
+        stack.callback(os.close, stored)
+        pinned = os.open("archive.oci.tar", flags, dir_fd=stored)
+        stack.callback(os.close, pinned)
+        info = os.fstat(pinned)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != artifact.archive_bytes:
+            raise RemoteError("remote_archive_content_mismatch")
+        if any(os.access(f"/proc/self/fd/{fd}", os.W_OK, effective_ids=True) for fd in (directory, stored, pinned)):
+            raise RemoteError("remote_node_archive_writable")
+        with open(f"/proc/self/fd/{pinned}", "rb") as source:
+            yield source
+            if file_shape(info) != file_shape(os.fstat(pinned)):
+                raise RemoteError("remote_archive_content_mismatch")
+
+
+def _copy_archive(source_file, directory_fd, artifact, budget, work_deadline):
     name = artifact.storage_id + ".tar"
     part = name + ".part"
     created = False
     try:
-        with archive_receipts.private_file(previous_fd, name, artifact.archive_bytes) as source:
+        with source_file as source:
             descriptor = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
             created = True
             with os.fdopen(descriptor, "w+b") as output:
                 remaining = artifact.archive_bytes
                 while remaining:
+                    if time.monotonic() >= work_deadline:
+                        raise RemoteError("remote_archive_deadline_exceeded")
                     block = source.read(min(65536, remaining))
                     if not block:
                         raise RemoteError("remote_archive_content_mismatch")
@@ -130,7 +157,7 @@ def _copy_previous_archive(previous_fd, directory_fd, artifact, budget):
     except _UNUSABLE_ARCHIVE:
         if created:
             os.unlink(part, dir_fd=directory_fd)
-        return None
+        raise
     _publish_archive(directory_fd, name)
     return evidence
 
@@ -163,7 +190,8 @@ def _measure_layers(stream, descriptors, layers, budget):
     return sizes
 
 
-def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *, check_resources, work_deadline, budget):
+def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *, node_root, node_only,
+                     check_resources, work_deadline, budget):
     name = artifact.storage_id + ".tar"
     try:
         with archive_receipts.private_file(directory_fd, name, artifact.archive_bytes) as stream:
@@ -171,14 +199,24 @@ def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *,
     except _UNUSABLE_ARCHIVE:
         pass
     if previous_fd is not None and check_resources()["available_bytes"] >= artifact.archive_bytes:
-        evidence = _copy_previous_archive(previous_fd, directory_fd, artifact, budget)
-        if evidence is not None:
-            return evidence, True
+        previous = archive_receipts.private_file(previous_fd, name, artifact.archive_bytes)
+        try:
+            return _copy_archive(previous, directory_fd, artifact, budget, work_deadline), True
+        except _UNUSABLE_ARCHIVE:
+            pass
+    if node_root is not None:
+        if check_resources()["available_bytes"] < artifact.archive_bytes:
+            raise RemoteError("remote_archive_space_insufficient")
+        source = _node_archive(node_root, artifact)
+        return _copy_archive(source, directory_fd, artifact, budget, work_deadline), True
+    if node_only:
+        raise RemoteError("remote_artifact_store_unavailable")
     return _download_with_resume(channel, operation, artifact, directory_fd,
         check_resources=check_resources, work_deadline=work_deadline, budget=budget), False
 
 
-def prepare(channel, docker, deployment, directory, *, check_resources, work_deadline, previous_completion=None):
+def prepare(channel, docker, deployment, directory, *, check_resources, work_deadline, previous_completion=None,
+            node_root=None):
     artifacts = deployment.manifest.artifacts
     budget = deployment.plan.configuration.resources.disk_bytes
     local_tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
@@ -200,7 +238,9 @@ def prepare(channel, docker, deployment, directory, *, check_resources, work_dea
                 previous_completion["archives"].get(artifact.role) == artifact.archive_digest)
             (descriptors, layers, sizes), existing = _prepare_archive(
                 channel, operation, artifact, directory_fd, previous_fd if matches_previous else None,
-                check_resources=check_resources, work_deadline=work_deadline, budget=budget - sum(unpacked))
+                node_root=node_root, node_only=getattr(deployment.manifest, "node_runner_id", None) is not None,
+                check_resources=check_resources,
+                work_deadline=work_deadline, budget=budget - sum(unpacked))
             expected = artifact.manifest_digest if manifest_identity else artifact.config_digest
             tag = local_tags[artifact.role]
             if existing:

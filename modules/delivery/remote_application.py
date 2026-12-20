@@ -279,17 +279,19 @@ class RemoteApplication:
             return {"digest": digest, "status": result.status}
 
     def open_artifact(self, token, operation, storage_id):
-        if self.artifact_store is None:
-            raise TaskBoundaryError("remote_artifact_store_unavailable", status_code=503)
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
             context, plan, approval = approved_operation(uow, credential, operation)
             lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
             require_open_operation(uow.connection, operation)
             deployment = package_plan(uow.connection, plan, approval)
+            if deployment.manifest.node_runner_id is not None:
+                raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
             if storage_id not in {item.storage_id for item in deployment.manifest.artifacts}:
                 raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
             project_id, binding_id = context.project_id, plan.value.binding.binding_id
+        if self.artifact_store is None:
+            raise TaskBoundaryError("remote_artifact_store_unavailable", status_code=503)
         return self._open_guarded_artifact(project_id, binding_id, operation, storage_id)
 
     @contextmanager

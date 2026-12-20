@@ -169,6 +169,19 @@ class BuildExecutionObservation(Contract):
             raise ValueError("build_execution_artifacts_incomplete")
         return self
 
+    def matches_artifacts(self, artifacts: tuple[BuildArtifactRecord, ...]) -> bool:
+        loaded = {item.role: item for item in self.artifacts}
+        if len(loaded) != 3 or set(loaded) != {item.role for item in artifacts}:
+            return False
+        for item in artifacts:
+            actual = loaded[item.role]
+            expected_id = item.manifest_digest if actual.docker_identity_kind == "oci_manifest" else item.config_digest
+            if (actual.storage_id != item.storage_id or actual.manifest_digest != item.manifest_digest
+                    or actual.config_digest != item.config_digest or actual.platform != item.platform
+                    or actual.loaded_image_id != expected_id):
+                return False
+        return True
+
 
 class BuildObservationRegistration(Contract):
     observation: BuildExecutionObservation

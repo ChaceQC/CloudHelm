@@ -10,6 +10,7 @@ from modules.delivery.deployment_store import write_object
 from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.release_recipe import archive_runtime, delivery_digest, runtime_verification_digest, variant_digest
+from modules.delivery.runner_dispatch import node_executor
 from modules.integration.validity import require_verification_evidence
 from modules.integration.merge_validity import require_merged_report
 from packages.contracts.p1.delivery_records import ReleaseManifest
@@ -82,6 +83,9 @@ def create_release(context, request):
     view = build_view(context.uow.connection, record)
     if (view.state != "succeeded" or not view.content.applicable or not view.execution.applicable):
         raise TaskBoundaryError("release_build_not_verified")
+    observation = view.execution.observation
+    executor = node_executor(context.uow.connection, view)
+    node_runner_id = executor.executor_instance_id if executor else None
     artifacts = tuple(sorted(view.content.artifacts, key=lambda item: item.role))
     runtime = archive_runtime(artifacts)
     bind_environment_config(runtime, request.verification_configuration)
@@ -100,7 +104,7 @@ def create_release(context, request):
         task_id=record.task_id, build_run_id=record.build_run_id, build_operation_id=record.operation_id,
         build_input_digest=record.build_input_digest, source_commit=record.fixed_inputs.candidate.candidate_commit,
         input_set=record.fixed_inputs.input_set, definition=definition, variant_digest=request.variant_digest,
-        artifacts=artifacts, runtime=runtime, build_observation_id=view.execution.observation.observation_id,
-        build_method_ref=view.execution.observation.method_ref, verification_configuration=request.verification_configuration,
+        node_runner_id=node_runner_id, artifacts=artifacts, runtime=runtime, build_observation_id=observation.observation_id,
+        build_method_ref=observation.method_ref, verification_configuration=request.verification_configuration,
         verification_refs=tuple(sorted(request.verification_refs, key=lambda ref: ref.model_dump_json())))
     return write_object(context, "release", manifest.release_id, manifest)

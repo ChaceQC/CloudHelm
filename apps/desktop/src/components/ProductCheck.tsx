@@ -28,6 +28,7 @@ const STAGES: Record<string, string> = {
   "verify-persisted": "3 / 4 · 重启后核对数据", "not-ready": "4 / 4 · 检查依赖中断时的响应",
   cleaning: "清理验收实例", reporting: "生成正式报告", checking_inputs: "核对构建和合入证据",
   reserving_resources: "预留运行资源", artifact_prepare: "核验并加载三份镜像", runtime_input_check: "核对运行配置",
+  node_runtime: "在构建节点上验证镜像、迁移和服务健康状态",
   database_migrate: "执行数据库迁移和后置检查", service_update: "启动应用和数据库",
   health_verify: "持续检查服务健康状态", cleanup: "回收验证环境", recording_evidence: "登记运行证据",
 };

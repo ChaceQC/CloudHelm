@@ -2,6 +2,16 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-13、P4-14 目标机构建、正式验收与同机交付
+
+- **已完成**　接续 `dev / 86561a9` 的未提交改动，与分开备份的 `a54b7ac` 配套。修改 `modules/delivery`、`modules/execution`、`modules/integration`、Hub Worker、开发 Runner、Remote Agent、Desktop、数据库初装和三份接口定义。独立构建默认在原节点保留镜像。Hub 负责检查权限、记录验收结果和生成发布版本。目标机按已审批的制品编号从只读目录取得归档。同步[操作说明](docs/development/p1-independent-runner.md)、[计划](PROJECT_PLAN.md)、[支持矩阵](docs/acceptance/support-matrix.md)和[实机记录](docs/acceptance/p4/node-release.md)。
+- **实机排查**　WSL Ubuntu 24.04 用离线 Python 3.12.13，目标机为 Debian 13。调整了演练盘容量测量、独立账号权限、构建专用引擎与客户端、rootlesskit 的 AppArmor 规则及工作盘路径。公开构建依赖经 SSH 中断后按已传部分摘要续传。宿主已有 Docker 未重启。
+- **首轮三版交付**　目标机的三版正式验收分别通过 50、53、51 项，发布前验证均通过。首次安装因默认 Docker 地址池用尽中断，原迁移保持 `unknown`。核对没有数据库容器、网络和卷后，使用 `scripts.p4_node_redeploy` 在同一 Hub 另建审批环境，沿用三个 Release。断线、重新登记、迁移中撤权和补做服务更新均通过，原数据库保留三条便签，重新部署脚本退出 0。随后中止仍在等待首次安装的原命令，退出 1，节点和本机均完成清理。三版镜像共 7 份不同归档，另行加密取回后逐字节核对成功。
+- **定向检查**　WSL 运行 `scripts.p1.check_public_contracts`，Hub、Remote Agent、Runner 的 OpenAPI 均与代码一致。`scripts.p4_node_artifact_check` 核对只读交接、镜像复用和未配置目录、损坏、缺失时拒绝下载。数据库容器不存在时，查询原迁移返回 `unknown` 且不启动新查询容器。另用模拟通道和 SQLite 检查断线补报、重复派发、重启只清理和停止记录。Windows 的 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 和 `npm.cmd --prefix apps/desktop run build` 均通过。Vite 提示主包 777.15 kB，未重做 Tauri 原生人工验收。
+- **完整复跑**　WSL 以 root 运行 `python -X utf8 -B -u -m scripts.p4_release_host`，指定 `P4_NODE_TOOLS` 与 `P4_NODE_SUBNET`，从空库生成新项目 `p4-7392628844bd`，退出 0。源码领取 3 次，项目镜像上传和下载各 0 次、0 字节。正式验收 50、53、51 项通过，发布前健康采样 11、12、12 次。跨机断线、重连、重启后登记和迁移中撤权均已核对。撤权后 2.685 秒确认进程退出，13.943 秒确认 Hub 收到停止记录。恢复计划未重跑迁移，第三版读回三条便签，版本行和索引保持不变。
+- **清理与交付**　目标机 11 份资源预留均已释放。核对并清理本轮服务、容器、镜像标签、工作盘、挂载、卷、网桥、AppArmor 规则和工具目录，原有 18 个容器仍在运行。WSL 临时盘已卸载删除，未发现关联 loop 设备，清理时宿主可用空间即时增量仅为 4,096 字节。对本次 79 份改动文件核对 UTF-8，60 份 Python 源码通过语法检查，三份接口 JSON 未发现重复键，`git diff --check` 通过。
+- **进行中、风险与下一步**　本轮跨机交付无阻塞。待在独立测试宿主验证编译期间重启，以及原节点丢失后在异机恢复业务。未重启共享宿主或全局 Docker，未开启生产应急，生产备份仍未保护。
+
 ## 2026-12-20 P4-15 分开备份 Hub 与节点镜像
 
 - **已完成**　更新 `scripts/p4_backup*.py`、`scripts/p4_oci_backup*.py`、`scripts/p4_node_oci_check.py` 和 `scripts/p4_offsite.py`。Hub 默认保存数据库、托管 Git 和制品索引。节点单独保存 OCI 归档，同一备份内复用内容相同的成员。Desktop 的 `BackupViewer.tsx` 支持查看镜像副本。同步[操作说明](docs/development/p4-backup.md)、[Desktop 手册](docs/development/p1-desktop.md)和[计划](PROJECT_PLAN.md)。

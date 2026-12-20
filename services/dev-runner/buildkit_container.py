@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import resource
+import shutil
 import stat
 import subprocess
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modules.execution.docker_endpoint import socket_path
 from packages.contracts.p1.runner_contracts import CapabilityEvidence
@@ -132,6 +134,8 @@ class OfflineBuildKitContainer(BuildKitContainer):
             f"--cpu-period={cpu_period}", f"--cpu-quota={cpu_quota}", f"--pids-limit={pids}",
             "--log-driver=local", "--log-opt=max-size=1m", "--log-opt=max-file=1", "--log-opt=compress=false",
             "--security-opt=seccomp=unconfined", "--security-opt=systempaths=unconfined"]
+        if profile := os.environ.get("CLOUDHELM_BUILDKIT_APPARMOR_PROFILE"):
+            args.append("--security-opt=apparmor=" + profile)
         for destination, source in binds.items():
             args += ["--mount", f"type=bind,src={source},dst={destination},readonly,bind-propagation=rprivate"]
         for path, (size, mode) in tmpfs.items():
@@ -148,6 +152,9 @@ class OfflineBuildKitContainer(BuildKitContainer):
     def _observe_builder(self, *, tmpfs: dict[str, tuple[int, str]], cpu_quota: int, cpu_period: int,
                          memory: int, pids: int, shm: int, error_prefix: str) -> tuple[dict, dict]:
         metadata = self.metadata()
+        profile = os.environ.get("CLOUDHELM_BUILDKIT_APPARMOR_PROFILE")
+        if profile and metadata.get("AppArmorProfile") != profile:
+            raise ProbeFailure("probe_buildkit_apparmor_mismatch")
         host, mounts = metadata["HostConfig"], metadata["Mounts"]
         binds = {item["Destination"]: item["Source"] for item in mounts if item["Type"] == "bind" and not item["RW"]}
         expected_tmpfs = {path: size for path, (size, _) in tmpfs.items()} | {"/dev/shm": shm}
@@ -214,6 +221,7 @@ class ProductBuildBoundary(OfflineBuildKitContainer):
         super().__init__(client, operation_id, directory, image, started)
         self.seed = seed
         self.input_mounts: dict[str, int] | None = None
+        self.build_inputs = None
 
     def remaining(self, ceiling: int = 20) -> float:
         remaining = self.wall_seconds - (time.monotonic() - self.started)
@@ -233,7 +241,15 @@ class ProductBuildBoundary(OfflineBuildKitContainer):
         if self.input_mounts is None:
             opened = {}
             try:
+                # 镜像中的 rootlesskit 使用 UID 1000。其他运行账号只给它读本次副本的权限，
+                # 原始候选和公共依赖缓存始终保留各自的属主、权限与内容。
+                if os.getuid() != 1000:
+                    self.build_inputs = TemporaryDirectory(dir=self.directory)
                 for destination, path in self._sources().items():
+                    if self.build_inputs:
+                        path = shutil.copytree(path, Path(self.build_inputs.name) / Path(destination).name)
+                        subprocess.run(["/usr/bin/setfacl", "-RP", "-m", "u:1000:rX", path],
+                                       check=True, stderr=subprocess.DEVNULL)
                     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
                     opened[destination] = descriptor
                     state = os.fstat(descriptor)
@@ -260,6 +276,8 @@ class ProductBuildBoundary(OfflineBuildKitContainer):
             for descriptor in (self.input_mounts or {}).values():
                 os.close(descriptor)
             self.input_mounts = {}
+            if self.build_inputs:
+                self.build_inputs.cleanup()
         return stopped
 
     @staticmethod

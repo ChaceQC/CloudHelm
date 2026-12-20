@@ -16,6 +16,7 @@ from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.ssh_https import channel_available
 from packages.contracts.p1.build_records import build_artifact_record
+from packages.contracts.p1.delivery_records import ReleaseManifest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 
 
@@ -24,18 +25,18 @@ def _approved(context, plan_id):
         deployment_approvals.c.project_id == context.project_id, deployment_approvals.c.plan_id == plan_id))
 
 
-def pending_artifacts(context, plan_id):
+def pending_manifest(context, plan_id):
     connection = context.uow.connection
     plan = read_object(connection, context.project_id, "plan", plan_id)
     if _approved(context, plan_id):
-        return plan, ()
+        return plan, None
     release = read_object(connection, context.project_id, "release", plan.value.release_id)
     if release.digest != plan.value.manifest_digest:
         raise TaskBoundaryError("deployment_plan_binding_invalid")
-    return plan, release.value.artifacts
+    return plan, release.value
 
 
-def inspect_delivery(artifacts) -> tuple[DeploymentCheck, ...]:
+def inspect_delivery(manifest: ReleaseManifest) -> tuple[DeploymentCheck, ...]:
     port = os.environ.get("CLOUDHELM_REMOTE_PORT")
     path = os.environ.get("CLOUDHELM_REMOTE_CA_FILE")
     try:
@@ -48,8 +49,14 @@ def inspect_delivery(artifacts) -> tuple[DeploymentCheck, ...]:
         detail="本实例的 HTTPS 证书和远端通道响应正常。" if online else
             "无法验证本实例的 HTTPS 通道。请检查 L3 服务、端口和 CA 证书。")]
     root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
-    for artifact in artifacts:
+    for artifact in manifest.artifacts:
         size = f"{artifact.archive_bytes / 1024**2:.2f} MiB"
+        if manifest.node_runner_id is not None:
+            checks.append(DeploymentCheck(kind="archive", role=artifact.role, passed=True,
+                code="deployment_node_archive_registered",
+                detail=f"节点 Runner {manifest.node_runner_id} 已登记归档（{artifact.archive_bytes} 字节，{size}），"
+                    "发布时已通过正式验收。审批时不读取节点文件，获批后由目标节点在准备制品时复核。"))
+            continue
         try:
             if not root:
                 raise ArtifactContentError("artifact_storage_unavailable")

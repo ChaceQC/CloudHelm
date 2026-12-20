@@ -107,7 +107,7 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
 
 常驻进程上报结果没收到确认时，下一轮会自动补报。进程重启后，使用原配置和原账本执行 `--reconcile-operation`。命令写入本机核对记录并向 Hub 补报，不会启动新步骤。收到原操作的停止请求时，命令会关闭未用许可、查询已开始的步骤，确认结果及资源状态后上报停止。结果不明时保留现场并继续核对。
 
-归档准备在独立 Linux 进程组里跑，受步骤总时限约束（含下载、OCI 校验、解包、格式转换、Docker 加载和写完成凭据，慢速传输不顺延）。超时杀整个进程组并留着部分下载和步骤意图；Docker daemon 结果另查。中断时可在截止前按字节偏移发 `Range` 续传（每归档最多重试 3 次），收齐后全量校验 SHA-256、OCI 和各层；与同绑定最近成功部署完全一致的本地镜像可直接复用。`Backend.query` 做只读核验，缺完成凭据、文件残缺或 daemon 查不到都保持 `unknown`，不自动重传或清理。
+归档准备在独立 Linux 进程组里跑。复制或下载、OCI 校验、解包、格式转换、Docker 加载和写完成凭据都计入步骤总时限。超时会结束整个进程组并保留步骤意图和现场文件，Docker daemon 的实际结果另查。HTTPS 下载中断时可在截止前按字节偏移发 `Range` 续传，每个归档最多尝试 3 次。`Backend.query` 只读核验，缺完成凭据、文件残缺或 daemon 查不到都保持 `unknown`，不自动重传或清理。
 
 ### 2.1 核对迁移前中断的首装和升级
 
@@ -136,6 +136,27 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:58112:<WSL_ETH0_IP>:58111 <已�
 
 目标机连 `https://127.0.0.1:58112` 并核对匹配证书。该隧道仅用于开发期隔离验证。
 
+### 2.3 在同一台机器上读取 Runner 归档
+
+Runner 和 Remote Agent 在同一台机器上时，节点管理员可以给 **Remote Agent 服务**设置 `CLOUDHELM_NODE_ARTIFACT_ROOT`，指向 Runner 存放 OCI 归档的绝对目录。它与 Hub 的 `CLOUDHELM_REMOTE_ARTIFACT_ROOT` 分开配置。部署计划只提供已获批的 `storage_id`，不能指定宿主路径。验收沙箱继续使用自己的制品库。
+
+SSH 引导的常驻服务默认以 root 运行。用 `systemctl edit cloudhelm-remote-agent-<slug>.service` 为该服务添加以下配置，把示例目录换成实际目录。这里的 `ReadOnlyPaths` 只影响该服务看到的文件系统，Runner 仍可正常发布新归档。
+
+```ini
+[Service]
+Environment=CLOUDHELM_NODE_ARTIFACT_ROOT=/srv/cloudhelm/runner/artifacts
+ReadOnlyPaths=/srv/cloudhelm/runner/artifacts
+```
+
+两个进程可以使用不同的 UID。非 root 服务还需要能穿过目录、读取归档，可使用只读挂载或在独立交接目录上设置 ACL。保留原 `ArtifactStore` 的私有权限，两个进程各用自己的 Docker socket。变更配置前先核对在途操作，重启服务后按第 2 节重新登记节点。
+
+取得 `artifact_prepare` 许可后，Remote Agent 先检查本次操作和同一环境绑定上次成功部署的归档。没有可复用的副本时，按以下方式取文件。
+
+- 已配置目录时，只读打开 `<目录>/oci-<64 位小写十六进制摘要>/archive.oci.tar`，复制到本次操作的私有目录。交接根目录、制品子目录和文件都必须对服务只读。路径中有符号链接、文件有多个硬链接、文件类型异常、归档缺失或内容损坏时都会停止，不会改走网络。先核对原操作并恢复原归档。
+- 未设置该变量时，只有在 Hub 存档的 Release 可使用经过认证的 HTTPS 下载。节点保留镜像的 Release 在 Hub 没有可下载的镜像，缺少同机归档时应先恢复原镜像。空字符串会被当作无效路径。
+
+两种方式都要在线领取步骤许可并向 Hub 报告结果。同机读取只改变归档来源。可在 Linux 普通账户下运行 `uv run --locked --offline --no-sync python -B -m scripts.p4_node_artifact_check`，用临时 OCI 文件检查交接过程，不连接真实 Docker 或远端节点。
+
 ## 3. 计时协议与本地启动检查
 
 Hub 与 Remote Agent 默认用 Linux `CLOCK_BOOTTIME` 和 `hub-monotonic-us-v2` 协议取在线样本，按 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议) 算往返区间和误差余量（最长 30 秒许可、2 秒最大半区间、60 秒样本有效期、5 秒首次启动窗口），不要求外部硬件时钟证明。进程重启切新纪元、时钟回拨立刻停启新步骤。
@@ -148,7 +169,7 @@ Hub 已签发许可但节点没有收到响应时，同一进程会比对本次�
 
 执行器按 Release Manifest 和环境配置本地重建步骤输入，把精简 Compose 映射成确定的 Docker Engine API 调用，不跑宿主 shell：
 
-- **归档准备与镜像加载**：先查专属 `dockerd` 本地有没有完全匹配 `manifest_digest`/`config_digest` 的镜像，命中直接 `docker tag` 复用；否则 `.tar.part` + `Range` 续传并全量校验 archive、manifest、config、平台、层字节和并存空间，加载后核对 image ID 和 RootFS `diff_ids`，禁 `pull`/`build`。
+- **准备归档和加载镜像时**，按第 2.3 节取得归档，核对 SHA-256、manifest、config、平台和各层内容，检查磁盘余量和解包上限。复用归档或从同机交接时，如果专属 `dockerd` 已有镜像且 ID、平台和 RootFS `diff_ids` 全部匹配，就直接打本地标签。需要加载时先检查文件并存所需的空间，加载后再核对镜像身份，禁用 `pull` 和 `build`。
 - **配置与迁移链推导**：只解析声明的参数和 secret 引用；按 Release 推导服务顺序和线性 Alembic 链（支持 PostgreSQL 16.13+ 及自定义 `0003_*` 修订），密钥只在执行层私下注入。
 - **数据库迁移**：PostgreSQL 16.13 + Alembic 1.20.0，拿绑定原 `operation_id` 的 session advisory lock，单事务提交 DDL、版本和成功账本记录（锁等待 5 秒、单语句 300 秒、整步 600 秒），跑完做 schema/data/application 三组后置检查。
 - **服务更新与健康检查**：只动当前 namespace 里的服务、网络和卷，设硬限、日志上限和 `unless-stopped`，就绪后连续跑满 30 秒健康窗口；任一步进 `unknown` 立刻停后续步骤。
