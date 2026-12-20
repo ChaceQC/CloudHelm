@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-12 还原交还审批前的备份
+
+- **已完成**　增加 `scripts/p4_emergency_restore.py`，复用 `scripts/p4_emergency_restart.py` 的审批和重新部署流程。同步[交还记录](docs/acceptance/p4/emergency.md)、阶段报告、支持矩阵和[后续计划](docs/implementation/p4-recovery-plan.md)。
+- **验证**　WSL Ubuntu 24.04 以 `cloudhelm` 运行 `.venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restore`，两次退出 0。还原库缺少原审批，命令、事件、目标机登记不一致，维护锁尚在。授权返回 `recovery_unresolved`，API 和 Worker 无连接权限。保留的原库更换通道后，旧决定及摘要失效。双方重新确认，五步均用新许可，部署后环境修订为 3。
+- **进行中与风险**　仅剩这份旧备份时仍无法交还。下一步为停写记录补充可核实的审批与目标机依据。此次模拟业务容器和双方管理员，未执行独立人工验收。生产应急继续关闭。
+
 ## 2026-12-20 P4 节点自行准备公开依赖
 
 - **已完成**　修改 `scripts/p4_node_tools.py`、`p4_build_node.py`、`p4_node_ssh.py`、`p4_node_hub.py`、`p4_node_release.py`、`p4_node_redeploy.py`、`p4_node_recovery.py`、`p4_release_host.py`。移除基础镜像和工具包上传、Python 依赖打包及旧续传开关。独立模式不再复制 Hub 的示例依赖。同步[节点说明](docs/development/p1-independent-runner.md#p4-演练的节点工具)、恢复手册、计划和[实测记录](docs/acceptance/p4/node-release.md#公开依赖传输记录)。

@@ -1,5 +1,29 @@
 # P4-07、P4-12 本机应急恢复与控制权交还
 
+## P4-12 还原审批前的备份，发现维护锁后保持隔离
+
+2026-12-20，在 `dev` 的 `5b548bd` 和本批未提交改动上运行[旧备份交还演练](../../../scripts/p4_emergency_restore.py)，退出码为 `0`。**还原库拒绝恢复服务。重新交还和部署在保留的原库上完成。** 如果只剩这份备份，目前还不能从它继续交还。
+
+从 Windows 仓库根目录执行以下命令。使用 WSL Ubuntu-24.04、Python 3.12.13、Docker Engine 29.1.3、PostgreSQL 服务端 16.13、客户端 16.16 和 OpenSSL 3.0.13。本机已有[备份演练指定的 PostgreSQL 镜像](../../../scripts/p4_backup_drill.py)，两个临时实例各自只挂载私有 Unix 套接字目录，未联网或映射数据库端口。Hub 远端通道只监听 `127.0.0.1:55658`。
+
+```powershell
+wsl -d Ubuntu-24.04 -u cloudhelm --exec .venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restore
+```
+
+1. 首装后，目标机上报环境修订 1。断开通道，登记维护 `maintenance-1a50e1547950401f92d4f074284b869f`，模拟重启后端。恢复操作 `recovery-a543dbd1d420480598fafacb234e43f8` 只执行一次。重连上报后暂停通道、关闭业务连接池，于 `2026-12-20T14:17:45.703903Z` 用 `pg_dump` 备份原库。清单 SHA-256 为 `f3d53138e887320704f19c1a9eb02975745577209cd7f0d02ef24f82a0baa9e5`。
+2. 原库恢复监听，登记审批 `cf75221a40ca4cf5a5f43a015b75e99a`，Hub 将登记的执行器版本升到 2。目标机查询到决定，尚未签名解锁，仍使用版本 1。再次停写，导出最新任务和操作记录，在另一个 PostgreSQL 实例用 `pg_restore` 还原较早的备份，恢复编号为 `c8198dd0c0c74726b28625e98dad3e57`。
+3. 还原库中该维护只有原始上报事件，报告内容与目标机一致。旧会话和目标机通道凭据均已撤销。对比停写记录，`changed_operations` 列出 `commands`、`events` 和 `targets`。盘点原 SQLite 账本时，`target_unresolved` 显示 `maintenance=true`，没有待查操作或额外绑定。提交本轮核对摘要和安装编号申请启动，返回 `recovery_unresolved`。复查库内状态仍为 `recovery_required`，API 和 Worker 均无连接权限。
+4. 销毁还原库后，Hub 切回原库，目标机重新打开原账本。更换 Hub 通道身份后，查询旧决定收到 `emergency_handback_mismatch`。重报原报告，按核对编号 `ce70c96f19fc489a9ca2ccd092673a8d` 重新审批后，用旧摘要确认仍收到 `emergency_handback_mismatch`，维护锁仍在。
+5. 目标机按新决定签名交还，环境修订升到 2。再部署操作 `deployment-a999e45e0c373c245eab1d1f13bbf824bb832cbf39e1d4081b5c4e1225fcc2db` 成功，五步许可都来自新通道，环境修订升到 3。原库继续写入后，本次停写记录已过期。
+
+[还原核对](../../../modules/workflow/recovery_compare.py)发现未解锁的维护记录会阻止[授权启动](../../../modules/workflow/recovery.py)。目前隔离期间没有补记交还审批和重新建立双方信任的入口，不能通过删除维护锁或开放普通连接继续。下一步需先支持在隔离期间核对同一维护记录、重新取得双方确认，再复核能否在还原库上重新部署。
+
+本次使用真实 PostgreSQL、SQLite 账本、签名命令和回环 HTTP。同一 WSL 账号模拟双方管理员，业务容器和现场观测使用模拟响应，发布资料与入队沿用[许可演练](../../../scripts/p4_permits_fixture.py)。未验证独立管理员操作、真实业务容器、整机故障或原库丢失。结束后复查，`/tmp/p4-handback-c3tokgsz` 已删除，两个套接字目录均无关联容器，`55658` 已释放。生产应急入口保持关闭。
+
+同日用上述命令复跑一次，退出码为 `0`。备份时间为 `2026-12-20T14:31:06.933845Z`，清单 SHA-256 为 `612041182220f67f7c79ed09fa4da1a8fc39e74ccf6836c0b6426b4541671743`。本次恢复编号为 `6d13393a47c2486ba3557ee5d3ed5db2`，还原库仍因上述三类差异和维护锁拒绝启动。
+
+切回原库后按核对编号 `3389a24d482d4c68aa7e4ee5b80b2f5e` 重新交还，五步都取得新通道许可，部署成功，环境修订升到 3。复查确认 `/tmp/p4-handback-kbzt3wzy` 已删除，两个套接字目录均无关联容器，端口 `55658` 已释放。
+
 ## P4-12 重开目标机账本，重新交还后再部署
 
 2026-12-20，在 `dev` 的 `35ad797` 和本批未提交改动上运行[断点恢复演练](../../../scripts/p4_emergency_restart.py)，退出码为 `0`。从 Windows 仓库根目录执行，使用 WSL Ubuntu-24.04、Python 3.12.13、Docker Engine 29.1.3 和一次性 PostgreSQL。

@@ -30,7 +30,7 @@ class DrillBackend(SimulatedBackend):
         return self.state
 
 
-def exercise(root, instance):
+def exercise(root, instance, *, approve_maintenance=approve):
     directory, path = root / "state", root / "control" / "admin.sock"
     path.parent.mkdir(mode=0o710)
     path.parent.chmod(0o710)
@@ -40,6 +40,8 @@ def exercise(root, instance):
         backend = DrillBackend(ledger)
         agent = Agent(ledger, instance.channel, ExecutorClock(), backend, target)
         original = instance.deploy(agent, 0)
+        # 先把首装后的现场上报给 Hub，供还原时与目标机账本对照。
+        assert agent.run_once() == "no_pending_plan"
         key, _, pairing, issue = admin.pair(root, ledger, target, instance.binding.binding_id)
         revisions, authority = count(1), None
 
@@ -58,7 +60,7 @@ def exercise(root, instance):
               patch.object(admin.actions, "_live", return_value=(backend.state, {}))):
             result = maintenance(instance, agent, call, "backend")
             assert action.call_count == 1
-        digest = approve(instance, agent, call, result)
+        digest = approve_maintenance(instance, agent, call, result)
 
     with closing(admin.local.Ledger(directory, target.installation_id)) as ledger:
         backend = DrillBackend(ledger)
