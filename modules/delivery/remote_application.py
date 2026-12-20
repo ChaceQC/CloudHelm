@@ -222,7 +222,7 @@ class RemoteApplication:
         from modules.delivery.emergency_application import receive_receipt
 
         with self._emergency(token) as (connection, credential):
-            return receive_receipt(connection, credential, receipt)
+            return receive_receipt(connection, credential, receipt, self.clock.incarnation)
 
     def report(self, token, result):
         with UnitOfWork(self.engine) as uow:

@@ -3,13 +3,40 @@
 from pydantic import StrictBool
 from sqlalchemy import select
 
+from database.commands import commands
+from modules.agent_runtime.model_config_tables import model_config_commands
 from modules.collaboration.tables import task_completion_reports, tasks
-from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import latest_observation
+from modules.execution.tables import resource_pools, resource_runners
+from modules.identity.tables import project_policies, users
+from modules.integration.merge_tables import merge_queue
+from modules.sync.tables import event_log
+from modules.workflow.tables import workflow_bindings
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
+from packages.contracts.p0.task_control_contracts import TaskState
 from packages.contracts.p1.delivery_records import EnvironmentBinding, EnvironmentState
 from packages.contracts.p1.resource_protocol import canonical_digest
+
+
+class TaskHead(Contract):
+    task_id: Identifier
+    project_id: Identifier
+    state: TaskState
+    version: Revision
+    control_revision: Revision
+    input_validity_revision: Revision
+    operation_set_revision: Revision
+    ordinary_progress_closed: StrictBool
+    completion_report_id: Identifier | None
+    report_digest: Digest | None
+
+
+class TaskInventory(Contract):
+    installation_id: Identifier
+    tasks: dict[Identifier, TaskHead]
+    operations: dict[Identifier, Digest]
 
 
 class TargetRequest(Contract):
@@ -29,35 +56,61 @@ class TargetInventory(Contract):
     states: dict[Identifier, EnvironmentState]
 
 
-def task_heads(connection):
+def task_inventory(connection, installation_id):
     task, report = tasks.c, task_completion_reports.c
     statement = select(
         task.task_id, task.project_id, task.state, task.version, task.control_revision,
         task.input_validity_revision, task.operation_set_revision, task.ordinary_progress_closed,
         task.completion_report_id, report.report_digest,
     ).select_from(tasks.outerjoin(task_completion_reports, task.task_id == report.task_id))
-    return {row["task_id"]: dict(row) for row in connection.execute(statement).mappings()}
+    heads = {row.task_id: TaskHead(**row) for row in connection.execute(statement).mappings()}
+    # 合入和执行结果可能先于任务版本变化。只比对业务标识与摘要，不导出请求正文。
+    cmd, event, flow, merge = commands.c, event_log.c, workflow_bindings.c, merge_queue.c
+    user, policy, model = users.c, project_policies.c, model_config_commands.c
+    target, pool, runner = delivery_targets.c, resource_pools.c, resource_runners.c
+    scopes = {
+        # 离线管理员可停用账号或登记节点，这些变化不会出现在任务事件里。
+        "users": select(user.user_id, user.status, user.revision).order_by(user.user_id),
+        "policies": select(policy.project_id, policy.policy_revision, policy.authorization_revision)
+            .order_by(policy.project_id),
+        "model_configs": select(model.command_id, model.request_digest, model.status_code).order_by(model.command_id),
+        "targets": select(target.project_id, target.target_id, target.installation_id, target.digest)
+            .order_by(target.project_id, target.target_id),
+        "pools": select(pool.host_resource_pool_id, pool.registration_json).order_by(pool.host_resource_pool_id),
+        "runners": select(runner.executor_instance_id, runner.registration_json).order_by(runner.executor_instance_id),
+        "commands": select(cmd.command_id, cmd.request_digest, cmd.status_code).order_by(cmd.command_id),
+        "events": select(event.event_id, event.command_id, event.event_type, event.aggregate_id,
+                         event.aggregate_version).order_by(event.event_id),
+        "workflows": select(flow.workflow_id, flow.command_id, flow.business_id, flow.request_digest)
+            .order_by(flow.workflow_id),
+        "merges": select(merge.entry_id, merge.task_id, merge.state, merge.record_json).order_by(merge.entry_id),
+    }
+    operations = {name: canonical_digest({"rows": [list(row) for row in connection.execute(query)]})
+                  for name, query in scopes.items()}
+    return TaskInventory(installation_id=installation_id, tasks=heads, operations=operations)
 
 
 def compare_tasks(connection, report, current):
-    restored = task_heads(connection)
-    report["task_count"] = len(restored)
+    restored = task_inventory(connection, report["installation_id"])
+    report["task_count"] = len(restored.tasks)
     if current is None:
-        if restored:
-            report["blockers"]["task_inventory_missing"] = True
+        report["blockers"]["task_inventory_missing"] = True
         return
-    installation, live = current
-    if installation != report["installation_id"]:
+    if current.installation_id != report["installation_id"]:
         report["blockers"]["task_installation_mismatch"] = True
         return
-    report["task_inventory_digest"] = canonical_digest(live)
+    report["task_inventory_digest"] = canonical_digest(current.model_dump(mode="json"))
+    differences = sorted(name for name in restored.operations.keys() | current.operations.keys()
+                         if restored.operations.get(name) != current.operations.get(name))
+    if differences:
+        report["blockers"]["changed_operations"] = differences
     changed = []
-    for task_id in sorted(restored.keys() | live.keys()):
-        old, new = restored.get(task_id), live.get(task_id)
+    for task_id in sorted(restored.tasks.keys() | current.tasks.keys()):
+        old, new = restored.tasks.get(task_id), current.tasks.get(task_id)
         if old != new:
-            changed.append({"task_id": task_id, "backup_state": old and old["state"],
-                            "current_state": new and new["state"],
-                            "current_completion_report_id": new and new["completion_report_id"]})
+            changed.append({"task_id": task_id, "backup_state": old and old.state,
+                            "current_state": new and new.state,
+                            "current_completion_report_id": new and new.completion_report_id})
     if changed:
         report["blockers"]["changed_tasks"] = changed
 

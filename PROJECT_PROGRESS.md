@@ -2,6 +2,17 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4 后续恢复、交还与连续发布
+
+- **已完成**　接续 `dev / 35ad797` 已有工作区，更新 D04 至 `v4.7.9`、D05 至 `v4.7.5`、索引至 `v4.7.17`，同步计划、[阶段报告](docs/acceptance/p4/README.md)、支持矩阵和恢复手册。主要改动在 `modules/workflow`、`modules/collaboration`、`modules/delivery`、`services`、`packages/contracts/p1`、`apps/desktop` 及 `scripts/p4_*`。
+- **还原与差异**　停写后导出任务、原命令和完成报告，单独核对账号和权限版本、模型配置命令、执行器登记与业务操作。WSL Ubuntu 24.04 运行 `scripts.p4_restore_resume` 和 `scripts.p4_restore_compare_check` 均通过。原库销毁后已启动新 API 和两个先后运行的 Worker，待办只有一条就绪事件。停用用户、任务状态或远端迁移变化会阻止授权，详见[恢复记录](docs/acceptance/p4/restore-resume.md)。
+- **连续发布和 Worker**　[三版发布](docs/acceptance/p4/release-resume.md)分别通过 50、53、51 项正式检查。核对并补记最后一次完成后，重新授权再部署。迁移响应丢失、前端失败、补建后中断，再升级第三版，五条便签均可读写。另一次撤权后 1.826 秒确认迁移进程退出，2.396 秒确认 Hub 收到停止记录。[构建中断](docs/acceptance/p4/build-resume.md)和[回复续接](docs/acceptance/p4/worker-replies.md)均核对了重新启动后的单次业务结果。
+- **独立主机与备份**　通过 SSH 在 Debian 13 临时 systemd 单元运行 [`scripts.p4_remote_runner`](docs/acceptance/p4/remote-runner.md)，原容器被接管，64 MiB 盘实际回收后才可换绑。运行 [`scripts.p4_encrypted_backup`](docs/acceptance/p4/encrypted-backup.md)，单项目和账本在另一台主机取回，故障后分别用 8.219 秒和 13.529 秒核对成功。
+- **桌面端和交还**　Windows 运行 `npm.cmd --prefix apps/desktop run build` 和带 `custom-protocol` 的离线 Cargo 构建成功，Vite 提示主包 776.70 kB。WSL 运行 `scripts.p1.check_public_contracts`，三份 OpenAPI 均一致。按用户委托，在 Edge WebView2 原生窗口操作真实 Hub。检查工作盘回收、审批和审计，换账号复查 2/2 成功。另运行 `scripts.p4_emergency_restart --desktop`，重开账本并更换 Hub 身份，原审批失效，重新确认后交还并部署到修订 3。详见[桌面记录](docs/acceptance/p4/desktop.md)。交还场景使用模拟容器，未做独立人工验收。
+- **中断和处理**　首轮发布最后的桌面审计脚本读错字段，退出 1。另一次构建启动时旧演练容器未清理，Runner 拒绝启动并回收构建盘。第二轮上传完整 Hub 密文时断网，原命令退出 1。保留原备份和停写记录。修正取回时漏带工作盘目录的问题后，从本地密文运行 `scripts.p4_release_retry`，验收与清理退出 0。交还首次等待窗口审批后时钟校验失败，改为审批后按原授权重新签名，未降低时钟检查。
+- **交付前检查**　WSL Python 3.12 对本次 46 个 Python 文件执行语法检查。Windows 核对 78 个文件的 UTF-8 和 `git diff --cached --check` 均通过。文档链接检查仅发现旧进度记录中的三条历史路径，均不在新增内容内。清理本轮首个失败实例、Windows 测试档案和凭据。仅保留第二轮断网的源资料用于续传。
+- **进行中、风险与下一步**　独立主机离线，Hub 密文只上传了部分内容。待恢复后续传同一副本，核验、取回，再用 `--node` 检查跨机交付、断线、systemd 重启和重新登记。未重启有其他业务的共享宿主或 Docker，未动原演示环境。备份后新增合入或迁移的补记、两个独立管理员和整机重启仍未完成。生产备份未保护，生产应急关闭。
+
 ## 2026-12-20 P4 后续工作安排
 
 - **已完成**　核对 `dev / 433d414` 的阶段报告、支持矩阵、恢复与交还实现。新增 [P4 后续实施计划](docs/implementation/p4-recovery-plan.md)，在 [PROJECT_PLAN.md](PROJECT_PLAN.md) 登记 P4-11～P4-17 的执行入口。保留首轮分析和各项原始验收记录。

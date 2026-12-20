@@ -24080,6 +24080,19 @@
             "maxItems": 32,
             "minItems": 1,
             "title": "Resource Scope"
+          },
+          "recheck_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck Id"
           }
         },
         "additionalProperties": false,
@@ -29122,6 +29135,19 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Maintenance Id"
+          },
+          "recheck_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck Id"
           },
           "status": {
             "type": "string",
@@ -43956,5 +43982,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r17"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r18"
 }

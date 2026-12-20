@@ -1,6 +1,8 @@
-"""提交 ORM 和迁移两个候选，使用最终需求版本组合并进入合并队列。"""
+"""启动 Worker 前登记各任务的开发候选，发布时再按版本顺序进入合并队列。"""
 
 from contextlib import closing
+from pathlib import Path
+from time import sleep
 
 from sqlalchemy import select
 
@@ -10,8 +12,10 @@ from modules.agent_runtime.tables import agent_model_requests
 from modules.collaboration.revision_inputs import load_revision_assets
 from modules.integration.composition_runtime import execute_composition
 from modules.integration.merge_queue import MergeQueueApplication
+from modules.projects.reference_assets import load_reference_assets
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.file_operations import WorkspaceFileService
+from packages.contracts.p1.migration_chain import NOTES_TITLE_PATH
 from packages.contracts.p1.workspace_git import WorkspaceFile, content_digest
 from packages.contracts.p1.workspace_requests import (
     MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
@@ -21,33 +25,7 @@ from packages.contracts.p2.merge_queue import EnqueueMergeRequest
 from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.p2.work_plan import ReviseWorkPlanRequest, SetWorkPlanRequest
 from scripts.p4_release_project import COMMIT, guard
-
-PATHS = {"orm": "backend/app/models.py", "migration": "backend/migrations/versions/0003_notes_title.py"}
-
-
-def edits(base, revised):
-    columns = '"title", "id"' if revised else '"title"'
-    old = 'Index("ix_notes_updated_at", "updated_at"),'
-    orm = base.replace(old, f'{old} Index("ix_notes_title", {columns}),')
-    migration = f'''"""Index notes by title."""
-
-from alembic import op
-
-revision = "0003_notes_title"
-down_revision = "0002_add_updated_at_index"
-
-
-def upgrade() -> None:
-    op.create_index("ix_notes_title", "notes", [{columns}])
-
-
-def downgrade() -> None:
-    op.drop_index("ix_notes_title", table_name="notes")
-'''
-    return {
-        "orm": (f"在 NoteRecord 中为 {columns} 声明非唯一索引 ix_notes_title。", orm),
-        "migration": (f"在 0002 后新增 0003，为 {columns} 建非唯一索引 ix_notes_title。", migration),
-    }
+from scripts.p4_release_versions import ReleaseVersion, edits
 
 
 def snapshot(task, workspace_id):
@@ -62,13 +40,12 @@ def snapshot(task, workspace_id):
         return status
 
 
-def submit(task, context, content, prior):
+def submit(task, context, content, prior, key):
     app, actor, tid, engineering, spaces = task.app, task.actor, task.task_id, task.eng, task.spaces
     item = context.work_item_spec
     path, = item.writable_paths
     binding = item.workspace
     wid = binding.workspace_id
-    key = item.assignment.key + ("-revised" if prior else "-initial")
 
     def execute(accepted):
         assert accepted.status_code == 202, accepted.body.code
@@ -92,7 +69,7 @@ def submit(task, context, content, prior):
     if prior:
         assert binding == prior.binding and status.current_manifest_digest == prior.manifest_digest
     before = next((file for file in status.files if file.path == path), None)
-    assert (before is None) == (key == "migration-initial")
+    assert (before is None) == (path == NOTES_TITLE_PATH and prior is None)
     replacement = WorkspaceFile(path=path, mode=before.mode if before else "100644",
                                 size_bytes=len(content), content_digest=content_digest(content))
     request = MutateWorkspaceFileRequest(**versions(status.binding), action="write", path=path,
@@ -111,13 +88,8 @@ def submit(task, context, content, prior):
     return frozen
 
 
-def develop(task, assets, files, previous):
+def develop(task, assets, files, previous, prefix):
     app, actor, tid = task.app, task.actor, task.task_id
-    changes = [dict(key=key, goal=goal, action="modify") for key, (goal, _) in files.items()]
-    request = ReviseWorkPlanRequest(**guard(app.query(actor, tid)), profile=assets.profile,
-        goal=assets.requirement, contract=assets.requirement, changes=changes)
-    result = app.revise_work_plan(actor, tid, request, idempotency_key=assets.profile)
-    assert result.status_code == 200, result.body.code
     after = app.query(actor, tid)
     items = {item.assignment.key: item for item in after.work_items}
     frozen = {}
@@ -129,7 +101,8 @@ def develop(task, assets, files, previous):
             session = next(s for s in task.agents.summary(actor, tid).sessions if s.session_id == item.owner_session_id)
             resume = dict(session_id=session.session_id, expected_session_version=session.version)
         start = StartTaskAgentRequest(**guard(app.query(actor, tid)), work_item_id=item.work_item_id, **resume)
-        status, queued = task.agents.start(actor, tid, start, idempotency_key=assets.profile + "-" + key)
+        operation = prefix + "-" + key
+        status, queued = task.agents.start(actor, tid, start, idempotency_key=operation + "-start")
         assert status == 202 and queued.state == "queued", queued.code
         with UnitOfWork(task.worker.normal) as uow:
             _, _, _, started, _ = current_run(uow, queued.run_id)
@@ -141,51 +114,75 @@ def develop(task, assets, files, previous):
         cancel = CancelAgentRunRequest(**guard(app.query(actor, tid)), reason="只登记会话和工作区，不请求模型。")
         status, stopped = task.agents.cancel_run(actor, tid, queued.run_id, cancel, idempotency_key=queued.run_id + "-stop")
         assert status == 200 and stopped.state == "interrupted", stopped.code
-        frozen[key] = submit(task, context, content.encode("utf-8"), previous.get(key))
-    print(assets.profile, inputs.object_id, {key: f.candidate_commit for key, f in frozen.items()})
+        frozen[key] = submit(task, context, content.encode("utf-8"), previous.get(key), operation)
+    print(prefix, inputs.object_id, {key: f.candidate_commit for key, f in frozen.items()})
     return frozen, inputs
 
 
-def prepare(task):
+def develop_candidates(task, version: ReleaseVersion):
     app, actor, tid = task.app, task.actor, task.task_id
     with task.eng.registry.admit(0) as root, task.eng._git(root, task.project_id) as git:
-        source = task.source
-        with git.open_commit(source, COMMIT) as (entries, read):
-            base = read(next(file for file in entries.files if file.path == PATHS["orm"])).decode("utf-8")
-    initial = load_revision_assets("migration-initial")
-    files = edits(base, False)
-    plan = SetWorkPlanRequest(**guard(app.query(actor, tid)), plan=dict(contract=initial.requirement,
-        developers=[dict(key=key, goal=files[key][0], writable_paths=[path], deliverable=path)
-                    for key, path in PATHS.items()]))
-    saved = app.set_work_plan(actor, tid, plan, idempotency_key="p4-plan")
-    assert saved.status_code == 200, saved.body.code
-    previous, _ = develop(task, initial, files, {})
-    frozen, inputs = develop(task, load_revision_assets("migration-revised"), edits(base, True), previous)
+        with git.open_commit(task.source, COMMIT) as (entries, read):
+            base = {file.path: read(file) for file in entries.files if file.path in version.paths.values()}
+    frozen = {}
+    for profile in version.profiles:
+        prefix = f"p4-{version.key}-{profile or 'reference'}"
+        files = edits(version, base, profile)
+        if profile is None:
+            assets = load_reference_assets(Path.cwd())
+            assert len(assets.required_check_ids) == 50
+        else:
+            assets = load_revision_assets(profile)
+        if not frozen:
+            plan = SetWorkPlanRequest(**guard(app.query(actor, tid)), plan=dict(
+                contract=version.goal if profile is None else assets.requirement,
+                developers=[dict(key=key, goal=files[key][0], writable_paths=[path], deliverable=path)
+                            for key, path in version.paths.items()]))
+            saved = app.set_work_plan(actor, tid, plan, idempotency_key=prefix + "-plan")
+            assert saved.status_code == 200, saved.body.code
+        if profile is not None:
+            changes = [dict(key=key, goal=goal, action="modify") for key, (goal, _) in files.items()]
+            request = ReviseWorkPlanRequest(**guard(app.query(actor, tid)), profile=profile,
+                goal=assets.requirement, contract=assets.requirement, changes=changes)
+            result = app.revise_work_plan(actor, tid, request, idempotency_key=prefix + "-revise")
+            assert result.status_code == 200, result.body.code
+        frozen, inputs = develop(task, assets, files, frozen, prefix)
     ids = {key: f.candidate_id for key, f in frozen.items()}
     request = ComposeCandidatesRequest(**guard(app.query(actor, tid)), candidate_ids=ids)
-    selected = app.compose_candidates(actor, tid, request, idempotency_key="p4-combine")
+    selected = app.compose_candidates(actor, tid, request, idempotency_key=f"p4-{version.key}-combine")
     assert selected.status_code == 202, selected.body.code
     composition = app.query(actor, tid).latest_composition
     assert {item.key: item.candidate_id for item in composition.sources} == ids
     assert composition.input_set_ref == inputs
     result = execute_composition(task.eng, composition.operation_id)
     assert result["state"] == "ready", result["code"]
-    view = app.query(actor, tid)
-    combined = view.latest_composition
-    status = snapshot(task, combined.workspace_id)
-    assert {c.path for c in status.changes} == set(PATHS.values()) and status.file_count == 33
+    combined = app.query(actor, tid).latest_composition
+    assert combined.base_commit == COMMIT
+    return ids, inputs, combined
+
+
+def enqueue_candidate(task, version: ReleaseVersion, ids, inputs, combined):
+    actor, tid = task.actor, task.task_id
     merges = MergeQueueApplication(task.pools.normal, task.pools.control,
         enqueue_operation=engineering_enqueuer(task.client, "integration"))
     candidate, = merges.for_task(actor, tid).candidates
+    status = snapshot(task, combined.workspace_id)
+    assert {c.path for c in status.changes} == set(version.paths.values())
+    assert status.file_count == (33 if NOTES_TITLE_PATH in version.paths.values() else 32)
     assert candidate.candidate_id == combined.candidate_id and candidate.manifest_digest == status.current_manifest_digest
+    view = task.app.query(actor, tid)
     queued = merges.enqueue(actor, tid, EnqueueMergeRequest(**guard(view), candidate_id=candidate.candidate_id),
-                            idempotency_key="p4-enqueue")
-    task.eng.merge_operation("merge-prepare-" + queued.attempt_id)
-    current = merges.query(actor, queued.entry_id)
+                            idempotency_key=f"p4-{version.key}-enqueue")
+    for _ in range(100):
+        current = merges.query(actor, queued.entry_id)
+        if current.entry.state not in ("queued", "preparing"):
+            break
+        sleep(1)
     assert current.entry.state == "awaiting_evidence", current.entry.state
-    assert current.attempt.snapshot.manifest_digest == candidate.manifest_digest
+    assert current.attempt.candidate_commit == candidate.candidate_commit
     assert current.entry.source_input_set_ref == inputs and current.review is None
     with task.pools.normal.connect() as conn:
         assert conn.scalar(select(agent_model_requests.c.request_record_id)) is None
-    print("队首候选", current.attempt.snapshot.candidate_commit, "差异", [(c.path, c.kind) for c in status.changes])
+    print(version.key, "队首候选", current.attempt.snapshot.candidate_commit,
+          "本次改动", [(c.path, c.kind) for c in status.changes])
     return current, ids

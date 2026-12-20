@@ -1,0 +1,172 @@
+"""P4-14 跨机演练节点。在本次安装的私有目录中启动、检查或清理。"""
+
+import argparse
+import json
+import sqlite3
+import time
+from contextlib import closing
+from datetime import UTC, datetime
+from importlib import import_module
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
+from uuid import uuid4
+
+from modules.delivery.permit_clock import ExecutorClock
+from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetRegistration
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
+from packages.contracts.p1.remote_delivery import RemotePlan
+from scripts.p4_delivery_check import LocalResources, database_facts, local, request
+from scripts.p4_integrated import TargetBackend, channel, ledger, runtime
+from scripts.stack_runtime_io import write_private_file
+
+containers = import_module("services.remote-agent.containers")
+
+
+def report(status, **fields):
+    print(json.dumps({"at": datetime.now(UTC).isoformat(), "status": status, **fields}), flush=True)
+
+
+class TrialChannel(channel.Channel):
+    def observe(self, observation):
+        # 两机 UTC 相差约 2 秒。延后发送原观测，保留采样时间和 Hub 的时效检查。
+        time.sleep(4)
+        return super().observe(observation)
+
+
+def serve(root, binding, docker):
+    target = TargetRegistration.model_validate_json((root / "target.json").read_bytes())
+    if (target.installation_id, target.target_id) != (binding.installation_id, binding.target_id):
+        raise ledger.RemoteError("remote_installation_lineage_mismatch")
+    target = target.model_copy(update={"executor_instance": "remote-" + uuid4().hex})
+    directory = root / "state"
+    initialize = not directory.exists()
+    with (closing(ledger.Ledger(directory, target.installation_id, initialize=initialize)) as book,
+          closing(TrialChannel("https://127.0.0.1:58089", root / "credential", verify=str(root / "ca.crt"))) as remote):
+        backend = TargetBackend(book, docker, LocalResources(root, docker, binding), remote)
+        # 首次启动沿用本机演练生成的两份随机凭据，重启时必须取回同一份。
+        secrets = directory / "application.json"
+        if initialize:
+            write_private_file(secrets, json.dumps(backend._values))
+        else:
+            backend._values = json.loads(channel.read_private(secrets))
+        agent = runtime.Agent(book, remote, ExecutorClock(), backend, target)
+        report("waiting_enrollment", kind="remote_executor_started", target_id=target.target_id,
+            installation_id=target.installation_id, executor_instance=target.executor_instance,
+            generation=target.generation)
+        with closing(backend.loopback):
+            while True:
+                try:
+                    # 同一进程保留未发出的结果，断线后由 Agent 查询原操作。
+                    report(agent.run_once())
+                except channel.RemoteChannelError as error:
+                    report("waiting_authorization_or_reconciliation", code=error.code, action=error.action)
+                time.sleep(0.5)
+
+
+def check(docker, deployment):
+    namespace = deployment.plan.binding.namespace
+    postgres = docker.inspect(namespace + "-postgres")
+    expected = deployment.plan.step_inputs["health_verify"]["database_revision"]
+    actual = containers.database_revision(docker, namespace + "-postgres")
+    assert actual == expected
+    evidence = {}
+    if expected == NOTES_TITLE_HEAD:
+        _, xmin, oid = database_facts(docker, namespace)
+        evidence.update(xmin=xmin, index_oid=oid)
+    before = request("/api/notes")
+    payload = {"title": "跨机部署检查", "body": uuid4().hex}
+    note = request("/api/notes", payload, 201)
+    assert payload.items() <= note.items()
+    assert request("/api/notes") == [*before, note]
+    report("checked", namespace=namespace, database_revision=actual, postgres=postgres["Id"],
+        notes=len(before) + 1, **evidence)
+
+
+def clean(docker, binding, records, labels):
+    namespace = binding.namespace
+    if records:
+        tags = {}
+        for deployment in records:
+            expected = {item.role: f"cloudhelm/{namespace}/{item.role}:{item.config_digest[7:]}"
+                        for item in deployment.manifest.artifacts}
+            assert deployment.plan.step_inputs["service_update"]["local_tags"] == expected
+            tags.update({expected[item.role]: item.config_digest for item in deployment.manifest.artifacts})
+        first = records[0]
+        initial = first.plan.step_inputs["artifact_prepare"]["local_tags"]
+        assert initial == first.plan.step_inputs["service_update"]["local_tags"]
+        for image in docker.api("GET", "/images/json"):
+            if any(tag in tags and image["Id"] != tags[tag] for tag in image.get("RepoTags") or []):
+                raise ledger.RemoteError("remote_loaded_image_identity_mismatch")
+        for path, suffix in (("/volumes", "-database"), ("/networks", "-application")):
+            items = docker.api("GET", path)
+            if path == "/volumes":
+                items = items["Volumes"] or []
+            for item in items:
+                if (item["Name"] == namespace + suffix
+                        and not labels[first.operation_id].items() <= (item.get("Labels") or {}).items()):
+                    raise ledger.RemoteError("remote_original_operation_binding_invalid")
+        local._cleanup(docker, first)
+        for tag in tags.keys() - set(initial.values()):
+            docker.api("DELETE", "/images/" + quote(tag, safe=""), expected=(200, 404))
+    report("cleaned", namespace=namespace)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("serve", "check", "clean", "idle", "startup"))
+    mode = parser.parse_args().mode
+    root = ledger.private_directory(Path.cwd())
+    binding = EnvironmentBinding.model_validate_json((root / "binding.json").read_bytes())
+    group = SimpleNamespace(unit="p4" + binding.installation_id + ".slice",
+        socket="/var/run/docker.sock", binding=binding.installation_id)
+    docker = local._RunnerDocker(root / "docker", group)
+    if mode == "serve":
+        return serve(root, binding, docker)
+    if mode == "idle":
+        from modules.delivery.ssh_executor_switch import require_idle_ledger
+        require_idle_ledger(root / "state", binding.installation_id, ())
+        return report("idle")
+    if mode == "startup":
+        from modules.delivery.ssh_executor_switch import observe_startup
+        unit = "ch-p414-" + binding.installation_id + ".service"
+        target = TargetRegistration.model_validate_json((root / "target.json").read_bytes())
+        return report("observed", **observe_startup(unit, binding.target_id, binding.installation_id, target.generation))
+
+    # 检查和清理只读账本，避免触发 Agent 启动时对未使用许可的处理。
+    uri = (root / "state" / "ledger.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        assert db.execute("SELECT installation FROM lineage").fetchall() == [(binding.installation_id,)]
+        records, labels = [], {}
+        for operation, digest, body, status in db.execute("SELECT id,digest,payload,status FROM operations ORDER BY rowid"):
+            item = RemotePlan.model_validate_json(body)
+            assert (item.plan.binding, item.operation_id, item.plan_digest) == (binding, operation, digest)
+            records.append(item)
+            labels[operation] = containers.labels(item, item.plan.expected_state.environment_revision + 1)
+    prefix, names = "/" + binding.namespace + "-", set()
+    for item in docker.api("GET", "/containers/json?all=1"):
+        for name in item["Names"]:
+            if not name.startswith(prefix):
+                continue
+            owner = item.get("Labels") or {}
+            expected = labels.get(owner.get("cloudhelm.operation"))
+            if not expected or not expected.items() <= owner.items():
+                raise ledger.RemoteError("remote_original_operation_binding_invalid")
+            names.add(name.removeprefix(prefix))
+    if mode == "clean":
+        return clean(docker, binding, records, labels)
+    assert records and status == "succeeded" and names == set(records[-1].plan.normalized_spec.services)
+    check(docker, records[-1])
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("请启用 Python 断言")
+    try:
+        main()
+    except ledger.RemoteError as error:
+        report("failed", code=str(error))
+        raise SystemExit(1) from None
+    except Exception as error:
+        report("failed", code=type(error).__name__)
+        raise SystemExit(1) from None

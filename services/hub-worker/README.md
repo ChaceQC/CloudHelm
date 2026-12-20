@@ -30,7 +30,7 @@ stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` �
 
 按[备份和还原说明](../../docs/development/p4-backup.md)在隔离实例还原数据库和文件。原 Hub 停写后保持离线。还原工具将新库标为 `recovery_required`，撤销旧设备会话、授权委托、Runner 和 Remote Agent 通道凭据，并更换事件流 ID。客户端下次连接要重新登录并获取快照。
 
-在 Linux 上用 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向还原库的维护连接文件，运行以下命令。工具只通过 DBOS 客户端查询，不启动 Worker。
+在 Linux 上用 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向还原库的私有维护连接文件，运行以下命令。第一次检查还没有提供停写记录，会返回 `blocked` 和退出码 1。保留报告，用 `target_requests` 在每台已登记的目标机上盘点。检查不会启动 Worker。
 
 ```bash
 .venv/bin/python -B -m scripts.p4_recovery inspect
@@ -41,21 +41,39 @@ stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` �
 3. 对每个 `runner_pools` 条目，按 [Runner 换绑步骤](../../docs/development/p4-runner.md#还原-hub-后更换登记)，使用本次报告顶层的 `hub_incarnation` 和原 `resource_generation` 加一。在每台宿主完成换绑后，把新的私有登记文件交给维护人员。对每个 `remote_targets` 条目，核对目标安装、服务现状和本机维护锁定，停用旧控制面连接。
 4. 逐项确认 `workflows` 中的工作流可以继续。一个 Worker 会消费整个应用的队列，漏掉任何一项都不能启动。已有操作结果不明时不批准重放。
 
-按[任务和目标机比对说明](../../docs/development/p4-backup.md#6-启动前比对任务和目标机)取得停写后最新库的维护连接文件和每台目标机的盘点文件。首次缺少资料时 `inspect` 会报告阻塞，并在 `target_requests` 中提供本次还原对应的盘点请求。备份中有任务时传入 `--current-hub-file`，每台远端安装各传一次 `--target-inventory`。再次运行 `inspect`，全部核对通过后用新的 `review_digest` 授权恢复。没有该类对象时省略对应参数。
+按[任务和目标机比对说明](../../docs/development/p4-backup.md#6-启动前比对任务和目标机)准备材料。即使备份中没有任务，也要核对最后停写时的记录。下例使用原库最后停写时通过 `export-inventory` 另存的文件和独立保管的 `inventory_sha256`。若直接查询原库，在 `inspect` 和 `authorize` 两处都将整项 `--task-inventory` 换成 `--current-hub-file "$CURRENT_HUB_FILE"`。
 
 ```bash
 .venv/bin/python -B -m scripts.p4_recovery inspect \
-  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE"
+  --task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256" \
+  --target-inventory "$INVENTORY_FILE"
+```
 
+若仅差一个已验收、已合入任务的完成记录，先按[补记说明](../../docs/development/p4-backup.md#仅补记一个任务的完成记录)核对并批准 `restore-completion`。补记需要停写文件，完成后仍为 `recovery_required`，须重新运行 `inspect`。无法查明差异时保持隔离。
+
+只有报告为 `reviewed` 且 `blockers` 为空时，才将最新的 `review_digest` 填入 `$REVIEW_DIGEST` 并授权。下面假设有一个待恢复工作流、一台 Runner 宿主和一个远端安装。按实际数量重复相应参数，没有该类对象时省略。刚补记完成记录的库没有待恢复工作流，应省略 `--allow-workflow`。
+
+```bash
 .venv/bin/python -B -m scripts.p4_recovery authorize \
-  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE" \
+  --task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256" \
+  --target-inventory "$INVENTORY_FILE" \
   --review-digest "$REVIEW_DIGEST" \
   --allow-workflow "$WORKFLOW_ID" \
   --registration-file /etc/cloudhelm/host-recovered.json \
   --verified-target "$REMOTE_INSTALLATION_ID"
 ```
 
-授权时会重查最新库、重读盘点文件，把任务和目标机盘点摘要、批准的工作流、远端安装和旧资源池登记写入维护审计，同时更新 Runner 登记、恢复 `ready` 并授予 API 与 Worker 连接权限。命令不会启动进程。`--verified-target` 记录维护人员对现场的确认，每台安装还须有匹配的盘点文件。Hub 不会远程连接目标机。按[独立 Runner](../../docs/development/p1-independent-runner.md)和 [Remote Agent](../../docs/development/p1-remote-agent.md) 的说明重新登记通道凭据，再恢复普通执行。
+授权会重新读取任务来源和目标机盘点文件。报告变化时返回 `recovery_review_changed`，仍有阻塞项时返回 `recovery_unresolved`。漏报或多报工作流、远端安装，缺少宿主登记或沿用旧登记，都会被拒绝。每个远端安装都要同时提供 `--target-inventory` 和 `--verified-target`，Hub 不会远程连接目标机。
+
+成功时，工具将核对摘要和批准范围写入维护审计，更新 Runner 登记，恢复 `ready` 并授予 API 与 Worker 连接权限。命令不会启动进程。按[独立 Runner](../../docs/development/p1-independent-runner.md)和 [Remote Agent](../../docs/development/p1-remote-agent.md) 的说明重新登记通道凭据，核对还原后的数据目录和运行账号连接，再启动同版 API 与 Worker。
+
+用本次还原返回的 `recovery_id` 查询授权记录和工作流状态，运行期间也可查询。
+
+```bash
+.venv/bin/python -B -m scripts.p4_recovery status --recovery-id "$RECOVERY_ID"
+```
+
+`authorized` 表示授权已记录。逐项检查 `workflows` 的 `state` 和对应业务结果。仍为 `ENQUEUED` 的工作流还在排队，查不到状态的工作流需继续核对。查询只列本次批准的工作流。示例见[还原后启动并重启 Worker](../../docs/acceptance/p4/restore-resume.md)。
 
 ## 切换开发版本
 

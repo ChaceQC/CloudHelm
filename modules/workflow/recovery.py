@@ -15,8 +15,9 @@ from modules.delivery.remote_tables import remote_credentials
 from modules.execution.tables import resource_pools, resource_runner_credentials, resource_runners
 from modules.identity.tables import audit_records, delegations, device_sessions
 from modules.sync.tables import streams
-from modules.workflow.recovery_compare import compare_targets, compare_tasks, task_heads
+from modules.workflow.recovery_compare import compare_targets, compare_tasks, task_inventory
 from modules.workflow.recovery_inventory import inspect_execution
+from modules.workflow.tables import workflow_bindings
 from packages.contracts.p1.resource_protocol import canonical_digest
 
 
@@ -72,6 +73,42 @@ def _current_recovery(connection):
     return recovery_id
 
 
+def recovery_status(connection: Connection, client, recovery_id: str) -> dict:
+    """只查询本次还原批准的工作流，运行中的新任务不属于本次恢复范围。"""
+    require_maintenance_role(connection)
+    if _current_recovery(connection) != recovery_id:
+        raise DatabaseNotReady("recovery_identity_mismatch")
+    audit = audit_records.c
+    approval = connection.execute(select(audit.scope_json, audit.created_at).where(
+        audit.audit_session_id == recovery_id, audit.action == "maintenance.hub.authorize",
+        audit.outcome == "allowed",
+    )).one_or_none()
+    if approval is None:
+        baseline = assert_recovery_baseline(connection)
+        return {"status": "recovery_required", "recovery_id": recovery_id,
+                "installation_id": baseline.installation_id, "workflows": []}
+
+    baseline = assert_schema_ready(connection)
+    scope = approval.scope_json
+    ids = scope["workflows"]
+    bindings = workflow_bindings.c
+    business = {row.workflow_id: row for row in connection.execute(select(
+        bindings.workflow_id, bindings.business_kind, bindings.business_id,
+    ).where(bindings.workflow_id.in_(ids)))}
+    # DBOS 把空筛选视为查询全部。查不到的工作流保留编号，不能算作成功。
+    states = {item.workflow_id: item.status for item in client.list_workflows(
+        workflow_ids=ids, load_input=False, load_output=False,
+    )} if ids else {}
+    return {
+        "status": "authorized", "recovery_id": recovery_id, "installation_id": baseline.installation_id,
+        "authorized_at": approval.created_at.isoformat(), "review_digest": scope["review_digest"],
+        "remote_installations": scope["remote_installations"], "runner_pools": sorted(scope["retired_pools"]),
+        "workflows": [{"workflow_id": key, "state": states.get(key),
+                       "business_kind": business[key].business_kind if key in business else None,
+                       "business_id": business[key].business_id if key in business else None} for key in ids],
+    }
+
+
 def confirm_restored_hub(connection: Connection, *, recovery_id: str, manifest_sha256: str) -> RuntimeBaseline:
     """还原工具须在同一事务内核对返回的版本、Git、制品和文件，失败时回滚本次登记。"""
     baseline = assert_recovery_baseline(connection)
@@ -87,10 +124,10 @@ def current_task_inventory(connection):
     require_maintenance_role(connection)
     baseline = assert_schema_ready(connection)
     _require_offline(connection)
-    return baseline.installation_id, task_heads(connection)
+    return task_inventory(connection, baseline.installation_id)
 
 
-def inspect_hub(connection, client, *, switching=False, current_tasks=None, target_inventories=()):
+def inspect_hub(connection, client, *, switching=False, current_tasks=None, target_inventories=(), frozen=None):
     if switching:
         require_maintenance_role(connection)
         baseline = assert_schema_ready(connection)
@@ -110,6 +147,12 @@ def inspect_hub(connection, client, *, switching=False, current_tasks=None, targ
     if not verified:
         report["blockers"]["backup_verification_missing"] = True
     report.update(hub_incarnation=recovery_id, manifest_sha256=verified["manifest_sha256"] if verified else None)
+    if frozen:
+        current_tasks = frozen.inventory
+        if frozen.manifest_sha256 != report["manifest_sha256"]:
+            raise DatabaseNotReady("recovery_inventory_backup_mismatch")
+        report["frozen_inventory"] = {"freeze_id": frozen.freeze_id, "captured_at": frozen.captured_at.isoformat(),
+                                      "digest": canonical_digest(frozen.model_dump(mode="json"))}
     compare_tasks(connection, report, current_tasks)
     compare_targets(connection, report, target_inventories)
     return {**report, "review_digest": canonical_digest(report)}
@@ -152,10 +195,38 @@ def _rebind_runners(connection, report, registrations):
     return retired
 
 
+def reconcile_completion(uow, client, *, review_digest, task_id, git_root, frozen, target_inventories):
+    """补记一条已查明的完成记录。仍然保持隔离，服务启动需要另行核对和授权。"""
+    from modules.collaboration.recovery import restore_completion
+
+    db = uow.connection
+    review = inspect_hub(db, client, frozen=frozen, target_inventories=target_inventories)
+    if review["review_digest"] != review_digest:
+        raise DatabaseNotReady("recovery_review_changed")
+    blockers = review["blockers"]
+    record = frozen.completions.get(task_id)
+    if (not record or set(blockers) != {"changed_tasks", "changed_operations"}
+            or blockers["changed_operations"] != ["commands", "events"]
+            or [item["task_id"] for item in blockers["changed_tasks"]] != [task_id]
+            or record.report.task_id != task_id or review["workflows"]):
+        raise DatabaseNotReady("recovery_completion_scope_mismatch")
+    restore_completion(uow, record, git_root)
+    again = inspect_hub(db, client, frozen=frozen, target_inventories=target_inventories)
+    if again["blockers"]:
+        raise DatabaseNotReady("recovery_unresolved")
+    scope = {"review_digest": review_digest, "frozen_inventory": review["frozen_inventory"],
+             "task_id": task_id, "report_id": record.report.report_id, "event_id": record.event_id,
+             "command_id": record.report.completion_command.envelope.command_id,
+             "commit": record.report.basis.integrated_source_ref.revision}
+    _audit(db, review["hub_incarnation"], "maintenance.hub.restore_completion", review["installation_id"], scope)
+    return {"status": "recovery_required", "recovery_id": review["hub_incarnation"], **scope}
+
+
 def authorize_recovery(connection, client, *, review_digest, workflows, targets, registrations,
-                       current_tasks=None, target_inventories=()):
+                       current_tasks=None, target_inventories=(), frozen=None):
     """仅当本次核对的全部在途工作都允许恢复时，才开放整个 Hub。"""
-    report = inspect_hub(connection, client, current_tasks=current_tasks, target_inventories=target_inventories)
+    report = inspect_hub(connection, client, current_tasks=current_tasks,
+                         target_inventories=target_inventories, frozen=frozen)
     if review_digest != report["review_digest"]:
         raise DatabaseNotReady("recovery_review_changed")
     if report["blockers"]:
@@ -168,6 +239,7 @@ def authorize_recovery(connection, client, *, review_digest, workflows, targets,
     _audit(connection, report["hub_incarnation"], "maintenance.hub.authorize", report["installation_id"], {
         "review_digest": review_digest, "workflows": workflows, "remote_installations": targets,
         "task_inventory_digest": report.get("task_inventory_digest"),
+        "frozen_inventory": report.get("frozen_inventory"),
         "target_inventory_digests": report["target_inventory_digests"],
         "retired_pools": retired,
     })
@@ -178,4 +250,5 @@ def authorize_recovery(connection, client, *, review_digest, workflows, targets,
         raise DatabaseNotReady("recovery_not_isolated")
     database = connection.scalar(text("SELECT quote_ident(current_database())"))
     connection.exec_driver_sql(f"GRANT CONNECT ON DATABASE {database} TO cloudhelm_api, cloudhelm_worker")
-    return {"status": "ready", "installation_id": report["installation_id"], "review_digest": review_digest}
+    return {"status": "ready", "installation_id": report["installation_id"],
+            "recovery_id": report["hub_incarnation"], "review_digest": review_digest}

@@ -2,7 +2,7 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r17` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r18` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
 
 ## 给同一任务分工
 
@@ -61,6 +61,8 @@ Hub、PostgreSQL 和 worker 跑在 WSL `Ubuntu-24.04`，先按 [Hub 说明](p1-h
   - 列出任务下所有正式验收报告，并可登记项目「验证环境元数据」。点开可看结构化明细、Markdown 报告和关联候选。选用合入报告后，有权限的用户可以[逐项确认交付](p2-verification.md#逐项确认交付)。确认前核对“本项候选”和“本项原始提交”，前后端各自显示参加组合的版本。
 
 - **远端节点**：
+  - 在「目标机维护与控制权交还」核对原部署操作、恢复前后的服务版本、数据库修订和资源范围。有 `project.manage` 权限的用户可以勾选确认并点「在 Hub 确认交还」。本机管理员确认交还、Hub 收到解锁记录后，普通部署才能继续。
+  - 若交还期间 Hub 通道身份变化，目标机还没解锁，请本机管理员核对现场后重报原报告。点「刷新节点」，按最新核对编号（`recheck_id`）重新核对并勾选确认。一次维护只更新一次执行器版本。若目标机已经解锁但 Hub 尚未登记，请保留并[核对原解锁记录](p4-emergency-hub.md#查看进度和处理异常)。
   - 显示节点心跳、配额和运行中操作数；提供「SSH 自动引导新节点」和「重启后重新登记」。密码和私钥走不落本地日志的 `hub_submit_secret` 通道（超时 300s、上限 64 KiB、绕过 `commands.sqlite3`），引导时强制先探指纹并人工确认，支持直连 HTTPS 和 SSH 反向隧道。
 
 - **部署批准与交付对象**：

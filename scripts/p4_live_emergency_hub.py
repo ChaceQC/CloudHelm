@@ -1,5 +1,9 @@
 """本机应急演练的临时 Hub。沿用 P4 许可演练的构建、验收和入队替身。"""
 
+import os
+import socket
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -30,14 +34,18 @@ from scripts.p1.database_fixture import database_fixture
 from scripts.p4_delivery_images import TITLE_REVISION
 from scripts.p4_emergency_fixture import _release
 from scripts.p4_emergency_local_check import private
+from scripts.stack_runtime_io import wait_http_health
 
 Channel = import_module("services.remote-agent.channel").Channel
 
 
 class DrillHub:
-    def __init__(self, engine, actor, target, channel, pool, config):
+    desktop = False
+
+    def __init__(self, engine, actor, target, channel, pool, make_config):
         self.actor, self.target, self.channel = actor, target, channel
-        self.pool, self.config = pool, config
+        self.pool, self.make_config = pool, make_config
+        self.config = make_config()
         self.queued = []
         self.delivery = DeliveryApplication(engine, engine,
             enqueue_deployment=lambda uow, **args: self.queued.append(args["operation_id"]))
@@ -45,7 +53,9 @@ class DrillHub:
             installation_id=target.installation_id)).object_id
         self.binding = self.delivery.query(actor, inputs.PROJECT, "environment", binding_id).value
 
-    def listen(self):
+    def listen(self, *, new_identity=False):
+        if new_identity:
+            self.config = self.make_config()
         self.server = uvicorn.Server(self.config)
         self.running = self.pool.submit(self.server.run)
         while not self.server.started:
@@ -55,7 +65,6 @@ class DrillHub:
             time.sleep(0.02)
 
     def disconnect(self):
-        # 只中断目标机到 Hub 的连接，保留同一个 Hub 控制身份和数据库。
         self.server.should_exit = True
         self.running.result()
 
@@ -112,15 +121,52 @@ class DrillHub:
     def maintenance(self, maintenance_id):
         return query_maintenance(self.delivery.engine, self.actor, inputs.PROJECT, maintenance_id)
 
+    def environment_revision(self):
+        return self.delivery.query(self.actor, inputs.PROJECT, "environment", self.binding.binding_id).environment_revision
+
     def approve(self, record):
+        if self.desktop and record.recheck_id:
+            print("等待桌面重新审批", inputs.PROJECT, "维护编号", record.maintenance_id,
+                "核对编号", record.recheck_id, flush=True)
+            deadline = time.monotonic() + 720
+            while time.monotonic() < deadline:
+                current = self.maintenance(record.maintenance_id)
+                assert current.recheck_id == record.recheck_id
+                if current.status == "awaiting_local":
+                    print("Hub 已收到桌面审批", current.decision.hub_confirmation_ref.object_id, flush=True)
+                    return current.decision
+                time.sleep(2)
+            raise TimeoutError("等待桌面重新审批超时")
         body = ApproveEmergencyHandback(recovery_result_digest=record.recovery_result_digest,
-            resource_scope=record.report.gate.resource_scope)
+            resource_scope=record.report.gate.resource_scope, recheck_id=record.recheck_id)
         return approve_handback(self.delivery.engine, self.actor, inputs.PROJECT, record.maintenance_id, body,
             idempotency_key=uuid4().hex)
 
 
 @contextmanager
-def hub(root, store, versions, *, db_port=55531, channel_port=55532):
+def desktop_api(root, db, maintenance):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLOUDHELM_")}
+    env.update(db.environment_for("api"), CLOUDHELM_STATE_ROOT=str(root))
+    command = [sys.executable, "-X", "utf8", "-B", "-m", "services.hub-api", "--dev-loopback-port", str(port)]
+    with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+        try:
+            if not wait_http_health(url + "/health/live", timeout=60):
+                raise RuntimeError("桌面演练的 Hub API 启动失败")
+            session = root / "owner.token"
+            inputs.new_session(maintenance, session)
+            print("桌面 Hub", url, "会话文件", session, flush=True)
+            yield
+        finally:
+            process.terminate()
+            process.wait(timeout=20)
+
+
+@contextmanager
+def hub(root, store, versions, *, db_port=55531, channel_port=55532, desktop=False):
     with database_fixture(port=db_port) as db, ExitStack() as stack:
         print("临时 Hub", db.project_name)
         engines = {}
@@ -128,16 +174,23 @@ def hub(root, store, versions, *, db_port=55531, channel_port=55532):
             engines[role] = create_engine_from_settings(db.settings(role), purpose=purpose)
             stack.callback(engines[role].dispose)
         target = inputs.TARGET.model_copy(update={"installation_id": "p4-drill-" + uuid4().hex})
+        maintenance = IdentityMaintenance(engines["migrator"])
         with patch.object(inputs, "TARGET", target):
-            actor, token = inputs.enroll(IdentityMaintenance(engines["migrator"]), db.runtime_dir)
-        app = create_app(RemoteApplication(engines["worker"], artifact_store=store, emergency_drill=True))
-        config = uvicorn.Config(app, host="127.0.0.1", port=channel_port, access_log=False, log_level="critical")
+            actor, token = inputs.enroll(maintenance, db.runtime_dir)
+
+        def make_config():
+            app = create_app(RemoteApplication(engines["worker"], artifact_store=store, emergency_drill=True))
+            return uvicorn.Config(app, host="127.0.0.1", port=channel_port, access_log=False, log_level="critical")
+
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         path = private(root / "remote-token", token.get_secret_value().encode("ascii"))
         channel = stack.enter_context(closing(Channel(f"http://127.0.0.1:{channel_port}", path)))
-        instance = DrillHub(engines["api"], actor, target, channel, pool, config)
+        instance = DrillHub(engines["api"], actor, target, channel, pool, make_config)
         instance.listen()
         stack.callback(instance.disconnect)
         instance.prepare(versions)
+        if desktop:
+            stack.enter_context(desktop_api(root, db, maintenance))
+            instance.desktop = True
         with inputs.release_inputs():
             yield instance

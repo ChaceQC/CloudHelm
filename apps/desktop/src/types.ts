@@ -651,6 +651,7 @@ export interface TargetListView {
 
 export interface EmergencyMaintenanceView {
   maintenance_id: string;
+  recheck_id: string | null;
   status: "needs_reconciliation" | "awaiting_hub" | "awaiting_local" | "handed_back";
   recovery_result_digest: string;
   report: {

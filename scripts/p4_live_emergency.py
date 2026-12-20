@@ -84,7 +84,7 @@ def maintenance(instance, agent, call, service, *, source=None, incompatible=Non
     return result
 
 
-def handback(instance, agent, call, result):
+def approve(instance, agent, call, result):
     target, current = agent.registration, agent.backend.current
     maintenance_id = result["report"]["gate"]["maintenance_id"]
     record = instance.maintenance(maintenance_id)
@@ -95,13 +95,50 @@ def handback(instance, agent, call, result):
         predecessor_results_digest=delivery_digest([]), actual_state_digest=delivery_digest(record.report.state))
     denied("remote_execution_gate_closed", agent.channel.permit, permit)
     approved = instance.approve(record)
+    assert approved.current_hub_incarnation == permit.mapping.hub_incarnation
     assert approved.expected_generation == target.generation + 1
     assert instance.maintenance(maintenance_id).status == "awaiting_local"
     denied("remote_maintenance_active", agent.backend.check_local_gate)
     assert agent.channel.poll(target.executor_instance, approved.expected_generation).status == "waiting_authorization"
     decision = call(command="decision", maintenance_id=maintenance_id)
     assert decision["decision"] == approved.model_dump(mode="json")
-    receipt = call(command="handback", maintenance_id=maintenance_id, confirm_digest=decision["decision_digest"])
+    return decision["decision_digest"]
+
+
+def handback(instance, agent, call, result, digest, *, restart_hub=False):
+    target = agent.registration
+    maintenance_id = result["report"]["gate"]["maintenance_id"]
+    record = instance.maintenance(maintenance_id)
+    approved = record.decision
+    if restart_hub:
+        previous, old_digest = approved, digest
+        instance.disconnect()
+        assert call(command="decision", maintenance_id=maintenance_id)["error"] == "remote_connection_unavailable"
+        instance.listen(new_identity=True)
+        assert call(command="decision", maintenance_id=maintenance_id)["error"] == "emergency_handback_mismatch"
+        assert agent.channel.poll(target.executor_instance, previous.expected_generation).status == "waiting_authorization"
+        assert call(command="report", maintenance_id=maintenance_id) == result
+        renewed = instance.maintenance(maintenance_id)
+        assert renewed.report == record.report and renewed.recheck_id
+        assert renewed.status == "awaiting_hub" and renewed.decision is None
+        denied("emergency_handback_mismatch", instance.approve, record)
+        approved = instance.approve(renewed)
+        assert approved.current_hub_incarnation != previous.current_hub_incarnation
+        assert approved.reconciliation_ref.object_id == renewed.recheck_id
+        assert approved.expected_generation == previous.expected_generation
+        assert approved.environment_revision == previous.environment_revision
+        # 桌面审批可能需要等待。由演练所有者重新校时签名，再用原维护编号查询新决定。
+        decision = call(command="decision", maintenance_id=maintenance_id, renew=instance.desktop)
+        digest = decision["decision_digest"]
+        assert decision["decision"] == approved.model_dump(mode="json") and digest != old_digest
+        stale = call(command="handback", maintenance_id=maintenance_id, confirm_digest=old_digest)
+        assert stale["error"] == "emergency_handback_mismatch"
+        assert not call(command="status", maintenance_id=maintenance_id)["unlocked"]
+        assert instance.maintenance(maintenance_id).status == "awaiting_local"
+        print("Hub 通道重启", previous.current_hub_incarnation, "→", approved.current_hub_incarnation,
+            "核对编号", renewed.recheck_id)
+    assert instance.environment_revision() == record.report.state.environment_revision
+    receipt = call(command="handback", maintenance_id=maintenance_id, confirm_digest=digest)
     assert call(command="status", maintenance_id=maintenance_id)["unlocked"]
     assert call(command="report", maintenance_id=maintenance_id) == receipt
     assert instance.maintenance(maintenance_id).status == "handed_back"
@@ -109,8 +146,10 @@ def handback(instance, agent, call, result):
     agent.registration = target.model_copy(update={"generation": approved.expected_generation})
     actual = agent.backend.observe_binding(instance.binding)
     assert actual == record.report.state.model_copy(update={"environment_revision": approved.environment_revision})
+    assert instance.environment_revision() == actual.environment_revision == record.report.state.environment_revision + 1
+    assert agent.channel.poll(target.executor_instance, agent.registration.generation).status == "idle"
     print("交还", maintenance_id, "环境修订", actual.environment_revision, "执行器版本", agent.registration.generation)
-    return actual
+    return actual, approved.current_hub_incarnation
 
 
 def scenario(instance, agent, call, pid):
@@ -140,7 +179,8 @@ def scenario(instance, agent, call, pid):
     with network(pid):
         assert request("/api/notes") == notes
         notes.append(request("/api/notes", {"title": "演练", "body": "重启后"}, 201))
-    state = handback(instance, agent, call, result)
+    digest = approve(instance, agent, call, result)
+    state, restarted_identity = handback(instance, agent, call, result, digest, restart_hub=True)
     assert state.release_id == old.plan.release_id and state.environment_revision == 3
 
     current = instance.deploy(agent, 2)
@@ -155,13 +195,39 @@ def scenario(instance, agent, call, pid):
     with network(pid):
         assert b" 0003</title>" in request("/") and request("/api/notes") == notes
         notes.append(request("/api/notes", {"title": "演练", "body": "切换后"}, 201))
-    mixed = handback(instance, agent, call, result)
+    digest = approve(instance, agent, call, result)
+    mixed, identity = handback(instance, agent, call, result, digest)
+    assert identity == restarted_identity
     assert mixed.environment_revision == 5 and mixed.release_id is None and mixed.config_revision_id is None
     assert mixed.services["frontend"].operation_id == old.operation_id
     assert mixed.services["backend"].operation_id == current.operation_id
     with network(pid):
         assert request("/api/notes") == notes
     print("切回旧前端后读写成功，便签数", len(notes), "重编计划", instance.plan(agent, 2).object_id)
+
+
+def local_call(instance, agent, path, key, authority, **fields):
+    request = admin.local.LocalRequest(**fields)
+    if request.command == "lock":
+        # 先完成所有者签名，再中断通道。进入维护前核对目标机确实无法轮询。
+        instance.disconnect()
+        denied("remote_connection_unavailable", agent.channel.poll,
+            agent.registration.executor_instance, agent.registration.generation)
+        agent.backend.channel = None
+
+    def send():
+        while not path.exists():
+            time.sleep(0.01)
+        time.sleep(0.01)
+        return admin.local.send_request(path, key, request, authority.digest)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reply = pool.submit(send)
+        admin.local.serve_once(path, agent.backend, agent.registration, authority)
+        response = json.loads(reply.result())
+        if "error" in response:
+            print("本机命令", request.command, response["error"])
+        return response
 
 
 def exercise(root, mount, instance):
@@ -186,27 +252,7 @@ def exercise(root, mount, instance):
             if renew:
                 authority = issue(next(revisions), allowed_actions=("controlled_restart", "restore_compatible_artifact"),
                     max_execution_seconds=240)
-            request = admin.local.LocalRequest(**fields)
-            if request.command == "lock":
-                # 先完成所有者签名，再中断通道。进入维护前核对目标机确实无法轮询。
-                instance.disconnect()
-                denied("remote_connection_unavailable", agent.channel.poll,
-                    agent.registration.executor_instance, agent.registration.generation)
-                backend.channel = None
-
-            def send():
-                while not path.exists():
-                    time.sleep(0.01)
-                time.sleep(0.01)
-                return admin.local.send_request(path, key, request, authority.digest)
-
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                reply = pool.submit(send)
-                admin.local.serve_once(path, backend, agent.registration, authority)
-                response = json.loads(reply.result())
-                if "error" in response:
-                    print("本机命令", request.command, response["error"])
-                return response
+            return local_call(instance, agent, path, key, authority, **fields)
 
         try:
             scenario(instance, agent, call, pid)

@@ -1,7 +1,7 @@
 """用一次性 PostgreSQL、内存中的测试凭据和两套 HTTP 路由核对交还。"""
 
 import secrets
-from contextlib import ExitStack
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
@@ -109,22 +109,28 @@ def recovery_report(old, current):
         plan_digest=delivery_digest(plan), outcome="succeeded", state=mixed, observed_at=datetime.now(UTC))
 
 
-def check(api, agent, report):
-    path = "/api/projects/drill-project/emergency-maintenance"
-    agent.emergency_report(report)
-    agent.emergency_report(report)
-    entry = api.get(path).json()["items"][0]
-    assert entry["status"] == "awaiting_hub" and entry["recovery_result_digest"] == delivery_digest(report)
-    assert agent.poll("drill-executor", 1).status == "waiting_authorization"
+def check_maintenance_lock(agent, report, generation):
+    poll = agent.poll("drill-executor", generation)
+    assert poll.status == "waiting_authorization" and poll.code == "target_executor_reconciliation_pending"
+    mapping = ExecutorClock().sample(agent, "drill-executor", generation)
     permit = RemotePermitRequest(operation_id=report.gate.original_operation_id,
-        plan_digest=report.original_plan_digest, step_id="artifact_prepare",
-        mapping=ExecutorClock().sample(agent, "drill-executor", 1),
+        plan_digest=report.original_plan_digest, step_id="artifact_prepare", mapping=mapping,
         predecessor_results_digest=delivery_digest([]), actual_state_digest=delivery_digest(report.state))
     try:
         agent.permit(permit)
         raise AssertionError("维护期间不能签发普通许可")
     except channel.RemoteChannelError as exc:
         assert exc.code == "remote_execution_gate_closed"
+    return mapping.hub_incarnation
+
+
+def prepare_receipt(api, agent, report):
+    path = "/api/projects/drill-project/emergency-maintenance"
+    agent.emergency_report(report)
+    agent.emergency_report(report)
+    entry = api.get(path).json()["items"][0]
+    assert entry["status"] == "awaiting_hub" and entry["recovery_result_digest"] == delivery_digest(report)
+    check_maintenance_lock(agent, report, 1)
     headers = {"Idempotency-Key": "drill-approval"}
     body = {"resource_scope": report.gate.resource_scope, "recovery_result_digest": delivery_digest(report)}
     url = path + "/exercise/approvals"
@@ -148,14 +154,12 @@ def check(api, agent, report):
     except channel.RemoteChannelError as exc:
         assert exc.code == "emergency_handback_mismatch"
     assert api.get(path + "/exercise").json()["status"] == "awaiting_local"
-    agent.emergency_receipt(receipt)
-    agent.emergency_receipt(receipt)
-    assert api.get(path + "/exercise").json()["status"] == "handed_back"
-    assert agent.poll("drill-executor", 2).status == "idle"
+    return receipt
 
 
-def main():
-    with database_fixture(port=55647) as fixture, ExitStack() as stack:
+@contextmanager
+def handback_drill(port):
+    with database_fixture(port=port) as fixture, ExitStack() as stack:
         admin = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
         stack.callback(admin.dispose)
         pools = create_business_pools(fixture.settings("api"))
@@ -179,14 +183,26 @@ def main():
             raise AssertionError("生产入口应保持关闭")
         except channel.RemoteChannelError as exc:
             assert exc.code == "emergency_disabled"
-        agent = DrillChannel(RemoteApplication(worker, emergency_drill=True), remote)
-        stack.callback(agent.close)
-        check(api, agent, report)
-        with pools.control.begin() as db:
+
+        def open_channel():
+            return closing(DrillChannel(RemoteApplication(worker, emergency_drill=True), remote))
+
+        yield SimpleNamespace(project_name=fixture.project_name, api=api, control=pools.control,
+            current=current, report=report, open_channel=open_channel)
+
+
+def main():
+    with handback_drill(55647) as hub, hub.open_channel() as agent:
+        receipt = prepare_receipt(hub.api, agent, hub.report)
+        agent.emergency_receipt(receipt)
+        agent.emergency_receipt(receipt)
+        assert hub.api.get("/api/projects/drill-project/emergency-maintenance/exercise").json()["status"] == "handed_back"
+        assert agent.poll("drill-executor", 2).status == "idle"
+        with hub.control.begin() as db:
             row, _ = lock_binding(db, "drill-project", "drill-binding")
-            state = report.state.model_copy(update={"environment_revision": 3})
+            state = hub.report.state.model_copy(update={"environment_revision": 3})
             assert check_baseline(db, "drill-project", row, SimpleNamespace(state=state))[-1].revision == state.database_revision
-            drift = state.model_copy(update={"services": state_of(current).services})
+            drift = state.model_copy(update={"services": state_of(hub.current).services})
             try:
                 check_baseline(db, "drill-project", row, SimpleNamespace(state=drift))
                 raise AssertionError("服务变化后不能沿用交还记录")

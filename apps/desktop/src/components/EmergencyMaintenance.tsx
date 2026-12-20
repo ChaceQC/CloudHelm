@@ -48,7 +48,7 @@ export function EmergencyMaintenance({ items, ...props }: Props & { items: Emerg
             </select>
           </label>
         )}
-        <MaintenanceReport {...props} key={record.recovery_result_digest} record={record} />
+        <MaintenanceReport {...props} key={record.recheck_id ?? record.recovery_result_digest} record={record} />
       </div>
     </details>
   );
@@ -88,7 +88,7 @@ function MaintenanceReport({ record, nav, ...props }: Props & { record: Emergenc
       {decision && <KeyValueGrid items={[
         { label: "Hub 审批人", value: decision.hub_confirmation_ref.authority },
         { label: "Hub 确认编号", value: <IdChip value={decision.hub_confirmation_ref.object_id} /> },
-        { label: "核对记录", value: <IdChip value={decision.reconciliation_ref.object_id} /> },
+        { label: "核对编号", value: <IdChip value={decision.reconciliation_ref.object_id} /> },
         { label: "新执行器版本", value: decision.expected_generation },
       ]} />}
       {status === "awaiting_local" && (
@@ -150,6 +150,7 @@ function HandbackApproval({ record, hub, projectId, loading, refresh }: Omit<Pro
     const result = await hub.command(route, {
       recovery_result_digest: record.recovery_result_digest,
       resource_scope: record.report.gate.resource_scope,
+      recheck_id: record.recheck_id,
     });
     if (result.error) setError(result.error);
     refresh();
@@ -157,8 +158,9 @@ function HandbackApproval({ record, hub, projectId, loading, refresh }: Omit<Pro
 
   return (
     <>
-      <Callout tone="warn" title="批准后，Hub 将更新执行器版本，旧部署计划随即失效">
-        普通部署仍会暂停，直到本机管理员确认交还且 Hub 收到解锁记录。请核对涉及的环境和节点安装标识。
+      <Callout tone="warn" title={record.recheck_id ? "Hub 通道身份已变化，请重新核对交还记录" : "请核对环境绑定和节点安装标识"}>
+        {record.recheck_id && <>本次核对编号 <IdChip value={record.recheck_id} />。旧通道的审批不能用于本次交还。</>}
+        Hub 首次批准交还时会更新执行器版本，旧部署计划随即失效。普通部署仍会暂停，直到本机管理员确认交还且 Hub 收到解锁记录。
       </Callout>
       <label className="ch-check">
         <input type="checkbox" checked={confirmed} disabled={!!disabledReason} onChange={e => setConfirmed(e.target.checked)} />

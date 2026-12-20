@@ -1,7 +1,8 @@
-"""用本次正式 Release 在三个本机环境依次演练升级、恢复和撤权。"""
+"""在本机连续部署三份正式 Release，再用第二版单独演练迁移中撤权。"""
 
 import multiprocessing
 import os
+import re
 import signal
 import socket
 import time
@@ -9,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from http.client import HTTPConnection
 from importlib import import_module
 from pathlib import Path
 from secrets import token_urlsafe
@@ -23,7 +25,6 @@ import uvicorn
 from pydantic import SecretStr
 
 from database.uow import UnitOfWork
-from modules.delivery import deployment_application, deployment_control, remote_permits
 from modules.delivery.cancel_application import cancel_deployment
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.permit_clock import ExecutorClock
@@ -39,10 +40,10 @@ from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest,
 )
 from packages.contracts.p1.identity_requests import RevokeSessionRequest
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
 from scripts.p4_delivery_check import LocalResources, database_facts, local, loopback, request
-from scripts.p4_delivery_images import initial_images
 from scripts.p4_executor_restart import restart
-from scripts.p4_permits_fixture import CONFIG, RELEASE, TARGET, fixture_release, new_session
+from scripts.p4_permits_fixture import CONFIG, TARGET, new_session
 from scripts.stack_runtime_io import ensure_remote_tls, write_private_file
 
 channel = import_module("services.remote-agent.channel")
@@ -72,20 +73,6 @@ def https(root, worker, store):
         finally:
             server.should_exit = True
             thread.join()
-
-
-@contextmanager
-def initial_fixture(images):
-    """仅给 0002 初始数据提供隔离的发布资料。退出后由正式发布流程核对 0003 的全部依据。"""
-    def verify(connection, project_id, release):
-        assert release.release_id == "p4-release" and release.artifacts == tuple(images.values())
-
-    schema, _ = deployment_application._REQUESTS[type(RELEASE)]
-    create = partial(fixture_release, initial_images=images)
-    with (patch.dict(deployment_application._REQUESTS, {type(RELEASE): (schema, create)}),
-          patch.object(deployment_control, "require_release_verification", verify),
-          patch.object(remote_permits, "require_release_verification", verify)):
-        yield
 
 
 class TargetBackend(local._LocalBackend):
@@ -126,8 +113,12 @@ class TargetBackend(local._LocalBackend):
 
 
 def approve(agent, delivery, actor, binding, config, release, recovery_of=None):
-    project, key = binding.project_id, binding.binding_id
     assert agent.run_once() == "no_pending_plan"
+    return approve_observed(delivery, actor, binding, config, release, recovery_of)
+
+
+def approve_observed(delivery, actor, binding, config, release, recovery_of=None):
+    project, key = binding.project_id, binding.binding_id
     state = delivery.query(actor, project, "environment", key)
     plan = delivery.command(actor, project, CreateDeploymentPlanRequest(release_id=release, recovery_of=recovery_of,
         config_revision_id=config.config_revision_id, expected_environment_revision=state.environment_revision,
@@ -186,7 +177,7 @@ def deploy(agent, delivery, actor, binding, config, release, *, recovery_of=None
     if fault:
         assert view.status == "partially_applied" and steps[2]["database_operation_id"] == operation
         assert set(view.observed_state.services) == {"postgres", "backend"}
-        assert view.observed_state.release_id is None and view.observed_state.database_revision == "0003_notes_title"
+        assert view.observed_state.release_id is None and view.observed_state.database_revision == NOTES_TITLE_HEAD
     else:
         assert view.status == "succeeded" and view.observed_state.release_id == release
         assert delivery.query(actor, binding.project_id, "environment", binding.binding_id).active_operation_id is None
@@ -194,41 +185,69 @@ def deploy(agent, delivery, actor, binding, config, release, *, recovery_of=None
     return view
 
 
-def upgrade(agent, delivery, actor, binding, config, manifest, images, fault):
+def check_frontend(title, heading):
+    page = request("/").decode("utf-8")
+    assert f"<title>{title}</title>" in page
+    script = re.search(r'src="(/assets/[A-Za-z0-9_-]+\.js)"', page)
+    assert script
+    with closing(HTTPConnection(*loopback._LOOPBACK, timeout=5)) as connection:
+        connection.request("GET", script[1])
+        response = connection.getresponse()
+        assert response.status == 200
+        bundle = response.read().decode("utf-8")
+    assert f'"{heading}"' in bundle
+    assert "还没有便签。填写标题，点击“新增便签”即可保存第一条。" in bundle
+    assert "无法连接到便签服务，请检查网络连接后重试。" in bundle
+    print("前端内容核对", title, heading, script[1], flush=True)
+
+
+def upgrade(agent, delivery, actor, binding, config, initial, migration, frontend):
     apply = partial(deploy, agent, delivery, actor, binding, config)
     project, namespace = binding.project_id, binding.namespace
     docker = agent.backend.docker
-    with initial_fixture(images):
-        installed = apply("p4-release")
-    assert installed.observed_state.database_revision == "0002_add_updated_at_index"
+    installed = apply(initial.release_id)
+    assert installed.observed_state.database_revision == REFERENCE_HEAD
+    check_frontend("便签参照", "便签")
+    assert request("/api/notes") == []
     database = docker.inspect(namespace + "-postgres")["Id"]
     notes = [request("/api/notes", {"title": title, "body": str(i)}, 201)
              for i, title in enumerate(("同名", "同名", "升级"))]
     assert request("/api/notes") == notes
-    view = apply(manifest.release_id, fault=fault)
+
+    view = apply(migration.release_id, fault=True)
+    assert view.plan.value.expected_state.release_id == initial.release_id
     facts = database_facts(docker, namespace)
-    if fault:
-        backend = docker.inspect(namespace + "-backend")["Id"]
-        started = time.monotonic()
-        result = cancel_deployment(delivery.engine, actor, project, view.operation_id,
-            CancelDeploymentRequest(plan_digest=view.plan.digest, expected_control_revision=view.control_revision),
-            idempotency_key=uuid4().hex)
-        assert result.status == "cancel_requested" and agent.run_once() == "stopped"
-        print("收到停止确认（秒）", round(time.monotonic() - started, 3), flush=True)
-        stopped = delivery.deployment(actor, project, view.plan.object_id)
-        assert stopped.recovery_release_ids == (manifest.release_id,)
-        repaired = apply(manifest.release_id, recovery_of=view.operation_id, interrupt=True)
-        assert repaired.plan.value.step_inputs["service_update"]["downtime_services"] == ["frontend"]
-        assert docker.inspect(namespace + "-backend")["Id"] == backend
-        assert repaired.observed_state.services["frontend"].operation_id == repaired.operation_id
-        assert repaired.observed_state.services["backend"].operation_id == view.operation_id
+    backend = docker.inspect(namespace + "-backend")["Id"]
+    started = time.monotonic()
+    result = cancel_deployment(delivery.engine, actor, project, view.operation_id,
+        CancelDeploymentRequest(plan_digest=view.plan.digest, expected_control_revision=view.control_revision),
+        idempotency_key=uuid4().hex)
+    assert result.status == "cancel_requested" and agent.run_once() == "stopped"
+    print("收到停止确认（秒）", round(time.monotonic() - started, 3), flush=True)
+    stopped = delivery.deployment(actor, project, view.plan.object_id)
+    assert stopped.recovery_release_ids == (migration.release_id,)
+    repaired = apply(migration.release_id, recovery_of=view.operation_id, interrupt=True)
+    assert repaired.plan.value.step_inputs["service_update"]["downtime_services"] == ["frontend"]
+    assert docker.inspect(namespace + "-backend")["Id"] == backend
+    assert repaired.observed_state.services["frontend"].operation_id == repaired.operation_id
+    assert repaired.observed_state.services["backend"].operation_id == view.operation_id
+    assert database_facts(docker, namespace) == facts
+    check_frontend("便签参照", "便签")
     assert request("/api/notes") == notes
-    notes.append(request("/api/notes", {"title": "新增", "body": "升级完成"}, 201))
-    if fault:
-        apply(manifest.release_id)
+    notes.append(request("/api/notes", {"title": "恢复后", "body": "第二版可写入"}, 201))
+
+    final = apply(frontend.release_id)
+    assert final.plan.value.expected_state.release_id == migration.release_id
+    assert final.observed_state.database_revision == NOTES_TITLE_HEAD
+    digest = next(item.manifest_digest for item in frontend.artifacts if item.role == "frontend")
+    assert final.observed_state.services["frontend"].manifest_digest == digest
+    assert repaired.observed_state.services["frontend"].manifest_digest != digest
+    check_frontend("我的便签", "我的便签")
+    assert request("/api/notes") == notes
+    notes.append(request("/api/notes", {"title": "更新后", "body": "第三版可写入"}, 201))
     assert request("/api/notes") == notes and database_facts(docker, namespace) == facts
     assert docker.inspect(namespace + "-postgres")["Id"] == database
-    print("升级核对", namespace, "故障注入", fault, "便签", len(notes), "版本、xmin、OID", *facts, flush=True)
+    print("连续升级核对", namespace, "便签", len(notes), "版本、xmin、OID", *facts, flush=True)
 
 
 def revoke(root, maintenance, agent, delivery, actor, binding, config, release):
@@ -275,11 +294,11 @@ def revoke(root, maintenance, agent, delivery, actor, binding, config, release):
     print("用有效会话完成两项应用恢复，保留迁移", *facts, flush=True)
 
 
-def exercise(root, address, maintenance_engine, delivery, actor, manifest, images=None, fault=False):
+def provision(root, maintenance_engine, delivery, actor, manifest, *, identity="oci_manifest"):
     root.mkdir(mode=0o700)
     project, uid = manifest.project_id, uuid4().hex
     target = TARGET.model_copy(update={"installation_id": uid, "target_id": "target-" + uid,
-                                      "executor_instance": "remote-" + uid})
+                                      "executor_instance": "remote-" + uid, "docker_identity_kind": identity})
     token = SecretStr("chra1_" + token_urlsafe(32))
     write_private_file(root / "credential", token.get_secret_value())
     with UnitOfWork(maintenance_engine) as uow:
@@ -295,6 +314,13 @@ def exercise(root, address, maintenance_engine, delivery, actor, manifest, image
         expected_config_revision=0, configuration=config, resources=target.capacity),
         idempotency_key=uuid4().hex, target_id=binding.binding_id).body
     assert configured.outcome == "created", configured.code
+    return target, binding, config
+
+
+@contextmanager
+def environment(root, address, maintenance_engine, delivery, actor, manifest):
+    target, binding, config = provision(root, maintenance_engine, delivery, actor, manifest)
+    uid = target.installation_id
     group = SimpleNamespace(unit="p4" + uid + ".slice", socket="/var/run/docker.sock", binding=uid)
     docker = local._RunnerDocker(root / "docker", group)
     with (closing(ledger.Ledger(root / "state", uid, initialize=True)) as book,
@@ -302,11 +328,7 @@ def exercise(root, address, maintenance_engine, delivery, actor, manifest, image
         backend = TargetBackend(book, docker, LocalResources(root, docker, binding), remote)
         agent = runtime.Agent(book, remote, ExecutorClock(), backend, target)
         try:
-            if images is None:
-                revoke(root, IdentityMaintenance(maintenance_engine), agent, delivery, actor, binding, config,
-                       manifest.release_id)
-            else:
-                upgrade(agent, delivery, actor, binding, config, manifest, images, fault)
+            yield agent, binding, config
         finally:
             backend.loopback.close()
             records = [runtime.RemotePlan.model_validate_json(r[0]) for r in book.db.execute(
@@ -319,20 +341,25 @@ def exercise(root, address, maintenance_engine, delivery, actor, manifest, image
             print("已清理", binding.namespace, flush=True)
 
 
-def run(*, pools, worker, actor, manifest, store, client, project_id, task_id, maintenance_engine, directory):
-    if not __debug__ or manifest.project_id != project_id or manifest.task_id != task_id:
-        raise RuntimeError("请从本次正式发布演练启动并启用断言")
-    delivery = DeliveryApplication(pools.normal, pools.control, enqueue_deployment=engineering_enqueuer(client, "deployment"))
+def run(*, pools, worker, actor, manifests, store, client, project_id, task_id, maintenance_engine, directory):
+    if not __debug__:
+        raise RuntimeError("请启用 Python 断言")
+    initial, migration, frontend = manifests
+    assert all(item.project_id == project_id for item in manifests) and frontend.task_id == task_id
+    assert len({item.task_id for item in manifests}) == 3
+    delivery = DeliveryApplication(pools.normal, pools.control,
+                                   enqueue_deployment=engineering_enqueuer(client, "deployment"))
     with socket.socket() as check:
         check.bind(loopback._LOOPBACK)
     with TemporaryDirectory(prefix="p4-integrated-", dir=directory) as work:
         root = Path(work)
         with https(root, worker, store) as address:
-            images = initial_images(local.Docker(root / "docker"), store, root)
-            with initial_fixture(images):
-                initial = delivery.command(actor, project_id, RELEASE, idempotency_key="p4-initial-fixture").body
-                assert initial.outcome == "created", initial.code
-            for fault in (False, True):
-                exercise(root / ("fault" if fault else "normal"), address, maintenance_engine, delivery,
-                         actor, manifest, images, fault)
-            exercise(root / "revoke", address, maintenance_engine, delivery, actor, manifest)
+            with environment(root / "upgrade", address, maintenance_engine, delivery, actor, initial) as (
+                agent, binding, config
+            ):
+                upgrade(agent, delivery, actor, binding, config, initial, migration, frontend)
+            with environment(root / "revoke", address, maintenance_engine, delivery, actor, migration) as (
+                agent, binding, config
+            ):
+                revoke(root / "revoke", IdentityMaintenance(maintenance_engine), agent, delivery,
+                       actor, binding, config, migration.release_id)

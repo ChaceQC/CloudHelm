@@ -50,6 +50,10 @@
 
 换绑只修改本机登记，保留旧操作记录。仍有保留磁盘、运行中或结果不明的操作时会拒绝换绑。等待 Hub 完成对应登记和授权，再用新文件启动。独立 Runner 还需更新轮询进程的登记文件路径和通道凭据。
 
+已确认无需保留的开发盘，应先停掉使用它的任务并核实备份，再停止控制器。演练的 root 维护进程使用 [`remove_stopped_storage`](../../services/dev-runner/resource_storage.py) 按原预留删除整块盘。它会核对工作盘编号、实例修订、loop 设备分离、文件删除和宿主实际增加的可用空间，把回收结果记回原账本。普通停止操作会保留工作盘。
+
+重新查询同一预留时，应看到 `stopped`、`disk_reclaimed=true` 和 `disk_remaining_bytes=0`。Hub 收到这条上报后才显示 `released`。换绑后仍能查询原操作，已删除的实例不能接新任务。实测过程见[独立节点接管与回收](../acceptance/p4/remote-runner.md)。
+
 ## 定向检查
 
 在 WSL Ubuntu 中运行 `.venv/bin/python -B -m scripts.p4_runner_check`。检查使用临时 SQLite 账本和模拟的宿主探测、Hub 查询结果，覆盖同机多 Runner、丢账或损坏、还原、重复启动、磁盘保留和换绑。真实 Docker、PostgreSQL 和跨机断线恢复另行验收。

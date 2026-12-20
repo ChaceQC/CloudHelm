@@ -211,6 +211,7 @@ def change_fixture(storage_id: str, action: str) -> dict:
         reclaimed = max(0, (after.f_bfree - before.f_bfree) * after.f_frsize)
         confirmed = reclaimed >= registration.backing_file_bytes
         return evidence(root, storage_id, "cleanup", {
+            "instance_revision": registration.instance_revision,
             "unmounted": previous, "loop_detached": True, "backing_file_deleted": True,
             "instance_directory_deleted": True, "host_free_byte_increase": reclaimed,
             "host_free_bytes_before": before.f_bfree * before.f_frsize,

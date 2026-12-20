@@ -1,0 +1,121 @@
+"""给 P4 临时还原库接入一次性 SSH 节点。"""
+
+from datetime import UTC, datetime
+import time
+from types import SimpleNamespace
+
+from database.uow import UnitOfWork
+from modules.delivery.deployment_application import DeliveryApplication
+from modules.delivery.target_facts import (
+    ExecutorReconcileSelection, ExecutorStartup, begin_target_executor_reconciliation,
+    collect_target_registration, complete_target_executor_reconciliation, replace_unplanned_target_executor,
+)
+from modules.identity.bootstrap import IdentityMaintenance
+from modules.workflow.engineering_enqueuers import engineering_enqueuer
+from packages.contracts.p1.identity_requests import RevokeSessionRequest
+from scripts.p4_integrated import approve_observed, https, provision
+from scripts.p4_node_ssh import Node, bundle, ssh, tunnel
+from scripts.p4_permits_fixture import new_session
+
+
+def wait_observation(delivery, actor, binding, *, after=None):
+    for _ in range(40):
+        view = delivery.query(actor, binding.project_id, "environment", binding.binding_id)
+        if view.observation_status == "current" and (not after or view.observation.observation_id != after):
+            print("节点现场", view.observation.generation, view.environment_revision,
+                  view.observation.observed_at, datetime.now(UTC), flush=True)
+            return view.observation.observation_id
+        time.sleep(1)
+    raise AssertionError("remote_observation_timeout")
+
+
+def wait_deployment(delivery, actor, binding, operation, *, stopped=False):
+    previous = None
+    for _ in range(240):
+        view = delivery.deployment_by_operation(actor, binding.project_id, operation)
+        mark = (view.status, view.cancellation_status, [(s.status, s.reason_code) for s in view.step_progress])
+        if mark != previous:
+            print(datetime.now(UTC), operation, *mark, flush=True)
+            previous = mark
+        if stopped and view.cancellation_status == "stopped" and view.recovery_release_ids:
+            return view
+        if not stopped and view.status == "succeeded":
+            return view
+        assert view.status in ("awaiting_remote_agent", "execution_registered"), view.status
+        time.sleep(1)
+    raise AssertionError("remote_plan_timeout")
+
+
+def upgrade(node, delivery, actor, binding, config, releases, maintenance, root):
+    approver = new_session(maintenance, root / "approver")
+    operation = approve_observed(delivery, approver, binding, config, releases[1].release_id)
+    container = binding.namespace + "-migration"
+    watch = f"docker ps -q --filter name=^/{container}$ --filter status=running"
+    running = ssh(f"for i in $(seq 1 700); do id=$({watch}); if [ -n \"$id\" ]; then echo $id; break; fi; sleep .1; done")
+    assert running, "migration_not_observed"
+    maintenance.revoke_session(RevokeSessionRequest(session_id=approver.session_id))
+    start = time.monotonic()
+    print("迁移中撤销审批会话", running, datetime.now(UTC), flush=True)
+    assert not ssh(f"for i in $(seq 1 200); do test -z \"$({watch})\" && break; sleep .1; done; {watch}")
+    exited = time.monotonic() - start
+    view = wait_deployment(delivery, actor, binding, operation, stopped=True)
+    print("撤权到进程停止、Hub 确认（秒）", round(exited, 3), round(time.monotonic() - start, 3), flush=True)
+    assert [s.status for s in view.step_progress] == ["succeeded"] * 3 + ["not_started"] * 2
+    operation = approve_observed(delivery, actor, binding, config, releases[1].release_id, operation)
+    restored = wait_deployment(delivery, actor, binding, operation)
+    assert all(step.step_id != "database_migrate" for step in restored.step_progress)
+    second = node.run("check")
+    wait_observation(delivery, actor, binding)
+    final = approve_observed(delivery, actor, binding, config, releases[2].release_id)
+    wait_deployment(delivery, actor, binding, final)
+    third = node.run("check")
+    assert (second["notes"], third["notes"]) == (2, 3)
+    assert all(second[key] == third[key] for key in ("postgres", "database_revision", "xmin", "index_oid"))
+    return third
+
+
+def exercise(root, address, actor, delivery, engine, versions):
+    target, binding, config = provision(root, engine, delivery, actor, versions[0], identity="oci_config")
+    node = Node(target)
+    project = binding.project_id
+    archive = bundle(root, target, binding, address[1])
+    with node.service(archive):
+        observed = target.model_copy(update=node.startup())
+        proof = collect_target_registration(SimpleNamespace(read_registration=lambda: observed))
+        with UnitOfWork(engine) as uow:
+            replace_unplanned_target_executor(uow, project, target.executor_instance, proof)
+        with tunnel(address[0]):
+            original = wait_observation(delivery, actor, binding)
+        print("已断开本轮跨机通道", datetime.now(UTC), flush=True)
+        operation = approve_observed(delivery, actor, binding, config, versions[0].release_id)
+        time.sleep(6)
+        pending = delivery.deployment_by_operation(actor, project, operation)
+        assert all(step.status == "not_started" for step in pending.step_progress)
+        with tunnel(address[0]):
+            wait_observation(delivery, actor, binding, after=original)
+            wait_deployment(delivery, actor, binding, operation)
+            initial = node.run("check")
+            assert initial["notes"] == 1
+            fingerprint = ssh("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
+            selection = ExecutorReconcileSelection(installation_id=target.installation_id, generation=target.generation,
+                host_key_sha256=fingerprint, restart_service_if_stopped=True)
+            with UnitOfWork(engine) as uow:
+                intent, stopped = begin_target_executor_reconciliation(
+                    uow.connection, project, target.target_id, selection)
+                assert not stopped
+            startup = ExecutorStartup(**node.restart(observed.model_copy(update={"generation": intent.next_generation})))
+            with UnitOfWork(engine) as uow:
+                completed = complete_target_executor_reconciliation(
+                    uow.connection, project, target.target_id, intent, startup)
+            assert completed.generation == 2
+            wait_observation(delivery, actor, binding)
+            final = upgrade(node, delivery, actor, binding, config, versions, IdentityMaintenance(engine), root)
+            assert initial["postgres"] == final["postgres"]
+
+
+def run_node(root, hub, engine, versions, store):
+    delivery = DeliveryApplication(hub.api.normal, hub.api.control,
+        enqueue_deployment=engineering_enqueuer(hub.client, "deployment"))
+    with https(root, hub.worker, store) as address:
+        exercise(root / "node", address, hub.actor, delivery, engine, versions)
+    print("跨机验证与临时节点清理完成", datetime.now(UTC), flush=True)

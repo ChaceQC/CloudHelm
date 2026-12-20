@@ -1,4 +1,32 @@
-# P4-10 Windows 桌面端恢复操作检查
+# P4-10、P4-17 Windows 桌面端恢复操作检查
+
+## P4-17 在还原库批准恢复并重新登录
+
+2026-12-20，使用下文同一版 Windows 原生窗口和[连续发布演练](release-resume.md)第二轮的加密备份。第一次窗口操作已提交审批，但演练脚本从 `DeploymentApproval` 读取了不存在的 `value` 字段，退出码为 1。改为读取 `approval.approver_user_id` 后，在另一个还原库重新验收。
+
+本轮由代理受托操作两个账号。WSL 临时 Hub `cfd3849a94cf407f93664adf6a09f5cb` 通过回环 HTTP 提供真实 API，Remote Agent 通过本机 HTTPS 获取许可和制品。还原后的 Worker 已完成重派检查并退出，因此窗口提示 Worker 离线。窗口连接、事件同步和 Remote Agent 的执行保持在线。
+
+1. 从系统文件选择器导入审批账号 `desktop` 的会话。首版任务 `6f8869f3a01c470293059251b6171896` 已完成。「Runner 资源占用」中 4 项预留均已释放，3 项上报序号为 4，工作盘 `p4-volume` 的序号为 5，均显示「磁盘已回收」。
+2. 原操作 `deployment-c75e636e23ae6289d8b2b28e265a8f91bc94b09d0d37cf14518a0ac5fe27fb2a` 已停止。窗口显示 3/5 步成功，数据库为 `0003_notes_title`，后端和数据库运行中，服务更新失败。核对恢复计划 `plan-e25ac2c3b197664add389bc25a19c26b382e473fa00a2736022752e4a998bf19` 只重建前端，保留迁移。
+3. 八项预检均通过。勾选确认并点击「批准恢复并入队」，窗口先显示 0/2，刷新后看到 2/2 成功。操作为 `deployment-01f6dc51342ce85154b9a4b45ff2ba076a062a3b916cfa7460f0b92d518ceaf6`。后台核实后端沿用原操作，前端使用恢复操作。数据库版本行 `xmin=733` 和标题索引 `OID=16417` 未变，前端的便签 API 可读。
+4. 审批命令 `6b8c0c7a52404df89b60977562db3bed` 关联审计记录 `b32985ab-435c-4cae-984c-398f103039d8`。主体 `desktop` 拥有 `deployment_approver` 角色，操作为 `deployment.approve`，结果为 `allowed`。
+5. 断开并删除本机凭据，重新导入 `owner` 新会话。三项任务仍已完成，第三项版本为 v41、控制修订 r2。同一计划显示「执行成功」、审批人 `desktop`、进度 2/2。再次删除本机凭据，控制台错误和警告均为 0，关闭窗口后检查 SQLite，待核对命令和待清除响应均为 0。
+
+## P4-17 换通道后在真实 Hub 确认交还
+
+2026-12-20，Windows 运行 `npm.cmd --prefix apps/desktop run build` 和 `cargo build --locked --offline --features custom-protocol --manifest-path apps/desktop/src-tauri/Cargo.toml`。使用单独的测试应用标识和 WebView2 用户目录，Playwright CLI 通过 CDP 连接 Edge WebView2 `159.0.4402.72` 中的 Tauri 窗口。前端和 Rust 构建成功，Vite 提醒主包为 776.70 kB。三份 OpenAPI 核对通过，Hub 使用 `p1-hub-api-r18`。
+
+在 WSL Ubuntu 24.04 以 `cloudhelm` 执行 `.venv/bin/python -X utf8 -B -m scripts.p4_emergency_restart --desktop`。首次等待窗口审批后，本机因 `emergency_clock_untrusted` 拒绝继续。演练改为在审批后按原授权重新校时签名，保持原维护编号和本机时钟校验。
+
+第二次使用临时 Hub `cloudhelm-p1-05bee6f26f79`。窗口从系统文件选择器导入 `owner` 的临时会话，在「远端节点」查看维护 `maintenance-43c2d881e45649e0b36bb2eae12ed221`。原部署 `deployment-b53173679e74022e8d359a44f19213ff073c4ce93e233101dbd81f77762c0f9a` 已成功。维护动作只重启后端，三项服务均在运行，数据库修订前后都是 `0002_add_updated_at_index`。
+
+1. Hub 通道身份变化，旧决定被拒绝。窗口显示本次核对编号 `4d354773b1694792813dbacf2c30da60`，恢复结果摘要为 `sha256:366a20a13a4f35e3f261231cd8721f98ce50fc363eb634fff9c78e5d6251c37a`。勾选核对项后点击「在 Hub 确认交还」，审批编号为 `1934f39e8ac8414b91174f649becce29`。
+2. 窗口先显示「待目标机确认交还」。本机按旧摘要确认时收到 `emergency_handback_mismatch`。用新决定签名后，刷新节点显示「控制权已交还」，新执行器版本 2，环境修订 r2，解锁时间为 `2026-12-20T08:11:13.884729Z`，重新登记按钮可用。
+3. 窗口核对结束后，脚本继续部署 `deployment-dffea5ed54bb4bfca83a5f80cbb2eab8037d7ff49b820f536034db20779c6b3c`，五个步骤的许可均来自新通道，环境修订升至 r3。命令退出码为 0，两轮临时容器、网络、卷和目录均已清理。
+
+本轮审批由用户委托代理操作。Hub API、审批、SQLite 账本和本机签名使用实际实现，业务容器、构建、验收和入队使用[应急演练](emergency.md)的模拟输入。生产应急仍关闭。
+
+## P4-10 首次窗口检查
 
 2026-12-20 在 Windows 上用 Playwright CLI 操作 CloudHelm 0.30.0 的 Tauri 2.12.5 原生窗口，Edge WebView2 版本为 `159.0.4402.72`。本轮验证了桌面端展示、按钮可用条件、Rust 桥接发出的请求和收到响应后的界面变化。Hub 的 HTTP 响应、事件流、远端运行结果和备份记录均由本机样例提供。真实部署和停止许可的检查分别见[本机交付](local-delivery.md)和[恢复与停止许可](permits.md)。
 

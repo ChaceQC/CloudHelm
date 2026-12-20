@@ -87,7 +87,8 @@ def deployment(version=1, baseline=None):
 def state_of(remote_plan):
     plan = remote_plan.plan
     services = {item.role: ObservedService(manifest_digest=item.manifest_digest, config_digest=item.config_digest,
-        loaded_image_id=item.image_id, docker_identity_kind=plan.docker_identity_kind, state="running",
+        loaded_image_id=item.manifest_digest if plan.docker_identity_kind == "oci_manifest" else item.image_id,
+        docker_identity_kind=plan.docker_identity_kind, state="running",
         release_id=plan.release_id, config_revision_id=remote_plan.approval.config_revision_id,
         operation_id=remote_plan.operation_id) for item in remote_plan.manifest.artifacts}
     return EnvironmentState(environment_revision=plan.expected_state.environment_revision + 1, release_id=plan.release_id,

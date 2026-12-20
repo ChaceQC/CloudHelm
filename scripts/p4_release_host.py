@@ -1,6 +1,8 @@
-"""在 WSL 临时项目中受托审查并合入便签 0003，核验归档后创建 Release。"""
+"""在 WSL 临时项目中依次构建、验收和发布便签应用的三个版本。"""
 
 import argparse
+from contextlib import ExitStack
+from datetime import UTC, datetime
 import logging
 import multiprocessing
 import os
@@ -112,22 +114,43 @@ def check(connection, directory, account, integrate):
     os.initgroups(account.pw_name, account.pw_gid)
     os.setgid(account.pw_gid)
     os.setuid(account.pw_uid)
+    os.umask(0o077)
     os.environ.update(HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name)
-    from scripts.p1.database_fixture import database_fixture
+    from scripts.p4_backup_drill import _postgres
+    from scripts.p4_release_backup import ReleaseDatabase, capture, upload
     try:
         for name in ("engineering-seeds", "python-dependency-seeds"):
             shutil.copytree(Path.home() / ".local/state/cloudhelm" / name, directory / name)
-        with database_fixture(port=55521) as db:
+        with _postgres(directory / "hub"):
+            db = ReleaseDatabase(directory, "hub")
+            db.initialize()
             connection.send(db)
             engineering = connection.recv()
             if engineering == "host_stopped":
                 return
             try:
                 from scripts.p4_release import execute
-                execute(db, engineering, connection, integrate=integrate)
+                result = execute(db, engineering, connection, integrate=integrate)
             finally:
                 connection.send("finished")
                 assert connection.recv() == "host_stopped"
+            if integrate:
+                saved = capture(db, *result)
+                offsite = ExitStack()
+                retrieve = upload(directory, offsite, saved[0]) if os.environ.get("P4_SFTP_TARGET") else None
+                failure_at = datetime.now(UTC)
+                age = failure_at - datetime.fromisoformat(saved[0]["captured_at"])
+                print("恢复点距故障（秒）", age.total_seconds(), flush=True)
+                print("已保存独立核对材料，准备销毁源库", flush=True)
+        if integrate:
+            print("原库已销毁，开始隔离还原", flush=True)
+            from scripts.p4_release_recovery import recover
+            if retrieve:
+                retrieve()
+                offsite.close()
+                print("异机取回并验完备份（秒）", (datetime.now(UTC) - failure_at).total_seconds(), flush=True)
+            with _postgres(directory / "restored"):
+                recover(directory, connection, *saved, failure_at)
     except BaseException as error:
         failure(error)
         sys.exit(1)
@@ -143,6 +166,7 @@ def stop_resources(db, host):
     worker = create_engine_from_settings(db.settings("worker"), purpose="control")
     try:
         app = ResourceApplication(worker, worker)
+        retained = False
         for entry in reversed(host.registrations):
             dispatcher = ResourceDispatcher(app, runner("resource_channel").ResourceChannel(entry.runner))
             with UnitOfWork(worker) as uow:
@@ -152,6 +176,8 @@ def stop_resources(db, host):
                 allocation = dispatcher.stop(identity)
                 print("执行资源", identity, allocation.state)
                 assert allocation.state == ("releasing" if identity == "p4-volume" else "released")
+                retained |= identity == "p4-volume"
+        return retained
     finally:
         worker.dispose()
 
@@ -179,6 +205,35 @@ def wait_for_release(process, parent, engineering):
     finally:
         signal.signal(signal.SIGINT, original)
         signal.signal(signal.SIGTERM, terminate)
+
+
+def release_disk(db, host):
+    from database.connection import create_engine_from_settings
+    from modules.execution.application import ResourceApplication
+    from modules.execution.dispatch import ResourceDispatcher
+
+    storage = runner("resource_host").local_runners(host)["p4-storage"]
+    receipt = runner("resource_storage").remove_stopped_storage(storage, "p4-volume")
+    worker = create_engine_from_settings(db.settings("worker"), purpose="control")
+    try:
+        app = ResourceApplication(worker, worker)
+        allocation = ResourceDispatcher(app, storage).reconcile("p4-volume")
+        assert receipt.disk_reclaimed and allocation.state == "released"
+        print("工作盘已回收，Hub 已释放预留", receipt.sequence, receipt.evidence["host_free_byte_increase"])
+    finally:
+        worker.dispose()
+
+
+def rebind(host, incarnation):
+    changes = {"hub_incarnation": incarnation, "resource_generation": 2}
+    updated = host.model_copy(update={"registrations": tuple(entry.model_copy(update={
+        "pool": entry.pool.model_copy(update=changes), "runner": entry.runner.model_copy(update=changes),
+    }) for entry in host.registrations)})
+    local = runner("resource_host").local_runners
+    recovery = runner("resource_recovery")
+    recovery.rebind_host(local(host), host, updated)
+    recovery.reconcile_host(local(updated))
+    return updated
 
 
 def run(directory, account, integrate):
@@ -219,8 +274,22 @@ def run(directory, account, integrate):
             raise AssertionError("host_timeout")
         in_use = True
         wait_for_release(process, parent, engineering)
-        stop_resources(db, host)
+        retained = stop_resources(db, host)
+        os.kill(service.pid, signal.SIGINT)
+        service.join(30)
+        assert not service.is_alive()
+        if retained:
+            release_disk(db, host)
+            disk = None
         in_use = False
+        parent.send("host_stopped")
+        if integrate:
+            try:
+                parent.send(rebind(host, parent.recv()))
+            except EOFError:
+                # 子进程在还原前已报告失败，保留它的退出码。
+                pass
+        process.join()
     finally:
         if service and service.is_alive():
             os.kill(service.pid, signal.SIGINT)
@@ -239,25 +308,36 @@ def run(directory, account, integrate):
                       "可用空间增加", cleanup["host_free_byte_increase"])
             assert not any((directory / "development-storage").glob("dev-storage-*"))
             assert not any((directory / "p1-fixtures").glob("instance-*"))
-            shutil.rmtree(directory)
+            if process.exitcode and ((directory / "backup" / "manifest.json").is_file()
+                                     or (directory / "identity").is_file()):
+                print("还原演练失败，保留私有演练副本以便按原输入排查", directory)
+            else:
+                shutil.rmtree(directory)
     return process.exitcode
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--integrate", action="store_true", help="在清理前继续本机升级和故障恢复演练")
+    parser.add_argument("--integrate", action="store_true", help="删除原库，从备份找回三版发布资料再演练升级")
+    parser.add_argument("--desktop", action="store_true", help="联调后等待原生窗口审批恢复")
     args = parser.parse_args()
     if not __debug__:
         parser.error("本机演练必须启用断言")
     assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")
+    for name in list(os.environ):
+        if name.startswith(("PG", "CLOUDHELM_", "DBOS_")):
+            del os.environ[name]
     account = pwd.getpwnam("cloudhelm")
     assert not any(Path("/run").glob("cloudhelm-*.sock"))
     directory = Path(tempfile.mkdtemp(prefix="p4-release-", dir=account.pw_dir))
     os.chown(directory, account.pw_uid, account.pw_gid)
+    if args.desktop:
+        (directory / "desktop").mkdir(mode=0o700)
+        os.chown(directory / "desktop", account.pw_uid, account.pw_gid)
     os.environ.update(CLOUDHELM_STATE_ROOT=str(directory), CLOUDHELM_RESOURCE_CONTROL_SOCKET=str(directory / "host.sock"),
                       CLOUDHELM_RUNTIME_UID=str(account.pw_uid), CLOUDHELM_RUNTIME_GID=str(account.pw_gid))
     print("临时目录", directory)
-    return run(directory, account, args.integrate)
+    return run(directory, account, args.integrate or args.desktop)
 
 
 if __name__ == "__main__":

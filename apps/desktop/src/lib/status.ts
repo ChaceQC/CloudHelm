@@ -229,7 +229,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r17，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r18，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -789,7 +789,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   emergency_approval_requires_human: { title: "请由有项目管理权限的用户确认交还" },
   emergency_maintenance_not_found: { title: "找不到这条维护记录，请刷新节点" },
-  emergency_handback_mismatch: { title: "恢复结果或资源范围已变化，请刷新节点后重新核对" },
+  emergency_handback_mismatch: { title: "交还记录不匹配，请刷新节点后检查核对编号、恢复结果和资源范围" },
   emergency_already_approved: { title: "Hub 已确认交还，请刷新节点查看目标机确认进度" },
   emergency_binding_invalid: { title: "原部署与当前环境不匹配，请核对节点、环境修订和原操作" },
   emergency_reconciliation_required: {

@@ -64,7 +64,7 @@ def pair(root, ledger, registration, binding):
             digest=delivery_digest("drill")), allowed_actions=("controlled_restart",), max_execution_seconds=90,
         valid_from=now - timedelta(minutes=5), valid_until=now + timedelta(minutes=15))
 
-    def issue(revision, **changes):
+    def issue(revision, *, ledger=ledger, **changes):
         current = profile.model_copy(update={"revision": revision, **changes})
         signed = auth.issue_drill(current, local.read_private(admin_public), local.read_private(owner))
         private(pairing["approval_file"], signed.model_dump_json().encode("utf-8"))
@@ -184,8 +184,13 @@ def check_handback(backend, original, state, plan, call):
         assert confirm("execute", digest)["error"] == "emergency_action_already_bound"
         assert action.call_count == 1
     report = local.LocalRequest(command="report", maintenance_id=maintenance)
-    assert call(report) == result
     hub = backend.channel
+    drift = state.model_copy(update={"environment_revision": state.environment_revision + 1})
+    with patch.object(actions, "_live", side_effect=[(drift, {}), (state, {})]):
+        assert call(report)["error"] == "remote_actual_state_drift"
+        hub.report.assert_not_called()
+        hub.emergency_report.assert_not_called()
+        assert call(report) == result
     proof = dict(revision="1", digest_algorithm="sha256", digest=result["recovery_result_digest"])
     decision = EmergencyDecision(maintenance_id=maintenance, recovery_result_digest=result["recovery_result_digest"],
         resource_scope=result["report"]["gate"]["resource_scope"], expected_generation=original.plan.generation + 1,

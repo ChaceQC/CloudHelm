@@ -15,10 +15,12 @@ class EmergencyDecisionQuery(Contract):
 class ApproveEmergencyHandback(Contract):
     recovery_result_digest: Digest
     resource_scope: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
+    recheck_id: Identifier | None = None
 
 
 class EmergencyMaintenanceView(Contract):
     maintenance_id: Identifier
+    recheck_id: Identifier | None = None
     status: Literal["needs_reconciliation", "awaiting_hub", "awaiting_local", "handed_back"]
     recovery_result_digest: Digest
     report: EmergencyReport

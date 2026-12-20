@@ -183,6 +183,13 @@ def dispatch(backend, registration, request, authority):
     else:
         raise RemoteError("emergency_execution_unresolved")
     if request.command == "report":
+        if report.outcome == "succeeded":
+            from . import recovery
+
+            with emergency_ledger.stopped(ledger, gate) as (deployment, _):
+                current, _ = recovery._live(backend, deployment, report.plan.service)
+                if current != report.state:
+                    raise RemoteError("remote_actual_state_drift")
         for result in ledger.results(gate.original_operation_id):
             channel.report(RemoteStepResult.model_validate(result))
         channel.emergency_report(report)

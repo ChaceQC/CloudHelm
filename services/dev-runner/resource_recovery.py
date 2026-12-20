@@ -1,5 +1,6 @@
 """Match a host's physical resources and retained storage to the original reservations."""
 
+import os
 from pathlib import Path
 
 from modules.execution.docker_endpoint import use_socket
@@ -9,7 +10,7 @@ from . import development_storage
 from .artifact_environment_docker import engine
 from .resource_development import runtime_directory
 from .resource_limits import LABEL
-from .resource_storage import observe_backing
+from .resource_storage import observe_backing, verify_cleanup
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 RUNTIME_ROOT = Path("/run")
@@ -17,8 +18,12 @@ RUNTIME_ROOT = Path("/run")
 
 def check_inventory(registrations, records):
     groups, runtimes, containers, owners = {}, set(), {}, {}
+    removed = set()
     for request, receipt in records:
         runner = registrations[request.identity.executor_instance_id]
+        if runner.backend == STORAGE_BACKEND and receipt.state == "stopped" and receipt.disk_reclaimed:
+            verify_cleanup(runner.storage, request, receipt.evidence)
+            removed.add(runner.storage)
         if receipt.disk_reclaimed or not receipt.process_binding:
             continue
         if runner.backend == STORAGE_BACKEND:
@@ -54,7 +59,11 @@ def check_inventory(registrations, records):
         if runner.backend != STORAGE_BACKEND:
             continue
         key = runner.storage.storage_id
-        if key in owners:
+        if runner.storage in removed:
+            # 换绑保留原操作供查询，已删除的实例不能重新接收任务。
+            if key in owners or key in os.listdir(development_storage.ROOT):
+                raise ValueError("resource_storage_removed_instance_conflict")
+        elif key in owners:
             if observe_backing(runner.storage).backing_file_bytes != owners[key]:
                 raise ValueError("resource_storage_backing_charge_mismatch")
         else:

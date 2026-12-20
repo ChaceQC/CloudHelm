@@ -42,6 +42,23 @@ python -B -m scripts.p4_backup ledger "$BACKUPS/remote-01" \
 
 完成时会生成 `manifest.json`。清单记录对象、停写编号、托管编号、UTC 时间、运行版本、目录、权限、文件大小和 SHA-256。Hub 另记业务版本、DBOS SDK、DBOS 迁移表读数、工作流 `application_version` 和 PydanticAI 版本。安装记录的 `dbos_schema_version` 可以为空。把输出的 `manifest_sha256` 单独保存到可信登记处。
 
+### 在原 Hub 最后一次停写时另存记录
+
+即使备份中没有任务，也要查明备份后是否新增任务或改过权限。平台管理员在原库仍可用时，停止所有写入，确认 API 和 Worker 已断开。原库须处于 `ready`。把 `$CURRENT_HUB_FILE` 指向原库的私有维护连接文件，`$HUB_SHA256` 取自准备还原的备份清单登记，`$FINAL_FREEZE_ID` 填最后一次停写的登记编号。
+
+在备份目录外的私有目录中指定一个新文件 `$TASK_INVENTORY`。命令用只读事务导出任务状态、各类操作摘要和每个已完成任务的原报告、授权依据及事件编号。文件权限为 `0600`，已有文件不会被覆盖。
+
+```bash
+umask 077
+CLOUDHELM_MIGRATOR_DATABASE_URL_FILE="$CURRENT_HUB_FILE" \
+  python -B -m scripts.p4_recovery export-inventory \
+  --freeze-id "$FINAL_FREEZE_ID" --manifest-sha256 "$HUB_SHA256" --to "$TASK_INVENTORY"
+```
+
+确认返回 `exported`，核对任务数和完成报告数。导出的 JSON 含业务和授权资料，命令不会自动加密或传输。加密后保存到原机之外，解密凭据另行托管。
+
+在独立可信处登记输出中的 `installation_id`、`freeze_id`、`captured_at`、`manifest_sha256` 和 `inventory_sha256`。保留停写和后续启停记录，以便确认导出后一直没有恢复写入。若重新开放过写入，下次停写时须重新导出。
+
 ## 3. 核对和还原
 
 `list` 只列目录中已有清单和备份耗时。`verify` 需要从可信登记处取回的摘要，核对清单和所有文件，并检查 PostgreSQL 归档目录或 SQLite 完整性。实际还原会自动执行同样的检查。
@@ -106,10 +123,16 @@ Desktop 只在当前页面内存中保留展示所需的数据，不上传或保
 
 还原 Hub 后，保持 API、Worker 和原执行器通道停机。目标机停止派发和本机维护操作，保留 Docker、应用和数据库的实际运行状态。直到授权完成前都要保持停写。下例在同版代码的仓库根目录执行，使用私有目录和 `jq`。
 
-### 准备两份独立来源
+### 准备任务记录和目标机盘点请求
 
-- 还原库的维护连接文件仍由 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指定。如果备份里有任务，用 `$CURRENT_HUB_FILE` 指向原安装停写后最新库的维护连接文件。维护命令用只读事务查询这个库，要求安装 ID 相同、模式为 `ready`，且 API 和 Worker 已断开。还原库自身不能作对照。原库丢失时，需先从独立材料找回最新记录并确认时间点。无法判断备份之后是否又有任务完成时，保留隔离。
-- 每台已登记的目标机都要用当前账本和实际容器重新盘点。先执行下列命令获取本次还原的请求。缺少盘点资料时 `inspect` 返回 1，标准输出中仍有 `target_requests`。逐台设置 `$REMOTE_INSTALLATION_ID`，只把对应的请求文件通过可信渠道交给该机管理员。
+确认 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 已指向**还原库**。即使任务数为零，核对和授权时也要从以下两种来源中选一种。
+
+- **原库可用**时，传 `--current-hub-file "$CURRENT_HUB_FILE"`。命令只读查询同一安装最后停写的原库，要求模式为 `ready`，且 API 和 Worker 已断开。
+- **原库不可用**时，从原机之外取回第 2 节导出的文件，在私有目录解密为 `$TASK_INVENTORY`。从独立登记处取回文件摘要 `$INVENTORY_SHA256`，传 `--task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256"`。核对安装、备份清单摘要、最后停写编号和采集时间。摘要只能核对文件内容，无法判断它是否为最后一次停写的记录。
+
+缺少可信文件或独立摘要、无法确认最后停写时间或此后是否又有写入时，列明缺失材料并保持隔离。不要用还原库、备份清单或从取回文件现算的摘要替代原机外的记录。
+
+每台已登记的目标机都要用当前账本和实际容器重新盘点。先执行下列命令获取本次还原的请求。缺少资料时 `inspect` 返回 1，标准输出中仍有 `target_requests`。逐台设置 `$REMOTE_INSTALLATION_ID`，只把对应的请求文件通过可信渠道交给该机管理员。
 
 ```bash
 umask 077
@@ -132,18 +155,56 @@ python -B -m scripts.p4_restore_compare --request "$REQUEST_FILE" \
 
 ### 回到还原库核对
 
+下面以原库不可用、登记了一台目标机为例。每台安装各传一次 `--target-inventory`，没有远端安装时省略。原库可用时，可将整项 `--task-inventory` 换成 `--current-hub-file` 及其路径。
+
 ```bash
 python -B -m scripts.p4_recovery inspect \
-  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE"
+  --task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256" \
+  --target-inventory "$INVENTORY_FILE"
 ```
 
-每台安装各传一次 `--target-inventory`。没有任务时可省略 `--current-hub-file`，没有远端安装时可省略 `--target-inventory`。查看 `blockers` 决定如何处理。
+核对 `hub_incarnation` 是否等于还原时返回的 `recovery_id`。使用文件时，将 `frozen_inventory` 中的 `freeze_id` 和 `captured_at` 与登记逐项核对。若命令返回 `rejected`，查看标准错误中的 `reason`。若返回 `blocked`，查看报告的 `blockers`。
 
 | 检查结果 | 处理方式 |
 |---|---|
-| `task_inventory_missing`、`task_installation_mismatch` | 找到同一安装最新的任务记录。 |
-| `changed_tasks` | 对照任务 ID、状态和完成报告编号。已有完成报告时禁止重新派发旧任务，优先在最新库核清后重新备份。 |
+| `recovery_inventory_digest_mismatch`、`recovery_inventory_backup_mismatch` | 分别检查停写记录的文件摘要、导出时指定的备份清单摘要。找回匹配的原件和登记。 |
+| `task_inventory_missing`、`task_installation_mismatch`、`recovery_completion_missing` | 找到同一安装最后停写时的完整记录，核对已完成任务是否都有原报告。 |
+| `changed_tasks` | 按任务 ID 对照 `backup_state`、`current_state` 和 `current_completion_report_id`。状态相同也可能有版本、控制条件或报告差异。已完成任务不得重新派发。 |
+| `changed_operations` | 按列出的类别查原命令、事件、工作流、合入记录、账号权限、模型配置或节点登记。类别摘要只提示哪里有变化，需结合独立审计、原操作 ID、Git 历史和执行器账本查明具体结果。 |
 | `target_inventory_scope`、`target_inventory_mismatch` | 确认每台安装都提供了本次请求对应的文件，逐项核对安装、执行器版本号和绑定。 |
 | `target_unresolved`、`changed_environments` | 核对维护交还、原操作、实际服务、环境修订和数据库版本。数据库已变更时按原操作查询迁移结果，不能重放旧迁移。 |
 
-没有阻塞项后，再按 [Worker 恢复说明](../../services/hub-worker/README.md#还原旧备份)逐项审批。授权时传入相同的连接文件和盘点文件，命令会重新查询最新库、读取盘点文件并核对 `review_digest`。若现场发生变化，重新采集盘点文件并重新检查。比对程序不会改写任务、部署或 DBOS 记录。复现步骤见[旧备份与较新现场演练](../acceptance/p4/restore-compare.md)。
+### 仅补记一个任务的完成记录
+
+当备份已包含验收和合入结果，最后一次停写前又有用户提交了任务完成命令时，管理员可以核对原报告并批准补记。必须同时满足以下条件。
+
+- 使用 `--task-inventory` 提供原记录和独立摘要。若先前直接查了原库，须先按第 2 节导出，再用文件重新 `inspect`。
+- `workflows` 为空。`blockers` 只有 `changed_tasks` 和 `changed_operations`，前者只列出这一个任务，后者只有 `commands` 和 `events`。
+- 原完成命令来自用户，命令、授权、完成报告和事件互相对应。还原库中没有相同命令，原用户仍有权限，任务版本、控制版本、输入和验收依据一致。还原的 Git 仓库能查到原合入尝试，报告中的提交仍在目标分支历史中。
+
+将 `$TASK_ID` 设为该任务编号，`$REVIEW_DIGEST` 取自刚才这份 `blocked` 报告的 `review_digest`。`--git` 指向第 3 节还原出的托管 Git 根目录，继续传入同一批目标机盘点文件。
+
+```bash
+python -B -m scripts.p4_recovery restore-completion \
+  --task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256" \
+  --target-inventory "$INVENTORY_FILE" \
+  --review-digest "$REVIEW_DIGEST" --task-id "$TASK_ID" --git "$REVIEW/hub/git"
+```
+
+收到 `recovery_completion_scope_mismatch` 时检查任务编号、原报告、全部差异和未完工作流。收到 `recovery_completion_basis_mismatch` 或 `recovery_completion_git_mismatch` 时，分别检查任务完成依据或 Git 合入记录。若备份后才合入或迁移，或仍有差异未查明，保持隔离，在原环境核清后重新备份，或另选可核实的恢复点。不要手工改表或重放旧操作。
+
+补记沿用原命令、报告和 `task.completed` 事件编号，更新任务并记录维护审计。同一事务内再次比对，仍有阻塞项就回滚。成功时仍返回 `recovery_required`，旧的 `review_digest` 已失效。核对返回的编号和提交，重新执行上面的 `inspect`。
+
+### 授权恢复
+
+只有 `inspect` 返回 `reviewed` 且 `blockers` 为空时，才按 [Worker 恢复说明](../../services/hub-worker/README.md#还原旧备份)逐项审批。授权时传入相同的任务来源、目标机盘点文件和最新的 `review_digest`。若现场发生变化，重新盘点、核对和审批。
+
+实测见[旧备份与较新现场](../acceptance/p4/restore-compare.md)、[原库销毁后启动 API 与 Worker](../acceptance/p4/restore-resume.md)和[补记完成报告再部署](../acceptance/p4/release-resume.md)。
+
+## 7. 取回演练用的加密副本
+
+在 WSL 中运行 `python -X utf8 -B -u -m scripts.p4_encrypted_backup`，默认在同一主机的不同临时目录中保存项目和账本密文。需要异机演练时，设置 `P4_SFTP_TARGET` 和 `P4_SFTP_IDENTITY_FILE`，分别指定 SSH 目标和登录身份文件的路径。若使用 Windows OpenSSH，再设 `P4_SFTP_CLIENT=windows` 并使用 Windows 文件路径。先核对主机公钥，演练不会接受未知主机。
+
+对完整 Hub 使用[三版发布入口](../acceptance/p4/release-resume.md)，同样支持这组设置。密文存放在本次 SFTP 私有目录中，`hub.age` 包含数据库、Git 和 OCI，`stopped.age` 包含最后停写记录。age 身份文件和可信摘要不上传。传输中断要保留原目录，核对两端文件大小和已传部分，再用 SFTP 的 `reput` 或 `reget` 续传。接收端必须重新解密并校验全量清单。
+
+中断发生在构建服务已停、工作盘已回收之后，可以使用 [`scripts.p4_release_retry`](../../scripts/p4_release_retry.py) 重新验证。参数 `source` 是原演练工作目录，`vault` 是本次取回两份密文的目录，两个摘要取自停写时的独立记录。脚本复制已停机的演练账本，重新创建隔离库，不接管生产进程。默认等待 Windows 原生窗口审批。核对执行结果后删除本轮 `desktop/ready.json`，脚本清理临时还原实例。传输中断遗留的临时目录应在核实本轮操作和取回结果后单独清理。

@@ -1,8 +1,57 @@
-# P4-07 本机应急恢复与控制权交还
+# P4-07、P4-12 本机应急恢复与控制权交还
+
+## P4-12 重开目标机账本，重新交还后再部署
+
+2026-12-20，在 `dev` 的 `35ad797` 和本批未提交改动上运行[断点恢复演练](../../../scripts/p4_emergency_restart.py)，退出码为 `0`。从 Windows 仓库根目录执行，使用 WSL Ubuntu-24.04、Python 3.12.13、Docker Engine 29.1.3 和一次性 PostgreSQL。
+
+```powershell
+wsl -d Ubuntu-24.04 -u cloudhelm --exec .venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restart
+```
+
+本次 Hub 为 `cloudhelm-p1-56966fe23f8b`。脚本在回环地址上运行 Hub 远端通道，使用 Remote Agent、Unix 套接字、Ed25519 签名和 SQLite 账本。普通部署和本机恢复均模拟容器响应。发布资料、验收引用和入队记录沿用[许可演练](../../../scripts/p4_permits_fixture.py)。
+
+1. 初次部署 `deployment-1dfe8d2cdaa09b000d7c61cc9a4aee99059cae5eb12153f939efc9ab4cc54776` 完成后，断开通道，登记维护 `maintenance-d3ffce3382774686b3bc91b1df3d80c9`。模拟后端重启操作 `recovery-5738b54462964439bfc5bca3f69e5c97` 只执行一次，重复确认返回 `emergency_action_already_bound`。
+2. 首次审批后关闭账本，重新打开同一文件并新建 Agent，重新核验原签名授权。按原维护编号查询，报告仍在，本机尚未解锁。停掉 Hub 通道后，查询决定返回 `remote_connection_unavailable`。
+3. 通道身份从 `hub-2d2f5159aaaf41a594a0c73506048ee7` 变为 `hub-0a8684ae0373428a900431e8f755e872`。查询旧决定返回 `emergency_handback_mismatch`，普通轮询仍为 `waiting_authorization`。重报原报告后，Hub 要求携带核对编号 `c3e2103f81904a1ea7c2ecc2d85bc6dc` 重新审批。审批后用旧摘要确认仍返回 `emergency_handback_mismatch`，本机保持上锁。
+4. 本机按新决定签名确认后，Hub 显示 `handed_back`，环境修订和执行器版本都从 1 升到 2。重新编制并审批同一 Release 的部署计划，新操作 `deployment-5d1d2b80ea803553dda8b7af8e9161cf17f64082966bbd41e79ecba97646e25b` 在 Hub 显示 `succeeded`。SQLite 中五个步骤的许可都来自新通道身份，环境修订升至 3。
+
+复查本次 Compose 项目，容器、网络和卷均为零，回环端口 `55649`、`55650` 均已释放。本次由同一 WSL 账号模拟双方管理员，重建了应用对象和通道，保留原 PostgreSQL 数据。未验证整机重启、旧备份还原、独立管理员操作或换身份后的真实业务容器部署。
+
+## P4-12 交还中断后更换 Hub 通道身份
+
+2026-12-20，使用 `dev` 的 `35ad797` 和本批未提交改动，在 WSL Ubuntu-24.04、Python 3.12.13、Docker Engine 29.1.3、PostgreSQL 16.13 和 OpenSSL 3.0.13 上完成三项定向检查。从 Windows 仓库根目录运行，最终退出码均为 `0`。
+
+```powershell
+wsl -d Ubuntu-24.04 -u cloudhelm --exec .venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_hub_check
+wsl -d Ubuntu-24.04 -u cloudhelm --exec .venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_resume
+wsl -d Ubuntu-24.04 -u cloudhelm --exec .venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_local_check
+```
+
+[常规交还](../../../scripts/p4_emergency_hub_check.py)和[中断后重新交还](../../../scripts/p4_emergency_resume.py)各自使用一次性 PostgreSQL，通过 FastAPI 的测试客户端调用管理和远端接口。输入为前端切回旧制品、后端保留当前版本的模拟报告。常规交还只写入一次上报、审批和解锁事件。交还后若服务观测与报告不同，Hub 返回 `replan_required`。
+
+中断检查使用临时 Hub `cloudhelm-p1-c453995fbc3f` 和维护编号 `exercise`。原操作为 `deployment-fed5508f2d96f67ab254f2c47980aa6ba50f06080c15f9f38c848e8deded05c6`。首次审批后，脚本关闭测试通道，在同一数据库上重新创建远端应用。通道身份从 `hub-41a2bd2000ba465e92e14eabfea0a656` 变为 `hub-3c4ebc5fb00d4f12bbe1de9e94eab118`。
+
+| 操作 | 实测结果 |
+|---|---|
+| 查询旧决定、提交按旧决定生成的首次解锁消息 | 两次都收到 `emergency_handback_mismatch`。轮询仍返回 `waiting_authorization`，普通许可被拒绝。 |
+| 新通道两次提交原报告 | 原报告内容未变，状态回到 `awaiting_hub`，当前决定为空。只新增一次核对，编号为 `8bc5b9dee3ec4a899b936e424553ab78`。 |
+| 原请求按原键重试，再换新键但漏传核对编号 | 原键查回旧审批 `2c273d62dae14efebf24bd743018f771`。新键请求收到 HTTP 409 和 `emergency_handback_mismatch`。 |
+| 携带核对编号重新审批 | 新审批为 `c6aa15a3ae6d4d8daf745c3d710c5f34`，执行器版本仍为 2。旧解锁消息仍被拒绝，普通许可仍暂停。 |
+| 按新决定构造本机确认并提交两次 | 状态为 `handed_back`，轮询返回 `idle`。恢复操作 `drill-recovery` 写入环境修订 3。 |
+
+数据库按顺序保留 `maintenance.reported`、`maintenance.approved`、`maintenance.rechecked`、`maintenance.approved`、`maintenance.unlocked`。运行后复查，上述临时 Hub 的容器、网络和卷均为零，两个脚本用过的回环端口 `55647`、`55648` 均已释放。
+
+[本机检查](../../../scripts/p4_emergency_local_check.py)使用实际 Unix 套接字、签名校验和 SQLite 账本，模拟 Docker 现场和 Hub。首次执行时，成功报告新增的现场核对访问了模拟后端没有的 `docker` 属性。补齐现场模拟后复跑通过。现场环境修订变化时返回 `remote_actual_state_drift`，原步骤结果和恢复报告都未发出。现场恢复一致后可上报原报告，本机解锁后丢失响应也能重传原解锁记录。
+
+这三项检查分开执行，未重启整台 Hub 或目标机，未从旧备份或丢失的账本恢复，未用两个独立管理员账号操作，也未在换通道后再部署业务容器。目标机已解锁而 Hub 未登记时，若通道身份已变，仍需[双方另行核对](../../development/p4-emergency-hub.md#交还中断后继续)。生产入口保持关闭。
+
+## P4-07 断开通道后恢复业务容器
 
 2026-12-20 在本机 WSL 完成自动演练。Hub 远端通道不可用时，目标机按本机签名命令重启了便签后端，另一次只把前端切回数据库兼容的旧版。两次重连后都完成交还。执行器版本从 1 依次升至 2、3，环境修订经普通部署和两次交还升至 5。
 
-## 复现环境
+以下记录对应当时保留 Hub 通道身份的脚本。当前脚本在首次审批后还会更换通道身份并重新交还。这一步在上面的 P4-12 演练中使用模拟容器验证，尚未在专用 Docker 上复跑。
+
+### 复现环境
 
 本次使用 `dev` 的 `0cadf96` 和同批未提交的演练改动。WSL Ubuntu-24.04 上使用 Python 3.12.13、OpenSSL 3.0.13、Docker Engine 29.1.3、PostgreSQL 16.13。运行前准备[便签演练使用的三份镜像](local-delivery.md#如何复现)，确保宿主回环端口 `55531`、`55532` 空闲。从 Windows 仓库根目录执行以下命令，本次已安装项目依赖的 Python 路径为 `/home/cloudhelm/.cache/cloudhelm-r04d-env/bin/python`。
 
@@ -16,7 +65,7 @@ wsl -d Ubuntu-24.04 -u root --exec unshare --mount --propagation private /home/c
 
 每轮维护前，脚本模拟所有者为本轮安装和绑定签发演练授权。脚本停止 Hub 的 HTTP 监听，确认远端轮询返回 `remote_connection_unavailable`，并移除本机执行后端的通道引用。随后经 Unix 套接字逐条发送本机管理员命令，实际检查 UID 和 Ed25519 签名。执行结束后模拟所有者重新校时并续签同一授权，确认维护锁仍有效，再恢复通道补报原步骤结果和恢复报告。
 
-## 运行结果
+### 运行结果
 
 本次最终复核使用临时 Hub `cloudhelm-p1-8a5f6d2e515f`、专用 Docker 进程 `93445` 和应用环境 `ch-a06b18213083ae60ad1d0883f06dff37`。下表时间为 2026-12-20 UTC。恢复时探针按实际运行的前端来源访问页面，表中列出本次恢复操作 ID。
 
@@ -35,13 +84,13 @@ wsl -d Ubuntu-24.04 -u root --exec unshare --mount --propagation private /home/c
 
 命令退出码为 `0`。脚本在专用 Docker 中清理容器、卷、网桥和镜像标签，核对容器与卷为空后退出。按本次 Hub 的 Compose 项目名复查，宿主上容器、网络和卷均为零，`55531` 与 `55532` 已释放，临时目录 `/tmp/p4e-nmbs5z3r` 已删除。
 
-## 维护锁与交还
+### 维护锁与交还
 
 - 脚本持有原部署使用的绑定锁时，可以登记维护，制定恢复计划返回 `remote_binding_busy`。松开绑定锁后，普通部署仍因 `remote_maintenance_active` 无法启动。每次完成恢复后，重复执行都返回 `emergency_action_already_bound`。
 - 上报后，Hub 记录 `awaiting_hub`，拒发普通许可，返回 `remote_execution_gate_closed`。Hub 管理员按恢复结果摘要和资源范围审批后，状态变为 `awaiting_local`。这时即使用新执行器版本轮询，结果仍为 `waiting_authorization`。
 - 目标机核对交还决定、现场和本机管理员签名后解锁。重复上报返回原记录，Hub 状态为 `handed_back`。原部署因 `remote_control_identity_stale` 不能再启动。
 
-## 排查记录与范围
+### 排查记录与范围
 
 早期在共享 Docker 上核对现场时，Docker 29 的镜像没有 `Config.User` 字段，容器的同一字段为空字符串，导致默认用户被误判为配置变化。[恢复动作](../../../services/remote-agent/recovery.py)现将缺省用户按空字符串比较，仍核对非默认用户、启动命令和入口。
 

@@ -29,7 +29,7 @@
 
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
-后续按 [P4-11～P4-17 实施计划](docs/implementation/p4-recovery-plan.md)推进。先做 P4-11，核对旧备份、恢复 API 和 Worker，再处理原库不可用及任务、目标机与备份不一致的情况。P4-13 连续发布可以并行准备。独立主机上的 SSH、systemd、跨机断网、整机重启与真实 Hub 的桌面端人工验收单列。生产应急保持关闭。
+后续按 [P4-11～P4-17 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、三版正式发布、构建中断、独立 Runner、单项目与账本异机取回和原生窗口受托操作。下一步接续完整 Hub 的异机取回、独立节点重新登记与跨机部署。备份后发生新的合入或迁移时仍需独立核对。生产应急保持关闭。
 
 ### P3 多 Agent 协作
 

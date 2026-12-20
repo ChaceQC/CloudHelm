@@ -10,7 +10,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings, environment_revisions
 from modules.delivery.emergency_reconciliation import lock_original, reconcile_original, reconcile_services
-from modules.delivery.emergency_store import RecordedMaintenance, maintenance_record, report_key
+from modules.delivery.emergency_store import (
+    RecordedMaintenance, RecordedRecheck, find_maintenance, maintenance_record, report_key,
+)
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import lock_target_execution, read_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor
@@ -40,10 +42,26 @@ def receive_report(connection, credential, report, incarnation):
     gate, project_id = report.gate, credential["project_id"]
     key = report_key(project_id, gate.maintenance_id)
     response = {"digest": delivery_digest(report), "status": "received"}
-    previous = connection.scalar(select(event_log.c.payload).where(event_log.c.event_id == key))
-    if previous:
-        if RecordedMaintenance.model_validate(previous).report != report:
+    if previous := find_maintenance(connection, project_id, key):
+        state, record = previous
+        if record.report != report:
             raise TaskBoundaryError("remote_message_identity_conflict")
+        if record.receipt or state.hub_incarnation == incarnation:
+            return response
+        # 旧通道迟到的重报不能替换新通道的核对记录。
+        seen = select(event_log.c.event_id).where(event_log.c.project_id == project_id,
+            event_log.c.aggregate_id == gate.maintenance_id,
+            event_log.c.event_type.in_(("maintenance.reported", "maintenance.rechecked")),
+            event_log.c.payload["hub_incarnation"].astext == incarnation)
+        if connection.scalar(select(seen.exists())):
+            return response
+        _current_target(connection, project_id, report, state.generation)
+        original, _, _ = lock_original(connection, project_id, report)
+        append_event(connection, command_id=original["command_id"], project_id=project_id,
+            aggregate_kind="maintenance", aggregate_id=gate.maintenance_id, aggregate_version=state.version + 1,
+            event_type="maintenance.rechecked", schema_version="p4-maintenance-recheck-r1",
+            payload=RecordedRecheck(hub_incarnation=incarnation, recovery_result_digest=record.recovery_result_digest,
+                generation=state.generation))
         return response
     _current_target(connection, project_id, report, report.generation)
     if target_reconciliation_pending(connection, gate.installation_id):
@@ -65,7 +83,7 @@ def approve_handback(engine, actor, project_id, maintenance_id, request, *, idem
         auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
         intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=actor.principal,
             scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=1)
-        body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json"))
+        body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
         command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
             request_digest=request_digest(intent, body))
         if previous := lock_and_get(connection, command):
@@ -88,31 +106,33 @@ def approve_handback(engine, actor, project_id, maintenance_id, request, *, idem
 
 def _approve(connection, command, project_id, maintenance_id, request):
     lock_target_execution(connection, request.resource_scope[-1])
-    incarnation, record = maintenance_record(connection, project_id, maintenance_id)
+    state, record = maintenance_record(connection, project_id, maintenance_id)
     report = record.report
-    if request.recovery_result_digest != record.recovery_result_digest or request.resource_scope != report.gate.resource_scope:
+    if (request.recheck_id != record.recheck_id or request.recovery_result_digest != record.recovery_result_digest
+            or request.resource_scope != report.gate.resource_scope):
         raise TaskBoundaryError("emergency_handback_mismatch")
     if record.decision:
         raise TaskBoundaryError("emergency_already_approved")
-    target = _current_target(connection, project_id, report, report.generation)
+    target = _current_target(connection, project_id, report, state.generation)
     _, plan, revision = lock_original(connection, project_id, report)
     reconcile_original(connection, plan, report)
     reconcile_services(connection, plan, report, revision)
-    key = report_key(project_id, maintenance_id)
-    decision = EmergencyDecision(maintenance_id=maintenance_id, expected_generation=target.generation + 1,
-        current_hub_incarnation=incarnation, environment_revision=revision + 1, unknown_conflicts=0,
+    key = record.recheck_id or report_key(project_id, maintenance_id)
+    decision = EmergencyDecision(maintenance_id=maintenance_id, expected_generation=report.generation + 1,
+        current_hub_incarnation=state.hub_incarnation, environment_revision=revision + 1, unknown_conflicts=0,
         recovery_result_digest=record.recovery_result_digest, resource_scope=report.gate.resource_scope,
         hub_confirmation_ref=EngineeringRef(kind="approval", object_id=command.command_id, revision="1",
             authority=command.caller.subject_id, digest=command.request_digest, digest_algorithm="sha256"),
         reconciliation_ref=EngineeringRef(kind="evidence", object_id=key, revision="1",
             digest=record.recovery_result_digest, digest_algorithm="sha256"))
-    # 登记新版本，使旧计划失效。解锁事件到达前，同一安装仍不能取得新许可。
-    updated = target.model_copy(update={"generation": decision.expected_generation})
-    connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
-        delivery_targets.c.target_id == target.target_id).values(registration_json=updated.model_dump(mode="json"),
-        digest=delivery_digest(updated)))
+    # 首次批准使旧计划失效。换通道后重新批准仍沿用本次维护登记的版本。
+    if target.generation == report.generation:
+        updated = target.model_copy(update={"generation": decision.expected_generation})
+        connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
+            delivery_targets.c.target_id == target.target_id).values(registration_json=updated.model_dump(mode="json"),
+            digest=delivery_digest(updated)))
     append_event(connection, command_id=command.command_id, project_id=project_id,
-        aggregate_kind="maintenance", aggregate_id=maintenance_id, aggregate_version=2,
+        aggregate_kind="maintenance", aggregate_id=maintenance_id, aggregate_version=state.version + 1,
         event_id=key + "-decision", event_type="maintenance.approved", schema_version="p4-maintenance-decision-r1",
         payload=decision)
     return decision
@@ -129,9 +149,9 @@ def query_decision(connection, credential, maintenance_id, incarnation):
     return record.decision
 
 
-def receive_receipt(connection, credential, receipt):
+def receive_receipt(connection, credential, receipt, incarnation):
     project_id, handback = credential["project_id"], receipt.handback
-    _, record = maintenance_record(connection, project_id, handback.maintenance_id)
+    state, record = maintenance_record(connection, project_id, handback.maintenance_id)
     report, decision = record.report, record.decision
     _check_scope(credential, report)
     response = {"digest": delivery_digest(receipt), "status": "received"}
@@ -140,7 +160,8 @@ def receive_receipt(connection, credential, receipt):
             raise TaskBoundaryError("remote_message_identity_conflict")
         return response
     local = handback.local_admin_confirmation_ref
-    if (not decision or receipt.environment_revision != decision.environment_revision
+    if (not decision or decision.current_hub_incarnation != incarnation
+            or receipt.environment_revision != decision.environment_revision
             or handback.model_dump(exclude={"local_admin_confirmation_ref"}) != decision.model_dump(exclude={"environment_revision"})
             or local.authority != report.gate.local_admin_identity or local.digest != record.recovery_result_digest
             or receipt.unlocked_at < report.observed_at):
@@ -157,7 +178,7 @@ def receive_receipt(connection, credential, receipt):
     connection.execute(update(environment_bindings).where(environment_bindings.c.binding_id == report.plan.binding_id)
         .values(environment_revision=decision.environment_revision, active_operation_id=None, release_id=report.state.release_id))
     append_event(connection, command_id=decision.hub_confirmation_ref.object_id, project_id=project_id,
-        aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=3,
+        aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=state.version + 1,
         event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",
         event_type="maintenance.unlocked", schema_version="p4-maintenance-receipt-r1", payload=receipt)
     return response

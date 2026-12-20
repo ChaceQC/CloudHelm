@@ -32,6 +32,7 @@ from packages.contracts.p1.delivery_records import EnvironmentState, TargetObser
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest,
 )
+from packages.contracts.p1.identity_requests import DisableUserRequest
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEAD
 from packages.contracts.p1.remote_delivery import RemoteObservationRequest, RemotePoll
 from scripts import p4_backup, p4_recovery, p4_restore_compare
@@ -209,6 +210,19 @@ def compare(root, task_id, deployment):
 
     unchanged = inspect(first, 0)
     assert not unchanged["blockers"] and len(unchanged["workflows"]) == 4
+    # 管理员停用账号不会产生任务事件。只在另一份原库副本中修改，保留后续的相同状态对照组。
+    with psycopg.connect(dbname="postgres", autocommit=True) as admin:
+        admin.execute("CREATE DATABASE disabled TEMPLATE hub")
+    url = "postgresql+psycopg://cloudhelm_migrator@/disabled"
+    engine = create_engine_from_settings(DatabaseSettings("migrator", SecretStr(url)), purpose="maintenance")
+    IdentityMaintenance(engine).disable_user(DisableUserRequest(user_id="owner"))
+    engine.dispose()
+    (root / "current").write_text(url, encoding="utf-8")
+    disabled = cli(p4_recovery, "inspect", *evidence, expected=1)
+    assert disabled["blockers"] == {"changed_operations": ["users"]}
+    assert cli(p4_recovery, *authorize, "--review-digest", disabled["review_digest"],
+               expected=1)["reason"] == "recovery_unresolved"
+    print("停用用户后，任务未变化，旧备份授权仍被拒绝。")
     check_newer_task(root, task_id, authorize, unchanged)
     with patch.dict(os.environ, CLOUDHELM_MIGRATOR_DATABASE_URL="postgresql+psycopg://cloudhelm_migrator@/matching"):
         other = cli(p4_recovery, "inspect", *evidence, expected=1)
