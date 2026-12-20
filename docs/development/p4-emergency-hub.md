@@ -14,6 +14,8 @@ uv run --no-sync python -m scripts.p4_emergency_hub_check
 
 检查会尝试在维护期间申请普通许可、用错误范围审批、改动已用请求的内容、用错误环境修订交还，以及在交还后改变服务版本。成功时输出执行器版本从 1 变为 2、环境修订从 2 变为 3，并按顺序列出三个事件。相同报告、审批和解锁消息重复提交不会多记一次。
 
+要实际重启后端、切回兼容前端并验证两次交还，按[本机容器演练](../acceptance/p4/emergency.md)单独运行。演练期间不要并行启动其他专用 Docker 或构建盘检查。
+
 ## 连接独立演练环境
 
 演练应用须使用独立数据库和专用的 Worker 连接池，安装 ID 以 `p4-drill-` 开头。构造远端通道时传入 `create_app(RemoteApplication(worker_engine, emergency_drill=True))`，这两个函数分别来自 `modules.delivery.remote_http` 和 `modules.delivery.remote_application`。需要与目标机联调时，仅在回环地址上提供该 ASGI 应用，保持同一进程，管理 API 连接同一演练数据库。常规启动命令不启用此选项。

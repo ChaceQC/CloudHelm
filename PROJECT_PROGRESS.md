@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-02、P4-07、P4-09 归档清理、应急交还和工作流恢复
+
+- **已完成**　接续 `0cadf96` 工作区。修正 `services/remote-agent/recovery.py` 对 Docker 29 默认用户的比较。镜像省略用户、容器返回空字符串时允许继续核对，仍检查非默认用户、命令和入口。新增归档、应急和工作流演练脚本及记录。
+- **容器实测**　WSL Ubuntu-24.04 分别用 `unshare --mount --propagation private /home/cloudhelm/.cache/cloudhelm-r04d-env/bin/python -X utf8 -u -B -m` 运行 `scripts.p4_archive_live` 与 `scripts.p4_live_emergency`，均通过。[首装中断](docs/acceptance/p4/archive.md)确认空环境后能重新安装，升级中断时原容器和数据未变。[断开 Hub 通道后](docs/acceptance/p4/emergency.md)按本机签名命令重启后端、切回兼容的旧前端，两次都完成双方确认，数据库未降级。
+- **进程实测**　同一 WSL 运行 `.venv/bin/python -B -X utf8 -u -m scripts.p4_parallel_resume` 和 `.venv/bin/python -B -m scripts.p4_switch_check` 均通过。[构建探针中断](docs/acceptance/p4/parallel-resume.md)没有打断前端开发，重复上报只续接一次。[同版 Worker 重启](docs/acceptance/p4/switch.md)只产生一条工作项就绪事件，标记为旧版的工作流没有出队。复核了相关脚本、文档链接和改动格式。
+- **限制和后续**　以上结果来自本机临时项目，演练资料包含模拟的发布依据、构建进程或旧版本标记。应急只供隔离演练，未开放生产入口。专用 Docker 及挂载演练要错开运行。继续复核正式发布、部署恢复和桌面端。
+
 ## 2026-12-20 P4-06、P4-08、P4-09 运行现场核对
 
 - **已完成**　更新 `modules/workflow/recovery*`、`scripts/p4_recovery.py`、[备份手册](docs/development/p4-backup.md)和 [Worker 说明](services/hub-worker/README.md)。恢复前比对停写后的最新任务记录及各台目标机的现场。缺资料、操作未核清、任务或环境有变化时继续隔离。

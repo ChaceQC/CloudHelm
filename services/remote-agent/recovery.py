@@ -76,7 +76,9 @@ def _live(backend, deployment, service):
     if (actual["Image"] != target.loaded_image_id or actual["State"]["Status"] not in ("running", "exited")
             or actual["Config"]["Labels"].get("cloudhelm.operation") != target.operation_id
             or image["Id"] != actual["Image"]
-            or any(actual["Config"].get(key) != image["Config"].get(key) for key in ("Cmd", "Entrypoint", "User"))
+            or any(actual["Config"].get(key) != image["Config"].get(key) for key in ("Cmd", "Entrypoint"))
+            # Docker 29 的镜像可以省略默认用户，容器则返回空字符串。
+            or actual["Config"].get("User", "") != image["Config"].get("User", "")
             or host["Memory"] != limits.memory_mib * 1024**2 or host["NanoCpus"] != limits.cpu_millicores * 1_000_000
             or host["PidsLimit"] != limits.pids
             or host["CgroupParent"] != backend.resources.parent or host["Privileged"] or actual["Mounts"]):

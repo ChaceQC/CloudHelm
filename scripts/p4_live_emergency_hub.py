@@ -1,0 +1,143 @@
+"""本机应急演练的临时 Hub。沿用 P4 许可演练的构建、验收和入队替身。"""
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from unittest.mock import patch
+from uuid import uuid4
+
+import uvicorn
+
+from database.connection import create_engine_from_settings
+from modules.delivery.deployment_application import DeliveryApplication
+from modules.delivery.deployment_store import write_object
+from modules.delivery.emergency_application import approve_handback
+from modules.delivery.emergency_store import query_maintenance
+from modules.delivery.release_recipe import archive_runtime, delivery_digest
+from modules.delivery.remote_application import RemoteApplication
+from modules.delivery.remote_http import create_app
+from modules.identity.bootstrap import IdentityMaintenance
+from packages.contracts.p1.build_requests import BuildFileInput
+from packages.contracts.p1.delivery_requests import (
+    ApproveDeploymentPlanRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest,
+)
+from packages.contracts.p1.emergency_management import ApproveEmergencyHandback
+from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
+from scripts import p4_permits_fixture as inputs
+from scripts.p1.database_fixture import database_fixture
+from scripts.p4_delivery_images import TITLE_REVISION
+from scripts.p4_emergency_fixture import _release
+from scripts.p4_emergency_local_check import private
+
+Channel = import_module("services.remote-agent.channel").Channel
+
+
+class DrillHub:
+    def __init__(self, engine, actor, target, channel, pool, config):
+        self.actor, self.target, self.channel = actor, target, channel
+        self.pool, self.config = pool, config
+        self.queued = []
+        self.delivery = DeliveryApplication(engine, engine,
+            enqueue_deployment=lambda uow, **args: self.queued.append(args["operation_id"]))
+        binding_id = self.command(CreateEnvironmentRequest(environment_id="notes", target_id=target.target_id,
+            installation_id=target.installation_id)).object_id
+        self.binding = self.delivery.query(actor, inputs.PROJECT, "environment", binding_id).value
+
+    def listen(self):
+        self.server = uvicorn.Server(self.config)
+        self.running = self.pool.submit(self.server.run)
+        while not self.server.started:
+            if self.running.done():
+                self.running.result()
+                raise RuntimeError("本机演练通道启动失败")
+            time.sleep(0.02)
+
+    def disconnect(self):
+        # 只中断目标机到 Hub 的连接，保留同一个 Hub 控制身份和数据库。
+        self.server.should_exit = True
+        self.running.result()
+
+    def command(self, request, target=None):
+        response = self.delivery.command(self.actor, inputs.PROJECT, request, idempotency_key=uuid4().hex, target_id=target)
+        assert response.status_code in (200, 201), response.body.code
+        return response.body
+
+    def prepare(self, versions):
+        # 沿用演练用的构建记录，替换为本次的归档、运行配置和迁移链。
+        def release(context, request):
+            artifacts = installations[request.build_operation_id]
+            manifest = _release(request.build_operation_id, inputs.CONFIG)
+            definition = manifest.definition
+            if artifacts != versions[0]:
+                extra = BuildFileInput(path=TITLE_REVISION.path, digest=TITLE_REVISION.digest)
+                definition = definition.model_copy(update={"schema_revision": "p1-build-definition-r2",
+                    "migration_chain": (*REFERENCE_CHAIN, TITLE_REVISION), "migrations": (*definition.migrations, extra)})
+            manifest = manifest.model_copy(update={"build_operation_id": request.build_operation_id,
+                "variant_digest": request.variant_digest, "verification_refs": request.verification_refs,
+                "project_id": inputs.PROJECT,
+                "artifacts": artifacts, "runtime": archive_runtime(artifacts), "definition": definition,
+                "build_input_digest": delivery_digest(definition), "verification_configuration": inputs.CONFIG})
+            return write_object(context, "release", manifest.release_id, manifest)
+
+        installations = {f"drill-build-{index}": artifacts for index, artifacts in enumerate(versions)}
+        with patch.object(inputs, "fixture_release", release), inputs.release_inputs():
+            self.releases = [self.command(inputs.RELEASE.model_copy(update={"build_operation_id": operation,
+                "variant_digest": delivery_digest([item.archive_digest for item in artifacts])})).object_id
+                for operation, artifacts in installations.items()]
+        self.command(CreateEnvironmentConfigRequest(release_id=self.releases[0], expected_config_revision=0,
+            configuration=inputs.CONFIG, resources=self.target.capacity), self.binding.binding_id)
+
+    def plan(self, agent, version):
+        assert agent.run_once() == "no_pending_plan"
+        state = agent.backend.observe_binding(self.binding)
+        return self.command(CreateDeploymentPlanRequest(release_id=self.releases[version],
+            config_revision_id=inputs.CONFIG.config_revision_id, expected_environment_revision=state.environment_revision,
+            expected_state_digest=delivery_digest(state), start_before=datetime.now(UTC) + timedelta(hours=1)),
+            self.binding.binding_id)
+
+    def deploy(self, agent, version):
+        plan = self.plan(agent, version)
+        approval = self.command(ApproveDeploymentPlanRequest(plan_digest=plan.digest,
+            expires_at=datetime.now(UTC) + timedelta(minutes=30)), plan.object_id)
+        outcome = agent.run_once()
+        assert outcome == "succeeded", (outcome, [(row["step_id"], row["status"], row.get("reason_code"))
+            for row in agent.ledger.results(approval.operation_id)])
+        current = agent.backend.current
+        assert current.operation_id == self.queued[-1] == approval.operation_id
+        assert self.delivery.deployment(self.actor, inputs.PROJECT, plan.object_id).status == "succeeded"
+        return current
+
+    def maintenance(self, maintenance_id):
+        return query_maintenance(self.delivery.engine, self.actor, inputs.PROJECT, maintenance_id)
+
+    def approve(self, record):
+        body = ApproveEmergencyHandback(recovery_result_digest=record.recovery_result_digest,
+            resource_scope=record.report.gate.resource_scope)
+        return approve_handback(self.delivery.engine, self.actor, inputs.PROJECT, record.maintenance_id, body,
+            idempotency_key=uuid4().hex)
+
+
+@contextmanager
+def hub(root, store, versions, *, db_port=55531, channel_port=55532):
+    with database_fixture(port=db_port) as db, ExitStack() as stack:
+        print("临时 Hub", db.project_name)
+        engines = {}
+        for role, purpose in (("migrator", "maintenance"), ("api", "normal"), ("worker", "control")):
+            engines[role] = create_engine_from_settings(db.settings(role), purpose=purpose)
+            stack.callback(engines[role].dispose)
+        target = inputs.TARGET.model_copy(update={"installation_id": "p4-drill-" + uuid4().hex})
+        with patch.object(inputs, "TARGET", target):
+            actor, token = inputs.enroll(IdentityMaintenance(engines["migrator"]), db.runtime_dir)
+        app = create_app(RemoteApplication(engines["worker"], artifact_store=store, emergency_drill=True))
+        config = uvicorn.Config(app, host="127.0.0.1", port=channel_port, access_log=False, log_level="critical")
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        path = private(root / "remote-token", token.get_secret_value().encode("ascii"))
+        channel = stack.enter_context(closing(Channel(f"http://127.0.0.1:{channel_port}", path)))
+        instance = DrillHub(engines["api"], actor, target, channel, pool, config)
+        instance.listen()
+        stack.callback(instance.disconnect)
+        instance.prepare(versions)
+        with inputs.release_inputs():
+            yield instance
