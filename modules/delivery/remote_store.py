@@ -1,17 +1,22 @@
 """Bounded immutable channel projections and original approved operation lookup."""
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, DateTime, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from database.commands import get_by_id
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.closeout_application import original_remote_operation
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import read_object
-from modules.delivery.deployment_tables import deployment_approvals
+from modules.delivery.deployment_tables import (
+    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
+)
 from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.remote_tables import remote_results
+from modules.delivery.remote_tables import remote_closeouts, remote_results
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
+from modules.identity.tables import project_policies
+from modules.sync.tables import event_log
 from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
 
 
@@ -26,25 +31,60 @@ def save_projection(connection, table, credential, key, value, operation=None, s
         raise TaskBoundaryError("remote_message_identity_conflict")
 
 
+def pending_operations(connection, project_id, target):
+    approvals, plans, bindings = deployment_approvals.c, deployment_plans.c, environment_bindings.c
+    approval, plan = approvals.value_json, plans.value_json
+    operation_id = approval["operation_id"].astext
+    cancelled = select(event_log.c.event_id).where(
+        event_log.c.event_id == "deployment-cancel-" + operation_id).exists()
+    stopped = select(event_log.c.event_id).where(
+        event_log.c.event_id == "deployment-stop-" + operation_id).exists()
+    candidates = (select(operation_id, cancelled)
+        .join(deployment_plans, and_(plans.plan_id == approvals.plan_id, plans.project_id == approvals.project_id))
+        .join(environment_bindings, and_(bindings.binding_id == approval["binding_id"].astext,
+            bindings.project_id == approvals.project_id))
+        .join(project_policies, project_policies.c.project_id == approvals.project_id)
+        .where(approvals.project_id == project_id,
+            bindings.value_json == plan["binding"],
+            bindings.value_json["target_id"].astext == target.target_id,
+            bindings.value_json["installation_id"].astext == target.installation_id,
+            plan["executor_instance"].astext == target.executor_instance,
+            plan["generation"].astext.cast(BigInteger) == target.generation,
+            ~select(remote_closeouts.c.id).where(remote_closeouts.c.id == operation_id).exists(),
+            ~select(deployment_closeouts.c.operation_id).where(
+                deployment_closeouts.c.operation_id == operation_id).exists()))
+    unstarted = and_(~cancelled, bindings.active_operation_id.is_not_distinct_from(plan["recovery_of"].astext),
+        plan["expected_state"]["environment_revision"].astext.cast(BigInteger) == bindings.environment_revision)
+    live = and_(approval["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
+        plan["start_before"].astext.cast(DateTime(timezone=True)) > func.now(),
+        approval["authorization_revision"].astext.cast(BigInteger) == project_policies.c.authorization_revision,
+        approval["policy_revision"].astext.cast(BigInteger) == project_policies.c.policy_revision)
+    # 许可过期后仍需核对原操作。停止已确认的操作由单独审批的恢复计划接替。
+    active = and_(bindings.active_operation_id == operation_id, ~stopped)
+    rows = connection.execute(candidates.where(or_(active, and_(unstarted, live)))
+        .order_by(cancelled.desc(), approvals.created_at, approvals.plan_id).limit(129)).all()
+    if len(rows) > 128:
+        raise TaskBoundaryError("remote_plan_scope_exceeded")
+    if not rows:
+        # 没有可执行计划时只保留最近一次审批的诊断。
+        rows = connection.execute(candidates.where(unstarted, ~live).order_by(
+            approvals.created_at.desc(), approvals.plan_id.desc()).limit(1)).all()
+    return rows
+
+
 def approved_operation(uow, credential, operation):
-    row = uow.connection.execute(select(deployment_approvals).where(
-        deployment_approvals.c.project_id == credential["project_id"],
-        deployment_approvals.c.value_json["operation_id"].astext == operation,
-    )).mappings().one_or_none()
-    if row is None:
-        raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
+    row, plan, approval = original_remote_operation(uow.connection, credential, operation)
+    return approval_context(uow, row), plan, approval
+
+
+def approval_context(uow, row):
     try:
         actor = actor_for_command(uow, row["command_id"])
         context = delivery_context(uow, actor, row["project_id"], "deployment.approve")
     except IdentityError:
         raise TaskBoundaryError("deployment_approval_credential_not_current") from None
     context.envelope = get_by_id(uow.connection, row["command_id"]).envelope
-    plan = read_object(uow.connection, row["project_id"], "plan", row["plan_id"])
-    binding = plan.value.binding
-    if (binding.target_id != credential["target_id"] or binding.installation_id != credential["installation_id"]):
-        raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
-    approval = read_object(uow.connection, row["project_id"], "approval", row["plan_id"]).value
-    return context, plan, approval
+    return context
 
 
 def package_plan(connection, plan, approval):

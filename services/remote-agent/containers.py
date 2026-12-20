@@ -44,7 +44,7 @@ def prepare_storage(docker, deployment, revision, authorize_network):
         raise RemoteError("remote_volume_ownership_conflict")
 
 
-def create_service(docker, resources, deployment, role, environment, revision):
+def service_payload(resources, deployment, role, environment, revision):
     plan, namespace = deployment.plan, deployment.plan.binding.namespace
     spec = plan.normalized_spec.services[role]
     ports = port_bindings(spec)
@@ -64,7 +64,14 @@ def create_service(docker, resources, deployment, role, environment, revision):
     if spec.healthcheck is not None:
         payload["Healthcheck"] = {"Test": list(spec.healthcheck.test), "Interval": 5_000_000_000,
             "Timeout": 3_000_000_000, "Retries": 3, "StartPeriod": 5_000_000_000}
-    name = namespace + "-" + role
+    return payload
+
+
+def create_service(docker, resources, deployment, role, environment, revision):
+    payload = service_payload(resources, deployment, role, environment, revision)
+    if getattr(deployment.plan, "recovery_of", None):
+        payload["Image"] = deployment.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role]
+    name = deployment.plan.binding.namespace + "-" + role
     docker.api("POST", "/containers/create?name=" + name, payload)
     docker.api("POST", "/containers/" + name + "/start")
 

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { BackupViewer } from "./components/BackupViewer";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconAlert, IconCheck, IconLink } from "./components/Icons";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
@@ -180,7 +181,7 @@ export function ConnectionPanel({
   if (!hub.identity) {
     return (
       <div className="ch-connect-center">
-        <section className="ch-connect-card">
+        <section className="ch-connect-card" style={{ marginBlock: "auto" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <div className="ch-connect-brand">
               <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
@@ -217,6 +218,7 @@ export function ConnectionPanel({
           </div>
 
           {formBody}
+          <BackupViewer />
         </section>
       </div>
     );
@@ -243,13 +245,14 @@ export function ConnectionPanel({
             <StatusBadge value={hub.connection} />
           </div>
           {formBody}
+          <BackupViewer />
         </section>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r16</span>
+              <span className="ch-code-tag">p1-hub-api-r17</span>
             </div>
             <KeyValueGrid
               items={[

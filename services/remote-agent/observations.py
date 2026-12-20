@@ -1,4 +1,6 @@
-"""Read actual service identity and configuration; a full vector alone is not a new revision."""
+"""按容器所属操作核对每个服务，混合版本不归入某个完整 Release。"""
+
+import re
 
 from packages.contracts.p1.delivery_records import EnvironmentState, ObservedService
 from packages.contracts.p1.remote_delivery import RemotePlan
@@ -6,19 +8,66 @@ from . import containers
 
 
 def _origin(ledger, deployment, labels, role):
-    if labels.get("cloudhelm.operation") == deployment.operation_id:
-        step_id = "database_migrate" if role == "postgres" else "service_update"
-        return deployment if ledger.step(deployment.operation_id, step_id) is not None else None
-    row = ledger.db.execute("SELECT payload FROM operations WHERE id=?", (labels.get("cloudhelm.operation"),)).fetchone()
-    if row is not None:
-        previous = RemotePlan.model_validate_json(row[0])
-        if previous.plan.binding == deployment.plan.binding:
-            return previous
+    operation = labels.get("cloudhelm.operation")
+    step = "database_migrate" if role == "postgres" else "service_update"
+    if ledger.step(operation, step) is None:
+        return None
+    origin = deployment
+    if operation != deployment.operation_id:
+        row = ledger.db.execute("SELECT digest,payload FROM operations WHERE id=?", (operation,)).fetchone()
+        if row is None:
+            return None
+        origin = RemotePlan.model_validate_json(row["payload"])
+        if (origin.operation_id != operation or origin.plan_digest != row["digest"]
+                or origin.plan.binding != deployment.plan.binding):
+            return None
+    expected = containers.labels(origin, origin.plan.expected_state.environment_revision + 1)
+    if all(labels.get(key) == value for key, value in expected.items()):
+        return origin
     return None
 
 
+def _service(ledger, deployment, role, actual, environment, unknown):
+    plan = deployment.plan
+    identity = dict(loaded_image_id=actual["Image"], docker_identity_kind=plan.docker_identity_kind,
+        state="running" if actual["State"]["Running"] else "stopped")
+    origin = _origin(ledger, deployment, actual["Config"].get("Labels") or {}, role)
+    if origin is None:
+        unknown.append("unregistered-" + role)
+        return ObservedService(**identity, manifest_digest=None, config_digest=None), False
+
+    artifact = next(value for value in origin.manifest.artifacts if value.role == role)
+    expected_image = origin.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role]
+    if actual["Image"] != expected_image:
+        unknown.append("drift-" + role)
+        return ObservedService(**identity, manifest_digest=None, config_digest=None), False
+
+    spec = origin.plan.normalized_spec.services[role]
+    values = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
+    config = origin.plan.configuration.configuration.config_revision_id
+    if ((actual["HostConfig"].get("PortBindings") or {}) != containers.port_bindings(spec)
+            or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
+            or actual["HostConfig"]["RestartPolicy"]["Name"] != spec.restart
+            or any(values.get(key) != value for key, value in environment(origin, role).items())):
+        unknown.append("configuration-drift-" + role)
+        config = None
+    service = ObservedService(**identity, operation_id=origin.operation_id, release_id=origin.plan.release_id,
+        config_revision_id=config, manifest_digest=artifact.manifest_digest, config_digest=artifact.config_digest)
+
+    update = plan.step_inputs["service_update"]
+    # 普通更新重建两个应用。恢复只重建批准的服务，其余必须与审批前核对的现场一致。
+    if getattr(plan, "recovery_of", None) and role not in update["downtime_services"]:
+        updated = service == plan.expected_state.services.get(role)
+    else:
+        updated = role == "postgres" or origin is deployment
+    matches = (updated and actual["Image"] == update["expected_loaded_image_ids"][role]
+        and all(values.get(key) == value for key, value in environment(deployment, role).items()))
+    return service, matches
+
+
 def observe(docker, ledger, deployment, environment):
-    plan, services, unknown, desired_matches = deployment.plan, {}, [], []
+    plan, services, unknown, matches = deployment.plan, {}, [], []
+    baseline = plan.expected_state
     known = {plan.binding.namespace + "-" + role: role for role in plan.normalized_spec.services}
     for item in containers.inventory(docker, deployment):
         names = [name.removeprefix("/") for name in item["Names"]]
@@ -26,43 +75,29 @@ def observe(docker, ledger, deployment, environment):
             unknown.append("unregistered-" + item["Id"][:32])
             continue
         role = known[names[0]]
-        actual = docker.inspect(names[0])
-        labels = actual["Config"].get("Labels") or {}
-        origin = _origin(ledger, deployment, labels, role)
-        if (origin is None or labels.get("cloudhelm.installation") != plan.binding.installation_id
-                or labels.get("cloudhelm.plan") != origin.plan_digest
-                or labels.get("cloudhelm.release") != origin.plan.release_id
-                or labels.get("cloudhelm.configuration") != origin.plan.configuration.configuration.config_revision_id):
-            unknown.append("unregistered-" + role)
-            origin = deployment
-        artifact = next(value for value in origin.manifest.artifacts if value.role == role)
-        expected_id = artifact.manifest_digest if plan.docker_identity_kind == "oci_manifest" else artifact.config_digest
-        services[role] = ObservedService(manifest_digest=artifact.manifest_digest, config_digest=artifact.config_digest,
-            loaded_image_id=actual["Image"], docker_identity_kind=plan.docker_identity_kind,
-            state="running" if actual["State"]["Running"] else "stopped")
-        ports = containers.port_bindings(origin.plan.normalized_spec.services[role])
-        if (actual["Image"] != expected_id or (actual["HostConfig"].get("PortBindings") or {}) != ports
-                or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
-                or actual["HostConfig"]["RestartPolicy"]["Name"] != origin.plan.normalized_spec.services[role].restart):
-            unknown.append("drift-" + role)
-        wanted = next(value for value in deployment.manifest.artifacts if value.role == role)
-        wanted_id = wanted.manifest_digest if plan.docker_identity_kind == "oci_manifest" else wanted.config_digest
-        actual_environment = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
-        if any(actual_environment.get(key) != value for key, value in environment(origin, role).items()):
-            unknown.append("configuration-drift-" + role)
-        # PostgreSQL 可以沿用。即使镜像和配置相同，两个应用容器也必须来自本次更新。
-        updated = role == "postgres" or (origin is deployment
-            and labels.get("cloudhelm.namespace") == plan.binding.namespace
-            and labels.get("cloudhelm.environment_revision") == str(plan.expected_state.environment_revision + 1))
-        desired_matches.append(updated and actual["Image"] == wanted_id and all(actual_environment.get(key) == value
-            for key, value in environment(deployment, role).items()))
-    # A same-image configuration change must not appear applied before its update intent.
-    update_intent = ledger.step(deployment.operation_id, "service_update") is not None
-    complete = (set(services) == {"postgres", "backend", "frontend"} and not unknown
-        and all(desired_matches) and update_intent)
-    baseline = plan.expected_state
-    revision = containers.database_revision(docker, plan.binding.namespace + "-postgres") if "postgres" in services else baseline.database_revision
-    return EnvironmentState(environment_revision=baseline.environment_revision + 1 if complete else baseline.environment_revision,
-        release_id=plan.release_id if complete else baseline.release_id,
-        config_revision_id=plan.configuration.configuration.config_revision_id if complete else baseline.config_revision_id,
-        services=services, database_revision=revision, unregistered_resources=tuple(unknown))
+        services[role], desired = _service(ledger, deployment, role, docker.inspect(names[0]), environment, unknown)
+        matches.append(desired)
+
+    revision = None
+    if "postgres" in services:
+        revision = containers.database_revision(docker, plan.binding.namespace + "-postgres")
+    if revision is not None and not re.fullmatch(r"[A-Za-z0-9_]{1,32}", revision):
+        revision = None
+        unknown.append("database-revision-invalid")
+    elif revision is None and baseline.database_revision is not None:
+        unknown.append("database-revision-unavailable")
+
+    target = plan.step_inputs["health_verify"]["database_revision"]
+    migrated = ledger.step(deployment.operation_id, "database_migrate") is not None and revision == target
+    updating = ledger.step(deployment.operation_id, "service_update") is not None
+    changed = services != baseline.services or revision != baseline.database_revision
+    complete = (updating and revision == target and set(services) == set(plan.normalized_spec.services)
+        and not unknown and all(matches) and all(service.state == "running" for service in services.values()))
+    release, config = baseline.release_id, baseline.config_revision_id
+    if complete:
+        release, config = plan.release_id, plan.configuration.configuration.config_revision_id
+    elif changed or unknown:
+        release, config = None, None
+    return EnvironmentState(environment_revision=baseline.environment_revision + int(migrated or updating),
+        release_id=release, config_revision_id=config, services=services, database_revision=revision,
+        unregistered_resources=tuple(unknown))

@@ -31,7 +31,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   failed: { label: "失败", tone: "danger" },
   cancelled: { label: "已取消", tone: "neutral" },
   cancellation_requested: { label: "取消已请求", tone: "warn" },
-  cancel_requested: { label: "取消已请求", tone: "warn" },
+  cancel_requested: { label: "等待停止确认", tone: "warn" },
   suspended: { label: "已暂停", tone: "warn" },
   disabled: { label: "已停用", tone: "neutral" },
   disposed: { label: "已销毁", tone: "neutral" },
@@ -88,8 +88,12 @@ export const STATUS_META: Record<string, StatusInfo> = {
   needs_reconciliation: { label: "unknown · 待核对", tone: "warn" },
   succeeded: { label: "执行成功", tone: "success" },
   failed_known: { label: "已知失败", tone: "danger" },
+  partially_applied: { label: "服务更新未完成", tone: "warn" },
   closeout_pending: { label: "收尾待确认", tone: "warn" },
   closed_retained: { label: "已收尾 · 磁盘保留", tone: "neutral" },
+  awaiting_hub: { label: "待 Hub 确认交还", tone: "warn" },
+  awaiting_local: { label: "待目标机确认交还", tone: "info" },
+  handed_back: { label: "控制权已交还", tone: "success" },
 
   // Environment / Observation / Services
   missing: { label: "尚无观察", tone: "neutral" },
@@ -134,7 +138,7 @@ export const STEP_KIND_LABELS: Record<string, string> = {
   database_migrate: "数据库迁移",
   service_update: "服务更新与切换",
   health_verify: "健康持续观察",
-  approved_compensation: "已核准补偿步骤",
+  approved_compensation: "按计划恢复服务",
 };
 
 export const STOP_MODE_LABELS: Record<string, string> = {
@@ -225,7 +229,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r16，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r17，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -651,6 +655,21 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "计划执行截止时间无效",
     hint: "`start_before` 必须晚于服务端当前时间且不超过 24 小时。",
   },
+  deployment_control_revision_conflict: { title: "操作状态已变化，请刷新计划核对停止进度" },
+  deployment_operation_closed: { title: "原操作已结束，请刷新计划查看结果" },
+  deployment_recovery_unconfirmed: {
+    title: "尚未确认停止时的服务状态",
+    hint: "请刷新原操作，核对节点、配置和实际运行版本后重新选择。",
+  },
+  deployment_recovery_migration_unconfirmed: {
+    title: "原操作的数据库迁移还没有成功记录",
+    hint: "请先核对数据库实际修订和迁移检查结果，避免重复执行迁移。",
+  },
+  deployment_recovery_incompatible: {
+    title: "所选版本与当前数据库不兼容",
+    hint: "请刷新部署计划，核对数据库修订和镜像后重新选择可用版本。",
+  },
+  deployment_step_unsupported: { title: "节点不支持计划中的步骤，请核对 Remote Agent 版本" },
   completion_report_not_available: {
     title: "当前任务尚未生成完成报告",
   },
@@ -765,8 +784,17 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请先核对进行中的部署计划或完成异常收尾（Closeout），再执行重启后重新登记。",
   },
   target_executor_reconciliation_pending: {
-    title: "该节点正在重新登记执行器",
-    hint: "请使用原安装标识、原执行器版本和相同参数重试。",
+    title: "节点仍在维护或重新登记执行器",
+    hint: "前往「远端节点」查看维护记录。若正在重新登记，请使用原安装标识、执行器版本和相同参数重试。",
+  },
+  emergency_approval_requires_human: { title: "请由有项目管理权限的用户确认交还" },
+  emergency_maintenance_not_found: { title: "找不到这条维护记录，请刷新节点" },
+  emergency_handback_mismatch: { title: "恢复结果或资源范围已变化，请刷新节点后重新核对" },
+  emergency_already_approved: { title: "Hub 已确认交还，请刷新节点查看目标机确认进度" },
+  emergency_binding_invalid: { title: "原部署与当前环境不匹配，请核对节点、环境修订和原操作" },
+  emergency_reconciliation_required: {
+    title: "Hub 尚未确认可以交还控制权",
+    hint: "请核对原操作是否结束、各服务的来源与运行状态、数据库修订和未登记资源。",
   },
   target_executor_reconciliation_request_conflict: {
     title: "当前参数与之前的重新登记请求不一致",
@@ -786,7 +814,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   remote_executor_stale: {
     title: "远端执行器实例或版本已过期（节点可能已重启）",
-    hint: "请前往「远端节点」页面执行「重启后重新登记节点」，重新获取 executor_instance 并更新执行器版本。",
+    hint: "前往「远端节点」核对维护记录。若节点已重启且没有待交还的维护，请执行「重启后重新登记节点」。",
   },
   source_import_not_registered: {
     title: "所选源码导入尚未完成登记",

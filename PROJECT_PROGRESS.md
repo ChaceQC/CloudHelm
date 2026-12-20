@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4 部署恢复与撤权联调
+
+- **已完成**　接续 12 月 19 日的工作区。更新 `modules/delivery`、Hub、Remote Agent、Desktop 和 `packages/contracts/p1`。升级归档中断时核对并保留旧服务。撤权后仍接收原操作结果，部分更新经停止确认和重新审批后，只修复缺失或不匹配的应用。桌面端增加恢复审批、取消、维护交还和离线查看备份。应急入口限隔离演练。
+- **已验证**　WSL Ubuntu-24.04 运行 `uv run --locked --offline --no-sync python -B -m scripts.p1.check_public_contracts`，Hub r17、Remote、Runner 三份定义一致。运行 `.venv/bin/python -B -u -m scripts.p4_permits` 通过，撤权后拒绝迁移，确认停止后仍需核对清理。该脚本使用模拟容器结果。另见 12 月 19 日的[真实容器升级](docs/acceptance/p4/local-delivery.md)、[许可演练](docs/acceptance/p4/permits.md)和[会话中断](docs/acceptance/p4/sessions.md)。
+- **进行中与风险**　上述演练分开执行，尚未验证正式发布与部署的完整流程。下一步继续本机综合验证和桌面原生检查。依用户安排，独立主机与独立人工验收未执行。P09 研究状态不变。
+
 ## 2026-12-19 P4-08 分级还原与 P4-09 启动检查
 
 - **已完成**　新增[备份与隔离还原工具](docs/development/p4-backup.md)、[离线核对及授权入口](services/hub-worker/README.md)。还原新库时先禁止运行账号连接，写入 `recovery_required`、撤销旧会话和执行器凭据、更新同步流。核对版本、备份摘要、工作流、等待和在途操作，授权后才恢复连接。更新 `database/readiness.py`、`modules/workflow`、`services/hub-worker` 和换绑后旧预留的核对。

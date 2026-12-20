@@ -68,11 +68,15 @@ class TargetRegistration(Contract):
 
 
 class ObservedService(Contract):
-    manifest_digest: Digest
-    config_digest: Digest
+    # 无法核实镜像来源时，只能确认 Docker 报告的实际镜像 ID。
+    manifest_digest: Digest | None
+    config_digest: Digest | None
     loaded_image_id: Digest
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     state: Literal["running", "stopped"]
+    release_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    config_revision_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    operation_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EnvironmentState(Contract):
@@ -132,7 +136,8 @@ class DeploymentPlan(Contract):
     required_approval_action: Literal["deployment.approve"] = "deployment.approve"
     new_steps_require_online_permit: Literal[True] = True
     on_disconnect: Literal["wait_and_reconcile"] = "wait_and_reconcile"
-    compensation: Literal["stop_and_reconcile"] = "stop_and_reconcile"
+    compensation: Literal["stop_and_reconcile", "approved_compensation"] = "stop_and_reconcile"
+    recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def fixed_step_inputs(self):
@@ -140,7 +145,8 @@ class DeploymentPlan(Contract):
         import rfc8785
 
         digest = lambda value: "sha256:" + hashlib.sha256(rfc8785.dumps(value)).hexdigest()
-        if (len({step.step_id for step in self.steps}) != len(self.steps)
+        if ((self.recovery_of is not None) != (self.compensation == "approved_compensation")
+                or len({step.step_id for step in self.steps}) != len(self.steps)
                 or set(self.step_inputs) != {step.step_id for step in self.steps}
                 or self.configuration.binding_id != self.binding.binding_id
                 or self.normalized_spec.config_revision_id != self.configuration.configuration.config_revision_id):
@@ -199,7 +205,7 @@ class DeploymentPreflight(Contract):
 
 DeploymentStatus = Literal[
     "approval_pending", "awaiting_remote_agent", "execution_registered", "needs_reconciliation",
-    "failed_known", "succeeded", "closeout_pending", "closed_retained",
+    "failed_known", "partially_applied", "succeeded", "closeout_pending", "closed_retained",
 ]
 
 
@@ -212,9 +218,15 @@ class DeploymentStepProgress(Contract):
 
 class DeploymentView(Contract):
     plan: DeliveryObject
+    observed_state: EnvironmentState | None = None
+    observed_at: UtcTimestamp | None = None
+    observed_state_digest: Digest | None = None
+    recovery_release_ids: tuple[Identifier, ...] = ()
     approval: DeploymentApproval | None
     operation_id: Identifier | None
     status: DeploymentStatus
+    control_revision: Revision | None
+    cancellation_status: Literal["cancel_requested", "stopped"] | None
     environment_revision: Revision
     execution_revision: Revision | None
     observed_environment_revision: Revision | None

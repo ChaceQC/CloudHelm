@@ -16,6 +16,10 @@ from .archive_receipts import operation_directory
 from .ledger import RemoteError
 
 
+SERVICE_FAILURE = {"status": "failed_known", "reason_code": "remote_service_update_failed"}
+HEALTH_FAILURE = {"status": "failed_known", "reason_code": "remote_health_failed"}
+
+
 class _HealthWindow(Contract):
     status: Literal["succeeded"]
     health_started_at: UtcTimestamp
@@ -48,6 +52,10 @@ def query_completed(directory, deployment, step, grant_id):
         if step.kind == "runtime_input_check":
             expected = {"status": "succeeded", "configuration_digest": delivery_digest(deployment.plan.configuration)}
             return outcome if outcome == expected else None
+        if step.step_id == "service_update":
+            return outcome if outcome in ({"status": "succeeded"}, SERVICE_FAILURE) else None
+        if outcome == HEALTH_FAILURE:
+            return outcome
         window = _HealthWindow.model_validate(outcome)
         duration = window.health_finished_at - window.health_started_at
         if (duration.total_seconds() >= deployment.plan.health_window_seconds

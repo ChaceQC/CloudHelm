@@ -306,6 +306,7 @@ export default function App() {
             <RemoteTargetsPanel
               key={scopeKey}
               hub={hub}
+              nav={nav}
               onCreateEnvForTarget={target => {
                 setPage("delivery");
                 setDeliveryModal({

@@ -58,9 +58,11 @@ export function PlanApproval({ hub, deployment }: { hub: Hub; deployment: Deploy
     : deadlineMs <= nowMs ? "计划已过期，请重新创建计划"
       : expiryMs <= nowMs ? "批准有效期必须晚于当前时间"
         : expiryMs > deadlineMs ? "批准有效期不得晚于计划执行截止时间" : undefined;
+  const changed = deployment.environment_revision !== plan.value.expected_state.environment_revision
+    || deployment.observed_state_digest !== plan.value.expected_state_digest;
   const checkDisabled = hub.whyCannot("deployment.approve") ?? (checking ? "正在预检" : undefined);
   const disabledReason = checkDisabled ?? timeError
-    ?? (deployment.environment_revision !== plan.value.expected_state.environment_revision ? "环境修订已变化，请重新创建计划"
+    ?? (changed ? "环境状态与计划起点不同，请刷新并核对是否需要重新生成计划"
       : !readiness?.ready ? "批准前请先通过部署预检" : !confirmed ? "请确认已核对计划" : undefined);
 
   const check = async () => {
@@ -142,12 +144,14 @@ export function PlanApproval({ hub, deployment }: { hub: Hub; deployment: Deploy
         <span className="ch-muted">批准后立即入队，节点会自动领取。每步开始前都要核对计划、批准有效期和原审批人的会话。</span>
         <label className="ch-check">
           <input type="checkbox" checked={confirmed} disabled={!readiness?.ready} onChange={e => setConfirmed(e.target.checked)} />
-          <span>我已核对预检结果、计划摘要、来源提交、目标环境、配置差异、数据库迁移和停止策略。</span>
+          <span>{plan.value.recovery_of
+            ? "我已核对原操作、恢复版本、预检结果和计划摘要，确认保留数据库修订并接受所列服务的中断影响。"
+            : "我已核对预检结果、计划摘要、来源提交、目标环境、配置差异、数据库迁移和停止策略。"}</span>
         </label>
         <div className="ch-section-head">
           <span className="ch-muted">{disabledReason}</span>
           <ActionButton type="submit" variant="primary" disabled={!!disabledReason} disabledReason={disabledReason}>
-            批准并入队
+            {plan.value.recovery_of ? "批准恢复并入队" : "批准并入队"}
           </ActionButton>
         </div>
       </form>

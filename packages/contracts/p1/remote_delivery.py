@@ -59,6 +59,7 @@ RemoteStepReason = Literal[
     "remote_database_readiness_unresolved", "remote_network_ownership_conflict", "remote_volume_ownership_conflict",
     "remote_docker_request_unresolved", "remote_docker_connection_unresolved", "remote_docker_command_unresolved",
     "remote_health_failed", "remote_maintenance_active", "remote_plan_expired", "remote_secret_reference_unavailable",
+    "remote_service_update_failed", "remote_migration_rolled_back",
     "remote_actual_state_drift", "remote_artifact_store_unavailable", "remote_channel_unavailable",
 ]
 
@@ -113,6 +114,8 @@ class RemotePollResult(Contract):
     deployment: RemotePlan | None = None
     status: Literal["idle", "ready", "waiting_authorization"]
     code: Identifier
+    control_revision: Revision | None = None
+    issued_grant_ids: tuple[Identifier, ...] = Field(default=(), max_length=16 * 65)
 
 
 class RemoteBindings(Contract):

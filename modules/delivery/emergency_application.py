@@ -1,0 +1,163 @@
+"""隔离演练中的维护上报、项目管理员审批和目标机解锁确认。"""
+
+from uuid import uuid4
+
+from sqlalchemy import insert, select, update
+
+from database.commands import lock_and_get, save_result
+from database.uow import UnitOfWork
+from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.deployment_application import delivery_context
+from modules.delivery.deployment_tables import delivery_targets, environment_bindings, environment_revisions
+from modules.delivery.emergency_reconciliation import lock_original, reconcile_original, reconcile_services
+from modules.delivery.emergency_store import RecordedMaintenance, maintenance_record, report_key
+from modules.delivery.release_recipe import delivery_digest
+from modules.delivery.target_facts import lock_target_execution, read_target, target_reconciliation_pending
+from modules.identity.actors import AuthenticatedActor
+from modules.sync.events import append_event
+from modules.sync.tables import event_log
+from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p1.delivery_requests import DeliveryCommandBody, DeliveryCommandResult
+from packages.contracts.p1.emergency_contracts import EmergencyDecision
+
+
+def _check_scope(credential, report):
+    if (credential["target_id"] != report.target_id
+            or credential["installation_id"] != report.gate.installation_id):
+        raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
+
+
+def _current_target(connection, project_id, report, generation):
+    target = read_target(connection, project_id, report.target_id, report.gate.installation_id)
+    if target.executor_instance != report.gate.executor_instance or target.generation != generation:
+        raise TaskBoundaryError("remote_executor_stale")
+    return target
+
+
+def receive_report(connection, credential, report, incarnation):
+    _check_scope(credential, report)
+    gate, project_id = report.gate, credential["project_id"]
+    key = report_key(project_id, gate.maintenance_id)
+    response = {"digest": delivery_digest(report), "status": "received"}
+    previous = connection.scalar(select(event_log.c.payload).where(event_log.c.event_id == key))
+    if previous:
+        if RecordedMaintenance.model_validate(previous).report != report:
+            raise TaskBoundaryError("remote_message_identity_conflict")
+        return response
+    _current_target(connection, project_id, report, report.generation)
+    if target_reconciliation_pending(connection, gate.installation_id):
+        raise TaskBoundaryError("target_executor_reconciliation_pending")
+    original, _, _ = lock_original(connection, project_id, report)
+    # 失败和结果不明也要暂停普通部署，核对结果只决定能否交还。
+    append_event(connection, command_id=original["command_id"], project_id=project_id,
+        aggregate_kind="maintenance", aggregate_id=gate.maintenance_id, aggregate_version=1,
+        event_id=key, event_type="maintenance.reported", schema_version="p4-maintenance-report-r1",
+        payload=RecordedMaintenance(report=report, hub_incarnation=incarnation))
+    return response
+
+
+def approve_handback(engine, actor, project_id, maintenance_id, request, *, idempotency_key):
+    if not isinstance(actor, AuthenticatedActor) or actor.principal.kind != "human":
+        raise TaskBoundaryError("emergency_approval_requires_human", status_code=403)
+    with UnitOfWork(engine) as uow:
+        connection = uow.connection
+        auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
+        intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=actor.principal,
+            scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=1)
+        body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json"))
+        command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
+            request_digest=request_digest(intent, body))
+        if previous := lock_and_get(connection, command):
+            if previous.status_code == 200:
+                return EmergencyDecision.model_validate(previous.result)
+            raise TaskBoundaryError(previous.result["code"], status_code=previous.status_code)
+        try:
+            decision = _approve(connection, command, project_id, maintenance_id, request)
+        except TaskBoundaryError as error:
+            if error.status_code != 409:
+                raise
+            rejected = DeliveryCommandResult(command_id=command.command_id, project_id=project_id,
+                outcome="rejected", code=error.code)
+            save_result(connection, command, rejected, status_code=409, authorization=auth)
+        else:
+            save_result(connection, command, decision, status_code=200, authorization=auth)
+            return decision
+    raise TaskBoundaryError(rejected.code)
+
+
+def _approve(connection, command, project_id, maintenance_id, request):
+    lock_target_execution(connection, request.resource_scope[-1])
+    incarnation, record = maintenance_record(connection, project_id, maintenance_id)
+    report = record.report
+    if request.recovery_result_digest != record.recovery_result_digest or request.resource_scope != report.gate.resource_scope:
+        raise TaskBoundaryError("emergency_handback_mismatch")
+    if record.decision:
+        raise TaskBoundaryError("emergency_already_approved")
+    target = _current_target(connection, project_id, report, report.generation)
+    _, plan, revision = lock_original(connection, project_id, report)
+    reconcile_original(connection, plan, report)
+    reconcile_services(connection, plan, report, revision)
+    key = report_key(project_id, maintenance_id)
+    decision = EmergencyDecision(maintenance_id=maintenance_id, expected_generation=target.generation + 1,
+        current_hub_incarnation=incarnation, environment_revision=revision + 1, unknown_conflicts=0,
+        recovery_result_digest=record.recovery_result_digest, resource_scope=report.gate.resource_scope,
+        hub_confirmation_ref=EngineeringRef(kind="approval", object_id=command.command_id, revision="1",
+            authority=command.caller.subject_id, digest=command.request_digest, digest_algorithm="sha256"),
+        reconciliation_ref=EngineeringRef(kind="evidence", object_id=key, revision="1",
+            digest=record.recovery_result_digest, digest_algorithm="sha256"))
+    # 登记新版本，使旧计划失效。解锁事件到达前，同一安装仍不能取得新许可。
+    updated = target.model_copy(update={"generation": decision.expected_generation})
+    connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
+        delivery_targets.c.target_id == target.target_id).values(registration_json=updated.model_dump(mode="json"),
+        digest=delivery_digest(updated)))
+    append_event(connection, command_id=command.command_id, project_id=project_id,
+        aggregate_kind="maintenance", aggregate_id=maintenance_id, aggregate_version=2,
+        event_id=key + "-decision", event_type="maintenance.approved", schema_version="p4-maintenance-decision-r1",
+        payload=decision)
+    return decision
+
+
+def query_decision(connection, credential, maintenance_id, incarnation):
+    _, record = maintenance_record(connection, credential["project_id"], maintenance_id)
+    _check_scope(credential, record.report)
+    if not record.decision:
+        raise TaskBoundaryError("emergency_decision_pending")
+    if record.decision.current_hub_incarnation != incarnation:
+        raise TaskBoundaryError("emergency_handback_mismatch")
+    _current_target(connection, credential["project_id"], record.report, record.decision.expected_generation)
+    return record.decision
+
+
+def receive_receipt(connection, credential, receipt):
+    project_id, handback = credential["project_id"], receipt.handback
+    _, record = maintenance_record(connection, project_id, handback.maintenance_id)
+    report, decision = record.report, record.decision
+    _check_scope(credential, report)
+    response = {"digest": delivery_digest(receipt), "status": "received"}
+    if record.receipt:
+        if record.receipt != receipt:
+            raise TaskBoundaryError("remote_message_identity_conflict")
+        return response
+    local = handback.local_admin_confirmation_ref
+    if (not decision or receipt.environment_revision != decision.environment_revision
+            or handback.model_dump(exclude={"local_admin_confirmation_ref"}) != decision.model_dump(exclude={"environment_revision"})
+            or local.authority != report.gate.local_admin_identity or local.digest != record.recovery_result_digest
+            or receipt.unlocked_at < report.observed_at):
+        raise TaskBoundaryError("emergency_handback_mismatch")
+    _current_target(connection, project_id, report, decision.expected_generation)
+    _, plan, revision = lock_original(connection, project_id, report)
+    reconcile_original(connection, plan, report)
+    if revision + 1 != decision.environment_revision:
+        raise TaskBoundaryError("emergency_handback_mismatch")
+    connection.execute(insert(environment_revisions).values(binding_id=report.plan.binding_id,
+        environment_revision=decision.environment_revision, plan_id=plan.plan_id,
+        operation_id=report.gate.recovery_operation_id))
+    # 混合版本仍沿用原配置和资源预留，实际各服务版本保存在维护报告内。
+    connection.execute(update(environment_bindings).where(environment_bindings.c.binding_id == report.plan.binding_id)
+        .values(environment_revision=decision.environment_revision, active_operation_id=None, release_id=report.state.release_id))
+    append_event(connection, command_id=decision.hub_confirmation_ref.object_id, project_id=project_id,
+        aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=3,
+        event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",
+        event_type="maintenance.unlocked", schema_version="p4-maintenance-receipt-r1", payload=receipt)
+    return response

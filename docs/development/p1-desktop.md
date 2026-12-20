@@ -2,7 +2,7 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r16` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r17` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
 
 ## 给同一任务分工
 

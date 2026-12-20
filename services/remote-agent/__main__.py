@@ -38,7 +38,7 @@ def main():
         registration = TargetRegistration.model_validate(config["registration"])
         if arguments.closeout_operation:
             ledger = Ledger(config["state_directory"], registration.installation_id, maintenance=True)
-            receipt = closeout(ledger, registration, arguments.closeout_operation, config.get("resources", {}))
+            receipt = closeout(ledger, registration, arguments.closeout_operation, config)
             result = {"status": "closeout_received", "receipt_digest": delivery_digest(receipt),
                 "receipt": receipt.model_dump(mode="json")}
             try:
@@ -80,7 +80,7 @@ def main():
             except RemoteChannelError as error:
                 result = {"status": "waiting_authorization_or_reconciliation", "code": error.code, "action": error.action}
                 # The Hub rejected this observation before a fresh step could start.
-                keep_polling = keep_polling and (error.action == "reconnect" or error.code == "remote_observation_stale")
+                keep_polling = keep_polling and error.action in {"reconnect", "reconcile_original"}
             except Exception:
                 result = {"status": "waiting_authorization_or_reconciliation"}
             print(json.dumps(result), flush=True)

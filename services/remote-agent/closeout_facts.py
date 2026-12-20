@@ -1,4 +1,4 @@
-"""Read-only, fail-closed physical evidence for the dedicated first-install boundary."""
+"""首次安装检查空环境，升级中断时只读核对原服务和数据库。"""
 
 import os
 import re
@@ -91,26 +91,50 @@ def _daemon(resources, unit, docker_root):
         "unit_file_state": fields["UnitFileState"], "main_pid": 0, "pid_file_present": pid_file.exists()}
 
 
+def _filesystem(ledger, resources, docker_root, disk_cap):
+    mount = resources.mount
+    root = Path(docker_root).resolve(strict=True)
+    group = resources.group
+    if (not mount.is_mount() or not ledger.directory.resolve().is_relative_to(mount)
+            or not root.is_relative_to(mount) or not root.is_dir()
+            or resources.parent != group.name or not group.name.endswith(".slice")):
+        raise RemoteError("remote_closeout_boundary_unverified")
+    device = mount.stat().st_dev
+    if any(path.stat().st_dev != device for path in (ledger.directory, ledger.directory / "ledger.sqlite3", root)):
+        raise RemoteError("remote_closeout_filesystem_unverified")
+    for name in ("ledger.sqlite3-wal", "ledger.sqlite3-shm"):
+        path = ledger.directory / name
+        if path.exists() and (path.is_symlink() or path.stat().st_dev != device):
+            raise RemoteError("remote_closeout_filesystem_unverified")
+    filesystem = os.statvfs(mount)
+    total = filesystem.f_blocks * filesystem.f_frsize
+    if total <= 0 or total > disk_cap:
+        raise RemoteError("remote_closeout_filesystem_unverified")
+    return root, device, total
+
+
+def collect_upgrade(backend, docker_root, disk_cap, binding):
+    resources, docker = backend.resources, backend.docker
+    root, device, total = _filesystem(backend.ledger, resources, docker_root, disk_cap)
+    pid = closeout_daemons.verify_running(docker.endpoint, resources.daemon_pid_file, root)
+    namespace = binding.namespace
+    database = docker.inspect(namespace + "-postgres")
+    volume = docker.api("GET", "/volumes/" + namespace + "-database")
+    labels = volume.get("Labels") or {}
+    if (volume["Name"] != namespace + "-database" or labels.get("cloudhelm.installation") != binding.installation_id
+            or labels.get("cloudhelm.namespace") != namespace
+            or not any(mount.get("Name") == volume["Name"] and mount.get("Source") == volume["Mountpoint"]
+                       and mount.get("Destination") == "/var/lib/postgresql/data"
+                       for mount in database["Mounts"])):
+        raise RemoteError("remote_volume_ownership_conflict")
+    return {"docker_root": str(root), "device": device, "filesystem_bytes": total,
+        "daemon_pid": pid, "database_container": database["Id"], "database_volume": volume["Name"]}
+
+
 def collect(ledger, resources, docker_root, unit, disk_cap, unrelated_socket=None):
     try:
-        mount = resources.mount
-        root = Path(docker_root).resolve(strict=True)
-        group = resources.group
-        if (not mount.is_mount() or not ledger.directory.resolve().is_relative_to(mount)
-                or not root.is_relative_to(mount) or not root.is_dir()
-                or resources.parent != group.name or not group.name.endswith(".slice")):
-            raise RemoteError("remote_closeout_boundary_unverified")
-        device = mount.stat().st_dev
-        if any(path.stat().st_dev != device for path in (ledger.directory, ledger.directory / "ledger.sqlite3", root)):
-            raise RemoteError("remote_closeout_filesystem_unverified")
-        for name in ("ledger.sqlite3-wal", "ledger.sqlite3-shm"):
-            path = ledger.directory / name
-            if path.exists() and (path.is_symlink() or path.stat().st_dev != device):
-                raise RemoteError("remote_closeout_filesystem_unverified")
-        filesystem = os.statvfs(mount)
-        total = filesystem.f_blocks * filesystem.f_frsize
-        if total <= 0 or total > disk_cap:
-            raise RemoteError("remote_closeout_filesystem_unverified")
+        root, device, total = _filesystem(ledger, resources, docker_root, disk_cap)
+        mount, group = resources.mount, resources.group
         for name in ("containers", "volumes"):
             directory = root / name
             if directory.is_symlink() or not directory.is_dir() or directory.stat().st_dev != device:

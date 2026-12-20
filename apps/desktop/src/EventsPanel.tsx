@@ -10,6 +10,7 @@ const AGGREGATE_KIND_LABELS: Record<string, string> = {
   integration: "合并队列",
   delivery: "交付对象",
   deployment: "部署执行",
+  maintenance: "目标机维护",
   project: "项目",
   workspace: "工作区",
   human_test: "人工测试",
@@ -122,7 +123,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                                   const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
                                   return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
                                 })()
-                                : undefined
+                                : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets") : undefined
                       }
                     />
                   </td>

@@ -3,28 +3,28 @@
 from contextlib import contextmanager
 from itertools import count
 
-from sqlalchemy import BigInteger, DateTime, and_, func, or_, select, update
+from sqlalchemy import func, select, update
 
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.cancel_application import accept_remote_stop, cancellation_status, request_stop
 from modules.delivery.closeout_application import (
     accept_remote_closeout, operation_closed, original_remote_operation, require_open_operation,
 )
 from modules.delivery.deployment_control import approved_preflight, check_approval_current
 from modules.delivery.deployment_store import lock_binding
-from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
-)
+from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.permit_clock import PermitClock
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_auth import authenticate_remote
 from modules.delivery.remote_permits import issue_permit
-from modules.delivery.remote_store import approved_operation, package_plan, save_projection, step_results
-from modules.delivery.remote_tables import remote_closeouts, remote_grants, remote_results, remote_samples
+from modules.delivery.remote_store import (
+    approval_context, approved_operation, package_plan, pending_operations, save_projection, step_results,
+)
+from modules.delivery.remote_tables import remote_grants, remote_results, remote_samples
 from modules.delivery.target_facts import (
     collect_target_observation, lock_target_execution, read_target, register_observation, target_reconciliation_pending,
 )
-from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p1.remote_delivery import RemoteBindings, RemotePollResult, RemoteTimeSample
@@ -39,10 +39,11 @@ class _ChannelProducer:
 
 
 class RemoteApplication:
-    def __init__(self, engine, *, clock=None, artifact_store=None):
+    def __init__(self, engine, *, clock=None, artifact_store=None, emergency_drill=False):
         self.engine = engine
         self.clock = clock if clock is not None else PermitClock()
         self.artifact_store = artifact_store
+        self.emergency_drill = emergency_drill
         self._reconciliation_turn = count()
 
     def bindings(self, token, request):
@@ -87,73 +88,65 @@ class RemoteApplication:
                 raise TaskBoundaryError("remote_executor_stale")
             if target_reconciliation_pending(uow.connection, target.installation_id):
                 return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
-            approvals, plans, bindings = deployment_approvals.c, deployment_plans.c, environment_bindings.c
-            approval, plan = approvals.value_json, plans.value_json
-            operation_id = approval["operation_id"].astext
-            candidates = (select(operation_id)
-                .join(deployment_plans, and_(plans.plan_id == approvals.plan_id, plans.project_id == approvals.project_id))
-                .join(environment_bindings, and_(bindings.binding_id == approval["binding_id"].astext,
-                    bindings.project_id == approvals.project_id))
-                .join(project_policies, project_policies.c.project_id == approvals.project_id)
-                .where(approvals.project_id == credential["project_id"],
-                    bindings.value_json == plan["binding"],
-                    bindings.value_json["target_id"].astext == target.target_id,
-                    bindings.value_json["installation_id"].astext == target.installation_id,
-                    plan["executor_instance"].astext == target.executor_instance,
-                    plan["generation"].astext.cast(BigInteger) == target.generation,
-                    ~select(remote_closeouts.c.id).where(remote_closeouts.c.id == operation_id).exists(),
-                    ~select(deployment_closeouts.c.operation_id).where(
-                        deployment_closeouts.c.operation_id == operation_id).exists()))
-            unstarted = and_(bindings.active_operation_id.is_(None),
-                plan["expected_state"]["environment_revision"].astext.cast(BigInteger) == bindings.environment_revision)
-            live = and_(approval["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
-                plan["start_before"].astext.cast(DateTime(timezone=True)) > func.now(),
-                approval["authorization_revision"].astext.cast(BigInteger) == project_policies.c.authorization_revision,
-                approval["policy_revision"].astext.cast(BigInteger) == project_policies.c.policy_revision)
-            # Keep the active original visible for reconciliation independently of the start window.
-            rows = uow.connection.execute(candidates.where(or_(bindings.active_operation_id == operation_id,
-                and_(unstarted, live))).order_by(approvals.created_at, approvals.plan_id).limit(129)).scalars().all()
-            if len(rows) > 128:
-                raise TaskBoundaryError("remote_plan_scope_exceeded")
-            if not rows:
-                # Retain a deadline or policy diagnostic without counting stale approvals as live work.
-                rows = uow.connection.execute(candidates.where(unstarted, ~live).order_by(
-                    approvals.created_at.desc(), approvals.plan_id.desc()).limit(1)).scalars().all()
-            blocked, selected, pending = None, None, []
-            for operation in rows:
+            blocked, pending, stopping = None, [], []
+            for operation, requested in pending_operations(uow.connection, credential["project_id"], target):
                 try:
-                    context, plan, approval = approved_operation(uow, credential, operation)
-                    row, _ = lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
+                    original, plan, approval = original_remote_operation(uow.connection, credential, operation)
+                    denied = None
+                    if not requested:
+                        try:
+                            context = approval_context(uow, original)
+                            check_approval_current(context, plan, approval, uow.connection.scalar(select(func.now())))
+                        except TaskBoundaryError as error:
+                            denied = error.code
+                    row, _ = lock_binding(uow.connection, credential["project_id"], approval.binding_id)
                     if operation_closed(uow.connection, operation):
+                        continue
+                    active = row["active_operation_id"] == operation
+                    cancellation = cancellation_status(uow.connection, operation)
+                    if active and not cancellation and denied in {
+                            "deployment_approval_credential_not_current", "deployment_policy_changed"}:
+                        cancellation = request_stop(uow.connection, plan, operation, original["command_id"],
+                            denied, active=True).status
+                    if cancellation:
+                        if active and cancellation == "cancel_requested":
+                            stopping.append(("stop_requested", plan, approval))
                         continue
                     results = step_results(uow.connection, operation)
                     if any(value.status == "failed_known" for value in results.values()):
                         blocked = "remote_original_execution_needs_reconciliation"
                         continue
                     if any(value.status in {"unknown", "running"} for value in results.values()):
-                        if row["active_operation_id"] == operation:
-                            pending.append((plan, approval))
+                        if active:
+                            pending.append(("reconcile_original", plan, approval))
                         continue
                     if all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
                         continue
-                    if row["active_operation_id"] != operation:
+                    if denied:
+                        blocked = denied
+                        continue
+                    if not active:
                         approved_preflight(context, plan.object_id, plan.digest)
-                    else:
-                        check_approval_current(context, plan, approval, uow.connection.scalar(select(func.now())))
-                    selected = package_plan(uow.connection, plan, approval)
+                    pending = [("original_operation", plan, approval)]
                     break
                 except TaskBoundaryError as error:
                     if error.code != "remote_target_scope_mismatch" and not operation_closed(uow.connection, operation):
                         blocked = error.code
-            # 先投递可执行计划。空闲时轮流核对已启动的原步骤，即使许可窗口已结束。
-            if selected is not None or pending:
+            # 停止核对可能持续多轮，给其他环境的部署也保留轮询机会。
+            choices = stopping + pending
+            if choices:
                 lock_target_execution(uow.connection, target.installation_id)
                 if target_reconciliation_pending(uow.connection, target.installation_id):
                     return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
-                if selected is not None:
-                    return RemotePollResult(status="ready", code="original_operation", deployment=selected)
-                plan, approval = pending[next(self._reconciliation_turn) % len(pending)]
-                return RemotePollResult(status="ready", code="reconcile_original",
+                code, plan, approval = choices[next(self._reconciliation_turn) % len(choices)]
+                if code == "stop_requested":
+                    issued = uow.connection.scalars(select(remote_grants.c.id).where(
+                        remote_grants.c.operation_id == approval.operation_id).order_by(remote_grants.c.id))
+                    return RemotePollResult(status="ready", code="stop_requested",
+                        deployment=package_plan(uow.connection, plan, approval),
+                        control_revision=plan.value.expected_state.environment_revision + 2,
+                        issued_grant_ids=tuple(issued))
+                return RemotePollResult(status="ready", code=code,
                     deployment=package_plan(uow.connection, plan, approval))
             if blocked is not None:
                 return RemotePollResult(status="waiting_authorization", code=blocked)
@@ -179,17 +172,47 @@ class RemoteApplication:
         with UnitOfWork(self.engine) as uow:
             return accept_remote_closeout(uow, authenticate_remote(uow, token), receipt)
 
+    def stop(self, token, receipt):
+        with UnitOfWork(self.engine) as uow:
+            return accept_remote_stop(uow.connection, authenticate_remote(uow, token), receipt)
+
+    @contextmanager
+    def _emergency(self, token):
+        if not self.emergency_drill:
+            raise TaskBoundaryError("emergency_disabled", status_code=403)
+        with UnitOfWork(self.engine) as uow:
+            credential = authenticate_remote(uow, token)
+            if not credential["installation_id"].startswith("p4-drill-"):
+                raise TaskBoundaryError("emergency_disabled", status_code=403)
+            lock_target_execution(uow.connection, credential["installation_id"])
+            yield uow.connection, credential
+
+    def emergency_report(self, token, report):
+        from modules.delivery.emergency_application import receive_report
+
+        with self._emergency(token) as (connection, credential):
+            return receive_report(connection, credential, report, self.clock.incarnation)
+
+    def emergency_decision(self, token, maintenance_id):
+        from modules.delivery.emergency_application import query_decision
+
+        with self._emergency(token) as (connection, credential):
+            return query_decision(connection, credential, maintenance_id, self.clock.incarnation)
+
+    def emergency_receipt(self, token, receipt):
+        from modules.delivery.emergency_application import receive_receipt
+
+        with self._emergency(token) as (connection, credential):
+            return receive_receipt(connection, credential, receipt)
+
     def report(self, token, result):
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
-            if operation_closed(uow.connection, result.operation_id):
-                original, plan, _ = original_remote_operation(uow.connection, credential, result.operation_id)
-                command_id, project_id = original["command_id"], credential["project_id"]
-            else:
-                context, plan, _ = approved_operation(uow, credential, result.operation_id)
-                command_id, project_id = context.envelope.command_id, context.project_id
+            original, plan, _ = original_remote_operation(uow.connection, credential, result.operation_id)
+            command_id, project_id = original["command_id"], credential["project_id"]
             row, binding = lock_binding(uow.connection, project_id, plan.value.binding.binding_id)
-            closed = operation_closed(uow.connection, result.operation_id)
+            cancellation = cancellation_status(uow.connection, result.operation_id)
+            closed = cancellation == "stopped" or operation_closed(uow.connection, result.operation_id)
             grant = uow.connection.execute(select(remote_grants).where(
                 remote_grants.c.id == result.grant_id, remote_grants.c.credential_id == credential["credential_id"],
                 remote_grants.c.operation_id == result.operation_id, remote_grants.c.step_id == result.step_id,
@@ -228,7 +251,8 @@ class RemoteApplication:
                     aggregate_version=next(index + 1 for index, step in enumerate(plan.value.steps) if step.step_id == result.step_id),
                     event_type="deployment.step_observed", schema_version="p1-remote-step-r1", payload=result, event_id=key)
             results = step_results(uow.connection, result.operation_id)
-            if not closed and all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
+            if not closed and not cancellation and all(
+                    step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
                 uow.connection.execute(update(environment_bindings).where(
                     environment_bindings.c.binding_id == binding.binding_id,
                     environment_bindings.c.active_operation_id == result.operation_id,
@@ -271,7 +295,7 @@ def validate_result(plan, result, grant):
         return
     if result.state.unregistered_resources:
         raise TaskBoundaryError("remote_result_unreconciled_resources")
-    expected_db_revision = plan.value.step_inputs.get("database_migrate", {}).get("target_database_revision")
+    expected_db_revision = plan.value.step_inputs["health_verify"]["database_revision"]
     expected_services = set(plan.value.step_inputs.get("health_verify", {}).get("required_services", ()))
     if step.kind == "database_migrate" and (
         result.database_operation_id != result.operation_id or result.database_input_digest != step.input_digest

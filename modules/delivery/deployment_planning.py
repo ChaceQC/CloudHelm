@@ -16,6 +16,7 @@ from packages.contracts.p1.delivery_records import DeploymentPlan
 from packages.contracts.p1.migration_chain import REFERENCE_HEAD
 
 STEP_KINDS = ("artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify")
+SUPPORTED_STEPS = (*STEP_KINDS, "approved_compensation")
 
 
 def _release_migrations(manifest):
@@ -43,13 +44,18 @@ def _derive_http_probes(order: list[str], target_revision: str) -> list[dict]:
 def check_baseline(connection, project_id, row, observation):
     state = observation.state
     applied_migrations = ()
+    mixed = row["release_id"] is None and row["config_revision_id"] is not None
     if (state.environment_revision != row["environment_revision"] or state.release_id != row["release_id"]
-            or state.config_revision_id != row["config_revision_id"] or state.unregistered_resources):
+            or (not mixed and state.config_revision_id != row["config_revision_id"]) or state.unregistered_resources):
         raise TaskBoundaryError("replan_required")
     if row["environment_revision"] == 0:
         if (state.services or state.database_revision is not None or state.release_id is not None
                 or state.config_revision_id is not None):
             raise TaskBoundaryError("first_installation_not_empty")
+    elif mixed:
+        from modules.delivery.emergency_reconciliation import mixed_release
+
+        applied_migrations = _release_migrations(mixed_release(connection, project_id, row, observation))
     elif row["release_id"] is None and row["config_revision_id"] is None:
         revision = connection.execute(select(environment_revisions.c.operation_id, environment_revisions.c.plan_id).where(
             environment_revisions.c.binding_id == row["binding_id"],
@@ -85,7 +91,7 @@ def check_baseline(connection, project_id, row, observation):
     return applied_migrations
 
 
-def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=()):
+def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=(), recovery_of=None):
     artifacts = {item.role: item for item in manifest.artifacts}
     order = derive_service_order(set(artifacts))
     chain = _release_migrations(manifest)
@@ -129,17 +135,29 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
     }
     if manifest.definition.migration_chain is not None:
         inputs["database_migrate"]["migration_chain"] = [item.model_dump(mode="json") for item in chain]
+    if recovery_of:
+        update = inputs["service_update"]
+        database = state.services.get("postgres")
+        if (not database or database.state != "running" or state.database_revision != target_revision
+                or database.loaded_image_id != update["expected_loaded_image_ids"]["postgres"]
+                or state.unregistered_resources):
+            raise TaskBoundaryError("deployment_recovery_incompatible")
+        update["recovery_of"] = recovery_of
+        update["downtime_services"] = [role for role in downtime_services
+            if (live := state.services.get(role)) is None or live.state != "running"
+            or live.release_id != manifest.release_id or live.config_revision_id != config.configuration.config_revision_id
+            or live.loaded_image_id != update["expected_loaded_image_ids"][role]]
+        inputs = {"service_update": update, "health_verify": inputs["health_verify"]}
     steps, previous = [], {"initial_state_digest": delivery_digest(state)}
-    for kind in STEP_KINDS:
-        post = {"required_fact": kind + "_verified", "subject_digest": delivery_digest(inputs[kind])}
+    for step_id, value in inputs.items():
+        kind = "approved_compensation" if recovery_of and step_id == "service_update" else step_id
+        post = {"required_fact": kind + "_verified", "subject_digest": delivery_digest(value)}
         limit, stop_mode = STEP_LIMITS[kind]
-        steps.append(PlanStep(step_id=kind, kind=kind, input_ref=kind, input_digest=delivery_digest(inputs[kind]),
+        value["preconditions"] = previous
+        value["postconditions"] = post
+        steps.append(PlanStep(step_id=step_id, kind=kind, input_ref=step_id, input_digest=delivery_digest(value),
             preconditions_digest=delivery_digest(previous), postconditions_digest=delivery_digest(post),
             max_runtime_seconds=limit, stop_mode=stop_mode, result_query_ref="original-operation-" + kind))
-        inputs[kind]["preconditions"] = previous
-        inputs[kind]["postconditions"] = post
-        # Conditions are part of the fixed input, too.
-        steps[-1] = steps[-1].model_copy(update={"input_digest": delivery_digest(inputs[kind])})
         previous = post
     return tuple(steps), inputs
 
@@ -152,7 +170,8 @@ def create_plan(context, binding_id, request):
     if config.binding_id != binding_id or config.parameter_contract_digest != parameter_contract_digest(release.value.runtime):
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
     target, observed, now = fresh_target(connection, binding)
-    applied_migrations = check_baseline(connection, context.project_id, row, observed)
+    applied_migrations = deployment_baseline(connection, context.project_id, row, observed, request.recovery_of,
+        release.value, config)
     if (request.expected_environment_revision != row["environment_revision"]
             or request.expected_state_digest != delivery_digest(observed.state)):
         raise TaskBoundaryError("replan_required")
@@ -161,12 +180,12 @@ def create_plan(context, binding_id, request):
     check_resources(config.resources, target)
     if not set(config.configuration.secret_refs.values()) <= set(observed.available_secret_refs):
         raise TaskBoundaryError("deployment_secret_reference_unavailable")
-    if not set(STEP_KINDS) <= set(target.supported_steps):
-        raise TaskBoundaryError("deployment_step_unsupported")
     normalized = bind_environment_config(release.value.runtime, config.configuration)
     steps, inputs = plan_steps(release.value, binding, config, normalized, observed.state, target,
-        applied_migrations=applied_migrations)
-    if inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
+        applied_migrations=applied_migrations, recovery_of=request.recovery_of)
+    if any(step.kind not in target.supported_steps for step in steps):
+        raise TaskBoundaryError("deployment_step_unsupported")
+    if not request.recovery_of and inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
         raise TaskBoundaryError("deployment_archive_space_insufficient")
     # The id is derived before adding itself; its entire final payload has a separate digest.
     identity = delivery_digest({"project": context.project_id, "binding": binding_id, **request.model_dump(mode="json"),
@@ -179,7 +198,38 @@ def create_plan(context, binding_id, request):
         docker_identity_kind=target.docker_identity_kind,
         expected_state=observed.state, expected_state_digest=delivery_digest(observed.state), configuration=config,
         normalized_spec=normalized, steps=steps, step_inputs=inputs, start_before=request.start_before,
+        recovery_of=request.recovery_of, compensation="approved_compensation" if request.recovery_of else "stop_and_reconcile",
         max_runtime_seconds=sum(step.max_runtime_seconds for step in steps),
         policy_revision=context.authorization.envelope.policy_revision,
         authorization_revision=context.authorization.envelope.permission_revision)
     return write_object(context, "plan", plan.plan_id, plan)
+
+
+def deployment_baseline(connection, project_id, row, observed, recovery_of, manifest, config):
+    if not recovery_of:
+        return check_baseline(connection, project_id, row, observed)
+    from modules.delivery.cancel_application import stop_receipt
+    from modules.delivery.remote_store import step_results
+
+    if row["active_operation_id"] != recovery_of or row["environment_revision"] != observed.state.environment_revision:
+        raise TaskBoundaryError("replan_required")
+    original_id = connection.scalar(select(environment_revisions.c.plan_id).where(
+        environment_revisions.c.operation_id == recovery_of, environment_revisions.c.binding_id == row["binding_id"]))
+    original = read_object(connection, project_id, "plan", original_id).value
+    stopped = stop_receipt(connection, recovery_of)
+    if (not stopped or stopped.state != observed.state or stopped.executor_instance != observed.executor_instance
+            or stopped.generation != observed.generation or original.configuration != config
+            or manifest.release_id not in (original.release_id, original.expected_state.release_id)):
+        raise TaskBoundaryError("deployment_recovery_unconfirmed")
+    results = step_results(connection, recovery_of)
+    if not original.recovery_of and ("database_migrate" not in results or results["database_migrate"].status != "succeeded"):
+        raise TaskBoundaryError("deployment_recovery_migration_unconfirmed")
+    current = read_object(connection, project_id, "release", original.release_id).value
+    chain = _release_migrations(current)
+    database = observed.state.services.get("postgres")
+    postgres = next(item for item in manifest.artifacts if item.role == "postgres")
+    if (not database or database.state != "running" or database.config_digest != postgres.config_digest
+            or database.manifest_digest != postgres.manifest_digest
+            or chain != _release_migrations(manifest) or observed.state.database_revision != chain[-1].revision):
+        raise TaskBoundaryError("deployment_recovery_incompatible")
+    return chain

@@ -8,28 +8,33 @@ from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, environment_bindings, environment_revisions,
 )
 from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.remote_tables import remote_closeouts, remote_grants, remote_results
+from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt
+from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt, archive_closeout_scope
 
 
-def original_remote_operation(connection, credential, operation_id):
-    """Resolve the immutable original inputs without reviving the old approver."""
+def original_deployment(connection, project_id, operation_id):
     row = connection.execute(select(deployment_approvals).where(
-        deployment_approvals.c.project_id == credential["project_id"],
+        deployment_approvals.c.project_id == project_id,
         deployment_approvals.c.value_json["operation_id"].astext == operation_id,
     )).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
-    plan = read_object(connection, credential["project_id"], "plan", row["plan_id"])
-    approval = read_object(connection, credential["project_id"], "approval", row["plan_id"]).value
+    plan = read_object(connection, project_id, "plan", row["plan_id"])
+    approval = read_object(connection, project_id, "approval", row["plan_id"]).value
+    if (approval.operation_id != operation_id or approval.plan_id != plan.object_id
+            or approval.plan_digest != plan.digest or approval.binding_id != plan.value.binding.binding_id
+            or approval.config_revision_id != plan.value.configuration.configuration.config_revision_id):
+        raise TaskBoundaryError("deployment_approval_digest_mismatch")
+    return row, plan, approval
+
+
+def original_remote_operation(connection, credential, operation_id):
+    """Resolve the immutable original inputs without reviving the old approver."""
+    row, plan, approval = original_deployment(connection, credential["project_id"], operation_id)
     binding = plan.value.binding
     if binding.target_id != credential["target_id"] or binding.installation_id != credential["installation_id"]:
         raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
-    if (approval.operation_id != operation_id or approval.plan_id != plan.object_id
-            or approval.plan_digest != plan.digest or approval.binding_id != binding.binding_id
-            or approval.config_revision_id != plan.value.configuration.configuration.config_revision_id):
-        raise TaskBoundaryError("deployment_approval_digest_mismatch")
     return row, plan, approval
 
 
@@ -40,8 +45,24 @@ def operation_closed(connection, operation_id):
 
 
 def require_open_operation(connection, operation_id):
+    from modules.delivery.cancel_application import cancellation_status
+
     if operation_closed(connection, operation_id):
         raise TaskBoundaryError("deployment_operation_closed")
+    if cancellation_status(connection, operation_id):
+        raise TaskBoundaryError("deployment_cancel_requested")
+
+
+def closeout_matches_results(receipt, results):
+    if receipt.stopped_before_migration:
+        return (set(receipt.started_step_ids) == results.keys()
+            and all(value.status in {"succeeded", "failed_known"} and value.grant_id in receipt.closed_grant_ids
+                for value in results.values()))
+    if results.keys() - {"artifact_prepare"}:
+        return False
+    archive = results.get("artifact_prepare")
+    return (receipt.scope == "first_install_before_runtime" or archive is None
+        or (archive.status in {"running", "unknown"} and archive.grant_id in receipt.closed_grant_ids))
 
 
 def accept_remote_closeout(uow, credential, receipt):
@@ -65,17 +86,14 @@ def accept_remote_closeout(uow, credential, receipt):
             raise TaskBoundaryError("remote_message_identity_conflict")
         return {"digest": digest, "status": "received"}
     state = plan.value.expected_state
-    first_install_invalid = (
-        state.environment_revision == 0
-        and (state.release_id is not None or state.config_revision_id is not None
-             or bool(state.services) or state.database_revision is not None)
-    )
-    if (first_install_invalid or state.unregistered_resources
-            or plan.value.expected_state_digest != delivery_digest(state)
-            or not any(step.step_id == "artifact_prepare" and step.kind == "artifact_prepare" for step in plan.value.steps)
-            or plan.value.step_inputs["artifact_prepare"].get("delivery_mode") != "archive"
-            or plan.value.step_inputs["artifact_prepare"].get("total_writable_disk_limit_bytes")
-                != plan.value.configuration.resources.disk_bytes
+    if receipt.stopped_before_migration:
+        from modules.delivery.cancel_application import stop_receipt
+
+        stopped = stop_receipt(connection, receipt.operation_id)
+        if not stopped or stopped.state != state:
+            raise TaskBoundaryError("remote_closeout_scope_invalid")
+    if (receipt.scope != archive_closeout_scope(plan.value)
+            or (receipt.scope == "upgrade_before_runtime" and receipt.retained_state_digest != plan.value.expected_state_digest)
             or receipt.environment_revision != state.environment_revision + 1
             or receipt.retained_resources.disk_bytes != plan.value.configuration.resources.disk_bytes):
         raise TaskBoundaryError("remote_closeout_scope_invalid")
@@ -92,13 +110,14 @@ def accept_remote_closeout(uow, credential, receipt):
         remote_grants.c.id.in_(receipt.closed_grant_ids))).mappings().all()
     if (len(grants) != len(receipt.closed_grant_ids)
             or any(grant["operation_id"] != receipt.operation_id
+                   or (not receipt.stopped_before_migration and receipt.scope == "upgrade_before_runtime"
+                       and grant["step_id"] != "artifact_prepare")
                    or grant["digest"] != delivery_digest(grant["value_json"]) for grant in grants)):
         raise TaskBoundaryError("remote_closeout_grants_invalid")
-    if connection.scalar(select(remote_results.c.id).where(
-        remote_results.c.operation_id == receipt.operation_id,
-        remote_results.c.step_id != "artifact_prepare").limit(1)) is not None:
+    from modules.delivery.remote_store import save_projection, step_results
+
+    if not closeout_matches_results(receipt, step_results(connection, receipt.operation_id)):
         raise TaskBoundaryError("remote_closeout_runtime_started")
-    from modules.delivery.remote_store import save_projection
 
     save_projection(connection, remote_closeouts, credential, receipt.operation_id, receipt, receipt.operation_id)
     return {"digest": digest, "status": "received"}
@@ -139,9 +158,9 @@ def close_deployment(context, plan_id, request):
             or row["active_operation_id"] != approval.operation_id
             or row["release_id"] != plan.value.release_id or row["config_revision_id"] != approval.config_revision_id):
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
-    if connection.scalar(select(remote_results.c.id).where(
-        remote_results.c.operation_id == approval.operation_id,
-        remote_results.c.step_id != "artifact_prepare").limit(1)) is not None:
+    from modules.delivery.remote_store import step_results
+
+    if not closeout_matches_results(receipt, step_results(connection, approval.operation_id)):
         raise TaskBoundaryError("remote_closeout_runtime_started")
     value = DeploymentCloseout(operation_id=approval.operation_id, plan_id=plan_id, plan_digest=plan.digest,
         binding_id=binding.binding_id, target_id=binding.target_id, installation_id=binding.installation_id,
@@ -149,13 +168,12 @@ def close_deployment(context, plan_id, request):
         environment_revision=revision["environment_revision"], closed_by_user_id=context.actor.principal.subject_id,
         closed_at=connection.scalar(select(func.clock_timestamp())))
     result = write_object(context, "closeout", approval.operation_id, value)
-    restored_release = None if plan.value.expected_state.environment_revision == 0 else plan.value.expected_state.release_id
-    restored_config = None if plan.value.expected_state.environment_revision == 0 else plan.value.expected_state.config_revision_id
+    original = plan.value.expected_state
     changed = connection.execute(update(environment_bindings).where(
         environment_bindings.c.binding_id == binding.binding_id,
         environment_bindings.c.active_operation_id == approval.operation_id,
         environment_bindings.c.environment_revision == revision["environment_revision"],
-    ).values(active_operation_id=None, release_id=restored_release, config_revision_id=restored_config))
+    ).values(active_operation_id=None, release_id=original.release_id, config_revision_id=original.config_revision_id))
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
     return result

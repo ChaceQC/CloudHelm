@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { codeOf, objectPath, sessionChanged, taskPath } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
+import { PlanObservation } from "./components/PlanObservation";
 import { PlanStepperSection } from "./components/PlanReviewSections";
 import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { shortenId } from "./lib/format";
@@ -127,7 +128,7 @@ export function parseOperationSummary(kind: OperationKind, data: Json): ParsedOp
   const binding = asJson(planVal?.binding);
   const approval = asJson(data.approval);
   return {
-    state: asStr(data.status) ?? "unknown",
+    state: asStr(data.cancellation_status) ?? asStr(data.status) ?? "unknown",
     planId: asStr(planObj?.object_id),
     operationId: asStr(data.operation_id),
     targetId: asStr(binding?.target_id),
@@ -363,7 +364,15 @@ export function OperationPanel({
                 ]}
               />
 
-              {result.kind === "deployment" && <PlanStepperSection deployment={result.data as Deployment} />}
+              {result.kind === "deployment" && (
+                <>
+                  <PlanObservation deployment={result.data as Deployment} nav={nav} />
+                  <PlanStepperSection deployment={result.data as Deployment} />
+                  {parsedResult.planId && <button type="button" className="ch-btn" onClick={() => nav.openPlan(parsedResult.planId!)}>
+                    打开部署计划查看可用操作
+                  </button>}
+                </>
+              )}
               <JsonDrawer value={result.data} title="完整执行状态与原始数据 JSON" defaultOpen={false} />
             </div>
           )}

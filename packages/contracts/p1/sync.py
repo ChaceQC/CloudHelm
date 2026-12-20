@@ -25,7 +25,7 @@ class SyncObject(Contract):
     config_revision_id: Identifier | None = None
     operation_id: Identifier | None = None
     approved: bool = False
-    status: DeploymentStatus | None = None
+    status: DeploymentStatus | Literal["cancel_requested", "stopped"] | None = None
 
 
 class SyncSnapshot(Contract):

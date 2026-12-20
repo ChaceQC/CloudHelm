@@ -18,7 +18,7 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_planning import STEP_KINDS
+from modules.delivery.deployment_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import delivery_targets
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_packager import build_remote_agent_bundle
@@ -499,7 +499,7 @@ class RemoteBootstrapApplication:
                 "storage_mode": request.storage_mode,
                 "existing_mount_root": request.existing_mount_root,
                 "resources": request.resources.model_dump(mode="json"),
-                "supported_steps": list(STEP_KINDS),
+                "supported_steps": list(SUPPORTED_STEPS),
                 "application_secrets": {k: v.get_secret_value() for k, v in request.application_secrets.items()},
                 "secret_refs": secret_refs,
                 "ssh_username": request.username,
@@ -525,7 +525,7 @@ class RemoteBootstrapApplication:
             generation=1,
             platform="linux/amd64",
             docker_identity_kind=observed["docker_identity_kind"],
-            supported_steps=tuple(STEP_KINDS),
+            supported_steps=SUPPORTED_STEPS,
             capacity=request.resources,
         )
         proof = collect_target_registration(_PhysicalSshTargetProducer(registration))

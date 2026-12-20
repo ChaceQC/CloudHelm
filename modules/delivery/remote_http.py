@@ -11,7 +11,10 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr
 
 from modules.collaboration.errors import TaskBoundaryError
+from packages.contracts.p1.cancel_contracts import RemoteStopReceipt
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
+from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReceipt, EmergencyReport
+from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
 from packages.contracts.p1.remote_delivery import (
     RemoteBindings, RemoteHello, RemoteObservationRequest, RemotePermit, RemotePermitRequest, RemotePoll,
     RemotePollResult, RemoteStepResult, RemoteTimeSample,
@@ -119,9 +122,25 @@ def create_app(application=None):
     def result(body: RemoteStepResult, authorization: str | None = Header(default=None)):
         return app.state.remote.report(token(authorization), body)
 
+    @app.post("/remote/v1/stops", response_model=dict[str, str])
+    def stop(body: RemoteStopReceipt, authorization: str | None = Header(default=None)):
+        return app.state.remote.stop(token(authorization), body)
+
     @app.post("/remote/v1/closeouts", response_model=dict[str, str])
     def closeout(body: RemoteCloseoutReceipt, authorization: str | None = Header(default=None)):
         return app.state.remote.closeout(token(authorization), body)
+
+    @app.post("/remote/v1/emergency/reports", response_model=dict[str, str])
+    def emergency_report(body: EmergencyReport, authorization: str | None = Header(default=None)):
+        return app.state.remote.emergency_report(token(authorization), body)
+
+    @app.post("/remote/v1/emergency/decision", response_model=EmergencyDecision)
+    def emergency_decision(body: EmergencyDecisionQuery, authorization: str | None = Header(default=None)):
+        return app.state.remote.emergency_decision(token(authorization), body.maintenance_id)
+
+    @app.post("/remote/v1/emergency/receipts", response_model=dict[str, str])
+    def emergency_receipt(body: EmergencyReceipt, authorization: str | None = Header(default=None)):
+        return app.state.remote.emergency_receipt(token(authorization), body)
 
     def artifact_stream(operation: str, storage_id: str, authorization: str | None = Header(default=None)):
         with app.state.remote.open_artifact(token(authorization), operation, storage_id) as stream:

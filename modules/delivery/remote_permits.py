@@ -86,7 +86,7 @@ def issue_permit(uow, credential, request, clock):
     release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
     require_release_verification(uow.connection, context.project_id, release.value)
     revision = begin_deployment(context, plan.object_id, plan.digest)
-    if row["active_operation_id"] not in (None, request.operation_id):
+    if row["active_operation_id"] not in (plan.value.recovery_of, request.operation_id):
         raise TaskBoundaryError("remote_environment_execution_conflict")
     remaining = int((min(plan.value.start_before, approval.expires_at) - now).total_seconds() * 1_000_000)
     lifetime = min(GRANT_LIFETIME_US, remaining)

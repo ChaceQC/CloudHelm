@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
+import { EmergencyMaintenance } from "./components/EmergencyMaintenance";
 import { IconPlus, IconRefresh, IconServer } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { RemoteReconcileModal } from "./components/RemoteReconcileModal";
 import { RemoteSshBootstrapModal } from "./components/RemoteSshBootstrapModal";
 import { RemoteTunnel } from "./components/RemoteTunnel";
-import type { TargetListItemView, TargetListView } from "./types";
+import type { AppNavigation } from "./lib/navigation";
+import type { EmergencyMaintenanceView, TargetListItemView, TargetListView } from "./types";
 import type { Hub } from "./useHub";
 
 function formatGib(bytes: number): string {
@@ -14,40 +16,55 @@ function formatGib(bytes: number): string {
 
 export function RemoteTargetsPanel({
   hub,
+  nav,
   onCreateEnvForTarget,
 }: {
   hub: Hub;
+  nav: AppNavigation;
   onCreateEnvForTarget?: (target: TargetListItemView) => void;
 }) {
   const project = hub.snapshot?.project;
   const [targets, setTargets] = useState<TargetListItemView[]>([]);
+  const [maintenance, setMaintenance] = useState<EmergencyMaintenanceView[]>([]);
+  const [maintenanceError, setMaintenanceError] = useState("");
+  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [bootstrapOpen, setBootstrapOpen] = useState(false);
   const [reconcileTarget, setReconcileTarget] = useState<TargetListItemView | null>(null);
 
-  const loadTargets = () => {
-    if (!project || !hub.generation) return;
-    setLoading(true);
-    setError("");
-    void hub.query<TargetListView>(`/api/projects/${encodeURIComponent(project.project_id)}/targets`).then(
-      data => { setTargets(data.items); setLoading(false); },
-      reason => {
-        setLoading(false);
-        if (!sessionChanged(reason)) setError(codeOf(reason));
-      },
-    );
-  };
+  const canRead = hub.snapshot?.available_actions.includes("resource.read");
+  const maintenanceEvent = hub.events.find(event => event.aggregate_kind === "maintenance")?.cursor;
+  const loadTargets = () => setRefresh(value => value + 1);
 
   useEffect(() => {
-    if (project?.project_id) loadTargets();
-  }, [project?.project_id, hub.generation]);
+    if (!project || !hub.generation || !canRead) return;
+    const base = `/api/projects/${encodeURIComponent(project.project_id)}`;
+    let current = true;
+    setLoading(true);
+    setError("");
+    setMaintenanceError("");
+    void Promise.all([
+      hub.query<TargetListView>(`${base}/targets`, () => current).then(
+        data => setTargets(data.items),
+        reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); },
+      ),
+      hub.query<{ items: EmergencyMaintenanceView[] }>(`${base}/emergency-maintenance`, () => current).then(
+        data => setMaintenance(data.items),
+        reason => { if (!sessionChanged(reason)) setMaintenanceError(codeOf(reason)); },
+      ),
+    ]).then(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [project?.project_id, hub.generation, canRead, maintenanceEvent, refresh]);
 
   if (!project) return null;
+  if (!canRead) return <Callout tone="info">查看远端节点和维护记录需要读取项目资源的权限。</Callout>;
 
   const canManage = hub.can("project.manage");
   const manageDisabledReason = hub.whyCannot("project.manage");
   const onlineCount = targets.filter(t => t.heartbeat_status === "online").length;
+  const locked = new Set(maintenance.filter(item => item.status !== "handed_back")
+    .map(item => item.report.gate.installation_id));
 
   return (
     <div className="ch-single-pane">
@@ -55,7 +72,7 @@ export function RemoteTargetsPanel({
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>远端目标节点管理</h1>
           <p className="ch-muted">
-            初装后先绑定逻辑环境，再等节点上报心跳。隧道断开时可单独重连，目标机重启后还需重新登记执行器。
+            初装后先绑定逻辑环境，再等节点上报心跳。隧道断开时可单独重连。节点维护期间请先核对控制权交还进度。
           </p>
         </div>
         <div className="ch-btn-group">
@@ -94,7 +111,12 @@ export function RemoteTargetsPanel({
       </div>
 
       {!hub.snapshot?.available_actions.includes("project.manage") && (
-        <Callout tone="info">安装节点、重连隧道和重新登记执行器需要项目管理权限。</Callout>
+        <Callout tone="info">安装节点、重连隧道、重新登记执行器和确认交还控制权需要项目管理权限。</Callout>
+      )}
+
+      {maintenanceError ? <ErrorNotice code={maintenanceError} prefix="读取目标机维护记录失败，请刷新节点" /> : (
+        <EmergencyMaintenance hub={hub} nav={nav} projectId={project.project_id}
+          items={maintenance} loading={loading} refresh={loadTargets} />
       )}
 
       {error && <ErrorNotice code={error} prefix="读取远端目标列表失败" />}
@@ -128,6 +150,7 @@ export function RemoteTargetsPanel({
                     label={target.binding_count === 0 ? "尚未绑定环境" : undefined} />
                   <span className="ch-code-tag">版本 {target.generation}</span>
                   <span className="ch-code-tag">{target.platform}</span>
+                  {locked.has(target.installation_id) && <StatusBadge value="blocked" label="维护中 · 暂停普通部署" />}
                   {target.active_operation_count > 0 && (
                     <StatusBadge value="running" label={`进行中操作 ${target.active_operation_count}`} />
                   )}
@@ -146,8 +169,9 @@ export function RemoteTargetsPanel({
                   )}
                   <ActionButton
                     size="sm"
-                    disabled={!canManage || target.active_operation_count > 0}
-                    disabledReason={manageDisabledReason ?? (target.active_operation_count > 0 ? "请先收尾进行中的部署操作，再重新登记节点" : undefined)}
+                    disabled={!canManage || locked.has(target.installation_id) || target.active_operation_count > 0}
+                    disabledReason={manageDisabledReason ?? (locked.has(target.installation_id) ? "维护期间请先完成控制权交还"
+                      : target.active_operation_count > 0 ? "请先结束进行中的部署操作，再重新登记节点" : undefined)}
                     onClick={() => setReconcileTarget(target)}
                   >
                     <IconRefresh size={12} />

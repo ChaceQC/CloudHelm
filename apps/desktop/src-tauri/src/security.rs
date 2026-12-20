@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r16";
+pub const API_SCHEMA: &str = "p1-hub-api-r17";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -154,7 +154,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
             "snapshot" | "merge-queue" | "model-configs" | "role-bindings"
             | "source-imports" | "targets" | "releases" | "environments"
-            | "deployment-plans" | "verification-environments"),
+            | "deployment-plans" | "verification-environments" | "emergency-maintenance"),
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
@@ -200,6 +200,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "ready" | "conclusion" | "activity" | "renew" | "yield" | "cancel"),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
             matches!(*action, "approvals" | "preflight" | "closeout"),
+        ("POST", ["", "api", "projects", _, "deployment-operations", _, "cancel"]) => true,
+        ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
             matches!(*action, "configurations" | "deployment-plans"),
         _ => false,
@@ -235,6 +237,9 @@ mod tests {
             ("POST", "/api/tasks/t1/release-validations"),
             ("GET", "/api/projects/p1/deployment-plans/pl1/readiness"),
             ("GET", "/api/projects/p1/deployment-operations/op1"),
+            ("POST", "/api/projects/p1/deployment-operations/op1/cancel"),
+            ("GET", "/api/projects/p1/emergency-maintenance"),
+            ("POST", "/api/projects/p1/emergency-maintenance/m1/approvals"),
             ("GET", "/api/projects/p1/targets/t1/tunnel"),
             ("POST", "/api/preview-authorizations/a1/revoke"),
             ("GET", "/api/model-configs"),
@@ -323,6 +328,12 @@ mod tests {
         assert!(is_readonly_post("POST", "/api/workspaces/ws-1/editor"));
         assert!(!is_readonly_post("POST", "/api/workspaces/ws-1/files"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/closeout"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-operations/op1/cancel"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/emergency-maintenance/m1/approvals"));
+        assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance"));
+        assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/recover"));
+        assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/unlock"));
+        assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/cancel"));
         assert!(is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1/markdown"));
         assert!(!is_markdown_route("POST", "/api/tasks/t1/verifications/rep-1/markdown"));
         assert!(!is_markdown_route("GET", "/api/tasks/t1/verifications/rep-1"));

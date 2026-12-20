@@ -3,8 +3,16 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from modules.delivery.cancel_application import cancel_deployment
+from modules.delivery.emergency_application import approve_handback
+from modules.delivery.emergency_store import query_maintenance
 from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest, DeploymentCancellation
 from packages.contracts.p1.deployment_readiness import DeploymentReadiness
+from packages.contracts.p1.emergency_contracts import EmergencyDecision
+from packages.contracts.p1.emergency_management import (
+    ApproveEmergencyHandback, EmergencyMaintenanceList, EmergencyMaintenanceView,
+)
 from packages.contracts.p1.delivery_records import (
     DeliveryObject, DeliveryObjectListView, DeploymentListView, DeploymentPreflight, DeploymentView,
     EnvironmentListView, EnvironmentView,
@@ -33,6 +41,26 @@ def _command(request, actor, project_id, body, idempotency_key, target_id=None):
 @router.get("/targets", response_model=TargetListView, name="delivery.targets.list")
 def list_targets(request: Request, project_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.list_targets(actor, project_id)
+
+
+@router.get("/emergency-maintenance", response_model=EmergencyMaintenanceList, name="delivery.maintenance.list")
+def list_maintenance(request: Request, project_id: Identifier, actor: ControlActor):
+    return query_maintenance(get_runtime(request).delivery.control_engine, actor, project_id)
+
+
+@router.get("/emergency-maintenance/{maintenance_id}", response_model=EmergencyMaintenanceView,
+            name="delivery.maintenance.query")
+def maintenance(request: Request, project_id: Identifier, maintenance_id: Identifier, actor: ControlActor):
+    return query_maintenance(get_runtime(request).delivery.control_engine, actor, project_id, maintenance_id)
+
+
+@router.post("/emergency-maintenance/{maintenance_id}/approvals", response_model=EmergencyDecision,
+             name="delivery.maintenance.approve")
+def approve_maintenance(request: Request, project_id: Identifier, maintenance_id: Identifier, actor: NormalActor,
+                        idempotency_key: IdempotencyKey,
+                        body: ApproveEmergencyHandback = Depends(strict_body(ApproveEmergencyHandback))):
+    return approve_handback(get_runtime(request).delivery.control_engine, actor, project_id, maintenance_id,
+        body, idempotency_key=idempotency_key)
 
 
 @router.post("/targets/ssh-probe", response_model=SshProbeResult, name="delivery.targets.ssh_probe")
@@ -121,6 +149,15 @@ def plan(request: Request, project_id: Identifier, plan_id: Identifier, actor: C
 @router.get("/deployment-operations/{operation_id}", response_model=DeploymentView, name="delivery.operation.query")
 def deployment_operation(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.deployment_by_operation(actor, project_id, operation_id)
+
+
+@router.post("/deployment-operations/{operation_id}/cancel", response_model=DeploymentCancellation,
+             status_code=202, name="delivery.operation.cancel")
+def cancel(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor,
+           idempotency_key: IdempotencyKey,
+           body: CancelDeploymentRequest = Depends(strict_body(CancelDeploymentRequest))):
+    return cancel_deployment(get_runtime(request).delivery.control_engine, actor, project_id, operation_id,
+        body, idempotency_key=idempotency_key)
 
 
 @router.post("/deployment-plans/{plan_id}/approvals", response_model=DeliveryCommandResult, name="delivery.plan.approve")

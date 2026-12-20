@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "./api";
 import { DeployedApp } from "./components/DeployedApp";
 import { IconCheck, IconCopy, IconPlan, IconRefresh } from "./components/Icons";
+import { PlanActions } from "./components/PlanActions";
 import { PlanApproval } from "./components/PlanApproval";
 import { PlanCloseout } from "./components/PlanCloseout";
+import { PlanObservation } from "./components/PlanObservation";
 import { PlanReleaseComparison } from "./components/PlanReleaseComparison";
 import { PlanBaselineSection, PlanSpecSection, PlanStepperSection } from "./components/PlanReviewSections";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
@@ -19,7 +21,8 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const [reload, setReload] = useState(0);
   const projectId = hub.snapshot?.project.project_id;
   const captured = hub.snapshot?.captured_at;
-  const inProgress = value?.status === "awaiting_remote_agent" || value?.status === "execution_registered";
+  const inProgress = !value?.cancellation_status && (value?.status === "awaiting_remote_agent" || value?.status === "execution_registered");
+  const awaitingResult = inProgress || value?.cancellation_status === "cancel_requested" || value?.status === "needs_reconciliation";
 
   useEffect(() => {
     if (!planId || !projectId) return;
@@ -31,10 +34,10 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   }, [planId, projectId, captured, reload]);
 
   useEffect(() => {
-    if (!inProgress || hub.connection !== "live" || error) return;
+    if (!awaitingResult || hub.connection !== "live" || error) return;
     const timer = setTimeout(() => setReload(count => count + 1), 10000);
     return () => clearTimeout(timer);
-  }, [value, hub.connection, error]);
+  }, [value, awaitingResult, hub.connection, error]);
 
   useEffect(() => {
     if (!copiedDigest) return;
@@ -42,9 +45,10 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
     return () => clearTimeout(t);
   }, [copiedDigest]);
 
+  const reloadPlan = () => setReload(count => count + 1);
   const refresh = (
-    <ActionButton type="button" size="sm" onClick={() => setReload(count => count + 1)}>
-      <IconRefresh size={12} />刷新计划
+    <ActionButton type="button" size="sm" onClick={reloadPlan}>
+      <IconRefresh size={12} />刷新计划与节点状态
     </ActionButton>
   );
   if (!planId) {
@@ -86,8 +90,10 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
         <div className="ch-detail-title-bar">
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
-              <span>部署计划 · {plan.binding.target_id}</span>
-              <StatusBadge value={value.status} />
+              <span>{plan.recovery_of ? "恢复计划" : "部署计划"} · {plan.binding.target_id}</span>
+              <StatusBadge value={value.cancellation_status ?? value.status} />
+              {value.cancellation_status && value.status !== "awaiting_remote_agent" && value.status !== "execution_registered"
+                && <StatusBadge value={value.status} />}
             </h2>
             <div className="ch-detail-subtitle">
               <IdChip value={value.plan.object_id} label="计划" />
@@ -105,6 +111,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
 
       <div className="ch-detail-scroll">
         {value.status === "succeeded" && <DeployedApp hub={hub} deployment={value} />}
+        <PlanObservation deployment={value} nav={nav} />
         {expired && current && (
           <Callout tone="warn" title={`批准已过期，尚未完成「${STEP_KIND_LABELS[current.step_id] ?? current.step_id}」`}>
             后续步骤不能取得新许可。已启动的步骤仍需等待节点回报，请按原操作 ID 核对结果。
@@ -112,7 +119,9 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
         )}
         {approval && (
           <>
-            <PlanCloseout key={value.closeout_receipt_digest} hub={hub} deployment={value} />
+            <PlanActions hub={hub} deployment={value} nav={nav} refresh={reloadPlan} />
+            {(value.cancellation_status !== "stopped" || value.status === "closeout_pending" || value.status === "closed_retained") &&
+              <PlanCloseout key={value.closeout_receipt_digest} hub={hub} deployment={value} />}
             <KeyValueGrid items={[
               { label: "批准记录", value: <IdChip value={approval.approval_id} /> },
               { label: "批准人", value: <IdChip value={approval.approver_user_id} /> },
@@ -147,7 +156,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
           { label: "最大运行窗口", value: `${plan.max_runtime_seconds} 秒` },
           { label: "健康观察窗口", value: `${plan.health_window_seconds} 秒` },
           { label: "失联处理策略", value: FAILURE_POLICY_LABELS[plan.on_disconnect] ?? plan.on_disconnect },
-          { label: "失败处理策略", value: FAILURE_POLICY_LABELS[plan.compensation] ?? plan.compensation },
+          { label: plan.recovery_of ? "恢复方式" : "失败处理策略", value: FAILURE_POLICY_LABELS[plan.compensation] ?? plan.compensation },
         ]} />
 
         <PlanReleaseComparison hub={hub} deployment={value} nav={nav} />
@@ -158,7 +167,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
           <>
             <PlanStepperSection deployment={value} />
             {hub.snapshot?.available_actions.includes("deployment.approve")
-              ? <PlanApproval hub={hub} deployment={value} />
+              ? <PlanApproval key={value.observed_state_digest} hub={hub} deployment={value} />
               : <Callout tone="info">预检和批准需要部署审批权限。当前账号可以查看计划和执行记录。</Callout>}
           </>
         )}

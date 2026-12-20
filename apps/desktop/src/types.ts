@@ -194,12 +194,13 @@ export interface DeploymentStepProgress {
   reason_code: string | null; observed_at: string | null;
 }
 export interface RemoteCloseoutReceipt {
-  schema_revision: "p1-archive-closeout-r1"; scope: "first_install_before_runtime";
+  schema_revision: "p1-archive-closeout-r2"; scope: "first_install_before_runtime" | "upgrade_before_runtime";
   operation_id: string; plan_digest: string; binding_id: string; target_id: string; installation_id: string;
   executor_instance: string; generation: number; environment_revision: number;
   fence_digest: string; ledger_facts_digest: string; physical_evidence_digest: string;
   closed_grant_ids: string[]; started_step_ids: string[]; retained_resources: ResourceVector;
-  old_start_paths_closed: true; processes_stopped: true; runtime_objects_absent: true; observed_at: string;
+  old_start_paths_closed: true; processes_stopped: boolean; runtime_objects_absent: boolean; observed_at: string;
+  retained_state_digest: string | null; stopped_before_migration: boolean;
 }
 export interface DeploymentReadiness {
   plan_id: string; plan_digest: string; checked_at: string; ready: boolean;
@@ -212,21 +213,37 @@ export interface DeploymentConfiguration {
   config_revision_id: string;
   parameters: Record<string, string>; secret_refs: Record<string, string>;
 }
+export interface DeploymentState extends Json {
+  environment_revision: number; release_id: string | null; config_revision_id: string | null;
+  database_revision: string | null; unregistered_resources: string[];
+  services: Record<string, {
+    state: "running" | "stopped"; loaded_image_id: string; manifest_digest: string | null;
+    config_digest: string | null; release_id?: string; config_revision_id?: string; operation_id?: string;
+  }>;
+}
 export interface Deployment extends Json {
   plan: DomainObject & { value: {
     project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;
     health_window_seconds: number; on_disconnect: string; compensation: string;
     binding: { binding_id: string; environment_id: string; target_id: string; installation_id: string; namespace: string };
-    expected_state: Json & { environment_revision: number };
+    expected_state: DeploymentState; expected_state_digest: string;
+    recovery_of?: string;
     configuration: Json & { configuration: DeploymentConfiguration };
-    normalized_spec: Json; steps: DeploymentStep[]; step_inputs: Record<string, Json>;
+    normalized_spec: Json; steps: DeploymentStep[];
+    step_inputs: Record<string, Json> & {
+      service_update: { expected_loaded_image_ids: Record<string, string>; downtime_services: string[] };
+      health_verify: { database_revision: string };
+    };
   } };
   approval: {
     approval_id: string; approver_user_id: string; approved_at: string; expires_at: string; operation_id: string;
   } | null;
   operation_id: string | null;
   status: "approval_pending" | "awaiting_remote_agent" | "execution_registered" | "needs_reconciliation"
-    | "failed_known" | "succeeded" | "closeout_pending" | "closed_retained";
+    | "failed_known" | "partially_applied" | "succeeded" | "closeout_pending" | "closed_retained";
+  control_revision: number | null; cancellation_status: "cancel_requested" | "stopped" | null;
+  observed_state: DeploymentState | null; observed_at: string | null; observed_state_digest: string | null;
+  recovery_release_ids: string[];
   environment_revision: number; execution_revision: number | null; observed_environment_revision: number | null;
   observation_status: "missing" | "current" | "stale" | "unknown";
   step_progress: DeploymentStepProgress[];
@@ -630,6 +647,35 @@ export interface TargetListItemView {
 
 export interface TargetListView {
   items: TargetListItemView[];
+}
+
+export interface EmergencyMaintenanceView {
+  maintenance_id: string;
+  status: "needs_reconciliation" | "awaiting_hub" | "awaiting_local" | "handed_back";
+  recovery_result_digest: string;
+  report: {
+    target_id: string; generation: number; observed_at: string;
+    gate: {
+      installation_id: string; executor_instance: string; local_admin_identity: string;
+      resource_scope: string[]; original_operation_id: string;
+    };
+    original_status: "stopped" | "succeeded";
+    plan: {
+      binding_id: string; recovery_operation_id: string; source_operation_id: string | null;
+      action: "controlled_restart" | "restore_compatible_artifact"; service: "backend" | "frontend";
+      before: DeploymentState;
+    };
+    outcome: "succeeded" | "failed_known" | "unknown";
+    state: DeploymentState;
+  };
+  decision: {
+    expected_generation: number; environment_revision: number; hub_confirmation_ref: EngineeringRef;
+    reconciliation_ref: EngineeringRef;
+  } | null;
+  receipt: {
+    handback: { local_admin_confirmation_ref: EngineeringRef };
+    environment_revision: number; unlocked_at: string;
+  } | null;
 }
 
 export interface SshSystemProbe {

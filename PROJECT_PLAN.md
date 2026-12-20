@@ -1,8 +1,8 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：135
+> 计划修订：136
 > 建立日期：2026-10-13（Asia/Shanghai）
-> 修订日期：2026-12-19（Asia/Shanghai）
+> 修订日期：2026-12-20（Asia/Shanghai）
 > 设计依据：总体设计 v4.7；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
 > 计划说明：本计划拆解 P0～P6 的实施任务与完成标准；当前推进中的入口见第 1 节，实际进展、验证结论与阻塞统一记在 [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) 和验收记录里。
 
@@ -26,6 +26,8 @@
 |P4-10|桌面端与综合验收|按权限操作、核对真实状态、整理恢复手册|P4.5|
 
 执行依据见[阶段分析](docs/implementation/p4-analysis.md)和[第 7 节](#7-p4-可靠性与恢复完善)。可独立验证的取消、资源与备份工作并行开展。开发阶段仍按同版组件配对，版本不符时禁止自动执行。旧版升级路径与独立主机验证未取得证据时单独列出。
+
+本机已分开验证[便签升级与修复](docs/acceptance/p4/local-delivery.md)、[审批、撤权和停止](docs/acceptance/p4/permits.md)、[多 Agent 会话续接](docs/acceptance/p4/sessions.md)。接下来将新建 Release 接入本机交付演练，并核对 Runner 重启、本机应急、旧备份、Git 合入中断和桌面端操作。
 
 ### P3 多 Agent 协作
 

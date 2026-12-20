@@ -243,6 +243,15 @@ pub fn registered_command_id(reply: &Reply) -> Option<&str> {
     if !(200..500).contains(&reply.status) { return None; }
     reply.body.get("command_id").and_then(Value::as_str)
         .or_else(|| reply.body.pointer("/task/command_id").and_then(Value::as_str))
+        .or_else(|| {
+            // 交还审批把登记的命令编号放在 Hub 确认记录中。
+            if reply.status == 200 && reply.body.get("maintenance_id")?.is_string()
+                && reply.body.pointer("/hub_confirmation_ref/kind")? == "approval"
+            {
+                return reply.body.pointer("/hub_confirmation_ref/object_id")?.as_str();
+            }
+            None
+        })
         .or_else(|| if reply.status == 201 {
             reply.body.get("review_id").and_then(Value::as_str)
                 .and_then(|id| id.strip_prefix("merge-review-"))
@@ -460,6 +469,9 @@ mod tests {
         assert_eq!(registered_command_id(&Reply { status: 201, body: json!({ "task": { "command_id": "cmd2" } }) }), Some("cmd2"));
         assert_eq!(registered_command_id(&Reply { status: 201, body: json!({ "review_id": "merge-review-cmd3" }) }), Some("cmd3"));
         assert_eq!(registered_command_id(&Reply { status: 200, body: json!({ "review_id": "merge-review-cmd3" }) }), None);
+        let decision = json!({ "maintenance_id": "m1", "hub_confirmation_ref": { "kind": "approval", "object_id": "cmd4" } });
+        assert_eq!(registered_command_id(&Reply { status: 200, body: decision.clone() }), Some("cmd4"));
+        assert_eq!(registered_command_id(&Reply { status: 202, body: decision }), None);
         assert_eq!(registered_command_id(&Reply { status: 409, body: json!({ "code": "conflict" }) }), None);
         assert_eq!(registered_command_id(&Reply { status: 500, body: json!({ "command_id": "cmd500" }) }), None);
     }

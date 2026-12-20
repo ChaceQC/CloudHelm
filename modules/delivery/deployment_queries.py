@@ -5,6 +5,8 @@ from datetime import timedelta
 from sqlalchemy import and_, func, select
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.cancel_application import cancellation_status
+from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions
 from modules.delivery.release_recipe import delivery_digest
@@ -39,6 +41,8 @@ def _execution(connection, project_id, plan, binding_row, approval):
         status = "closeout_pending"
     elif any(value.status == "unknown" for value in results.values()):
         status = "needs_reconciliation"
+    elif "service_update" in results and results["service_update"].status == "failed_known":
+        status = "partially_applied"
     elif any(value.status == "failed_known" for value in results.values()):
         status = "failed_known"
     elif all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.steps):
@@ -51,7 +55,10 @@ def _execution(connection, project_id, plan, binding_row, approval):
 
 
 def project_deployment_status(connection, project_id, plan_value, binding_row, approval):
-    return _execution(connection, project_id, plan_value, binding_row, approval)[0]
+    status = _execution(connection, project_id, plan_value, binding_row, approval)[0]
+    if approval and status not in ("succeeded", "closeout_pending", "closed_retained"):
+        return cancellation_status(connection, approval.operation_id) or status
+    return status
 
 
 def _step_progress(connection, steps, operation_id, results, receipt):
@@ -86,9 +93,9 @@ def deployment_view(connection, project_id, plan_id):
                 or receipt.binding_id != binding.binding_id or receipt.environment_revision != revision["environment_revision"]
                 or delivery_digest(receipt) != revision["digest"]):
             raise TaskBoundaryError("remote_closeout_receipt_mismatch")
-    pending = (status == "closeout_pending" and plan.value.expected_state.environment_revision == 0
+    pending = (status == "closeout_pending"
                and row["active_operation_id"] == operation_id and row["environment_revision"] == receipt.environment_revision
-               and results.keys() <= {"artifact_prepare"})
+               and closeout_matches_results(receipt, results))
 
     observation = latest_observation(connection, binding)
     state = "missing"
@@ -97,7 +104,29 @@ def deployment_view(connection, project_id, plan_id):
         state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"
         if not observation.reconciled:
             state = "unknown"
+    cancellation = cancellation_status(connection, operation_id) if operation_id else None
+    if cancellation and receipt:
+        cancellation = "stopped"
+    recoverable = []
+    if (cancellation == "stopped" and state == "current" and row["active_operation_id"] == operation_id
+            and not receipt and not observation.state.unregistered_resources):
+        from modules.delivery.deployment_planning import deployment_baseline
+
+        for release_id in dict.fromkeys((plan.value.release_id, plan.value.expected_state.release_id)):
+            if not release_id:
+                continue
+            manifest = read_object(connection, project_id, "release", release_id).value
+            try:
+                deployment_baseline(connection, project_id, row, observation, operation_id, manifest, plan.value.configuration)
+            except TaskBoundaryError:
+                continue
+            recoverable.append(release_id)
     return DeploymentView(plan=plan, approval=approval, operation_id=operation_id, status=status,
+        observed_state=observation.state if observation else None, observed_at=observation.observed_at if observation else None,
+        observed_state_digest=delivery_digest(observation.state) if observation else None,
+        recovery_release_ids=tuple(recoverable),
+        control_revision=plan.value.expected_state.environment_revision + 1 + int(bool(cancellation)) if approval else None,
+        cancellation_status=cancellation,
         environment_revision=row["environment_revision"],
         execution_revision=revision["environment_revision"] if revision else None,
         observed_environment_revision=observation.state.environment_revision if observation else None,

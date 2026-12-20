@@ -11,13 +11,13 @@ from sqlalchemy.exc import ArgumentError
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
-from modules.delivery.deployment_planning import STEP_KINDS, plan_steps
+from modules.delivery.deployment_planning import plan_steps
 from modules.delivery.release_recipe import archive_runtime, delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemotePlan
-from . import archive_receipts, archives, containers, observations, step_receipts
+from . import archive_receipts, archives, containers, emergency_ledger, observations, step_receipts
 from .channel import read_private
 from .ledger import RemoteError, private_directory
 
@@ -49,12 +49,11 @@ class Backend:
     def validate(self, deployment):
         plan = deployment.plan
         expected = bind_environment_config(archive_runtime(deployment.manifest.artifacts), plan.configuration.configuration)
-        if (expected != plan.normalized_spec or tuple(s.kind for s in plan.steps) != STEP_KINDS
-                or tuple(s.step_id for s in plan.steps) != STEP_KINDS):
+        if expected != plan.normalized_spec:
             raise RemoteError("remote_recipe_unsupported")
         try:
             steps, inputs = plan_steps(deployment.manifest, plan.binding, plan.configuration,
-                expected, plan.expected_state, plan)
+                expected, plan.expected_state, plan, recovery_of=getattr(plan, "recovery_of", None))
         except TaskBoundaryError as error:
             raise RemoteError(error.code) from None
         if steps != plan.steps or inputs != plan.step_inputs:
@@ -73,6 +72,7 @@ class Backend:
             raise RemoteError("remote_maintenance_active")
         if self.current is None:
             raise RemoteError("remote_plan_not_selected")
+        emergency_ledger.check_normal(self.ledger, self.current)
         self.resources.verify(self.current.plan.configuration.resources)
 
     def check_current(self, deployment):
@@ -97,40 +97,69 @@ class Backend:
                 continue
         return tuple(sorted(available))
 
+    def observe_retained(self, binding, baseline):
+        row = self.ledger.db.execute(
+            "SELECT id,digest,payload FROM operations WHERE binding=? AND status='succeeded' ORDER BY rowid DESC LIMIT 1",
+            (binding.binding_id,)).fetchone()
+        if row is None:
+            raise RemoteError("remote_closeout_baseline_missing")
+        previous = RemotePlan.model_validate_json(row["payload"])
+        plan = previous.plan
+        if (previous.operation_id != row["id"] or previous.plan_digest != row["digest"] or plan.binding != binding
+                or plan.release_id != baseline.release_id
+                or plan.configuration.configuration.config_revision_id != baseline.config_revision_id):
+            raise RemoteError("remote_original_operation_binding_invalid")
+        state = self.observe(previous)
+        # 连续两次归档中断也只增加环境修订，服务仍归属最后一次成功部署。
+        if state.environment_revision == plan.expected_state.environment_revision + 1:
+            state = state.model_copy(update={"environment_revision": baseline.environment_revision})
+        if state != baseline and not state.unregistered_resources:
+            state = state.model_copy(update={"unregistered_resources": ("retained-state-drift",)})
+        return previous, state
+
     def observe_binding(self, binding):
         row = self.ledger.db.execute("SELECT id,status,payload FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
-        if self.loopback and self.loopback.binding == binding and (row is None or row["status"] != "succeeded"):
+        if self.loopback and self.loopback.binding == binding and (
+                row is None or row["status"] == "active" and self.ledger.step(row["id"], "runtime_input_check")):
             self.loopback.close()
         if row is not None:
             deployment = RemotePlan.model_validate_json(row["payload"])
             if deployment.plan.binding != binding or deployment.operation_id != row["id"]:
                 raise RemoteError("remote_original_operation_binding_invalid")
-            if row["status"] == "closed_retained":
+            recovered = emergency_ledger.is_recovered(self.ledger, row["id"])
+            if row["status"] == "closed_retained" and not recovered:
                 baseline = self.ledger.db.execute("SELECT value FROM environments WHERE binding=?", (binding.binding_id,)).fetchone()
                 if baseline is None:
                     raise RemoteError("remote_closeout_baseline_missing")
-                return EnvironmentState.model_validate_json(baseline[0])
-            if (self.ledger.db.execute("PRAGMA user_version").fetchone()[0] == 1
+                retained = EnvironmentState.model_validate_json(baseline[0])
+                if retained.release_id is None:
+                    return retained
+                deployment, state = self.observe_retained(binding, retained)
+            elif (self.ledger.db.execute("PRAGMA user_version").fetchone()[0] == 1
                     and self.ledger.db.execute("SELECT 1 FROM closeouts WHERE operation=?", (row["id"],)).fetchone()):
                 return deployment.plan.expected_state.model_copy(update={"unregistered_resources": ("unresolved-execution",)})
-            state = self.observe(deployment)
+            else:
+                state = emergency_ledger.observed_revision(self.ledger, deployment, self.observe(deployment))
             unresolved = self.ledger.db.execute("SELECT 1 FROM steps WHERE operation=? AND status='unknown' LIMIT 1",
                 (deployment.operation_id,)).fetchone()
-            if self.loopback and row["status"] == "succeeded":
+            if self.loopback and row["status"] in {"succeeded", "closed_retained"}:
                 if (not unresolved and not state.unregistered_resources
-                        and state.environment_revision == deployment.plan.expected_state.environment_revision + 1
+                        and (recovered or row["status"] == "closed_retained"
+                             or state.environment_revision == deployment.plan.expected_state.environment_revision + 1)
                         and all(service.state == "running" for service in state.services.values())):
                     try:
                         if self.loopback.binding is None:
                             self.resources.verify(deployment.plan.configuration.resources)
-                        self.loopback.verify(self.docker, deployment)
+                        self.loopback.verify(self.docker, self._frontend_origin(deployment, state))
                         return state
                     except RemoteError:
                         state = state.model_copy(update={"unregistered_resources": ("frontend-unreachable",)})
                 if self.loopback.binding == binding:
                     self.loopback.close()
-            return state if unresolved is None else state.model_copy(update={"unregistered_resources": ("unresolved-execution",)})
+            if unresolved:
+                state = state.model_copy(update={"unregistered_resources": (*state.unregistered_resources, "unresolved-execution")})
+            return state
         from urllib.parse import quote
 
         filters = quote(json.dumps({"label": ["cloudhelm.namespace=" + binding.namespace]}))
@@ -140,6 +169,18 @@ class Backend:
         unknown = bool(containers_present or any(item["Name"].startswith(binding.namespace + "-") for item in (*volumes, *networks)))
         return EnvironmentState(environment_revision=0,
             unregistered_resources=("unregistered-runtime",) if unknown else ())
+
+    def _frontend_origin(self, deployment, state):
+        frontend = state.services.get("frontend")
+        if not frontend or not frontend.operation_id:
+            raise RemoteError("remote_actual_state_drift")
+        if frontend.operation_id == deployment.operation_id:
+            return deployment
+        # 只修后端或切回本地旧前端时，转发仍须验证正在运行的容器所属计划。
+        source, _ = emergency_ledger.original(self.ledger, frontend.operation_id)
+        if source.plan.binding != deployment.plan.binding:
+            raise RemoteError("remote_actual_state_drift")
+        return source
 
     def _environment(self, deployment, role):
         result = dict(deployment.plan.normalized_spec.services[role].environment)
@@ -156,27 +197,35 @@ class Backend:
         self.last_state = None
         dispatch = {"artifact_prepare": self._artifacts, "runtime_input_check": self._inputs,
             "database_migrate": self._migrate, "service_update": self._services, "health_verify": self._health}
-        result = dispatch[step.kind](deployment, step)
-        if grant_id and step.kind in {"runtime_input_check", "health_verify"} and result["status"] == "succeeded":
-            step_receipts.record_completed(self.directory / deployment.operation_id, deployment, step, grant_id, result)
+        try:
+            result = dispatch[step.step_id](deployment, step)
+        except RemoteError as error:
+            # Docker 已应答失败时可以核对现场。连接中断时请求可能仍在执行，不能据此确认失败。
+            if step.step_id == "service_update" and str(error) == "remote_docker_request_unresolved":
+                result = step_receipts.SERVICE_FAILURE
+            elif step.kind == "health_verify" and str(error) == "remote_health_failed":
+                result = step_receipts.HEALTH_FAILURE
+            else:
+                raise
+        if grant_id and step.step_id in {"runtime_input_check", "service_update", "health_verify"}:
+            directory = private_directory(self.directory / deployment.operation_id)
+            step_receipts.record_completed(directory, deployment, step, grant_id, result)
         return self._observed_result(deployment, step, result)
 
     def query(self, deployment, step):
         self.last_state = None
         if step.kind == "artifact_prepare":
             return archive_receipts.query_completed(self.docker, deployment, self.directory / deployment.operation_id)
-        if step.kind == "database_migrate":
-            return self._migration_process(deployment, step, query_only=True)
         intent = self.ledger.step(deployment.operation_id, step.step_id)
-        if intent is None or intent["digest"] != step.input_digest:
+        # 开发 Runner 的临时账本只保存输入摘要。
+        if intent is None or (intent if isinstance(intent, str) else intent["digest"]) != step.input_digest:
             return {"status": "unknown"}
-        if step.kind == "service_update":
-            # 两个新容器的归属、镜像与配置由 observe 逐项核对，不能仅凭启动意图判定。
-            outcome = {"status": "succeeded"}
-        elif step.kind in {"runtime_input_check", "health_verify"}:
+        if step.kind == "database_migrate":
+            outcome = self._migration_process(deployment, step, query_only=True)
+        elif step.step_id in {"runtime_input_check", "service_update", "health_verify"}:
             outcome = step_receipts.query_completed(self.directory / deployment.operation_id,
                 deployment, step, intent["grant_id"])
-            if outcome is None:
+            if outcome is None and step.step_id != "service_update":
                 return {"status": "unknown"}
         else:
             return {"status": "unknown"}
@@ -187,15 +236,28 @@ class Backend:
         self.last_state = state = self.observe(deployment)
         if step.kind == "runtime_input_check":
             return outcome if state == plan.expected_state else {"status": "unknown"}
-        if step.kind in {"service_update", "health_verify"} and (
-                state.unregistered_resources or state.environment_revision != plan.expected_state.environment_revision + 1
-                or state.release_id != plan.release_id
-                or state.config_revision_id != plan.configuration.configuration.config_revision_id
-                or state.database_revision != plan.step_inputs["health_verify"]["database_revision"]
-                or set(state.services) != set(plan.normalized_spec.services)
-                or any(service.state != "running" for service in state.services.values())):
+        if step.kind == "artifact_prepare":
+            return outcome
+        if state.unregistered_resources:
             return {"status": "unknown"}
-        return outcome
+        target = plan.step_inputs["health_verify"]["database_revision"]
+        if step.kind == "database_migrate":
+            expected = plan.expected_state.database_revision if outcome["status"] == "failed_known" else target
+            return outcome if state.database_revision == expected else {"status": "unknown"}
+        if state.database_revision != target:
+            return {"status": "unknown"}
+        if outcome and outcome["status"] != "succeeded":
+            return outcome
+        if (state.environment_revision == plan.expected_state.environment_revision + 1
+                and state.release_id == plan.release_id
+                and state.config_revision_id == plan.configuration.configuration.config_revision_id
+                and set(state.services) == set(plan.normalized_spec.services)
+                and all(service.state == "running" for service in state.services.values())):
+            return outcome or {"status": "succeeded"}
+        # 没有执行结束的凭据时，混合状态本身无法证明 Docker 已停止处理原请求。
+        if step.step_id == "service_update" and outcome is not None:
+            return step_receipts.SERVICE_FAILURE
+        return {"status": "unknown"}
 
     def _artifacts(self, deployment, step):
         work_deadline = time.monotonic() + step.max_runtime_seconds
@@ -271,15 +333,30 @@ class Backend:
             "--pull=never", "--entrypoint", "python", image, "-c", script,
             input_bytes=json.dumps({"url": url.render_as_string(hide_password=False), "request": request}).encode("utf-8"), timeout=600)
         fact = json.loads(raw)
-        if fact.get("status") != "succeeded":
+        if (fact.get("operation_id") != deployment.operation_id or fact.get("input_digest") != step.input_digest):
+            return {"status": "unknown"}
+        if (not query_only and fact.get("status") == "failed_known"
+                and fact["database_revision"] == request["expected_revision"]):
+            return {"status": "failed_known", "reason_code": "remote_migration_rolled_back"}
+        if (fact.get("status") != "succeeded" or fact.get("database_revision") != request["target_database_revision"]
+                or fact.get("postchecks") != list(migration.POSTCHECKS)):
             return {"status": "unknown"}
         return {"status": "succeeded", "database_operation_id": fact["operation_id"],
             "database_input_digest": fact["input_digest"], "database_postchecks": fact["postchecks"]}
 
     def _services(self, deployment, step):
+        update = deployment.plan.step_inputs["service_update"]
+        if step.kind == "approved_compensation":
+            from urllib.parse import quote
+
+            for role in update["downtime_services"]:
+                reference = quote(update["local_tags"][role], safe="")
+                image = self.docker.api("GET", "/images/" + reference + "/json")
+                if image["Id"] != update["expected_loaded_image_ids"][role]:
+                    raise RemoteError("remote_loaded_image_identity_mismatch")
         if self.loopback:
             self.loopback.close()
-        for role in ("backend", "frontend"):
+        for role in update["downtime_services"]:
             self.check_local_gate()
             name = deployment.plan.binding.namespace + "-" + role
             if any("/" + name in item["Names"] for item in containers.inventory(self.docker, deployment)):
@@ -326,4 +403,7 @@ class Backend:
                 self.docker.command("exec", namespace + "-frontend", "wget", "-q", "-O", "/dev/null",
                     "http://127.0.0.1" + probe["path"])
         if self.loopback:
-            self.loopback.verify(self.docker, deployment, probes=probes)
+            source = deployment
+            if "frontend" not in deployment.plan.step_inputs["service_update"]["downtime_services"]:
+                source = self._frontend_origin(deployment, deployment.plan.expected_state)
+            self.loopback.verify(self.docker, source, probes=probes)

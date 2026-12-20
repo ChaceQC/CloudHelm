@@ -1,7 +1,7 @@
 # 支持矩阵 r24
 
 > 修订日期：2026-12-18（Asia/Shanghai）
-> 本次更新记录[文案和迁移题的队首构建与验收](research/p09-platform.md)。桌面端与 Hub 配对 `p1-hub-api-r16`。独立 Runner、正式预览和远程部署仍按原范围验证。
+> 本次更新记录[文案和迁移题的队首构建与验收](research/p09-platform.md)。桌面端与 Hub 配对 `p1-hub-api-r17`。独立 Runner、正式预览和远程部署仍按原范围验证。
 > 历史原始 JSON 已于 2026-10-24 移除，需要追溯可看提交 `b20a5e3`。
 
 相关记录：[P1.2 记录](p1/p1-2.md)、[P1.1 记录](p1/p1-1.md)、[示例项目规格](../implementation/reference-chain.md)、[A01](p0/A01.md)、[A02](p0/A02.md)、[P0 拓扑快照](p0/topology-s2413-r2.md)、[s2413 决定](../decisions/p0/s2413-development-envelope.md)、[示例适用决定](../decisions/p0/reference-applicability.md)和[P0 出口评审](p0/exit-review.md)。每条验证结论只对应当时测过的版本、输入和环境。
@@ -57,7 +57,7 @@ P1.4-02 曾按授权连接独立 Debian 13.7（Linux 6.12.107，6 核、约 15.5
 |---|---|---|
 | 正式独立交付拓扑 | [G01f](g01.md#原部署操作归档传输中断) 已在独立 Debian 拿到真实批准、首个 v2 许可并开始传归档，中断后按原操作 ID 完成补报 | 原操作待清理；远端迁移、服务更新、健康观察窗口、Hub 离线容忍、目标机重启和整机容量均未测 |
 | 独立开发 Runner（D04） | 迁移 `0023_d04_runner_channel`；已在同机 WSL 用独立进程、独立账本验证 `runner/v1` 通道、在线资格、三份归档交回、停止、重启和一次真实 BuildKit 构建，见 [D04 记录](d04.md) | 仅覆盖便签项目构建；未测真实独立主机、TLS 校验、`serve-independent`、Worker 等待期重启和 BuildKit 运行中停止；D04c 未跑，暂不对外开放 |
-| Windows / Linux Desktop | Windows 工程到 `0.30.0`，已接通 Task、快照/SSE 去重、本地命令日志、单 Agent 实时流、候选构建验收、发布验证和远端交付/人测面板（配对 `p1-hub-api-r16`），见[客户端说明](../development/p1-desktop.md) | 正式客户端预览入口关闭；生产级 TLS、断网/换号、安装包升级和人工验收未全覆盖；Linux WebKitGTK 未测 |
+| Windows / Linux Desktop | Windows 工程到 `0.30.0`，已接通 Task、快照/SSE 去重、本地命令日志、单 Agent 实时流、候选构建验收、发布验证和远端交付/人测面板（配对 `p1-hub-api-r17`），见[客户端说明](../development/p1-desktop.md) | 正式客户端预览入口关闭；生产级 TLS、断网/换号、安装包升级和人工验收未全覆盖；Linux WebKitGTK 未测 |
 | P1.5-02 恢复与控制 | 源码 `0.8.1`、工作流 `0.7.0`、迁移 `0009_p1_5_sync`；已测单 worker SIGKILL、提交后缺检查点、原响应重发、队列/连接池饱和时的控制响应，见 [P1.5-02](p1/p1-5-02.md) | 初始路径不含 AgentRun 和外部 Operation；Runner 故障用模拟输入构造 |
 | 预览 DNS / TLS 与撤销 | [10 月 30 日](p2/p2-4-02-followup.md)测了端口隔离、TLS 断连、Windows 独立窗口和管理 POST/Strict Cookie；[11 月 1 日](p2/p2-4-02-closeout.md)登记本机 1 个预览槽；[E06c](p2/p2-4-02-e06c.md)完成计时接线（2026-12-14 改用 `CLOCK_BOOTTIME` 移除外部时钟证明）；[E07d](p2/p2-4-02-e07d.md#有权审查与合入)完成独立 HTTP 验收与合入 | 本机 WSL/Windows 缺少独立域名和正式 TLS，正式客户端预览保持关闭；[R05b](p2/p2-r05b.md#阶段出口核对)确认 E07e 六组正式预览验收与 E04b 资源收尾未跑 |
 | 普通部署与预览单调计时 | 普通部署许可（[D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](../design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均改用 Linux `CLOCK_BOOTTIME` 和默认误差余量，不再要求外部硬件时钟证明 | 普通部署后续步骤和故障恢复待测；跨进程重启与时钟回拨仍保持拒绝或 `pending_time_unknown` |

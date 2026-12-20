@@ -10,6 +10,8 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.p1.emergency_contracts import EmergencyDecision
+from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
 from packages.contracts.p1.remote_delivery import (
     RemoteBindings, RemoteObservationRequest, RemotePermit, RemotePoll, RemotePollResult, RemoteTimeSample,
 )
@@ -32,11 +34,15 @@ _HUB_ERROR_ACTIONS = {
             "remote_intermediate_state_drift", "remote_grant_limit", "remote_old_start_path_not_closed",
             "remote_environment_execution_conflict", "remote_artifact_not_in_plan",
             "remote_message_identity_conflict", "remote_terminal_fact_conflict", "remote_result_unbound",
+            "emergency_disabled", "emergency_binding_invalid", "emergency_decision_pending",
+            "emergency_maintenance_not_found", "emergency_handback_mismatch", "emergency_reconciliation_required",
             "remote_result_binding_invalid", "remote_result_unreconciled_resources",
             "remote_database_evidence_incomplete", "remote_health_window_incomplete", "remote_service_identity_mismatch",
             "remote_closeout_binding_invalid", "remote_closeout_scope_invalid", "remote_closeout_revision_mismatch",
             "remote_closeout_grants_invalid", "remote_closeout_runtime_started", "deployment_operation_conflict",
             "deployment_operation_not_found", "deployment_operation_closed", "deployment_approval_digest_mismatch",
+            "deployment_cancel_requested", "remote_stop_binding_invalid", "remote_stop_unconfirmed",
+            "deployment_recovery_incompatible", "deployment_recovery_unconfirmed", "deployment_recovery_migration_unconfirmed",
             "deployment_approval_expired", "deployment_approval_credential_not_current", "deployment_policy_changed",
             "deployment_plan_expired", "deployment_plan_expired_or_changed", "deployment_plan_binding_invalid",
             "deployment_secret_reference_unavailable", "deployment_step_unsupported", "deployment_resources_out_of_bounds",
@@ -167,7 +173,7 @@ class Channel:
 
     def poll(self, executor, generation):
         result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation), RemotePollResult)
-        if result.status == "ready" and result.code in {"original_operation", "reconcile_original"} and result.deployment is not None:
+        if result.status == "ready" and result.code in {"original_operation", "reconcile_original", "stop_requested"} and result.deployment is not None:
             return result
         if result.deployment is None:
             if result.status == "idle" and result.code == "no_pending_plan":
@@ -188,6 +194,20 @@ class Channel:
 
     def closeout(self, receipt):
         return self.post("closeouts", receipt,
+            expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+
+    def stop(self, receipt):
+        return self.post("stops", receipt, expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+
+    def emergency_report(self, report):
+        return self.post("emergency/reports", report,
+            expected_receipt={"digest": delivery_digest(report), "status": "received"})
+
+    def emergency_decision(self, maintenance_id):
+        return self.post("emergency/decision", EmergencyDecisionQuery(maintenance_id=maintenance_id), EmergencyDecision)
+
+    def emergency_receipt(self, receipt):
+        return self.post("emergency/receipts", receipt,
             expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
 
     def observe(self, observation):

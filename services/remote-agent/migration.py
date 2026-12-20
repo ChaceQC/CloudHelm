@@ -52,10 +52,10 @@ def postchecks(connection, baseline, *, verify_unchanged_data, target_head: str,
         tables = set(schema.get_table_names(schema="public"))
         if "alembic_version" not in tables:
             raise ValueError("migration_schema_constraints_invalid")
-    if verify_unchanged_data or not reference_only:
-        observed_data = _rows(connection, reference_only=reference_only)
-        if verify_unchanged_data and observed_data != baseline:
-            raise ValueError("migration_data_changed")
+    # 原操作复查时仍须能完整读取数据。提交后应用可能已写入新数据。
+    observed_data = _rows(connection, reference_only=reference_only)
+    if verify_unchanged_data and observed_data != baseline:
+        raise ValueError("migration_data_changed")
     # Fixed read-only application query, independent of a running new backend.
     connection.execute(text("SET LOCAL ROLE reference_app"))
     if tuple(connection.execute(text("SELECT version_num FROM public.alembic_version")).scalars()) != (target_head,):
@@ -152,6 +152,8 @@ def _initialize(connection, request):
 
 
 def run(connection, request, directory):
+    if request["query_only"]:
+        connection.execute(text("SET TRANSACTION READ ONLY"))
     if version("alembic") != "1.20.0":
         raise ValueError("migration_alembic_version_unsupported")
     pg_num = int(connection.scalar(text("SHOW server_version_num")))
@@ -182,18 +184,32 @@ def run(connection, request, directory):
     else:
         if expected is not None:
             raise ValueError("migration_start_revision_changed")
-        _initialize(connection, request)
         start, baseline = 0, (0, hashlib.sha256().hexdigest())
 
-    _upgrade(connection, context, directory, chain, start)
-    if not installed:
-        statement = sql.SQL("CREATE ROLE reference_app LOGIN PASSWORD {}").format(sql.Literal(request["application_password"]))
-        connection.connection.driver_connection.execute(statement)
-    if start < len(chain):
-        _grant_app_privileges(connection)
-    checks = postchecks(connection, baseline, verify_unchanged_data=start == len(chain) or ref_only,
-        target_head=target_head, reference_only=ref_only)
-    _record_success(connection, request, baseline, target_head)
+    try:
+        with connection.begin_nested():
+            if not installed:
+                _initialize(connection, request)
+            _upgrade(connection, context, directory, chain, start)
+            if not installed:
+                statement = sql.SQL("CREATE ROLE reference_app LOGIN PASSWORD {}").format(sql.Literal(request["application_password"]))
+                connection.connection.driver_connection.execute(statement)
+            if start < len(chain):
+                _grant_app_privileges(connection)
+            checks = postchecks(connection, baseline, verify_unchanged_data=start == len(chain) or ref_only,
+                target_head=target_head, reference_only=ref_only)
+            _record_success(connection, request, baseline, target_head)
+    except Exception:
+        # 仅本次执行亲历的事务失败可确认。仍持有迁移锁，在保存点回滚后核对原库。
+        if _existing(connection, request) is not None:
+            return {"status": "unknown"}
+        if installed:
+            if context.get_current_heads() != (expected,) or _rows(connection, reference_only=ref_only) != baseline:
+                return {"status": "unknown"}
+        elif inspect(connection).get_table_names(schema="public"):
+            return {"status": "unknown"}
+        return {"status": "failed_known", "operation_id": request["operation_id"],
+                "input_digest": request["input_digest"], "database_revision": expected}
     return {"status": "succeeded", "operation_id": request["operation_id"], "input_digest": request["input_digest"],
             "database_revision": target_head, "postchecks": checks}
 

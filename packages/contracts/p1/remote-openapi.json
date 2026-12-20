@@ -337,6 +337,66 @@
         }
       }
     },
+    "/remote/v1/stops": {
+      "post": {
+        "summary": "Stop",
+        "operationId": "stop_remote_v1_stops_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteStopReceipt"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Stop Remote V1 Stops Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/remote/v1/closeouts": {
       "post": {
         "summary": "Closeout",
@@ -380,6 +440,182 @@
                     "type": "string"
                   },
                   "title": "Response Closeout Remote V1 Closeouts Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/emergency/reports": {
+      "post": {
+        "summary": "Emergency Report",
+        "operationId": "emergency_report_remote_v1_emergency_reports_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Emergency Report Remote V1 Emergency Reports Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/emergency/decision": {
+      "post": {
+        "summary": "Emergency Decision",
+        "operationId": "emergency_decision_remote_v1_emergency_decision_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyDecisionQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyDecision"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/emergency/receipts": {
+      "post": {
+        "summary": "Emergency Receipt",
+        "operationId": "emergency_receipt_remote_v1_emergency_receipts_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyReceipt"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Emergency Receipt Remote V1 Emergency Receipts Post"
                 }
               }
             }
@@ -1944,9 +2180,25 @@
           },
           "compensation": {
             "type": "string",
-            "const": "stop_and_reconcile",
+            "enum": [
+              "stop_and_reconcile",
+              "approved_compensation"
+            ],
             "title": "Compensation",
             "default": "stop_and_reconcile"
+          },
+          "recovery_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Of"
           }
         },
         "additionalProperties": false,
@@ -1973,6 +2225,201 @@
           "authorization_revision"
         ],
         "title": "DeploymentPlan"
+      },
+      "EmergencyDecision": {
+        "properties": {
+          "maintenance_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Maintenance Id"
+          },
+          "recovery_result_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Recovery Result Digest"
+          },
+          "resource_scope": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Resource Scope"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Generation"
+          },
+          "current_hub_incarnation": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Current Hub Incarnation"
+          },
+          "hub_confirmation_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "reconciliation_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "unknown_conflicts": {
+            "type": "integer",
+            "maximum": 0.0,
+            "minimum": 0.0,
+            "title": "Unknown Conflicts"
+          },
+          "environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Environment Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "maintenance_id",
+          "recovery_result_digest",
+          "resource_scope",
+          "expected_generation",
+          "current_hub_incarnation",
+          "hub_confirmation_ref",
+          "reconciliation_ref",
+          "unknown_conflicts",
+          "environment_revision"
+        ],
+        "title": "EmergencyDecision"
+      },
+      "EmergencyDecisionQuery": {
+        "properties": {
+          "maintenance_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Maintenance Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "maintenance_id"
+        ],
+        "title": "EmergencyDecisionQuery"
+      },
+      "EmergencyReceipt": {
+        "properties": {
+          "handback": {
+            "$ref": "#/components/schemas/MaintenanceHandback"
+          },
+          "environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Environment Revision"
+          },
+          "unlocked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Unlocked At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "handback",
+          "environment_revision",
+          "unlocked_at"
+        ],
+        "title": "EmergencyReceipt"
+      },
+      "EmergencyReport": {
+        "properties": {
+          "gate": {
+            "$ref": "#/components/schemas/MaintenanceGate"
+          },
+          "target_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target Id"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "original_plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Original Plan Digest"
+          },
+          "original_status": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "succeeded"
+            ],
+            "title": "Original Status"
+          },
+          "closed_grant_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 1040,
+            "title": "Closed Grant Ids",
+            "default": []
+          },
+          "plan": {
+            "$ref": "#/components/schemas/RecoveryPlan"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed_known",
+              "unknown"
+            ],
+            "title": "Outcome"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnvironmentState"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "gate",
+          "target_id",
+          "generation",
+          "original_plan_digest",
+          "original_status",
+          "plan",
+          "plan_digest",
+          "outcome",
+          "state",
+          "observed_at"
+        ],
+        "title": "EmergencyReport"
       },
       "EngineeringRef": {
         "properties": {
@@ -2303,6 +2750,162 @@
         ],
         "title": "InputSet"
       },
+      "MaintenanceGate": {
+        "properties": {
+          "maintenance_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Maintenance Id"
+          },
+          "installation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Installation Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "profile_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Profile Id"
+          },
+          "profile_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Profile Revision"
+          },
+          "local_admin_identity": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Local Admin Identity"
+          },
+          "resource_scope": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Resource Scope"
+          },
+          "original_operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Original Operation Id"
+          },
+          "recovery_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Operation Id"
+          },
+          "normal_admission_closed": {
+            "type": "boolean",
+            "const": true,
+            "title": "Normal Admission Closed",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "maintenance_id",
+          "installation_id",
+          "executor_instance",
+          "profile_id",
+          "profile_revision",
+          "local_admin_identity",
+          "resource_scope",
+          "original_operation_id"
+        ],
+        "title": "MaintenanceGate"
+      },
+      "MaintenanceHandback": {
+        "properties": {
+          "maintenance_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Maintenance Id"
+          },
+          "recovery_result_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Recovery Result Digest"
+          },
+          "resource_scope": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Resource Scope"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Generation"
+          },
+          "current_hub_incarnation": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Current Hub Incarnation"
+          },
+          "local_admin_confirmation_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "hub_confirmation_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "reconciliation_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "unknown_conflicts": {
+            "type": "integer",
+            "maximum": 0.0,
+            "minimum": 0.0,
+            "title": "Unknown Conflicts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "maintenance_id",
+          "recovery_result_digest",
+          "resource_scope",
+          "expected_generation",
+          "current_hub_incarnation",
+          "local_admin_confirmation_ref",
+          "hub_confirmation_ref",
+          "reconciliation_ref",
+          "unknown_conflicts"
+        ],
+        "title": "MaintenanceHandback"
+      },
       "MigrationRevision": {
         "properties": {
           "path": {
@@ -2345,13 +2948,27 @@
       "ObservedService": {
         "properties": {
           "manifest_digest": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Manifest Digest"
           },
           "config_digest": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Config Digest"
           },
           "loaded_image_id": {
@@ -2374,6 +2991,45 @@
               "stopped"
             ],
             "title": "State"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
           }
         },
         "additionalProperties": false,
@@ -2602,6 +3258,102 @@
         ],
         "title": "PlanStep"
       },
+      "RecoveryPlan": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "controlled_restart",
+              "restore_compatible_artifact"
+            ],
+            "title": "Action"
+          },
+          "service": {
+            "type": "string",
+            "enum": [
+              "backend",
+              "frontend"
+            ],
+            "title": "Service"
+          },
+          "source_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Operation Id"
+          },
+          "maintenance_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Maintenance Id"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "original_operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Original Operation Id"
+          },
+          "original_plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Original Plan Digest"
+          },
+          "recovery_operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Recovery Operation Id"
+          },
+          "source_plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Plan Digest"
+          },
+          "before": {
+            "$ref": "#/components/schemas/EnvironmentState"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "service",
+          "maintenance_id",
+          "binding_id",
+          "original_operation_id",
+          "original_plan_digest",
+          "recovery_operation_id",
+          "before",
+          "expires_at"
+        ],
+        "title": "RecoveryPlan"
+      },
       "ReleaseManifest": {
         "properties": {
           "schema_revision": {
@@ -2743,15 +3495,17 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-archive-closeout-r1",
+            "const": "p1-archive-closeout-r2",
             "title": "Schema Revision",
-            "default": "p1-archive-closeout-r1"
+            "default": "p1-archive-closeout-r2"
           },
           "scope": {
             "type": "string",
-            "const": "first_install_before_runtime",
-            "title": "Scope",
-            "default": "first_install_before_runtime"
+            "enum": [
+              "first_install_before_runtime",
+              "upgrade_before_runtime"
+            ],
+            "title": "Scope"
           },
           "operation_id": {
             "type": "string",
@@ -2815,6 +3569,23 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Physical Evidence Digest"
           },
+          "retained_state_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained State Digest"
+          },
+          "stopped_before_migration": {
+            "type": "boolean",
+            "title": "Stopped Before Migration",
+            "default": false
+          },
           "closed_grant_ids": {
             "items": {
               "type": "string",
@@ -2848,15 +3619,11 @@
           },
           "processes_stopped": {
             "type": "boolean",
-            "const": true,
-            "title": "Processes Stopped",
-            "default": true
+            "title": "Processes Stopped"
           },
           "runtime_objects_absent": {
             "type": "boolean",
-            "const": true,
-            "title": "Runtime Objects Absent",
-            "default": true
+            "title": "Runtime Objects Absent"
           },
           "observed_at": {
             "type": "string",
@@ -2867,6 +3634,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "scope",
           "operation_id",
           "plan_digest",
           "binding_id",
@@ -2878,7 +3646,10 @@
           "fence_digest",
           "ledger_facts_digest",
           "physical_evidence_digest",
+          "retained_state_digest",
           "retained_resources",
+          "processes_stopped",
+          "runtime_objects_absent",
           "observed_at"
         ],
         "title": "RemoteCloseoutReceipt"
@@ -3098,6 +3869,30 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Code"
+          },
+          "control_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Revision"
+          },
+          "issued_grant_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 1040,
+            "title": "Issued Grant Ids",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -3189,6 +3984,8 @@
                   "remote_maintenance_active",
                   "remote_plan_expired",
                   "remote_secret_reference_unavailable",
+                  "remote_service_update_failed",
+                  "remote_migration_rolled_back",
                   "remote_actual_state_drift",
                   "remote_artifact_store_unavailable",
                   "remote_channel_unavailable"
@@ -3299,6 +4096,84 @@
           "observed_at"
         ],
         "title": "RemoteStepResult"
+      },
+      "RemoteStopReceipt": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Control Revision"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "closed_grant_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 1040,
+            "title": "Closed Grant Ids"
+          },
+          "result_digests": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "propertyNames": {
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Result Digests"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnvironmentState"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "plan_digest",
+          "control_revision",
+          "executor_instance",
+          "generation",
+          "closed_grant_ids",
+          "result_digests",
+          "state",
+          "observed_at"
+        ],
+        "title": "RemoteStopReceipt"
       },
       "RemoteTimeSample": {
         "properties": {

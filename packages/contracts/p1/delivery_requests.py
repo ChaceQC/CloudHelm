@@ -32,6 +32,7 @@ class CreateEnvironmentConfigRequest(Contract):
 
 class CreateDeploymentPlanRequest(Contract):
     release_id: Identifier
+    recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     config_revision_id: Identifier
     expected_environment_revision: Revision
     expected_state_digest: Digest

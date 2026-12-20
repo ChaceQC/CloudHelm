@@ -25,6 +25,8 @@ const STEP_REASON: Record<string, string> = {
   remote_database_secret_scope_invalid: "数据库凭据适用范围不符",
   remote_database_secret_rotation_requires_plan: "更换数据库凭据需要另行制定计划",
   remote_database_readiness_unresolved: "尚未确认数据库就绪",
+  remote_migration_rolled_back: "迁移事务已回滚，数据库仍为原修订",
+  remote_service_update_failed: "服务更新未完成，请核对各服务的运行版本",
   remote_network_ownership_conflict: "目标网络归属冲突",
   remote_volume_ownership_conflict: "目标卷归属冲突",
   remote_docker_request_unresolved: "Docker 请求结果未确认",
@@ -271,7 +273,9 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong>{STEP_KIND_LABELS[step.kind] ?? step.kind}</strong>
-                    <StatusBadge value={progress.status} label={STEP_STATUS[progress.status]} />
+                    {deployment.cancellation_status === "stopped" && progress.status === "permit_issued"
+                      ? <StatusBadge value="stopped" label="许可已关闭，未启动" />
+                      : <StatusBadge value={progress.status} label={STEP_STATUS[progress.status]} />}
                     {progress.observed_at && <TimeText value={progress.observed_at} />}
                   </div>
                   <span className="ch-muted ch-mono">超时上限 {step.max_runtime_seconds}s</span>

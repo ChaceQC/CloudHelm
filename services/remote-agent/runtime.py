@@ -7,6 +7,7 @@ from uuid import uuid4
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p0.permit_contracts import PermitGate, accept_grant, check_start
 from packages.contracts.p1.delivery_records import TargetObservation
+from packages.contracts.p1.cancel_contracts import RemoteStopReceipt
 from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
 from .channel import RemoteChannelError
 from .ledger import RemoteError
@@ -48,6 +49,8 @@ class Agent:
         result = self.channel.poll(target.executor_instance, target.generation)
         if result.deployment is None:
             return result.code
+        if result.code == "stop_requested":
+            return self.confirm_stop(result)
         if result.code == "reconcile_original":
             return self.reconcile(result.deployment.operation_id, expected=result.deployment)
         return self.advance(result.deployment)
@@ -75,12 +78,64 @@ class Agent:
                 if existing := self.ledger.step(deployment.operation_id, step.step_id):
                     result = self._original(deployment, step, existing)
                 else:
-                    result = self._new_step(deployment, step)
+                    try:
+                        result = self._new_step(deployment, step)
+                    except RemoteChannelError as error:
+                        if error.code == "deployment_cancel_requested":
+                            self.ledger.discard_unissued(deployment)
+                        raise
                 self._report_result(result)
                 if result.status != "succeeded":
                     return "needs_reconciliation"
             self.ledger.complete(deployment, result.state)
             return "succeeded"
+
+    def confirm_stop(self, request):
+        deployment = request.deployment
+        operation, plan = deployment.operation_id, deployment.plan
+        if (request.control_revision != plan.expected_state.environment_revision + 2
+                or plan.executor_instance != self.registration.executor_instance
+                or plan.generation != self.registration.generation
+                or plan.binding.installation_id != self.registration.installation_id
+                or plan.binding.target_id != self.registration.target_id):
+            raise RemoteError("remote_stop_binding_invalid")
+        with self.ledger.locked(plan.binding.binding_id):
+            db = self.ledger.db
+            row = db.execute("SELECT * FROM operations WHERE id=?", (operation,)).fetchone()
+            if (row is None or row["digest"] != deployment.plan_digest or row["binding"] != plan.binding.binding_id
+                    or RemotePlan.model_validate_json(row["payload"]) != deployment):
+                raise RemoteError("remote_original_operation_missing")
+            self.ledger.require_open(operation)
+            self.backend.current, self.backend.last_state = deployment, None
+            with self.ledger.transaction():
+                db.execute("UPDATE grants SET closed=1 WHERE operation=? AND id NOT IN "
+                    "(SELECT grant_id FROM steps WHERE operation=?)", (operation, operation))
+                db.execute("UPDATE operations SET status='stopping' WHERE id=? AND status='active'", (operation,))
+            results = {}
+            unused = set(request.issued_grant_ids)
+            for step in plan.steps:
+                intent = self.ledger.step(operation, step.step_id)
+                if intent is None:
+                    continue
+                result = self._original(deployment, step, intent)
+                self._report_result(result)
+                if result.status not in ("succeeded", "failed_known") or result.grant_id not in unused:
+                    return "needs_reconciliation"
+                unused.remove(result.grant_id)
+                results[step.step_id] = delivery_digest(result)
+            state = self.backend.observe(deployment)
+            if state.unregistered_resources:
+                return "needs_reconciliation"
+            if len(results) == len(plan.steps) and all(item["status"] == "succeeded" for item in self.ledger.results(operation)):
+                self.ledger.complete(deployment, state)
+            else:
+                db.execute("UPDATE operations SET status='stopped' WHERE id=?", (operation,))
+            receipt = RemoteStopReceipt(operation_id=operation, plan_digest=deployment.plan_digest,
+                control_revision=request.control_revision, executor_instance=plan.executor_instance,
+                generation=plan.generation, closed_grant_ids=tuple(sorted(unused)), result_digests=results,
+                state=state, observed_at=datetime.now(UTC))
+            self.channel.stop(receipt)
+            return "stopped"
 
     def reconcile(self, operation_id, *, expected=None):
         row = self.ledger.db.execute("SELECT payload FROM operations WHERE id=?", (operation_id,)).fetchone()
@@ -222,6 +277,8 @@ class Agent:
 
     def _result(self, deployment, step, grant_id, outcome, *, state=None, reason=None):
         status = outcome.get("status", "unknown")
+        if status == "failed_known":
+            reason = outcome.get("reason_code") or reason
         if status == "unknown" and reason is None:
             reason = "remote_step_result_unconfirmed"
         allowed = {"database_operation_id", "database_input_digest", "database_postchecks",

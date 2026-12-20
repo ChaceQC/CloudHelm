@@ -1,4 +1,4 @@
-"""Verify the one supported independent Docker/containerd scope during closeout."""
+"""核对归档清理时运行的专属 Docker，或排除无关的 Docker 与 containerd。"""
 
 import http.client
 import json
@@ -35,6 +35,15 @@ def _docker_get(endpoint, path):
         return peer, json.loads(data)
     finally:
         connection.close()
+
+
+def verify_running(endpoint, pid_file, root):
+    pid, info = _docker_get(endpoint, "/info")
+    if (str(pid) != pid_file.read_text(encoding="utf-8").strip()
+            or Path(info["DockerRootDir"]).resolve(strict=True) != root
+            or Path("/proc", str(pid), "exe").resolve(strict=True).name != "dockerd"):
+        raise RemoteError("remote_closeout_daemon_identity_unverified")
+    return pid
 
 
 def _argument(pid, name, *, short=False):

@@ -12,6 +12,7 @@ from database.readiness import assert_schema_ready, require_maintenance_role
 from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
+from modules.delivery.emergency_store import maintenance_pending
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p1.delivery_records import TargetObservation, TargetRegistration
@@ -115,7 +116,10 @@ def target_reconciliation_pending(connection, installation_id):
     target = delivery_targets.c
     pending = select(target.target_id).where(target.installation_id == installation_id,
         target.executor_reconciliation["pending"].astext.is_not(None))
-    return connection.scalar(select(pending.exists()))
+    check = pending.exists()
+    if installation_id.startswith("p4-drill-"):
+        check = or_(check, maintenance_pending(installation_id))
+    return connection.scalar(select(check))
 
 
 def _completed_reconciliation(state, selection):

@@ -114,18 +114,40 @@ class Ledger:
             if previous:
                 if previous["digest"] != deployment.plan_digest or previous["payload"] != payload:
                     raise RemoteError("remote_operation_digest_conflict")
+                if previous["status"] != "active":
+                    raise RemoteError("remote_operation_sealed")
                 return
+            if deployment.plan.recovery_of:
+                # 交接和新操作登记共用事务，原步骤、结果和许可全部保留。
+                changed = self.db.execute("UPDATE operations SET status='closed_retained' "
+                    "WHERE id=? AND binding=? AND status='stopped'",
+                    (deployment.plan.recovery_of, deployment.plan.binding.binding_id))
+                if not changed.rowcount:
+                    raise RemoteError("remote_original_operation_not_stopped")
             try:
                 self.db.execute("INSERT INTO operations(id,binding,digest,payload) VALUES (?,?,?,?)",
                     (deployment.operation_id, deployment.plan.binding.binding_id, deployment.plan_digest, payload))
             except sqlite3.IntegrityError:
                 raise RemoteError("remote_binding_needs_reconciliation") from None
 
+    def discard_unissued(self, deployment):
+        with self.transaction():
+            removed = self.db.execute("DELETE FROM operations WHERE id=? AND status='active' AND NOT EXISTS "
+                "(SELECT 1 FROM grants WHERE operation=operations.id)", (deployment.operation_id,))
+            if removed.rowcount and deployment.plan.recovery_of:
+                self.db.execute("UPDATE operations SET status='stopped' WHERE id=? AND status='closed_retained'",
+                    (deployment.plan.recovery_of,))
+
+    def _require_active(self, operation):
+        self.require_open(operation)
+        if not self.db.execute("SELECT 1 FROM operations WHERE id=? AND status='active'", (operation,)).fetchone():
+            raise RemoteError("remote_operation_sealed")
+
     def step(self, operation, step):
         return self.db.execute("SELECT * FROM steps WHERE operation=? AND step=?", (operation, step)).fetchone()
 
     def accept(self, operation, step, acceptance):
-        self.require_open(operation)
+        self._require_active(operation)
         grant = acceptance.grant
         previous = self.db.execute("SELECT * FROM grants WHERE id=?", (grant.grant_id,)).fetchone()
         if previous:
@@ -142,7 +164,7 @@ class Ledger:
 
     def intent(self, operation, step, digest, grant_id):
         with self.transaction():
-            self.require_open(operation)
+            self._require_active(operation)
             row = self.db.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone()
             if row is None or row["closed"] or row["operation"] != operation or row["step"] != step:
                 raise RemoteError("remote_grant_not_accepted")
