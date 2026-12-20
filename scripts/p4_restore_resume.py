@@ -27,6 +27,7 @@ from packages.contracts.p1.identity_requests import CreateUserRequest
 from scripts import p4_backup, p4_recovery
 from scripts.p4_backup_drill import _postgres
 from scripts.p4_permits_fixture import new_session
+from scripts.p4_release_backup import upload
 from scripts.p4_restore_compare_check import cli
 from scripts.p4_restore_remote import RestoreRemote
 from scripts.p4_restore_runner import RestoreRunner
@@ -49,7 +50,6 @@ def backup_task(root, runner, remote):
     actor = new_session(maintenance, root / "owner-session")
     runner.register(engine)
     (root / "git").mkdir()
-    (root / "artifacts").mkdir()
     with services(SimpleNamespace(runtime_dir=root, settings=settings), actor.session_id) as hub:
         started = start_task(hub)
         snapshot = SyncApplication(hub.api.control, "before-restore").snapshot(hub.actor, PROJECT)
@@ -58,13 +58,13 @@ def backup_task(root, runner, remote):
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     os.environ["PGUSER"] = "cloudhelm_migrator"
     backup = cli(p4_backup, "hub", root / "backup", "--database", "hub", "--git", root / "git",
-                 "--artifacts", root / "artifacts", "--freeze-id", "resume", "--code-ref", code,
+                 "--freeze-id", "resume", "--code-ref", code,
                  "--escrow-id", "drill")
     os.environ["CLOUDHELM_MIGRATOR_DATABASE_URL"] = "postgresql+psycopg://cloudhelm_migrator@/hub"
-    record = cli(p4_recovery, "export-inventory", "--to", root / "inventory", "--freeze-id", "final-stop",
+    record = cli(p4_recovery, "export-inventory", "--to", root / "stopped.json", "--freeze-id", "final-stop",
                  "--manifest-sha256", backup["manifest_sha256"])
     assert record["tasks"] == 1 and record["completion_reports"] == 0
-    print("已备份便签项目", started.task_id, started.workflow_id, code, flush=True)
+    print("已备份便签项目", started.task_id, started.workflow_id, code, backup["manifest_sha256"], flush=True)
     return started, backup, record["inventory_sha256"], snapshot
 
 
@@ -97,9 +97,9 @@ def restore_task(root, started, backup, worker, digest, runner, remote):
     print("已读回项目提交和文件", tree.commit, len(tree.files), flush=True)
     first = cli(p4_recovery, "inspect", expected=1)
     assert first["blockers"] == {"task_inventory_missing": True, "target_inventory_scope": [remote.installation_id]}
-    invalid = cli(p4_recovery, "inspect", "--task-inventory", root / "inventory", "0" * 64, expected=1)
+    invalid = cli(p4_recovery, "inspect", "--task-inventory", root / "stopped.json", "0" * 64, expected=1)
     assert invalid["reason"] == "recovery_inventory_digest_mismatch"
-    current = ["--task-inventory", root / "inventory", digest]
+    current = ["--task-inventory", root / "stopped.json", digest]
     current.extend(["--target-inventory", remote.inventory(first, current)])
     report = cli(p4_recovery, "inspect", *current)
     assert not report["blockers"] and report["hub_incarnation"] == result["recovery_id"]
@@ -148,7 +148,7 @@ def run_restored_worker(env, client, workflow_id, report):
                 worker.kill()
 
 
-def resume(root, runner, remote, started, backup, digest, snapshot):
+def resume(root, runner, remote, failure, started, backup, digest, snapshot):
     env = {key: value for key, value in os.environ.items() if not key.startswith("CLOUDHELM_")}
     env["CLOUDHELM_STATE_ROOT"] = str(root / "restored")
     api = env | {"CLOUDHELM_API_DATABASE_URL": "postgresql+psycopg://cloudhelm_api@/restored"}
@@ -164,6 +164,7 @@ def resume(root, runner, remote, started, backup, digest, snapshot):
         before = check_restored_api(api, started.task_id, started.state, engine, root / "owner-session", snapshot)
         item, = before.work_items
         assert before.version == started.version and item.state == "pending"
+        print("故障至新会话查询 API（秒）", round(time.monotonic() - failure, 3), flush=True)
         for _ in range(2):
             pid = run_restored_worker(worker, client, started.workflow_id, report)
             step, = client.list_workflow_steps(started.workflow_id, load_output=False)
@@ -191,11 +192,21 @@ def main():
           TemporaryDirectory(prefix="p4-runner-", dir=Path.home()) as runner_dir):
         root = Path(directory)
         runner, remote = RestoreRunner(Path(runner_dir)), RestoreRemote(root)
-        with _postgres(root / "source"):
-            saved = backup_task(root, runner, remote)
-        print("原库已销毁，使用另存的停写记录", flush=True)
+        with ExitStack() as offsite:
+            with _postgres(root / "source"):
+                saved = backup_task(root, runner, remote)
+                backup = saved[1]
+                retrieve = upload(root, offsite, backup) if os.environ.get("P4_SFTP_TARGET") else None
+                failure = time.monotonic()
+                age = datetime.now(UTC) - datetime.fromisoformat(backup["captured_at"])
+                print("Hub 恢复点距故障（秒）", age.total_seconds(), flush=True)
+            print("原库已销毁，使用另存的停写记录", flush=True)
+            if retrieve:
+                retrieve()
+                print("故障至取回并核对日常备份（秒）", round(time.monotonic() - failure, 3), flush=True)
         with _postgres(root / "target"):
-            resume(root, runner, remote, *saved)
+            resume(root, runner, remote, failure, *saved)
+            print("故障至两次 Worker 运行和 API 复核（秒）", round(time.monotonic() - failure, 3))
     print("临时实例和目录已清理", datetime.now(UTC).isoformat())
 
 

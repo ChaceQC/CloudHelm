@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-15 日常 Hub 备份异机取回
+
+- **已完成**　修改 `scripts/p4_restore_resume.py` 和 `scripts/p4_release_backup.py`，日常备份只保存 Hub 数据库、Git 和制品索引，停写记录单独加密。同步[使用说明](docs/development/p4-backup.md)、[验收记录](docs/acceptance/p4/restore-resume.md)、阶段报告、支持矩阵和计划。
+- **验证**　WSL Ubuntu 24.04 用 Python 3.12.13 运行 `scripts.p4_restore_resume`，经 Windows OpenSSH 在 Debian 13 上保存两份密文，共 626,596 字节。销毁演练原库后 2.649 秒取回并核对日常备份，14.086 秒后新会话查到原工作项，39.118 秒后复核两次 Worker 启动只执行一个初始步骤。退出 0，远端目录和临时实例均已清理。
+- **进行中与风险**　接下来在原节点不可用时恢复镜像和业务。此次 Hub 任务尚未构建，索引为空。未演练独立托管身份的找回，生产备份仍未保护。
+
 ## 2026-12-20 P4-13、P4-14 目标机构建、正式验收与同机交付
 
 - **已完成**　接续 `dev / 86561a9` 的未提交改动，与分开备份的 `a54b7ac` 配套。修改 `modules/delivery`、`modules/execution`、`modules/integration`、Hub Worker、开发 Runner、Remote Agent、Desktop、数据库初装和三份接口定义。独立构建默认在原节点保留镜像。Hub 负责检查权限、记录验收结果和生成发布版本。目标机按已审批的制品编号从只读目录取得归档。同步[操作说明](docs/development/p1-independent-runner.md)、[计划](PROJECT_PLAN.md)、[支持矩阵](docs/acceptance/support-matrix.md)和[实机记录](docs/acceptance/p4/node-release.md)。

@@ -242,7 +242,9 @@ python -B -m scripts.p4_recovery restore-completion \
 
 在 WSL 中运行 `python -X utf8 -B -u -m scripts.p4_encrypted_backup`，默认在同一主机的不同临时目录中保存项目和账本密文。需要异机演练时，设置 `P4_SFTP_TARGET` 和 `P4_SFTP_IDENTITY_FILE`，分别指定 SSH 目标和登录身份文件的路径。若使用 Windows OpenSSH，再设 `P4_SFTP_CLIENT=windows` 并使用 Windows 文件路径。先核对主机公钥，演练不会接受未知主机。
 
-使用[三版发布入口](../acceptance/p4/release-resume.md)演练迁移整包时，同样支持这组设置。该入口传了 `--artifacts`，所以本次 SFTP 私有目录中的 `hub.age` 包含数据库、Git 和 OCI。`stopped.age` 包含最后停写记录。age 身份文件和可信摘要不上传。
+沿用这组设置，以 WSL 普通开发账号运行 `python -X utf8 -B -u -m scripts.p4_restore_resume`，可[从独立节点取回日常 Hub 备份](../acceptance/p4/restore-resume.md#p4-15-从独立节点取回日常-hub-备份)。脚本将数据库、Git 和制品索引加密成 `hub.age`，将最后停写记录另存为 `stopped.age`。上传后清除本地副本、销毁临时原库，再取回两份密文。在新库核对并授权后，实际启动 API 和 Worker，检查原工作流只执行一次。不设 `P4_SFTP_TARGET` 时直接用本地备份还原。
+
+使用[三版发布入口](../acceptance/p4/release-resume.md)演练迁移整包时，同样支持这组设置。该入口传了 `--artifacts`，所以 `hub.age` 还包含 OCI 归档。两种演练都不上传 age 身份文件和可信摘要。
 
 目标账号还需要通过 SSH 运行 `stat`、`cat`、`head` 和 `sha256sum`。传输中途连接断开时，工具最多重连 3 次。它先核对两端文件大小和已传部分的 SHA-256，再用 SFTP 的 `reput` 或 `reget` 续传，传完后核对整个密文。断点内容不一致时会中止，请保留原目录排查。取回后还要解密并校验全量清单。
 

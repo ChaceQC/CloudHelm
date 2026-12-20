@@ -69,7 +69,8 @@ def upload(root, stack, backup):
     shutil.rmtree(root / "backup")
     inventory.unlink()
     shutil.rmtree(root / "git")
-    shutil.rmtree(root / "artifacts")
+    if (root / "artifacts").is_dir():
+        shutil.rmtree(root / "artifacts")
 
     def retrieve():
         fetch()
