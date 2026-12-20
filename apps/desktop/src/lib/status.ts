@@ -781,7 +781,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   target_executor_replacement_active_operation_pending: {
     title: "该远端节点仍有未结束的部署操作，暂不能重新登记执行器",
-    hint: "请先核对进行中的部署计划或完成异常收尾（Closeout），再执行重启后重新登记。",
+    hint: "请在「部署批准」查看原操作。如果节点已重启且正在等待停止确认，请维护人员按原操作 ID 核对账本并补报。",
   },
   target_executor_reconciliation_pending: {
     title: "节点仍在维护或重新登记执行器",
@@ -805,8 +805,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请先核对当前登记的节点信息，再决定是否需要重新登记。",
   },
   remote_executor_reconcile_ledger_busy: {
-    title: "远端执行记录中仍有未结束的操作",
-    hint: "请先核对原部署操作状态，再重试重新登记。",
+    title: "节点账本与 Hub 的停止记录尚未核对一致",
+    hint: "请核对未结束的步骤、未关闭的许可和已停止的操作 ID。归档清理已提交时，先确认清理结果。",
   },
   remote_executor_reconcile_agent_upgrade_required: {
     title: "远端 Agent 需要更新",
@@ -814,7 +814,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   remote_executor_stale: {
     title: "远端执行器实例或版本已过期（节点可能已重启）",
-    hint: "前往「远端节点」核对维护记录。若节点已重启且没有待交还的维护，请执行「重启后重新登记节点」。",
+    hint: "请先核对维护记录和原部署。确认旧操作已结束或停止，且没有待交还的维护后，再到「远端节点」重新登记。",
   },
   source_import_not_registered: {
     title: "所选源码导入尚未完成登记",

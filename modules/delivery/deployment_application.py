@@ -23,6 +23,7 @@ from modules.delivery.deployment_tables import (
 )
 from modules.delivery.environment_commands import create_config, create_environment
 from modules.delivery.release_commands import create_release
+from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject
@@ -173,9 +174,8 @@ class DeliveryApplication:
             if kind == "environment":
                 row, value = lock_binding(uow.connection, project_id, object_id)
                 from modules.delivery.release_recipe import delivery_digest
-                from modules.delivery.target_facts import latest_observation
 
-                observation = latest_observation(uow.connection, value)
+                observation = latest_observation(uow.connection, value, current_only=True)
                 now = uow.connection.scalar(select(func.clock_timestamp()))
                 state = "missing"
                 if observation is not None:
@@ -223,8 +223,16 @@ class DeliveryApplication:
                 .order_by(delivery_targets.c.target_id.asc())
                 .limit(128)
             ).mappings().all()
+            observations = target_observations.c
+            last_seen = (
+                select(observations.binding_id, func.max(observations.observed_at).label("last_observed_at"))
+                .join(delivery_targets, current_executor_observation(project_id))
+                .group_by(observations.binding_id)
+                .subquery()
+            )
             binding_rows = uow.connection.execute(
-                select(environment_bindings)
+                select(environment_bindings, binding_stop_confirmed().label("stopped"), last_seen.c.last_observed_at)
+                .outerjoin(last_seen, last_seen.c.binding_id == environment_bindings.c.binding_id)
                 .where(environment_bindings.c.project_id == project_id)
             ).mappings().all()
             bindings_by_target: dict[tuple[str, str], list[dict]] = {}
@@ -236,16 +244,8 @@ class DeliveryApplication:
             for row in target_rows:
                 reg = TargetRegistration.model_validate(row["registration_json"])
                 matched = bindings_by_target.get((reg.target_id, reg.installation_id), [])
-                binding_ids = [b["binding_id"] for b in matched]
-                active_ops = sum(1 for b in matched if b["active_operation_id"] is not None)
-                last_obs = None
-                if binding_ids:
-                    last_obs = uow.connection.scalar(
-                        select(func.max(target_observations.c.observed_at))
-                        .where(target_observations.c.binding_id.in_(binding_ids),
-                               target_observations.c.value_json["executor_instance"].astext == reg.executor_instance,
-                               target_observations.c.value_json["generation"].as_integer() == reg.generation)
-                    )
+                active_ops = sum(1 for b in matched if b["active_operation_id"] is not None and not b["stopped"])
+                last_obs = max((b["last_observed_at"] for b in matched if b["last_observed_at"]), default=None)
                 if last_obs is None:
                     hb = "never_observed"
                 elif last_obs <= now < last_obs + timedelta(seconds=60):
@@ -283,7 +283,6 @@ class DeliveryApplication:
 
     def list_environments(self, actor, project_id: str) -> EnvironmentListView:
         from modules.delivery.release_recipe import delivery_digest
-        from modules.delivery.target_facts import latest_observation
 
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
@@ -297,7 +296,7 @@ class DeliveryApplication:
             items: list[EnvironmentView] = []
             for row in rows:
                 value = EnvironmentBinding.model_validate(row["value_json"])
-                observation = latest_observation(uow.connection, value)
+                observation = latest_observation(uow.connection, value, current_only=True)
                 state = "missing"
                 if observation is not None:
                     state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"

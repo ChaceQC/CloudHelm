@@ -70,7 +70,8 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       )}
       {cancellation === "cancel_requested" && (
         <Callout tone="warn" title="已受理取消申请，等待节点确认停止">
-          后续步骤不会启动。已启动的步骤仍需核对，请保留原操作占用的资源并刷新进度。
+          Hub 已停止签发新许可。请保留原操作占用的资源，等待节点核对已发许可和执行结果。
+          如果节点已重启，请维护人员在原安装上用此操作 ID 运行 <code>--reconcile-operation</code>，确认停止后再重新登记。
         </Callout>
       )}
       {cancellation === "stopped" && (
@@ -91,7 +92,7 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
         { label: "节点 / Hub 环境修订", value: `${state ? "r" + state.environment_revision : "—"} / r${deployment.environment_revision}` },
       ]} />
       {observation !== "current" && (
-        <Callout tone="warn">{state ? "上次上报已过期或尚未核对，以下数据只能用于排查。" : "还没有收到该环境的状态。"}
+        <Callout tone="warn">{state ? "上次上报已过期或尚未核对，以下数据只能用于排查。" : "当前登记的执行器尚未上报此环境的状态。"}
           请确认节点在线，等待新上报后刷新。
         </Callout>
       )}

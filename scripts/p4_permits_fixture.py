@@ -63,7 +63,7 @@ RELEASE = CreateReleaseRequest(build_operation_id="p4-build", variant_digest=del
     verification_refs=(reference("evidence", "p4-evidence"),), verification_configuration=CONFIG)
 
 
-def fixture_release(context, request):
+def fixture_release(context, request, *, initial_images=None):
     artifacts = []
     for role in ("backend", "frontend", "postgres"):
         digest = delivery_digest(role)
@@ -78,7 +78,9 @@ def fixture_release(context, request):
         config_schema=recipe, runtime_contract_ref=reference("runtime", "p4-runtime"), acceptance_assets_ref=inputs[0],
         toolchain_refs=(reference("artifact", "p4-tools"),), base_image_refs=(reference("artifact", "p4-base"),),
         migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in REFERENCE_MIGRATION_FILES.items()))
-    manifest = ReleaseManifest(release_id="p4-release", project_id=PROJECT, task_id="p4-task", build_run_id="p4-run",
+    if initial_images:
+        artifacts = tuple(initial_images.values())
+    manifest = ReleaseManifest(release_id="p4-release", project_id=context.project_id, task_id="p4-task", build_run_id="p4-run",
         build_input_digest=delivery_digest(definition), source_commit="1" * 40, definition=definition,
         input_set=InputSet(input_set_id="p4-input", references=inputs, set_digest=input_set_digest(inputs)),
         artifacts=tuple(artifacts), runtime=archive_runtime(artifacts), build_observation_id="p4-build-observation",

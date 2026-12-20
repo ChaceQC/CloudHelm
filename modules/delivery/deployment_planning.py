@@ -10,7 +10,7 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
-from modules.delivery.target_facts import fresh_target
+from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from packages.contracts.p0.permit_contracts import PlanStep, STEP_LIMITS
 from packages.contracts.p1.delivery_records import DeploymentPlan
 from packages.contracts.p1.migration_chain import REFERENCE_HEAD
@@ -169,6 +169,8 @@ def create_plan(context, binding_id, request):
     row, binding = lock_binding(connection, context.project_id, binding_id)
     if config.binding_id != binding_id or config.parameter_contract_digest != parameter_contract_digest(release.value.runtime):
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
+    if request.recovery_of and target_reconciliation_pending(connection, binding.installation_id):
+        raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observed, now = fresh_target(connection, binding)
     applied_migrations = deployment_baseline(connection, context.project_id, row, observed, request.recovery_of,
         release.value, config)
@@ -214,11 +216,20 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
     if row["active_operation_id"] != recovery_of or row["environment_revision"] != observed.state.environment_revision:
         raise TaskBoundaryError("replan_required")
     original_id = connection.scalar(select(environment_revisions.c.plan_id).where(
-        environment_revisions.c.operation_id == recovery_of, environment_revisions.c.binding_id == row["binding_id"]))
-    original = read_object(connection, project_id, "plan", original_id).value
+        environment_revisions.c.operation_id == recovery_of, environment_revisions.c.binding_id == row["binding_id"],
+        environment_revisions.c.environment_revision == row["environment_revision"]))
+    plan = read_object(connection, project_id, "plan", original_id)
+    original = plan.value
     stopped = stop_receipt(connection, recovery_of)
-    if (not stopped or stopped.state != observed.state or stopped.executor_instance != observed.executor_instance
-            or stopped.generation != observed.generation or original.configuration != config
+    # 停止记录始终对应原计划。现场由当前登记的原进程或同一安装重新登记的新进程上报。
+    same_executor = observed.executor_instance == original.executor_instance and observed.generation == original.generation
+    replacement = observed.executor_instance != original.executor_instance and observed.generation > original.generation
+    if (not stopped or stopped.operation_id != recovery_of or stopped.plan_digest != plan.digest
+            or stopped.executor_instance != original.executor_instance or stopped.generation != original.generation
+            or stopped.control_revision != row["environment_revision"] + 1 or stopped.state != observed.state
+            or (observed.binding_id, observed.target_id, observed.installation_id) != (
+                original.binding.binding_id, original.binding.target_id, original.binding.installation_id)
+            or not (same_executor or replacement) or original.configuration != config
             or manifest.release_id not in (original.release_id, original.expected_state.release_id)):
         raise TaskBoundaryError("deployment_recovery_unconfirmed")
     results = step_results(connection, recovery_of)

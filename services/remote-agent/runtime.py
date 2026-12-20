@@ -23,6 +23,7 @@ class Agent:
         self.backend, self.registration = backend, registration
         self.backend.loopback = FrontendLoopback()
         self._pending_result_operation_id: str | None = None
+        self._unaccepted_grants: dict[tuple[str, str], set[str]] = {}
 
     def run_once(self) -> str:
         if self._pending_result_operation_id is not None:
@@ -53,7 +54,7 @@ class Agent:
             return self.confirm_stop(result)
         if result.code == "reconcile_original":
             return self.reconcile(result.deployment.operation_id, expected=result.deployment)
-        return self.advance(result.deployment)
+        return self.advance(result.deployment, result.issued_grant_ids)
 
     def observe(self, deployment):
         plan, target = deployment.plan, self.registration
@@ -64,7 +65,7 @@ class Agent:
             reconciled=not bool(state.unregistered_resources), state=state,
             available_secret_refs=self.backend.available_secret_refs(), observed_at=datetime.now(UTC))
 
-    def advance(self, deployment):
+    def advance(self, deployment, issued_grant_ids):
         self.ledger.require_open(deployment.operation_id)
         plan = deployment.plan
         if (plan.executor_instance != self.registration.executor_instance or plan.generation != self.registration.generation
@@ -79,10 +80,11 @@ class Agent:
                     result = self._original(deployment, step, existing)
                 else:
                     try:
-                        result = self._new_step(deployment, step)
+                        result = self._new_step(deployment, step, issued_grant_ids)
                     except RemoteChannelError as error:
-                        if error.code == "deployment_cancel_requested":
+                        if error.code == "deployment_cancel_requested" and not issued_grant_ids:
                             self.ledger.discard_unissued(deployment)
+                            self._unaccepted_grants.pop((deployment.operation_id, step.step_id), None)
                         raise
                 self._report_result(result)
                 if result.status != "succeeded":
@@ -90,11 +92,11 @@ class Agent:
             self.ledger.complete(deployment, result.state)
             return "succeeded"
 
-    def confirm_stop(self, request):
+    def confirm_stop(self, request, *, maintenance=False):
         deployment = request.deployment
         operation, plan = deployment.operation_id, deployment.plan
         if (request.control_revision != plan.expected_state.environment_revision + 2
-                or plan.executor_instance != self.registration.executor_instance
+                or (not maintenance and plan.executor_instance != self.registration.executor_instance)
                 or plan.generation != self.registration.generation
                 or plan.binding.installation_id != self.registration.installation_id
                 or plan.binding.target_id != self.registration.target_id):
@@ -116,6 +118,7 @@ class Agent:
             for step in plan.steps:
                 intent = self.ledger.step(operation, step.step_id)
                 if intent is None:
+                    self._unaccepted_grants.pop((operation, step.step_id), None)
                     continue
                 result = self._original(deployment, step, intent)
                 self._report_result(result)
@@ -137,13 +140,17 @@ class Agent:
             self.channel.stop(receipt)
             return "stopped"
 
-    def reconcile(self, operation_id, *, expected=None):
+    def reconcile(self, operation_id, *, expected=None, maintenance=False):
         row = self.ledger.db.execute("SELECT payload FROM operations WHERE id=?", (operation_id,)).fetchone()
         if row is None:
             raise RemoteError("remote_original_operation_missing")
         deployment = RemotePlan.model_validate_json(row[0])
         if expected is not None and deployment != expected:
             raise RemoteError("remote_original_operation_binding_invalid")
+        if maintenance:
+            request = self.channel.stop_request(operation_id, deployment.plan_digest)
+            if request is not None:
+                return self.confirm_stop(request, maintenance=True)
         with self.ledger.locked(deployment.plan.binding.binding_id):
             self.ledger.require_open(operation_id)
             current = self.ledger.db.execute("SELECT * FROM operations WHERE id=?", (operation_id,)).fetchone()
@@ -206,28 +213,40 @@ class Agent:
         self.ledger.finish(result)
         return result
 
-    def _new_step(self, deployment, step):
+    def _new_step(self, deployment, step, issued_grant_ids):
         self.ledger.close_unstarted(deployment.operation_id, step.step_id)
         observation = self.observe(deployment)
         self.channel.observe(observation)
         mapping = self.clock.sample(self.channel, self.registration.executor_instance, self.registration.generation)
-        closed = tuple(row[0] for row in self.ledger.db.execute(
+        # 只关闭本进程请求过、Hub 确认已签发且尚未接受的许可。已写入启动意图的步骤不会进入此处。
+        key = (deployment.operation_id, step.step_id)
+        unaccepted = self._unaccepted_grants.setdefault(key, set())
+        unaccepted.intersection_update(issued_grant_ids)
+        closed = unaccepted.union(row[0] for row in self.ledger.db.execute(
             "SELECT id FROM grants WHERE operation=? AND step=? AND closed=1",
-            (deployment.operation_id, step.step_id)))
+            key))
         request = RemotePermitRequest(operation_id=deployment.operation_id, plan_digest=deployment.plan_digest,
             step_id=step.step_id, mapping=mapping, actual_state_digest=delivery_digest(observation.state),
-            predecessor_results_digest=delivery_digest(self.ledger.results(deployment.operation_id)), closed_unstarted_grants=closed)
+            predecessor_results_digest=delivery_digest(self.ledger.results(deployment.operation_id)),
+            closed_unstarted_grants=tuple(sorted(closed)))
+        # Hub 按请求摘要生成许可 ID。即使旧响应迟到，也只接受当前请求对应的许可。
+        expected_id = "grant-" + delivery_digest(request)[7:]
+        unaccepted.add(expected_id)
         permission = self.channel.permit(request)
         grant = permission.grant
+        if grant.grant_id != expected_id:
+            raise RemoteError("remote_grant_binding_invalid")
         self._check_binding(deployment, step, grant, request)
         # The sample may predate issuance; a fresh sample moves the full lower bound beyond it.
         mapping = self.clock.sample(self.channel, self.registration.executor_instance, self.registration.generation)
         gate = self._gate(grant, mapping)
         acceptance = accept_grant(grant, mapping, gate)
         self.ledger.accept(deployment.operation_id, step.step_id, acceptance)
+        unaccepted.remove(expected_id)
         self.backend.check_current(deployment)
         check_start(acceptance, mapping, self._gate(grant, mapping))
         self.ledger.intent(deployment.operation_id, step.step_id, step.input_digest, grant.grant_id)
+        del self._unaccepted_grants[key]
         intent = self.ledger.step(deployment.operation_id, step.step_id)
         try:
             # Report the executor's durable start, not merely receipt of a permit.

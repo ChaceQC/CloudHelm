@@ -5,7 +5,7 @@ from datetime import timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import assert_schema_ready, require_maintenance_role
@@ -14,6 +14,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.emergency_store import maintenance_pending
 from modules.delivery.release_recipe import delivery_digest
+from modules.sync.tables import event_log
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p1.delivery_records import TargetObservation, TargetRegistration
 from packages.contracts.p1.remote_bootstrap import RemoteReconcileExecutorResult
@@ -139,15 +140,30 @@ def replay_target_executor_reconciliation(connection, project_id, target_id, sel
         raise TaskBoundaryError("target_executor_replacement_mismatch")
     if state.pending is not None and state.pending.selection != selection:
         raise TaskBoundaryError("target_executor_reconciliation_request_conflict")
-    _require_idle_bindings(connection, selection.installation_id)
+    return stopped_binding_operations(connection, selection.installation_id)
 
 
-def _require_idle_bindings(connection, installation_id):
+def binding_stop_confirmed():
+    # 只有 Hub 核对原凭据、许可和结果后才写入停止事件。取消申请本身不能用于换进程。
+    bindings, events = environment_bindings.c, event_log.c
+    return select(events.event_id).where(
+        events.event_id == "deployment-stop-" + bindings.active_operation_id,
+        events.project_id == bindings.project_id, events.event_type == "deployment.stopped",
+        events.aggregate_version == bindings.environment_revision + 1,
+    ).exists()
+
+
+def stopped_binding_operations(connection, installation_id) -> tuple[str, ...]:
     bindings = environment_bindings.c
-    active = select(bindings.binding_id).where(bindings.value_json["installation_id"].astext == installation_id,
-        bindings.active_operation_id.is_not(None))
-    if connection.scalar(select(active.exists())):
-        raise TaskBoundaryError("target_executor_replacement_active_operation_pending")
+    active = select(bindings.active_operation_id, binding_stop_confirmed()).where(
+        bindings.value_json["installation_id"].astext == installation_id,
+        bindings.active_operation_id.is_not(None)).order_by(bindings.active_operation_id)
+    stopped = []
+    for operation, confirmed in connection.execute(active):
+        if not confirmed:
+            raise TaskBoundaryError("target_executor_replacement_active_operation_pending")
+        stopped.append(operation)
+    return tuple(stopped)
 
 
 def begin_target_executor_reconciliation(connection, project_id, target_id, selection):
@@ -160,11 +176,11 @@ def begin_target_executor_reconciliation(connection, project_id, target_id, sele
         return result
     if current.generation != selection.generation:
         raise TaskBoundaryError("target_executor_replacement_mismatch")
-    _require_idle_bindings(connection, current.installation_id)
+    stopped = stopped_binding_operations(connection, current.installation_id)
     if state.pending is not None:
         if state.pending.selection != selection:
             raise TaskBoundaryError("target_executor_reconciliation_request_conflict")
-        return state.pending
+        return state.pending, stopped
     if target_reconciliation_pending(connection, current.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     if current.generation == 9007199254740991:
@@ -174,7 +190,7 @@ def begin_target_executor_reconciliation(connection, project_id, target_id, sele
     pending = state.model_copy(update={"pending": intent})
     connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
         delivery_targets.c.target_id == target_id).values(executor_reconciliation=pending.model_dump(mode="json")))
-    return intent
+    return intent, stopped
 
 
 def complete_target_executor_reconciliation(connection, project_id, target_id, intent, observed):
@@ -285,10 +301,25 @@ def _match_target(value, target):
         raise TaskBoundaryError("target_observation_binding_mismatch")
 
 
-def latest_observation(connection, binding):
-    row = connection.execute(select(target_observations).where(
-        target_observations.c.binding_id == binding.binding_id,
-    ).order_by(target_observations.c.observed_at.desc(), target_observations.c.observation_id.desc()).limit(1)).mappings().first()
+def current_executor_observation(project_id):
+    target, observed = delivery_targets.c, target_observations.c.value_json
+    return and_(
+        target.project_id == project_id,
+        target.target_id == observed["target_id"].astext,
+        target.installation_id == observed["installation_id"].astext,
+        target.registration_json["executor_instance"].astext == observed["executor_instance"].astext,
+        target.registration_json["generation"].astext == observed["generation"].astext,
+    )
+
+
+def latest_observation(connection, binding, *, current_only=False):
+    observations = target_observations.c
+    query = select(target_observations).where(observations.binding_id == binding.binding_id)
+    if current_only:
+        query = query.join(delivery_targets, current_executor_observation(binding.project_id)).where(
+            delivery_targets.c.executor_reconciliation["pending"].astext.is_(None))
+    row = connection.execute(query.order_by(
+        observations.observed_at.desc(), observations.observation_id.desc()).limit(1)).mappings().first()
     if row is None:
         return None
     value = TargetObservation.model_validate(row["value_json"])

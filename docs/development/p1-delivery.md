@@ -39,14 +39,17 @@
 | `GET /environment-configurations/{config_id}` | 查单条配置版本 |
 | `POST /environments/{binding_id}/deployment-plans` | 绑定 Release、配置与目标起始状态，建只读部署计划 |
 | `GET /deployment-plans/{plan_id}` | 查完整计划、批准记录、Operation 和等待状态 |
+| `GET /deployment-operations/{operation_id}` | 按原操作 ID 查每个步骤的结果、停止进度、最近现场和可选恢复版本 |
+| `GET /deployment-plans/{plan_id}/readiness` | 批准前检查归档、目标机与资源，需 `deployment.approve` 权限 |
 | `POST /deployment-plans/{plan_id}/approvals` | 由审批人核对 `plan_digest` 和有效期后批准计划 |
-| `POST /deployment-plans/{plan_id}/preflight` | 重新拉当前状态做启动前检查（不缓存旧结果） |
-| `POST /deployment-plans/{plan_id}/closeout` | 由审批人核对原计划和执行器清理回执，写入唯一解锁记录（不标为部署成功） |
+| `POST /deployment-plans/{plan_id}/preflight` | 批准后按 `plan_digest` 重新检查启动条件，需 `deployment.approve` 权限 |
+| `POST /deployment-operations/{operation_id}/cancel` | 需要 `deployment.approve` 权限，提交原 `plan_digest` 和 `expected_control_revision`。收到 202 后按原操作 ID 查询停止进度 |
+| `POST /deployment-plans/{plan_id}/closeout` | 核对原计划和执行器清理记录，确认保留原状态并解除占用 |
 | `GET /releases/{release_id}` | 查完整的只读 Release Manifest |
 
-建 Release、环境、配置和计划需 `project.manage`，查询需 `resource.read`。批准部署必须由当前会话中有 `deployment.approve` 权限的用户提交（项目所有者可自批，也可单授 `deployment_approver` 角色，`developer`/`reviewer` 和 Agent 都没有此权限）。
+建 Release、环境、配置和计划需 `project.manage`，查看交付记录需 `resource.read`。批准部署必须由当前会话中有 `deployment.approve` 权限的用户提交（项目所有者可自批，也可单授 `deployment_approver` 角色，`developer`/`reviewer` 和 Agent 都没有此权限）。
 
-首次安装在进入服务运行前中断时，维护人员可先按 [Remote Agent 清理入口](p1-remote-agent.md#21-首次安装运行前按原操作-id-收尾) 在节点端永久作废原操作并上传回执。计划变为 `closeout_pending` 后，有 `deployment.approve` 权限的用户向 `/deployment-plans/{plan_id}/closeout` 提交 `Idempotency-Key` 和两个真实摘要：
+首装或升级在迁移前中断时，维护人员可先按 [Remote Agent 清理入口](p1-remote-agent.md#21-核对迁移前中断的首装和升级)在节点端永久作废原操作并上传清理记录。计划变为 `closeout_pending` 后，有 `deployment.approve` 权限的用户向 `/deployment-plans/{plan_id}/closeout` 提交 `Idempotency-Key`、计划摘要和清理记录摘要。
 
 ```json
 {
@@ -55,7 +58,7 @@
 }
 ```
 
-成功后返回 `closed / deployment_closed_retained`，解除环境绑定锁、保留磁盘配额，原 `unknown` 步骤保持不变。同 `Idempotency-Key` 重发返回上次结果；新键提交返回同一记录不重复发事件。已进入运行阶段的操作不能走此入口；要重新部署须按最新状态重编重批新计划。
+成功后返回 `closed / deployment_closed_retained`，解除环境绑定锁、保留磁盘配额，原 `unknown` 步骤保持不变。升级中断时保留原 Release 与配置。同一 `Idempotency-Key` 重发返回上次结果，新键提交返回同一记录。已执行迁移或更新服务时，按[部署故障处理](p4-recovery.md)核对原操作。申请恢复时在创建计划的请求中传入 `recovery_of`，使用当前观测和可选的恢复版本，重新预检和审批。
 
 环境配置的 `configuration` 使用 `ComposeEnvironmentConfig`：
 

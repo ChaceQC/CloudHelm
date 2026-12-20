@@ -10,6 +10,7 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.p1.cancel_contracts import RemoteStopQuery
 from packages.contracts.p1.emergency_contracts import EmergencyDecision
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
 from packages.contracts.p1.remote_delivery import (
@@ -195,6 +196,16 @@ class Channel:
     def closeout(self, receipt):
         return self.post("closeouts", receipt,
             expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+
+    def stop_request(self, operation_id, plan_digest):
+        query = RemoteStopQuery(operation_id=operation_id, plan_digest=plan_digest)
+        result = self.post("stop-requests", query, RemotePollResult)
+        if result.status == "idle" and result.code == "no_pending_plan" and result.deployment is None:
+            return None
+        if (result.status != "ready" or result.code != "stop_requested" or result.deployment is None
+                or result.deployment.operation_id != operation_id or result.deployment.plan_digest != plan_digest):
+            raise RemoteChannelError("remote_response_invalid")
+        return result
 
     def stop(self, receipt):
         return self.post("stops", receipt, expected_receipt={"digest": delivery_digest(receipt), "status": "received"})

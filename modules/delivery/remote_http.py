@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr
 
 from modules.collaboration.errors import TaskBoundaryError
-from packages.contracts.p1.cancel_contracts import RemoteStopReceipt
+from packages.contracts.p1.cancel_contracts import RemoteStopQuery, RemoteStopReceipt
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
 from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReceipt, EmergencyReport
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
@@ -121,6 +121,10 @@ def create_app(application=None):
     @app.post("/remote/v1/results")
     def result(body: RemoteStepResult, authorization: str | None = Header(default=None)):
         return app.state.remote.report(token(authorization), body)
+
+    @app.post("/remote/v1/stop-requests", response_model=RemotePollResult)
+    def stop_request(body: RemoteStopQuery, authorization: str | None = Header(default=None)):
+        return app.state.remote.stop_request(token(authorization), body)
 
     @app.post("/remote/v1/stops", response_model=dict[str, str])
     def stop(body: RemoteStopReceipt, authorization: str | None = Header(default=None)):

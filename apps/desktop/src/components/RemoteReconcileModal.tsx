@@ -105,7 +105,7 @@ export function RemoteReconcileModal({
   };
 
   const disabledReason = hub.whyCannot("project.manage")
-    ?? (target.active_operation_count > 0 ? "存在未结束的部署操作，请先核对或收尾后再重新登记节点" : undefined)
+    ?? (target.active_operation_count > 0 ? "请先核对原部署，等待节点确认停止后再重新登记" : undefined)
     ?? (!host.trim() || !username.trim() || !hasAuth ? "请填写 SSH 主机、用户名与认证凭据" : undefined)
     ?? (!probe ? "请先探测远端主机 SSH 指纹" : undefined)
     ?? (!confirmed ? "请勾选确认 SSH 主机指纹" : undefined);
@@ -135,7 +135,7 @@ export function RemoteReconcileModal({
           {result ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <Callout tone="success" title="远端执行器已重新登记">
-                旧版本执行器已失效，Remote Agent 下次轮询即可使用新版本上报环境状态并承接部署。
+                请等待新执行器上报环境状态。若有已停止的部署仍占用环境，请回到「部署批准」核对原计划，按实际情况清理归档或申请恢复。
               </Callout>
               <KeyValueGrid
                 items={[

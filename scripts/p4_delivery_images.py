@@ -75,7 +75,7 @@ def _variant(store, directory, base, files):
     return artifact
 
 
-def prepare(docker, store, directory):
+def initial_images(docker, store, directory):
     original = {}
     for role, (tag, digest) in SOURCES.items():
         descriptor = json.loads(docker.command("image", "inspect", "--platform=linux/amd64", tag,
@@ -88,6 +88,11 @@ def prepare(docker, store, directory):
         original[role] = build_artifact_record(role, store.publish(target))
         source.unlink()
         target.unlink()
+    return original
+
+
+def prepare(docker, store, directory):
+    original = initial_images(docker, store, directory)
 
     models = Path("examples/standalone-project/backend/app/models.py").read_bytes()
     models = models.replace(b'"updated_at"),)', b'"updated_at"), Index("ix_notes_title", "title", "id"))')

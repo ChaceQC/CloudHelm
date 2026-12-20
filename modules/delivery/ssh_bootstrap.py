@@ -363,8 +363,10 @@ _RECONCILE_ERRORS = {
 }
 
 
-def _run_reconcile_script(session, sudo_password, slug, target_id, selection, apply_generation=None):
+def _run_reconcile_script(session, sudo_password, slug, target_id, selection, stopped_operation_ids,
+                          apply_generation=None):
     payload = {"slug": slug, "target_id": target_id,
+               "stopped_operation_ids": stopped_operation_ids,
                "selection": selection.model_dump(mode="json"), "apply_generation": apply_generation}
     encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
     source = Path(__file__).with_name("ssh_executor_switch.py").read_text(encoding="utf-8")
@@ -574,8 +576,9 @@ class RemoteBootstrapApplication:
             restart_service_if_stopped=request.restart_service_if_stopped)
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "project.manage")
-            if result := replay_target_executor_reconciliation(uow.connection, project_id, target_id, selection):
-                return result
+            stopped = replay_target_executor_reconciliation(uow.connection, project_id, target_id, selection)
+            if isinstance(stopped, RemoteReconcileExecutorResult):
+                return stopped
 
         host_info = probe_host_key(request.host.strip(), request.port)
         if host_info.sha256_fingerprint != request.expected_host_key_sha256:
@@ -587,14 +590,15 @@ class RemoteBootstrapApplication:
             auth_mode=request.auth_mode, known_hosts_line=host_info.known_hosts_line,
             private_key=request.private_key, passphrase=request.passphrase, password=request.password,
         ) as session:
-            _run_reconcile_script(session, request.sudo_password, slug, target_id, selection)
+            _run_reconcile_script(session, request.sudo_password, slug, target_id, selection, stopped)
             with UnitOfWork(self.engine) as uow:
                 delivery_context(uow, actor, project_id, "project.manage")
-                intent = begin_target_executor_reconciliation(uow.connection, project_id, target_id, selection)
-                if isinstance(intent, RemoteReconcileExecutorResult):
-                    return intent
-            observed = _run_reconcile_script(session, request.sudo_password, slug, target_id, selection,
-                                             intent.next_generation)
+                started = begin_target_executor_reconciliation(uow.connection, project_id, target_id, selection)
+                if isinstance(started, RemoteReconcileExecutorResult):
+                    return started
+                intent, stopped = started
+            observed = _run_reconcile_script(session, request.sudo_password, slug, target_id, selection, stopped,
+                                             apply_generation=intent.next_generation)
 
         with UnitOfWork(self.engine) as uow:
             delivery_context(uow, actor, project_id, "project.manage")

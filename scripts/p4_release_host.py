@@ -1,0 +1,269 @@
+"""在 WSL 临时项目中受托审查并合入便签 0003，核验归档后创建 Release。"""
+
+import argparse
+import logging
+import multiprocessing
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from importlib import import_module
+from pathlib import Path
+
+
+def runner(name):
+    return import_module("services.dev-runner." + name)
+
+
+def failure(error):
+    code = getattr(error, "code", None) or getattr(error, "category", None)
+    if not code and (isinstance(error, (ValueError, AssertionError))
+                     or type(error).__name__ == "DevelopmentStorageError"):
+        code = str(error)
+    print("失败", type(error).__name__, code if re.fullmatch(r"[a-z0-9_]{1,100}", str(code)) else "")
+    for frame in traceback.extract_tb(error.__traceback__)[-12:]:
+        print(Path(frame.filename).name, frame.lineno, frame.name)
+
+
+def registration(install, ref, backing):
+    from packages.contracts.p0.resource_contracts import HostResourcePool, ResourceVector, vector_sum
+    from packages.contracts.p1.resource_protocol import (
+        DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
+    )
+    dev = runner("resource_development")
+    budget = vector_sum((ResourceVector(disk_bytes=backing), dev.ENVELOPE))
+    mem = next(line for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
+               if line.startswith("MemAvailable:"))
+    remaining = shutil.disk_usage("/mnt/c").free
+    threads = int(Path("/proc/sys/kernel/threads-max").read_text(encoding="utf-8"))
+    threads -= int(Path("/proc/loadavg").read_text(encoding="utf-8").split()[3].split("/")[1])
+    measured = ResourceVector(memory_mib=int(mem.split()[1]) // 1024 - 128,
+        cpu_millicores=len(os.sched_getaffinity(0)) * 1000, pids=threads,
+        disk_bytes=min(remaining, shutil.disk_usage(Path.cwd()).free) - 1024**3, heavy_slots=1)
+    assert all(getattr(measured, key) >= getattr(budget, key) for key in ResourceVector.model_fields)
+    identity = dict(host_resource_pool_id="p4-local-pool", physical_host_id=runner("resource_ledger").observed_host_id())
+    binding = dict(hub_incarnation=install, resource_generation=1)
+    evidence = "p4-local-measurement"
+    pool = PoolRegistration(**binding, pool=HostResourcePool(**identity, capacity_revision=1,
+        executor_instance_ids=["p4-storage", "p4-builder"], configured_budget=budget,
+        measured_allocatable_capacity=measured, unknown_occupancy_upper_bound=ResourceVector(),
+        host_identity_evidence_ref=evidence, capacity_evidence_ref=evidence, group_limits_evidence_ref=evidence))
+    common = dict(**identity, **binding, protocol_revision="p1-resources-r2", cpu_period_us=100000,
+                  capability_evidence_ref=evidence, storage=ref)
+    storage = RunnerRegistration(**common, executor_instance_id="p4-storage", backend=STORAGE_BACKEND,
+        maximum=ResourceVector(disk_bytes=backing), recipe_digest=runner("resource_storage").storage_recipe(ref))
+    builder = RunnerRegistration(**common, executor_instance_id="p4-builder", backend=DEVELOPMENT_BACKEND,
+        maximum=dev.ENVELOPE, recipe_digest=dev.development_recipe(ref, "p4-volume"),
+        storage_owner_reservation_id="p4-volume")
+    host = runner("resource_host").HostConfiguration(registrations=[
+        dict(pool=pool, runner=storage), dict(pool=pool, runner=builder)])
+    engineering = runner("engineering_registry").EngineeringRegistration(
+        schema_revision="p1-engineering-registration-r2", storage=ref, resource_runner_id="p4-builder",
+        storage_runner_id="p4-storage", storage_owner_reservation_id="p4-volume")
+    return host, engineering
+
+
+def serve(host, settings):
+    os.setpgrp()
+    from database.connection import create_engine_from_settings
+    from modules.execution.application import ResourceApplication
+    control = create_engine_from_settings(settings, purpose="control")
+    try:
+        runner("resource_host").serve(host, ResourceApplication(control, control))
+    except KeyboardInterrupt:
+        pass
+    except BaseException as error:
+        failure(error)
+        sys.exit(1)
+    finally:
+        control.dispose()
+
+
+def seed_images(endpoint):
+    """仅复制已锁定的公开构建依赖，专用 Docker 内再次核对身份。"""
+    from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
+    tool = runner("toolchain")
+    refs = (runner("offline_images").SOURCE_REFERENCE, POSTGRES_REFERENCE,
+            tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST)
+    source = ("docker.io/library/python:3.12.13-slim-bookworm", "docker.io/library/postgres:16.13",
+              "docker.io/moby/buildkit@" + tool.TOOLCHAIN_DIGEST)
+    dest = ["ctr", "-a", str(endpoint.parent / "containerd.sock"), "-n", "cloudhelm-development"]
+    with subprocess.Popen(["ctr", "-n", "moby", "images", "export", "-", *source],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as output:
+        result = subprocess.run([*dest, "images", "import", "--no-unpack", "--digests", "-"],
+            stdin=output.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        output.stdout.close()
+        assert output.wait() == result.returncode == 0, "seed_import_failed"
+    for ref in refs:
+        observed = subprocess.run(["docker", "--host", "unix://" + str(endpoint),
+            "image", "inspect", "--format", "{{.Id}}", ref], capture_output=True, encoding="utf-8")
+        print("专用构建环境", ref.split("@")[0], observed.stdout.strip()[:19])
+        assert observed.stdout.strip() == ref.partition("@")[2], "seed_image_missing"
+
+
+def check(connection, directory, account, integrate):
+    os.setpgrp()
+    os.initgroups(account.pw_name, account.pw_gid)
+    os.setgid(account.pw_gid)
+    os.setuid(account.pw_uid)
+    os.environ.update(HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name)
+    from scripts.p1.database_fixture import database_fixture
+    try:
+        for name in ("engineering-seeds", "python-dependency-seeds"):
+            shutil.copytree(Path.home() / ".local/state/cloudhelm" / name, directory / name)
+        with database_fixture(port=55521) as db:
+            connection.send(db)
+            engineering = connection.recv()
+            if engineering == "host_stopped":
+                return
+            try:
+                from scripts.p4_release import execute
+                execute(db, engineering, connection, integrate=integrate)
+            finally:
+                connection.send("finished")
+                assert connection.recv() == "host_stopped"
+    except BaseException as error:
+        failure(error)
+        sys.exit(1)
+
+
+def stop_resources(db, host):
+    from sqlalchemy import select
+    from database.connection import create_engine_from_settings
+    from database.uow import UnitOfWork
+    from modules.execution.application import ResourceApplication
+    from modules.execution.dispatch import ResourceDispatcher
+    from modules.execution.tables import resource_reservations
+    worker = create_engine_from_settings(db.settings("worker"), purpose="control")
+    try:
+        app = ResourceApplication(worker, worker)
+        for entry in reversed(host.registrations):
+            dispatcher = ResourceDispatcher(app, runner("resource_channel").ResourceChannel(entry.runner))
+            with UnitOfWork(worker) as uow:
+                ids = list(uow.connection.scalars(select(resource_reservations.c.reservation_id).where(
+                    resource_reservations.c.executor_instance_id == entry.runner.executor_instance_id)))
+            for identity in ids:
+                allocation = dispatcher.stop(identity)
+                print("执行资源", identity, allocation.state)
+                assert allocation.state == ("releasing" if identity == "p4-volume" else "released")
+    finally:
+        worker.dispose()
+
+
+def wait_for_release(process, parent, engineering):
+    # 让普通用户进程先退出演练，保留资源服务和数据库来核对原操作。
+    def interrupt(signum, frame):
+        os.kill(process.pid, signal.SIGINT)
+
+    parent.send(engineering)
+    original = signal.signal(signal.SIGINT, interrupt)
+    terminate = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        event = parent.recv()
+        if event[0] == "warm":
+            try:
+                seed_images(Path(event[1]))
+            except Exception as error:
+                failure(error)
+                parent.send("failed")
+            else:
+                parent.send("loaded")
+            event = parent.recv()
+        assert event == "finished"
+    finally:
+        signal.signal(signal.SIGINT, original)
+        signal.signal(signal.SIGTERM, terminate)
+
+
+def run(directory, account, integrate):
+    from database.connection import create_engine_from_settings
+    from database.uow import UnitOfWork
+    from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
+    from packages.contracts.p1.development_storage import DevelopmentStorageRef
+    maintenance = runner("development_storage_maintenance")
+    backing = 9 * 1024**3
+    context = multiprocessing.get_context("fork")
+    parent, child = context.Pipe()
+    process = context.Process(target=check, args=(child, directory, account, integrate))
+    process.start()
+    child.close()
+    service = disk = None
+    in_use = False
+    try:
+        db = parent.recv()
+        disk = maintenance.create_instance(backing, managed_docker=True)
+        ref = DevelopmentStorageRef.model_validate(disk["references"]["workspace"])
+        print("专用构建盘", ref.storage_id)
+        host, engineering = registration(db.baseline.installation_id, ref, backing)
+        runner("resource_host").initialize(host)
+        admin = create_engine_from_settings(db.settings("migrator"), purpose="maintenance")
+        with UnitOfWork(admin) as uow:
+            for entry in host.registrations:
+                register_pool_in_uow(uow, entry.pool)
+                register_runner_in_uow(uow, entry.runner)
+        admin.dispose()
+        service = context.Process(target=serve, args=(host, db.settings("worker")))
+        service.start()
+        for _ in range(200):
+            if (directory / "host.sock").is_socket():
+                break
+            assert service.is_alive(), "host_start_failed"
+            time.sleep(.1)
+        else:
+            raise AssertionError("host_timeout")
+        in_use = True
+        wait_for_release(process, parent, engineering)
+        stop_resources(db, host)
+        in_use = False
+    finally:
+        if service and service.is_alive():
+            os.kill(service.pid, signal.SIGINT)
+            service.join(30)
+            assert not service.is_alive()
+        if process.is_alive():
+            parent.send("host_stopped")
+        process.join(60)
+        print("测试进程退出", process.exitcode)
+        assert process.exitcode is not None
+        # 未核对完资源时保留账本和构建盘，便于按原操作检查。
+        if not in_use:
+            if disk:
+                cleanup = maintenance.change_fixture(disk["storage_id"], "remove")
+                print("构建盘已卸载并移除", cleanup["loop_detached"], cleanup["backing_file_deleted"],
+                      "可用空间增加", cleanup["host_free_byte_increase"])
+            assert not any((directory / "development-storage").glob("dev-storage-*"))
+            assert not any((directory / "p1-fixtures").glob("instance-*"))
+            shutil.rmtree(directory)
+    return process.exitcode
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--integrate", action="store_true", help="在清理前继续本机升级和故障恢复演练")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("本机演练必须启用断言")
+    assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")
+    account = pwd.getpwnam("cloudhelm")
+    assert not any(Path("/run").glob("cloudhelm-*.sock"))
+    directory = Path(tempfile.mkdtemp(prefix="p4-release-", dir=account.pw_dir))
+    os.chown(directory, account.pw_uid, account.pw_gid)
+    os.environ.update(CLOUDHELM_STATE_ROOT=str(directory), CLOUDHELM_RESOURCE_CONTROL_SOCKET=str(directory / "host.sock"),
+                      CLOUDHELM_RUNTIME_UID=str(account.pw_uid), CLOUDHELM_RUNTIME_GID=str(account.pw_gid))
+    print("临时目录", directory)
+    return run(directory, account, args.integrate)
+
+
+if __name__ == "__main__":
+    logging.disable(logging.CRITICAL)
+    try:
+        sys.exit(main())
+    except Exception as error:
+        failure(error)
+        sys.exit(1)

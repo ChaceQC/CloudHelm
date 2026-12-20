@@ -1,7 +1,7 @@
-# 支持矩阵 r24
+# 支持矩阵 r25
 
-> 修订日期：2026-12-18（Asia/Shanghai）
-> 本次更新记录[文案和迁移题的队首构建与验收](research/p09-platform.md)。桌面端与 Hub 配对 `p1-hub-api-r17`。独立 Runner、正式预览和远程部署仍按原范围验证。
+> 修订日期：2026-12-20（Asia/Shanghai）
+> 本次更新记录 [P4 本机故障与恢复](p4/README.md)。桌面端与 Hub 配对 `p1-hub-api-r17`。本机演练、独立目标机和独立人工验收分开记录。
 > 历史原始 JSON 已于 2026-10-24 移除，需要追溯可看提交 `b20a5e3`。
 
 相关记录：[P1.2 记录](p1/p1-2.md)、[P1.1 记录](p1/p1-1.md)、[示例项目规格](../implementation/reference-chain.md)、[A01](p0/A01.md)、[A02](p0/A02.md)、[P0 拓扑快照](p0/topology-s2413-r2.md)、[s2413 决定](../decisions/p0/s2413-development-envelope.md)、[示例适用决定](../decisions/p0/reference-applicability.md)和[P0 出口评审](p0/exit-review.md)。每条验证结论只对应当时测过的版本、输入和环境。
@@ -12,6 +12,11 @@
 
 | 能力 | 已验证范围与依据 | 还没覆盖的部分与限制 |
 |---|---|---|
+| P4 便签发布和升级 | [正式验收 53 项通过](p4/release.md)。在本机通过 HTTPS 传递归档和许可，正常升级、迁移响应丢失、前端创建失败及恢复后读写均有容器实测 | `0002` 首装用演练发布资料，`0003` 经过正式构建、验收、受托审查和发布。未完成独立目标机交付 |
+| P4 清理、停止与恢复 | [归档清理](p4/archive.md)覆盖首装和已有服务。[许可检查](p4/permits.md)覆盖取消、撤权、响应丢失、时间边界和重复上报。见[恢复操作](../development/p4-recovery.md) | 许可专项模拟容器和时钟读数。另在本机容器中验证迁移期间撤权。结果不明时仍保留环境占用 |
+| P4 执行器与数据恢复 | [Runner 接管](p4/runner.md)核对进程和保留磁盘。[分级还原](../development/p4-backup.md)与[旧备份比对](p4/restore-compare.md)覆盖隔离还原、状态冲突及拒绝出队 | 本机隔离样本。未测生产流量切换、整机重启或异地取回 |
+| P4 工作流和会话 | [同版重启](p4/switch.md)、[会话中断](p4/sessions.md)、[并行构建等待](p4/parallel-resume.md)和[合入后核对](p4/git-recovery.md)分别验证等待、恢复与去重 | 旧工作流标记、构建探针及部分任务资料由脚本准备。未迁移历史工作流 |
+| P4 桌面操作和权限 | [Windows 原生窗口](p4/desktop.md)核对部分更新、停止、恢复、交还、备份展示和 Runner 资源。临时 PostgreSQL 单独验证查询和拒绝审计 | 窗口使用模拟 Hub。尚未用原生窗口完成独立主机上的整场演练 |
 | P3 便签分工和并行开发 | [P01](p3/README.md)、[P02](p3/p02.md)、[P03](p3/p03.md) 已验证协调建议、独立工作区、真实并发模型请求、文件权限和共用预算 | 模型费用按登记单价计算，另有两次失败待核。没有测两套完整构建并发 |
 | P3 会话等待和改需求 | [P04](p3/p04.md) 和 [P05](p3/p05.md) 已验证收信、暂停、重启恢复、保留工作区、增减人员和不受影响的开发项继续运行 | P04、P05 分项验证。原生端中途变更另见 P08 |
 | P3 组合和正式验收 | [P06](p3/p06.md) 两轮页面联调通过。[P07](p3/p07.md) 正式报告 52 项通过，单独演练了只退回前端再重新验收 | 页面验收使用 Windows Edge。Tauri 操作另见 P08 |
@@ -60,7 +65,7 @@ P1.4-02 曾按授权连接独立 Debian 13.7（Linux 6.12.107，6 核、约 15.5
 | Windows / Linux Desktop | Windows 工程到 `0.30.0`，已接通 Task、快照/SSE 去重、本地命令日志、单 Agent 实时流、候选构建验收、发布验证和远端交付/人测面板（配对 `p1-hub-api-r17`），见[客户端说明](../development/p1-desktop.md) | 正式客户端预览入口关闭；生产级 TLS、断网/换号、安装包升级和人工验收未全覆盖；Linux WebKitGTK 未测 |
 | P1.5-02 恢复与控制 | 源码 `0.8.1`、工作流 `0.7.0`、迁移 `0009_p1_5_sync`；已测单 worker SIGKILL、提交后缺检查点、原响应重发、队列/连接池饱和时的控制响应，见 [P1.5-02](p1/p1-5-02.md) | 初始路径不含 AgentRun 和外部 Operation；Runner 故障用模拟输入构造 |
 | 预览 DNS / TLS 与撤销 | [10 月 30 日](p2/p2-4-02-followup.md)测了端口隔离、TLS 断连、Windows 独立窗口和管理 POST/Strict Cookie；[11 月 1 日](p2/p2-4-02-closeout.md)登记本机 1 个预览槽；[E06c](p2/p2-4-02-e06c.md)完成计时接线（2026-12-14 改用 `CLOCK_BOOTTIME` 移除外部时钟证明）；[E07d](p2/p2-4-02-e07d.md#有权审查与合入)完成独立 HTTP 验收与合入 | 本机 WSL/Windows 缺少独立域名和正式 TLS，正式客户端预览保持关闭；[R05b](p2/p2-r05b.md#阶段出口核对)确认 E07e 六组正式预览验收与 E04b 资源收尾未跑 |
-| 普通部署与预览单调计时 | 普通部署许可（[D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](../design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均改用 Linux `CLOCK_BOOTTIME` 和默认误差余量，不再要求外部硬件时钟证明 | 普通部署后续步骤和故障恢复待测；跨进程重启与时钟回拨仍保持拒绝或 `pending_time_unknown` |
-| 本机应急模式 | [核心决定](../decisions/p0/core-boundaries.md) 定了 Unix socket、独立管理员认证和双向交还；当前强制 `enabled=false` | P4 专项验证前保持关闭 |
+| 普通部署与预览单调计时 | 普通部署许可（[D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](../design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）使用 Linux `CLOCK_BOOTTIME`。[本机许可检查](p4/permits.md)验证了 5 秒启动窗口、30 秒期限和时钟回拨时拒绝启动 | 未在独立机器上复现。预览撤销另行验证 |
+| 本机应急模式 | [隔离演练](p4/emergency.md)在 Hub 断开后重启后端、切回兼容前端，核对维护锁和双方交还 | 两个管理员角色共用一个 WSL 账号。生产入口保持关闭 |
 
 Compose 的完整产品规范见 D04，新增字段、构建器、迁移模式、客户端或目标机都要补对应验证记录。

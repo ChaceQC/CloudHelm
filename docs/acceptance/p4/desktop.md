@@ -59,3 +59,7 @@ HTTP 200 返回的确认编号位于 `hub_confirmation_ref.object_id`。界面�
 项目负责人申请一笔预留得到 HTTP 202，查询得到 HTTP 200。返回的唯一一笔预留与申请结果一致，状态为 `reserved`，上报序号为 0，上报状态、磁盘回收状态和剩余字节数均为空。项目外的用户查询同一任务得到 HTTP 403 和 `permission_denied`。审计表中有且只有一条该用户的拒绝记录，动作为 `resource.read`。测试没有启动 Runner 或分配实际工作盘。
 
 在 Windows 运行 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml security::tests`，路由检查 1 项通过。Tauri 允许读取任务资源，拒绝从此入口提交资源预留。原生窗口与实际数据库分开验证。
+
+## 节点重启时的提示
+
+同日在 `dev / 52ea15d` 后补充等待停止、登记新实例和核对账本的操作提示。在 Windows 运行 `npm.cmd --prefix apps/desktop run build`，TypeScript 检查与 Vite 构建通过。主包 `index-LnOlPqyd.js` 为 776.41 kB，Vite 提示超过 500 kB。此次只改提示文字，没有重新操作原生窗口。

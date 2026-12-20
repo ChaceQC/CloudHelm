@@ -16,7 +16,9 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 | `POST /remote/v1/sample` | 返回绑定 nonce、两端 ID、通道和计时纪元的在线时间样本（同 nonce 重发不刷新） |
 | `POST /remote/v1/permits` | 重查批准、权限、凭据、时间、前序和节点状态后签发步骤启动许可 |
 | `POST /remote/v1/results` | 写入步骤结果、事件和 Outbox；遇未知状态保留 active 绑定 |
-| `POST /remote/v1/closeouts` | 上报按原操作 ID 作废、停止和磁盘保留回执（支持首次安装及非首次 `environment_revision >= 1` 仅在归档阶段中断时的手动清理）；审批人确认前不解 Hub 绑定 |
+| `POST /remote/v1/stop-requests` | 维护进程用原操作 ID 和计划摘要查询已有停止请求。只能查原安装的操作，不能申请取消、领取新任务或获取新许可 |
+| `POST /remote/v1/stops` | 按原操作上报已执行步骤、关闭的许可和实际停止状态。停止后仍需按现场决定清理或恢复 |
+| `POST /remote/v1/closeouts` | 首装或升级在归档阶段中断，或已确认停止且只执行到参数检查时，上报清理结果和保留的磁盘额度。审批人确认前仍占用环境 |
 | `GET /remote/v1/artifacts/{operation}/{storage_id}` | 流式下载计划内已验归档，支持 HTTP `Range` 续传（`206`，越界 `416`），不接宿主路径参数 |
 
 执行器用独立 `chra1_` 不透明 token，不与用户 `DeviceSession` 混用。维护角色通过 `enroll_remote` 存 token 哈希和范围，明文只留在目标机私有文件。通道强制 HTTPS 和证书校验（仅 loopback 允许 HTTP 调试），禁重定向、URL 带凭据和跳证书，错误响应不回显输入或内部栈。
@@ -48,7 +50,11 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 有 `project.manage` 权限的用户可以在 Windows Desktop「远端节点」页或调 `POST /api/projects/{id}/targets/ssh-probe`、`/bootstrap-ssh` 引导新节点。Hub 会打包 `remote-agent`、核对主机 SHA-256 指纹，通过 `ssh`/`scp` 配好限额存储、systemd slice、专属 `dockerd` 和 `0600` 配置文件，支持直连 HTTPS 和 SSH 反向隧道。装完以后，日常全走 `/remote/v1`。
 
-Remote Agent 重启后，用同版 Agent 调 `POST /api/projects/{id}/targets/{target_id}/reconcile-executor` 重登记，传入 `expected_installation_id`、`expected_generation` 和核对过的主机指纹：Hub 会先拒绝有未结束操作的目标，暂停领取新步骤；远端确认旧进程已停后写入下一 `generation` 并重启，Hub 从运行中进程核实新 `(executor_instance, generation)` 后入库并恢复。如果远端已切好但 Hub 没写库，用原参数重试即可。
+Remote Agent 每次启动都会生成新的 `executor_instance`。如果启动后看到 `remote_executor_stale`，先核实原安装、账本、部署进度和维护记录。所有组件须使用同版代码。请按以下顺序处理。
+
+1. **核对原操作。** 有在途部署时，按[恢复手册](p4-recovery.md#1-核对原操作)补报已执行的步骤。若还有未执行的步骤，旧计划无法交给新进程继续启动。请审批人在「部署批准」申请取消，再用下方的 `--reconcile-operation` 命令核对停止。已有 `cancel_requested` 时直接核对。迁移前归档中断按第 2.1 节处理。
+2. **重新登记。** 有 `project.manage` 权限的用户在「远端节点」选择「重启后重新登记节点」，或调用 `POST /api/projects/{id}/targets/{target_id}/reconcile-executor`，提交 `expected_installation_id`、`expected_generation` 和已核对的主机指纹。Hub 检查仍占用环境的操作都有停止记录，SSH 维护脚本核对原账本中的停止编号、步骤结果和未用许可。出现 `remote_executor_reconcile_ledger_busy` 时保留原账本，逐项核实差异。已提交归档清理的先在 Hub 确认清理。
+3. **核对新上报。** Hub 暂停派发新步骤，目标机确认旧进程已停，写入下一 `generation` 并重启。Hub 核实运行中进程的实例和版本后完成登记。结果不明时按原参数重试。新实例上报前，原计划不会列出可恢复版本。重新登记保留已停止部署的环境占用，等现场与停止记录一致后重新审批恢复计划。
 
 手动起 `remote_http`（只用单个 `control` 连接池）：
 
@@ -70,7 +76,7 @@ uv run --locked --offline --no-sync uvicorn modules.delivery.remote_http:create_
     "target_id": "target-example", "installation_id": "installation-example",
     "executor_instance": "replaced-by-process-identity", "generation": 1,
     "docker_identity_kind": "oci_config",
-    "supported_steps": ["artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify"],
+    "supported_steps": ["artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "approved_compensation", "health_verify"],
     "capacity": {"memory_mib": 1024, "cpu_millicores": 1500, "disk_bytes": 4294967296, "pids": 256}
   },
   "resources": {
@@ -99,13 +105,17 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
   --config /etc/cloudhelm/remote.json --reconcile-operation ORIGINAL_OPERATION_ID
 ```
 
-每次起进程都会生成新的 `executor_instance`，核对完本地账本再由维护入口登记。常驻进程上报结果没收到确认时，下一轮会自动补报；进程重启后用 `--reconcile-operation` 按原 `operation_id` 补查补报（注意该命令会写本地核对记录并向 Hub 补报，不是纯只读，不会推进下一步）。
+常驻进程上报结果没收到确认时，下一轮会自动补报。进程重启后，使用原配置和原账本执行 `--reconcile-operation`。命令写入本机核对记录并向 Hub 补报，不会启动新步骤。收到原操作的停止请求时，命令会关闭未用许可、查询已开始的步骤，确认结果及资源状态后上报停止。结果不明时保留现场并继续核对。
 
 归档准备在独立 Linux 进程组里跑，受步骤总时限约束（含下载、OCI 校验、解包、格式转换、Docker 加载和写完成凭据，慢速传输不顺延）。超时杀整个进程组并留着部分下载和步骤意图；Docker daemon 结果另查。中断时可在截止前按字节偏移发 `Range` 续传（每归档最多重试 3 次），收齐后全量校验 SHA-256、OCI 和各层；与同绑定最近成功部署完全一致的本地镜像可直接复用。`Backend.query` 做只读核验，缺完成凭据、文件残缺或 daemon 查不到都保持 `unknown`，不自动重传或清理。
 
-### 2.1 首次安装运行前按原操作 ID 收尾
+### 2.1 核对迁移前中断的首装和升级
 
-源码 `0.9.0` 起提供手动清理与解锁命令（规则见 [实施说明](../implementation/p1-archive-closeout.md)），仅适用于起始修订 0、空环境、还没进入 `artifact_prepare` 之后步骤的操作。运行前原账本必须完整且已挂好原专属限额文件系统（命令不自动挂盘、不启停 daemon、不删文件）。
+按原操作 ID 核对中断的归档。若已确认停止，也可处理参数检查结束、尚未开始迁移的操作。运行前原账本必须完整，已挂好原专属限额文件系统。命令不会自动挂盘、启停守护进程或删除文件。
+
+- 首装起始修订必须为 0。核实服务、容器、卷和执行进程都不存在，专用 Docker 已停止且不会自动启动。
+- 升级时保持原服务运行。核实原安装、专属 Docker、服务镜像和配置、数据库卷与修订。只要与计划开始前的状态不符，就保留占用。
+- 迁移已开始时，先按原操作 ID 查询结果。服务部分更新时改用[恢复计划](p4-recovery.md)，不要用归档清理解除占用。
 
 先在配置 `resources` 里补上 `closeout_docker_root` 和 `closeout_daemon_unit`（要求 systemd service 的 `ExecStart` 用绝对路径调 `dockerd` 并带匹配的 `--data-root`/`--pidfile`，`Slice` 与 `cgroup_parent` 一致）。机器上如果还有无关的独立 Docker 环境，可加 `closeout_unrelated_docker_socket` 让命令只读验证无关性后排除；发现归属不清的 `dockerd`/`containerd`/容器/卷直接拒绝。
 
@@ -131,6 +141,8 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:58112:<WSL_ETH0_IP>:58111 <已�
 Hub 与 Remote Agent 默认用 Linux `CLOCK_BOOTTIME` 和 `hub-monotonic-us-v2` 协议取在线样本，按 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议) 算往返区间和误差余量（最长 30 秒许可、2 秒最大半区间、60 秒样本有效期、5 秒首次启动窗口），不要求外部硬件时钟证明。进程重启切新纪元、时钟回拨立刻停启新步骤。
 
 每步启动前，节点在本地锁内依次校验许可、存接受记录、查现状/维护锁定/物理资源、落盘步骤 intent，真正调底层前再复核有效期。已有 intent 的步骤只查原结果；失联、前序不明、旧许可没作废或处于维护锁定时不启动新步骤，也不因许可过期强杀正在跑的迁移。
+
+Hub 已签发许可但节点没有收到响应时，同一进程会比对本次请求的摘要、Hub 返回的签发编号和本地账本。只有能确认从未接受且没有启动记录的许可，才可关闭后重新申请。迟到的旧响应无法启动步骤。若进程已重启，按第 2 节处理，不能用新身份继续原计划。
 
 ## 4. 部署适配器与执行限制
 

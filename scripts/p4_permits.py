@@ -1,11 +1,13 @@
-"""在临时 PostgreSQL 和 SQLite 上演练部分更新、停止、恢复审批及撤权。"""
+"""在临时 PostgreSQL 和 SQLite 上演练部分更新、停止、恢复审批、撤权和许可失效。"""
 
 from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
+from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -20,7 +22,9 @@ from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_http import create_app
 from modules.delivery.remote_tables import remote_grants
 from modules.identity.bootstrap import IdentityMaintenance
+from packages.contracts.p0.permit_contracts import GRANT_LIFETIME_US, START_WINDOW_US
 from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest
+from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest,
     CreateEnvironmentRequest,
@@ -140,7 +144,11 @@ def check(delivery, actor, agent, maintenance):
     verify_recovery(agent, delivery, binding, original, repaired)
     assert view(recovery).status == "succeeded" and view(initial).step_progress == failed.step_progress
     assert not view(initial).recovery_release_ids
-    revoke_during_execution(agent, maintenance, actor, delivery, approval(plan()))
+    actor = revoke_during_execution(agent, maintenance, actor, delivery, approval(plan()))
+    retained = agent.ledger.db.execute("SELECT value FROM environments WHERE binding=?", (binding,)).fetchone()
+    agent.backend.state = EnvironmentState.model_validate_json(retained[0])
+    assert agent.run_once() == "no_pending_plan"
+    check_permit_windows(agent, approval(plan()))
 
 
 def stop(delivery, actor, agent, initial, original, plan):
@@ -189,9 +197,31 @@ def verify_recovery(agent, delivery, binding, original, repaired):
 
 
 def revoke_during_execution(agent, maintenance, actor, delivery, operation):
+    remote, issue = agent.channel, agent.channel.permit
+    lost = None
+
+    def lose_response(request):
+        nonlocal lost
+        lost = issue(request)
+        raise channel.RemoteChannelError("remote_connection_unavailable")
+
+    with patch.object(remote, "permit", side_effect=lose_response):
+        denied("remote_connection_unavailable", agent.run_once)
+    assert lost.grant.binding.operation_id == operation and lost.grant.binding.step_id == "artifact_prepare"
+    assert agent.ledger.db.execute("SELECT id FROM grants WHERE operation=?", (operation,)).fetchone() is None
+    with patch.object(agent, "_unaccepted_grants", {}):
+        denied("remote_old_start_path_not_closed", agent.run_once)
+    with patch.object(remote, "permit", return_value=lost):
+        denied("remote_grant_binding_invalid", agent.run_once)
+    assert agent.ledger.step(operation, "artifact_prepare") is None
+
     agent.channel.revoke = lambda: maintenance.revoke_session(RevokeSessionRequest(session_id=actor.session_id))
     denied("deployment_approval_credential_not_current", agent.run_once)
+    assert remote.requests[-2].closed_unstarted_grants == (lost.grant.grant_id,)
+    assert agent.ledger.step(operation, "artifact_prepare")["grant_id"] != lost.grant.grant_id
     assert agent.run_once() == "stopped"
+    assert remote.receipt.closed_grant_ids == (lost.grant.grant_id,)
+    print("签发后丢失响应，拒绝缺少请求记录的重试和迟到的许可，原步骤取得新许可后启动")
     assert agent.run_once() == "no_pending_plan"
     assert agent.ledger.step(operation, "runtime_input_check")["status"] == "succeeded"
     assert agent.ledger.step(operation, "database_migrate") is None
@@ -225,6 +255,60 @@ def revoke_during_execution(agent, maintenance, actor, delivery, operation):
             columns.config_revision_id)).one() == (None, 3, agent.backend.state.release_id, CONFIG.config_revision_id)
     denied("deployment_operation_closed", agent.channel.permit, agent.channel.requests[-1])
     print("Hub 收到原操作清理结果，保留旧服务，换有效会话确认后解除占用")
+    return operator
+
+
+def check_permit_windows(agent, operation):
+    remote, local = agent.channel, agent.ledger
+    executed = agent.backend.executed.copy()
+    stream, accept = remote.client.stream, local.accept
+    expired = {}
+
+    def disconnect(endpoint):
+        def send(method, url, **kwargs):
+            if url == "/remote/v1/" + endpoint:
+                raise httpx.ConnectError("offline")
+            return stream(method, url, **kwargs)
+
+        with patch.object(remote.client, "stream", side_effect=send):
+            denied("remote_connection_unavailable", agent.run_once)
+
+    disconnect("permits")
+    assert local.step(operation, "artifact_prepare") is None
+    with remote.engine.connect() as connection:
+        assert connection.scalar(select(remote_grants.c.id).where(remote_grants.c.operation_id == operation)) is None
+
+    def change_time_after_acceptance(op, step, acceptance):
+        accept(op, step, acceptance)
+        expired[acceptance.grant.grant_id] = acceptance
+        clock = faults.enter_context(patch("modules.delivery.permit_clock.time"))
+        clock.clock_gettime_ns.return_value = (acceptance.first_accepted_mono_us + offset) * 1000
+
+    for offset, reason in ((START_WINDOW_US, "FIRST_ACCEPTANCE_WINDOW"), (GRANT_LIFETIME_US, "GRANT_TIME_WINDOW"),
+                           (-1, "clock_continuity_lost")):
+        with (ExitStack() as faults, patch.object(local, "accept", side_effect=change_time_after_acceptance),
+              TestCase().assertRaisesRegex(ValueError, f"^{reason}$")):
+            agent.run_once()
+        assert local.step(operation, "artifact_prepare") is None
+        if offset < 0:
+            with TestCase().assertRaisesRegex(ValueError, "^clock_continuity_lost$"):
+                agent.clock.now()
+        agent.clock = ExecutorClock()
+        print("许可已接受，启动前拒绝执行", reason, "时间偏移（微秒）", offset)
+
+    # 写入启动意图后，第一次上报和随后的核对上报都断线。重连只查原步骤。
+    disconnect("results")
+    intent = local.step(operation, "artifact_prepare")
+    assert intent["status"] == "unknown" and intent["grant_id"] not in expired
+    assert len(expired) == 3 and set(remote.requests[-1].closed_unstarted_grants) == set(expired)
+    for acceptance in expired.values():
+        denied("remote_grant_closed_or_rebound", local.accept, operation, "artifact_prepare", acceptance)
+    issued = len(remote.requests)
+    assert agent.run_once() == "needs_reconciliation"
+    assert agent.run_once() == "needs_reconciliation"
+    assert len(remote.requests) == issued and agent.backend.executed == executed
+    assert local.step(operation, "runtime_input_check") is None
+    print("许可请求和启动上报分别断线，重连后只核对原步骤，未执行归档或后续步骤", operation)
 
 
 def main():

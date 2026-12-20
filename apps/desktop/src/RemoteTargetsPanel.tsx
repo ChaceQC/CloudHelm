@@ -171,7 +171,7 @@ export function RemoteTargetsPanel({
                     size="sm"
                     disabled={!canManage || locked.has(target.installation_id) || target.active_operation_count > 0}
                     disabledReason={manageDisabledReason ?? (locked.has(target.installation_id) ? "维护期间请先完成控制权交还"
-                      : target.active_operation_count > 0 ? "请先结束进行中的部署操作，再重新登记节点" : undefined)}
+                      : target.active_operation_count > 0 ? "请在「部署批准」核对原操作，等待节点确认停止后再重新登记" : undefined)}
                     onClick={() => setReconcileTarget(target)}
                   >
                     <IconRefresh size={12} />

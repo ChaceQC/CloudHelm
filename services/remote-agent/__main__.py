@@ -63,7 +63,7 @@ def main():
             "executor_instance": registration.executor_instance, "generation": registration.generation}), flush=True)
         if arguments.reconcile_operation:
             try:
-                result = {"status": agent.reconcile(arguments.reconcile_operation)}
+                result = {"status": agent.reconcile(arguments.reconcile_operation, maintenance=True)}
             except RemoteChannelError as error:
                 result = {"status": "needs_reconciliation", "code": error.code, "action": error.action}
             print(json.dumps(result))

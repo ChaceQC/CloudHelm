@@ -97,7 +97,7 @@ def deployment_view(connection, project_id, plan_id):
                and row["active_operation_id"] == operation_id and row["environment_revision"] == receipt.environment_revision
                and closeout_matches_results(receipt, results))
 
-    observation = latest_observation(connection, binding)
+    observation = latest_observation(connection, binding, current_only=True)
     state = "missing"
     if observation is not None:
         now = connection.scalar(select(func.clock_timestamp()))

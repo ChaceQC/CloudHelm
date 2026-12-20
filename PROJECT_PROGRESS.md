@@ -2,6 +2,15 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4 本机发布、执行器重新登记和阶段核对
+
+- **已完成**　接续 `ac46e59` 和 `52ea15d` 工作区。更新 D04 至 `v4.7.8`、索引至 `v4.7.16`，同步 `AGENTS.md`、计划、[阶段报告](docs/acceptance/p4/README.md)、[恢复手册](docs/development/p4-recovery.md)和[支持矩阵](docs/acceptance/support-matrix.md)。十项工作均已记录本机结果和验证范围。
+- **节点恢复**　修改 `modules/delivery`、Remote Agent、Desktop 和 `packages/contracts/p1`。许可响应丢失时按请求摘要和签发编号核对。重启后，维护进程可以按原操作与计划摘要查询停止请求。Hub 和 SSH 脚本核对已停止的操作，重新登记时保留环境占用。新执行器上报一致的现场后，才允许重新审批恢复。
+- **正式发布与部署**　WSL Ubuntu-24.04 以 root 运行 `/home/cloudhelm/.cache/cloudhelm-r04d-env/bin/python -X utf8 -B -u -m scripts.p4_release_host --integrate`。便签候选通过 53 项正式检查，受托合入临时项目，归档验证后创建 Release。正常升级、迁移响应丢失和前端创建失败、补建前端后中断进程、重新登记再审批、迁移中撤权均通过。两组升级各读回四条便签。撤权后 1.574 秒确认迁移进程已退出，2.116 秒确认 Hub 收到停止记录。详见[本次操作编号与实测结果](docs/acceptance/p4/release.md#重新发布与进程中断演练)。
+- **资源清理**　宿主命令退出码为 0，四组执行资源均已释放，构建盘卸载并删除。按本次项目和环境标识复查，未发现容器、卷、网桥、镜像标签或临时目录残留。`55521`、`58080`、`55448` 均可重新绑定。
+- **定向检查**　WSL 同一离线 Python 环境运行 `-B -X utf8 -u -m scripts.p4_permits` 和 `-m scripts.p1.check_public_contracts` 均通过。早期一次许可演练出现 `target_observation_stale`，未确定原因，随后两轮均通过，见[许可专项](docs/acceptance/p4/permits.md)。三份 OpenAPI 一致，26 个 Python 文件语法检查通过。Windows 运行 `npm.cmd --prefix apps/desktop run build` 通过，Vite 提示主包 776.41 kB。仅调整提示，未再操作原生窗口。
+- **限制与下一步**　上次会话中断前未取得整场退出码，以上数据来自重新创建的临时项目。首装 `0002`、SSH 启动信息和桌面端响应使用演练资料，真实执行了容器操作、进程中断、Hub 事务和账本核对。按本机范围暂未执行独立主机、不同正式 Release 连续升级、整机重启及独立人工验收。生产应急未开放，P09 研究未使用本轮数据。
+
 ## 2026-12-20 P4-10 任务资源与桌面端恢复操作
 
 - **已完成**　接续 `dev / ac46e59` 工作区。Hub 的 `GET /api/tasks/{task_id}/resource-reservations` 按项目权限查询预留，优先显示尚未释放的记录。任务详情显示来源操作、Runner 和当前占用，分开列出已经停止但仍保留磁盘的记录。更新 `modules/execution`、Hub 路由与审计、接口定义、桌面端和[查询说明](docs/development/p1-hub.md)。

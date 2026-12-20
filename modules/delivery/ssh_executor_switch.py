@@ -27,7 +27,7 @@ def unit_state(unit):
     return values["ActiveState"], int(values["MainPID"]), values["InvocationID"]
 
 
-def require_idle_ledger(state_directory, installation_id):
+def require_idle_ledger(state_directory, installation_id, stopped_operation_ids: tuple[str, ...]):
     path = Path(state_directory) / "ledger.sqlite3"
     if not path.is_file():
         raise SwitchBlocked("remote_ledger_missing")
@@ -35,13 +35,23 @@ def require_idle_ledger(state_directory, installation_id):
         database.execute("BEGIN")
         if database.execute("SELECT installation FROM lineage").fetchmany(2) != [(installation_id,)]:
             raise SwitchBlocked("remote_installation_lineage_mismatch")
+        stopped = database.execute("SELECT id FROM operations WHERE status = 'stopped'")
+        if {row[0] for row in stopped} != set(stopped_operation_ids):
+            raise SwitchBlocked("remote_executor_reconcile_ledger_busy")
+        # 恢复后保留已用许可。只有归档清理完成时，原账本才允许保留 unknown 步骤。
         if database.execute("""
-            SELECT 1 FROM operations WHERE status NOT IN ('succeeded', 'closed_retained')
-            UNION ALL SELECT 1 FROM steps s LEFT JOIN operations o ON o.id = s.operation
-                WHERE o.id IS NULL OR (o.status = 'succeeded' AND (s.status != 'succeeded' OR s.result IS NULL))
+            SELECT 1 FROM operations WHERE status NOT IN ('succeeded', 'stopped', 'closed_retained')
+            UNION ALL SELECT 1 FROM closeouts WHERE receipt IS NULL
+            UNION ALL SELECT 1 FROM steps s
+                LEFT JOIN operations o ON o.id = s.operation
+                LEFT JOIN grants g ON g.id = s.grant_id AND g.operation = s.operation AND g.step = s.step
+                LEFT JOIN closeouts c ON c.operation = s.operation
+                WHERE o.id IS NULL OR g.id IS NULL
+                    OR (o.status = 'succeeded' AND s.status != 'succeeded')
+                    OR ((s.status NOT IN ('succeeded', 'failed_known') OR s.result IS NULL)
+                        AND NOT (o.status = 'closed_retained' AND c.receipt IS NOT NULL AND s.status = 'unknown'))
             UNION ALL SELECT 1 FROM grants g LEFT JOIN steps s ON s.grant_id = g.id
-                LEFT JOIN operations o ON o.id = g.operation
-                WHERE g.closed = 0 AND (s.grant_id IS NULL OR o.id IS NULL OR o.status != 'succeeded')
+                WHERE g.closed = 0 AND s.grant_id IS NULL
             LIMIT 1
         """).fetchone():
             raise SwitchBlocked("remote_executor_reconcile_ledger_busy")
@@ -108,7 +118,8 @@ def reconcile(arguments, config_path, directory):
     if generation == previous and not retry and pid == 0 and state in ("inactive", "failed"):
         if not selected["restart_service_if_stopped"]:
             raise SwitchBlocked("remote_agent_service_not_running")
-    require_idle_ledger(config["state_directory"], installation)
+    stopped_operation_ids = tuple(arguments["stopped_operation_ids"])
+    require_idle_ledger(config["state_directory"], installation, stopped_operation_ids)
     if arguments["apply_generation"] is None:
         bundle = Path("/opt/cloudhelm-remote") / slug
         check = subprocess.run([bundle / "venv/bin/python", "-B", "-m", "services.remote-agent", "--config", config_path,
@@ -128,7 +139,7 @@ def reconcile(arguments, config_path, directory):
         state, pid, _ = unit_state(unit)
         if pid != 0 or state not in ("inactive", "failed"):
             raise SwitchBlocked("remote_executor_reconcile_stop_unconfirmed")
-        require_idle_ledger(config["state_directory"], installation)
+        require_idle_ledger(config["state_directory"], installation, stopped_operation_ids)
         registration["generation"] = next_generation
         write_private_json(config_path, config, directory)
     if state != "active":

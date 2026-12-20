@@ -23,9 +23,12 @@ class DeploymentCancellation(Contract):
     code: Identifier
 
 
-class RemoteStopReceipt(Contract):
+class RemoteStopQuery(Contract):
     operation_id: Identifier
     plan_digest: Digest
+
+
+class RemoteStopReceipt(RemoteStopQuery):
     control_revision: Revision
     executor_instance: Identifier
     generation: Revision

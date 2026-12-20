@@ -139,14 +139,12 @@ class RemoteApplication:
                 if target_reconciliation_pending(uow.connection, target.installation_id):
                     return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
                 code, plan, approval = choices[next(self._reconciliation_turn) % len(choices)]
-                if code == "stop_requested":
-                    issued = uow.connection.scalars(select(remote_grants.c.id).where(
-                        remote_grants.c.operation_id == approval.operation_id).order_by(remote_grants.c.id))
-                    return RemotePollResult(status="ready", code="stop_requested",
-                        deployment=package_plan(uow.connection, plan, approval),
-                        control_revision=plan.value.expected_state.environment_revision + 2,
-                        issued_grant_ids=tuple(issued))
-                return RemotePollResult(status="ready", code=code,
+                issued = ()
+                if code in {"original_operation", "stop_requested"}:
+                    issued = tuple(uow.connection.scalars(select(remote_grants.c.id).where(
+                        remote_grants.c.operation_id == approval.operation_id).order_by(remote_grants.c.id)))
+                return RemotePollResult(status="ready", code=code, issued_grant_ids=issued,
+                    control_revision=plan.value.expected_state.environment_revision + 2 if code == "stop_requested" else None,
                     deployment=package_plan(uow.connection, plan, approval))
             if blocked is not None:
                 return RemotePollResult(status="waiting_authorization", code=blocked)
@@ -171,6 +169,27 @@ class RemoteApplication:
     def closeout(self, token, receipt):
         with UnitOfWork(self.engine) as uow:
             return accept_remote_closeout(uow, authenticate_remote(uow, token), receipt)
+
+    def stop_request(self, token, request):
+        """维护进程只能查指定操作的停止请求，不能代替原进程领取部署。"""
+        with UnitOfWork(self.engine) as uow:
+            credential = authenticate_remote(uow, token)
+            connection, operation = uow.connection, request.operation_id
+            _, plan, approval = original_remote_operation(connection, credential, operation)
+            if plan.digest != request.plan_digest:
+                raise TaskBoundaryError("remote_plan_digest_mismatch")
+            row, _ = lock_binding(connection, credential["project_id"], approval.binding_id)
+            if (row["active_operation_id"] != operation or operation_closed(connection, operation)
+                    or cancellation_status(connection, operation) != "cancel_requested"):
+                return RemotePollResult(status="idle", code="no_pending_plan")
+            grants = connection.execute(select(remote_grants.c.id, remote_grants.c.credential_id).where(
+                remote_grants.c.operation_id == operation).order_by(remote_grants.c.id)).all()
+            if not grants or any(g.credential_id != credential["credential_id"] for g in grants):
+                raise TaskBoundaryError("remote_stop_binding_invalid")
+            return RemotePollResult(status="ready", code="stop_requested",
+                deployment=package_plan(connection, plan, approval),
+                control_revision=plan.value.expected_state.environment_revision + 2,
+                issued_grant_ids=tuple(g.id for g in grants))
 
     def stop(self, token, receipt):
         with UnitOfWork(self.engine) as uow:
