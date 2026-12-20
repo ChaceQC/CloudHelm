@@ -116,5 +116,6 @@ def inspect_execution(connection, client, installation_id):
         ).order_by(pool.host_resource_pool_id)),
         "remote_targets": _rows(connection, select(
             target.project_id, target.target_id, target.installation_id, target.digest,
+            target.registration_json["generation"].as_integer().label("generation"),
         ).order_by(target.project_id, target.target_id)),
     }

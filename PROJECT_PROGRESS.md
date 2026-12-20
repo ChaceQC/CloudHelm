@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-06、P4-08、P4-09 运行现场核对
+
+- **已完成**　更新 `modules/workflow/recovery*`、`scripts/p4_recovery.py`、[备份手册](docs/development/p4-backup.md)和 [Worker 说明](services/hub-worker/README.md)。恢复前比对停写后的最新任务记录及各台目标机的现场。缺资料、操作未核清、任务或环境有变化时继续隔离。
+- **实测**　WSL Ubuntu-24.04 使用 `unshare --mount --propagation private .venv/bin/python -B -X utf8 -u -m scripts.p4_runner_live` 验证同池三个 Runner。杀掉控制器后，缺损或过旧账本均被拒，恢复原账本后接管同一容器。进程停止后保留的 64 MiB 工作盘继续计入额度。见[接管记录](docs/acceptance/p4/runner.md)。
+- **实测**　同一 WSL 运行 `.venv/bin/python -B -m scripts.p4_restore_compare_check` 和 `uv run --locked --offline --no-sync python -B -m scripts.p4_git_recovery` 通过。[旧备份演练](docs/acceptance/p4/restore-compare.md)中，较新任务和迁移分别阻止授权，4 个工作流未出队，状态一致的对照组恢复为 ready。[Git 演练](docs/acceptance/p4/git-recovery.md)在更新临时分支后杀进程，再核对原提交，重投没有重写分支，只有一条合入事件。
+- **限制与后续**　没有重启整机。完成报告索引和合入前置状态来自临时夹具，未做生产切换。目标机盘点需经可信渠道传递，缺失最新任务资料时不开放还原库。继续验证发布、应急与桌面端。
+
 ## 2026-12-20 P4 部署恢复与撤权联调
 
 - **已完成**　接续 12 月 19 日的工作区。更新 `modules/delivery`、Hub、Remote Agent、Desktop 和 `packages/contracts/p1`。升级归档中断时核对并保留旧服务。撤权后仍接收原操作结果，部分更新经停止确认和重新审批后，只修复缺失或不匹配的应用。桌面端增加恢复审批、取消、维护交还和离线查看备份。应急入口限隔离演练。

@@ -41,17 +41,21 @@ stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` �
 3. 对每个 `runner_pools` 条目，按 [Runner 换绑步骤](../../docs/development/p4-runner.md#还原-hub-后更换登记)，使用本次报告顶层的 `hub_incarnation` 和原 `resource_generation` 加一。在每台宿主完成换绑后，把新的私有登记文件交给维护人员。对每个 `remote_targets` 条目，核对目标安装、服务现状和本机维护锁定，停用旧控制面连接。
 4. 逐项确认 `workflows` 中的工作流可以继续。一个 Worker 会消费整个应用的队列，漏掉任何一项都不能启动。已有操作结果不明时不批准重放。
 
-使用本次的 `review_digest` 授权恢复。每个工作流、Runner 宿主和远端安装各传一次对应参数，没有该类对象时省略对应参数。
+按[任务和目标机比对说明](../../docs/development/p4-backup.md#6-启动前比对任务和目标机)取得停写后最新库的维护连接文件和每台目标机的盘点文件。首次缺少资料时 `inspect` 会报告阻塞，并在 `target_requests` 中提供本次还原对应的盘点请求。备份中有任务时传入 `--current-hub-file`，每台远端安装各传一次 `--target-inventory`。再次运行 `inspect`，全部核对通过后用新的 `review_digest` 授权恢复。没有该类对象时省略对应参数。
 
 ```bash
+.venv/bin/python -B -m scripts.p4_recovery inspect \
+  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE"
+
 .venv/bin/python -B -m scripts.p4_recovery authorize \
+  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE" \
   --review-digest "$REVIEW_DIGEST" \
   --allow-workflow "$WORKFLOW_ID" \
   --registration-file /etc/cloudhelm/host-recovered.json \
   --verified-target "$REMOTE_INSTALLATION_ID"
 ```
 
-授权时会重查核对内容，把批准的工作流、远端安装和旧资源池登记写入维护审计，同时更新 Runner 登记、恢复 `ready` 并授予 API 与 Worker 连接权限。命令不会启动进程。`--verified-target` 记录维护人员对现场的确认，工具不会远程连接目标机。按[独立 Runner](../../docs/development/p1-independent-runner.md)和 [Remote Agent](../../docs/development/p1-remote-agent.md) 的说明重新登记通道凭据，再恢复普通执行。
+授权时会重查最新库、重读盘点文件，把任务和目标机盘点摘要、批准的工作流、远端安装和旧资源池登记写入维护审计，同时更新 Runner 登记、恢复 `ready` 并授予 API 与 Worker 连接权限。命令不会启动进程。`--verified-target` 记录维护人员对现场的确认，每台安装还须有匹配的盘点文件。Hub 不会远程连接目标机。按[独立 Runner](../../docs/development/p1-independent-runner.md)和 [Remote Agent](../../docs/development/p1-remote-agent.md) 的说明重新登记通道凭据，再恢复普通执行。
 
 ## 切换开发版本
 

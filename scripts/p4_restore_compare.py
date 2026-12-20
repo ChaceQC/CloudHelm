@@ -1,0 +1,65 @@
+"""在已停止派发的目标机盘点绑定、维护状态、容器和实际数据库版本。"""
+
+from contextlib import closing
+from importlib import import_module
+import json
+from pathlib import Path
+import sys
+
+from modules.delivery.release_recipe import delivery_digest
+from modules.identity.cli import SafeArgumentParser
+from modules.workflow.recovery_compare import TargetInventory, TargetRequest
+from packages.contracts.p1.delivery_records import TargetRegistration
+
+
+def inventory(request, config):
+    remote = import_module("services.remote-agent.__main__")
+    registration = TargetRegistration.model_validate(config["registration"])
+    if request.installation_id != registration.installation_id or any(
+        binding.installation_id != request.installation_id or binding.target_id != registration.target_id
+        for binding in request.bindings
+    ):
+        raise remote.RemoteError("recovery_target_scope_mismatch")
+
+    state = Path(config["state_directory"]).resolve(strict=True)
+    with closing(remote.Ledger(state, registration.installation_id, maintenance=True)) as ledger:
+        ledger.db.execute("PRAGMA query_only=ON")
+        docker = remote.Docker(state / "docker-public", config["docker_socket"])
+        resources = remote.Resources(docker, **config["resources"])
+        backend = remote.Backend(ledger, docker, resources, None, secret_files=config["secret_files"])
+        states = {}
+        for binding in request.bindings:
+            with ledger.locked(binding.binding_id):
+                states[binding.binding_id] = backend.observe_binding(binding)
+        db = ledger.db
+        known = {row[0] for row in db.execute("SELECT binding FROM operations UNION SELECT binding FROM environments")}
+        pending = db.execute("SELECT id FROM operations WHERE status NOT IN ('succeeded','closed_retained') ORDER BY id")
+        maintenance = (state / "maintenance").exists()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='emergency_sessions'").fetchone():
+            maintenance |= bool(db.execute("SELECT 1 FROM emergency_sessions WHERE receipt IS NULL").fetchone())
+        return TargetInventory(
+            request_digest=delivery_digest(request), installation_id=registration.installation_id,
+            target_id=registration.target_id, generation=registration.generation, maintenance=maintenance,
+            pending_operations=tuple(row[0] for row in pending), unexpected_bindings=tuple(sorted(known - states.keys())),
+            states=states,
+        )
+
+
+def main():
+    parser = SafeArgumentParser(description=__doc__)
+    parser.add_argument("--request", required=True, type=Path, help="本次还原发给这台目标机的盘点请求")
+    parser.add_argument("--config", required=True, help="本机 Remote Agent 私有配置文件")
+    args = parser.parse_args()
+    try:
+        request = TargetRequest.model_validate_json(args.request.read_text(encoding="utf-8"))
+        read_private = import_module("services.remote-agent.channel").read_private
+        result = inventory(request, json.loads(read_private(args.config)))
+        print(result.model_dump_json())
+        return 0
+    except Exception:
+        print('{"status":"rejected","reason":"recovery_target_inventory_unavailable"}', file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

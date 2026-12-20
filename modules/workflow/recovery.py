@@ -15,6 +15,7 @@ from modules.delivery.remote_tables import remote_credentials
 from modules.execution.tables import resource_pools, resource_runner_credentials, resource_runners
 from modules.identity.tables import audit_records, delegations, device_sessions
 from modules.sync.tables import streams
+from modules.workflow.recovery_compare import compare_targets, compare_tasks, task_heads
 from modules.workflow.recovery_inventory import inspect_execution
 from packages.contracts.p1.resource_protocol import canonical_digest
 
@@ -81,7 +82,15 @@ def confirm_restored_hub(connection: Connection, *, recovery_id: str, manifest_s
     return baseline
 
 
-def inspect_hub(connection, client, *, switching=False):
+def current_task_inventory(connection):
+    """只查询原安装停写后的当前库。还原库处于 recovery_required，不能用作自身的对照。"""
+    require_maintenance_role(connection)
+    baseline = assert_schema_ready(connection)
+    _require_offline(connection)
+    return baseline.installation_id, task_heads(connection)
+
+
+def inspect_hub(connection, client, *, switching=False, current_tasks=None, target_inventories=()):
     if switching:
         require_maintenance_role(connection)
         baseline = assert_schema_ready(connection)
@@ -101,6 +110,8 @@ def inspect_hub(connection, client, *, switching=False):
     if not verified:
         report["blockers"]["backup_verification_missing"] = True
     report.update(hub_incarnation=recovery_id, manifest_sha256=verified["manifest_sha256"] if verified else None)
+    compare_tasks(connection, report, current_tasks)
+    compare_targets(connection, report, target_inventories)
     return {**report, "review_digest": canonical_digest(report)}
 
 
@@ -141,9 +152,10 @@ def _rebind_runners(connection, report, registrations):
     return retired
 
 
-def authorize_recovery(connection, client, *, review_digest, workflows, targets, registrations):
+def authorize_recovery(connection, client, *, review_digest, workflows, targets, registrations,
+                       current_tasks=None, target_inventories=()):
     """仅当本次核对的全部在途工作都允许恢复时，才开放整个 Hub。"""
-    report = inspect_hub(connection, client)
+    report = inspect_hub(connection, client, current_tasks=current_tasks, target_inventories=target_inventories)
     if review_digest != report["review_digest"]:
         raise DatabaseNotReady("recovery_review_changed")
     if report["blockers"]:
@@ -155,6 +167,8 @@ def authorize_recovery(connection, client, *, review_digest, workflows, targets,
     retired = _rebind_runners(connection, report, registrations)
     _audit(connection, report["hub_incarnation"], "maintenance.hub.authorize", report["installation_id"], {
         "review_digest": review_digest, "workflows": workflows, "remote_installations": targets,
+        "task_inventory_digest": report.get("task_inventory_digest"),
+        "target_inventory_digests": report["target_inventory_digests"],
         "retired_pools": retired,
     })
     result = connection.execute(update(runtime_baseline).where(

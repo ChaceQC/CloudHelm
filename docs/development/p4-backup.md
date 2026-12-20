@@ -91,3 +91,59 @@ WSL 中使用普通用户，确保本地 Docker 已有仓库指定的 PostgreSQL
 三项均达到本次演练目标。故障时间取模拟误删或移除原目录的开始时刻，验数时间取三类数据全部核对完成的时刻。该时段包含更换数据库容器、启动还原命令和核对业务数据。完整脚本用时 105.771 秒，还包括初始化、本地列表与清单检查、拒绝覆盖同名库和目录、缺少上传文件时拒绝还原，以及清理临时环境。
 
 这次只用了一个空的 Git 裸仓库和空制品目录，尚未测量已登记 Git 项目和大体积 OCI 归档的恢复时间。未演练异地取回、密钥找回、新执行器接管、恢复业务流量和正式环境容量。
+
+## 5. 在 Desktop 离线查看恢复点和演练结果
+
+在 Desktop 连接页展开「离线查看备份与恢复演练」。Hub 停机时也能打开。每次粘贴一条完整的 JSON 输出，或选择只含这条输出的 UTF-8 `.json` 文件。只使用可信的维护命令输出，不要导入 `manifest.json`、备份内容、日志或凭据。
+
+1. 先导入第 3 节的 `list` 输出，从「选择恢复点」查看对象、时间、备份耗时、清单摘要和恢复影响。时间按本机时区显示。每次导入列表都会替换当前恢复点及其核验、还原记录，所有恢复点重新显示为「未核对」。
+2. 从可信登记处取回摘要，在 WSL 执行 `verify`。导入它的输出后，Desktop 按清单摘要选中对应恢复点。已经执行过隔离还原时，还可以导入 `restore` 的输出，查看还原结果、耗时和 Hub 恢复编号。核验只反映命令执行时的情况，实际还原前仍需核对备份和可信摘要。
+3. 导入第 4 节 `p4_backup_drill` 的输出，查看三类对象的实测耗时和达标情况。多次导入时保留完成时间最近的一份。演练使用独立的临时数据，与选中的恢复点无关，生产保护状态仍为「未保护」。
+
+Desktop 只在当前页面内存中保留展示所需的数据，不上传或保存导入内容。点击「清空记录」或离开连接页即可清除。备份、核验和还原均由有权限的维护人员在 WSL 执行。
+
+## 6. 启动前比对任务和目标机
+
+还原 Hub 后，保持 API、Worker 和原执行器通道停机。目标机停止派发和本机维护操作，保留 Docker、应用和数据库的实际运行状态。直到授权完成前都要保持停写。下例在同版代码的仓库根目录执行，使用私有目录和 `jq`。
+
+### 准备两份独立来源
+
+- 还原库的维护连接文件仍由 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指定。如果备份里有任务，用 `$CURRENT_HUB_FILE` 指向原安装停写后最新库的维护连接文件。维护命令用只读事务查询这个库，要求安装 ID 相同、模式为 `ready`，且 API 和 Worker 已断开。还原库自身不能作对照。原库丢失时，需先从独立材料找回最新记录并确认时间点。无法判断备份之后是否又有任务完成时，保留隔离。
+- 每台已登记的目标机都要用当前账本和实际容器重新盘点。先执行下列命令获取本次还原的请求。缺少盘点资料时 `inspect` 返回 1，标准输出中仍有 `target_requests`。逐台设置 `$REMOTE_INSTALLATION_ID`，只把对应的请求文件通过可信渠道交给该机管理员。
+
+```bash
+umask 077
+python -B -m scripts.p4_recovery inspect > "$REVIEW/inspect.json"
+jq -e --arg id "$REMOTE_INSTALLATION_ID" '.target_requests[$id]' \
+  "$REVIEW/inspect.json" > "$REVIEW/request.json"
+```
+
+### 在每台目标机上盘点
+
+由 Remote Agent 的运行账号执行。将 `$REQUEST_FILE` 指向刚收到的请求，`$REMOTE_CONFIG` 指向本机现有的私有配置。盘点程序用维护模式打开原账本，调用 Remote Agent 的容器和数据库查询逻辑，核对本机维护锁、未结束操作和额外环境。它不连接 Hub，也不领取许可或执行迁移。
+
+```bash
+umask 077
+python -B -m scripts.p4_restore_compare --request "$REQUEST_FILE" \
+  --config "$REMOTE_CONFIG" > "$INVENTORY_FILE"
+```
+
+命令成功后，把盘点文件通过可信渠道送回维护人员。请求摘要绑定本次恢复编号、安装和环境清单，文件未签名，需由维护人员确认来源。账本找不到、现场变化或盘点失败时，先核对原操作，重新盘点。不要把旧账本副本放回运行目录。
+
+### 回到还原库核对
+
+```bash
+python -B -m scripts.p4_recovery inspect \
+  --current-hub-file "$CURRENT_HUB_FILE" --target-inventory "$INVENTORY_FILE"
+```
+
+每台安装各传一次 `--target-inventory`。没有任务时可省略 `--current-hub-file`，没有远端安装时可省略 `--target-inventory`。查看 `blockers` 决定如何处理。
+
+| 检查结果 | 处理方式 |
+|---|---|
+| `task_inventory_missing`、`task_installation_mismatch` | 找到同一安装最新的任务记录。 |
+| `changed_tasks` | 对照任务 ID、状态和完成报告编号。已有完成报告时禁止重新派发旧任务，优先在最新库核清后重新备份。 |
+| `target_inventory_scope`、`target_inventory_mismatch` | 确认每台安装都提供了本次请求对应的文件，逐项核对安装、执行器版本号和绑定。 |
+| `target_unresolved`、`changed_environments` | 核对维护交还、原操作、实际服务、环境修订和数据库版本。数据库已变更时按原操作查询迁移结果，不能重放旧迁移。 |
+
+没有阻塞项后，再按 [Worker 恢复说明](../../services/hub-worker/README.md#还原旧备份)逐项审批。授权时传入相同的连接文件和盘点文件，命令会重新查询最新库、读取盘点文件并核对 `review_digest`。若现场发生变化，重新采集盘点文件并重新检查。比对程序不会改写任务、部署或 DBOS 记录。复现步骤见[旧备份与较新现场演练](../acceptance/p4/restore-compare.md)。
