@@ -1,13 +1,14 @@
 """用两个私有 PostgreSQL 实例演练备份、授权、恢复 API 和 Worker。"""
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
 from select import select as wait_readable
+import shutil
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 import time
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from database.settings import DatabaseSettings, load_database_settings
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.sync.application import SyncApplication
 from modules.sync.tables import event_log
+from modules.workflow.recovery_evidence import read_inventory
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.source_import import ReferenceImportReceipt
 from packages.contracts.p1.identity_requests import CreateUserRequest
@@ -181,6 +183,20 @@ def resume(root, runner, remote, failure, started, backup, digest, snapshot):
         print("旧会话被拒，新会话查询成功", item.work_item_id, before.version, after.version)
 
 
+@contextmanager
+def transfer_directory(manifest_digest, inventory_digest):
+    """取回失败时，保留解密身份、密文断点和两份摘要，仍清理原库和明文。"""
+    directory = Path(mkdtemp(prefix="p4-resume-transfer-", dir=Path.home()))
+    try:
+        digests = {"manifest_sha256": manifest_digest, "inventory_sha256": inventory_digest}
+        (directory / "digests.json").write_text(json.dumps(digests), encoding="utf-8")
+        yield directory
+    except BaseException:
+        print(f"异机取回未完成，已保留本地私有目录 {directory}。远端路径见上方的“本轮 SFTP 目录”。", flush=True)
+        raise
+    shutil.rmtree(directory)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("请启用 Python 断言")
@@ -195,14 +211,20 @@ def main():
         with ExitStack() as offsite:
             with _postgres(root / "source"):
                 saved = backup_task(root, runner, remote)
-                backup = saved[1]
-                retrieve = upload(root, offsite, backup) if os.environ.get("P4_SFTP_TARGET") else None
+                _, backup, inventory_digest, _ = saved
+                retrieve = None
+                if os.environ.get("P4_SFTP_TARGET"):
+                    private = offsite.enter_context(transfer_directory(backup["manifest_sha256"], inventory_digest))
+                    retrieve = upload(root, offsite, backup, transfer_dir=private)
                 failure = time.monotonic()
                 age = datetime.now(UTC) - datetime.fromisoformat(backup["captured_at"])
                 print("Hub 恢复点距故障（秒）", age.total_seconds(), flush=True)
             print("原库已销毁，使用另存的停写记录", flush=True)
             if retrieve:
                 retrieve()
+                stopped = read_inventory(root / "stopped.json", inventory_digest)
+                assert stopped.manifest_sha256 == backup["manifest_sha256"]
+                assert stopped.inventory.installation_id == backup["object_id"]
                 print("故障至取回并核对日常备份（秒）", round(time.monotonic() - failure, 3), flush=True)
         with _postgres(root / "target"):
             resume(root, runner, remote, failure, *saved)

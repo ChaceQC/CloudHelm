@@ -1,4 +1,4 @@
-"""P4-15 便签演练。两端暂停写入后，仅在同一 Release 的新库中恢复业务数据。"""
+"""P4-15 便签演练。源端停写后，在本轮独占的同一 Release 新库中恢复业务数据。"""
 
 import os
 from pathlib import Path

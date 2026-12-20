@@ -31,8 +31,14 @@ def capture(root, node, binding, release, final, artifacts):
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     remote = "/var/tmp/cloudhelm-p4-" + uuid4().hex
     client = Transfer(remote)
+    expected = dict(project_id=binding.project_id, release_id=release.release_id, operation_id=final["operation_id"],
+                    installation_id=binding.installation_id, database_revision=final["database_revision"])
+    # 临时 Hub 退出后仍能用原部署信息核对副本。下载中断时，核对材料和身份文件都留在本地。
+    record = dict(remote=remote, code_ref=code, node_runner_id=release.node_runner_id, deployment=expected,
+                  notes_digest=final["notes_digest"])
+    (root / "expected.json").write_text(json.dumps(record), encoding="utf-8")
+    print("本轮备份私有目录（本地、远端）", root, remote, flush=True)
     ssh(f"systemctl stop {trial}-runner && mkdir -m 700 {remote} && chown 58537:58537 {remote}")
-    print("已停止本轮构建 Runner，准备转存镜像密文", remote, flush=True)
 
     def save(name, command):
         identity = root / name
@@ -40,32 +46,31 @@ def capture(root, node, binding, release, final, artifacts):
         recipient = subprocess.check_output(["age-keygen", "-y", identity])
         started = monotonic()
         info = json.loads(ssh(f"export PATH={tools}:$PATH PYTHONPATH={tools}/deps; {command}", data=recipient))
+        (root / f"{name}.info.json").write_text(json.dumps(info), encoding="utf-8")
         file = f"{remote}/{name}.age"
         size, checksum, _ = ssh(f"stat -c %s {file} && sha256sum {file}").split()
-        client.transfer(vault / (name + ".age"), download=True, expected=(int(size), checksum))
+        size = int(size)
+        (root / f"{name}.age.json").write_text(json.dumps(dict(size=size, sha256=checksum)), encoding="utf-8")
+        client.transfer(vault / (name + ".age"), download=True, expected=(size, checksum))
         print(name, "备份加密并异机保存（秒）", round(monotonic() - started, 3), flush=True)
         return info
 
-    try:
-        images = save("images", f"cd {tools}/{trial} && setpriv --reuid=58537 --regid=58537 --clear-groups "
-                      f"{tools}/runtime/bin/python3.12 -X utf8 -B -m scripts.p4_node_seal {artifacts} {remote} {code}")
-        assert images["object_id"] == release.node_runner_id
-        print("OCI 清单", images["manifest_sha256"], images["captured_at"], flush=True)
-        ssh(f"chown root:root {remote}")
-        assert node.run("idle")["status"] == "idle"
-        before_snapshot = monotonic()
-        ssh(f"systemctl stop {node.unit}")
-        notes = save("notes", f"cd {node.root} && {node.command} snapshot && mv notes.age {remote}/notes.age")
-        assert (notes["project_id"], notes["release_id"], notes["operation_id"], notes["installation_id"],
-                notes["database_revision"]) == (binding.project_id, release.release_id, final["operation_id"],
-                                                binding.installation_id, final["database_revision"])
-        # 从开始销毁演练节点计时。用同一时钟测量整个导出窗口，避免把两台机器的时差计入恢复点。
-        failure = monotonic()
-        print("已核对业务快照", notes["project_id"], notes["release_id"], notes["at"],
-              "即将清理原节点", datetime.now(UTC), "停写前至故障（秒）", round(failure - before_snapshot, 3), flush=True)
-        return images["manifest_sha256"], notes, final["notes_digest"], failure
-    finally:
-        ssh(f"rm -f -- {remote}/notes.age {remote}/images.age && rmdir -- {remote}")
+    images = save("images", f"cd {tools}/{trial} && setpriv --reuid=58537 --regid=58537 --clear-groups "
+                  f"{tools}/runtime/bin/python3.12 -X utf8 -B -m scripts.p4_node_seal {artifacts} {remote} {code}")
+    assert images["manifest_sha256"] and images["object_id"] == release.node_runner_id
+    print("OCI 清单", images["manifest_sha256"], images["captured_at"], flush=True)
+    ssh(f"chown root:root {remote}")
+    assert node.run("idle")["status"] == "idle"
+    before_snapshot = monotonic()
+    ssh(f"systemctl stop {node.unit}")
+    notes = save("notes", f"cd {node.root} && {node.command} snapshot && mv notes.age {remote}/notes.age")
+    assert notes["sha256"] and all(notes[key] == value for key, value in expected.items())
+    # 从开始销毁演练节点计时。用同一时钟测量整个导出窗口，避免把两台机器的时差计入恢复点。
+    failure = monotonic()
+    print("已核对业务快照", notes["project_id"], notes["release_id"], notes["at"],
+          "即将清理原节点", datetime.now(UTC), "停写前至故障（秒）", round(failure - before_snapshot, 3), flush=True)
+    ssh(f"rm -f -- {remote}/notes.age {remote}/images.age && rmdir -- {remote}")
+    return images["manifest_sha256"], notes, final["notes_digest"], failure
 
 
 def restore_files(root, digest, notes, releases):

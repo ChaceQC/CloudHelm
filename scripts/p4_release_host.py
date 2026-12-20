@@ -311,7 +311,8 @@ def run(directory, account, integrate):
             assert not any((directory / "development-storage").glob("dev-storage-*"))
             assert not any((directory / "p1-fixtures").glob("instance-*"))
             if process.exitcode and ((directory / "backup" / "manifest.json").is_file()
-                                     or (directory / "identity").is_file()):
+                                     or (directory / "identity").is_file()
+                                     or (directory / "offsite").is_dir()):
                 print("还原演练失败，保留私有演练副本以便按原输入排查", directory)
             else:
                 shutil.rmtree(directory)

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -109,9 +110,12 @@ def offsite(vault):
         print("取回密文（秒）", round(time.monotonic() - started, 3), flush=True)
 
     started = time.monotonic()
-    client.batch([f"mkdir {remote}", f"chmod 700 {remote}"])
     print("本轮 SFTP 目录", remote, flush=True)
+    client.batch([f"mkdir {remote}", f"chmod 700 {remote}"])
     checks = {path: client.transfer(path) for path in files}
+    # 清除本地密文前记下远端路径和校验值，进程退出后仍能核对下载断点。
+    record = {path.name: {"size": size, "sha256": digest} for path, (size, digest) in checks.items()}
+    (vault / "transfer.json").write_text(json.dumps({"remote": remote, "files": record}), encoding="utf-8")
     print("已上传密文", sum(p.stat().st_size for p in files), "字节，耗时（秒）",
           round(time.monotonic() - started, 3), flush=True)
     for path in files:

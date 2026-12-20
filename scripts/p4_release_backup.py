@@ -56,11 +56,12 @@ def capture(db, manifests, session_id):
     return backup, record, manifests
 
 
-def upload(root, stack, backup):
+def upload(root, stack, backup, *, transfer_dir=None):
     """提前异机保存备份和停写记录。销毁源库后再取回，摘要不随密文传送。"""
-    vault = root / "vault"
+    private = transfer_dir or root
+    vault = private / "vault"
     vault.mkdir(mode=0o700)
-    key = root / "identity"
+    key = private / "identity"
     new_identity(key)
     seal_backup(root / "backup", vault / "hub.age", key)
     inventory = root / "stopped.json"

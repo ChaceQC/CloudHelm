@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-15 异机备份传输中断处理
+
+- **已完成**　接续 `89ac36b` 后的审查。修改 `scripts/p4_node_recovery.py`、`p4_release_host.py`、`p4_offsite.py`、`p4_release_backup.py`、`p4_restore_resume.py` 和 `p4_notes_data.py`。日常 Hub 和节点备份在传输中断时保留私有目录、解密身份、已有密文和校验值。同步[手册](docs/development/p4-backup.md#7-取回演练用的加密副本)及计划。
+- **定向验证**　WSL Ubuntu 24.04、Python 3.12.13 使用 `python -X utf8 -B -u -c` 调用节点 `capture` 和日常恢复 `main`，模拟 SSH、SFTP、数据库及 Hub 备份解包。节点侧分别模拟镜像和便签下载中断、原安装不符、成功清理，Hub 侧分别模拟下载中断、停写记录摘要不符、安装不符、成功清理。8 项通过，Hub 停写记录使用真实 age 加解密。
+- **进行中与风险**　下一步取消跨机演练的公开依赖上传。未重跑三版交付，原节点丢失后的业务恢复仍待验证。中断时如尚未生成全部副本，保留下来的文件只能用于排查。
+
 ## 2026-12-20 P4-15 新节点恢复便签的演练入口
 
 - **已完成**　增加 `scripts/p4_node_recovery.py`、`p4_node_seal.py`、`p4_notes_data.py`，接入 `p4_node*.py`、`p4_release_host.py` 和 `p4_encrypted_backup.py`。原节点分开加密镜像和便签。新节点对照原 Release 核对镜像，使用新安装和审批恢复读写。同步[使用说明](docs/development/p4-backup.md#8-从独立副本恢复便签应用)及计划。
