@@ -153,6 +153,12 @@ def inspect_hub(connection, client, *, switching=False, current_tasks=None, targ
             raise DatabaseNotReady("recovery_inventory_backup_mismatch")
         report["frozen_inventory"] = {"freeze_id": frozen.freeze_id, "captured_at": frozen.captured_at.isoformat(),
                                       "digest": canonical_digest(frozen.model_dump(mode="json"))}
+        if frozen.handback_approvals:
+            report["handback_approvals"] = {key: {
+                "project_id": item.project_id, "installation_id": item.report.gate.installation_id,
+                "command_id": item.command.command_id, "event_id": item.event_id,
+                "recovery_result_digest": item.decision.recovery_result_digest,
+            } for key, item in frozen.handback_approvals.items()}
     compare_tasks(connection, report, current_tasks)
     compare_targets(connection, report, target_inventories)
     return {**report, "review_digest": canonical_digest(report)}
@@ -219,6 +225,36 @@ def reconcile_completion(uow, client, *, review_digest, task_id, git_root, froze
              "command_id": record.report.completion_command.envelope.command_id,
              "commit": record.report.basis.integrated_source_ref.revision}
     _audit(db, review["hub_incarnation"], "maintenance.hub.restore_completion", review["installation_id"], scope)
+    return {"status": "recovery_required", "recovery_id": review["hub_incarnation"], **scope}
+
+
+def reconcile_handback(uow, client, *, review_digest, maintenance_id, frozen, target_inventories):
+    """只补记原审批。目标机尚未签名交还，仍须保留维护锁和还原隔离。"""
+    from modules.delivery.emergency_recovery import restore_handback_approval
+
+    db = uow.connection
+    review = inspect_hub(db, client, frozen=frozen, target_inventories=target_inventories)
+    if review["review_digest"] != review_digest:
+        raise DatabaseNotReady("recovery_review_changed")
+    record = frozen.handback_approvals.get(maintenance_id)
+    if not record or record.report.gate.maintenance_id != maintenance_id or review["workflows"]:
+        raise DatabaseNotReady("recovery_handback_scope_mismatch")
+    installation = record.report.gate.installation_id
+    pending = {installation: {"maintenance": True, "operations": [], "unexpected_bindings": []}}
+    if (review["blockers"] != {"changed_operations": ["commands", "events", "targets"], "target_unresolved": pending}
+            or review.get("pending_maintenance") != {installation: {maintenance_id: record.decision.recovery_result_digest}}):
+        raise DatabaseNotReady("recovery_handback_scope_mismatch")
+    target = next(item for item in target_inventories if item.installation_id == installation)
+    if target.states.get(record.report.plan.binding_id) != record.report.state:
+        raise DatabaseNotReady("recovery_handback_state_mismatch")
+    restore_handback_approval(uow, record)
+    # 首次审批在 Hub 登记下一执行器版本，目标机须等本机管理员确认后才换版本。
+    again = inspect_hub(db, client, frozen=frozen, target_inventories=target_inventories)
+    if again["blockers"] != {"target_unresolved": pending, "target_inventory_mismatch": [installation]}:
+        raise DatabaseNotReady("recovery_unresolved")
+    scope = {"review_digest": review_digest, "frozen_inventory": review["frozen_inventory"],
+             "maintenance_id": maintenance_id, **review["handback_approvals"][maintenance_id]}
+    _audit(db, review["hub_incarnation"], "maintenance.hub.restore_handback_approval", review["installation_id"], scope)
     return {"status": "recovery_required", "recovery_id": review["hub_incarnation"], **scope}
 
 

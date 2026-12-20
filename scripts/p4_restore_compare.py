@@ -10,6 +10,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.identity.cli import SafeArgumentParser
 from modules.workflow.recovery_compare import TargetInventory, TargetRequest
 from packages.contracts.p1.delivery_records import TargetRegistration
+from packages.contracts.p1.emergency_contracts import EmergencyReport
 
 
 def inventory(request, config):
@@ -34,12 +35,24 @@ def inventory(request, config):
         db = ledger.db
         known = {row[0] for row in db.execute("SELECT binding FROM operations UNION SELECT binding FROM environments")}
         pending = db.execute("SELECT id FROM operations WHERE status NOT IN ('succeeded','closed_retained') ORDER BY id")
-        maintenance = (state / "maintenance").exists()
+        pending_maintenance = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='emergency_sessions'").fetchone():
-            maintenance |= bool(db.execute("SELECT 1 FROM emergency_sessions WHERE receipt IS NULL").fetchone())
+            sessions = db.execute("SELECT id, report FROM emergency_sessions WHERE receipt IS NULL ORDER BY id")
+            for maintenance_id, payload in sessions:
+                if payload is None:
+                    pending_maintenance[maintenance_id] = None
+                    continue
+                report = EmergencyReport.model_validate_json(payload)
+                if (report.gate.maintenance_id != maintenance_id
+                        or report.gate.installation_id != registration.installation_id
+                        or report.target_id != registration.target_id):
+                    raise remote.RemoteError("recovery_maintenance_scope_mismatch")
+                pending_maintenance[maintenance_id] = delivery_digest(report)
         return TargetInventory(
             request_digest=delivery_digest(request), installation_id=registration.installation_id,
-            target_id=registration.target_id, generation=registration.generation, maintenance=maintenance,
+            target_id=registration.target_id, generation=registration.generation,
+            maintenance=(state / "maintenance").exists() or bool(pending_maintenance),
+            pending_maintenance=pending_maintenance,
             pending_operations=tuple(row[0] for row in pending), unexpected_bindings=tuple(sorted(known - states.keys())),
             states=states,
         )

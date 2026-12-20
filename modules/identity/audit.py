@@ -12,7 +12,7 @@ from modules.identity.actors import (
 )
 from modules.identity.errors import IdentityError
 from modules.identity.tables import audit_records
-from packages.contracts.p0.identity_contracts import Action
+from packages.contracts.p0.identity_contracts import Action, AuthorizationEnvelope
 
 
 def _actor_fields(actor: Actor) -> dict[str, object]:
@@ -40,6 +40,18 @@ def record_authorization(uow: UnitOfWork, actor: Actor, decision: AuthorizationD
         permission_revision=envelope.permission_revision,
         policy_revision=envelope.policy_revision, resource_revision=envelope.resource_revision,
         outcome="allowed", reason_code="authorization_granted",
+    ))
+
+
+def record_restored_authorization(connection, grant: AuthorizationEnvelope, reason: str) -> None:
+    """补记原命令的授权依据，不恢复设备会话。调用方仍须重新核对当前权限。"""
+    connection.execute(insert(audit_records).values(
+        decision_id=grant.decision_id, audit_session_id=grant.audit_session_id,
+        authentication_source="maintenance", caller_kind=grant.caller.kind, subject_id=grant.caller.subject_id,
+        project_id=grant.scope.project_id, scope_json=grant.scope.model_dump(mode="json"),
+        target_json=grant.target.model_dump(mode="json"), action=grant.action, role=grant.role,
+        permission_revision=grant.permission_revision, policy_revision=grant.policy_revision,
+        resource_revision=grant.resource_revision, outcome="allowed", reason_code=reason,
     ))
 
 

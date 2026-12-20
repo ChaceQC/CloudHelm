@@ -7,6 +7,7 @@ from database.commands import commands
 from modules.agent_runtime.model_config_tables import model_config_commands
 from modules.collaboration.tables import task_completion_reports, tasks
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
+from modules.delivery.emergency_store import maintenance_pending
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import latest_observation
 from modules.execution.tables import resource_pools, resource_runners
@@ -51,6 +52,7 @@ class TargetInventory(Contract):
     target_id: Identifier
     generation: Revision
     maintenance: StrictBool
+    pending_maintenance: dict[Identifier, Digest | None]
     pending_operations: tuple[Identifier, ...]
     unexpected_bindings: tuple[Identifier, ...]
     states: dict[Identifier, EnvironmentState]
@@ -138,7 +140,12 @@ def compare_targets(connection, report, inventories):
                 or item.generation != row["generation"]
                 or item.states.keys() != {binding["binding_id"] for binding in request["bindings"]}):
             blockers.setdefault("target_inventory_mismatch", []).append(item.installation_id)
-        if item.maintenance or item.pending_operations or item.unexpected_bindings:
+        if item.pending_maintenance:
+            report.setdefault("pending_maintenance", {})[item.installation_id] = item.pending_maintenance
+        elif connection.scalar(select(maintenance_pending(item.installation_id))):
+            # 本机已经解锁但 Hub 没收到确认时，不能凭一份空闲盘点恢复部署。
+            blockers.setdefault("handback_unconfirmed", []).append(item.installation_id)
+        if item.maintenance or item.pending_maintenance or item.pending_operations or item.unexpected_bindings:
             blockers.setdefault("target_unresolved", {})[item.installation_id] = {
                 "maintenance": item.maintenance, "operations": list(item.pending_operations),
                 "unexpected_bindings": list(item.unexpected_bindings),

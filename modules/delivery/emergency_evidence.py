@@ -1,0 +1,78 @@
+"""停写时保存已获 Hub 批准、仍在等待本机管理员确认的交还记录。"""
+
+from sqlalchemy import select
+
+from database.commands import get_by_id
+from database.readiness import DatabaseNotReady
+from modules.delivery.emergency_store import maintenance_record
+from modules.identity.actors import AuthoritativeResource
+from modules.identity.tables import audit_records
+from modules.sync.tables import event_log
+from packages.contracts.p0.decision_common import Contract, Identifier
+from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, CommandEnvelope, request_digest
+from packages.contracts.p1.delivery_requests import DeliveryCommandBody
+from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReport
+from packages.contracts.p1.emergency_management import ApproveEmergencyHandback
+
+
+class HandbackApproval(Contract):
+    project_id: Identifier
+    report: EmergencyReport
+    decision: EmergencyDecision
+    command: CommandEnvelope
+    authorization: AuthorizationEnvelope
+    event_id: Identifier
+
+
+def pending_approvals(connection) -> dict[str, HandbackApproval]:
+    approvals = {}
+    event, unlocked = event_log.c, event_log.alias("unlocked").c
+    reports = select(event.project_id, event.aggregate_id, event.event_id).where(
+        event.event_type == "maintenance.reported",
+        ~select(unlocked.event_id).where(unlocked.event_id == event.event_id + "-unlocked").exists())
+    for project_id, maintenance_id, report_id in connection.execute(reports):
+        state, record = maintenance_record(connection, project_id, maintenance_id)
+        if record.status != "awaiting_local":
+            continue
+        decision = record.decision
+        confirmation = decision.hub_confirmation_ref
+        # 重核后必须使用对应的新审批，原报告下的旧决定已经失效。
+        evidence_id = record.recheck_id or report_id
+        event_id = evidence_id + "-decision"
+        command_id = connection.scalar(select(event.command_id).where(
+            event.event_id == event_id, event.event_type == "maintenance.approved",
+            event.project_id == project_id, event.aggregate_kind == "maintenance", event.aggregate_id == maintenance_id))
+        if (command_id != confirmation.object_id or decision.maintenance_id != maintenance_id
+                or decision.current_hub_incarnation != state.hub_incarnation
+                or decision.reconciliation_ref.object_id != evidence_id
+                or decision.recovery_result_digest != record.recovery_result_digest
+                or decision.resource_scope != record.report.gate.resource_scope):
+            raise DatabaseNotReady("recovery_handback_event_mismatch")
+        stored = get_by_id(connection, command_id)
+        if stored is None or stored.status_code != 200 or stored.result != decision.model_dump(mode="json"):
+            raise DatabaseNotReady("recovery_handback_command_mismatch")
+        command = stored.envelope
+        request = ApproveEmergencyHandback(recovery_result_digest=record.recovery_result_digest,
+            resource_scope=decision.resource_scope, recheck_id=record.recheck_id)
+        body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
+        scope = AuthoritativeResource(project_id, "project", project_id).scope
+        if (command.request_schema_revision != "p4-maintenance-approve-r1" or command.action != "project.manage"
+                or command.scope != scope or command.target != scope or command.caller.kind != "human"
+                or command.caller.subject_id != confirmation.authority or command.request_digest != confirmation.digest
+                or command.request_digest != request_digest(command, body)):
+            raise DatabaseNotReady("recovery_handback_command_mismatch")
+        audit = connection.execute(select(audit_records).where(
+            audit_records.c.decision_id == stored.authorization_decision_id)).one_or_none()
+        if (audit is None or audit.outcome != "allowed" or audit.audit_session_id != stored.audit_session_id
+                or audit.subject_id != command.caller.subject_id or audit.caller_kind != command.caller.kind
+                or audit.project_id != project_id or audit.action != command.action or audit.role != "project_owner"
+                or audit.scope_json != command.scope.model_dump(mode="json")
+                or audit.target_json != command.target.model_dump(mode="json")):
+            raise DatabaseNotReady("recovery_handback_authorization_mismatch")
+        authorization = AuthorizationEnvelope(caller=command.caller, role=audit.role, scope=command.scope,
+            target=command.target, action=command.action, permission_revision=audit.permission_revision,
+            policy_revision=audit.policy_revision, resource_revision=audit.resource_revision,
+            audit_session_id=audit.audit_session_id, decision_id=audit.decision_id, allowed=True)
+        approvals[maintenance_id] = HandbackApproval(project_id=project_id, report=record.report,
+            decision=decision, command=command, authorization=authorization, event_id=event_id)
+    return approvals

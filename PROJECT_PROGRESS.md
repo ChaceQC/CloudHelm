@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-11、P4-12 补记旧备份缺少的交还审批
+
+- **已完成**　`modules/delivery/emergency_evidence.py` 和 `emergency_recovery.py` 负责导出、复核和补记审批。`modules/workflow/recovery*.py`、`scripts/p4_recovery.py` 和 `p4_restore_compare.py` 接入停写记录、未解锁的维护编号与目标机报告摘要。授权审计由 `modules/identity/audit.py` 和 `modules/collaboration/recovery.py` 共用。同步[手册](docs/development/p4-backup.md#仅补记一份待本机确认的交还审批)、计划、[交还记录](docs/acceptance/p4/emergency.md)、阶段报告和支持矩阵。
+- **验证**　WSL Ubuntu 24.04 以 `cloudhelm` 运行 `.venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restore`。旧备份补记原审批后，三组差异消失，原会话和通道凭据保持撤销。错误的审批事件、旧核对摘要和维护期间申请启动均被拒绝。第二轮加测目标机版本已更新且自报空闲，Hub 缺少解锁记录仍返回 `handback_unconfirmed`。原库重新交还后五步部署成功。差异格式检查通过。
+- **进行中与风险**　下一步在还原库建立新身份并重新取得双方确认。未执行独立管理员验收，当前使用同一 WSL 账号模拟双方，业务容器使用模拟响应。生产应急保持关闭。
+
 ## 2026-12-20 P4-15 便签镜像留在目标机
 
 - **已完成**　更新 `scripts/p4_backup.py`、`p4_oci_backup.py`、`p4_node*.py`、`p4_release_host.py` 及[备份手册](docs/development/p4-backup.md#8-从独立副本恢复便签应用)、[节点工具](docs/development/p1-independent-runner.md#p4-演练的节点工具)和项目计划。按三版 Release 选取项目归档，在目标机加密和解密，WSL 只下载便签密文。新安装从独立目录只读挂载已核对的归档。

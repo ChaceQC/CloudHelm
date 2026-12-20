@@ -73,7 +73,7 @@ CLOUDHELM_MIGRATOR_DATABASE_URL_FILE="$CURRENT_HUB_FILE" \
   --freeze-id "$FINAL_FREEZE_ID" --manifest-sha256 "$HUB_SHA256" --to "$TASK_INVENTORY"
 ```
 
-确认返回 `exported`，核对任务数和完成报告数。导出的 JSON 含业务和授权资料，命令不会自动加密或传输。加密后保存到原机之外，解密凭据另行托管。
+确认返回 `exported`，核对任务数、完成报告数和等待本机确认的交还审批数 `handback_approvals`。导出的 JSON 含业务和授权资料，命令不会自动加密或传输。加密后保存到原机之外，解密凭据另行托管。
 
 在独立可信处登记输出中的 `installation_id`、`freeze_id`、`captured_at`、`manifest_sha256` 和 `inventory_sha256`。保留停写和后续启停记录，以便确认导出后一直没有恢复写入。若重新开放过写入，下次停写时须重新导出。
 
@@ -234,6 +234,24 @@ python -B -m scripts.p4_recovery restore-completion \
 收到 `recovery_completion_scope_mismatch` 时检查任务编号、原报告、全部差异和未完工作流。收到 `recovery_completion_basis_mismatch` 或 `recovery_completion_git_mismatch` 时，分别检查任务完成依据或 Git 合入记录。若备份后才合入或迁移，或仍有差异未查明，保持隔离，在原环境核清后重新备份，或另选可核实的恢复点。不要手工改表或重放旧操作。
 
 补记沿用原命令、报告和 `task.completed` 事件编号，更新任务并记录维护审计。同一事务内再次比对，仍有阻塞项就回滚。成功时仍返回 `recovery_required`，旧的 `review_digest` 已失效。核对返回的编号和提交，重新执行上面的 `inspect`。
+
+### 仅补记一份待本机确认的交还审批
+
+适用于备份中已有维护报告，原 Hub 在备份后批准交还，目标机仍未解锁的情况。使用同版盘点工具重新生成每台目标机的盘点文件。旧盘点文件缺少 `pending_maintenance`，旧停写记录也可能没有审批依据。
+
+1. 在 `inspect` 的 `handback_approvals` 中核对项目、安装、维护编号、命令、事件和恢复结果摘要。在 `pending_maintenance` 中按安装和维护编号找到目标机报告摘要，应与审批依据相同。若为 `null`，目标机还没有完整报告。
+2. 确认只有这一项维护待交还，无未完工作流、其他操作或环境差异。`changed_operations` 应只列出 `commands`、`events` 和 `targets`。确认后用本次 `review_digest` 补记。每台目标机各传一次 `--target-inventory`。
+
+```bash
+python -B -m scripts.p4_recovery restore-handback-approval \
+  --task-inventory "$TASK_INVENTORY" "$INVENTORY_SHA256" \
+  --target-inventory "$INVENTORY_FILE" \
+  --review-digest "$REVIEW_DIGEST" --maintenance-id "$MAINTENANCE_ID"
+```
+
+命令核对原报告、审批人的当前权限、原命令和决定，重新检查部署、服务、迁移和执行器版本。写入原审批后在同一事务比对停写记录，仍有其他差异就回滚。成功返回 `recovery_required`，请重新执行 `inspect`，旧核对摘要已失效。
+
+此时 Hub 登记的执行器版本比目标机高一版，仍有 `target_inventory_mismatch` 和 `target_unresolved`。若目标机已无待交还记录，Hub 却没有收到解锁确认，`handback_unconfirmed` 会阻止启动。保留双方记录和维护锁，不要手工改版本或复用旧审批。当前[演练](../acceptance/p4/emergency.md)在保留的原库完成重新交还，还原库上的重新审批和解锁待验证。
 
 ### 授权恢复
 

@@ -1,8 +1,10 @@
-"""还原审批前的 Hub 备份。旧库保持隔离，在仍可用的原库重新交还并部署。"""
+"""还原审批前的 Hub 备份并补记审批。还原库保持隔离，只在原库重新交还并部署。"""
 
+import json
 import os
 import subprocess
 from contextlib import nullcontext
+from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,7 +32,7 @@ def pause(instance):
     instance.config.app.state.remote.engine.dispose()
 
 
-def check_restored(root, agent, result, backup, stopped):
+def check_restored(root, agent, result, decision, backup, stopped):
     restored = cli(p4_backup, "restore", root / "backup", "--digest", backup["manifest_sha256"],
                    "--database", "restored", "--to", root / "restored")
     assert restored["status"] == "recovery_required"
@@ -47,7 +49,8 @@ def check_restored(root, agent, result, backup, stopped):
     backend = import_module("services.remote-agent.backend").Backend
     with patch.object(backend, "observe_binding", side_effect=agent.backend.observe_binding):
         inventory = p4_restore_compare.inventory(request, config)
-    assert inventory.maintenance
+    maintenance_id = result["report"]["gate"]["maintenance_id"]
+    assert inventory.maintenance and inventory.pending_maintenance == {maintenance_id: result["recovery_result_digest"]}
     path = root / "target.json"
     path.write_text(inventory.model_dump_json(), encoding="utf-8")
     evidence.extend(["--target-inventory", path])
@@ -57,14 +60,51 @@ def check_restored(root, agent, result, backup, stopped):
         "target_unresolved": {target.installation_id: {
             "maintenance": True, "operations": [], "unexpected_bindings": []}},
     }, review["blockers"]
-    denied = cli(p4_recovery, "authorize", *evidence, "--review-digest", review["review_digest"],
-                 "--verified-target", target.installation_id, expected=1)
+    authorize = ["authorize", *evidence, "--verified-target", target.installation_id, "--review-digest"]
+    denied = cli(p4_recovery, *authorize, review["review_digest"], expected=1)
     assert denied["reason"] == "recovery_unresolved"
-    maintenance_id = result["report"]["gate"]["maintenance_id"]
+    restore = ["restore-handback-approval", "--maintenance-id", maintenance_id, "--review-digest"]
+    # 给错误副本重新计算文件摘要和核对摘要，确保拒绝原因是审批与报告不匹配。
+    wrong = json.loads((root / "stopped.json").read_text(encoding="utf-8"))
+    wrong["handback_approvals"][maintenance_id]["event_id"] = "other-report-decision"
+    data = json.dumps(wrong, ensure_ascii=False).encode("utf-8")
+    wrong_file = root / "wrong.json"
+    wrong_file.write_bytes(data)
+    invalid = ["--task-inventory", wrong_file, sha256(data).hexdigest(), "--target-inventory", path]
+    mismatch = cli(p4_recovery, "inspect", *invalid, expected=1)
+    rejected = cli(p4_recovery, *restore, mismatch["review_digest"], *invalid, expected=1)
+    assert rejected["reason"] == "recovery_handback_basis_mismatch", rejected
+
+    approval = cli(p4_recovery, *restore, review["review_digest"], *evidence)
+    assert approval["status"] == "recovery_required" and approval["recovery_id"] == restored["recovery_id"]
+    assert approval["command_id"] == decision.hub_confirmation_ref.object_id
+    stale = cli(p4_recovery, *restore, review["review_digest"], *evidence, expected=1)
+    assert stale["reason"] == "recovery_review_changed"
+    again = cli(p4_recovery, "inspect", *evidence, expected=1)
+    assert again["blockers"] == {"target_unresolved": review["blockers"]["target_unresolved"],
+                                 "target_inventory_mismatch": [target.installation_id]}, again["blockers"]
+    assert cli(p4_recovery, *authorize, again["review_digest"], expected=1)["reason"] == "recovery_unresolved"
+    # 目标机自报空闲且版本和 Hub 一致，仍然不能代替双方确认过的解锁记录。
+    idle = inventory.model_copy(update={"generation": decision.expected_generation,
+                                        "maintenance": False, "pending_maintenance": {}})
+    unconfirmed = root / "unconfirmed.json"
+    unconfirmed.write_text(idle.model_dump_json(), encoding="utf-8")
+    missing = cli(p4_recovery, "inspect", *evidence[:-1], unconfirmed, expected=1)
+    assert missing["blockers"] == {"handback_unconfirmed": [target.installation_id]}
+    check_isolation(result["report"], decision, approval)
+    print("还原", restored["recovery_id"], "拒绝错误依据和旧摘要", rejected["reason"], stale["reason"])
+    print("补记原交还审批", approval["command_id"], "保留维护锁，仍拒绝授权", again["blockers"])
+
+
+def check_isolation(report, decision, approval):
     with psycopg.connect(dbname="restored", user="cloudhelm_migrator") as db:
-        events = db.execute("""SELECT event_type, payload->'report' FROM cloudhelm.event_log
-            WHERE aggregate_id = %s ORDER BY aggregate_version""", (maintenance_id,)).fetchall()
-        assert events == [("maintenance.reported", result["report"])]
+        events = db.execute("""SELECT event_type, payload FROM cloudhelm.event_log
+            WHERE aggregate_id = %s ORDER BY aggregate_version""", (decision.maintenance_id,)).fetchall()
+        assert [kind for kind, _ in events] == ["maintenance.reported", "maintenance.approved"]
+        assert events[0][1]["report"] == report and events[1][1] == decision.model_dump(mode="json")
+        audit = db.execute("""SELECT scope_json FROM cloudhelm.audit_records WHERE audit_session_id = %s
+            AND action = 'maintenance.hub.restore_handback_approval'""", (approval["recovery_id"],)).fetchall()
+        assert audit == [({k: v for k, v in approval.items() if k not in ("status", "recovery_id")},)]
         status = db.execute("""SELECT mode,
             has_database_privilege('cloudhelm_api',current_database(),'CONNECT'),
             has_database_privilege('cloudhelm_worker',current_database(),'CONNECT'),
@@ -72,8 +112,6 @@ def check_restored(root, agent, result, backup, stopped):
             (SELECT revoked_at IS NOT NULL FROM cloudhelm.device_sessions WHERE user_id='owner')
             FROM cloudhelm.runtime_baseline""").fetchone()
         assert status == ("recovery_required", False, False, True, True)
-    print("还原", restored["recovery_id"], "保留原报告，撤销旧会话及通道凭据，拒绝授权", denied["reason"])
-    print("差异", review["blockers"])
 
 
 def approve_and_restore(instance, agent, call, result):
@@ -94,8 +132,9 @@ def approve_and_restore(instance, agent, call, result):
     with patch.dict(os.environ, CLOUDHELM_MIGRATOR_DATABASE_URL="postgresql+psycopg://cloudhelm_migrator@/hub"):
         stopped = cli(p4_recovery, "export-inventory", "--to", root / "stopped.json",
                       "--freeze-id", "approved", "--manifest-sha256", backup["manifest_sha256"])
+        assert stopped["handback_approvals"] == 1
         with _postgres(root / "isolated"):
-            check_restored(root, agent, result, backup, stopped)
+            check_restored(root, agent, result, decision, backup, stopped)
     # 还原库未获准启动，销毁它后只在原库继续，停写记录从此不再有效。
     print("还原库已销毁，回到原库，重新核对同一维护记录")
     instance.listen()

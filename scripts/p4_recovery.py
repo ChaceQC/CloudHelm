@@ -16,7 +16,7 @@ from database.uow import DatabaseFailure, UnitOfWork
 from modules.execution.cli import read_registration_file
 from modules.identity.cli import SafeArgumentParser
 from modules.workflow.recovery import (
-    authorize_recovery, current_task_inventory, inspect_hub, reconcile_completion, recovery_status,
+    authorize_recovery, current_task_inventory, inspect_hub, reconcile_completion, reconcile_handback, recovery_status,
 )
 from modules.workflow.recovery_compare import TargetInventory
 from modules.workflow.recovery_evidence import export_inventory, read_inventory
@@ -30,7 +30,7 @@ def _run(args, engine):
             return export_inventory(connection, current_task_inventory(connection), freeze_id=args.freeze_id,
                                     manifest_sha256=args.manifest_sha256, destination=args.to)
     evidence = {}
-    if args.command in ("inspect", "authorize", "restore-completion"):
+    if args.command in ("inspect", "authorize", "restore-completion", "restore-handback-approval"):
         if args.task_inventory:
             evidence["frozen"] = read_inventory(*args.task_inventory)
         elif args.current_hub_file:
@@ -70,6 +70,9 @@ def _run(args, engine):
             if args.command == "restore-completion":
                 return reconcile_completion(uow, client, review_digest=args.review_digest, task_id=args.task_id,
                                             git_root=args.git, **evidence)
+            if args.command == "restore-handback-approval":
+                return reconcile_handback(uow, client, review_digest=args.review_digest,
+                                          maintenance_id=args.maintenance_id, **evidence)
             if args.command == "authorize":
                 return authorize_recovery(
                     uow.connection, client, review_digest=args.review_digest, workflows=args.allow_workflow,
@@ -88,7 +91,7 @@ def main():
     commands.add_parser("check-switch", help="在旧版停机后核对未完成工作，不修改数据库")
     status = commands.add_parser("status", help="查询本次还原的授权记录和工作流状态，无需停机")
     status.add_argument("--recovery-id", required=True, help="还原命令返回的 recovery_id")
-    export = commands.add_parser("export-inventory", help="从停写后的原库导出最新任务和完成报告")
+    export = commands.add_parser("export-inventory", help="从停写后的原库导出任务、完成报告和等待本机确认的交还审批")
     export.add_argument("--to", type=Path, required=True, help="私有目录中的新文件")
     export.add_argument("--freeze-id", required=True, help="最后一次停写的登记编号")
     export.add_argument("--manifest-sha256", required=True, help="要核对的备份清单摘要")
@@ -96,10 +99,14 @@ def main():
     completion.add_argument("--task-id", required=True)
     completion.add_argument("--git", type=Path, required=True, help="已还原的 Git 目录")
     completion.add_argument("--review-digest", required=True)
+    handback = commands.add_parser("restore-handback-approval", help="补记原交还审批，保留维护锁和隔离状态")
+    handback.add_argument("--maintenance-id", required=True)
+    handback.add_argument("--review-digest", required=True)
     authorize = commands.add_parser("authorize", help="核对后授权恢复，保留审计记录")
-    for command in (inspect, authorize, completion):
-        source = command.add_mutually_exclusive_group(required=command is completion)
-        if command is not completion:
+    for command in (inspect, authorize, completion, handback):
+        restoring = command in (completion, handback)
+        source = command.add_mutually_exclusive_group(required=restoring)
+        if not restoring:
             source.add_argument("--current-hub-file", help="同一安装停写后最新库的维护连接文件")
         source.add_argument("--task-inventory", nargs=2, metavar=("FILE", "SHA256"),
                             help="从原机之外取回的停写记录及单独保管的摘要")

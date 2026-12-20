@@ -12,6 +12,7 @@ from modules.collaboration.facts import load_task_control_facts
 from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import task_completion_reports, tasks
 from modules.identity.actors import actor_for_command
+from modules.identity.audit import record_restored_authorization
 from modules.identity.tables import audit_records
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_validity import require_merged_report
@@ -64,15 +65,7 @@ def _restore_command(connection, record):
     envelope = report.completion_command.envelope
     if grant.caller.kind != "human" or lock_and_get(connection, envelope) is not None:
         raise DatabaseNotReady("recovery_completion_command_conflict")
-    # 只存原授权依据，不恢复旧设备会话。随后按原命令身份重新检查当前权限。
-    connection.execute(insert(audit_records).values(
-        decision_id=grant.decision_id, audit_session_id=grant.audit_session_id,
-        authentication_source="maintenance", caller_kind=grant.caller.kind, subject_id=grant.caller.subject_id,
-        project_id=grant.scope.project_id, scope_json=grant.scope.model_dump(mode="json"),
-        target_json=grant.target.model_dump(mode="json"), action=grant.action, role=grant.role,
-        permission_revision=grant.permission_revision, policy_revision=grant.policy_revision,
-        resource_revision=grant.resource_revision, outcome="allowed", reason_code="restored_completion_authorization",
-    ))
+    record_restored_authorization(connection, grant, "restored_completion_authorization")
     result = TaskCommandResult(command_id=envelope.command_id, task_id=report.task_id, state="completed",
         outcome="completed", code="task_completed", version=report.committed_version,
         control_revision=report.committed_control_revision, input_validity_revision=report.basis.input_validity_revision,
