@@ -183,6 +183,15 @@ class DeliveryObject(Contract):
     )
 
 
+ObservationStatus = Literal["missing", "current", "stale", "unknown"]
+
+
+class ProbeCoverage(Contract):
+    containers: ObservationStatus
+    internal_http: Literal["missing"]
+    external_http: Literal["missing"]
+
+
 class EnvironmentView(Contract):
     object_id: Identifier
     digest: Digest
@@ -192,7 +201,9 @@ class EnvironmentView(Contract):
     active_operation_id: Identifier | None
     observation: TargetObservation | None
     observation_state_digest: Digest | None
-    observation_status: Literal["missing", "current", "stale", "unknown"]
+    observation_status: ObservationStatus
+    reported_recently: StrictBool
+    probe_coverage: ProbeCoverage
 
 
 class DeploymentPreflight(Contract):

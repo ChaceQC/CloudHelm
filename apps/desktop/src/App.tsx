@@ -121,7 +121,7 @@ export default function App() {
 
   const selectedTask = tasks.find(t => t.task_id === taskId) ?? filteredTasks[0] ?? tasks[0];
   const selectedPlanId = planId || filteredPlans[0]?.object_id || plans[0]?.object_id || "";
-  const selectedObject = objects.find(o => o.object_id === objectId) ?? filteredObjects[0] ?? objects[0];
+  const selectedObject = objectId ? objects.find(o => o.object_id === objectId) : filteredObjects[0] ?? objects[0];
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -294,7 +294,7 @@ export default function App() {
                 onCreate={() => setDeliveryModal({ kind: objFilter === "environment" ? "environment" : objFilter === "configuration" ? "configuration" : "release" })}
               />
               <ObjectPanel
-                key={scopeKey}
+                key={JSON.stringify([scopeKey, selectedObject?.object_id])}
                 hub={hub}
                 object={selectedObject}
                 nav={nav}
@@ -340,7 +340,7 @@ export default function App() {
           </div>
           <div className="ch-statusbar-group">
             <ReceiptStatusPill receipt={hub.receipt} count={hub.receiptHistory.length} onClick={() => setReceiptOpen(v => !v)} />
-            <span className="ch-mono">CloudHelm 0.30.0</span>
+            <span className="ch-mono">CloudHelm 0.31.0</span>
           </div>
         </footer>
       </div>

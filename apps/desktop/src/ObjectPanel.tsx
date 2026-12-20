@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "./api";
-import { IconPackage, IconPlus } from "./components/Icons";
+import { IconPackage, IconPlus, IconRefresh } from "./components/Icons";
 import { ConfigurationDetailView, EnvironmentDetailView, ReleaseDetailView } from "./components/ObjectDetailViews";
 import { ActionButton, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
-import type { DeliveryObject, Json } from "./types";
+import type { DeliveryObject, EnvironmentView, Json } from "./types";
 import type { Hub } from "./useHub";
 
 const routes = {
@@ -37,6 +37,7 @@ export function ObjectPanel({
 }) {
   const [detail, setDetail] = useState<Json | null>(null);
   const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
   const project = hub.snapshot?.project.project_id;
 
   useEffect(() => {
@@ -44,13 +45,11 @@ export function ObjectPanel({
     setDetail(null);
     setError("");
     if (!object || !project) return;
-    void hub.query<Json>(objectPath(project, routes[object.kind], object.object_id)).then(value => {
-      if (active) setDetail(value);
-    }).catch(reason => {
-      if (active && !sessionChanged(reason)) setError(codeOf(reason));
-    });
+    void hub.query<Json>(objectPath(project, routes[object.kind], object.object_id), () => active)
+      .then(setDetail)
+      .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
     return () => { active = false; };
-  }, [project, object?.object_id, hub.snapshot?.captured_at]);
+  }, [project, object?.object_id, hub.snapshot?.captured_at, reload]);
 
   if (!object) {
     return (
@@ -72,7 +71,7 @@ export function ObjectPanel({
             <h2 className="ch-detail-title">
               <span>{kindNames[object.kind]}</span>
               {object.target_id && <span className="ch-code-tag">{object.target_id}</span>}
-              <span className="ch-muted ch-tabular" style={{ fontSize: 13 }}>r{object.revision}</span>
+              {object.kind !== "environment" && <span className="ch-muted ch-tabular" style={{ fontSize: 13 }}>r{object.revision}</span>}
             </h2>
             <div className="ch-detail-subtitle">
               <IdChip value={object.object_id} label="对象" />
@@ -81,6 +80,9 @@ export function ObjectPanel({
           </div>
           {object.kind === "environment" && (
             <div className="ch-btn-group">
+              <ActionButton size="sm" disabled={!detail && !error} onClick={() => setReload(count => count + 1)}>
+                <IconRefresh size={12} />刷新环境状态
+              </ActionButton>
               {onCreateConfigForEnv && (
                 <ActionButton
                   size="sm"
@@ -110,7 +112,7 @@ export function ObjectPanel({
       </div>
 
       <div className="ch-detail-scroll">
-        <KeyValueGrid
+        {object.kind !== "environment" && <KeyValueGrid
           items={[
             { label: "对象类型", value: kindNames[object.kind] },
             { label: "修订", value: `r${object.revision}` },
@@ -134,7 +136,7 @@ export function ObjectPanel({
               ) : "—",
             },
           ]}
-        />
+        />}
 
         {error && <ErrorNotice code={error} prefix="查询交付对象详情失败" />}
         {!error && !detail && <p className="ch-muted">正在加载最新详情…</p>}
@@ -144,7 +146,7 @@ export function ObjectPanel({
             {object.kind === "release" && <ReleaseDetailView detail={detail} nav={nav} />}
             {object.kind === "configuration" && <ConfigurationDetailView detail={detail} />}
             {object.kind === "environment" && (
-              <EnvironmentDetailView detail={detail} nav={nav} />
+              <EnvironmentDetailView detail={detail as EnvironmentView} object={object} nav={nav} />
             )}
           </section>
         )}

@@ -23,6 +23,7 @@ from modules.delivery.deployment_tables import (
 )
 from modules.delivery.environment_commands import create_config, create_environment
 from modules.delivery.release_commands import create_release
+from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
@@ -33,7 +34,7 @@ from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandInt
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
     DeliveryObjectListView, DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
-    EnvironmentView, TargetRegistration,
+    EnvironmentView, ProbeCoverage, TargetRegistration,
 )
 from packages.contracts.p1.remote_bootstrap import TargetListItemView, TargetListView
 from packages.contracts.p1.delivery_requests import (
@@ -137,6 +138,25 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     return DeliveryHttpResult(status_code=status, body=result)
 
 
+def _environment_view(connection, row, binding, now) -> EnvironmentView:
+    observation = latest_observation(connection, binding, current_only=True)
+    reported_recently = False
+    state = "missing"
+    if observation is not None:
+        reported_recently = observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
+        state = "current" if reported_recently else "stale"
+        if not observation.reconciled:
+            state = "unknown"
+    return EnvironmentView(
+        object_id=row["binding_id"], digest=delivery_digest(binding), value=binding,
+        environment_revision=row["environment_revision"], config_revision=row["config_revision"],
+        active_operation_id=row["active_operation_id"], observation=observation,
+        observation_state_digest=delivery_digest(observation.state) if observation else None,
+        observation_status=state, reported_recently=reported_recently,
+        probe_coverage=ProbeCoverage(containers=state, internal_http="missing", external_http="missing"),
+    )
+
+
 class DeliveryApplication:
     def __init__(self, engine, control_engine, *, enqueue_deployment):
         self.engine, self.control_engine, self.enqueue_deployment = engine, control_engine, enqueue_deployment
@@ -172,21 +192,9 @@ class DeliveryApplication:
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
             if kind == "environment":
-                row, value = lock_binding(uow.connection, project_id, object_id)
-                from modules.delivery.release_recipe import delivery_digest
-
-                observation = latest_observation(uow.connection, value, current_only=True)
+                row, binding = lock_binding(uow.connection, project_id, object_id)
                 now = uow.connection.scalar(select(func.clock_timestamp()))
-                state = "missing"
-                if observation is not None:
-                    state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"
-                    if not observation.reconciled:
-                        state = "unknown"
-                return EnvironmentView(object_id=object_id, digest=delivery_digest(value), value=value,
-                    environment_revision=row["environment_revision"], config_revision=row["config_revision"],
-                    active_operation_id=row["active_operation_id"], observation=observation,
-                    observation_state_digest=delivery_digest(observation.state) if observation else None,
-                    observation_status=state)
+                return _environment_view(uow.connection, row, binding, now)
             return read_object(uow.connection, project_id, kind, object_id)
 
     def deployment(self, actor, project_id, plan_id) -> DeploymentView:
@@ -282,8 +290,6 @@ class DeliveryApplication:
             ))
 
     def list_environments(self, actor, project_id: str) -> EnvironmentListView:
-        from modules.delivery.release_recipe import delivery_digest
-
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
             rows = uow.connection.execute(
@@ -293,23 +299,10 @@ class DeliveryApplication:
                 .limit(128)
             ).mappings().all()
             now = uow.connection.scalar(select(func.clock_timestamp()))
-            items: list[EnvironmentView] = []
-            for row in rows:
-                value = EnvironmentBinding.model_validate(row["value_json"])
-                observation = latest_observation(uow.connection, value, current_only=True)
-                state = "missing"
-                if observation is not None:
-                    state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"
-                    if not observation.reconciled:
-                        state = "unknown"
-                items.append(EnvironmentView(
-                    object_id=row["binding_id"], digest=delivery_digest(value), value=value,
-                    environment_revision=row["environment_revision"], config_revision=row["config_revision"],
-                    active_operation_id=row["active_operation_id"], observation=observation,
-                    observation_state_digest=delivery_digest(observation.state) if observation else None,
-                    observation_status=state,
-                ))
-            return EnvironmentListView(items=tuple(items))
+            return EnvironmentListView(items=tuple(
+                _environment_view(uow.connection, row, EnvironmentBinding.model_validate(row["value_json"]), now)
+                for row in rows
+            ))
 
     def list_deployments(self, actor, project_id: str) -> DeploymentListView:
         with UnitOfWork(self.control_engine) as uow:

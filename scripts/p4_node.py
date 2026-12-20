@@ -1,4 +1,4 @@
-"""P4-14、P4-15 跨机演练节点。在本次安装的私有目录中启动、检查、备份、恢复或清理。"""
+"""P4 跨机演练和 P5 机内检查。在本次安装的私有目录中启动、检查、备份、恢复或清理。"""
 
 import argparse
 import hashlib
@@ -184,8 +184,16 @@ def clean(docker, binding, records, labels):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup"))
-    mode = parser.parse_args().mode
+    parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup",
+                                         "p5-seed", "p5-check"))
+    parser.add_argument("--note-id", type=int, help="p5-check 要读取的专用测试便签 ID")
+    args = parser.parse_args()
+    mode = args.mode
+    if mode == "p5-check":
+        if args.note_id is None or args.note_id <= 0:
+            parser.error("p5-check 需要正整数 --note-id")
+    elif args.note_id is not None:
+        parser.error("仅 p5-check 使用 --note-id")
     root = ledger.private_directory(Path.cwd())
     binding = EnvironmentBinding.model_validate_json((root / "binding.json").read_bytes())
     group = SimpleNamespace(unit="p4" + binding.installation_id + ".slice",
@@ -230,6 +238,9 @@ def main():
         return snapshot(root, docker, records[-1])
     if mode == "restore":
         return restore(root, docker, records[-1])
+    if mode in ("p5-seed", "p5-check"):
+        from scripts.p5_node_check import check_notes
+        return report("checked", **check_notes(docker, records[-1], seed=mode == "p5-seed", note_id=args.note_id))
     check(docker, records[-1])
 
 

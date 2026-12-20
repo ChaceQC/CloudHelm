@@ -2,6 +2,17 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P5-01 从部署查看环境，复现机内能读、机外 503
+
+- **已完成**　按[计划第 150 版](PROJECT_PLAN.md#p5-持续运维)完成 P5-01a～c。复用已有环境列表和详情，增加近 60 秒上报情况和三类探测覆盖。Desktop 从部署跳转到环境，显示上报时间、逐服务版本与镜像、数据库修订和过期状态。软件更新为 `0.31.0`，Hub 与 Desktop 配对 `p1-hub-api-r19`。没有改数据库、DBOS、Remote 和 Runner 协议。
+- **独立节点**　WSL Ubuntu 24.04 运行 `P5_OPERATIONS=1 P5_EXTERNAL=1 .venv/bin/python -X utf8 -B -u -m scripts.p4_release_host`，退出 0。三版分别通过 50、53、51 项正式检查。只在新环境部署第三版，机内读 3 成功，缺失 ID 返回 404。机外读 3 两次返回 503，期间机内正常，移除故障后机外返回 200。单独断管理通道后上报过期，机外仍可读。重连后收到新上报，原部署结果不变。详见[各项输入、时刻和清理结果](docs/acceptance/p5/environment.md)。
+- **权限和客户端**　临时 PostgreSQL 与 FastAPI TestClient 验证负责人查列表、详情均为 200，项目外用户均为 403，拒绝审计两条。Windows 执行 `npm.cmd --prefix apps/desktop run build`、Cargo 离线路由测试和原生构建通过。Playwright CLI 连接 Edge WebView2 核对跳转、刷新、过期和暂无数据。审批和窗口操作均为代理受托执行，未开展独立人工验收。
+- **其他验证**　WSL 的 `uv lock --check --offline` 和 `.venv/bin/python -B -X utf8 -m scripts.p1.check_public_contracts` 通过，Hub、Remote、Runner 三份 OpenAPI 均一致。另用两个独立 HTTPS 接收进程先后打开同一临时目录，验证合成通知去重、内容冲突、错误不回显和重启后查询。演练后发现空的 systemd 资源组，已清除并补充脚本，另用临时空组验证，未重复三版构建。
+- **涉及文件**　`scripts/p5_*.py`、P4 节点演练入口、`modules/delivery/deployment_application.py`、Hub 拒绝审计、环境响应和 OpenAPI、Desktop 的部署和交付对象页、版本清单及锁文件。[操作手册](docs/development/p5-operations.md)和[支持矩阵](docs/acceptance/support-matrix.md)已同步。
+- **提交检查**　核对 38 份改动文件的 UTF-8 编码、11 份 Python 源码的语法、变更 JSON 和新增行中的 27 个本地链接，`git diff --cached --check` 通过。
+- **进行中与风险**　P5-02a 尚未开始，无阻塞。HTTP 结果仍来自演练脚本。WSL Worker 访问机外入口、正式通知渠道和独立 Hub 监测均未验证。前端主包 779.25 kB，Vite 提示超过 500 kB。本轮只做定向检查，未运行全库测试或生产部署。
+- **下一步**　给环境登记只读探测入口，由管理员在 Desktop 试跑并保存 `ProbePolicyRevision`，再接入持续采样。
+
 ## 2026-12-21 P4 完成，安排 P5 持续运维
 
 - **已完成**　按项目所有者确认转入 P5。从 `dev / 5b7fba0` 核对[独立节点交付](docs/acceptance/p4/node-release.md)、环境上报、Desktop 同步、Worker 调度、修复来源和合并队列。更新[项目计划第 149 版](PROJECT_PLAN.md#p5-持续运维)，新增 [P5 执行计划](docs/implementation/p5-operations-plan.md)。本次只调整计划，未实现 P5 功能。

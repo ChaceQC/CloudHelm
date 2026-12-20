@@ -1,8 +1,10 @@
 import type { AppNavigation } from "../lib/navigation";
 import type { Deployment, DeploymentState } from "../types";
-import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { IconArrowUpRight } from "./Icons";
+import { ActionButton, Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
-function ServiceTable({ plan, state }: { plan: Deployment["plan"]["value"]; state: DeploymentState }) {
+function ServiceTable({ deployment, state }: { deployment: Deployment; state: DeploymentState }) {
+  const plan = deployment.plan.value;
   const images = plan.step_inputs.service_update.expected_loaded_image_ids;
   const config = plan.configuration.configuration.config_revision_id;
   const names = new Set([...Object.keys(images), ...Object.keys(state.services)]);
@@ -23,6 +25,7 @@ function ServiceTable({ plan, state }: { plan: Deployment["plan"]["value"]; stat
       else if (state.database_revision !== plan.step_inputs.health_verify.database_revision) difference = "数据库修订不同";
     } else if (service.release_id !== plan.release_id) difference = "版本不同";
     else if (service.config_revision_id !== config) difference = "配置不同";
+    if (!difference && deployment.observation_status !== "current") difference = "待核对";
     return (
       <tr key={name}>
         <td className="ch-mono">{name}</td>
@@ -81,7 +84,12 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       )}
       <div className="ch-section-head">
         <h3 className="ch-section-title">节点上报的环境状态</h3>
-        <StatusBadge value={observation} />
+        <div className="ch-btn-group">
+          <StatusBadge value={observation} />
+          <ActionButton size="sm" type="button" onClick={() => nav.openObject(plan.binding.binding_id)}>
+            查看当前环境 <IconArrowUpRight size={12} />
+          </ActionButton>
+        </div>
       </div>
       <KeyValueGrid items={[
         { label: "计划 Release", value: <IdChip value={plan.release_id} /> },
@@ -99,7 +107,7 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       {state && state.environment_revision !== revision && (
         <Callout tone="info">此计划对应 r{revision}，下表来自节点上报的 r{state.environment_revision}。请按步骤记录核对本次执行结果。</Callout>
       )}
-      {state && <ServiceTable plan={plan} state={state} />}
+      {state && <ServiceTable deployment={deployment} state={state} />}
     </section>
   );
 }

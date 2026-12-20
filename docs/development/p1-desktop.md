@@ -2,7 +2,7 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r18` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r19` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
 
 ## 给同一任务分工
 
@@ -21,6 +21,8 @@
 在任务「概览与控制」展开「Runner 资源占用」，点击「刷新占用」。先看来源操作、执行器和资源池，再看「仍占额度」和上次上报。若显示「待核对」，先恢复原节点连接，用原预留 ID 查账本和进程。上次上报「已停止」但仍保留磁盘时，需等工作盘和缓存实际回收。已释放记录单独折叠。只有具备 `resource.read` 权限的用户能查询。
 
 在「部署批准」查看每个服务的运行版本、数据库修订和步骤结果。部署中断后，按[部署故障处理](p4-recovery.md)核对原操作、申请取消或提交恢复计划。在「远端节点」核对应急报告与交还进度。
+
+点击「查看当前环境」可核对最近一次节点上报、各服务的 Release 和镜像，以及容器、机内和机外探测各自有没有数据。点击「刷新环境状态」重新查询。上报过期时，原部署结果仍保留。详见[环境状态与便签演练](p5-operations.md)。
 
 对于 OCI 镜像，Hub 默认只备份索引，镜像内容需按节点另行备份。在连接页[离线查看备份](p4-backup.md#5-在-desktop-离线查看恢复点和演练结果)时，先导入 `list` 的输出，按节点执行器 ID 选择「OCI 镜像归档」，再导入维护人员执行 `verify` 或 `restore` 的结果。`isolated` 表示归档已还原到隔离目录，部署前仍需确认目标节点，按发布记录核对镜像摘要，并完成部署审批。
 

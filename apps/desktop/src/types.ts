@@ -221,6 +221,17 @@ export interface DeploymentState extends Json {
     config_digest: string | null; release_id?: string; config_revision_id?: string; operation_id?: string;
   }>;
 }
+export interface EnvironmentView extends Json {
+  object_id: string; digest: string; value: Deployment["plan"]["value"]["binding"];
+  environment_revision: number; config_revision: number; active_operation_id: string | null;
+  observation: {
+    observed_at: string; executor_instance: string; generation: number; reconciled: boolean;
+    state: DeploymentState; available_secret_refs: string[];
+  } | null;
+  observation_state_digest: string | null; observation_status: Deployment["observation_status"];
+  reported_recently: boolean;
+  probe_coverage: { containers: Deployment["observation_status"]; internal_http: "missing"; external_http: "missing" };
+}
 export interface Deployment extends Json {
   plan: DomainObject & { value: {
     project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;

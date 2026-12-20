@@ -164,8 +164,12 @@ def run(db, tasks, prepared):
         with serve_https(root / "remote-tls", remote) as address:
             with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                             CLOUDHELM_REMOTE_CA_FILE=address[1]):
-                saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
-                                 artifacts=archives, tools=tools, backup=backup)
+                if os.environ.get("P5_OPERATIONS") == "1":
+                    from scripts.p5_operations import exercise_notes
+                    exercise_notes(root / "node", address, task, delivery, versions[-1], tools, archives)
+                else:
+                    saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
+                                     artifacts=archives, tools=tools, backup=backup)
     if backup is not None:
         # 原安装和构建盘已清理。新安装只读挂载从目标机密文还原的归档。
         from scripts.p4_node_recovery import recover

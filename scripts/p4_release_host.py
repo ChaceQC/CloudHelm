@@ -325,6 +325,9 @@ def main():
     parser.add_argument("--integrate", action="store_true", help="删除原库，从备份找回三版发布资料再演练升级")
     parser.add_argument("--desktop", action="store_true", help="联调后等待原生窗口审批恢复")
     args = parser.parse_args()
+    if os.environ.get("P5_OPERATIONS") == "1" and (
+            not os.environ.get("P4_NODE_TOOLS") or os.environ.get("P4_NODE_RECOVERY") == "1"):
+        parser.error("P5 需指定 P4_NODE_TOOLS，并单独运行，不与 P4 同机恢复演练混用。")
     if os.environ.get("P4_NODE_RECOVERY") == "1" and not os.environ.get("P4_NODE_TOOLS"):
         parser.error("目标机新安装恢复演练需先指定 P4_NODE_TOOLS。")
     if os.environ.get("P4_NODE_TOOLS") and (args.integrate or args.desktop):

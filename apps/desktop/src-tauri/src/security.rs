@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r18";
+pub const API_SCHEMA: &str = "p1-hub-api-r19";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -227,6 +227,7 @@ mod tests {
             ("GET", "/api/projects/p1/targets"),
             ("GET", "/api/projects/p1/releases"),
             ("GET", "/api/projects/p1/environments"),
+            ("GET", "/api/projects/p1/environments/b1"),
             ("GET", "/api/projects/p1/deployment-plans"),
             ("GET", "/api/projects/p1/verification-environments"),
             ("POST", "/api/projects/p1/verification-environments"),

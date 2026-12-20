@@ -29706,6 +29706,13 @@
               "unknown"
             ],
             "title": "Observation Status"
+          },
+          "reported_recently": {
+            "type": "boolean",
+            "title": "Reported Recently"
+          },
+          "probe_coverage": {
+            "$ref": "#/components/schemas/ProbeCoverage"
           }
         },
         "additionalProperties": false,
@@ -29719,7 +29726,9 @@
           "active_operation_id",
           "observation",
           "observation_state_digest",
-          "observation_status"
+          "observation_status",
+          "reported_recently",
+          "probe_coverage"
         ],
         "title": "EnvironmentView"
       },
@@ -33891,6 +33900,38 @@
           "subject_id"
         ],
         "title": "Principal"
+      },
+      "ProbeCoverage": {
+        "properties": {
+          "containers": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "current",
+              "stale",
+              "unknown"
+            ],
+            "title": "Containers"
+          },
+          "internal_http": {
+            "type": "string",
+            "const": "missing",
+            "title": "Internal Http"
+          },
+          "external_http": {
+            "type": "string",
+            "const": "missing",
+            "title": "External Http"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "containers",
+          "internal_http",
+          "external_http"
+        ],
+        "title": "ProbeCoverage"
       },
       "ProductCheck": {
         "properties": {
@@ -43995,5 +44036,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r18"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r19"
 }
