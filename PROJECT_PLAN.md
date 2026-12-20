@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：142
+> 计划修订：143
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-20（Asia/Shanghai）
 > 设计依据：总体设计 v4.8；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -30,6 +30,8 @@
 本机结果、演练条件和未覆盖项见 [P4 阶段报告](docs/acceptance/p4/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。[便签发布与恢复联调](docs/acceptance/p4/release.md#重新发布与进程中断演练)已从空库串行跑通正常升级、故障恢复和迁移中撤权。中断后按[恢复手册](docs/development/p4-recovery.md)核对原操作、重新登记和申请恢复。[桌面端和任务资源查询](docs/acceptance/p4/desktop.md)分开验证了原生窗口、项目权限和拒绝审计。
 
 后续按 [P4 实施计划](docs/implementation/p4-recovery-plan.md)推进。[阶段报告](docs/acceptance/p4/README.md#后续实施结果)已记录任务完成差异补记、构建中断、单项目与账本异机取回和原生窗口受托操作。v4.8 已在[独立节点](docs/acceptance/p4/node-release.md)构建、验收、部署三版便签应用，并将[日常 Hub 备份和节点镜像](docs/development/p4-backup.md)分开。[日常备份异机取回后](docs/acceptance/p4/restore-resume.md)已验证 API 和 Worker 续接原任务。后续核对原节点不可用时的异机恢复，以及独立测试宿主重启后的资源接管。生产应急保持关闭。
+
+原节点丢失的演练入口为 [P4_NODE_RECOVERY](docs/development/p4-backup.md#8-从独立副本恢复便签应用)。沿用原 Hub 和 Release，在新安装上重新审批，分别记录副本核对、应用健康和恢复读写的时间。
 
 ### P3 多 Agent 协作
 

@@ -25,10 +25,11 @@ def new_identity(path: Path) -> None:
     subprocess.run(["age-keygen", "-o", path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def seal_backup(source: Path, archive: Path, identity: Path) -> None:
-    """把私有备份目录直接送给 age。身份文件和输出文件都放在备份目录外。"""
+def seal_backup(source: Path, archive: Path, key_file: Path, *, public: bool = False) -> None:
+    """把私有备份目录直接送给 age。身份文件或收件人公钥文件放在备份目录外。"""
     with archive.open("xb") as output, subprocess.Popen(
-        ["age", "-e", "-i", identity], stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+        ["age", "-e", "-R" if public else "-i", key_file],
+        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
     ) as process:
         with tarfile.open(fileobj=process.stdin, mode="w|", bufsize=1024 * 1024) as package:
             package.add(source, arcname=".")

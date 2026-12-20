@@ -249,3 +249,13 @@ python -B -m scripts.p4_recovery restore-completion \
 目标账号还需要通过 SSH 运行 `stat`、`cat`、`head` 和 `sha256sum`。传输中途连接断开时，工具最多重连 3 次。它先核对两端文件大小和已传部分的 SHA-256，再用 SFTP 的 `reput` 或 `reget` 续传，传完后核对整个密文。断点内容不一致时会中止，请保留原目录排查。取回后还要解密并校验全量清单。
 
 中断发生在构建服务已停、工作盘已回收之后，可以使用 [`scripts.p4_release_retry`](../../scripts/p4_release_retry.py) 重新验证。参数 `source` 是原演练工作目录，`vault` 是本次取回两份密文的目录，两个摘要取自停写时的独立记录。脚本复制已停机的演练账本，重新创建隔离库，不接管生产进程。默认等待 Windows 原生窗口审批。核对执行结果后删除本轮 `desktop/ready.json`，脚本清理临时还原实例。传输中断遗留的临时目录应在核实本轮操作和取回结果后单独清理。
+
+## 8. 从独立副本恢复便签应用
+
+仅用于可销毁的便签演练。先按[目标机演练说明](../acceptance/p4/node-release.md#演练环境与复核入口)准备独立构建节点和 WSL。WSL 安装 `age`、`age-keygen`，预留本机回环端口 58080。第 7 节的 SSH 账号需能管理本轮专用服务和容器，SFTP 需能从本次临时目录下载密文。
+
+1. **准备工具**　在 WSL 以 root 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_node_tools`。此选项会将 `/usr/bin/age` 一同传到工具目录，请使用兼容的 Linux 主机。为该目录的 Python 配好 Playwright 和 Edge。设好 `P4_NODE_TOOLS` 和本轮网段。
+2. **构建并转存**　运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -u -m scripts.p4_release_host`。三版发布和升级完成后，脚本停止构建 Runner，在目标机按成员去重、加密并传回 `images.age`。随后核对账本空闲，停止本轮 Remote Agent、前端和后端，导出便签及下一编号，单独加密传回 `notes.age`。两份解密身份留在 WSL，节点只接收公钥。传输量与正常部署的镜像接口计数分开记录。
+3. **恢复并核对**　脚本开始清理原节点时计时。清理后从 WSL 上的两份密文取回内容，核对原项目、安装、部署操作和 Release，逐一核对所有版本的镜像。用新的执行器身份、应用凭据和空库重新审批部署原来的第三版。先核实迁移和索引，再导入业务记录，通过应用接口比对三条旧便签并写入第四条。演练结束后清理临时数据。
+
+便签导出只适合这个小样本。它仅保存 `public.notes` 的五个业务字段和下一编号，数据库结构由原 Release 在空库上创建。目标库已有数据或已经用过编号时会拒绝导入。迁移、权限和部署记录沿用新安装的结果。其他项目按第 2 节保存项目库和文件。

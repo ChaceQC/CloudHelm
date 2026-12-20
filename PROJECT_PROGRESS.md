@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-15 新节点恢复便签的演练入口
+
+- **已完成**　增加 `scripts/p4_node_recovery.py`、`p4_node_seal.py`、`p4_notes_data.py`，接入 `p4_node*.py`、`p4_release_host.py` 和 `p4_encrypted_backup.py`。原节点分开加密镜像和便签。新节点对照原 Release 核对镜像，使用新安装和审批恢复读写。同步[使用说明](docs/development/p4-backup.md#8-从独立副本恢复便签应用)及计划。
+- **定向验证**　WSL 运行 `scripts.p4_node_artifact_check` 通过。两个临时 PostgreSQL 16.13 容器之间核对特殊字符、微秒时间、下一编号、重复导入拒绝和事务回滚。临时 OCI、JSON 经公钥加密后可用独立身份取回，原身份文件加密方式仍可用。另将发布记录的归档长度增加 512 字节，清单和密文核对通过后仍因与发布记录不符而中止。Windows OpenSSH 和 Debian 13 间完成小文件 SFTP 加密往返。
+- **进行中与风险**　准备跨机实测。仅针对临时便签项目和原 Hub 仍在线的场景。生产备份仍未保护。
+
 ## 2026-12-20 P4-15 日常 Hub 备份异机取回
 
 - **已完成**　修改 `scripts/p4_restore_resume.py` 和 `scripts/p4_release_backup.py`，日常备份只保存 Hub 数据库、Git 和制品索引，停写记录单独加密。同步[使用说明](docs/development/p4-backup.md)、[验收记录](docs/acceptance/p4/restore-resume.md)、阶段报告、支持矩阵和计划。

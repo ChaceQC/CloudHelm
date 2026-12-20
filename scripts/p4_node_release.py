@@ -144,6 +144,7 @@ def run(db, tasks, prepared):
         return await call_next(request)
 
     root = db.runtime_dir
+    backup = root / "offsite" if os.environ.get("P4_NODE_RECOVERY") == "1" else None
     versions = []
     with (serve_https(root / "runner-tls", runner) as address, tunnel(address[0], 58088),
           independent(task, db, tools, address[1]) as archives):
@@ -164,7 +165,11 @@ def run(db, tasks, prepared):
         with serve_https(root / "remote-tls", remote) as address:
             with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                             CLOUDHELM_REMOTE_CA_FILE=address[1]):
-                exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
-                         artifacts=archives, dependencies=tools + "/deps")
-        assert transfers["download"] == 0
-        print("项目镜像下载请求 0，下载 0 字节", flush=True)
+                saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
+                                 artifacts=archives, dependencies=tools + "/deps", backup=backup)
+    if backup is not None:
+        # 原 Remote Agent、构建 Runner、归档目录和跨机隧道都已清理。恢复仅使用异机保存的副本。
+        from scripts.p4_node_recovery import recover
+        recover(backup, saved, remote, delivery, task.actor, task.maintenance_engine)
+    assert transfers["download"] == 0
+    print("项目镜像下载请求 0，下载 0 字节", flush=True)

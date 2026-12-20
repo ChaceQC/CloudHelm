@@ -79,10 +79,11 @@ def upgrade(node, delivery, actor, binding, config, releases, maintenance, root)
     third = node.run("check")
     assert (second["notes"], third["notes"]) == (2, 3)
     assert all(second[key] == third[key] for key in ("postgres", "database_revision", "xmin", "index_oid"))
-    return third
+    return {**third, "operation_id": final}
 
 
-def exercise(root, address, actor, delivery, engine, versions, *, artifacts=None, dependencies=None):
+def exercise(root, address, actor, delivery, engine, versions, *, artifacts=None, dependencies=None,
+             backup=None):
     target, binding, config = provision(root, engine, delivery, actor, versions[0], identity="oci_config")
     node = Node(target, dependencies=dependencies)
     project = binding.project_id
@@ -121,6 +122,9 @@ def exercise(root, address, actor, delivery, engine, versions, *, artifacts=None
             wait_observation(delivery, actor, binding)
             final = upgrade(node, delivery, actor, binding, config, versions, IdentityMaintenance(engine), root)
             assert initial["postgres"] == final["postgres"]
+        if backup is not None:
+            from scripts.p4_node_recovery import capture
+            return capture(backup, node, binding, versions[-1], final, artifacts)
 
 
 def run_node(root, hub, engine, versions, store):

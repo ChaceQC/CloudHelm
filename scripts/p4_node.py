@@ -1,19 +1,23 @@
 """P4-14 跨机演练节点。在本次安装的私有目录中启动、检查或清理。"""
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
 
 from modules.delivery.permit_clock import ExecutorClock
+from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetRegistration
 from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
 from packages.contracts.p1.remote_delivery import RemotePlan
@@ -92,7 +96,26 @@ def check(docker, deployment):
     assert payload.items() <= note.items()
     assert request("/api/notes") == [*before, note]
     report("checked", namespace=namespace, database_revision=actual, postgres=postgres["Id"],
-        notes=len(before) + 1, **evidence)
+        notes=len(before) + 1, notes_digest=delivery_digest([*before, note]), **evidence)
+
+
+def snapshot(root, docker, deployment):
+    from scripts.p4_node_seal import seal_file
+    from scripts.p4_notes_data import dump_notes
+
+    namespace = deployment.plan.binding.namespace
+    # 已核对本次安装和容器归属。停掉业务入口和唯一写入端，只留数据库供导出。
+    for role in ("frontend", "backend"):
+        docker.api("POST", f"/containers/{namespace}-{role}/stop?t=10", expected=(204,))
+    revision, _, _ = database_facts(docker, namespace)
+    with TemporaryDirectory(dir=root) as temp:
+        dump_notes(docker, namespace, Path(temp))
+        source = Path(temp) / "notes.json"
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        seal_file(source, root / "notes.age", sys.stdin.buffer.read())
+    report("saved", project_id=deployment.manifest.project_id, release_id=deployment.manifest.release_id,
+           operation_id=deployment.operation_id, installation_id=deployment.plan.binding.installation_id,
+           database_revision=revision, sha256=digest)
 
 
 def clean(docker, binding, records, labels):
@@ -126,7 +149,7 @@ def clean(docker, binding, records, labels):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("serve", "check", "clean", "idle", "startup"))
+    parser.add_argument("mode", choices=("serve", "check", "snapshot", "clean", "idle", "startup"))
     mode = parser.parse_args().mode
     root = ledger.private_directory(Path.cwd())
     binding = EnvironmentBinding.model_validate_json((root / "binding.json").read_bytes())
@@ -168,6 +191,8 @@ def main():
     if mode == "clean":
         return clean(docker, binding, records, labels)
     assert records and status == "succeeded" and names == set(records[-1].plan.normalized_spec.services)
+    if mode == "snapshot":
+        return snapshot(root, docker, records[-1])
     check(docker, records[-1])
 
 

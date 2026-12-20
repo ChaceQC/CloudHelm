@@ -51,6 +51,9 @@ def stage(resume):
                 "docker.io/moby/buildkit@sha256:f9fad9251904053271e79f96b918e67f0750f34cd621f439b0c341b66ca31359")
         subprocess.run(["ctr", "-n", "moby", "images", "export", directory / "bases.tar", *refs], check=True)
         if not resume:
+            if os.environ.get("P4_NODE_RECOVERY") == "1":
+                upload(root, Path("/usr/bin/age"))
+                ssh(f"chmod 755 {root}/age && {root}/age --version")
             with tarfile.open(directory / "tools.tar.gz", "w:gz", compresslevel=1) as archive:
                 for name in ("containerd", "containerd-shim-runc-v2", "ctr", "docker", "dockerd", "docker-proxy", "runc"):
                     archive.add(Path("/usr/bin") / name, arcname="bin/" + name)
