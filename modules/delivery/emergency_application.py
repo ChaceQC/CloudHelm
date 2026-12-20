@@ -75,17 +75,21 @@ def receive_report(connection, credential, report, incarnation):
     return response
 
 
+def approval_command(auth, maintenance_id, request, idempotency_key):
+    intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=auth.caller,
+        scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=1)
+    body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
+    return CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
+        request_digest=request_digest(intent, body))
+
+
 def approve_handback(engine, actor, project_id, maintenance_id, request, *, idempotency_key):
     if not isinstance(actor, AuthenticatedActor) or actor.principal.kind != "human":
         raise TaskBoundaryError("emergency_approval_requires_human", status_code=403)
     with UnitOfWork(engine) as uow:
         connection = uow.connection
         auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
-        intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=actor.principal,
-            scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=1)
-        body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
-        command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
-            request_digest=request_digest(intent, body))
+        command = approval_command(auth, maintenance_id, request, idempotency_key)
         if previous := lock_and_get(connection, command):
             if previous.status_code == 200:
                 return EmergencyDecision.model_validate(previous.result)

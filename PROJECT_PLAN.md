@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：147
+> 计划修订：148
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-20（Asia/Shanghai）
 > 设计依据：总体设计 v4.8；专题版本见[详细设计索引](docs/design/README.md#2-版本规则)。[G01e 已合入原候选并完成原 Task](docs/acceptance/g01.md#g01e合入和-task-完成)。当前优先开发 P4。G01f 留待独立交付验证。普通部署许可（[D04 §8.2.1](docs/design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](docs/design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）均采用 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（不再要求外部硬件时钟证明），D04c 独立 Runner 另行验证。
@@ -33,7 +33,7 @@
 
 便签项目用 [P4_NODE_RECOVERY](docs/development/p4-backup.md#8-从独立副本恢复便签应用) 验证同机新安装恢复。先检查[两端工具](docs/development/p1-independent-runner.md#p4-演练的节点工具)，公开依赖由目标机复用或下载。镜像只在目标机按 Release 选取、去重和加密，便签密文单独存到 WSL。清理原安装和构建盘后，沿用原 Hub 和 Release 重新审批，分别记录归档核对、应用健康和恢复读写的时间。若整机丢失且没有其他镜像副本，需重新构建、验收和发布。
 
-旧 Hub 在备份后批准交还、目标机仍持锁时，按[补记原审批的步骤](docs/development/p4-backup.md#仅补记一份待本机确认的交还审批)核对停写记录与现场。还原后必须重新确认交还，缺少解锁记录时保持隔离。进展见[交还演练](docs/acceptance/p4/emergency.md)。
+已验证[便签同机新安装](docs/acceptance/p4/node-release.md#同机新安装恢复便签)和[销毁原库后重新交还](docs/acceptance/p4/emergency.md)。旧 Hub 在备份后批准交还、目标机仍持锁时，按[补记原审批的步骤](docs/development/p4-backup.md#仅补记一份待本机确认的交还审批)核对停写记录与现场。还原后必须重新确认交还，缺少解锁记录时保持隔离。下一步在可重启的独立测试宿主验证资源接管，并安排跨机交还和独立人工验收。
 
 ### P3 多 Agent 协作
 

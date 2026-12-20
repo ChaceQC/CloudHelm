@@ -30,7 +30,7 @@ class DrillBackend(SimulatedBackend):
         return self.state
 
 
-def exercise(root, instance, *, approve_maintenance=approve):
+def exercise(root, instance, *, restore_hub=None):
     directory, path = root / "state", root / "control" / "admin.sock"
     path.parent.mkdir(mode=0o710)
     path.parent.chmod(0o710)
@@ -60,7 +60,9 @@ def exercise(root, instance, *, approve_maintenance=approve):
               patch.object(admin.actions, "_live", return_value=(backend.state, {}))):
             result = maintenance(instance, agent, call, "backend")
             assert action.call_count == 1
-        digest = approve_maintenance(instance, agent, call, result)
+        if restore_hub:
+            return restore_hub(instance, agent, call, result)
+        digest = approve(instance, agent, call, result)
 
     with closing(admin.local.Ledger(directory, target.installation_id)) as ledger:
         backend = DrillBackend(ledger)

@@ -2,6 +2,19 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-20 P4-12 销毁临时原库后重新交还
+
+- **已完成**　修改 `modules/delivery/emergency_{application,evidence,recovery}.py`、`modules/identity/bootstrap.py`、`modules/workflow/recovery*.py` 和 `scripts/p4_{emergency_restart,emergency_restore,handback_channel,live_emergency_hub}.py`。在隔离库重新核对、审批、签名交还并盘点。核对时按本次恢复审计查验新审批命令和三条交还事件，其余内容与停写记录比较。同步[演练记录](docs/acceptance/p4/emergency.md)、恢复与交还手册、计划、阶段报告及支持矩阵。
+- **验证**　WSL Ubuntu 24.04 的 `cloudhelm` 账号运行 `.venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restore`，最终退出 0。最初普通通道另建身份，账本拒绝许可。沿用还原时新身份后通过。增加销毁原库的检查时遇到剩余维护连接，已先关闭连接池。一次因 `emergency_clock_untrusted` 中止，核对 WSL 校时后重跑。恢复编号 `2db384a608e34528b991b11008621d7e`，旧决定和错误停写记录均被拒绝。交还后复查有效会话和通道凭据均为零，授权启动后用新凭据部署，五步成功，环境修订升到 3。临时数据库套接字目录、容器和监听已清理。
+- **交付检查**　相对 `1c9461f`，WSL 用 Python `ast.parse` 检查 26 个改动的 Python 文件，UTF-8 读取和解析均通过。Windows 核对新增和改写段落中的 39 个本地文件链接，目标文件均存在。`git diff --cached --check 1c9461f` 通过。未在本地执行全量 CI，本轮按恢复范围定向验证。
+- **进行中与风险**　隔离期间使用进程内演练通道，业务容器、两个管理员及入队由脚本模拟。生产应急保持关闭。下一步验证跨机交还与独立管理员操作。
+
+## 2026-12-20 P4-13～15 三版交付和同机新安装恢复读写
+
+- **已完成**　使用 `c57d2f4` 的同机恢复流程，项目 `p4-1d44014a4ae6`，实测见[节点记录](docs/acceptance/p4/node-release.md#同机新安装恢复便签)。同步项目计划、后续实施计划、阶段报告和支持矩阵。
+- **验证**　WSL Ubuntu 24.04 以 root 运行 `P4_NODE_RECOVERY=1 .venv/bin/python -X utf8 -B -u -m scripts.p4_release_host`，通过 Windows OpenSSH 接入 Debian 13，退出 0。节点从本机缓存准备公开依赖，三版分别通过 50、53、51 项正式检查。源码领取 3 次，项目镜像上传、下载均为 0 字节。7 份归档在目标机加密，SFTP 只取回 782 字节便签密文。清理原安装和构建盘后，49.302 秒核对完归档，152.931 秒部署健康，157.422 秒读回原三条便签并新增第四条。
+- **清理与限制**　复查远端原有容器 ID 集合一致，仍有 18 个运行。本轮专用挂载、服务、容器、镜像标签、卷、网桥和临时密文等已清理。WSL 构建盘回收，节点工具检查重新通过。保留原有工具和公开缓存。未重启共享宿主或 Docker，未实测空缓存下载，原 Hub 在线。下一步用可重启的独立测试宿主验证接管。生产备份仍未保护。
+
 ## 2026-12-20 P4-11、P4-12 补记旧备份缺少的交还审批
 
 - **已完成**　`modules/delivery/emergency_evidence.py` 和 `emergency_recovery.py` 负责导出、复核和补记审批。`modules/workflow/recovery*.py`、`scripts/p4_recovery.py` 和 `p4_restore_compare.py` 接入停写记录、未解锁的维护编号与目标机报告摘要。授权审计由 `modules/identity/audit.py` 和 `modules/collaboration/recovery.py` 共用。同步[手册](docs/development/p4-backup.md#仅补记一份待本机确认的交还审批)、计划、[交还记录](docs/acceptance/p4/emergency.md)、阶段报告和支持矩阵。

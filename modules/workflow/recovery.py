@@ -154,6 +154,11 @@ def inspect_hub(connection, client, *, switching=False, current_tasks=None, targ
         report["frozen_inventory"] = {"freeze_id": frozen.freeze_id, "captured_at": frozen.captured_at.isoformat(),
                                       "digest": canonical_digest(frozen.model_dump(mode="json"))}
         if frozen.handback_approvals:
+            from modules.delivery.emergency_recovery import confirmed_handback
+
+            confirmed = confirmed_handback(connection, recovery_id, report["frozen_inventory"]["digest"])
+            if confirmed:
+                report["confirmed_handback"] = confirmed
             report["handback_approvals"] = {key: {
                 "project_id": item.project_id, "installation_id": item.report.gate.installation_id,
                 "command_id": item.command.command_id, "event_id": item.event_id,
@@ -277,6 +282,7 @@ def authorize_recovery(connection, client, *, review_digest, workflows, targets,
         "task_inventory_digest": report.get("task_inventory_digest"),
         "frozen_inventory": report.get("frozen_inventory"),
         "target_inventory_digests": report["target_inventory_digests"],
+        "confirmed_handback": report.get("confirmed_handback"),
         "retired_pools": retired,
     })
     result = connection.execute(update(runtime_baseline).where(

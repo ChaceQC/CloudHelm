@@ -58,7 +58,7 @@ class TargetInventory(Contract):
     states: dict[Identifier, EnvironmentState]
 
 
-def task_inventory(connection, installation_id):
+def task_inventory(connection, installation_id, *, handback=None):
     task, report = tasks.c, task_completion_reports.c
     statement = select(
         task.task_id, task.project_id, task.state, task.version, task.control_revision,
@@ -87,13 +87,17 @@ def task_inventory(connection, installation_id):
             .order_by(flow.workflow_id),
         "merges": select(merge.entry_id, merge.task_id, merge.state, merge.record_json).order_by(merge.entry_id),
     }
+    if handback:
+        # 原库停写后，只有本轮重新交还的命令与事件不在原清单内。其他行仍逐组比对。
+        scopes["commands"] = scopes["commands"].where(cmd.command_id != handback["command_id"])
+        scopes["events"] = scopes["events"].where(event.event_id.not_in(handback["event_ids"]))
     operations = {name: canonical_digest({"rows": [list(row) for row in connection.execute(query)]})
                   for name, query in scopes.items()}
     return TaskInventory(installation_id=installation_id, tasks=heads, operations=operations)
 
 
 def compare_tasks(connection, report, current):
-    restored = task_inventory(connection, report["installation_id"])
+    restored = task_inventory(connection, report["installation_id"], handback=report.get("confirmed_handback"))
     report["task_count"] = len(restored.tasks)
     if current is None:
         report["blockers"]["task_inventory_missing"] = True

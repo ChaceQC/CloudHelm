@@ -251,7 +251,9 @@ python -B -m scripts.p4_recovery restore-handback-approval \
 
 命令核对原报告、审批人的当前权限、原命令和决定，重新检查部署、服务、迁移和执行器版本。写入原审批后在同一事务比对停写记录，仍有其他差异就回滚。成功返回 `recovery_required`，请重新执行 `inspect`，旧核对摘要已失效。
 
-此时 Hub 登记的执行器版本比目标机高一版，仍有 `target_inventory_mismatch` 和 `target_unresolved`。若目标机已无待交还记录，Hub 却没有收到解锁确认，`handback_unconfirmed` 会阻止启动。保留双方记录和维护锁，不要手工改版本或复用旧审批。当前[演练](../acceptance/p4/emergency.md)在保留的原库完成重新交还，还原库上的重新审批和解锁待验证。
+此时 Hub 登记的执行器版本比目标机高一版，仍有 `target_inventory_mismatch` 和 `target_unresolved`。若目标机已无待交还记录，Hub 却没有收到解锁确认，`handback_unconfirmed` 会阻止启动。保留双方记录和维护锁，不要手工改版本或复用旧审批。
+
+[销毁原库后重新交还](../acceptance/p4/emergency.md)只在临时演练提供。WSL 普通开发账号运行 `.venv/bin/python -X utf8 -B -u -m scripts.p4_emergency_restore`，会创建并销毁专用的临时数据库。脚本模拟两方管理员在隔离期间重新核对和审批，收到解锁确认后重新盘点。使用相同停写记录核对时，`confirmed_handback` 单列新审批命令及重新核对、审批、解锁三条事件，其余命令与事件均须和原记录一致。生产环境没有这个进程内演练通道，缺少确认时继续隔离。
 
 ### 授权恢复
 

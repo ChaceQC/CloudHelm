@@ -1,4 +1,4 @@
-"""还原审批前的 Hub 备份并补记审批。还原库保持隔离，只在原库重新交还并部署。"""
+"""还原审批前的 Hub 备份。先在隔离库重新交还，核对后授权启动并再次部署。"""
 
 import json
 import os
@@ -14,13 +14,15 @@ from unittest.mock import patch
 import psycopg
 from pydantic import SecretStr
 
+from database.connection import create_engine_from_settings
 from database.maintenance import initialize_database
 from database.settings import DatabaseSettings
 from modules.workflow.recovery_compare import TargetRequest
-from scripts import p4_backup, p4_live_emergency_hub, p4_recovery, p4_restore_compare
+from scripts import p4_backup, p4_emergency_local_check as admin, p4_live_emergency_hub, p4_recovery, p4_restore_compare
 from scripts.p4_backup_drill import _postgres
 from scripts.p4_emergency_fixture import _release
 from scripts.p4_emergency_restart import exercise
+from scripts.p4_handback_channel import RecoveryChannel
 from scripts.p4_live_emergency import approve
 from scripts.p4_permits_fixture import CONFIG
 from scripts.p4_restore_compare_check import cli
@@ -29,7 +31,8 @@ from scripts.p4_restore_compare_check import cli
 def pause(instance):
     instance.disconnect()
     instance.delivery.engine.dispose()
-    instance.config.app.state.remote.engine.dispose()
+    instance.worker.dispose()
+    instance.migrator.dispose()
 
 
 def check_restored(root, agent, result, decision, backup, stopped):
@@ -94,6 +97,7 @@ def check_restored(root, agent, result, decision, backup, stopped):
     check_isolation(result["report"], decision, approval)
     print("还原", restored["recovery_id"], "拒绝错误依据和旧摘要", rejected["reason"], stale["reason"])
     print("补记原交还审批", approval["command_id"], "保留维护锁，仍拒绝授权", again["blockers"])
+    return approval, request, config, evidence
 
 
 def check_isolation(report, decision, approval):
@@ -112,6 +116,76 @@ def check_isolation(report, decision, approval):
             (SELECT revoked_at IS NOT NULL FROM cloudhelm.device_sessions WHERE user_id='owner')
             FROM cloudhelm.runtime_baseline""").fetchone()
         assert status == ("recovery_required", False, False, True, True)
+
+
+def confirm(agent, call, result, original_digest, engine, approval):
+    channel = RecoveryChannel(engine, approval, agent.registration)
+    agent.backend.channel = channel
+    maintenance_id = approval["maintenance_id"]
+    with patch.object(admin.actions, "_live", return_value=(agent.backend.state, {})):
+        assert call(command="report", maintenance_id=maintenance_id, renew=True) == result
+        new = channel.approve_as_owner()
+        decision = call(command="decision", maintenance_id=maintenance_id)
+        assert new.model_dump(mode="json") == decision["decision"]
+        assert new.current_hub_incarnation == approval["recovery_id"]
+        assert new.hub_confirmation_ref.object_id != approval["command_id"]
+        stale = call(command="handback", maintenance_id=maintenance_id, confirm_digest=original_digest)
+        assert stale["error"] == "emergency_handback_mismatch"
+        assert not call(command="status", maintenance_id=maintenance_id)["unlocked"]
+        receipt = call(command="handback", maintenance_id=maintenance_id, confirm_digest=decision["decision_digest"])
+        assert call(command="status", maintenance_id=maintenance_id)["unlocked"]
+        assert call(command="report", maintenance_id=maintenance_id) == receipt
+    agent.registration = agent.registration.model_copy(update={"generation": new.expected_generation})
+    print("还原库重新核对", new.reconciliation_ref.object_id, "重新审批", new.hub_confirmation_ref.object_id)
+    return channel
+
+
+def resume(root, instance, agent, call, result, digest, evidence_set):
+    approval, request, config, evidence = evidence_set
+    db = SimpleNamespace(settings=lambda role: DatabaseSettings(role,
+        SecretStr(f"postgresql+psycopg://cloudhelm_{role}@/restored")))
+    engine = create_engine_from_settings(db.settings("migrator"), purpose="maintenance")
+    try:
+        channel = confirm(agent, call, result, digest, engine, approval)
+        config["registration"] = agent.registration.model_dump(mode="json")
+        backend = import_module("services.remote-agent.backend").Backend
+        with patch.object(backend, "observe_binding", side_effect=agent.backend.observe_binding):
+            inventory = p4_restore_compare.inventory(request, config)
+        assert not inventory.maintenance and not inventory.pending_maintenance
+        assert inventory.states[instance.binding.binding_id].environment_revision == 2
+        channel.finish(agent, instance.binding, inventory)
+    finally:
+        engine.dispose()
+    path = root / "unlocked.json"
+    path.write_text(inventory.model_dump_json(), encoding="utf-8")
+    evidence[-1] = path
+    # 同一份目标机盘点不能与另一份停写记录混用，即使两者都能通过各自的文件校验。
+    wrong = root / "wrong.json"
+    other = cli(p4_recovery, "inspect", "--task-inventory", wrong, sha256(wrong.read_bytes()).hexdigest(),
+                "--target-inventory", path, expected=1)
+    assert other["blockers"] == {"changed_operations": ["commands", "events"]}
+    with psycopg.connect(dbname="restored", user="cloudhelm_migrator") as connection:
+        assert connection.execute("""SELECT mode,
+            (SELECT count(*) FROM cloudhelm.device_sessions WHERE revoked_at IS NULL),
+            (SELECT count(*) FROM cloudhelm.delivery_remote_credentials WHERE NOT revoked)
+            FROM cloudhelm.runtime_baseline""").fetchone() == ("recovery_required", 0, 0)
+    review = cli(p4_recovery, "inspect", *evidence)
+    assert not review["blockers"] and review["confirmed_handback"]["maintenance_id"] == approval["maintenance_id"]
+    ready = cli(p4_recovery, "authorize", *evidence, "--review-digest", review["review_digest"],
+                "--verified-target", inventory.installation_id)
+    assert ready["status"] == "ready" and ready["recovery_id"] == approval["recovery_id"]
+    with instance.reconnect(root, db, channel.clock):
+        agent.channel = agent.backend.channel = instance.channel
+        assert instance.maintenance(approval["maintenance_id"]).status == "handed_back"
+        assert instance.environment_revision() == 2
+        deployed = instance.deploy(agent, 0)
+        assert deployed.plan.generation == 2 and instance.environment_revision() == 3
+        grants = agent.ledger.db.execute("SELECT json_extract(acceptance,'$.grant.binding.hub_incarnation') "
+            "FROM grants WHERE operation=?", (deployed.operation_id,)).fetchall()
+        identity = instance.config.app.state.remote.clock.incarnation
+        assert identity == approval["recovery_id"]
+        assert [row[0] for row in grants] == [identity] * len(deployed.plan.steps)
+        print("还原库已授权，再部署", deployed.operation_id, "环境修订 3，新通道许可数", len(grants))
 
 
 def approve_and_restore(instance, agent, call, result):
@@ -133,13 +207,14 @@ def approve_and_restore(instance, agent, call, result):
         stopped = cli(p4_recovery, "export-inventory", "--to", root / "stopped.json",
                       "--freeze-id", "approved", "--manifest-sha256", backup["manifest_sha256"])
         assert stopped["handback_approvals"] == 1
+        # 仅销毁本次演练刚创建的临时源库。后续不能再向原库查询或写入。
+        with psycopg.connect(host=str(root / "source"), dbname="postgres",
+                             user="cloudhelm_migrator", autocommit=True) as source:
+            source.execute("DROP DATABASE hub")
+        print("演练原库已销毁，使用审批前的备份和停写记录继续")
         with _postgres(root / "isolated"):
-            check_restored(root, agent, result, decision, backup, stopped)
-    # 还原库未获准启动，销毁它后只在原库继续，停写记录从此不再有效。
-    print("还原库已销毁，回到原库，重新核对同一维护记录")
-    instance.listen()
-    assert not call(command="status", maintenance_id=maintenance_id, renew=True)["unlocked"]
-    return digest
+            evidence = check_restored(root, agent, result, decision, backup, stopped)
+            resume(root, instance, agent, call, result, digest, evidence)
 
 
 def main():
@@ -165,7 +240,7 @@ def main():
             versions = [_release(1, CONFIG).artifacts]
             with (patch.object(p4_live_emergency_hub, "database_fixture", return_value=nullcontext(source)),
                   p4_live_emergency_hub.hub(root, None, versions, channel_port=55658) as instance):
-                exercise(root, instance, approve_maintenance=approve_and_restore)
+                exercise(root, instance, restore_hub=approve_and_restore)
 
 
 if __name__ == "__main__":

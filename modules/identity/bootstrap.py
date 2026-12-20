@@ -102,27 +102,7 @@ class IdentityMaintenance:
         request = _validated(request, RevokeSessionRequest)
         with UnitOfWork(self.engine) as uow:
             require_maintenance(uow)
-            user_id = uow.connection.scalar(select(device_sessions.c.user_id).where(
-                device_sessions.c.session_id == request.session_id,
-            ))
-            if user_id is None:
-                raise MaintenanceError("maintenance_session_not_found")
-            uow.connection.execute(select(users.c.user_id).where(users.c.user_id == user_id).with_for_update()).one()
-            row = uow.connection.execute(select(
-                device_sessions.c.revision, device_sessions.c.revoked_at,
-            ).where(device_sessions.c.session_id == request.session_id).with_for_update()).mappings().one()
-            revision, changed = row["revision"], row["revoked_at"] is None
-            if changed:
-                revision = _next_revision(revision)
-                uow.connection.execute(update(device_sessions).where(device_sessions.c.session_id == request.session_id)
-                    .values(revoked_at=func.clock_timestamp(), revision=revision))
-            operation_id = record_maintenance(uow, "maintenance.session.revoke", MaintenanceResource(
-                resource_kind="device_session", resource_id=request.session_id, user_id=user_id,
-            ), revision=revision)
-            return MaintenanceResult(
-                operation_id=operation_id, outcome="revoked" if changed else "unchanged",
-                user_id=user_id, session_id=request.session_id,
-            )
+            return _revoke_session(uow, request.session_id)
 
     def issue_session(self, request: IssueSessionRequest) -> MaintenanceResult:
         request = _validated(request, IssueSessionRequest)
@@ -144,17 +124,46 @@ class IdentityMaintenance:
     def _persist_session(self, request, session_id: str, path: str, digest: bytes) -> MaintenanceResult:
         with UnitOfWork(self.engine) as uow:
             require_maintenance(uow)
-            require_active_user(uow, request.user_id, lock=True)
-            now = uow.connection.scalar(select(func.clock_timestamp()))
-            expires_at = now + timedelta(seconds=request.lifetime_seconds)
-            uow.connection.execute(insert(device_sessions).values(
-                session_id=session_id, user_id=request.user_id, token_digest=digest,
-                issued_at=now, expires_at=expires_at, revision=1,
-            ))
-            operation_id = record_maintenance(uow, "maintenance.session.issue", MaintenanceResource(
-                resource_kind="device_session", resource_id=session_id, user_id=request.user_id,
-            ), revision=1)
+            operation_id, expires_at = _insert_session(uow, request.user_id, session_id, digest, request.lifetime_seconds)
             return MaintenanceResult(
                 operation_id=operation_id, outcome="issued", user_id=request.user_id,
                 session_id=session_id, credential_file=path, expires_at=expires_at,
             )
+
+
+def _insert_session(uow, user_id, session_id, digest, lifetime_seconds):
+    require_active_user(uow, user_id, lock=True)
+    now = uow.connection.scalar(select(func.clock_timestamp()))
+    expires_at = now + timedelta(seconds=lifetime_seconds)
+    uow.connection.execute(insert(device_sessions).values(
+        session_id=session_id, user_id=user_id, token_digest=digest,
+        issued_at=now, expires_at=expires_at, revision=1,
+    ))
+    operation_id = record_maintenance(uow, "maintenance.session.issue", MaintenanceResource(
+        resource_kind="device_session", resource_id=session_id, user_id=user_id,
+    ), revision=1)
+    return operation_id, expires_at
+
+
+def _revoke_session(uow, session_id):
+    user_id = uow.connection.scalar(select(device_sessions.c.user_id).where(
+        device_sessions.c.session_id == session_id,
+    ))
+    if user_id is None:
+        raise MaintenanceError("maintenance_session_not_found")
+    uow.connection.execute(select(users.c.user_id).where(users.c.user_id == user_id).with_for_update()).one()
+    row = uow.connection.execute(select(
+        device_sessions.c.revision, device_sessions.c.revoked_at,
+    ).where(device_sessions.c.session_id == session_id).with_for_update()).mappings().one()
+    revision, changed = row["revision"], row["revoked_at"] is None
+    if changed:
+        revision = _next_revision(revision)
+        uow.connection.execute(update(device_sessions).where(device_sessions.c.session_id == session_id)
+            .values(revoked_at=func.clock_timestamp(), revision=revision))
+    operation_id = record_maintenance(uow, "maintenance.session.revoke", MaintenanceResource(
+        resource_kind="device_session", resource_id=session_id, user_id=user_id,
+    ), revision=revision)
+    return MaintenanceResult(
+        operation_id=operation_id, outcome="revoked" if changed else "unchanged",
+        user_id=user_id, session_id=session_id,
+    )

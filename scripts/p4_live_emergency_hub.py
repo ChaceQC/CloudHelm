@@ -9,18 +9,22 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
+from secrets import token_urlsafe
 from unittest.mock import patch
 from uuid import uuid4
 
 import uvicorn
+from pydantic import SecretStr
 
 from database.connection import create_engine_from_settings
+from database.uow import UnitOfWork
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_store import write_object
 from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
 from modules.delivery.release_recipe import archive_runtime, delivery_digest
 from modules.delivery.remote_application import RemoteApplication
+from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_http import create_app
 from modules.identity.bootstrap import IdentityMaintenance
 from packages.contracts.p1.build_requests import BuildFileInput
@@ -39,23 +43,50 @@ from scripts.stack_runtime_io import wait_http_health
 Channel = import_module("services.remote-agent.channel").Channel
 
 
+def _engines(db, stack):
+    engines = {}
+    for role, purpose in (("migrator", "maintenance"), ("api", "normal"), ("worker", "control")):
+        engines[role] = create_engine_from_settings(db.settings(role), purpose=purpose)
+        stack.callback(engines[role].dispose)
+    return engines
+
+
 class DrillHub:
     desktop = False
 
-    def __init__(self, engine, actor, target, channel, pool, make_config):
-        self.actor, self.target, self.channel = actor, target, channel
-        self.pool, self.make_config = pool, make_config
-        self.config = make_config()
+    def __init__(self, target, pool, store, channel_port):
+        self.target, self.pool = target, pool
+        self.store, self.channel_port = store, channel_port
         self.queued = []
-        self.delivery = DeliveryApplication(engine, engine,
-            enqueue_deployment=lambda uow, **args: self.queued.append(args["operation_id"]))
-        binding_id = self.command(CreateEnvironmentRequest(environment_id="notes", target_id=target.target_id,
-            installation_id=target.installation_id)).object_id
-        self.binding = self.delivery.query(actor, inputs.PROJECT, "environment", binding_id).value
 
-    def listen(self, *, new_identity=False):
+    def connect(self, root, stack, engines, actor, token, *, clock=None):
+        self.actor, self.worker = actor, engines["worker"]
+        self.migrator = engines["migrator"]
+        self.delivery = DeliveryApplication(engines["api"], engines["api"],
+            enqueue_deployment=lambda uow, **args: self.queued.append(args["operation_id"]))
+        path = private(root / "remote-token", token.get_secret_value().encode("ascii"))
+        self.channel = stack.enter_context(closing(Channel(f"http://127.0.0.1:{self.channel_port}", path)))
+        self.listen(new_identity=True, clock=clock)
+        stack.callback(self.disconnect)
+
+    @contextmanager
+    def reconnect(self, root, db, clock):
+        """原通道已停止、还原库已获准启动后，沿用原目标机和部署资料。"""
+        with ExitStack() as stack:
+            engines = _engines(db, stack)
+            actor = inputs.new_session(IdentityMaintenance(engines["migrator"]), root / "restored-session")
+            token = SecretStr("chra1_" + token_urlsafe(32))
+            with UnitOfWork(engines["migrator"]) as uow:
+                enroll_remote(uow, credential_id="p4-restored-" + uuid4().hex, project_id=inputs.PROJECT,
+                    target_id=self.target.target_id, installation_id=self.target.installation_id,
+                    token=token, expires_at=datetime.now(UTC) + timedelta(hours=1))
+            self.connect(root, stack, engines, actor, token, clock=clock)
+            yield self
+
+    def listen(self, *, new_identity=False, clock=None):
         if new_identity:
-            self.config = self.make_config()
+            app = create_app(RemoteApplication(self.worker, clock=clock, artifact_store=self.store, emergency_drill=True))
+            self.config = uvicorn.Config(app, host="127.0.0.1", port=self.channel_port, access_log=False, log_level="critical")
         self.server = uvicorn.Server(self.config)
         self.running = self.pool.submit(self.server.run)
         while not self.server.started:
@@ -65,8 +96,11 @@ class DrillHub:
             time.sleep(0.02)
 
     def disconnect(self):
+        if self.running is None:
+            return
         self.server.should_exit = True
         self.running.result()
+        self.running = None
 
     def command(self, request, target=None):
         response = self.delivery.command(self.actor, inputs.PROJECT, request, idempotency_key=uuid4().hex, target_id=target)
@@ -74,6 +108,10 @@ class DrillHub:
         return response.body
 
     def prepare(self, versions):
+        binding_id = self.command(CreateEnvironmentRequest(environment_id="notes", target_id=self.target.target_id,
+            installation_id=self.target.installation_id)).object_id
+        self.binding = self.delivery.query(self.actor, inputs.PROJECT, "environment", binding_id).value
+
         # 沿用演练用的构建记录，替换为本次的归档、运行配置和迁移链。
         def release(context, request):
             artifacts = installations[request.build_operation_id]
@@ -169,25 +207,15 @@ def desktop_api(root, db, maintenance):
 def hub(root, store, versions, *, db_port=55531, channel_port=55532, desktop=False):
     with database_fixture(port=db_port) as db, ExitStack() as stack:
         print("临时 Hub", db.project_name)
-        engines = {}
-        for role, purpose in (("migrator", "maintenance"), ("api", "normal"), ("worker", "control")):
-            engines[role] = create_engine_from_settings(db.settings(role), purpose=purpose)
-            stack.callback(engines[role].dispose)
+        engines = _engines(db, stack)
         target = inputs.TARGET.model_copy(update={"installation_id": "p4-drill-" + uuid4().hex})
         maintenance = IdentityMaintenance(engines["migrator"])
         with patch.object(inputs, "TARGET", target):
             actor, token = inputs.enroll(maintenance, db.runtime_dir)
 
-        def make_config():
-            app = create_app(RemoteApplication(engines["worker"], artifact_store=store, emergency_drill=True))
-            return uvicorn.Config(app, host="127.0.0.1", port=channel_port, access_log=False, log_level="critical")
-
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-        path = private(root / "remote-token", token.get_secret_value().encode("ascii"))
-        channel = stack.enter_context(closing(Channel(f"http://127.0.0.1:{channel_port}", path)))
-        instance = DrillHub(engines["api"], actor, target, channel, pool, make_config)
-        instance.listen()
-        stack.callback(instance.disconnect)
+        instance = DrillHub(target, pool, store, channel_port)
+        instance.connect(root, stack, engines, actor, token)
         instance.prepare(versions)
         if desktop:
             stack.enter_context(desktop_api(root, db, maintenance))

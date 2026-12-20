@@ -54,6 +54,8 @@
 3. 用新的 `Idempotency-Key` 和最新的 `recheck_id` 按上文第 3 步重新审批。沿用原请求和原键只能查回上次的决定。换新键却漏传核对编号或使用过时编号会收到 HTTP 409 和 `emergency_handback_mismatch`。同一维护已登记的执行器版本保持不变。
 4. 本机管理员重新执行 `decision`，核对 `current_hub_incarnation`、`reconciliation_ref.object_id`（本次核对编号）、恢复摘要和范围。执行 `handback` 时把新返回的 `decision_digest` 填入 `confirm_digest`。双方确认 `handed_back` 和新的环境修订后，再重新编制部署计划。
 
+若 Hub 还原到了审批之前，先按[补记原审批](p4-backup.md#仅补记一份待本机确认的交还审批)核对停写记录与目标机报告。旧决定不能用于解锁。[还原库重新交还演练](../acceptance/p4/emergency.md)在隔离期间只开放进程内的维护操作，重新取得双方确认后再独立申请启动。生产应急入口仍关闭。
+
 ### 本机已解锁（`unlocked=true`）
 
 执行 `report` 只会重发账本中原有的解锁记录。通道身份没变时可以补交，Hub 已登记同一条记录时也会返回成功。

@@ -1,12 +1,16 @@
 """在隔离库补记停写前的交还审批。旧决定仅供对照，目标机仍需重新确认。"""
 
+from sqlalchemy import select
+
 from database.commands import lock_and_get, save_result
 from database.readiness import DatabaseNotReady
 from modules.delivery.emergency_application import _approve
+from modules.delivery.emergency_evidence import approval_evidence
 from modules.delivery.emergency_store import maintenance_record, report_key
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.audit import record_restored_authorization
 from modules.identity.authorization import authorize_current
+from modules.identity.tables import audit_records
 from packages.contracts.p0.identity_contracts import CommandIntent, request_digest
 from packages.contracts.p1.delivery_requests import DeliveryCommandBody
 from packages.contracts.p1.emergency_management import ApproveEmergencyHandback
@@ -39,3 +43,24 @@ def restore_handback_approval(uow, record):
     # 沿用首次审批对原部署、服务、迁移和执行器的检查。决定仍绑定原通道身份。
     if _approve(db, command, project, maintenance_id, request) != record.decision:
         raise DatabaseNotReady("recovery_handback_decision_mismatch")
+
+
+def confirmed_handback(db, recovery_id, frozen_digest):
+    """只列出补记后在本次还原中完成双向确认的新命令和三条事件。"""
+    audit = audit_records.c
+    restored = db.scalar(select(audit.scope_json).where(
+        audit.audit_session_id == recovery_id, audit.action == "maintenance.hub.restore_handback_approval",
+        audit.outcome == "allowed", audit.scope_json["frozen_inventory"]["digest"].astext == frozen_digest))
+    if not restored:
+        return None
+    project, maintenance = restored["project_id"], restored["maintenance_id"]
+    state, current = maintenance_record(db, project, maintenance)
+    if current.status != "handed_back" or state.hub_incarnation != recovery_id:
+        return None
+    report_id = report_key(project, maintenance)
+    checked = approval_evidence(db, project, state, current, report_id)
+    if (not current.recheck_id or current.recovery_result_digest != restored["recovery_result_digest"]
+            or current.receipt.handback.hub_confirmation_ref != checked.decision.hub_confirmation_ref):
+        raise DatabaseNotReady("recovery_handback_basis_mismatch")
+    return {"maintenance_id": maintenance, "command_id": checked.command.command_id,
+            "event_ids": [current.recheck_id, checked.event_id, report_id + "-unlocked"]}
