@@ -84,7 +84,7 @@ def _guard(context, request, workspace):
         raise WorkspaceError("workspace_revision_conflict")
     if binding.write_generation != request.expected_write_generation:
         raise WorkspaceError("workspace_write_generation_conflict")
-    source = registration.source_record.source
+    source = registration.source
     if (source.source_id != binding.source_id or source.source_revision != binding.source_revision
             or registration.source_ref.revision != binding.base_commit):
         raise WorkspaceError("workspace_source_input_mismatch")
@@ -124,7 +124,7 @@ def _belongs_to_workspace(connection, operation_id, workspace_id):
 
 def _create(context, request, registration, *, work_item=None):
     task, command = context.task, context.envelope
-    source = registration.source_record.source
+    source = registration.source
     binding = WorkspaceBinding(
         workspace_id="workspace-" + command.command_id, project_id=task["project_id"], task_id=task["task_id"],
         work_item_id=work_item["work_item_id"] if work_item is not None else "work-item-" + command.command_id,

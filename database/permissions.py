@@ -61,6 +61,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(f"GRANT INSERT, UPDATE (status, updated_at, value_json) ON cloudhelm.incidents TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.notification_outbox TO {name}")
         connection.exec_driver_sql(f"GRANT UPDATE (result_json) ON cloudhelm.probe_trials TO {name}")
+        connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.priority_decisions TO {name}")
+        connection.exec_driver_sql(
+            f"GRANT UPDATE (status, finished_at, value_json) ON cloudhelm.incident_restarts TO {name}"
+        )
         if role == "api":
             connection.exec_driver_sql(
                 f"GRANT INSERT ON cloudhelm.probe_policies, cloudhelm.probe_trials, cloudhelm.notification_policies TO {name}"
@@ -68,8 +72,24 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(
                 f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.notification_outbox TO {name}"
             )
+            connection.exec_driver_sql(f"GRANT UPDATE (task_id) ON cloudhelm.incident_investigations TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT INSERT ON cloudhelm.incident_restarts, cloudhelm.incident_repairs, cloudhelm.priority_grants TO {name}"
+            )
+            connection.exec_driver_sql(
+                "GRANT INSERT, UPDATE (status, decision_command_id, decided_by, decided_at) "
+                f"ON cloudhelm.emergency_budgets TO {name}"
+            )
         else:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.probe_samples, cloudhelm.drift_records TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT, DELETE ON cloudhelm.evidence_logs TO {name}")
+            connection.exec_driver_sql(
+                "GRANT INSERT, DELETE, UPDATE (samples, last_at, state, cpu_millicores, memory_bytes, "
+                f"duration_ms, failures, gap) ON cloudhelm.evidence_metrics TO {name}"
+            )
+            connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.incident_investigations TO {name}"
+            )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"
             )

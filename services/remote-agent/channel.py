@@ -13,6 +13,7 @@ from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.cancel_contracts import RemoteStopQuery
 from packages.contracts.p1.emergency_contracts import EmergencyDecision
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
+from packages.contracts.p1.restart import RestartPermit
 from packages.contracts.p1.remote_delivery import (
     RemoteBindings, RemoteObservationRequest, RemotePermit, RemotePoll, RemotePollResult, RemoteTimeSample,
 )
@@ -174,6 +175,10 @@ class Channel:
 
     def poll(self, executor, generation):
         result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation), RemotePollResult)
+        if result.restart is not None:
+            if result.status == "ready" and result.code == "restart_backend" and result.deployment is None:
+                return result
+            raise RemoteChannelError("remote_response_invalid")
         if result.status == "ready" and result.code in {"original_operation", "reconcile_original", "stop_requested"} and result.deployment is not None:
             return result
         if result.deployment is None:
@@ -188,6 +193,13 @@ class Channel:
 
     def permit(self, request):
         return self.post("permits", request, RemotePermit)
+
+    def restart_permit(self, request):
+        return self.post("restarts/permits", request, RestartPermit)
+
+    def restart_result(self, result):
+        return self.post("restarts/results", result,
+            expected_receipt={"digest": delivery_digest(result), "status": result.status})
 
     def report(self, result):
         return self.post("results", result,
@@ -221,8 +233,8 @@ class Channel:
         return self.post("emergency/receipts", receipt,
             expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
 
-    def observe(self, observation, *, probe=None):
-        return self.post("observations", RemoteObservationRequest(observation=observation, probe=probe),
+    def observe(self, observation, *, probe=None, evidence=()):
+        return self.post("observations", RemoteObservationRequest(observation=observation, probe=probe, evidence=evidence),
             expected_receipt={"digest": delivery_digest(observation)})
 
     def download(self, operation, artifact, output, *, resume_offset, work_deadline):

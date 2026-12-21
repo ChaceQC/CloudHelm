@@ -11,6 +11,7 @@ from packages.contracts.p1.workspace_git import CandidateSnapshot, GitObjectId, 
 from packages.contracts.p2.composition import CompositionView
 
 MERGE_SCHEMA = "p2-project-merge-r1"
+MergeQueueState = Literal["queued", "preparing", "awaiting_evidence", "applying", "merged", "conflict", "withdrawn"]
 
 
 class MergeTaskRevision(Contract):
@@ -47,7 +48,7 @@ class MergeQueueEntry(Contract):
     source_input_set_ref: EngineeringRef
     source: RegisteredGitSource
     candidate: CandidateSnapshot
-    state: Literal["queued", "preparing", "awaiting_evidence", "applying", "merged", "conflict", "withdrawn"]
+    state: MergeQueueState
     attempt_id: Identifier
     review_id: Identifier | None = None
     verification_report_id: Identifier | None = None

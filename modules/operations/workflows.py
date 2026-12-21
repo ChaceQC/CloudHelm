@@ -11,6 +11,7 @@ from database.uow import UnitOfWork
 from modules.workflow.preflight import EXTERNAL_PROBE_WORKFLOW, NOTIFICATIONS_WORKFLOW
 from packages.contracts.p1.probe_records import ProbeReport
 
+from .evidence_store import expire_evidence
 from .http_probe import run_probe
 from .notifications import dispatch_due
 from .sampling import external_job, record_external
@@ -25,12 +26,16 @@ def _current_schedule(scheduled_at: datetime) -> bool:
 
 def run_external_probe(engine: Engine, *, scheduled_at: datetime | None = None) -> None:
     binding_id = external_binding_id()
-    if binding_id is None or (scheduled_at is not None and not _current_schedule(scheduled_at)):
+    if scheduled_at is not None and not _current_schedule(scheduled_at):
         return
     with UnitOfWork(engine) as uow:
         if uow.connection.scalar(select(runtime_baseline.c.mode)) != "ready":
             return
-        job = external_job(uow.connection, binding_id, datetime.now(UTC))
+        now = datetime.now(UTC)
+        expire_evidence(uow.connection, now)
+        if binding_id is None:
+            return
+        job = external_job(uow.connection, binding_id, now)
     if job is None:
         return
 

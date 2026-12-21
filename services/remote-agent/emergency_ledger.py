@@ -99,7 +99,7 @@ def lock(ledger, registration, operation, authority):
                 or binding.target_id != registration.target_id or plan.executor_instance != registration.executor_instance
                 or plan.generation != registration.generation or status == "closed_retained"):
             raise RemoteError("emergency_scope_invalid")
-        latest = db.execute("SELECT id FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
+        latest = db.execute("SELECT id FROM operations WHERE binding=? AND id NOT LIKE 'restart-%' ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
         if latest[0] != operation:
             raise RemoteError("emergency_original_not_current")

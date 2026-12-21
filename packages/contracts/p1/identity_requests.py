@@ -11,7 +11,7 @@ GrantableAction = Literal[
     "resource.read", "task.command", "task.cancel", "operation.query",
     "operation.stop", "operation.reconcile", "fact.archive",
     "workspace.write", "candidate.submit", "operation.request",
-    "deployment.approve", "incident.respond",
+    "deployment.approve", "incident.respond", "incident.request", "incident.approve",
     "review.submit",
     "human_test.enter", "human_test.pass", "human_test.request_changes", "human_test.skip",
 ]

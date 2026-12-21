@@ -10,9 +10,13 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_ordinary_progress
+from modules.collaboration.guards import check_ordinary_progress, task_resource
 from modules.identity.actors import actor_for_command
+from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.operations.budget_tables import emergency_budgets
+from modules.operations.repair_tables import incident_repairs
+from modules.operations.tables import incidents
 from modules.sync.events import append_event
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
@@ -40,6 +44,9 @@ def current_run(uow, run_id, *, receiving_reply=False):
     try:
         actor = actor_for_command(uow, source)
         task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
+        if request.policy.role == "operator":
+            authorize_current(uow, actor, task_resource(task), "incident.respond")
+            authorize_current(uow, actor, task_resource(task), "operation.query")
     except IdentityError as error:
         raise RunDisqualified(error.code, status_code=error.status_code) from None
     if request.context.permission_revision != authorization.envelope.permission_revision:
@@ -93,9 +100,14 @@ def check_new_run_budget(
     connection, task, budget, policy, *, item, assignment, context_limit=None,
     binding: ResolvedModelBinding | None = None,
 ):
-    """Check both budgets before claiming a workspace or resuming a waiting session."""
-    if budget.currency not in {"USD", "CNY"}:
-        raise TaskBoundaryError("agent_budget_currency_unsupported")
+    """新 Run 只检查可用额度，真正发请求时按请求大小重新检查并预留。"""
+    _request_budget(connection, task, budget, policy, item["work_item_id"], assignment,
+                    binding=binding, context_limit=context_limit)
+
+
+def _request_budget(connection, task, budget, policy, item_id, assignment, *, context_limit,
+                    binding=None, run_id=None, body_bytes=0):
+    # 任务锁一直持有到请求登记提交，审批和结算也使用这把锁。
     resolved = binding if binding is not None else load_binding_for_policy(
         connection, policy, project_id=task["project_id"],
     )
@@ -103,31 +115,49 @@ def check_new_run_budget(
     pricing = resolved.model.pricing
     if pricing.basis in {"custom", "official_snapshot"} and pricing.currency != budget.currency:
         raise TaskBoundaryError("agent_budget_currency_unsupported")
-    budget_limit = Decimal(budget.amount)
-    if context_limit is not None:
-        budget_limit = min(budget_limit, context_limit)
     if pricing.basis == "free":
-        return
-    if budget_limit <= 0:
-        raise TaskBoundaryError("model_budget_exhausted")
-    minimum = Decimal(0)
-    if assignment is not None or policy.role == "coordinator":
-        minimum = minimum_reservation(resolved.model, 0, policy.max_output_tokens,
+        return Decimal(0), None
+    incident_id = connection.scalar(select(incident_repairs.c.incident_id).where(
+        incident_repairs.c.task_id == task["task_id"]))
+    reserved = Decimal(0)
+    if incident_id or assignment is not None or policy.role in {"coordinator", "operator"}:
+        reserved = minimum_reservation(resolved.model, body_bytes, policy.max_output_tokens,
             service_tier=effective_request_options(resolved, policy).service_tier)
-        if minimum is None:
+        if reserved is None:
             raise TaskBoundaryError("model_pricing_unavailable")
     cost = model_request_cost(budget.currency)
+    budget_limit = Decimal(budget.amount)
+    if run_id is None and context_limit is not None:
+        budget_limit = min(budget_limit, context_limit)
     remaining = [budget_limit - func.coalesce(func.sum(cost), 0)]
+    if run_id is not None:
+        same_run = agent_model_requests.c.run_id == run_id
+        remaining.append(context_limit - func.coalesce(func.sum(cost).filter(same_run), 0))
     if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
         start = agent_runs.c.start_json
-        same_item = ((start["context"]["work_item_id"].astext == item["work_item_id"])
+        same_item = ((start["context"]["work_item_id"].astext == item_id)
                      & (start["policy"]["role"].astext != "coordinator"))
         remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
     available = connection.scalar(select(func.least(*remaining))
         .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
-        .where(agent_sessions.c.task_id == task["task_id"]))
-    if available <= 0 or minimum > available:
-        raise TaskBoundaryError("model_budget_exhausted")
+        .where(agent_sessions.c.task_id == task["task_id"], agent_model_requests.c.emergency_budget_id.is_(None)))
+    if available > 0 and reserved <= available:
+        return reserved, None
+    if incident_id:
+        # 一次请求只用一笔授权，先选足够支付且最早到期的那笔。
+        fund = emergency_budgets.c
+        balance = fund.amount - func.coalesce(func.sum(cost), 0)
+        budget_id = connection.scalar(select(fund.budget_id)
+            .select_from(emergency_budgets.join(incidents, incidents.c.incident_id == fund.incident_id)
+                         .outerjoin(agent_model_requests))
+            .where(fund.task_id == task["task_id"], fund.incident_id == incident_id,
+                   incidents.c.status.in_(("investigating", "observing")),
+                   fund.status == "approved", fund.currency == budget.currency, fund.expires_at > func.clock_timestamp())
+            .group_by(fund.budget_id).having(balance > 0, balance >= reserved)
+            .order_by(fund.expires_at, fund.budget_id).limit(1))
+        if budget_id:
+            return reserved, budget_id
+    raise TaskBoundaryError("model_budget_exhausted")
 
 
 class RuntimeAdmission:
@@ -136,51 +166,21 @@ class RuntimeAdmission:
 
     async def model_request(self, body_digest: str, body_bytes: int, *, read_spec: ContextReadSpec) -> str:
         with UnitOfWork(self.engine) as uow:
-            task, _, run, request, now = current_run(uow, self.run_id)
+            task, _, run, request, _ = current_run(uow, self.run_id)
             check_context_binding_in_uow(uow, task, run, read_spec)
             policy, context = request.policy, request.context
             declaration = read_declaration(uow.connection, task)
-            binding = load_binding_for_policy(
-                uow.connection, policy, project_id=task["project_id"],
-            )
-            _check_config_deletion(uow.connection, binding)
-            pricing = binding.model.pricing
-            budget_currency = declaration.budget.currency
-            if (budget_currency not in {"USD", "CNY"}
-                    or context.budget_currency != budget_currency
-                    or (pricing.basis in {"custom", "official_snapshot"} and pricing.currency != budget_currency)):
+            if context.budget_currency != declaration.budget.currency:
                 raise TaskBoundaryError("agent_budget_currency_unsupported")
-            reserved = Decimal(0)
-            if pricing.basis != "free":
-                assignment = context.work_item_spec.assignment if context.work_item_spec else None
-                if assignment is not None or policy.role == "coordinator":
-                    reserved = minimum_reservation(
-                        binding.model, body_bytes, policy.max_output_tokens,
-                        service_tier=effective_request_options(binding, policy).service_tier,
-                    )
-                    if reserved is None:
-                        raise TaskBoundaryError("model_pricing_unavailable")
-                # 任务锁一直持有到请求登记提交，结算也使用这把锁。
-                cost = model_request_cost(budget_currency)
-                same_run = agent_model_requests.c.run_id == self.run_id
-                remaining = [
-                    Decimal(declaration.budget.amount) - func.coalesce(func.sum(cost), 0),
-                    context.budget_limit - func.coalesce(func.sum(cost).filter(same_run), 0),
-                ]
-                if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
-                    start = agent_runs.c.start_json
-                    same_item = ((start["context"]["work_item_id"].astext == context.work_item_id)
-                                 & (start["policy"]["role"].astext != "coordinator"))
-                    remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
-                available = uow.connection.scalar(select(func.least(*remaining))
-                    .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))
-                    .where(agent_sessions.c.task_id == task["task_id"]))
-                if available <= 0 or reserved > available:
-                    raise TaskBoundaryError("model_budget_exhausted")
+            reserved, budget_id = _request_budget(
+                uow.connection, task, declaration.budget, policy, context.work_item_id,
+                context.work_item_spec.assignment if context.work_item_spec else None,
+                context_limit=context.budget_limit, run_id=self.run_id, body_bytes=body_bytes,
+            )
             record_id = "request-" + uuid4().hex
             next_count = run["request_count"] + 1
             uow.connection.execute(insert(agent_model_requests).values(
-                request_record_id=record_id, run_id=self.run_id,
+                request_record_id=record_id, run_id=self.run_id, emergency_budget_id=budget_id,
                 request_sequence=next_count, body_digest=body_digest,
                 body_bytes=body_bytes, reserved_cost=reserved, state="unknown"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == self.run_id).values(

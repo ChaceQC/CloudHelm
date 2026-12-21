@@ -29,7 +29,7 @@ from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStar
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, OPERATOR_TOOL_PROTOCOL_REVISION,
 )
 from .admission import check_new_run_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
@@ -67,26 +67,30 @@ class TaskAgentApplication:
             context = TaskCommandContext(uow, actor, task, authorization, envelope)
             try:
                 with uow.connection.begin_nested():
-                    runtime_request = _prepare_runtime(context, request,
-                        engineering_registration=self.engineering_registration,
-                        preview_installation=self.preview_installation)
-                    incoming = runtime_request.runtime_input
-                    result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=task_id,
-                        code="agent_run_queued", state="queued", session_id=incoming.session_id,
-                        run_id=incoming.run_id, workflow_id="agent-" + sha256(incoming.run_id.encode("utf-8")).hexdigest())
-                    save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
-                    enqueue_prepared_run_in_uow(uow, self.client, envelope.command_id, runtime_request,
-                                                 new_session=request.session_id is None)
-                    append_event(uow.connection, command_id=envelope.command_id, project_id=task["project_id"],
-                        aggregate_kind="task", aggregate_id=task_id, aggregate_version=context.task["version"],
-                        event_type="task.agent_run_queued", schema_version="p2-task-agent-event-r1", payload=result)
-                    return 202, result
+                    return 202, self.queue_run_in_uow(context, request)
             except TaskBoundaryError as error:
                 result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=task_id,
                     code=error.code, state="rejected")
                 save_result(uow.connection, envelope, result, status_code=error.status_code,
                             authorization=authorization.envelope)
                 return error.status_code, result
+
+    def queue_run_in_uow(self, context, request):
+        """调查、开发和协调共用同一套运行检查、命令记录与工作流队列。"""
+        uow, envelope = context.uow, context.envelope
+        runtime_request = _prepare_runtime(context, request,
+            engineering_registration=self.engineering_registration, preview_installation=self.preview_installation)
+        incoming = runtime_request.runtime_input
+        result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=incoming.task_id,
+            code="agent_run_queued", state="queued", session_id=incoming.session_id,
+            run_id=incoming.run_id, workflow_id="agent-" + sha256(incoming.run_id.encode("utf-8")).hexdigest())
+        save_result(uow.connection, envelope, result, status_code=202, authorization=context.authorization.envelope)
+        enqueue_prepared_run_in_uow(uow, self.client, envelope.command_id, runtime_request,
+                                    new_session=request.session_id is None)
+        append_event(uow.connection, command_id=envelope.command_id, project_id=context.task["project_id"],
+            aggregate_kind="task", aggregate_id=incoming.task_id, aggregate_version=context.task["version"],
+            event_type="task.agent_run_queued", schema_version="p2-task-agent-event-r1", payload=result)
+        return result
 
     def cancel_run(self, actor, task_id, run_id, request, *, idempotency_key):
         from .specialist_entry import cancel_agent_run
@@ -226,7 +230,9 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
         agent_operation_waits.c.continuation_run_id.is_(None))
     if uow.connection.scalar(waiting.limit(1)):
         raise TaskBoundaryError("agent_operation_waiting")
-    authorize_current(uow, context.actor, task_resource(task), "operation.query")
+    # 调查入口已在检查幂等键前核对查询权限，重发同一请求也需要该权限。
+    if request.role != "operator":
+        authorize_current(uow, context.actor, task_resource(task), "operation.query")
     inputs = read_work_item_run_inputs(uow.connection, task, item, role=request.role)
     write_access = None
     if request.role == "developer":
@@ -242,6 +248,8 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
                          item=item, assignment=inputs.requirements.assignment, binding=binding)
     if write_access is None:
         permission_scopes = ("task.command", "resource.read", "operation.query")
+        if request.role == "operator":
+            permission_scopes += ("incident.respond",)
         workspace = None
         work_item_revision = item["revision"]
         update_task(context)
@@ -342,6 +350,8 @@ def _session_for_run(context, request, item):
     )
     if request.role == "coordinator":
         epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
+    elif request.role == "operator":
+        epoch_id, protocol = "agent-operator-r1", OPERATOR_TOOL_PROTOCOL_REVISION
     else:
         epoch_id, protocol = "agent-development-r2", NAMED_FULL_TOOL_PROTOCOL_REVISION
     policy = RunPolicy(

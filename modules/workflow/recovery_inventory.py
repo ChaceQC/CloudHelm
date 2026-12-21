@@ -13,6 +13,7 @@ from modules.delivery.deployment_tables import delivery_targets, environment_bin
 from modules.delivery.runner_tables import build_runner_dispatches
 from modules.execution.tables import resource_pools, resource_reservations
 from modules.operations.tables import notification_outbox
+from modules.operations.restart_tables import incident_restarts
 from modules.sync.tables import outbox
 from modules.workflow.preflight import workflow_inventory
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -95,6 +96,8 @@ def inspect_execution(connection, client, installation_id):
                       and item["queue"] != "maintenance"],
         "deployments": sorted(connection.scalars(select(binding.active_operation_id).where(
             binding.active_operation_id.is_not(None)))),
+        "unconfirmed_restarts": sorted(connection.scalars(select(incident_restarts.c.operation_id).where(
+            incident_restarts.c.status.in_(("issued", "unknown"))))),
         "build_dispatches": sorted(connection.scalars(select(dispatch.operation_id).where(dispatch.state == "open"))),
         "reservations": _rows(connection, select(
             reservation.reservation_id, reservation.operation_id, reservation.executor_instance_id,
@@ -114,6 +117,10 @@ def inspect_execution(connection, client, installation_id):
         "pending_notifications": _rows(connection, select(
             notification_outbox.c.notification_id, notification_outbox.c.incident_id, notification_outbox.c.status,
         ).where(notification_outbox.c.next_attempt_at.is_not(None)).order_by(notification_outbox.c.notification_id)),
+        "pending_restarts": _rows(connection, select(
+            incident_restarts.c.operation_id, incident_restarts.c.incident_id, incident_restarts.c.status,
+        ).where(incident_restarts.c.status.in_(("pending", "approved", "issued", "unknown")))
+            .order_by(incident_restarts.c.operation_id)),
         "runner_pools": _rows(connection, select(
             pool.host_resource_pool_id, pool.registration_json["hub_incarnation"].astext.label("hub_incarnation"),
             pool.registration_json["resource_generation"].label("resource_generation"),

@@ -11,6 +11,7 @@ from modules.collaboration.guards import read_task
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_inputs
 from modules.integration.merge_records import read_attempt, read_entry
+from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, WorkspaceBinding, content_digest
@@ -51,7 +52,7 @@ def read_registered_candidate_source(connection, binding: WorkspaceBinding) -> R
         if (source.kind == "managed_bare" and not source.source_prefix
                 and row["source_json"] == source.model_dump(mode="json")
                 and row["source_digest"] == workspace_metadata_digest(source)):
-            return source
+            return task_source(connection, binding.task_id, source)
     raise TaskBoundaryError("candidate_read_git_source_unregistered")
 
 
@@ -131,7 +132,7 @@ def read_snapshot_bytes(runtime, storage, entry, candidate):
     from modules.workspaces.safe_paths import WorkspaceFileError
     from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
 
-    with runtime._git(storage, entry.project_id) as git:
+    with runtime._git(storage, entry.project_id, entry.task_id) as git:
         with git.integration_repository(entry.source) as metadata:
             deadline = time.monotonic() + _OPERATION_SECONDS
             _, files = read_commit_files(metadata, candidate.candidate_commit, "", deadline)

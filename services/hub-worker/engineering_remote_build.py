@@ -31,6 +31,7 @@ from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
 from modules.execution.runner_auth import RegisteredRunner
 from modules.execution.tables import resource_reservations, resource_runners
+from modules.operations.priority import build_deadline
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
@@ -48,7 +49,7 @@ from .runner_spool import RunnerSpool
 
 RUNNER_ENV = "CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"
 DESTINATION_ENV = "CLOUDHELM_BUILD_ARTIFACT_DESTINATION"
-RESERVATION_WINDOW, WAIT_GRACE = timedelta(hours=2), timedelta(minutes=5)
+WAIT_GRACE = timedelta(minutes=5)
 POLL_SECONDS, STOP_WAIT_SECONDS = 2, 20
 runner_module = "services.dev-runner."
 
@@ -96,10 +97,11 @@ def _manifest_files(runtime, storage, record):
 
         with UnitOfWork(runtime.control_engine) as uow:
             _, entry = verify_integration_snapshot(uow.connection, read_task(uow.connection, record.task_id), candidate)
-        with runtime._git(storage, record.project_id) as git, git.integration_repository(entry.source) as metadata:
+        with (runtime._git(storage, record.project_id, record.task_id) as git,
+              git.integration_repository(entry.source) as metadata):
             return read_commit_files(metadata, candidate.candidate_commit, "", time.monotonic() + _OPERATION_SECONDS)[1]
     intent = runtime._intent(candidate.freeze_operation_id)
-    with runtime._git(storage, candidate.binding.project_id) as git:
+    with runtime._git(storage, candidate.binding.project_id, candidate.binding.task_id) as git:
         store = runtime._candidate_store(storage, git, intent, reconciliation=True)
         try:
             with store.open_candidate(candidate.freeze_operation_id) as (receipt, files):
@@ -119,9 +121,9 @@ def _stage_source(runtime, record):
         RunnerSpool(runtime.registry).write_source(storage, record, source_frame(files, contents))
 
 
-def _reserve(runtime, record, process, backing):
+def _reserve(runtime, record, process, backing, deadline):
     """Admit the permanent backing owner, then the build group, on the Runner's own pool."""
-    deadline, owner_id = record.accepted_at + RESERVATION_WINDOW, process.storage_owner_reservation_id
+    owner_id = process.storage_owner_reservation_id
     runtime.resources._reserve(backing, owner_id, record.task_id, record.command_id, owner_id,
                                ResourceVector(disk_bytes=backing.maximum.disk_bytes), deadline, ())
     envelope = import_module(runner_module + "resource_development").ENVELOPE
@@ -167,8 +169,8 @@ def _gate(runtime, record):
 
 def execute_build(runtime, record, *, recovery_runner_id=None):
     """Offer the original Operation once, then wait for the Runner's settled, registered report."""
-    deadline = record.accepted_at + RESERVATION_WINDOW
     with UnitOfWork(runtime.control_engine) as uow:
+        deadline = build_deadline(uow.connection, record)
         offered = read_dispatch(uow.connection, record.operation_id)
         reserved = _reservation(uow.connection, record.operation_id)
         if recovery_runner_id is not None:
@@ -187,7 +189,7 @@ def execute_build(runtime, record, *, recovery_runner_id=None):
         if reserved is None:
             with UnitOfWork(runtime.control_engine) as uow:
                 process, backing = _runners(uow, recovery_runner_id or os.environ[RUNNER_ENV])
-            _reserve(runtime, record, process, backing)
+            _reserve(runtime, record, process, backing, deadline)
         if _offer_stored(runtime, record) is None:
             raise ValueError("engineering_build_resource_binding_mismatch")
     deadline += WAIT_GRACE

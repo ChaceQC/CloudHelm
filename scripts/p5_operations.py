@@ -161,8 +161,3 @@ def exercise_notes(root, address, task, delivery, release, tools, archives):
         with tunnel(address[0], node.port):
             wait_observation(delivery, actor, binding, after=last.observation_id)
             print("管理通道已恢复，收到新上报", flush=True)
-
-    # Docker 删除本轮容器后，systemd 仍可能保留空的父资源组。
-    unit = f"p4{binding.installation_id}.slice"
-    ssh(f"if systemctl is-active -q {unit}; then "
-        f"grep -qx 'populated 0' /sys/fs/cgroup/{unit}/cgroup.events && systemctl stop {unit}; fi")

@@ -144,6 +144,7 @@ def run(db, tasks, prepared):
 
     root = db.runtime_dir
     backup = root / "offsite" if os.environ.get("P4_NODE_RECOVERY") == "1" else None
+    repairs = os.environ.get("P5_REPAIRS") == "1"
     versions = []
     with (serve_https(root / "runner-tls", runner) as address, tunnel(address[0], 58088),
           independent(task, db, tools, address[1]) as archives):
@@ -155,21 +156,27 @@ def run(db, tasks, prepared):
             versions.append(manifest)
             accept_items(current, ids, view)
             assert complete_task(current).basis.integrated_source_ref == view.report.source_ref
-        with task.eng.registry.pin() as storage:
-            assert not list(storage.archive_root.rglob("archive.oci.tar"))
-        assert transfers["source"] >= len(versions) and transfers["upload"] == 0
-        print("源码领取次数", transfers["source"], "项目镜像上传请求 0，上传 0 字节", flush=True)
+            if repairs:
+                # 先部署 A。B 只合入主分支，C 要等故障发生后从线上版本创建。
+                break
         delivery = DeliveryApplication(task.pools.normal, task.pools.control,
             enqueue_deployment=engineering_enqueuer(task.client, "deployment"))
         with serve_https(root / "remote-tls", remote) as address:
             with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                             CLOUDHELM_REMOTE_CA_FILE=address[1]):
-                if os.environ.get("P5_OPERATIONS") == "1":
+                if repairs:
+                    from scripts.p5_repair_drill import exercise_repairs
+                    exercise_repairs(root / "node", address, tasks, prepared[1], delivery, versions[0], tools, archives)
+                elif os.environ.get("P5_OPERATIONS") == "1":
                     from scripts.p5_operations import exercise_notes
                     exercise_notes(root / "node", address, task, delivery, versions[-1], tools, archives)
                 else:
                     saved = exercise(root / "node", address, task.actor, delivery, task.maintenance_engine, versions,
                                      artifacts=archives, tools=tools, backup=backup)
+        with task.eng.registry.pin() as storage:
+            assert not list(storage.archive_root.rglob("archive.oci.tar"))
+        assert transfers["source"] >= (3 if repairs else len(versions)) and transfers["upload"] == 0
+        print("源码领取次数", transfers["source"], "项目镜像上传请求 0，上传 0 字节", flush=True)
     if backup is not None:
         # 原安装和构建盘已清理。新安装只读挂载从目标机密文还原的归档。
         from scripts.p4_node_recovery import recover

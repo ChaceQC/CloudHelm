@@ -8,6 +8,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
 from modules.identity.authorization import authorize_current
+from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import GitObjectStore
@@ -49,6 +50,7 @@ def read_task_workspace_diff(engine, spec, *, handoff=None):
         source = RegisteredGitSource.model_validate(row["source_json"])
         if workspace_metadata_digest(source) != row["source_digest"]:
             raise TaskBoundaryError("git_source_record_invalid")
+        source = task_source(uow.connection, spec.binding.task_id, source)
     registry_module = import_module("services.dev-runner.engineering_registry")
     try:
         registry = registry_module.EngineeringRegistry(registry_module.load_registration())

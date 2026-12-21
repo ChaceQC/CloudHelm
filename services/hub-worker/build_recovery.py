@@ -33,7 +33,8 @@ from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, BUIL
 from modules.workspaces.safe_paths import PrivateRoot, directory_at, exists_at
 from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch
 
-from .engineering_remote_build import RESERVATION_WINDOW, _reservation, _runners
+from modules.operations.priority import build_deadline
+from .engineering_remote_build import _reservation, _runners
 
 registry = import_module("services.dev-runner.engineering_registry")
 
@@ -120,7 +121,7 @@ def schedule(uow, client, operation_id, expected_commit, runner_id, original, cl
         raise BuildBoundaryError("build_recovery_physical_effect_not_excluded")
     _check_runners(uow, original, clean, runner_id)
     _check_journals(original, clean, record.command_id)
-    deadline = record.accepted_at + RESERVATION_WINDOW
+    deadline = build_deadline(connection, record)
     if connection.scalar(select(func.clock_timestamp())) >= deadline:
         raise BuildBoundaryError("build_recovery_window_expired")
     workflow_id = enqueue_engineering(connection, client, dispatch)

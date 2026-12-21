@@ -9,7 +9,7 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 def read_workspace_diff(runtime, spec, query):
     if secret_context_path(query.path):
         raise WorkspaceFileError("workspace_code_secret_path")
-    with runtime.registry.admit(0) as storage, runtime._git(storage, spec.binding.project_id) as git:
+    with runtime.registry.admit(0) as storage, runtime._git(storage, spec.binding.project_id, spec.binding.task_id) as git:
         service = WorkspaceFileService(storage.workspace_root, git, lambda _: spec)
         try:
             diff = service.diff(spec.materialization_operation_id, query.path,

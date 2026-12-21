@@ -2,6 +2,8 @@
 
 import re
 import hashlib
+from typing import NamedTuple
+
 import rfc8785
 from pydantic import model_validator
 from sqlalchemy import func, select
@@ -15,6 +17,7 @@ from modules.collaboration.initial_inputs import validate_initial_input_set
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs, work_items
 from modules.identity.actors import actor_for_command
+from modules.operations.repair_source import matches_task_source, task_source
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_receipts import read_source_registration
 from modules.sync.tables import event_log
@@ -23,7 +26,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import ResourceScope
 from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.workspace_git import WorkspaceBinding, WorkspaceMutationSpec, content_digest
+from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding, WorkspaceMutationSpec, content_digest
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceRequest
 
@@ -183,6 +186,11 @@ def read_workspace_row(connection, workspace_id, *, for_update=False):
     return row
 
 
+class EngineeringSource(NamedTuple):
+    source: RegisteredGitSource
+    source_ref: EngineeringRef
+
+
 def current_engineering_input(connection, task, input_set_ref):
     row = connection.execute(select(task_inputs).where(
         task_inputs.c.task_id == task["task_id"],
@@ -202,9 +210,9 @@ def current_engineering_input(connection, task, input_set_ref):
         project_source_imports.c.project_id == task["project_id"],
     )).mappings().one_or_none()
     registration = read_source_registration(connection, imported) if imported is not None else None
-    if registration is None or registration.source_ref != source.reference:
+    if registration is None or not matches_task_source(connection, task["task_id"], registration, source.reference):
         raise WorkspaceError("workspace_registered_source_required")
-    return registration
+    return EngineeringSource(task_source(connection, task["task_id"], registration.source_record.source), source.reference)
 
 
 def require_assigned_path(requirements, path: str) -> None:

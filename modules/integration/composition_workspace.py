@@ -54,7 +54,7 @@ def apply_files(
     if restore:
         with (
             engineering.registry.admit(0) as storage,
-            engineering._git(storage, plan.project_id) as git,
+            engineering._git(storage, plan.project_id, plan.task_id) as git,
             git.open_commit(source, plan.base_commit) as (tree, read_file),
         ):
             contents.update((item.path, read_file(item)) for item in tree.files if item.path in restore)

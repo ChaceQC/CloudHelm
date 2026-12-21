@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from importlib import import_module
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ from packages.contracts.p1.task_requests import StartTaskRequest, TaskBudget
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from scripts.p4_permits_fixture import new_session
-from scripts.p4_release_versions import VERSIONS
+from scripts.p4_release_versions import REPAIR_VERSIONS, VERSIONS
 
 COMMIT = "7ec1ab83bdc963b4d6521d832f7f53f7a874dc11"
 
@@ -50,7 +51,8 @@ def start_tasks(db, pools, client, actor, engineering):
     assert imported.state == "registered" and imported.registration.source_ref.revision == COMMIT
     app = TaskApplication(pools.normal, pools.control, client)
     tasks = []
-    for version in VERSIONS:
+    versions = REPAIR_VERSIONS if os.environ.get("P5_REPAIRS") == "1" else VERSIONS
+    for version in versions:
         binding = ReferenceTaskApplication(pools.normal, Path.cwd()).create(
             actor, project_id, imported.registration, expected_project_revision=imported.accepted_project_revision,
             title=version.title, goal=version.goal, budget=TaskBudget(amount="1", currency="USD"),
@@ -92,6 +94,7 @@ def project(db, registry, worker_client):
         shared = dict(
             app=app, project_id=project_id, actor=actor, pools=pools, worker=worker,
             client=client, eng=engineering, maintenance_engine=admin, source=source,
+            base_commit=COMMIT, worker_running=False,
             agents=TaskAgentApplication(pools.normal, pools.control, client),
             spaces=WorkspaceApplication(pools.normal, pools.control, runtime_scope_for=workspace_runtime_scope_id,
                 enqueue_operation=engineering_enqueuer(client, "workspace")))

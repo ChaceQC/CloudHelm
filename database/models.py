@@ -24,6 +24,13 @@ TABLE_MODULES = (
     "modules.integration.human_test_tables",
     "modules.workspaces.preview_access_tables",
     "modules.workspaces.preview_environment_tables",
+    "modules.operations.tables",
+    "modules.operations.evidence_tables",
+    "modules.operations.investigation_tables",
+    "modules.operations.restart_tables",
+    "modules.operations.repair_tables",
+    "modules.operations.priority_tables",
+    "modules.operations.budget_tables",
 )
 
 

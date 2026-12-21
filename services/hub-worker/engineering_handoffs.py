@@ -16,7 +16,7 @@ def execute_handoff(runtime, operation_id):
     with runtime.registry.admit(128 * 1024**2) as storage:
         spec = runtime.handoffs.resolve(operation_id, reconciliation=True)
         record = runtime.handoffs.record_for_operation(operation_id)
-        with runtime._git(storage, spec.binding.project_id) as git:
+        with runtime._git(storage, spec.binding.project_id, spec.binding.task_id) as git:
             reconciliation = True
 
             def resolve(value):

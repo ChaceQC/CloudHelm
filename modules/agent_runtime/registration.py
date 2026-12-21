@@ -16,6 +16,7 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
+from modules.operations.investigation_tables import incident_investigations
 from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
@@ -43,6 +44,11 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
+    if starting:
+        investigation_id = connection.scalar(select(incident_investigations.c.incident_id).where(
+            incident_investigations.c.task_id == task_id))
+        if (role == "operator") != (investigation_id is not None):
+            raise TaskBoundaryError("investigation_role_mismatch", status_code=403)
     if role == "coordinator":
         assignment = item["run_requirements_json"].get("assignment")
         if assignment and assignment["key"] == "integration" and item["state"] == "blocked":
@@ -94,6 +100,9 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     incoming, policy = request.runtime_input, request.policy
     actor = actor_for_command(uow, source_command_id)
     task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
+    if policy.role == "operator":
+        authorize_current(uow, actor, task_resource(task), "incident.respond")
+        authorize_current(uow, actor, task_resource(task), "operation.query")
     existing = uow.connection.execute(select(agent_runs).where(
         agent_runs.c.run_id == incoming.run_id)).mappings().one_or_none()
     if existing is not None:
@@ -119,7 +128,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         authorize_current(uow, actor, task_resource(task), "operation.query")
     if request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
-    if policy.role != "coordinator":
+    if policy.role not in {"coordinator", "operator"}:
         require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                       preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, inputs.declaration.budget, policy,

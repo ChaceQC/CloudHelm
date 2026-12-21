@@ -1,18 +1,20 @@
 """便签只读探测的输入和结果。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, model_validator
 
 from packages.contracts.p0.decision_common import Contract
 
 ProbeSource = Literal["internal_http", "external_http"]
+NoteId = Annotated[int, Field(strict=True, gt=0, le=9007199254740991)]
 
 
 class ProbeSettings(Contract):
     source: ProbeSource
-    check: Literal["note_id", "health", "ready"]
-    note_id: int | None = Field(default=None, strict=True, gt=0, le=9007199254740991)
+    check: Literal["note_id", "search_ids", "health", "ready"]
+    note_id: NoteId | None = None
+    expected_ids: tuple[NoteId, NoteId] | None = None
     interval_seconds: int = Field(strict=True, ge=60, le=3600, multiple_of=60)
     timeout_seconds: int = Field(strict=True, ge=1, le=5)
     failure_threshold: int = Field(strict=True, ge=1, le=10)
@@ -22,9 +24,24 @@ class ProbeSettings(Contract):
     def check_settings(self):
         if (self.check == "note_id") != (self.note_id is not None):
             raise ValueError("probe_note_id_mismatch")
+        if self.check == "search_ids":
+            if self.source != "internal_http":
+                raise ValueError("probe_search_requires_internal_http")
+            if self.expected_ids is None or self.expected_ids[0] >= self.expected_ids[1]:
+                raise ValueError("probe_search_ids_invalid")
+        elif self.expected_ids is not None:
+            raise ValueError("probe_search_ids_mismatch")
         if self.recovery_seconds < self.interval_seconds:
             raise ValueError("probe_recovery_too_short")
         return self
+
+    @property
+    def path(self) -> str:
+        if self.check == "note_id":
+            return f"/api/notes/{self.note_id}"
+        if self.check == "search_ids":
+            return "/api/notes?q=周报"
+        return f"/{self.check}"
 
 
 class ProbeResult(Contract):

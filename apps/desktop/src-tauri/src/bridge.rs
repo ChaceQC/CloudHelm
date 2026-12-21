@@ -241,6 +241,15 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
 
 pub fn registered_command_id(reply: &Reply) -> Option<&str> {
     if !(200..500).contains(&reply.status) { return None; }
+    // 故障处置的审批响应同时含有原申请编号，审批要记到本次命令下。
+    if reply.status == 200 && reply.body["incident_id"].is_string() {
+        if reply.body["operation_id"].is_string() {
+            return reply.body["approval_command_id"].as_str().filter(|id| !id.is_empty());
+        }
+        if reply.body["budget_id"].is_string() {
+            return reply.body["decision_command_id"].as_str().filter(|id| !id.is_empty());
+        }
+    }
     reply.body.get("command_id").and_then(Value::as_str)
         .or_else(|| reply.body.pointer("/task/command_id").and_then(Value::as_str))
         .or_else(|| {
@@ -461,6 +470,15 @@ mod tests {
         request.route = "/api/projects/p1/source-imports".into();
         request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "p0-reference-input-set-r1" }));
         assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+    }
+
+    #[test]
+    fn incident_approvals_record_the_decision_command() {
+        let restart = json!({"incident_id":"i", "operation_id":"r", "command_id":"request", "approval_command_id":"approve"});
+        let budget = json!({"incident_id":"i", "budget_id":"b", "command_id":"request", "decision_command_id":"decide"});
+        assert_eq!(registered_command_id(&Reply { status: 201, body: restart.clone() }), Some("request"));
+        assert_eq!(registered_command_id(&Reply { status: 200, body: restart }), Some("approve"));
+        assert_eq!(registered_command_id(&Reply { status: 200, body: budget }), Some("decide"));
     }
 
     #[test]

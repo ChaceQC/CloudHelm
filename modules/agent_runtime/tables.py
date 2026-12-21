@@ -59,6 +59,7 @@ agent_model_requests = Table(
     "agent_model_requests", metadata,
     Column("request_record_id", String(160), primary_key=True),
     Column("run_id", String(160), ForeignKey("cloudhelm.agent_runs.run_id"), nullable=False),
+    Column("emergency_budget_id", String(160), ForeignKey("cloudhelm.emergency_budgets.budget_id")),
     Column("request_sequence", Integer, nullable=False),
     Column("body_digest", String(71), nullable=False),
     Column("body_bytes", Integer, nullable=False),

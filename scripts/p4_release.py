@@ -14,17 +14,19 @@ from sqlalchemy import select
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.tables import agent_model_requests
 from modules.collaboration.application import TaskApplication
+from modules.collaboration.revision_inputs import load_revision_assets
 from modules.delivery.commands import BuildApplication
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.release_validation import ArtifactRuntimeObservation
+from modules.delivery.runner_dispatch import latest_inspection, read_dispatch
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.merge_queue import MergeQueueApplication
 from modules.integration.product_checks import query_checks, start_check
 from modules.integration.verification import VerificationApplication
 from modules.projects.queries import get_project
+from modules.projects.reference_assets import load_reference_assets
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
@@ -32,7 +34,7 @@ from packages.contracts.p2.merge_queue import AdvanceMergeRequest, ReviewMergeRe
 from packages.contracts.p2.product_checks import FinalCheckRequest, ReleaseCheckRequest
 from scripts.p4_build_resume import interrupted_worker
 from scripts.p4_completed_task import accept_items, complete_task
-from scripts.p4_release_candidates import develop_candidates, enqueue_candidate
+from scripts.p4_release_candidates import check_model_requests, develop_candidates, enqueue_candidate
 from scripts.p4_release_project import COMMIT, guard, project
 from scripts.p4_release_versions import edits
 
@@ -62,24 +64,29 @@ def review(task, current, ids, view, previous):
     assert pending.eligible_report_ids == (report.report_id,) and pending.review is None
     commit = current.attempt.snapshot.candidate_commit
     assert current.attempt.base_commit == previous and commit == report.source_ref.revision
+    assert entry.source == task.source
     assert {s.key: s.candidate_id for s in pending.composition.sources} == ids
-    with eng.registry.admit(0) as s, eng._git(s, entry.project_id) as git:
+    with eng.registry.admit(0) as s, eng._git(s, entry.project_id, tid) as git:
         assert s.git_root.is_relative_to(Path(os.environ["CLOUDHELM_STATE_ROOT"]))
         assert MergeGitStore(git).current_tip(entry.source) == previous
         with git.open_commit(entry.source, previous) as (tree, read):
             base = {x.path: read(x) for x in tree.files}
         built = read_snapshot_bytes(eng, s, entry, current.attempt.snapshot)
         version = task.version
-        expected = edits(version, base, version.profiles[-1])
+        profile = version.profiles[-1]
+        expected = edits(version, base, profile)
         assert built == base | {p: expected[k][1].encode("utf-8") for k, p in version.paths.items()}
-    assert view.usable and len(report.passed_check_ids) == {"initial": 50, "migration": 53, "frontend": 51}[version.key]
+    assets = load_revision_assets(profile) if profile else load_reference_assets(Path.cwd())
+    assert view.usable and report.asset_bundle_digest == assets.bundle_digest
+    assert report.expected_check_ids == assets.required_check_ids
+    assert report.passed_check_ids == tuple(sorted(assets.required_check_ids))
     assert not (report.failed_check_ids or report.missing_check_ids or report.integrity_errors)
     print("提交核对", tid, entry.project_id, entry_id, entry.attempt_id, commit, report.report_id,
           report.asset_bundle_digest, [(p.phase, p.exit_code, len(p.passed_check_ids)) for p in report.phases])
     print("来源", [(s.key, s.candidate_commit) for s in pending.composition.sources])
     approval = ReviewMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
         verification_report_id=report.report_id, conclusion="approved",
-        reason=f"P4 受托演练。已对照前一版逐文件检查“{version.title}”，队首正式验收 {len(report.passed_check_ids)} 项均通过。")
+        reason=f"受托演练。已对照前一版逐文件检查“{version.title}”，队首正式验收 {len(report.passed_check_ids)} 项均通过。")
     reviewed = queue.review(actor, entry_id, approval, idempotency_key="p4-delegated-review")
     assert reviewed.integrated_commit == commit
     advance = AdvanceMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
@@ -93,7 +100,7 @@ def review(task, current, ids, view, previous):
         sleep(1)
     assert merged.entry.state == "merged" and merged.entry.review_id == reviewed.review_id
     assert merged.entry.verification_report_id == report.report_id
-    with eng.registry.admit(0) as s, eng._git(s, entry.project_id) as git:
+    with eng.registry.admit(0) as s, eng._git(s, entry.project_id, tid) as git:
         assert MergeGitStore(git).current_tip(entry.source) == commit
     print("受托审查并已合入", reviewed.review_id, commit)
 
@@ -110,7 +117,7 @@ def release(task, original, view):
     status = wait(task, actor, tid, run)
     assert status.state == "succeeded", status.reason_code
     with UnitOfWork(pools.control) as u:
-        assert u.connection.scalar(select(agent_model_requests.c.request_record_id)) is None
+        check_model_requests(u.connection)
         facts = ArtifactRuntimeObservation.model_validate(u.connection.scalar(select(event_log.c.payload).where(
             event_log.c.event_id == "artifact-runtime-" + run.command_id, event_log.c.event_type == "release.runtime_verified")))
     print("归档运行验证", facts.health_started_at, facts.health_finished_at, facts.health_samples, facts.database_postchecks,
@@ -135,7 +142,7 @@ def release(task, original, view):
     for artifact in manifest.artifacts:
         print("制品", artifact.role, artifact.archive_bytes, artifact.archive_digest, artifact.manifest_digest, artifact.config_digest)
         assert facts.state.services[artifact.role].loaded_image_id == artifact.manifest_digest
-    print("同一幂等键仅一条 Release，模型请求为 0，任务状态", app.query(actor, tid).state)
+    print("同一幂等键仅一条 Release，登记工作区的模型配置请求数为 0，任务状态", app.query(actor, tid).state)
     return manifest
 
 
@@ -172,7 +179,25 @@ def verify(task, prepared, resume):
     status = wait(task, actor, tid, first)
     if status.build_operation_id:
         build = BuildApplication(task.pools.normal, task.pools.control).query(actor, tid, status.build_operation_id)
-        print("构建", build.state, build.content_verified, getattr(build.execution, "reason_code", None))
+        print("构建", build.record.operation_id, build.state, "已核对制品", build.content_verified, flush=True)
+        if build.execution:
+            observed = build.execution.observation
+            print("执行节点", observed.executor_instance_id, observed.observed_at, observed.method_ref.object_id,
+                  "结束状态", observed.closure, "退出码", observed.exit_code, flush=True)
+        if build.state != "succeeded" and os.environ.get("P4_NODE_TOOLS"):
+            with UnitOfWork(task.worker.control) as uow:
+                dispatch = read_dispatch(uow.connection, build.record.operation_id)
+                inspection = latest_inspection(uow.connection, build.record.operation_id)
+            if dispatch is None:
+                print("Hub 尚未派发构建", flush=True)
+            else:
+                print("节点调度", dispatch["executor_instance_id"], dispatch["state"],
+                      "已受理", dispatch["acceptance_json"] is not None, "已请求停止", dispatch["stop_json"] is not None,
+                      flush=True)
+            if inspection and inspection.resource_receipt:
+                receipt = inspection.resource_receipt
+                print("节点预留", receipt.identity.reservation_id, receipt.state, "序号", receipt.sequence,
+                      "已回收磁盘", receipt.disk_reclaimed, flush=True)
         assert build.state == "succeeded" and build.content_verified
     assert status.state == "succeeded", status.reason_code
     view = VerificationApplication(task.pools.normal, task.pools.control, Path.cwd()).query(actor, tid, status.report_id)

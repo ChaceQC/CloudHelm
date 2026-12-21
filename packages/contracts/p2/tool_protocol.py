@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from packages.contracts.p0.decision_common import Contract, Identifier
+from packages.contracts.p1.investigation import EvidenceRead, InvestigationRead
 from packages.contracts.p2.messages import AwaitAnswer, InboxQuery, ProcessMessage, SendMessage
 from packages.contracts.p2.review_agent import CandidateDiff, ReviewEvidence
 from packages.contracts.p2.verification_agent import (
@@ -44,10 +45,11 @@ NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r4"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
 NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r1"
+OPERATOR_TOOL_PROTOCOL_REVISION = "p5-operations-tools-r1"
 
-AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator"]
+AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator"]
 AgentToolProtocolRevision = Literal[
-    "named-r4", "named-review-r1", "named-verify-r1", "named-coordinator-r1",
+    "named-r4", "named-review-r1", "named-verify-r1", "named-coordinator-r1", "p5-operations-tools-r1",
 ]
 
 
@@ -189,6 +191,14 @@ NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration
     NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
     NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION: NAMED_COORDINATOR_TOOLS,
+    OPERATOR_TOOL_PROTOCOL_REVISION: (
+        NamedToolDeclaration("incident.read", "incident_read", InvestigationRead, role="operator", read_only=True,
+                             description="查看当前故障、预设诊断和最新探测结果。"),
+        NamedToolDeclaration("incident.version", "incident_version", InvestigationRead, role="operator", read_only=True,
+                             description="核对故障发生时的发布版本和目标机最近一次上报的各服务版本及状态。"),
+        NamedToolDeclaration("incident.evidence", "incident_evidence", EvidenceRead, role="operator", read_only=True,
+                             description="查看故障附近指定服务的脱敏日志、指标和事件，留意缺口和截断。"),
+    ),
 }
 
 NAMED_TOOL_ACTIONS = {tool.model_name: tool.action for tools in NAMED_TOOL_PROTOCOLS.values() for tool in tools}

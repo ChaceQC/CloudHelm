@@ -65,7 +65,7 @@ def _service(ledger, deployment, role, actual, environment, unknown):
     return service, matches
 
 
-def observe(docker, ledger, deployment, environment):
+def observe(docker, ledger, deployment, environment, registered):
     plan, services, unknown, matches = deployment.plan, {}, [], []
     baseline = plan.expected_state
     known = {plan.binding.namespace + "-" + role: role for role in plan.normalized_spec.services}
@@ -75,7 +75,10 @@ def observe(docker, ledger, deployment, environment):
             unknown.append("unregistered-" + item["Id"][:32])
             continue
         role = known[names[0]]
-        services[role], desired = _service(ledger, deployment, role, docker.inspect(names[0]), environment, unknown)
+        actual = docker.inspect(names[0])
+        services[role], desired = _service(ledger, deployment, role, actual, environment, unknown)
+        if services[role].operation_id:
+            registered[role] = actual["Id"]
         matches.append(desired)
 
     revision = None

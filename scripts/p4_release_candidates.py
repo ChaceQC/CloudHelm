@@ -1,6 +1,7 @@
-"""启动 Worker 前登记各任务的开发候选，发布时再按版本顺序进入合并队列。"""
+"""首批任务在启动 Worker 前准备候选，线上修复由运行中的 Worker 处理工程操作。"""
 
 from contextlib import closing
+import os
 from pathlib import Path
 from time import sleep
 
@@ -8,7 +9,7 @@ from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.agent_runtime.admission import current_run
-from modules.agent_runtime.tables import agent_model_requests
+from modules.agent_runtime.tables import agent_model_requests, agent_runs
 from modules.collaboration.revision_inputs import load_revision_assets
 from modules.integration.composition_runtime import execute_composition
 from modules.integration.merge_queue import MergeQueueApplication
@@ -24,7 +25,7 @@ from packages.contracts.p2.composition import ComposeCandidatesRequest
 from packages.contracts.p2.merge_queue import EnqueueMergeRequest
 from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.p2.work_plan import ReviseWorkPlanRequest, SetWorkPlanRequest
-from scripts.p4_release_project import COMMIT, guard
+from scripts.p4_release_project import guard
 from scripts.p4_release_versions import ReleaseVersion, edits
 
 
@@ -32,7 +33,7 @@ def snapshot(task, workspace_id):
     spec = task.spaces.read_spec(task.actor, workspace_id)
     with (
         task.eng.registry.admit(0) as storage,
-        task.eng._git(storage, task.project_id) as git,
+        task.eng._git(storage, task.project_id, task.task_id) as git,
         closing(WorkspaceFileService(storage.workspace_root, git, lambda _: spec)) as service,
     ):
         status = service.status(spec.materialization_operation_id)
@@ -50,7 +51,10 @@ def submit(task, context, content, prior, key):
     def execute(accepted):
         assert accepted.status_code == 202, accepted.body.code
         op = accepted.body.operation_id
-        outcome = engineering.workspace_operation(op)
+        if task.worker_running:
+            outcome = task.client.retrieve_workflow("engineering-" + op).get_result()
+        else:
+            outcome = engineering.workspace_operation(op)
         assert outcome["state"] == "registered", outcome["code"]
         result = spaces.query_operation(actor, wid, op)
         assert result.state == "registered" and result.registration.applicable
@@ -83,7 +87,7 @@ def submit(task, context, content, prior, key):
     request = SubmitWorkspaceCandidateRequest(**versions(status.binding),
                                               expected_manifest_digest=status.current_manifest_digest)
     frozen = execute(spaces.submit_candidate(actor, wid, request, idempotency_key=key + "-submit")).snapshot
-    assert frozen.parent_commit == COMMIT and frozen.manifest_digest == status.current_manifest_digest
+    assert frozen.parent_commit == task.base_commit and frozen.manifest_digest == status.current_manifest_digest
     assert spaces.query_candidate(actor, wid, frozen.candidate_id).snapshot == frozen
     return frozen
 
@@ -100,13 +104,15 @@ def develop(task, assets, files, previous, prefix):
         if previous:
             session = next(s for s in task.agents.summary(actor, tid).sessions if s.session_id == item.owner_session_id)
             resume = dict(session_id=session.session_id, expected_session_version=session.version)
-        start = StartTaskAgentRequest(**guard(app.query(actor, tid)), work_item_id=item.work_item_id, **resume)
+        start = StartTaskAgentRequest(**guard(app.query(actor, tid)), work_item_id=item.work_item_id,
+                                      model_config_id="p4-local", model_name="p4-free", **resume)
         operation = prefix + "-" + key
         status, queued = task.agents.start(actor, tid, start, idempotency_key=operation + "-start")
         assert status == 202 and queued.state == "queued", queued.code
         with UnitOfWork(task.worker.normal) as uow:
             _, _, _, started, _ = current_run(uow, queued.run_id)
         context = started.context
+        assert context.baseline_commit == task.base_commit == context.work_item_spec.workspace.base_commit
         assert context.work_item_spec.required_check_ids == assets.required_check_ids
         assert context.acceptance_assets_ref == after.declaration.acceptance_assets_ref
         assert inputs in (None, context.input_set_ref)
@@ -121,8 +127,8 @@ def develop(task, assets, files, previous, prefix):
 
 def develop_candidates(task, version: ReleaseVersion):
     app, actor, tid = task.app, task.actor, task.task_id
-    with task.eng.registry.admit(0) as root, task.eng._git(root, task.project_id) as git:
-        with git.open_commit(task.source, COMMIT) as (entries, read):
+    with task.eng.registry.admit(0) as root, task.eng._git(root, task.project_id, tid) as git:
+        with git.open_commit(task.source, task.base_commit) as (entries, read):
             base = {file.path: read(file) for file in entries.files if file.path in version.paths.values()}
     frozen = {}
     for profile in version.profiles:
@@ -142,8 +148,10 @@ def develop_candidates(task, version: ReleaseVersion):
             assert saved.status_code == 200, saved.body.code
         if profile is not None:
             changes = [dict(key=key, goal=goal, action="modify") for key, (goal, _) in files.items()]
-            request = ReviseWorkPlanRequest(**guard(app.query(actor, tid)), profile=profile,
-                goal=assets.requirement, contract=assets.requirement, changes=changes)
+            view = app.query(actor, tid)
+            goal = view.declaration.goal if profile == "body" else assets.requirement
+            request = ReviseWorkPlanRequest(**guard(view), profile=profile,
+                goal=goal, contract=assets.requirement, changes=changes)
             result = app.revise_work_plan(actor, tid, request, idempotency_key=prefix + "-revise")
             assert result.status_code == 200, result.body.code
         frozen, inputs = develop(task, assets, files, frozen, prefix)
@@ -154,11 +162,22 @@ def develop_candidates(task, version: ReleaseVersion):
     composition = app.query(actor, tid).latest_composition
     assert {item.key: item.candidate_id for item in composition.sources} == ids
     assert composition.input_set_ref == inputs
-    result = execute_composition(task.eng, composition.operation_id)
+    if task.worker_running:
+        result = task.client.retrieve_workflow("engineering-" + composition.operation_id).get_result()
+    else:
+        result = execute_composition(task.eng, composition.operation_id)
     assert result["state"] == "ready", result["code"]
     combined = app.query(actor, tid).latest_composition
-    assert combined.base_commit == COMMIT
+    assert combined.base_commit == task.base_commit
     return ids, inputs, combined
+
+
+def check_model_requests(connection):
+    query = select(agent_model_requests.c.request_record_id)
+    if os.environ.get("P5_REPAIRS") == "1":
+        # 修复期间可能另外核查应急预算。这里只检查给演练工作区登记的配置。
+        query = query.join(agent_runs).where(agent_runs.c.start_json["policy"]["model_config_id"].astext == "p4-local")
+    assert connection.scalar(query) is None
 
 
 def enqueue_candidate(task, version: ReleaseVersion, ids, inputs, combined):
@@ -182,7 +201,7 @@ def enqueue_candidate(task, version: ReleaseVersion, ids, inputs, combined):
     assert current.attempt.candidate_commit == candidate.candidate_commit
     assert current.entry.source_input_set_ref == inputs and current.review is None
     with task.pools.normal.connect() as conn:
-        assert conn.scalar(select(agent_model_requests.c.request_record_id)) is None
+        check_model_requests(conn)
     print(version.key, "队首候选", current.attempt.snapshot.candidate_commit,
           "本次改动", [(c.path, c.kind) for c in status.changes])
     return current, ids

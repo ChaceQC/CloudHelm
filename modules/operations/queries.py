@@ -37,11 +37,14 @@ def list_incidents(engine, actor, project_id):
         db = uow.connection
         manage = auth.role == "project_owner"
         role = role_bindings.c
-        respond = manage or any("incident.respond" in actions for actions in db.scalars(select(role.actions).where(
-            role.project_id == project_id, role.user_id == actor.principal.subject_id, role.revoked_at.is_(None))))
+        grants = {action for actions in db.scalars(select(role.actions).where(
+            role.project_id == project_id, role.user_id == actor.principal.subject_id, role.revoked_at.is_(None)))
+            for action in actions}
         items = db.scalars(select(incidents.c.value_json).where(incidents.c.project_id == project_id)
                            .order_by(incidents.c.updated_at.desc(), incidents.c.incident_id))
-        return IncidentList(items=tuple(items), can_manage=manage, can_respond=respond,
+        return IncidentList(items=tuple(items), can_manage=manage, can_respond=manage or "incident.respond" in grants,
+                            can_request=manage or "incident.request" in grants,
+                            can_approve=manage or "incident.approve" in grants,
                             webhook_configured=webhook_configured())
 
 

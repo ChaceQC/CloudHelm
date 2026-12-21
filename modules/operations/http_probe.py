@@ -17,8 +17,7 @@ def run_probe(settings: ProbeSettings) -> ProbeResult:
 
 
 async def _read(settings: ProbeSettings) -> ProbeResult:
-    path = f"/api/notes/{settings.note_id}" if settings.check == "note_id" else f"/{settings.check}"
-    url = f"http://127.0.0.1:{_PORTS[settings.source]}{path}"
+    url = f"http://127.0.0.1:{_PORTS[settings.source]}{settings.path}"
     started = monotonic()
     status = None
 
@@ -55,6 +54,11 @@ async def _read(settings: ProbeSettings) -> ProbeResult:
 
     if settings.check == "note_id":
         passed = isinstance(data, dict) and type(data.get("id")) is int and data["id"] == settings.note_id
+    elif settings.expected_ids is not None:
+        passed = isinstance(data, list) and len(data) == 2 and all(
+            isinstance(note, dict) and type(note.get("id")) is int and note["id"] == expected
+            for note, expected in zip(data, settings.expected_ids)
+        )
     else:
         passed = data == {"status": "ok" if settings.check == "health" else "ready"}
     return result("ok" if passed else "assertion_failed")

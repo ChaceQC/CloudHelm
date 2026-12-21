@@ -80,6 +80,8 @@ class IncidentList(Contract):
     items: tuple[Incident, ...]
     can_manage: bool
     can_respond: bool
+    can_request: bool
+    can_approve: bool
     webhook_configured: bool
 
 

@@ -57,7 +57,7 @@ def _candidate_bytes(runtime, storage, record):
 
 def _workspace_candidate_bytes(runtime, storage, candidate):
     intent = runtime._intent(candidate.freeze_operation_id)
-    with runtime._git(storage, candidate.binding.project_id) as git:
+    with runtime._git(storage, candidate.binding.project_id, candidate.binding.task_id) as git:
         store = runtime._candidate_store(storage, git, intent, reconciliation=True)
         try:
             with store.open_candidate(candidate.freeze_operation_id) as (receipt, files):

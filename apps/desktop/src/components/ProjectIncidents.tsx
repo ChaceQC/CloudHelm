@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
-import { codeOf, sessionChanged } from "../api";
 import { formatLocalTime, shortenId } from "../lib/format";
+import { incidentStates as states, probeSources as sources, type Incident, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import type { Project } from "../types";
 import type { Hub } from "../useHub";
 import { DriftSummary, type DriftRecord } from "./DriftSummary";
 import { resultText, settingsText, type ProbeEntry } from "./EnvironmentProbes";
 import { IconRefresh } from "./Icons";
-import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { IncidentEvidenceWindow } from "./IncidentEvidenceWindow";
+import { IncidentInvestigation } from "./IncidentInvestigation";
+import { IncidentRepair, RepairProgress, type Progress } from "./IncidentRepair";
+import { IncidentResources } from "./IncidentResources";
+import { IncidentRestarts } from "./IncidentRestarts";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
 
-const states = { investigating: "排查中", observing: "观察中", resolved: "已恢复", closed: "已关闭" };
-const sources = { internal_http: "机内探测", external_http: "机外探测", drift: "版本核对" };
 const changes = { opened: "新故障", escalated: "升级通知", resolved: "已恢复", closed: "已关闭" };
 const deliveries = { pending: "待发送", unknown: "送达情况未知", delivered: "已送达", failed: "发送失败", suppressed: "已停止发送" };
 const actionErrors: Record<string, string> = {
@@ -19,16 +22,11 @@ const actionErrors: Record<string, string> = {
   notification_not_delivered: "该通知尚未送达或无需确认，请刷新后查看。",
 };
 
-interface Incident {
-  incident_id: string; binding_id: string; environment_id: string; previous_id: string | null;
-  source: keyof typeof sources; severity: "critical" | "warning"; status: keyof typeof states;
-  impact: string; owner_id: string | null; first_failed_at: string; opened_at: string;
-  resolved_at: string | null; closed_at: string | null;
-}
-
 interface IncidentList {
   items: Incident[];
   can_respond: boolean;
+  can_request: boolean;
+  can_approve: boolean;
   webhook_configured: boolean;
 }
 
@@ -48,20 +46,6 @@ interface IncidentDetail {
   notifications: NotificationView[];
   deployment_id: string | null;
   active_operation_id: string | null;
-}
-
-function useIncidentQuery<T>(hub: Hub, route: string, reload: number) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    setError("");
-    void hub.query<T>(route, () => active).then(setData).catch(reason => {
-      if (!sessionChanged(reason)) { setData(null); setError(codeOf(reason)); }
-    });
-    return () => { active = false; };
-  }, [route, hub.snapshot?.captured_at, reload]);
-  return { data, error };
 }
 
 export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
@@ -93,7 +77,8 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
           </div>
           <h1 className="ch-list-title">{project.name} · 项目故障</h1>
           {data && !data.webhook_configured && <span className="ch-muted">未配置 Webhook 通知渠道</span>}
-          {data && !data.can_respond && <span className="ch-muted">当前账号只能查看故障</span>}
+          {data && !data.can_respond && !data.can_request && !data.can_approve &&
+            <span className="ch-muted">当前账号只能查看故障</span>}
         </div>
         <div className="ch-list-scroll">
           {data?.items.map(item => (
@@ -125,10 +110,13 @@ function IncidentPane({ hub, nav, list, onSelect, route, reload }: {
   hub: Hub; nav: AppNavigation; list: IncidentList; onSelect: (id: string) => void; route: string; reload: number;
 }) {
   const { data, error } = useIncidentQuery<IncidentDetail>(hub, route, reload);
+  const progress = useIncidentQuery<Progress>(hub, route + "/repair-progress", reload);
   const [actionError, setActionError] = useState("");
+  const [tab, setTab] = useState("timeline");
   if (error) return <ErrorNotice code={error} prefix="查询故障详情失败" />;
   if (!data) return <EmptyState title="正在查询故障详情…" />;
   const { incident, recovery, notifications } = data;
+  const scope = { incident, hub, nav, route, reload };
   const disabledReason = list.can_respond ? hub.whyCannot() : "缺少处理故障的权限";
   const respond = async (body: { action: "claim" | "close" } | { action: "acknowledge"; notification_id: string }) => {
     setActionError("");
@@ -168,9 +156,28 @@ function IncidentPane({ hub, nav, list, onSelect, route, reload }: {
           ),
         }))} />
       </section>
-      <IncidentNotifications items={notifications} disabledReason={disabledReason}
-        onAck={notification_id => respond({ action: "acknowledge", notification_id })} />
-      <IncidentEvidence detail={data} />
+      {progress.error && <ErrorNotice code={progress.error} prefix="查询修复进度失败" />}
+      {progress.data?.repair_task_id && <RepairProgress nav={nav} progress={progress.data} />}
+      <SegmentedControl value={tab} onChange={setTab} ariaLabel="故障处理" options={[
+        { value: "timeline", label: "通知与探测" },
+        { value: "diagnosis", label: "故障诊断" },
+        { value: "evidence", label: "日志与指标" },
+        { value: "restarts", label: "重启后端" },
+        { value: "repair", label: "代码修复" },
+        { value: "resources", label: "排队与预算" },
+      ]} />
+      {tab === "timeline" && <>
+        <IncidentNotifications items={notifications} disabledReason={disabledReason}
+          onAck={notification_id => respond({ action: "acknowledge", notification_id })} />
+        <IncidentEvidence detail={data} />
+      </>}
+      {tab === "diagnosis" && <IncidentInvestigation {...scope} canRequest={list.can_request}
+        progress={progress.data} onReview={setTab} />}
+      {tab === "evidence" && <IncidentEvidenceWindow {...scope} />}
+      {tab === "restarts" && <IncidentRestarts {...scope} />}
+      {tab === "repair" && <IncidentRepair {...scope} canRequest={list.can_request} />}
+      {tab === "resources" && progress.data &&
+        <IncidentResources {...scope} taskId={progress.data.repair_task_id} canApprove={list.can_approve} />}
     </section>
   );
 }

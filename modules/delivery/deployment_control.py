@@ -16,6 +16,7 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, a
 from modules.identity.authorization import authorize_current
 from modules.identity.tables import device_sessions
 from modules.integration.validity import require_release_verification
+from modules.operations.restart_tables import restart_unconfirmed
 from modules.sync.events import append_event
 from packages.contracts.p1.delivery_records import DeploymentApproval, DeploymentPreflight, DeploymentRegisteredEvent
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
@@ -24,6 +25,8 @@ from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 def current_plan_target(context, plan):
     connection = context.uow.connection
     row, binding = lock_binding(connection, context.project_id, plan.binding.binding_id)
+    if restart_unconfirmed(connection, binding.binding_id):
+        raise TaskBoundaryError("environment_execution_pending")
     if target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observation, now = fresh_target(connection, binding)

@@ -79,7 +79,7 @@ def _guard(context, request, workspace_id, *, environment=None):
         registration = current_engineering_input(connection, task, request.input_set_ref)
     workspace, binding = _workspace_binding(context, request, workspace_id, environment=environment)
     if not cleanup:
-        source = registration.source_record.source
+        source = registration.source
         if (source.source_id != binding.source_id or source.source_revision != binding.source_revision
                 or registration.source_ref.revision != binding.base_commit):
             raise WorkspaceDevelopmentError("workspace_development_source_input_mismatch")

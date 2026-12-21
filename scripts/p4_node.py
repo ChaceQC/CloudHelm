@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import time
+import traceback
 from contextlib import closing, redirect_stdout
 from datetime import UTC, datetime
 from importlib import import_module
@@ -20,7 +21,7 @@ from uuid import uuid4
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetRegistration
-from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
 from packages.contracts.p1.remote_delivery import RemotePlan
 from scripts.p4_delivery_check import LocalResources, database_facts, local, request
 from scripts.p4_integrated import TargetBackend, channel, check_frontend, ledger, runtime
@@ -35,6 +36,18 @@ class TrialDocker(local._RunnerDocker):
             # 只为本次安装创建项目内部网桥，不更改宿主 Docker 的地址池和其他网络。
             assert payload["Internal"] and payload["Labels"]["cloudhelm.installation"] == self.group.binding
             payload["IPAM"] = {"Driver": "default", "Config": [{"Subnet": os.environ["P4_NODE_SUBNET"]}]}
+        if method == "POST" and path.endswith("/restart?t=20"):
+            # 仅本轮停机演练记录调用次数。Docker 已成功，第一次响应在交给 Agent 前丢失。
+            trace = self.directory / "p5-restart"
+            if trace.exists():
+                backend, *calls = trace.read_text(encoding="utf-8").splitlines()
+                assert path == f"/containers/{backend}/restart?t=20"
+                result = super().api(method, path, payload, **options)
+                with trace.open("a", encoding="utf-8") as out:
+                    print(datetime.now(UTC).isoformat(), file=out)
+                if not calls:
+                    raise ledger.RemoteError("remote_docker_connection_unresolved")
+                return result
         return super().api(method, path, payload, **options)
 
 
@@ -43,10 +56,10 @@ def report(status, **fields):
 
 
 class TrialChannel(channel.Channel):
-    def observe(self, observation, *, probe=None):
+    def observe(self, observation, *, probe=None, evidence=()):
         # 两机 UTC 相差约 2 秒。延后发送原观测，保留采样时间和 Hub 的时效检查。
         time.sleep(4)
-        return super().observe(observation, probe=probe)
+        return super().observe(observation, probe=probe, evidence=evidence)
 
 
 def serve(root, binding, docker):
@@ -98,6 +111,43 @@ def check(docker, deployment):
     assert request("/api/notes") == [*before, note]
     report("checked", namespace=namespace, database_revision=actual, postgres=postgres["Id"],
         notes=len(before) + 1, notes_digest=delivery_digest([*before, note]), **evidence)
+
+
+def trial_services(docker, deployment, containers_by_role, *, postgres):
+    plan = deployment.plan
+    expected = plan.step_inputs["service_update"]["expected_loaded_image_ids"]
+    services = {}
+    for role, container_id in containers_by_role.items():
+        actual = docker.inspect(container_id)
+        origin = postgres if role == "postgres" else deployment
+        assert actual["Config"]["Labels"]["cloudhelm.operation"] == origin.operation_id
+        assert actual["HostConfig"]["CgroupParent"] == docker.group.unit
+        assert actual["State"]["Status"] == "running" and actual["Image"] == expected[role]
+        services[role] = dict(id=container_id, image=actual["Image"], started_at=actual["State"]["StartedAt"])
+    revision = containers.database_revision(docker, plan.binding.namespace + "-postgres")
+    assert revision == plan.step_inputs["health_verify"]["database_revision"] == REFERENCE_HEAD
+    return dict(services=services, database_revision=revision, deployment_id=deployment.operation_id,
+                release_id=plan.release_id, source_commit=deployment.manifest.source_commit)
+
+
+def restart_trial(docker, deployment, containers_by_role, restarts, *, stop):
+    plan = deployment.plan
+    fields = trial_services(docker, deployment, containers_by_role, postgres=deployment)
+    trace = docker.directory / "p5-restart"
+    backend = fields["services"]["backend"]["id"]
+    if stop:
+        # 只允许在本轮任务的原部署上注入一次故障，按已核对的容器 ID 停机。
+        assert not restarts and json.load(sys.stdin) == dict(binding=plan.binding.model_dump(mode="json"),
+            task_id=deployment.manifest.task_id, deployment_id=deployment.operation_id)
+        if not write_private_file(trace, backend + "\n"):
+            raise ledger.RemoteError("p5_restart_already_attempted")
+        docker.api("POST", f"/containers/{backend}/stop?t=10", expected=(204,))
+        assert docker.inspect(backend)["State"]["Status"] == "exited"
+        return report("backend_stopped", **fields)
+    original, *calls = trace.read_text(encoding="utf-8").splitlines()
+    operation, = restarts
+    assert restarts[operation] == "succeeded" and original == backend and len(calls) == 1
+    report("restart_verified", **fields, operation_id=operation, docker_restart_calls=calls)
 
 
 def snapshot(root, docker, deployment):
@@ -182,10 +232,36 @@ def clean(docker, binding, records, labels):
     report("cleaned", namespace=namespace)
 
 
+def read_operations(root, binding, *, cleaning):
+    # 只读账本，避免触发 Agent 启动时对未使用许可的处理。只有部署操作可以声明资源归属。
+    uri = (root / "state" / "ledger.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        assert db.execute("SELECT installation FROM lineage").fetchall() == [(binding.installation_id,)]
+        records, labels, restarts = [], {}, {}
+        query = "SELECT id,binding,digest,payload,status FROM operations ORDER BY rowid"
+        for operation, key, digest, body, status in db.execute(query):
+            assert key == binding.binding_id
+            if operation.startswith("restart-"):
+                job = runtime.restart.RestartIntent.model_validate_json(body).job
+                assert (job.plan.binding, job.operation_id, job.plan_digest) == (binding, operation, digest)
+                assert job.plan.deployment_id in labels
+                restarts[operation] = status
+                continue
+            item = RemotePlan.model_validate_json(body)
+            assert (item.plan.binding, item.operation_id, item.plan_digest) == (binding, operation, digest)
+            records.append(item)
+            deployment_status = status
+            labels[operation] = containers.labels(item, item.plan.expected_state.environment_revision + 1)
+    if not cleaning:
+        assert records and deployment_status == "succeeded"
+    return records, labels, restarts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup",
-                                         "p5-seed", "p5-check"))
+                                         "p5-seed", "p5-check", "p5-stop-backend", "p5-verify-restart",
+                                         "p5-search-seed", "p5-search-check"))
     parser.add_argument("--note-id", type=int, help="p5-check 要读取的专用测试便签 ID")
     args = parser.parse_args()
     mode = args.mode
@@ -211,17 +287,8 @@ def main():
         target = TargetRegistration.model_validate_json((root / "target.json").read_bytes())
         return report("observed", **observe_startup(unit, binding.target_id, binding.installation_id, target.generation))
 
-    # 只读账本，避免触发 Agent 启动时对未使用许可的处理。
-    uri = (root / "state" / "ledger.sqlite3").as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        assert db.execute("SELECT installation FROM lineage").fetchall() == [(binding.installation_id,)]
-        records, labels = [], {}
-        for operation, digest, body, status in db.execute("SELECT id,digest,payload,status FROM operations ORDER BY rowid"):
-            item = RemotePlan.model_validate_json(body)
-            assert (item.plan.binding, item.operation_id, item.plan_digest) == (binding, operation, digest)
-            records.append(item)
-            labels[operation] = containers.labels(item, item.plan.expected_state.environment_revision + 1)
-    prefix, names = "/" + binding.namespace + "-", set()
+    records, labels, restarts = read_operations(root, binding, cleaning=mode == "clean")
+    prefix, containers_by_role = "/" + binding.namespace + "-", {}
     for item in docker.api("GET", "/containers/json?all=1"):
         for name in item["Names"]:
             if not name.startswith(prefix):
@@ -230,10 +297,27 @@ def main():
             expected = labels.get(owner.get("cloudhelm.operation"))
             if not expected or not expected.items() <= owner.items():
                 raise ledger.RemoteError("remote_original_operation_binding_invalid")
-            names.add(name.removeprefix(prefix))
+            containers_by_role[name.removeprefix(prefix)] = item["Id"]
     if mode == "clean":
         return clean(docker, binding, records, labels)
-    assert records and status == "succeeded" and names == set(records[-1].plan.normalized_spec.services)
+    assert containers_by_role.keys() == records[-1].plan.normalized_spec.services.keys()
+    if mode in ("p5-stop-backend", "p5-verify-restart"):
+        return restart_trial(docker, records[-1], containers_by_role, restarts, stop=mode == "p5-stop-backend")
+    if mode in ("p5-search-seed", "p5-search-check"):
+        from scripts.p5_search_node import check_search
+
+        seed = mode == "p5-search-seed"
+        assert len(records) == (1 if seed else 2)
+        current = records[-1]
+        if not seed:
+            assert current.plan.expected_state.release_id == records[0].plan.release_id
+            assert current.manifest.source_commit != records[0].manifest.source_commit
+        # C 只替换两个应用容器，PostgreSQL 仍归 A 的部署操作。
+        fields = trial_services(docker, current, containers_by_role, postgres=records[0])
+        manifest = current.manifest
+        return report("checked", **fields, binding_id=binding.binding_id, build_operation_id=manifest.build_operation_id,
+                      verification_ids=[ref.object_id for ref in manifest.verification_refs],
+                      **check_search(json.load(sys.stdin), seed=seed))
     if mode == "snapshot":
         return snapshot(root, docker, records[-1])
     if mode == "restore":
@@ -249,9 +333,11 @@ if __name__ == "__main__":
         raise SystemExit("请启用 Python 断言")
     try:
         main()
-    except ledger.RemoteError as error:
-        report("failed", code=str(error))
-        raise SystemExit(1) from None
     except Exception as error:
-        report("failed", code=type(error).__name__)
+        # SSH 只转述 code。另在标准错误中给出脚本行号，不输出请求正文、异常参数或局部变量。
+        for frame, line in traceback.walk_tb(error.__traceback__):
+            path = Path(frame.f_code.co_filename)
+            if path.parent.name == "scripts":
+                print(path.name, frame.f_code.co_name, line, file=sys.stderr, flush=True)
+        report("failed", code=str(error) if isinstance(error, ledger.RemoteError) else type(error).__name__)
         raise SystemExit(1) from None

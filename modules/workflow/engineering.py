@@ -43,6 +43,12 @@ def enqueue_engineering(
         "serialization_type": WorkflowSerializationFormat.PORTABLE,
     }
     inputs = (dispatch.operation_id,)
+    if binding["queue_name"] in ("engineering", "validation"):
+        from modules.operations.priority import prioritize
+
+        urgent = dispatch.recovery_runner_id is None and prioritize(connection, client, dispatch, binding["queue_name"])
+        options["priority"] = 1 if urgent else 9
+        options["attributes"] = {"class": "emergency" if urgent else "normal"}
     if dispatch.recovery_runner_id is not None:
         options["workflow_id_reuse_policy"] = "reject"
         inputs += (dispatch.recovery_runner_id,)

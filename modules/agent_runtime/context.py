@@ -15,6 +15,7 @@ from modules.collaboration.records import read_registered_reference
 from modules.collaboration.tables import work_items
 from modules.identity.actors import actor_for_command
 from modules.integration.candidate_read import CandidateReadSpec, read_current_candidate_spec
+from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.tables import workspaces
@@ -163,7 +164,7 @@ def read_context_spec_in_uow(uow, task, run, request):
             _, build, review = read_review_evidence_in_uow(uow, actor, task, request)
         build_inputs = build.fixed_inputs
         candidate = read_current_candidate_spec(connection, task, build_inputs)
-    else:
+    elif request.policy.role != "operator":
         if request.policy.role == "coordinator":
             work_plan = read_work_plan(connection, task)
         else:
@@ -179,6 +180,7 @@ def read_context_spec_in_uow(uow, task, run, request):
         source = RegisteredGitSource.model_validate(row.source_json)
         if workspace_metadata_digest(source) != row.source_digest:
             raise TaskBoundaryError("git_source_record_invalid")
+        source = task_source(connection, task_id, source)
     contacts = None
     if request.policy.role == "developer":
         from modules.collaboration.rework_records import unresolved_rework
@@ -219,6 +221,21 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     """Read pinned content and assemble the prompt outside business transactions."""
     request = spec.request
     context, incoming = request.context, request.runtime_input
+    if request.policy.role == "operator":
+        # 调查任务沿用任务输入和费用记录，但不向模型发送源码、验收资料或工作区内容。
+        payload = {"task_id": incoming.task_id, "task_goal": spec.task_goal,
+            "work_item": {"id": context.work_item_id, "state": spec.work_item_state},
+            "work_item_goal": spec.work_item_goal, "assignment": None, "writable_paths": (),
+            "dependency_candidates": {}}
+        instructions = (COMMON_INSTRUCTIONS + "\n仅调查当前故障。用 incident_read 查看诊断和探测，"
+            "用 incident_version 核对版本和容器状态，再按需要查看 incident_evidence。"
+            "以简体中文分别写出证据、推断、未知项和建议。区分建单时与当前的状态，标出采样时间和缺口。"
+            "按现场证据填写 requested_action。申请按原镜像重启便签后端用 request_restart，"
+            "申请基于线上版本修复代码用 request_repair。无需申请或证据不足时填 null。"
+            "在建议中说明申请理由和待核实事项。由有权限的用户核实后另行提交。"
+            "禁止批准、执行操作、修改代码、调用宿主命令或启动本机应急。")
+        payload = safe_context_value(payload)
+        return payload, json.dumps(payload, ensure_ascii=False), instructions
     work_item = context.work_item_spec
     assignment = work_item.assignment if work_item is not None else None
     verifier, reviewer = spec.verification is not None, spec.review is not None

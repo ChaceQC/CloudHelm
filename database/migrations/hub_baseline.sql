@@ -68,6 +68,7 @@ CREATE TABLE cloudhelm.agent_model_request_results (
 CREATE TABLE cloudhelm.agent_model_requests (
     request_record_id character varying(160) NOT NULL,
     run_id character varying(160) NOT NULL,
+    emergency_budget_id character varying(160),
     request_sequence integer NOT NULL,
     body_digest character varying(71) NOT NULL,
     body_bytes integer NOT NULL,
@@ -2160,3 +2161,129 @@ CREATE INDEX ix_incidents_binding ON cloudhelm.incidents (binding_id, group_key,
 CREATE INDEX ix_notification_due ON cloudhelm.notification_outbox (next_attempt_at);
 CREATE INDEX ix_environment_observations ON cloudhelm.delivery_target_observations
     (binding_id, observed_at DESC, observation_id DESC);
+
+CREATE TABLE cloudhelm.evidence_logs (
+    binding_id VARCHAR(160) NOT NULL,
+    service VARCHAR(24) NOT NULL,
+    at TIMESTAMP WITH TIME ZONE NOT NULL,
+    lines_json JSONB NOT NULL,
+    truncated BOOLEAN NOT NULL,
+    gap BOOLEAN NOT NULL,
+    CONSTRAINT pk_evidence_logs PRIMARY KEY (binding_id, service, at),
+    CONSTRAINT fk_evidence_logs_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
+);
+
+CREATE TABLE cloudhelm.evidence_metrics (
+    binding_id VARCHAR(160) NOT NULL,
+    period_seconds INTEGER NOT NULL,
+    at TIMESTAMP WITH TIME ZONE NOT NULL,
+    source VARCHAR(24) NOT NULL,
+    last_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    samples INTEGER NOT NULL,
+    state VARCHAR(16),
+    cpu_millicores BIGINT,
+    memory_bytes BIGINT,
+    duration_ms BIGINT,
+    failures INTEGER NOT NULL,
+    gap BOOLEAN NOT NULL,
+    CONSTRAINT pk_evidence_metrics PRIMARY KEY (binding_id, period_seconds, at, source),
+    CONSTRAINT fk_evidence_metrics_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
+);
+
+CREATE TABLE cloudhelm.incident_investigations (
+    incident_id VARCHAR(160) NOT NULL,
+    task_id VARCHAR(160),
+    report_json JSONB NOT NULL,
+    CONSTRAINT pk_incident_investigations PRIMARY KEY (incident_id),
+    CONSTRAINT fk_incident_investigations_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT uq_incident_investigations_task_id UNIQUE (task_id),
+    CONSTRAINT fk_incident_investigations_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id)
+);
+
+CREATE TABLE cloudhelm.incident_repairs (
+    incident_id VARCHAR(160) NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    repository_id VARCHAR(160) NOT NULL,
+    source_commit VARCHAR(64) NOT NULL,
+    maintenance_branch VARCHAR(200) NOT NULL,
+    value_json JSONB NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    CONSTRAINT pk_incident_repairs PRIMARY KEY (incident_id),
+    CONSTRAINT fk_incident_repairs_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT uq_incident_repairs_task_id UNIQUE (task_id),
+    CONSTRAINT fk_incident_repairs_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_incident_repairs_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incident_repairs_repository_id_project_git_sources FOREIGN KEY(repository_id) REFERENCES cloudhelm.project_git_sources (source_id),
+    CONSTRAINT uq_incident_repairs_maintenance_branch UNIQUE (maintenance_branch),
+    CONSTRAINT fk_incident_repairs_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.incident_restarts (
+    operation_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    value_json JSONB NOT NULL,
+    CONSTRAINT pk_incident_restarts PRIMARY KEY (operation_id),
+    CONSTRAINT fk_incident_restarts_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_incident_restarts_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
+);
+
+CREATE TABLE cloudhelm.priority_grants (
+    command_id VARCHAR(160) NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    permission_revision BIGINT NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    approved_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    value_json JSONB NOT NULL,
+    CONSTRAINT pk_priority_grants PRIMARY KEY (command_id),
+    CONSTRAINT fk_priority_grants_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT fk_priority_grants_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_priority_grants_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id)
+);
+
+CREATE INDEX ix_priority_grants_task ON cloudhelm.priority_grants (task_id, approved_at);
+
+CREATE TABLE cloudhelm.emergency_budgets (
+    budget_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    amount NUMERIC(24, 8) NOT NULL,
+    currency VARCHAR(3) NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    reason VARCHAR(512) NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    requested_by VARCHAR(160) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    decision_command_id VARCHAR(160),
+    decided_by VARCHAR(160),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_emergency_budgets PRIMARY KEY (budget_id),
+    CONSTRAINT ck_emergency_budgets_amount CHECK (amount > 0 AND currency IN ('USD', 'CNY')),
+    CONSTRAINT ck_emergency_budgets_status CHECK (status IN ('pending', 'approved', 'rejected')),
+    CONSTRAINT fk_emergency_budgets_incident_id_incident_repairs FOREIGN KEY(incident_id) REFERENCES cloudhelm.incident_repairs (incident_id),
+    CONSTRAINT fk_emergency_budgets_task_id_incident_repairs FOREIGN KEY(task_id) REFERENCES cloudhelm.incident_repairs (task_id),
+    CONSTRAINT fk_emergency_budgets_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT fk_emergency_budgets_decision_command_id_commands FOREIGN KEY(decision_command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.priority_decisions (
+    workflow_id VARCHAR(160) NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    waiting_workflow_id VARCHAR(160),
+    decision VARCHAR(24) NOT NULL,
+    decided_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    CONSTRAINT pk_priority_decisions PRIMARY KEY (workflow_id),
+    CONSTRAINT fk_priority_decisions_workflow_id_workflow_bindings FOREIGN KEY(workflow_id) REFERENCES cloudhelm.workflow_bindings (workflow_id),
+    CONSTRAINT fk_priority_decisions_command_id_priority_grants FOREIGN KEY(command_id) REFERENCES cloudhelm.priority_grants (command_id)
+);
+
+CREATE INDEX ix_priority_waiting ON cloudhelm.priority_decisions (waiting_workflow_id);
+
+ALTER TABLE ONLY cloudhelm.agent_model_requests
+    ADD CONSTRAINT fk_agent_model_requests_emergency_budget_id_emergency_budgets FOREIGN KEY (emergency_budget_id) REFERENCES cloudhelm.emergency_budgets (budget_id);

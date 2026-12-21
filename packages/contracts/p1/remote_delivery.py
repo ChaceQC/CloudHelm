@@ -10,7 +10,9 @@ from packages.contracts.p0.permit_contracts import ONLINE_TIME_DOMAIN, StepPermi
 from packages.contracts.p1.delivery_records import (
     DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentState, ReleaseManifest, TargetObservation,
 )
+from packages.contracts.p1.evidence import LOG_INTERVAL, ServiceSample, log_end
 from packages.contracts.p1.probe_records import ProbeJob, ProbeReport
+from packages.contracts.p1.restart import RestartJob
 
 
 class RemoteHello(Contract):
@@ -105,6 +107,19 @@ class RemotePermit(Contract):
 class RemoteObservationRequest(Contract):
     observation: TargetObservation
     probe: ProbeReport | None = None
+    evidence: tuple[ServiceSample, ...] = Field(default=(), max_length=3)
+
+    @model_validator(mode="after")
+    def service_samples(self):
+        end = log_end(self.observation.observed_at)
+        registered = {name for name, service in self.observation.state.services.items() if service.operation_id}
+        for sample in self.evidence:
+            if sample.service not in registered:
+                raise ValueError("remote_evidence_service_invalid")
+            registered.remove(sample.service)
+            if any(not end - LOG_INTERVAL <= line.at < end for line in sample.logs):
+                raise ValueError("remote_evidence_time_invalid")
+        return self
 
 
 class RemotePoll(Contract):
@@ -114,6 +129,7 @@ class RemotePoll(Contract):
 
 class RemotePollResult(Contract):
     deployment: RemotePlan | None = None
+    restart: RestartJob | None = None
     status: Literal["idle", "ready", "waiting_authorization"]
     code: Identifier
     control_revision: Revision | None = None

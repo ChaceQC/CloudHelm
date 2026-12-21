@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
+from modules.operations.repair_source import task_source
 from modules.projects.source_commands import SourceImportApplication
 from modules.projects.source_operations import SourceImportAlreadyFailed
 from modules.projects.source_tables import project_git_sources
@@ -181,7 +182,7 @@ class EngineeringRuntime:
             return resolve_workspace_operation_in_uow(uow, operation_id, reconciliation=True)[0]
 
     @contextmanager
-    def _git(self, storage, project_id):
+    def _git(self, storage, project_id, task_id=None):
         with UnitOfWork(self.control_engine) as uow:
             row = uow.connection.execute(select(project_git_sources).where(
                 project_git_sources.c.project_id == project_id,
@@ -189,6 +190,8 @@ class EngineeringRuntime:
             source = RegisteredGitSource.model_validate(row["source_json"])
             if workspace_metadata_digest(source) != row["source_digest"]:
                 raise WorkspaceFileError("git_source_record_invalid")
+            if task_id is not None:
+                source = task_source(uow.connection, task_id, source)
         with self._git_for_source(storage, source) as git:
             yield git
 
@@ -327,7 +330,7 @@ class EngineeringRuntime:
             return execute_handoff(self, operation_id)
         with self.registry.admit(128 * 1024**2) as storage:
             intent = self._intent(operation_id)
-            with self._git(storage, intent.result.binding.project_id) as git:
+            with self._git(storage, intent.result.binding.project_id, intent.result.task_id) as git:
                 kind = intent.result.kind
                 if kind == "materialize":
                     return self._materialize(storage, git, operation_id, intent)

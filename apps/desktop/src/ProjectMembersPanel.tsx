@@ -15,7 +15,7 @@ const ROLE_ALLOWED_ACTIONS: Record<MemberRole, string[]> = {
   ],
   reviewer: ["resource.read", "review.submit"],
   tester: ["human_test.enter", "human_test.pass", "human_test.request_changes", "human_test.skip"],
-  deployment_approver: ["resource.read", "deployment.approve", "incident.respond"],
+  deployment_approver: ["resource.read", "deployment.approve", "incident.respond", "incident.request", "incident.approve"],
 };
 
 export function ProjectMembersPanel({ hub }: { hub: Hub }) {

@@ -1,6 +1,7 @@
 """A fixed engineering envelope including its private Docker daemon and content store."""
 
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -30,6 +31,45 @@ def development_recipe(reference, owner):
 
 def runtime_directory(binding):
     return Path("/run") / ("cloudhelm-engine-" + binding[9:41])
+
+
+def _requires_reconciliation(item):
+    mounts = item.get("Mounts") or []
+    if any(Path(m.get("Source") or "").is_relative_to(storage.ROOT) for m in mounts):
+        return True
+    labels = {k.removeprefix("cloudhelm."): v for k, v in (item.get("Labels") or {}).items()
+              if k.startswith("cloudhelm.")}
+    if not labels:
+        return False
+
+    # Remote Agent 升级时可能沿用原部署的数据库，逐个核对服务归属。
+    if (labels.keys() != {"namespace", "installation", "operation", "plan", "release", "configuration",
+                          "environment_revision"} or not all(labels.values())
+            or not re.fullmatch(r"ch-[0-9a-f]{32}", labels["namespace"])
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", labels["plan"])
+            or not re.fullmatch(r"[1-9][0-9]*", labels["environment_revision"])):
+        return True
+    namespace = labels["namespace"]
+    role = next((role for role in ("frontend", "backend", "postgres")
+                 if item["Names"] == [f"/{namespace}-{role}"]), None)
+    if (not role or item["HostConfig"]["NetworkMode"] != namespace + "-application"
+            or not re.fullmatch(rf"cloudhelm/{namespace}/{role}:[0-9a-f]{{64}}", item["Image"])
+            and item["Image"] != item["ImageID"]):
+        return True
+    if role == "postgres":
+        if (len(mounts) != 1 or mounts[0].get("Type") != "volume"
+                or mounts[0].get("Name") != namespace + "-database"
+                or mounts[0].get("Destination") != "/var/lib/postgresql/data"):
+            return True
+    elif mounts:
+        return True
+
+    # 仅取父资源组，避免读取包含应用凭据的容器配置。
+    result = command([str(ENGINE_BIN / "docker"), "--config", "/var/empty", "--host", "unix:///var/run/docker.sock",
+                      "container", "inspect", "--format", "{{.HostConfig.CgroupParent}}", item["Id"]])
+    parent = result.stdout.decode("utf-8").strip()
+    return parent.startswith("cloudhelmresource") or not (
+        parent.endswith(labels["installation"] + ".slice") or re.fullmatch(r"cloudhelm-remote-[a-z0-9-]+\.slice", parent))
 
 
 class DevelopmentBoundary(DockerScratchBoundary):
@@ -107,7 +147,7 @@ class DevelopmentBoundary(DockerScratchBoundary):
         # must be reconciled before any new managed daemon can be started.
         with use_socket("/var/run/docker.sock"):
             legacy = engine("GET", "/containers/json?all=1")
-        if any(any(key.startswith("cloudhelm.") for key in (item.get("Labels") or {})) for item in legacy):
+        if any(_requires_reconciliation(item) for item in legacy):
             raise ValueError("resource_legacy_execution_requires_reconciliation")
 
     def _runtime(self, request):

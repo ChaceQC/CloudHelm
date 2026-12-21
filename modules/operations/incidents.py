@@ -10,6 +10,7 @@ from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.target_facts import latest_observation
 from modules.operations.drift import latest_drift
 from modules.operations.incident_store import persist_incident
+from modules.operations.restart_tables import incident_restarts, restart_unconfirmed
 from modules.operations.sampling import probe_entries
 from modules.operations.tables import incidents, probe_samples
 from packages.contracts.p1.delivery_records import EnvironmentBinding
@@ -105,6 +106,12 @@ def _failure(connection, binding, now, policy, *, source, reason, group_key, imp
 
 def _recovery(connection, binding, now, entries, drift, since):
     blocked, waiting = [], []
+    if restart_unconfirmed(connection, binding.binding_id):
+        blocked.append("后端重启结果尚未核实")
+    restarted = connection.scalar(select(func.max(incident_restarts.c.finished_at)).where(
+        incident_restarts.c.binding_id == binding.binding_id))
+    if restarted and (not since or restarted > since):
+        since = restarted
     observation = latest_observation(connection, binding, current_only=True)
     if not observation or not observation.observed_at <= now < observation.observed_at + timedelta(seconds=60):
         blocked.append("管理通道缺少近 60 秒的上报")
@@ -161,8 +168,11 @@ def evaluate(connection, binding_id):
         if entry.coverage != "current" or entry.latest.result.passed:
             continue
         result, settings = entry.latest.result, entry.policy.settings
-        path = f"/api/notes/{settings.note_id}" if settings.check == "note_id" else f"/{settings.check}"
+        path = settings.path
         reason = f"返回 HTTP {result.status_code}" if result.reason == "http_status" else _REASON[result.reason]
+        if settings.expected_ids is not None and result.reason == "assertion_failed":
+            first, second = settings.expected_ids
+            reason = f"返回 HTTP 200，搜索结果与预期不符。应仅按顺序返回 ID 为 {first}、{second} 的两条便签"
         _failure(connection, binding, now, entry.policy, source=entry.source, reason=result.reason,
                  group_key=f"{entry.source}:{path}:{result.reason}", impact=f"{_SOURCE[entry.source]}访问 {path} {reason}",
                  times=_streak(connection, entry))

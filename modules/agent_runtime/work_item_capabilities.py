@@ -15,6 +15,7 @@ from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.operations.repair_source import matches_task_source
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import SourceImportError
 from modules.projects.source_receipts import read_source_registration
@@ -54,7 +55,8 @@ def _current_permission(uow: UnitOfWork, actor: Actor, resource: AuthoritativeRe
     return True
 
 
-def _registered_source_reason(connection, project_id: str, source_ref: EngineeringRef) -> str:
+def _registered_source_reason(connection, task, source_ref: EngineeringRef) -> str:
+    project_id = task["project_id"]
     row = connection.execute(select(project_source_imports).where(
         project_source_imports.c.project_id == project_id,
     )).mappings().one_or_none()
@@ -65,7 +67,7 @@ def _registered_source_reason(connection, project_id: str, source_ref: Engineeri
     if registration is None:
         return "managed_source_not_registered"
     source = registration.source_record.source
-    if registration.source_ref != source_ref or source.project_id != project_id:
+    if source.project_id != project_id or not matches_task_source(connection, task["task_id"], registration, source_ref):
         return "managed_source_declaration_mismatch"
     if source.access_mode != "read_write":
         return "managed_source_read_only"
@@ -206,7 +208,7 @@ def project_work_items_capabilities_in_uow(
     project_id = task["project_id"]
     declaration = read_declaration(uow.connection, task)
     item_requirements = [(item, WorkItemRequirements.model_validate(item["run_requirements_json"])) for item in items]
-    source_reason = _registered_source_reason(uow.connection, project_id, declaration.source_ref)
+    source_reason = _registered_source_reason(uow.connection, task, declaration.source_ref)
     resource = task_resource(task)
     if not _current_permission(uow, actor, resource, "workspace.write"):
         managed_source = WorkItemCapability(available=False, reason="workspace_write_not_authorized")

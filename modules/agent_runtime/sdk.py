@@ -42,6 +42,7 @@ from pydantic_ai.usage import UsageLimits
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
+from packages.contracts.p1.investigation import OperatorHandoff
 from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import CoordinatorHandoff, DevelopmentHandoff
@@ -71,6 +72,7 @@ class TurnOutput:
     verification: VerificationHandoff | None = None
     review: ReviewHandoff | None = None
     coordination: CoordinatorHandoff | None = None
+    investigation: OperatorHandoff | None = None
 
 
 class RuntimeFailure(Exception):
@@ -449,6 +451,7 @@ async def run_turn(
                     "verifier": VerificationHandoff,
                     "reviewer": ReviewHandoff,
                     "coordinator": CoordinatorHandoff,
+                    "operator": OperatorHandoff,
                 }[role]
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
                               output_type=[handoff_type, DeferredToolRequests])
@@ -512,6 +515,7 @@ async def run_turn(
                                   handoff=result.output if isinstance(result.output, DevelopmentHandoff) else None,
                                   verification=result.output if isinstance(result.output, VerificationHandoff) else None,
                                   review=result.output if isinstance(result.output, ReviewHandoff) else None,
+                                  investigation=result.output if isinstance(result.output, OperatorHandoff) else None,
                                   coordination=result.output if isinstance(result.output, CoordinatorHandoff) else None)
     except TimeoutError:
         return TurnOutput(_committed_messages(captured, history_length), None, stop_reason="turn_timeout")

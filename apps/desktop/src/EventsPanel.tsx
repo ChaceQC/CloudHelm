@@ -13,6 +13,10 @@ const AGGREGATE_KIND_LABELS: Record<string, string> = {
   deployment: "部署执行",
   maintenance: "目标机维护",
   incident: "项目故障",
+  incident_repair: "故障修复",
+  incident_restart: "后端重启",
+  emergency_priority: "紧急排序",
+  emergency_budget: "应急预算",
   project: "项目",
   workspace: "工作区",
   human_test: "人工测试",
@@ -132,7 +136,8 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                                   return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
                                 })()
                                 : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets")
-                                : ev.aggregate_kind === "incident" ? () => setIncidentId(ev.aggregate_id) : undefined
+                                : ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair"
+                                  ? () => setIncidentId(ev.aggregate_id) : undefined
                       }
                     />
                   </td>

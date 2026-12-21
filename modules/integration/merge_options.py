@@ -9,6 +9,7 @@ from modules.delivery.tables import build_runs
 from modules.integration.candidates import _current_input
 from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import current_merge_candidates, merge_composition, verified_final
+from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from modules.workspaces.operations import read_workspace_operation
@@ -38,7 +39,7 @@ def _workspace_candidate(connection, task, candidate_id):
             or accepted.request.expected_control_revision != task["control_revision"]
             or accepted.request.expected_input_validity_revision != task["input_validity_revision"]):
         raise TaskBoundaryError("merge_source_input_mismatch")
-    return candidate, source, accepted.result.input_set_ref
+    return candidate, task_source(connection, task["task_id"], source), accepted.result.input_set_ref
 
 
 def original_candidate(connection, task, candidate_id):

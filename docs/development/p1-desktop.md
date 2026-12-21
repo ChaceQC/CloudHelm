@@ -2,9 +2,9 @@
 
 演示环境恢复、正式验收、发布和远端操作见[桌面交付流程](demo-workflow.md)。
 
-持续运维从「交付对象 → 环境」配置机内、机外探测和故障通知。在「业务事件 → 项目故障」查看影响、认领、确认收到并核对恢复进度。关闭窗口后由 Hub Worker 继续处理通知。「连接与会话」单列控制面独立监测是否已登记。权限、时限和复跑步骤见[持续运维手册](p5-operations.md)。
+持续运维从「交付对象 → 环境」配置机内、机外探测和故障通知。在「业务事件 → 项目故障」认领故障、确认收到、查看诊断与日志，按需申请重启或从线上版本创建修复任务，并跟踪排队、预算和业务恢复进度。关闭窗口后由 Hub Worker 继续处理通知。「连接与会话」单列控制面独立监测是否已登记。权限、时限和复跑步骤见[持续运维手册](p5-operations.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r20` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r21` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
 
 ## 给同一任务分工
 

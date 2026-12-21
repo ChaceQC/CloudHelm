@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -136,14 +137,26 @@ def cleanup(runners, hub):
     storage_id = owner.registration.storage.storage_id
     archive = STATE / "development-storage" / storage_id / "data/archive"
     for result in (archive / "build-operations").glob("*/*.json"):
-        if result.stem in {"backend", "frontend"}:
-            report = json.loads(result.read_bytes())
-            for error in report["failures"]:
-                print("构建失败分类", result.stem, error["category"])
+        if result.stem not in {"result", "backend", "frontend"}:
+            continue
+        report = json.loads(result.read_bytes())
+        # 准备依赖或加载制品时失败，原因只保存在本次构建的 result.json 中。
+        if result.stem == "result":
+            codes = [report["failure"]] if report["failure"] else []
+        else:
+            codes = [error["category"] for error in report["failures"]]
+        for code in codes:
+            category = code if re.fullmatch(r"[a-zA-Z0-9_]{1,100}", code) else "unclassified"
+            print("构建失败分类", "build-operation-" + result.parent.name, result.name, category)
     with owner.ledger.locked() as db:
         records = [receipt for _, receipt in owner.ledger.records(db)]
     for receipt in sorted(records, key=lambda item: item.identity.executor_instance_id):
         key = receipt.identity.reservation_id
+        if receipt.state in {"closed_unstarted", "unknown"}:
+            reasons = ("local_admission_rejected", "start_gate_closed", "start_unconfirmed",
+                       "observation_unconfirmed", "stop_unconfirmed")
+            print("节点资源异常", receipt.identity.operation_id, key, receipt.state,
+                  *(reason for reason in reasons if receipt.evidence.get(reason) is True))
         executor = runners[receipt.identity.executor_instance_id]
         stopped = executor.stop(key)
         allocation = hub.receipt(binding(executor), stopped)

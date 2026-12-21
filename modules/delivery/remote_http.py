@@ -15,6 +15,7 @@ from packages.contracts.p1.cancel_contracts import RemoteStopQuery, RemoteStopRe
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
 from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReceipt, EmergencyReport
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
+from packages.contracts.p1.restart import RestartPermit, RestartPermitRequest, RestartResult
 from packages.contracts.p1.remote_delivery import (
     RemoteBindings, RemoteHello, RemoteObservationRequest, RemotePermit, RemotePermitRequest, RemotePoll,
     RemotePollResult, RemoteStepResult, RemoteTimeSample,
@@ -52,7 +53,7 @@ def create_app(application=None):
             if engine is not None:
                 engine.dispose()
 
-    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.8.0", lifespan=lifespan,
+    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.9.0", lifespan=lifespan,
         docs_url=None, redoc_url=None, debug=False)
     app.state.remote = application
 
@@ -121,6 +122,14 @@ def create_app(application=None):
     @app.post("/remote/v1/results")
     def result(body: RemoteStepResult, authorization: str | None = Header(default=None)):
         return app.state.remote.report(token(authorization), body)
+
+    @app.post("/remote/v1/restarts/permits", response_model=RestartPermit)
+    def restart_permit(body: RestartPermitRequest, authorization: str | None = Header(default=None)):
+        return app.state.remote.restart_permit(token(authorization), body)
+
+    @app.post("/remote/v1/restarts/results", response_model=dict[str, str])
+    def restart_result(body: RestartResult, authorization: str | None = Header(default=None)):
+        return app.state.remote.restart_result(token(authorization), body)
 
     @app.post("/remote/v1/stop-requests", response_model=RemotePollResult)
     def stop_request(body: RemoteStopQuery, authorization: str | None = Header(default=None)):

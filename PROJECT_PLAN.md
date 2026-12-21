@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：151
+> 计划修订：152
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-21（Asia/Shanghai）
 > 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)。P4 已完成。设计依据为总体设计 v4.8 和[详细设计索引](docs/design/README.md#2-版本规则)。
@@ -10,7 +10,7 @@
 
 ### P5 持续运维
 
-**下一步做 P5-06a。** P5-01～05 已完成[环境检查](docs/acceptance/p5/environment.md)和[首场联合演练](docs/acceptance/p5/incidents.md)。从已登记的环境、服务和时段查询容器状态与脱敏日志，核对 Docker、现有事件与 HolmesGPT 能提供的证据。
+**下一步做 P5-13a。** P5-01～12 已完成[首场通知演练](docs/acceptance/p5/incidents.md)和[第二场重启与搜索修复演练](docs/acceptance/p5/repair.md)。接下来为 GHCR 另选获准上传的测试制品和仓库，核对推送身份、拉取身份和配额。已部署的本地归档项目继续沿用原方式。
 
 | 顺序 | 用户要解决的问题 | 可验收的结果 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 | [P5-09～12](docs/implementation/p5-operations-plan.md#p5-09-到-p5-12-只发布需要的修复) | 主线已有新功能，怎样只上线修复？ | 从实际运行的提交建维护分支，按最终提交验收、审批和发布。能看到构建占用、费用、恢复和回合并进度。 |
 | [P5-13～15](docs/implementation/p5-operations-plan.md#四首批外部集成和阶段验收) | 哪些外部服务能实际使用？ | 在获准的测试项目分别验证 GHCR 和 GitHub Actions，复查独立 Runner，记录各项限制和资源开销。 |
 
-[执行计划](docs/implementation/p5-operations-plan.md)按 `dev / 5b7fba0` 的代码拆分，任务编号与原 P5.1～P5.4 的对应关系见[第 8 节](#8-p5-持续运维与扩展)。[机外只读入口和 HTTPS 测试接收端](docs/development/p5-operations.md)已接入 Worker。第二场可复用故障、通知和恢复判断，P5-09a 的线上版本查询可提前做。
+[执行计划](docs/implementation/p5-operations-plan.md)按 `dev / 5b7fba0` 的代码拆分，任务编号与原 P5.1～P5.4 的对应关系见[第 8 节](#8-p5-持续运维与扩展)。两场演练可按[持续运维手册](docs/development/p5-operations.md)复跑。另见[定向检查](docs/acceptance/p5/checks.md)。审批由代理受托执行，模型响应和费用使用本地模拟输入。独立人工验收、真实渠道和两场 Windows 原生窗口联验留到阶段验收。
 
 ### P4 可靠性与恢复
 
@@ -991,7 +991,7 @@ T-SIM-07 本轮仅承接 07a、07b，顺序为：核对同一 UoW 的锁与调�
 | P2  | 明确 Agent 角色与复用边界；真实编程、运行、构建、测试、修复及独立验证/审查反馈贯通；人工交接、合并、可选人测和六组预览隔离证据齐全 |    22～35 人日原基线；本轮增量待估 | R05b 隔离核对完成；正式出口待补证 |
 | P3  | 多 Agent 协作和对照研究 | 15～25 人日原基线，增量待估 | [P08 演示](docs/acceptance/p3/p08.md)完成，P09 研究另行准备 |
 | P4  | 部分部署恢复、撤权与停止、应急交还、备份和工作流恢复 | 25～40 人日 | 阶段已完成，未覆盖场景见[阶段报告](docs/acceptance/p4/README.md) |
-| P5  | 发现业务故障、通知值班人员、批准处置或按线上版本修复、确认持续恢复 | 18～30 人日为原估算 | P5-01～05 已实测，下一步 P5-06a。剩余工作按诊断处置、修复交付和外部集成分别安排 |
+| P5  | 发现业务故障、通知值班人员、批准处置或按线上版本修复、确认持续恢复 | 18～30 人日为原估算 | P5-01～12 已实现并完成两场隔离演练的业务检查。P5-13～15 继续验证外部集成、独立 Runner 和阶段出口 |
 | P6  | 完整产品、双端安装升级、两档容量、研究与最终交付材料齐备                                          |              20～35 人日 | 等待 P0～P5 必要出口及相应证据                            |
 | 合计  | 完整实施目标；论文正文另计                                                         | 125～203 人日原基线；修订后总量待估 | 原量级不自动覆盖新增工作，不作为当前剩余总量或日历承诺                   |
 
@@ -1467,7 +1467,7 @@ A02 在开始前固定候选、范围、预算、总时限和停止条件，只�
 |[Codex App Server](https://learn.chatgpt.com/docs/app-server)|参考执行事件、diff、进度、中断与审批交互；完整引擎按固定版本的接口稳定性和关键接缝另行评估|
 |[Aider](https://aider.chat/docs/repomap.html)|参考仓库地图、精确修改和检查反馈；符号地图依据实际代码理解效果决定是否引入|
 |[Deep Agents](https://docs.langchain.com/oss/python/deepagents/subagents)|参考子任务输入输出、上下文隔离及大型结果按需读取；当前不新增另一套持久执行底座|
-|[HolmesGPT](https://holmesgpt.dev/latest/reference/python-sdk/)|在 P5-06a 对照 Docker 和现有事件，评估查询工具能补充哪些诊断信息，运维角色见 P5-07|
+|[HolmesGPT](https://holmesgpt.dev/latest/reference/python-sdk/)|P5-06a 对照了 Docker 工具的查询权限。仅允许读取已授权服务的脱敏记录时，没有需要额外接入的数据，沿用节点采样和项目事件。见[排查说明](docs/development/p5-operations.md#对照诊断日志和指标)|
 
 除 OpenHands 已在 A02 固定评估版本并形成仅参考决定外，上述其余链接仍为调查入口，不表示已采用、已锁定版本或已验证兼容。Pydantic AI Coder 不在本轮候选范围。后续实现优先复用既有领域命令、系统 Git、Docker/Compose 和项目工具链，按实际收益采用组件；秘密、运行数据及模型/工具大型原始输出仍受现有存储与访问约束。
 
@@ -1787,7 +1787,7 @@ D06 §16 为专项清单权威来源。执行时按具体入口和变更选择�
 |Worker 访问机外入口、Hub 外测、正式 webhook 接收与升级联系人、GHCR 和 GitHub Actions 权限及配额|环境维护者、值班负责人、项目管理员|P5-02c、04、05、13、14|已验证 SSH 只读入口和本机测试接收端，正式渠道另验|
 |RPO/RTO、容量阈值、研究预算与独立判定分工|运维、容量、研究|P4.3/P6.3/P3.4 前冻结|缺项不开跑对应演练或实验|
 |Agent 角色/工具范围与参考方案采用方式|Runtime、工作区、集成|P2.1-A01/A02|参考方案未验证前继续用现有 Runtime|
-|运维查询数据源与 HolmesGPT 组件范围|运维、集成|P5-06a|先用 Docker 和已有事件核对查询效果、权限、费用与密钥隔离|
+|运维查询数据源与 HolmesGPT 组件范围|运维、集成|P5-06a|已使用 Docker 和项目事件，未接入 HolmesGPT。节点只上报日志分类和指标|
 
 新增阻塞写明缺失项、受影响入口、可独立继续部分、负责人和下一检查点。结果不明的操作按原 ID 核对并保留冲突锁。
 

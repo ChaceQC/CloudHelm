@@ -26,6 +26,13 @@ from .routes_development import router as development_router
 from .routes_resources import router as resources_router
 from .routes_delivery import router as delivery_router
 from .routes_operations import router as operations_router
+from .routes_evidence import router as evidence_router
+from .routes_investigation import router as investigation_router
+from .routes_restart import router as restart_router
+from .routes_repair import router as repair_router
+from .routes_priority import router as priority_router
+from .routes_budget import router as budget_router
+from .routes_backmerge import router as backmerge_router
 from .routes_tunnels import router as tunnels_router
 from .routes_deployed_app import router as deployed_app_router
 from .routes_sync import router as sync_router
@@ -74,6 +81,13 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     app.include_router(resources_router)
     app.include_router(delivery_router)
     app.include_router(operations_router)
+    app.include_router(evidence_router)
+    app.include_router(investigation_router)
+    app.include_router(restart_router)
+    app.include_router(repair_router)
+    app.include_router(priority_router)
+    app.include_router(budget_router)
+    app.include_router(backmerge_router)
     app.include_router(tunnels_router)
     app.include_router(deployed_app_router)
     app.include_router(sync_router)

@@ -1,0 +1,23 @@
+"""批准修复任务优先入队，查看共享主机占用。"""
+
+from fastapi import APIRouter, Depends, Request
+
+from modules.operations.priority import approve_priority, priority_overview
+from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.priority import EmergencyPriority, PriorityApproval, PriorityOverview
+from .auth import get_runtime
+from .requests import strict_body
+from .routes_resources import ControlActor, IdempotencyKey, NormalActor
+
+router = APIRouter(prefix="/api/projects/{project_id}/incidents/{incident_id}", tags=["operations"])
+
+
+@router.get("/priority", response_model=PriorityOverview, name="operations.priority")
+def overview(request: Request, project_id: Identifier, incident_id: Identifier, actor: ControlActor):
+    return priority_overview(get_runtime(request).pools.control, actor, project_id, incident_id)
+
+
+@router.post("/priority", response_model=EmergencyPriority, status_code=201, name="operations.approve_priority")
+def approve(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
+            idempotency_key: IdempotencyKey, body: PriorityApproval = Depends(strict_body(PriorityApproval))):
+    return approve_priority(get_runtime(request).pools.normal, actor, project_id, incident_id, body, idempotency_key)

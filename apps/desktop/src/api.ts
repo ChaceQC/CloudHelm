@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { HttpReply, HubRequest, Json, Reply } from "./types";
 
 export class HubError extends Error {
-  constructor(public code: string, public status = 0) { super(code); }
+  constructor(public code: string, public status = 0, public blockingObjects: string[] = []) { super(code); }
 }
 
 export function request(generation: string, input: HubRequest & { method: "GET" }): Promise<HttpReply>;
@@ -14,7 +14,8 @@ export async function request(generation: string, input: HubRequest): Promise<Re
 
 export async function read<T>(generation: string, route: string): Promise<T> {
   const reply = await request(generation, { method: "GET", route });
-  if (reply.status !== 200) throw new HubError(String(reply.body.code ?? "query_failed"), reply.status);
+  if (reply.status !== 200) throw new HubError(String(reply.body.code ?? "query_failed"), reply.status,
+    Array.isArray(reply.body.blocking_object_ids) ? reply.body.blocking_object_ids : []);
   return reply.body as T;
 }
 

@@ -19,6 +19,7 @@ from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemotePlan
 from . import archive_receipts, archives, containers, emergency_ledger, observations, step_receipts
 from .channel import read_private
+from .evidence import Collector
 from .ledger import RemoteError, private_directory
 
 
@@ -43,6 +44,7 @@ class Backend:
         self.current = None
         self.revision = None
         self.last_state = None
+        self.evidence = Collector()
         # 仅常驻 Remote Agent 接管目标机回环端口。开发 Runner 复用执行配方。
         self.loopback = None
 
@@ -99,7 +101,8 @@ class Backend:
 
     def observe_retained(self, binding, baseline):
         row = self.ledger.db.execute(
-            "SELECT id,digest,payload FROM operations WHERE binding=? AND status='succeeded' ORDER BY rowid DESC LIMIT 1",
+            "SELECT id,digest,payload FROM operations WHERE binding=? AND status='succeeded' "
+            "AND id NOT LIKE 'restart-%' ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
         if row is None:
             raise RemoteError("remote_closeout_baseline_missing")
@@ -118,7 +121,9 @@ class Backend:
         return previous, state
 
     def observe_binding(self, binding):
-        row = self.ledger.db.execute("SELECT id,status,payload FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
+        self.evidence.containers.clear()
+        row = self.ledger.db.execute("SELECT id,status,payload FROM operations WHERE binding=? "
+            "AND id NOT LIKE 'restart-%' ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
         if self.loopback and self.loopback.binding == binding and (
                 row is None or row["status"] == "active" and self.ledger.step(row["id"], "runtime_input_check")):
@@ -190,7 +195,7 @@ class Backend:
         return result
 
     def observe(self, deployment):
-        return observations.observe(self.docker, self.ledger, deployment, self._environment)
+        return observations.observe(self.docker, self.ledger, deployment, self._environment, self.evidence.containers)
 
     def execute(self, deployment, step, revision, *, grant_id=None):
         self.revision = revision
@@ -268,6 +273,7 @@ class Backend:
         binding = deployment.plan.binding
         row = self.ledger.db.execute(
             "SELECT id, digest, payload FROM operations WHERE binding=? AND status='succeeded' AND id!=? "
+            "AND id NOT LIKE 'restart-%' "
             "ORDER BY rowid DESC LIMIT 1", (binding.binding_id, deployment.operation_id)).fetchone()
         if row is not None:
             try:

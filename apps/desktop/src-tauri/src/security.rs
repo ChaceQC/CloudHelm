@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r20";
+pub const API_SCHEMA: &str = "p1-hub-api-r21";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -170,6 +170,13 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _, "probes" | "notification-policy"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
+        ("GET", ["", "api", "projects", _, "environments", _, "evidence",
+            "backend" | "frontend" | "postgres", minutes, end]) =>
+            matches!(minutes.parse::<u8>(), Ok(1..=120))
+            && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
+        ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
+            "investigation" | "restarts" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
+        ("GET", ["", "api", "projects", _, "incidents", _, "restarts", _]) => true,
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
@@ -203,7 +210,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
             matches!(*action, "approvals" | "preflight" | "closeout"),
         ("POST", ["", "api", "projects", _, "deployment-operations", _, "cancel"]) => true,
-        ("POST", ["", "api", "projects", _, "incidents", _, "actions"]) => true,
+        ("POST", ["", "api", "projects", _, "incidents", _, action]) => matches!(*action,
+            "actions" | "investigation" | "restarts" | "repair" | "priority" | "budgets"),
+        ("POST", ["", "api", "projects", _, "incidents", _, "restarts", _, "approve"]
+            | ["", "api", "projects", _, "incidents", _, "budgets", _, "decision"]) => true,
         ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
             matches!(*action, "configurations" | "deployment-plans" | "probes" | "notification-policy"),
@@ -216,6 +226,37 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
 mod tests {
     use super::{is_markdown_route, is_readonly_post, is_secret_route, route_allowed, secret_route_limits};
     use std::time::Duration;
+
+    #[test]
+    fn incident_routes_distinguish_reads_requests_and_approvals() {
+        for suffix in ["investigation", "restarts", "repair", "priority", "budgets"] {
+            let route = format!("/api/projects/p1/incidents/i1/{suffix}");
+            assert!(route_allowed("GET", &route));
+            assert!(route_allowed("POST", &route));
+            assert!(!is_readonly_post("POST", &route));
+        }
+        for suffix in ["repair-source", "repair-progress", "restarts/r1"] {
+            let route = format!("/api/projects/p1/incidents/i1/{suffix}");
+            assert!(route_allowed("GET", &route));
+            assert!(!route_allowed("POST", &route));
+        }
+        for suffix in ["restarts/r1/approve", "budgets/b1/decision"] {
+            let route = format!("/api/projects/p1/incidents/i1/{suffix}");
+            assert!(route_allowed("POST", &route));
+            assert!(!is_readonly_post("POST", &route));
+            assert!(!route_allowed("GET", &route));
+        }
+        assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/restarts/r1/execute"));
+        assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/budgets/b1/approve"));
+        for scope in ["backend/15/0", "frontend/1/123", "postgres/120/123"] {
+            let route = format!("/api/projects/p1/environments/b1/evidence/{scope}");
+            assert!(route_allowed("GET", &route));
+            assert!(!route_allowed("POST", &route));
+        }
+        for scope in ["other/1/0", "backend/0/0", "backend/121/0", "backend/15/-1", "backend/15/253402300800"] {
+            assert!(!route_allowed("GET", &format!("/api/projects/p1/environments/b1/evidence/{scope}")));
+        }
+    }
 
     #[test]
     fn allows_p3_routes_and_rejects_traversal_or_unknown() {

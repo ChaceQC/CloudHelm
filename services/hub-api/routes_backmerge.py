@@ -1,0 +1,17 @@
+"""按项目读取故障修复和回合并进度。"""
+
+from fastapi import APIRouter, Request
+
+from modules.operations.backmerge_queries import repair_progress
+from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.backmerge import IncidentRepairProgress
+from .auth import get_runtime
+from .routes_resources import ControlActor
+
+router = APIRouter(prefix="/api/projects/{project_id}", tags=["operations"])
+
+
+@router.get("/incidents/{incident_id}/repair-progress", response_model=IncidentRepairProgress,
+            name="operations.repair_progress")
+def progress(request: Request, project_id: Identifier, incident_id: Identifier, actor: ControlActor):
+    return repair_progress(get_runtime(request).pools.control, actor, project_id, incident_id)

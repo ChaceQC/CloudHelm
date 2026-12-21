@@ -9,8 +9,9 @@ import { ActionButton, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "
 
 type ProbeSettings = {
   source: "internal_http" | "external_http";
-  check: "note_id" | "health" | "ready";
+  check: "note_id" | "search_ids" | "health" | "ready";
   note_id: number | null;
+  expected_ids: [number, number] | null;
   interval_seconds: number;
   timeout_seconds: number;
   failure_threshold: number;
@@ -42,6 +43,7 @@ interface Probes { can_manage: boolean; entries: ProbeEntry[]; drift: DriftRecor
 
 const checks = {
   note_id: "GET /api/notes/{id} · 返回的便签 ID 与请求一致",
+  search_ids: "GET /api/notes?q=周报 · 仅返回两条指定便签，按 ID 升序排列",
   health: "GET /health · status 为 ok",
   ready: "GET /ready · status 为 ready",
 };
@@ -56,6 +58,7 @@ export function resultText(result: ProbeResult) {
 }
 
 export function settingsText(settings: ProbeSettings) {
+  if (settings.expected_ids) return `${checks.search_ids}（${settings.expected_ids.join("、")}）`;
   return checks[settings.check].replace("{id}", String(settings.note_id));
 }
 
@@ -72,11 +75,16 @@ function ProbeEditor({ hub, route, entry }: { hub: Hub; route: string; entry: Pr
     const settings: ProbeSettings = {
       source: entry.source, check,
       note_id: check === "note_id" ? Number(form.get("note")) : null,
+      expected_ids: check === "search_ids" ? [Number(form.get("firstId")), Number(form.get("secondId"))] : null,
       interval_seconds: Number(minutes) * 60,
       timeout_seconds: Number(form.get("timeout")),
       failure_threshold: Number(form.get("threshold")),
       recovery_seconds: Number(form.get("recovery")) * 60,
     };
+    if (settings.expected_ids && settings.expected_ids[0] >= settings.expected_ids[1]) {
+      setError("第二条便签的 ID 必须大于第一条。");
+      return;
+    }
     setError("");
     const outcome = await hub.command(save ? route : `${route}/trials`, settings);
     if (!outcome.ok && outcome.error) setError(outcome.error);
@@ -89,7 +97,9 @@ function ProbeEditor({ hub, route, entry }: { hub: Hub; route: string; entry: Pr
         <label className="ch-field">
           <span className="ch-field-label">请求路径和通过条件（均需 HTTP 200）</span>
           <select className="ch-select" value={check} onChange={e => setCheck(e.target.value as ProbeSettings["check"])}>
-            {Object.entries(checks).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {Object.entries(checks).map(([key, label]) => (
+              (key !== "search_ids" || entry.source === "internal_http") && <option key={key} value={key}>{label}</option>
+            ))}
           </select>
         </label>
         <div className="ch-kv-grid">
@@ -100,6 +110,13 @@ function ProbeEditor({ hub, route, entry }: { hub: Hub; route: string; entry: Pr
                 defaultValue={initial?.note_id ?? ""} />
             </label>
           )}
+          {check === "search_ids" && ["firstId", "secondId"].map((name, index) => (
+            <label className="ch-field" key={name}>
+              <span className="ch-field-label">预期第 {index + 1} 条便签 ID</span>
+              <input className="ch-input" name={name} type="number" required min={1} max={Number.MAX_SAFE_INTEGER}
+                defaultValue={initial?.expected_ids?.[index] ?? ""} />
+            </label>
+          ))}
           <label className="ch-field">
             <span className="ch-field-label">探测间隔（分钟）</span>
             <input className="ch-input" type="number" required min={1} max={60} value={minutes}

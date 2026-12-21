@@ -31,7 +31,7 @@ def ssh(command, *, data=None, timeout=120):
         # 仅演练脚本输出的类别和调用位置可以显示，配置、命令与通道正文不进入记录。
         if "scripts.p4_build_node " in command:
             for line in result.stdout.decode("utf-8").splitlines():
-                if line.startswith(("失败 ", "节点下载")) or ".py " in line:
+                if line.startswith(("失败 ", "节点下载", "构建失败分类 ", "节点资源异常 ")) or ".py " in line:
                     print(line, flush=True)
         if "scripts.p4_node " in command and result.stdout.startswith(b'{"at":'):
             failure = json.loads(result.stdout)
@@ -98,6 +98,7 @@ def bundle(directory, target, binding, ca):
 class Node:
     def __init__(self, target, *, tools):
         self.unit = "ch-p414-" + target.installation_id
+        self.slice = "p4" + target.installation_id + ".slice"
         self.root = "/var/tmp/" + self.unit
         self.tools = tools
         self.dependencies = tools + "/deps"
@@ -146,4 +147,7 @@ class Node:
             ssh(f"if systemctl is-active -q {self.unit}; then systemctl stop {self.unit}; fi")
             if ssh(f"test ! -e {root}/state/ledger.sqlite3 || echo present"):
                 assert self.run("clean")["status"] == "cleaned"
+                # 演练中断也会走到这里。仅在本次安装的容器已移除且资源组为空时停止它。
+                ssh(f"if systemctl is-active -q {self.slice}; then "
+                    f"grep -qx 'populated 0' /sys/fs/cgroup/{self.slice}/cgroup.events && systemctl stop {self.slice}; fi")
             ssh(f"rm -r -- {root}")

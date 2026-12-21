@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from modules.operations.tables import incidents, notification_outbox, notification_policies
+from modules.operations.investigation_report import record_diagnosis
 from modules.sync.events import append_event
 from packages.contracts.p1.incidents import Incident, NotificationPolicyRevision
 
@@ -31,6 +32,8 @@ def persist_incident(connection, incident: Incident, change: str, *, command_id=
     append_event(connection, command_id=command_id or incident.command_id, project_id=incident.project_id,
         aggregate_kind="incident", aggregate_id=incident.incident_id, aggregate_version=incident.revision,
         event_type="incident." + change, schema_version="p5-incident-event-r1", payload=incident)
+    if change in {"opened", "reopened"}:
+        record_diagnosis(connection, incident)
     if change not in {"opened", "resolved", "closed"}:
         return
     policy = current_policy(connection, incident.binding_id)

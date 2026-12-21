@@ -25,6 +25,8 @@ from modules.delivery.remote_tables import remote_grants, remote_results, remote
 from modules.delivery.target_facts import (
     collect_target_observation, lock_target_execution, read_target, register_observation, target_reconciliation_pending,
 )
+from modules.operations.restart_remote import issue_restart, pending_restarts, report_restart
+from modules.operations.evidence_store import record_services
 from modules.operations.sampling import internal_jobs, record_internal
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
@@ -137,11 +139,15 @@ class RemoteApplication:
                         blocked = error.code
             # 停止核对可能持续多轮，给其他环境的部署也保留轮询机会。
             choices = stopping + pending
-            if choices:
+            restarts = pending_restarts(uow.connection, credential)
+            if choices or restarts:
+                turn = next(self._reconciliation_turn) % (len(choices) + len(restarts))
+                if turn >= len(choices):
+                    return RemotePollResult(status="ready", code="restart_backend", restart=restarts[turn - len(choices)])
                 lock_target_execution(uow.connection, target.installation_id)
                 if target_reconciliation_pending(uow.connection, target.installation_id):
                     return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
-                code, plan, approval = choices[next(self._reconciliation_turn) % len(choices)]
+                code, plan, approval = choices[turn]
                 issued = ()
                 if code in {"original_operation", "stop_requested"}:
                     issued = tuple(uow.connection.scalars(select(remote_grants.c.id).where(
@@ -164,6 +170,8 @@ class RemoteApplication:
                 raise TaskBoundaryError("remote_observation_stale")
             digest = register_observation(uow, credential["project_id"],
                 collect_target_observation(_ChannelProducer(value), value))
+            if request.evidence:
+                record_services(uow.connection, value, request.evidence, now)
             if request.probe is not None:
                 record_internal(uow.connection, value, request.probe)
             return {"digest": digest}
@@ -171,6 +179,14 @@ class RemoteApplication:
     def permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
             return issue_permit(uow, authenticate_remote(uow, token), request, self.clock)
+
+    def restart_permit(self, token, request):
+        with UnitOfWork(self.engine) as uow:
+            return issue_restart(uow, authenticate_remote(uow, token), request, self.clock)
+
+    def restart_result(self, token, result):
+        with UnitOfWork(self.engine) as uow:
+            return report_restart(uow.connection, authenticate_remote(uow, token), result)
 
     def closeout(self, token, receipt):
         with UnitOfWork(self.engine) as uow:

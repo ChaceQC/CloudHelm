@@ -15,6 +15,7 @@ from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePla
 from .channel import RemoteChannelError
 from .ledger import RemoteError
 from .loopback import FrontendLoopback
+from . import restart
 
 
 BINDING_WAIT_CODES = ("delivery_target_unavailable", "remote_executor_stale")
@@ -60,8 +61,11 @@ class Agent:
                 reconciled=not bool(state.unregistered_resources), state=state,
                 available_secret_refs=self.backend.available_secret_refs(),
                 observed_at=probe.observed_at if probe else datetime.now(UTC))
-            self.channel.observe(observation, probe=probe)
+            evidence = self.backend.evidence.collect(self.backend.docker, observation)
+            self.channel.observe(observation, probe=probe, evidence=evidence)
         result = self.channel.poll(target.executor_instance, target.generation)
+        if result.restart is not None:
+            return restart.run(self, result.restart)
         if result.deployment is None:
             return result.code
         if result.code == "stop_requested":
@@ -158,6 +162,11 @@ class Agent:
         row = self.ledger.db.execute("SELECT payload FROM operations WHERE id=?", (operation_id,)).fetchone()
         if row is None:
             raise RemoteError("remote_original_operation_missing")
+        if operation_id.startswith("restart-"):
+            job = restart.RestartIntent.model_validate_json(row[0]).job
+            if job.operation_id != operation_id or not job.grant_id:
+                raise RemoteError("remote_original_operation_binding_invalid")
+            return restart.run(self, job)
         deployment = RemotePlan.model_validate_json(row[0])
         if expected is not None and deployment != expected:
             raise RemoteError("remote_original_operation_binding_invalid")

@@ -13,6 +13,7 @@ from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_reservations
 from modules.identity.actors import actor_for_command
+from modules.operations.priority import build_deadline
 from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceAllocation, ResourceRequest, ResourceVector
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, ReserveResourcesRequest, canonical_digest, match_runner,
@@ -189,7 +190,8 @@ class EngineeringResources:
     def reserve_build(self, record, storage):
         process, backing = self._configuration()
         reservation_id = _reservation_id(record.operation_id, process.storage)
-        deadline = record.accepted_at + timedelta(hours=2)
+        with UnitOfWork(self.application.control_engine) as uow:
+            deadline = build_deadline(uow.connection, record)
         self._storage_owner(self.registry.registration, backing, storage, record.task_id, record.command_id, deadline)
         profiles = import_module(runner_module + "resource_development")
         self._reserve(process, reservation_id, record.task_id, record.command_id, record.operation_id,

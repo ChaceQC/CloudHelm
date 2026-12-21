@@ -84,6 +84,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()
     for queue in WORKER_QUEUES:
+        # 工程和验收各沿用原队列的一个执行槽。紧急任务只在入队时改变排序。
         limit = 2 if queue == "models" and experimental_parallel_models else 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)

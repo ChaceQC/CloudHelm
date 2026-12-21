@@ -72,11 +72,12 @@ def receiver(directory):
             child.wait(timeout=10)
 
 
-def session(task):
+def session(task, *routes, **services):
     app = FastAPI()
-    app.include_router(import_module("services.hub-api.routes_operations").router)
+    for name in ("operations", *routes):
+        app.include_router(import_module(f"services.hub-api.routes_{name}").router)
     import_module("services.hub-api.errors").install_error_handlers(app)
-    app.state.runtime = SimpleNamespace(pools=task.pools)
+    app.state.runtime = SimpleNamespace(pools=task.pools, **services)
     token = SecretStr(TOKEN_PREFIX + token_urlsafe(32))
     with UnitOfWork(task.maintenance_engine) as uow:
         _insert_session(uow, "owner", uuid4().hex, _token_digest(token), 1800)

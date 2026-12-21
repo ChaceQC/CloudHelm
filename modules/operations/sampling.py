@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.operations import targets
+from modules.operations.evidence_store import record_probe
 from modules.operations.tables import probe_policies, probe_samples, probe_trials
 from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetObservation
 from packages.contracts.p1.probe_records import (
@@ -108,6 +109,7 @@ def _record_sample(connection, row, report, executor_instance=None, generation=N
     if inserted:
         from modules.operations.incidents import evaluate
 
+        record_probe(connection, row, report)
         evaluate(connection, row.binding_id)
 
 

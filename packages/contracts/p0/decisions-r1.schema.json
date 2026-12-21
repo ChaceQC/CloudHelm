@@ -144,7 +144,9 @@
             "step.execute",
             "emergency.execute",
             "emergency.handover",
-            "incident.respond"
+            "incident.respond",
+            "incident.request",
+            "incident.approve"
           ],
           "title": "Action",
           "type": "string"
@@ -352,7 +354,9 @@
             "step.execute",
             "emergency.execute",
             "emergency.handover",
-            "incident.respond"
+            "incident.respond",
+            "incident.request",
+            "incident.approve"
           ],
           "title": "Action",
           "type": "string"

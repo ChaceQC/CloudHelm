@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, Select, Subquery, case, cast, func, select, true
+from sqlalchemy import BigInteger, case, cast, func, select, true
 from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
@@ -20,7 +20,7 @@ from packages.contracts.p2.task_agent import (
     TaskAgentBudgetSummary, TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
     TaskAgentSummary, TaskAgentWait, TaskAgentWorkItemSummary,
 )
-from .billing_tables import agent_model_request_results
+from .billing_totals import fee_totals
 from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits
 from .source_context import safe_context_text
@@ -141,11 +141,11 @@ def _read_budgets(
         case((start["policy"]["role"].astext != "coordinator",
               start["context"]["work_item_id"].astext)).label("work_item_id"),
     ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
-        agent_sessions.c.task_id == task_id,
+        agent_sessions.c.task_id == task_id, agent_model_requests.c.emergency_budget_id.is_(None),
     ).subquery()
     # ROLLUP 在同一次汇总中保留整个任务的总额，只有工作项明细受列表限制。
     item = requests.c.work_item_id
-    totals = _fee_totals(requests, budget.currency).add_columns(item).group_by(func.rollup(item)).having(
+    totals = fee_totals(requests, budget.currency).add_columns(item).group_by(func.rollup(item)).having(
         (func.grouping(item) == 1) | item.in_(list(limits)),
     )
     by_item = {row.work_item_id: row for row in connection.execute(totals)}
@@ -170,35 +170,10 @@ def _read_budgets(
     return summary(None, budget.amount), {key: summary(key, limit) for key, limit in limits.items()}
 
 
-def _fee_totals(requests: Subquery, currency: str) -> Select:
-    observation = agent_model_request_results.c
-    latest = select(
-        observation.calculated_cost,
-        observation.billed_amount,
-        observation.billed_currency,
-    ).where(
-        observation.request_record_id == requests.c.request_record_id,
-    ).order_by(observation.revision.desc()).limit(1).lateral("latest_observation")
-    unknown = latest.c.calculated_cost.is_(None)
-    same_currency_billed = case((latest.c.billed_currency == currency, latest.c.billed_amount), else_=None)
-    billed_or_zero = func.coalesce(same_currency_billed, 0)
-    effective_per_request = case(
-        (unknown, func.greatest(requests.c.reserved_cost, billed_or_zero)),
-        else_=func.greatest(latest.c.calculated_cost, billed_or_zero),
-    )
-    return select(
-        func.sum(latest.c.calculated_cost).label("known_calculated_cost"),
-        func.sum(same_currency_billed).label("known_billed_cost"),
-        func.count().filter(unknown).label("unknown_request_count"),
-        func.coalesce(func.sum(requests.c.reserved_cost).filter(unknown), 0).label("unknown_reserved_cost"),
-        func.coalesce(func.sum(effective_per_request), 0).label("effective_budget_cost"),
-    ).select_from(requests.outerjoin(latest, true()))
-
-
 def _read_fees(connection: Connection, currency: str, run_ids: list[str]) -> TaskAgentFeeSummary:
     request = agent_model_requests.c
     requests = select(request.request_record_id, request.reserved_cost).where(request.run_id.in_(run_ids)).subquery()
-    row = connection.execute(_fee_totals(requests, currency)).mappings().one()
+    row = connection.execute(fee_totals(requests, currency)).mappings().one()
     known = row["known_calculated_cost"]
     known_billed = row["known_billed_cost"]
     return TaskAgentFeeSummary(
