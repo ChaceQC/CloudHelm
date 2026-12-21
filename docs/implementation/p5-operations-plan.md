@@ -1,6 +1,6 @@
 # P5 持续运维执行计划
 
-2026-12-21，计划按 `dev` 的 `5b7fba0` 拆分。P5-01～12 已实现，下一步做 P5-13a。本文安排开发和验收，实际结果记在[项目进度](../../PROJECT_PROGRESS.md)。规则见 [D05 §8](../design/05-security-sync-operations.md#8-观测漂移与-incident) 和 [D06 §7](../design/06-implementation-validation.md#7-p5-持续运维与扩展)。
+2026-12-21，计划按 `dev` 的 `5b7fba0` 拆分。P5-01～12 已实现，正在从 `7739169` 接着做 P5-13～15。本文安排开发和验收，实际结果记在[项目进度](../../PROJECT_PROGRESS.md)。规则见 [D05 §8](../design/05-security-sync-operations.md#8-观测漂移与-incident) 和 [D06 §7](../design/06-implementation-validation.md#7-p5-持续运维与扩展)。
 
 **第一场演示要回答一个问题。** 昨天部署成功，今天用户打不开便签，值班的人关着 Desktop，能否收到通知、看出哪一段出了问题，并知道什么时候真的恢复了？
 

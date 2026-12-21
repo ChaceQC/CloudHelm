@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P5-13、14 接入两种外部服务的客户端
+
+- **已完成**　从 `dev / 7739169` 接续[第 153 版计划](PROJECT_PLAN.md#p5-持续运维)。[GHCR 客户端](docs/development/p5-ghcr.md)只向批准的仓库上传指定制品，按平台清单摘要查回配置和层，再核对完整 OCI 归档。[GitHub Actions 客户端](docs/development/p5-actions.md)核对仓库、工作流、提交和运行编号。触发请求的响应丢失后只查询原编号。
+- **定向验证**　WSL Ubuntu 24.04 的 `.venv` 执行 `python -B -m scripts.p5_actions_check` 和 `python -m scripts.p5_ghcr_check` 均通过。使用合成归档和模拟 HTTP，覆盖越权、超额、摘要不符、响应丢失、证据缺失和重复匹配。独立 Debian 13 节点的 `scripts.p4_node_tools` 预检通过。另行确认 `7739169` 的仓库验证成功。
+- **进行中与风险**　受托创建独立私有测试仓库，只用于合成输入。现有 GitHub CLI 会话没有写包权限，计划用不同作业分别授予推送和拉取权限。此步未执行实网上传、触发、部署与原生窗口验收。下一步在计划审批、Remote Agent、项目权限和操作记录中接入客户端。
+- **涉及文件**　`packages/contracts/p1/{ghcr,github_actions}.py`、`modules/delivery/ghcr*.py`、`modules/integration/github_actions.py`、上述两份定向检查与手册、[执行计划](docs/implementation/p5-operations-plan.md)。
+
 ## 2026-12-21 同步 Desktop 的运维 Agent 工具协议类型
 
 - **已完成**　[`472277a` 的仓库验证](https://github.com/ChaceQC/CloudHelm/actions/runs/50731201607)在构建 Desktop 前发现 Agent 类型过期。按 Hub OpenAPI 的生成结果更新 `apps/desktop/src/agent-contract.generated.ts`，让运行详情和摘要的 `tool_protocol_revision` 都包括 `p5-operations-tools-r1`。同步[检查说明](docs/development/checks.md#windows-desktop)。

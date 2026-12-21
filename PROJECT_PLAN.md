@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：152
+> 计划修订：153
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-21（Asia/Shanghai）
 > 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)。P4 已完成。设计依据为总体设计 v4.8 和[详细设计索引](docs/design/README.md#2-版本规则)。
@@ -10,7 +10,7 @@
 
 ### P5 持续运维
 
-**下一步做 P5-13a。** P5-01～12 已完成[首场通知演练](docs/acceptance/p5/incidents.md)和[第二场重启与搜索修复演练](docs/acceptance/p5/repair.md)。接下来为 GHCR 另选获准上传的测试制品和仓库，核对推送身份、拉取身份和配额。已部署的本地归档项目继续沿用原方式。
+**正在做 P5-13～15。** P5-01～12 已完成[首场通知演练](docs/acceptance/p5/incidents.md)和[第二场重启与搜索修复演练](docs/acceptance/p5/repair.md)。在独立私有测试仓库验证 [GHCR](docs/development/p5-ghcr.md) 和 [GitHub Actions](docs/development/p5-actions.md)。只允许上传另行批准的合成制品，原本在目标机交付的项目继续使用本机归档。
 
 | 顺序 | 用户要解决的问题 | 可验收的结果 |
 | --- | --- | --- |
