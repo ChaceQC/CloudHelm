@@ -2,6 +2,12 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 同步 Desktop 的运维 Agent 工具协议类型
+
+- **已完成**　[`472277a` 的仓库验证](https://github.com/ChaceQC/CloudHelm/actions/runs/50731201607)在构建 Desktop 前发现 Agent 类型过期。按 Hub OpenAPI 的生成结果更新 `apps/desktop/src/agent-contract.generated.ts`，让运行详情和摘要的 `tool_protocol_revision` 都包括 `p5-operations-tools-r1`。同步[检查说明](docs/development/checks.md#windows-desktop)。
+- **验证**　Windows Node 24.13.0 在 `apps/desktop/` 依次执行 `node scripts/generate-agent-contract.mjs --check`、`npm.cmd ci --no-audit --no-fund` 和 `npm.cmd run build`，均通过。Vite 仍提示主包超过 500 kB。仅同步 TypeScript 类型，未重复跨机部署。
+- **进行中与风险**　无本地阻塞。下一步核对 GitHub Actions 使用 Node 22.23.2 的结果，开发入口仍为 P5-13a。
+
 ## 2026-12-21 P5-06～12 从故障现场重启后端或只发布线上修复
 
 - **已完成**　按[计划第 152 版](PROJECT_PLAN.md#p5-持续运维)接续 `dev` 上已有的 P5 改动。节点上报脱敏日志和资源指标，Hub 提供预设诊断、运维角色、审批重启、线上来源核对、维护分支、优先排队、应急预算和回合并草稿。Desktop 在同一故障页显示这些记录。运维 Agent 可随调查结果提出重启或修复申请，用户另行核实与审批。修复和回合并草稿分别登记自己的需求正文。

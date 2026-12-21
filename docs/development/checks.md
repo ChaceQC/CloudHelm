@@ -21,6 +21,8 @@ CI（工作流名称“仓库验证”，必需检查 `check`）覆盖仓库结�
 
 ## Windows Desktop
 
+修改 Hub 的 Agent 接口后，先在仓库根目录运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`。若提示类型过期，按同一脚本不带 `--check` 时输出的内容更新 [Agent 类型](../../apps/desktop/src/agent-contract.generated.ts)，再核对一次。CI 在安装前端依赖前执行这项检查，单独运行 `npm.cmd run build` 不会检查生成文件与 OpenAPI 是否一致。
+
 正式桌面端工程在 `apps/desktop/`。在 Windows 下运行 `npm.cmd ci --no-audit --no-fund`、`npm.cmd run build` 及所需的 Tauri 构建命令，详细说明见[客户端说明](p1-desktop.md)。CI 只构建前端，Rust/Tauri 与 WebView2 的原生运行检查在 Windows 本机单独完成，不在 WSL 中构建桌面端。
 
 ## HTML 界面原型
