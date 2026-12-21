@@ -123,17 +123,19 @@ class Registry:
             if response.status != 404:
                 raise GhcrError("ghcr_blob_unavailable")
         start = self.base + "blobs/uploads/"
+        # 创建会话用 uploads/，GHCR 返回的后续地址也可能使用同仓库的 upload/。
+        sessions = (start, self.base + "blobs/upload/")
         with _request("POST", start, headers=self.headers) as response:
             if response.status != 202:
                 raise GhcrError("ghcr_upload_rejected")
-            path = _location(response, host="ghcr.io", prefix=start)
+            path = _location(response, host="ghcr.io", prefix=sessions)
         headers = self.headers | {"Content-Type": "application/octet-stream", "Content-Length": str(item.size_bytes)}
         if item.size_bytes:
             headers["Content-Range"] = f"0-{item.size_bytes - 1}"
             with _request("PATCH", path, headers=headers, body=stream) as response:
                 if response.status != 202:
                     raise GhcrError("ghcr_upload_rejected")
-                path = _location(response, host="ghcr.io", prefix=start)
+                path = _location(response, host="ghcr.io", prefix=sessions)
         path += ("&" if "?" in path else "?") + urlencode({"digest": item.digest})
         with _request("PUT", path, headers=self.headers, body=b"") as response:
             if response.status != 201 or response.getheader("Docker-Content-Digest", item.digest) != item.digest:

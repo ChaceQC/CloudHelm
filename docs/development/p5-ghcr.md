@@ -23,6 +23,8 @@
 
 ## 推送和查询
 
+创建上传会话用 `blobs/uploads/`。GHCR 返回的后续上传地址有时用 `blobs/upload/`，客户端接受这两种路径。两次跳转都要核对 HTTPS、`ghcr.io` 和批准的仓库。排障时只记录状态码和路径类别，不能打印完整的响应头。
+
 - 推送作业调用 `push_ghcr_image(approval, push, stream)`。适配器再次核对本次打开的归档，按清单摘要查询目标仓库，上传缺失的配置和层，最后提交清单。已有同一清单时不再写入。
 - 拉取作业调用 `verify_ghcr_image(image, pull)`。只有完整还原归档并核对构建记录后才返回 `True`。清单查询返回 HTTP 404 时返回 `False`，权限不足、内容不符或传输失败抛出 `GhcrError`。遇到 `ghcr_transfer_unknown`，只按原记录执行查询。查不到清单时保留未确认状态，检查原上传操作和访问权限，不自动重发。
 - 需要导入镜像时，调用 `download_ghcr_image(image, pull, output)`。传入作业独占的可读写临时文件，成功后文件指针位于开头。失败时丢弃临时文件。导入前仍需按[归档交付规则](../design/04-release-deployment.md#3-registry-与归档交付)检查解压空间、层内容和镜像身份。

@@ -48,7 +48,8 @@ def main():
     copies, calls = {}, []
     base = "/v2/example/notes-backend/"
     manifest = base + "manifests/" + artifact.manifest_digest
-    upload = base + "blobs/uploads/test"
+    upload = "/v2/example/other/blobs/upload/test"
+    commit = base + "blobs/uploads/test"
     download_host = "pkg-containers.githubusercontent.com"
 
     class Connection:
@@ -93,8 +94,8 @@ def main():
             copies[upload] = body.read()
             assert len(copies[upload]) == int(headers["Content-Length"])
             assert headers["Content-Range"] == f"0-{len(copies[upload]) - 1}"
-            return Response(202, Location="https://ghcr.io" + upload + "?state=fixture")
-        if method == "PUT" and url.path == upload:
+            return Response(202, Location="https://ghcr.io" + commit + "?state=fixture")
+        if method == "PUT" and url.path == commit:
             value = copies.pop(upload)
             assert parse_qs(url.query) == {"state": ["fixture"], "digest": [digest(value)]}
             copies[base + "blobs/" + digest(value)] = value
@@ -116,6 +117,10 @@ def main():
         publisher = False
         assert verify_ghcr_image(ref, pull) is False
         publisher = True
+        with check.assertRaisesRegex(GhcrError, "ghcr_location_rejected"):
+            push_ghcr_image(approval, push, source)
+        assert calls[-1] == "POST"
+        upload = base + "blobs/upload/test"
         with check.assertRaisesRegex(GhcrError, "ghcr_transfer_unknown"):
             push_ghcr_image(approval, push, source)
         calls.clear()

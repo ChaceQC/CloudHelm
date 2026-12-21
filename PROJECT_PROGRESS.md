@@ -2,6 +2,11 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P5-13a 核对 GHCR 返回的上传路径
+
+- **已完成**　独立私有仓库用分开的发布和核对作业测试 20,480 字节合成 OCI 归档。第一次发布在创建会话后报 `ghcr_location_rejected`。第二次只记录地址格式，确认 GHCR 返回同仓库的 `blobs/upload/`。已更新 [Registry 客户端](modules/delivery/ghcr_registry.py)、[离线检查](scripts/p5_ghcr_check.py)和[使用说明](docs/development/p5-ghcr.md)。
+- **验证与下一步**　WSL Ubuntu 的 `.venv/bin/python -B -m scripts.p5_ghcr_check` 通过，覆盖单复数路径和跨仓库拒绝。前两次实网运行均未上传镜像层。下一步用修订后的客户端实测推送和只读下载。尚未验证实网下载和独立节点使用情况。
+
 ## 2026-12-21 P5-13、14 接入两种外部服务的客户端
 
 - **已完成**　从 `dev / 7739169` 接续[第 153 版计划](PROJECT_PLAN.md#p5-持续运维)。[GHCR 客户端](docs/development/p5-ghcr.md)只向批准的仓库上传指定制品，按平台清单摘要查回配置和层，再核对完整 OCI 归档。[GitHub Actions 客户端](docs/development/p5-actions.md)核对仓库、工作流、提交和运行编号。触发请求的响应丢失后只查询原编号。
