@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r19";
+pub const API_SCHEMA: &str = "p1-hub-api-r20";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -154,7 +154,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
             "snapshot" | "merge-queue" | "model-configs" | "role-bindings"
             | "source-imports" | "targets" | "releases" | "environments"
-            | "deployment-plans" | "verification-environments" | "emergency-maintenance"),
+            | "deployment-plans" | "verification-environments" | "emergency-maintenance" | "incidents"),
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
@@ -165,8 +165,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", kind, _]) => matches!(*kind,
             "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
-            "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"),
+            "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
+            | "incidents"),
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
+            | ["", "api", "projects", _, "environments", _, "probes" | "notification-policy"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
@@ -201,9 +203,11 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
             matches!(*action, "approvals" | "preflight" | "closeout"),
         ("POST", ["", "api", "projects", _, "deployment-operations", _, "cancel"]) => true,
+        ("POST", ["", "api", "projects", _, "incidents", _, "actions"]) => true,
         ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
-            matches!(*action, "configurations" | "deployment-plans"),
+            matches!(*action, "configurations" | "deployment-plans" | "probes" | "notification-policy"),
+        ("POST", ["", "api", "projects", _, "environments", _, "probes", "trials"]) => true,
         _ => false,
     }
 }
@@ -228,6 +232,14 @@ mod tests {
             ("GET", "/api/projects/p1/releases"),
             ("GET", "/api/projects/p1/environments"),
             ("GET", "/api/projects/p1/environments/b1"),
+            ("GET", "/api/projects/p1/environments/b1/probes"),
+            ("POST", "/api/projects/p1/environments/b1/probes"),
+            ("POST", "/api/projects/p1/environments/b1/probes/trials"),
+            ("GET", "/api/projects/p1/environments/b1/notification-policy"),
+            ("POST", "/api/projects/p1/environments/b1/notification-policy"),
+            ("GET", "/api/projects/p1/incidents"),
+            ("GET", "/api/projects/p1/incidents/i1"),
+            ("POST", "/api/projects/p1/incidents/i1/actions"),
             ("GET", "/api/projects/p1/deployment-plans"),
             ("GET", "/api/projects/p1/verification-environments"),
             ("POST", "/api/projects/p1/verification-environments"),
@@ -332,6 +344,16 @@ mod tests {
         assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-plans/pl1/closeout"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/deployment-operations/op1/cancel"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/emergency-maintenance/m1/approvals"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/probes/trials"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/notification-policy"));
+        assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/notification-policy/webhook"));
+        assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/drift/restore"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/incidents/i1/actions"));
+        assert!(!route_allowed("POST", "/api/projects/p1/incidents"));
+        assert!(!route_allowed("GET", "/api/projects/p1/incidents/i1/actions"));
+        assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/resolve"));
+        assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/probes/trials"));
+        assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/probes/results"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance"));
         assert!(!route_allowed("POST", "/api/tasks/t1/resource-reservations"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/recover"));

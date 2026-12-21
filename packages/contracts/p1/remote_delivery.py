@@ -10,6 +10,7 @@ from packages.contracts.p0.permit_contracts import ONLINE_TIME_DOMAIN, StepPermi
 from packages.contracts.p1.delivery_records import (
     DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentState, ReleaseManifest, TargetObservation,
 )
+from packages.contracts.p1.probe_records import ProbeJob, ProbeReport
 
 
 class RemoteHello(Contract):
@@ -103,6 +104,7 @@ class RemotePermit(Contract):
 
 class RemoteObservationRequest(Contract):
     observation: TargetObservation
+    probe: ProbeReport | None = None
 
 
 class RemotePoll(Contract):
@@ -120,3 +122,13 @@ class RemotePollResult(Contract):
 
 class RemoteBindings(Contract):
     bindings: tuple[EnvironmentBinding, ...] = Field(default=(), max_length=16)
+    probes: tuple[ProbeJob, ...] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def internal_probes(self):
+        remaining = {binding.binding_id for binding in self.bindings}
+        for job in self.probes:
+            if job.settings.source != "internal_http" or job.binding_id not in remaining:
+                raise ValueError("remote_probe_binding_invalid")
+            remaining.remove(job.binding_id)
+        return self

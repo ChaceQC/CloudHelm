@@ -2,6 +2,18 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P5-02～05 关窗后发现机外读取故障、通知并确认恢复
+
+- **已完成**　按[计划第 151 版](PROJECT_PLAN.md#p5-持续运维)接入机内、机外只读探测，保存策略、试跑、正式样本和版本核对结果。项目故障可从事件页打开，支持认领、确认通知、查看持续恢复进度和关闭。Worker 负责机外采样、通知投递、查收和升级。独立进程在 Hub 停机时直接发出告警。
+- **跨机实测**　WSL Ubuntu 24.04 运行 `P5_OPERATIONS=1 P5_EXTERNAL=1 P5_INCIDENTS=1 .venv/bin/python -X utf8 -B -u -m scripts.p4_release_host`，退出 0。独立节点构建并验收三版，第三版部署五步成功。关窗后机内正常、机外两次 503，仅建一条故障。首报和升级各收到一次。恢复中再次 503 后继续排查，随后前三次成功只覆盖 117.907 秒，第四次才恢复。受托关闭后核对四条通知各发送一次。另断管理通道再重连，原部署结果未变。节点原有 18 个运行容器 ID 集合不变。详见[输入、时刻和清理结果](docs/acceptance/p5/incidents.md)。
+- **权限和中断**　临时 PostgreSQL、FastAPI 与真实数据库角色验证 7 条拒绝审计、撤权后旧命令失效、重复及旧策略样本。临时 HTTPS 接收端验证投递进程退出后只查原 ID，恢复隔离时未发出请求。单独停止测试 API 和临时库，重启监测进程不重复通知，恢复 API 后收到一次恢复通知。未重启完整 DBOS Worker 或进行物理备份还原。
+- **Windows 验证**　`npm.cmd --prefix apps/desktop run build`、Cargo 路由测试和 `cargo build --locked --offline --features custom-protocol --manifest-path apps/desktop/src-tauri/Cargo.toml` 通过。Playwright CLI 连接 Edge WebView2，验证合成故障、两种策略保存、重开窗口、独立监测提示。在跨机演练的同一个 Hub 确认升级通知，看到观察、复发与关闭。审查、批准及窗口操作由代理受托完成，未开展独立人工验收。
+- **配套改动**　`modules/operations/`、交付模块和身份权限、工作流登记与恢复盘点、初装 SQL 和数据库权限、Hub API 与 Worker、Remote Agent、Desktop、P0 Schema、Hub 和 Remote OpenAPI、启动脚本及 `scripts/p5_*.py`。软件 `0.32.0`、Hub `p1-hub-api-r20`、Remote `0.8.0`、DBOS 应用 `0.8.0`。沿用 `0001_hub_baseline` 新空库安装。同步[手册](docs/development/p5-operations.md)、[支持矩阵](docs/acceptance/support-matrix.md)和计划。
+- **定向复核**　WSL 的 `uv lock --check --offline`、`.venv/bin/python -B -X utf8 -m scripts.p0.check_decisions` 和 `.venv/bin/python -B -X utf8 -m scripts.p1.check_public_contracts` 通过，三份 OpenAPI 均一致。跨机演练后补启动配置传递、机外试跑重复请求查原结果和观察中失败原因改变时退回排查。分别用合成配置、临时 PostgreSQL 和模拟连续失败复核，未重复三版构建。
+- **提交检查**　读取 81 个变更文件的 UTF-8 文本，检查 45 个 Python 文件的语法、6 份 JSON 和改动行中的 28 条本地文件链接，均通过。`git diff --cached --check` 通过。
+- **进行中与风险**　P5-06 尚未开始，当前无阻塞。机外入口仅登记一个便签环境，测试接收端使用主备演练 ID，未接生产联系人。Hub 独立监测与 API 同机分进程，未测整机断电。Vite 提示主包 800.16 kB。本轮按改动范围验证，未运行本地全量 CI 或生产发布。
+- **下一步**　P5-06a 根据登记的服务和时段查询容器状态、脱敏日志，在相同权限下评估 HolmesGPT 的补充价值。
+
 ## 2026-12-21 P5-01 从部署查看环境，复现机内能读、机外 503
 
 - **已完成**　按[计划第 150 版](PROJECT_PLAN.md#p5-持续运维)完成 P5-01a～c。复用已有环境列表和详情，增加近 60 秒上报情况和三类探测覆盖。Desktop 从部署跳转到环境，显示上报时间、逐服务版本与镜像、数据库修订和过期状态。软件更新为 `0.31.0`，Hub 与 Desktop 配对 `p1-hub-api-r19`。没有改数据库、DBOS、Remote 和 Runner 协议。

@@ -170,6 +170,7 @@ export const ACTION_META: Record<string, { label: string; group: string }> = {
   "human_test.request_changes": { label: "提交人工测试需修改", group: "审查与人测" },
   "human_test.skip": { label: "按策略跳过人工测试", group: "审查与人测" },
   "deployment.approve": { label: "批准部署计划", group: "发布交付" },
+  "incident.respond": { label: "认领和关闭故障、确认通知", group: "发布交付" },
   "project.manage": { label: "管理项目设置与角色", group: "项目管理" },
   "fact.archive": { label: "归档延迟到达的记录", group: "项目管理" },
 };
@@ -229,7 +230,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r19，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r20，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",

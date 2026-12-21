@@ -58,6 +58,21 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA cloudhelm TO {name}")
         connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA cloudhelm FROM {name}")
         connection.exec_driver_sql(f"GRANT SELECT ON ALL TABLES IN SCHEMA cloudhelm TO {name}")
+        connection.exec_driver_sql(f"GRANT INSERT, UPDATE (status, updated_at, value_json) ON cloudhelm.incidents TO {name}")
+        connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.notification_outbox TO {name}")
+        connection.exec_driver_sql(f"GRANT UPDATE (result_json) ON cloudhelm.probe_trials TO {name}")
+        if role == "api":
+            connection.exec_driver_sql(
+                f"GRANT INSERT ON cloudhelm.probe_policies, cloudhelm.probe_trials, cloudhelm.notification_policies TO {name}"
+            )
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.notification_outbox TO {name}"
+            )
+        else:
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.probe_samples, cloudhelm.drift_records TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"
+            )
         if role == "api":
             connection.exec_driver_sql(f"GRANT UPDATE (human_conclusion_key) ON cloudhelm.task_inputs TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_sessions, cloudhelm.agent_runs TO {name}")

@@ -188,8 +188,8 @@ ObservationStatus = Literal["missing", "current", "stale", "unknown"]
 
 class ProbeCoverage(Contract):
     containers: ObservationStatus
-    internal_http: Literal["missing"]
-    external_http: Literal["missing"]
+    internal_http: Literal["missing", "current", "stale"]
+    external_http: Literal["missing", "current", "stale"]
 
 
 class EnvironmentView(Contract):

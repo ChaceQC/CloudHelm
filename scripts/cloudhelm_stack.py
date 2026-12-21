@@ -231,6 +231,7 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
 def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_state: dict[str, Any]) -> dict[str, Any]:
     tls_info = ensure_remote_tls(cfg) if cfg.profile == "L3" else None
     common_runtime_env = {
+        **cfg.operations_env,
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": str(paths["model_secret_key"]),
     }
     if cfg.engineering_registry_file:
@@ -308,6 +309,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     # 6. L3 Remote HTTPS channel
     if tls_info:
         remote_env = _clean_env(cfg, {
+            "CLOUDHELM_NOTES_PROBE_BINDING_ID": cfg.operations_env.get("CLOUDHELM_NOTES_PROBE_BINDING_ID", ""),
             "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
             "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),
         })

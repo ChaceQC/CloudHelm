@@ -1,4 +1,4 @@
-"""P5-01 在新环境直接部署第三版便签，对照目标机、外部入口与 Hub 的结果。"""
+"""在新环境部署第三版便签，对照节点、外部入口与 Hub 的结果。"""
 
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -124,6 +124,10 @@ def exercise_notes(root, address, task, delivery, release, tools, archives):
             if external:
                 resources.enter_context(read_proxy(node, note_id))
                 external_checks(note_id, 200, check_access=True)
+                if os.environ.get("P5_INCIDENTS") == "1":
+                    from scripts.p5_incident_drill import exercise_incidents
+
+                    exercise_incidents(root, task, node, binding, note_id, resources)
                 marker = node.root + "/p5-fail-note"
                 ssh(f"touch {marker}")
                 try:

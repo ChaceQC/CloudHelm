@@ -14,7 +14,9 @@ from database.connection import create_business_pools, create_engine_from_settin
 from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
-from modules.workflow.preflight import MAINTENANCE_SCHEDULES, workflow_inventory
+from modules.workflow.preflight import (
+    EXTERNAL_PROBE_WORKFLOW, MAINTENANCE_SCHEDULES, NOTIFICATIONS_WORKFLOW, workflow_inventory,
+)
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, WORKFLOW_QUEUES
 
 from .process_lock import acquire_worker_process_lock
@@ -48,6 +50,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.workspaces.development_workflows import register_development_environment_workflows
     from modules.agent_runtime.workflows import REPLY_TIMEOUT_WORKFLOW, register_agent_workflows, reply_timeouts
     from modules.integration.workflows import register_merge_workflows
+    from modules.operations.workflows import external_probe, notifications, register_operations_workflows
     from modules.workspaces.preview_workflows import preview_maintenance, register_preview_workflows
 
     DBOS(config=DBOSConfig(
@@ -77,13 +80,19 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     register_agent_workflows(agent_runtime)
     register_merge_workflows(engineering.merge_operation, check, compose)
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
+    register_operations_workflows(application.engine)
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()
     for queue in WORKER_QUEUES:
         limit = 2 if queue == "models" and experimental_parallel_models else 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)
-    maintenance = {"workspaces.preview.maintenance.v1": preview_maintenance, REPLY_TIMEOUT_WORKFLOW: reply_timeouts}
+    maintenance = {
+        "workspaces.preview.maintenance.v1": preview_maintenance,
+        REPLY_TIMEOUT_WORKFLOW: reply_timeouts,
+        EXTERNAL_PROBE_WORKFLOW: external_probe,
+        NOTIFICATIONS_WORKFLOW: notifications,
+    }
     for name, workflow_name in MAINTENANCE_SCHEDULES.items():
         if DBOS.get_schedule(name) is None:
             DBOS.create_schedule(schedule_name=name, workflow_fn=maintenance[workflow_name],

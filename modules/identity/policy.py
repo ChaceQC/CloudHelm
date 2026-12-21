@@ -16,13 +16,15 @@ _TASK_CONTROL = frozenset({
 HUMAN_TEST_ACTIONS = frozenset({
     "human_test.enter", "human_test.pass", "human_test.request_changes", "human_test.skip",
 })
-OWNER_ACTIONS = _TASK_CONTROL | {"resource.read", "project.manage", "deployment.approve", "review.submit"} | HUMAN_TEST_ACTIONS
+OWNER_ACTIONS = _TASK_CONTROL | {
+    "resource.read", "project.manage", "deployment.approve", "review.submit", "incident.respond",
+} | HUMAN_TEST_ACTIONS
 ENGINEERING_ACTIONS = frozenset({"workspace.write", "candidate.submit", "operation.request"})
 ROLE_ACTIONS = {
     "developer": _TASK_CONTROL | {"resource.read"} | ENGINEERING_ACTIONS,
     "reviewer": frozenset({"resource.read", "review.submit"}),
     "tester": frozenset({"resource.read"}) | HUMAN_TEST_ACTIONS,
-    "deployment_approver": frozenset({"resource.read", "deployment.approve"}),
+    "deployment_approver": frozenset({"resource.read", "deployment.approve", "incident.respond"}),
 }
 AGENT_ACTIONS = ROLE_ACTIONS["developer"]
 SUPPORTED_ACTIONS = OWNER_ACTIONS | AGENT_ACTIONS

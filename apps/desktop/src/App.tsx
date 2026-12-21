@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { version } from "../package.json";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { CreateDeliveryModal, type DeliveryCreateKind } from "./components/CreateDeliveryModal";
@@ -320,7 +321,7 @@ export default function App() {
           ) : page === "operations" ? (
             <OperationPanel key={scopeKey} hub={hub} taskId={selectedTask?.task_id ?? ""} jumpTarget={opJump} nav={nav} />
           ) : (
-            <EventsPanel hub={hub} nav={nav} />
+            <EventsPanel key={scopeKey} hub={hub} nav={nav} />
           )}
         </div>
 
@@ -340,7 +341,7 @@ export default function App() {
           </div>
           <div className="ch-statusbar-group">
             <ReceiptStatusPill receipt={hub.receipt} count={hub.receiptHistory.length} onClick={() => setReceiptOpen(v => !v)} />
-            <span className="ch-mono">CloudHelm 0.31.0</span>
+            <span className="ch-mono">CloudHelm {version}</span>
           </div>
         </footer>
       </div>

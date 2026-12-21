@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -3314,6 +3314,201 @@
         ],
         "title": "PlanStep"
       },
+      "ProbeJob": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "policy_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Id"
+          },
+          "trial_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Sequence"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ProbeSettings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "sequence",
+          "settings"
+        ],
+        "title": "ProbeJob"
+      },
+      "ProbeReport": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/ProbeJob"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "result": {
+            "$ref": "#/components/schemas/ProbeResult"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job",
+          "observed_at",
+          "result"
+        ],
+        "title": "ProbeReport"
+      },
+      "ProbeResult": {
+        "properties": {
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 599.0,
+                "minimum": 100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "http_status",
+              "assertion_failed",
+              "timeout",
+              "unreachable",
+              "too_large",
+              "invalid_response"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status_code",
+          "duration_ms",
+          "passed",
+          "reason"
+        ],
+        "title": "ProbeResult"
+      },
+      "ProbeSettings": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "internal_http",
+              "external_http"
+            ],
+            "title": "Source"
+          },
+          "check": {
+            "type": "string",
+            "enum": [
+              "note_id",
+              "health",
+              "ready"
+            ],
+            "title": "Check"
+          },
+          "note_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note Id"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "multipleOf": 60.0,
+            "maximum": 3600.0,
+            "minimum": 60.0,
+            "title": "Interval Seconds"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds"
+          },
+          "failure_threshold": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Failure Threshold"
+          },
+          "recovery_seconds": {
+            "type": "integer",
+            "multipleOf": 60.0,
+            "maximum": 3600.0,
+            "minimum": 60.0,
+            "title": "Recovery Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "check",
+          "interval_seconds",
+          "timeout_seconds",
+          "failure_threshold",
+          "recovery_seconds"
+        ],
+        "title": "ProbeSettings"
+      },
       "RecoveryPlan": {
         "properties": {
           "action": {
@@ -3554,6 +3749,15 @@
             "maxItems": 16,
             "title": "Bindings",
             "default": []
+          },
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/ProbeJob"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Probes",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -3770,6 +3974,16 @@
         "properties": {
           "observation": {
             "$ref": "#/components/schemas/TargetObservation"
+          },
+          "probe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbeReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

@@ -28,6 +28,7 @@ _BUNDLE_PATTERNS: tuple[str, ...] = (
     "modules/identity/actors.py",
     "modules/identity/errors.py",
     "modules/identity/tables.py",
+    "modules/operations/http_probe.py",
     "modules/projects/tables.py",
     "modules/sync/events.py",
     "modules/sync/tables.py",

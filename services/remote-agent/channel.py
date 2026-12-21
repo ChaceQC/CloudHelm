@@ -221,8 +221,8 @@ class Channel:
         return self.post("emergency/receipts", receipt,
             expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
 
-    def observe(self, observation):
-        return self.post("observations", RemoteObservationRequest(observation=observation),
+    def observe(self, observation, *, probe=None):
+        return self.post("observations", RemoteObservationRequest(observation=observation, probe=probe),
             expected_receipt={"digest": delivery_digest(observation)})
 
     def download(self, operation, artifact, output, *, resume_offset, work_deadline):

@@ -41,4 +41,5 @@ class StackHealthView(Contract):
     resource_host: StackResourceHostHealth
     remote_channel: StackRemoteChannelHealth
     engineering_registered: bool
+    hub_monitor_configured: bool
     warnings: tuple[Identifier, ...] = Field(default=(), max_length=32)

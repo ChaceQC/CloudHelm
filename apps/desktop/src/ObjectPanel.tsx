@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "./api";
+import { EnvironmentProbes } from "./components/EnvironmentProbes";
 import { IconPackage, IconPlus, IconRefresh } from "./components/Icons";
 import { ConfigurationDetailView, EnvironmentDetailView, ReleaseDetailView } from "./components/ObjectDetailViews";
 import { ActionButton, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid } from "./components/Primitives";
@@ -37,19 +38,25 @@ export function ObjectPanel({
 }) {
   const [detail, setDetail] = useState<Json | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
   const [reload, setReload] = useState(0);
   const project = hub.snapshot?.project.project_id;
+  const route = object && project ? objectPath(project, routes[object.kind], object.object_id) : "";
 
   useEffect(() => {
+    if (!route) return;
     let active = true;
-    setDetail(null);
+    // ObjectPanel 按项目和对象重新挂载。刷新同一环境时保留正在编辑的探测参数。
+    setLoading(true);
     setError("");
-    if (!object || !project) return;
-    void hub.query<Json>(objectPath(project, routes[object.kind], object.object_id), () => active)
+    void hub.query<Json>(route, () => active)
       .then(setDetail)
-      .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
+      .catch(reason => {
+        if (!sessionChanged(reason)) { setDetail(null); setError(codeOf(reason)); }
+      })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [project, object?.object_id, hub.snapshot?.captured_at, reload]);
+  }, [route, hub.snapshot?.captured_at, reload]);
 
   if (!object) {
     return (
@@ -80,8 +87,8 @@ export function ObjectPanel({
           </div>
           {object.kind === "environment" && (
             <div className="ch-btn-group">
-              <ActionButton size="sm" disabled={!detail && !error} onClick={() => setReload(count => count + 1)}>
-                <IconRefresh size={12} />刷新环境状态
+              <ActionButton size="sm" disabled={loading} onClick={() => setReload(count => count + 1)}>
+                <IconRefresh size={12} />{loading ? "正在刷新…" : "刷新环境状态"}
               </ActionButton>
               {onCreateConfigForEnv && (
                 <ActionButton
@@ -146,7 +153,9 @@ export function ObjectPanel({
             {object.kind === "release" && <ReleaseDetailView detail={detail} nav={nav} />}
             {object.kind === "configuration" && <ConfigurationDetailView detail={detail} />}
             {object.kind === "environment" && (
-              <EnvironmentDetailView detail={detail as EnvironmentView} object={object} nav={nav} />
+              <EnvironmentDetailView detail={detail as EnvironmentView} object={object} nav={nav}>
+                <EnvironmentProbes hub={hub} route={`${route}/probes`} reload={reload} />
+              </EnvironmentDetailView>
             )}
           </section>
         )}

@@ -8,9 +8,13 @@ from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, WORKFLOW_QUEUES
 
 
+EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
+NOTIFICATIONS_WORKFLOW = "operations.notifications.v1"
 MAINTENANCE_SCHEDULES = {
     "cloudhelm-preview-maintenance-v1": "workspaces.preview.maintenance.v1",
     "cloudhelm-reply-timeouts-v1": "agent_runtime.reply_timeouts.v1",
+    "cloudhelm-external-probe-v1": EXTERNAL_PROBE_WORKFLOW,
+    "cloudhelm-notifications-v1": NOTIFICATIONS_WORKFLOW,
 }
 
 

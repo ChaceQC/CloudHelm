@@ -136,5 +136,6 @@ def read_stack_health(runtime, actor) -> StackHealthView:
         resource_host=resource_health,
         remote_channel=remote_health,
         engineering_registered=engineering_registered,
+        hub_monitor_configured=os.environ.get("CLOUDHELM_HUB_MONITOR_CONFIGURED") == "1",
         warnings=tuple(warnings),
     )

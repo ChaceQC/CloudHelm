@@ -55,9 +55,9 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r19`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
+Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r20`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
 
-业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.7.0` 和[软件版本](../../pyproject.toml)分开管。
+业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.8.0` 和[软件版本](../../pyproject.toml)分开管。新装包含运维表，Worker 每分钟检查机外入口和到期通知。
 
 如果需要在线加密存自定义模型 API Key，要在 API 和 worker 里同时配同一个 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（服务用户私有的 `0600` 文件，32～4096 字节）。`cloudhelm_api` 只能写密文和读非敏感元数据，解密只在 `cloudhelm_worker` 发真实模型请求时进行。
 
@@ -110,7 +110,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 
 管理接口调用规则：
 - **认证**：`Authorization: Bearer` 传令牌；客户端直接读受保护凭据文件，不放进 URL、命令行参数或日志。
-- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r19`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
+- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r20`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
 - **客户端配对**：Desktop 与 Hub 同版配对；Agent 统计真实请求数并通过短窗口 SSE 推脱敏展示流；人测选项只列可测候选和测试者。
 
 | 用途 | 入口 |
@@ -126,7 +126,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 | [项目环境状态](p5-operations.md) | `GET /api/projects/{project_id}/environments` 和 `GET /api/projects/{project_id}/environments/{binding_id}`，需要 `resource.read` |
 | 进程存活 | `GET /health/live` |
 
-环境列表和详情的 `reported_recently` 表示当前执行器的采样时间是否在最近 60 秒内。即使节点已上报，容器也可能还需核对。分别读取 `probe_coverage.containers`、`internal_http` 和 `external_http` 查看覆盖情况。机内、机外 HTTP 尚未接入持续探测，均返回 `missing`。
+环境列表和详情的 `reported_recently` 表示当前执行器的采样时间是否在最近 60 秒内。即使节点已上报，容器也可能还需核对。分别读取 `probe_coverage.containers`、`internal_http` 和 `external_http` 查看覆盖情况。HTTP 的 `current` 表示近期有样本，检查是否成功要看 `latest.result.passed`。配置、故障与确认接口见[持续运维](p5-operations.md)。
 
 完整字段见 [Hub OpenAPI](../../packages/contracts/p1/hub-openapi.json) 和 [接口说明](../../packages/contracts/p1/README.md)。项目修改和 Task 状态流转都要校验预期版本号，Task 完成还要校验 `control_revision` 和输入有效性版本。`202` 只表示请求已受理，最新状态看查询接口。
 

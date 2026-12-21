@@ -12,6 +12,7 @@ from modules.collaboration.tables import task_wait_conditions, tasks
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.delivery.runner_tables import build_runner_dispatches
 from modules.execution.tables import resource_pools, resource_reservations
+from modules.operations.tables import notification_outbox
 from modules.sync.tables import outbox
 from modules.workflow.preflight import workflow_inventory
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -110,6 +111,9 @@ def inspect_execution(connection, client, installation_id):
         "unknown_model_costs": sorted(connection.scalars(select(requests.request_record_id).where(model_request_unknown()))),
         "commands": connection.scalar(select(func.count()).select_from(commands)),
         "pending_outbox": connection.scalar(select(func.count()).select_from(outbox).where(outbox.c.dispatched_at.is_(None))),
+        "pending_notifications": _rows(connection, select(
+            notification_outbox.c.notification_id, notification_outbox.c.incident_id, notification_outbox.c.status,
+        ).where(notification_outbox.c.next_attempt_at.is_not(None)).order_by(notification_outbox.c.notification_id)),
         "runner_pools": _rows(connection, select(
             pool.host_resource_pool_id, pool.registration_json["hub_incarnation"].astext.label("hub_incarnation"),
             pool.registration_json["resource_generation"].label("resource_generation"),

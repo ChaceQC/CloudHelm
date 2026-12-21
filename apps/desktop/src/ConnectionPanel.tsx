@@ -252,7 +252,7 @@ export function ConnectionPanel({
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r19</span>
+              <span className="ch-code-tag">p1-hub-api-r20</span>
             </div>
             <KeyValueGrid
               items={[
@@ -293,6 +293,12 @@ export function ConnectionPanel({
                   {
                     label: "后台 Worker",
                     value: <StatusBadge value={hub.stackHealth.worker.online ? "online" : "stopped"} label={hub.stackHealth.worker.online ? "在线" : `离线 (${hub.stackHealth.worker.detail})`} />,
+                  },
+                  {
+                    label: "Hub API 独立监测",
+                    value: hub.stackHealth.hub_monitor_configured
+                      ? "已登记，监测进程是否在线请到监测端查看"
+                      : <span className="ch-status warn">控制面故障通知未覆盖</span>,
                   },
                   {
                     label: "本机资源宿主 (ResourceHost)",

@@ -25,6 +25,7 @@ from modules.delivery.remote_tables import remote_grants, remote_results, remote
 from modules.delivery.target_facts import (
     collect_target_observation, lock_target_execution, read_target, register_observation, target_reconciliation_pending,
 )
+from modules.operations.sampling import internal_jobs, record_internal
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p1.remote_delivery import RemoteBindings, RemotePollResult, RemoteTimeSample
@@ -61,7 +62,9 @@ class RemoteApplication:
             ).limit(17)).scalars().all()
             if len(rows) > 16:
                 raise TaskBoundaryError("remote_bindings_scope_exceeded")
-            return RemoteBindings(bindings=tuple(EnvironmentBinding.model_validate(row) for row in rows))
+            bindings = tuple(EnvironmentBinding.model_validate(row) for row in rows)
+            probes = internal_jobs(uow.connection, bindings, target.executor_instance, target.generation)
+            return RemoteBindings(bindings=bindings, probes=probes)
 
     def sample(self, token, hello):
         with UnitOfWork(self.engine) as uow:
@@ -159,8 +162,11 @@ class RemoteApplication:
             now = uow.connection.scalar(select(func.clock_timestamp()))
             if not 0 <= (now - value.observed_at).total_seconds() < 60:
                 raise TaskBoundaryError("remote_observation_stale")
-            return {"digest": register_observation(uow, credential["project_id"],
-                collect_target_observation(_ChannelProducer(value), value))}
+            digest = register_observation(uow, credential["project_id"],
+                collect_target_observation(_ChannelProducer(value), value))
+            if request.probe is not None:
+                record_internal(uow.connection, value, request.probe)
+            return {"digest": digest}
 
     def permit(self, token, request):
         with UnitOfWork(self.engine) as uow:

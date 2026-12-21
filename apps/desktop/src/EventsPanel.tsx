@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { IconActivity, IconSearch } from "./components/Icons";
-import { EmptyState, IdChip, JsonDrawer, TimeText } from "./components/Primitives";
+import { ProjectIncidents } from "./components/ProjectIncidents";
+import { ActionButton, EmptyState, IdChip, JsonDrawer, TimeText } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
 import type { Hub } from "./useHub";
 
@@ -11,6 +12,7 @@ const AGGREGATE_KIND_LABELS: Record<string, string> = {
   delivery: "交付对象",
   deployment: "部署执行",
   maintenance: "目标机维护",
+  incident: "项目故障",
   project: "项目",
   workspace: "工作区",
   human_test: "人工测试",
@@ -19,6 +21,7 @@ const AGGREGATE_KIND_LABELS: Record<string, string> = {
 export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
+  const [incidentId, setIncidentId] = useState<string | null>(null);
   const snapshot = hub.snapshot;
 
   const kinds = useMemo(() => {
@@ -39,6 +42,10 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   }, [hub.events, search, kindFilter]);
 
   if (!snapshot) return null;
+  if (incidentId !== null) {
+    return <ProjectIncidents hub={hub} nav={nav} project={snapshot.project} initialId={incidentId}
+      onBack={() => setIncidentId(null)} />;
+  }
 
   return (
     <div className="ch-single-pane">
@@ -51,6 +58,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <ActionButton variant="primary" onClick={() => setIncidentId("")}>项目故障</ActionButton>
           <div className="ch-search-box" style={{ width: 220 }}>
             <IconSearch size={13} />
             <input
@@ -123,7 +131,8 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                                   const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
                                   return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
                                 })()
-                                : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets") : undefined
+                                : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets")
+                                : ev.aggregate_kind === "incident" ? () => setIncidentId(ev.aggregate_id) : undefined
                       }
                     />
                   </td>

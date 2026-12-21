@@ -5,9 +5,12 @@ from typing import get_args
 from uuid import uuid4
 
 from modules.delivery.release_recipe import delivery_digest
+from modules.operations.http_probe import run_probe
 from packages.contracts.p0.permit_contracts import PermitGate, accept_grant, check_start
 from packages.contracts.p1.delivery_records import TargetObservation
 from packages.contracts.p1.cancel_contracts import RemoteStopReceipt
+from packages.contracts.p1.probe_records import ProbeReport
+from packages.contracts.p1.probes import ProbeResult
 from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
 from .channel import RemoteChannelError
 from .ledger import RemoteError
@@ -40,13 +43,24 @@ class Agent:
             raise
         if self.backend.loopback.binding not in bindings.bindings:
             self.backend.loopback.close()
+        jobs = {job.binding_id: job for job in bindings.probes}
         for binding in bindings.bindings:
             state = self.backend.observe_binding(binding)
-            self.channel.observe(TargetObservation(observation_id="remote-observation-" + uuid4().hex,
+            probe = None
+            if job := jobs.get(binding.binding_id):
+                # 同一节点的环境共用回环端口，只能探测刚核对过归属的前端。
+                if self.backend.loopback.binding == binding:
+                    outcome = run_probe(job.settings)
+                else:
+                    outcome = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
+                probe = ProbeReport(job=job, observed_at=datetime.now(UTC), result=outcome)
+            observation = TargetObservation(observation_id="remote-observation-" + uuid4().hex,
                 binding_id=binding.binding_id, target_id=target.target_id, installation_id=target.installation_id,
                 executor_instance=target.executor_instance, generation=target.generation,
                 reconciled=not bool(state.unregistered_resources), state=state,
-                available_secret_refs=self.backend.available_secret_refs(), observed_at=datetime.now(UTC)))
+                available_secret_refs=self.backend.available_secret_refs(),
+                observed_at=probe.observed_at if probe else datetime.now(UTC))
+            self.channel.observe(observation, probe=probe)
         result = self.channel.poll(target.executor_instance, target.generation)
         if result.deployment is None:
             return result.code

@@ -139,6 +139,8 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
 
 
 def _environment_view(connection, row, binding, now) -> EnvironmentView:
+    from modules.operations.sampling import probe_entries
+
     observation = latest_observation(connection, binding, current_only=True)
     reported_recently = False
     state = "missing"
@@ -153,7 +155,9 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         active_operation_id=row["active_operation_id"], observation=observation,
         observation_state_digest=delivery_digest(observation.state) if observation else None,
         observation_status=state, reported_recently=reported_recently,
-        probe_coverage=ProbeCoverage(containers=state, internal_http="missing", external_http="missing"),
+        probe_coverage=ProbeCoverage(containers=state, **{
+            entry.source: entry.coverage for entry in probe_entries(connection, binding, now)
+        }),
     )
 
 

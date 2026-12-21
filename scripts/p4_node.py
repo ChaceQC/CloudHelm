@@ -43,10 +43,10 @@ def report(status, **fields):
 
 
 class TrialChannel(channel.Channel):
-    def observe(self, observation):
+    def observe(self, observation, *, probe=None):
         # 两机 UTC 相差约 2 秒。延后发送原观测，保留采样时间和 Hub 的时效检查。
         time.sleep(4)
-        return super().observe(observation)
+        return super().observe(observation, probe=probe)
 
 
 def serve(root, binding, docker):

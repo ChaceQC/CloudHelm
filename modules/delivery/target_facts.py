@@ -277,20 +277,26 @@ def read_target(connection, project_id, target_id, installation_id):
 
 def register_observation(uow, project_id, proof):
     from modules.delivery.deployment_store import lock_binding
+    from modules.operations.drift import record_drift
 
     require_transaction(uow.connection)
     value = _verified(proof, TargetObservation)
-    _, binding = lock_binding(uow.connection, project_id, value.binding_id)
+    row, binding = lock_binding(uow.connection, project_id, value.binding_id)
     target = read_target(uow.connection, project_id, binding.target_id, binding.installation_id)
     _match_target(value, target)
     digest = delivery_digest(value)
-    uow.connection.execute(insert(target_observations).values(observation_id=value.observation_id,
+    inserted = uow.connection.scalar(insert(target_observations).values(observation_id=value.observation_id,
         binding_id=value.binding_id, digest=digest, value_json=value.model_dump(mode="json"),
-        observed_at=value.observed_at).on_conflict_do_nothing())
-    existing = uow.connection.scalar(select(target_observations.c.digest).where(
-        target_observations.c.observation_id == value.observation_id))
-    if existing != digest:
-        raise TaskBoundaryError("target_observation_identity_conflict")
+        observed_at=value.observed_at).on_conflict_do_nothing().returning(target_observations.c.observation_id))
+    if inserted is None:
+        existing = uow.connection.scalar(select(target_observations.c.digest).where(
+            target_observations.c.observation_id == value.observation_id))
+        if existing != digest:
+            raise TaskBoundaryError("target_observation_identity_conflict")
+    else:
+        latest = latest_observation(uow.connection, binding, current_only=True)
+        if latest and latest.observation_id == inserted:
+            record_drift(uow.connection, row, value, target)
     return digest
 
 

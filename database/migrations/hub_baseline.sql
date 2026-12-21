@@ -2054,3 +2054,109 @@ CREATE TABLE cloudhelm.runner_check_steps (
 
 CREATE UNIQUE INDEX ix_runner_check_steps_pending ON cloudhelm.runner_check_steps (reservation_id)
     WHERE report_json IS NULL;
+
+CREATE TABLE cloudhelm.probe_policies (
+    policy_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    source VARCHAR(24) NOT NULL,
+    revision BIGINT NOT NULL,
+    settings_json JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    CONSTRAINT pk_probe_policies PRIMARY KEY (policy_id),
+    CONSTRAINT uq_probe_policies_binding_id UNIQUE (binding_id, source, revision),
+    CONSTRAINT fk_probe_policies_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_probe_policies_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.probe_trials (
+    trial_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    source VARCHAR(24) NOT NULL,
+    settings_json JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    result_json JSONB,
+    command_id VARCHAR(160) NOT NULL,
+    CONSTRAINT pk_probe_trials PRIMARY KEY (trial_id),
+    CONSTRAINT fk_probe_trials_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_probe_trials_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.probe_samples (
+    policy_id VARCHAR(160) NOT NULL,
+    sequence BIGINT NOT NULL,
+    executor_instance VARCHAR(160),
+    generation BIGINT,
+    observed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    received_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    result_json JSONB NOT NULL,
+    passed BOOLEAN NOT NULL,
+    CONSTRAINT pk_probe_samples PRIMARY KEY (policy_id, sequence),
+    CONSTRAINT fk_probe_samples_policy_id_probe_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.probe_policies (policy_id)
+);
+
+CREATE TABLE cloudhelm.drift_records (
+    drift_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    observation_id VARCHAR(160) NOT NULL,
+    observed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    value_json JSONB NOT NULL,
+    CONSTRAINT pk_drift_records PRIMARY KEY (drift_id),
+    CONSTRAINT fk_drift_records_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_drift_records_observation_id_delivery_target_observations FOREIGN KEY(observation_id) REFERENCES cloudhelm.delivery_target_observations (observation_id)
+);
+
+CREATE TABLE cloudhelm.incidents (
+    incident_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    group_key VARCHAR(160) NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    opened_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    value_json JSONB NOT NULL,
+    CONSTRAINT pk_incidents PRIMARY KEY (incident_id),
+    CONSTRAINT fk_incidents_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_incidents_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id)
+);
+
+CREATE TABLE cloudhelm.notification_policies (
+    policy_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    revision BIGINT NOT NULL,
+    settings_json JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    CONSTRAINT pk_notification_policies PRIMARY KEY (policy_id),
+    CONSTRAINT uq_notification_policies_binding_id UNIQUE (binding_id, revision),
+    CONSTRAINT fk_notification_policies_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_notification_policies_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.notification_outbox (
+    notification_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    policy_id VARCHAR(160) NOT NULL,
+    change VARCHAR(24) NOT NULL,
+    recipient_id VARCHAR(160) NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    attempts BIGINT DEFAULT '0' NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    next_attempt_at TIMESTAMP WITH TIME ZONE,
+    delivered_at TIMESTAMP WITH TIME ZONE,
+    acknowledged_at TIMESTAMP WITH TIME ZONE,
+    acknowledged_by VARCHAR(160),
+    CONSTRAINT pk_notification_outbox PRIMARY KEY (notification_id),
+    CONSTRAINT uq_notification_outbox_incident_id UNIQUE (incident_id, change),
+    CONSTRAINT fk_notification_outbox_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_notification_outbox_policy_id_notification_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.notification_policies (policy_id)
+);
+
+
+CREATE INDEX ix_probe_trials_binding ON cloudhelm.probe_trials (binding_id, source, created_at);
+CREATE INDEX ix_drift_records_binding ON cloudhelm.drift_records (binding_id, observed_at);
+CREATE INDEX ix_incidents_project ON cloudhelm.incidents (project_id, updated_at);
+CREATE INDEX ix_incidents_binding ON cloudhelm.incidents (binding_id, group_key, opened_at);
+CREATE INDEX ix_notification_due ON cloudhelm.notification_outbox (next_attempt_at);
+CREATE INDEX ix_environment_observations ON cloudhelm.delivery_target_observations
+    (binding_id, observed_at DESC, observation_id DESC);

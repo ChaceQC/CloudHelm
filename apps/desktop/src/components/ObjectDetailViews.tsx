@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { formatBytes, formatCpu } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
@@ -190,8 +191,8 @@ function ReportedServices({ obs }: { obs: EnvironmentView["observation"] }) {
   );
 }
 
-export function EnvironmentDetailView({ detail, object, nav }: {
-  detail: EnvironmentView; object: DeliveryObject; nav: AppNavigation;
+export function EnvironmentDetailView({ detail, object, nav, children }: {
+  detail: EnvironmentView; object: DeliveryObject; nav: AppNavigation; children: ReactNode;
 }) {
   const { value: binding, observation: obs, observation_status: status, probe_coverage: coverage } = detail;
   const { release_id: release, config_revision_id: config } = object;
@@ -215,9 +216,10 @@ export function EnvironmentDetailView({ detail, object, nav }: {
         <h3 className="ch-section-title">探测覆盖</h3>
         <KeyValueGrid items={[
           { label: "容器", value: <StatusBadge value={coverage.containers} label={observationLabels[coverage.containers]} /> },
-          { label: "机内 HTTP", value: <StatusBadge value={coverage.internal_http} label={observationLabels[coverage.internal_http]} /> },
-          { label: "机外 HTTP", value: <StatusBadge value={coverage.external_http} label={observationLabels[coverage.external_http]} /> },
+          { label: "机内 HTTP", value: observationLabels[coverage.internal_http] },
+          { label: "机外 HTTP", value: observationLabels[coverage.external_http] },
         ]} />
+        {children}
       </section>
       <ReportedServices obs={obs} />
       <section className="ch-section">

@@ -10,8 +10,8 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 
 | 入口 | 用途 |
 |---|---|
-| `POST /remote/v1/bindings` | 返回当前凭据所属项目、目标和安装的绑定，用于计划前采集状态 |
-| `POST /remote/v1/observations` | 执行器上报限额节点状态（普通用户 API 不开放） |
+| `POST /remote/v1/bindings` | 返回当前凭据所属项目、目标和安装的绑定。`probes` 为本轮待做的机内检查，每个环境至多一项，试跑优先 |
+| `POST /remote/v1/observations` | 执行器上报节点状态。可同时用 `probe` 提交[机内读取结果](p5-operations.md)，与原部署结果分开保存。HTTP 失败后仍会继续领取部署和停止请求 |
 | `POST /remote/v1/poll` | 拉取完整的只读计划、Manifest、批准和 `Operation`，或返回等待原因 |
 | `POST /remote/v1/sample` | 返回绑定 nonce、两端 ID、通道和计时纪元的在线时间样本（同 nonce 重发不刷新） |
 | `POST /remote/v1/permits` | 重查批准、权限、凭据、时间、前序和节点状态后签发步骤启动许可 |

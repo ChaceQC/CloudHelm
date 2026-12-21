@@ -221,6 +221,7 @@ export interface DeploymentState extends Json {
     config_digest: string | null; release_id?: string; config_revision_id?: string; operation_id?: string;
   }>;
 }
+export type ProbeCoverage = "missing" | "current" | "stale";
 export interface EnvironmentView extends Json {
   object_id: string; digest: string; value: Deployment["plan"]["value"]["binding"];
   environment_revision: number; config_revision: number; active_operation_id: string | null;
@@ -230,7 +231,7 @@ export interface EnvironmentView extends Json {
   } | null;
   observation_state_digest: string | null; observation_status: Deployment["observation_status"];
   reported_recently: boolean;
-  probe_coverage: { containers: Deployment["observation_status"]; internal_http: "missing"; external_http: "missing" };
+  probe_coverage: { containers: Deployment["observation_status"]; internal_http: ProbeCoverage; external_http: ProbeCoverage };
 }
 export interface Deployment extends Json {
   plan: DomainObject & { value: {
@@ -554,6 +555,7 @@ export interface StackHealthView {
     stale_target_count: number;
   };
   engineering_registered: boolean;
+  hub_monitor_configured: boolean;
   warnings: string[];
 }
 

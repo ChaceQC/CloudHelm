@@ -49,6 +49,7 @@ class StackConfig:
     resource_host_config: str | None
     resource_control_socket: str
     allow_private_model_endpoints: bool
+    operations_env: dict[str, str]
     worker_shutdown_grace: int
     demo_user_id: str
     demo_user_name: str
@@ -258,6 +259,9 @@ def load_stack_config(
         resource_host_config=res_cfg,
         resource_control_socket=resource_control_socket(),
         allow_private_model_endpoints=merged.get("CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS", "0").strip() == "1",
+        operations_env={name: merged[name].strip() for name in (
+            "CLOUDHELM_NOTES_PROBE_BINDING_ID", "CLOUDHELM_WEBHOOK_CA_FILE", "CLOUDHELM_HUB_MONITOR_CONFIGURED",
+        ) if name in merged},
         worker_shutdown_grace=_env_int(merged, "CLOUDHELM_WORKER_SHUTDOWN_GRACE", 10, low=0, high=30),
         demo_user_id=merged.get("CLOUDHELM_DEMO_USER_ID", "demo-owner").strip() or "demo-owner",
         demo_user_name=merged.get("CLOUDHELM_DEMO_USER_NAME", "演示负责人").strip() or "演示负责人",
