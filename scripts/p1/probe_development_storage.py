@@ -19,7 +19,8 @@ storage = import_module("services.dev-runner.development_storage")
 policy = import_module("services.dev-runner.policy")
 PAYLOAD = b"CloudHelm dedicated persistent storage retained after writer exit\n" * 64
 METHOD_FILES = ("packages/contracts/p1/development_storage.py",
-    "services/dev-runner/development_storage.py", "services/dev-runner/development_storage_maintenance.py",
+    "services/dev-runner/development_storage.py", "services/dev-runner/development_storage_pin.py",
+    "services/dev-runner/development_storage_maintenance.py",
     "scripts/p1/probe_development_storage.py")
 WRITER = '''import errno,json,os,sys
 root=int(sys.argv[1]); ceiling=int(sys.argv[2]); count=0; exhausted=False
@@ -164,8 +165,20 @@ def main() -> int:
                        for phase in ("create", "fill", "unmount", "unmounted", "remount", "retained", "cleanup")}
             if args.storage_id in os.listdir(root):
                 raise storage.DevelopmentStorageError("storage_cleanup_path_still_present")
-            if not entries["cleanup"]["host_reclamation_confirmed"]:
-                raise storage.DevelopmentStorageError("storage_host_reclamation_unconfirmed")
+            registration = created["registration"]
+            capacity = registration["backing_file_bytes"]
+            cleanup = entries["cleanup"]
+            if (cleanup["storage_id"] != args.storage_id or cleanup["phase"] != "cleanup"
+                    or cleanup["instance_revision"] != registration["instance_revision"]
+                    or cleanup["backing_device"] != registration["backing_device"]
+                    or cleanup["backing_inode"] != registration["backing_inode"]
+                    or cleanup["backing_links_before"] != 1 or cleanup["backing_file_bytes_before"] != capacity
+                    or cleanup["backing_allocated_bytes_before"] < capacity
+                    or cleanup["backing_file_bytes_after"] != 0 or cleanup["backing_allocated_bytes_after"] != 0
+                    or not (cleanup["loop_detached"] and cleanup["backing_file_deleted"]
+                            and cleanup["instance_directory_deleted"])
+                    or cleanup["reclaimed_backing_file_bytes"] != capacity or cleanup["remaining_accounted_bytes"] != 0):
+                raise storage.DevelopmentStorageError("storage_backing_reclamation_unconfirmed")
             reference = primary_reference(references)
             missing = refusal(lambda: storage.DevelopmentStorage(args.storage_id).admit_ref(reference, requested_bytes=0),
                               "storage_instance_unavailable")

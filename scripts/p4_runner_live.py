@@ -237,7 +237,7 @@ def run(root):
     finally:
         cleanup = maintenance_storage.change_fixture(storage_id, "remove")
         CHECK.assertTrue(cleanup["loop_detached"] and not volume.exists())
-        print("移除临时工作盘", storage_id, "宿主可用字节变化", cleanup["host_free_byte_increase"])
+        print("移除临时工作盘", storage_id, "回收字节数", cleanup["reclaimed_backing_file_bytes"])
 
 
 if __name__ == "__main__":

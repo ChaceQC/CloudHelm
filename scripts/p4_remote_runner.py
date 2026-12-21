@@ -25,7 +25,7 @@ def reclaim_storage(root, configuration, volume):
     live.CHECK.assertFalse(volume.exists())
     live.CHECK.assertEqual(storage.remove_stopped_storage(runner, key), released)
     print("工作盘已回收", key, "上报序号", retained.sequence, released.sequence,
-          "宿主可用字节增加", released.evidence["host_free_byte_increase"])
+          "回收字节数", released.evidence["reclaimed_backing_file_bytes"])
 
     live.maintenance("rebind", 2)
     current = host.read_registration_file(root / "host-3.json", host.HostConfiguration)

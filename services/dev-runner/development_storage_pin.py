@@ -9,8 +9,8 @@ from packages.contracts.p1.development_storage import DevelopmentStorageRef
 
 
 @contextmanager
-def backing_pin(instance, *, exclusive=False):
-    descriptor = storage.regular_at(instance, "volume.ext4")
+def backing_pin(instance, *, exclusive=False, writable=False):
+    descriptor = storage.regular_at(instance, "volume.ext4", flags=os.O_RDWR if writable else os.O_RDONLY)
     try:
         try:
             fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)

@@ -222,7 +222,7 @@ def release_disk(db, host):
         app = ResourceApplication(worker, worker)
         allocation = ResourceDispatcher(app, storage).reconcile("p4-volume")
         assert receipt.disk_reclaimed and allocation.state == "released"
-        print("工作盘已回收，Hub 已释放预留", receipt.sequence, receipt.evidence["host_free_byte_increase"])
+        print("工作盘已回收，Hub 已释放预留", receipt.sequence, "回收字节数", receipt.evidence["reclaimed_backing_file_bytes"])
     finally:
         worker.dispose()
 
@@ -308,7 +308,7 @@ def run(directory, account, integrate):
             if disk:
                 cleanup = maintenance.change_fixture(disk["storage_id"], "remove")
                 print("构建盘已卸载并移除", cleanup["loop_detached"], cleanup["backing_file_deleted"],
-                      "可用空间增加", cleanup["host_free_byte_increase"])
+                      "回收字节数", cleanup["reclaimed_backing_file_bytes"])
             assert not any((directory / "development-storage").glob("dev-storage-*"))
             assert not any((directory / "p1-fixtures").glob("instance-*"))
             if process.exitcode and ((directory / "backup" / "manifest.json").is_file()

@@ -2,6 +2,17 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 共享主机按开发盘镜像的实际占用确认回收
+
+- **问题**　独立节点卸载并删除 9 GiB 开发盘后，宿主空闲空间当时净增 9663655936 字节，比预留的 9663676416 字节少 20480 字节。旧逻辑据此误报 `resource_storage_reclamation_unconfirmed`。
+- **已完成**　Runner 持有排他锁，卸载并分离 loop 设备后核对原镜像的设备号、inode、硬链接数和容量。用同一文件描述符截断镜像并执行 `fsync`，确认文件大小和已分配块数都归零，再删除文件和实例目录，按原预留容量记录回收。宿主空闲空间变化仅供排查。
+- **本机验证**　在 WSL Ubuntu 24.04 的独立目录和私有挂载命名空间内使用真实 ext4 和 SQLite。32 MiB 开发盘的 `verify_fixture` 全部通过。另用已停止的 64 MiB 开发盘验证其他进程同时分配或释放空间时的回收判断。
+  - 模拟 `ftruncate` 未释放空间，同时让另一进程释放 192 MiB。宿主空闲空间增加 201330688 字节，原镜像仍占 67112960 字节。Runner 拒绝删除，保留 67108864 字节预留。
+  - 另一进程分配 192 MiB，宿主空闲空间减少 134209536 字节。原镜像实际占用从 67112960 字节降至 0，Runner 在原预留上记录回收 67108864 字节，上报序号从 4 增至 5。
+  - 镜像被锁定时拒绝删除，重复 `remove`、重开账本和 `reconcile_host` 核对均通过。将报告中的残余占用改为 4096 字节后，即使宿主空闲空间增加，Runner 也拒绝确认回收。
+- **涉及文件**　`services/dev-runner/` 下的 `development_storage_maintenance.py`、`development_storage_pin.py`、`resource_storage.py`，以及 `scripts/p1/probe_development_storage.py`。同步更新 `scripts/p4_release_host.py`、`scripts/p4_remote_runner.py`、`scripts/p4_runner_live.py` 的回收字节数输出和[开发盘回收说明](docs/development/p4-runner.md#回收开发盘)。
+- **进行中与风险**　跨机复核进行中。旧报告缺少镜像的已分配块数，无法据此确认旧盘已回收。下一步核对独立节点的新报告和 Hub 对原预留的释放结果。
+
 ## 2026-12-21 P5-02～05 关窗后发现机外读取故障、通知并确认恢复
 
 - **已完成**　按[计划第 151 版](PROJECT_PLAN.md#p5-持续运维)接入机内、机外只读探测，保存策略、试跑、正式样本和版本核对结果。项目故障可从事件页打开，支持认领、确认通知、查看持续恢复进度和关闭。Worker 负责机外采样、通知投递、查收和升级。独立进程在 Hub 停机时直接发出告警。
