@@ -1,4 +1,4 @@
-export type AppPage = "tasks" | "merge_queue" | "plans" | "delivery" | "targets" | "models" | "members" | "operations" | "events" | "connection";
+export type AppPage = "tasks" | "merge_queue" | "github_actions" | "plans" | "delivery" | "targets" | "models" | "members" | "operations" | "events" | "connection";
 
 export type TaskTab = "overview" | "agent" | "verification" | "human_test";
 
@@ -29,6 +29,7 @@ export interface AppNavigation {
   openTask: (taskId: string, tab?: TaskTab) => void;
   openVerification: (taskId: string, reportId?: string) => void;
   openMergeQueue: (entryId?: string, taskId?: string) => void;
+  openActions: (operationId: string) => void;
   openPlan: (planId: string) => void;
   openObject: (objectId: string) => void;
   openOperation: (target: Omit<OperationJumpTarget, "nonce">) => void;

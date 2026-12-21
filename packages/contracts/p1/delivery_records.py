@@ -12,6 +12,7 @@ from packages.contracts.p1.build_records import BuildArtifactRecord
 from packages.contracts.p1.build_requests import BuildDefinition
 from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt
 from packages.contracts.p1.compose_contracts import ComposeDeploymentPlan, ComposeEnvironmentConfig, ComposeReleaseSpec
+from packages.contracts.p1.ghcr import GhcrUploadApproval
 
 ARCHIVE_VARIANT = "reference-notes-archive-linux-amd64-r1"
 SecretVersionReference = Annotated[str, Field(pattern=r"^secret://[A-Za-z0-9._/-]+@v[0-9]+$")]
@@ -129,6 +130,7 @@ class DeploymentPlan(Contract):
     normalized_spec: ComposeDeploymentPlan
     steps: tuple[PlanStep, ...] = Field(min_length=1, max_length=16)
     step_inputs: dict[str, dict] = Field(min_length=1, max_length=16)
+    ghcr_approval: GhcrUploadApproval | None = Field(default=None, exclude_if=lambda value: value is None)
     start_before: UtcTimestamp
     max_runtime_seconds: int = Field(strict=True, ge=60, le=1860)
     health_window_seconds: Literal[30] = 30
@@ -149,9 +151,17 @@ class DeploymentPlan(Contract):
         if ((self.recovery_of is not None) != (self.compensation == "approved_compensation")
                 or len({step.step_id for step in self.steps}) != len(self.steps)
                 or set(self.step_inputs) != {step.step_id for step in self.steps}
+                or self.project_id != self.binding.project_id
                 or self.configuration.binding_id != self.binding.binding_id
                 or self.normalized_spec.config_revision_id != self.configuration.configuration.config_revision_id):
             raise ValueError("deployment_plan_input_binding_invalid")
+        prepare = self.step_inputs.get("artifact_prepare", {})
+        if self.ghcr_approval is not None:
+            if (self.recovery_of or prepare.get("delivery_mode") != "ghcr"
+                    or prepare.get("ghcr_operation_id") != self.ghcr_approval.operation_id):
+                raise ValueError("deployment_ghcr_binding_invalid")
+        elif prepare.get("delivery_mode") == "ghcr" or "ghcr_operation_id" in prepare:
+            raise ValueError("deployment_ghcr_binding_invalid")
         for step in self.steps:
             value = self.step_inputs[step.step_id]
             if (step.input_ref != step.step_id or step.input_digest != digest(value)

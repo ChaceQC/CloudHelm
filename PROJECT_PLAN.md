@@ -1,16 +1,16 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：153
+> 计划修订：154
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-21（Asia/Shanghai）
-> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)。P4 已完成。设计依据为总体设计 v4.8 和[详细设计索引](docs/design/README.md#2-版本规则)。
+> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.8 和[详细设计索引](docs/design/README.md#2-版本规则)。
 > 第 1 节列当前要做的事，后文保留原工作包和各轮安排供追溯。实际进展、验证结果与限制见[项目进度](PROJECT_PROGRESS.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 1. 当前入口与计划范围
 
 ### P5 持续运维
 
-**正在做 P5-13～15。** P5-01～12 已完成[首场通知演练](docs/acceptance/p5/incidents.md)和[第二场重启与搜索修复演练](docs/acceptance/p5/repair.md)。在独立私有测试仓库验证 [GHCR](docs/development/p5-ghcr.md) 和 [GitHub Actions](docs/development/p5-actions.md)。只允许上传另行批准的合成制品，原本在目标机交付的项目继续使用本机归档。
+**P5-01～15 已完成阶段开发与受托验收，详见 [P5 阶段报告](docs/acceptance/p5/README.md)。** P5-01～12 已完成[首场通知演练](docs/acceptance/p5/incidents.md)和[第二场重启与搜索修复演练](docs/acceptance/p5/repair.md)。P5-13～15 已完成[外部集成验收](docs/acceptance/p5/integrations.md)（[GHCR](docs/development/p5-ghcr.md) 与 [GitHub Actions](docs/development/p5-actions.md)）、[独立 Runner 演练](docs/acceptance/p5/runner.md)和[原生窗口联验](docs/acceptance/p5/desktop.md)。原本在目标机交付的项目继续使用本机归档，GHCR 仅用于另行批准的合成制品。
 
 | 顺序 | 用户要解决的问题 | 可验收的结果 |
 | --- | --- | --- |
@@ -19,7 +19,9 @@
 | [P5-09～12](docs/implementation/p5-operations-plan.md#p5-09-到-p5-12-只发布需要的修复) | 主线已有新功能，怎样只上线修复？ | 从实际运行的提交建维护分支，按最终提交验收、审批和发布。能看到构建占用、费用、恢复和回合并进度。 |
 | [P5-13～15](docs/implementation/p5-operations-plan.md#四首批外部集成和阶段验收) | 哪些外部服务能实际使用？ | 在获准的测试项目分别验证 GHCR 和 GitHub Actions，复查独立 Runner，记录各项限制和资源开销。 |
 
-[执行计划](docs/implementation/p5-operations-plan.md)按 `dev / 5b7fba0` 的代码拆分，任务编号与原 P5.1～P5.4 的对应关系见[第 8 节](#8-p5-持续运维与扩展)。两场演练可按[持续运维手册](docs/development/p5-operations.md)复跑。另见[定向检查](docs/acceptance/p5/checks.md)。审批由代理受托执行，模型响应和费用使用本地模拟输入。独立人工验收、真实渠道和两场 Windows 原生窗口联验留到阶段验收。
+[执行计划](docs/implementation/p5-operations-plan.md)按 `dev / 5b7fba0` 的代码拆分，任务编号与原 P5.1～P5.4 的对应关系见[第 8 节](#8-p5-持续运维与扩展)。两场演练可按[持续运维手册](docs/development/p5-operations.md)复跑，单项核对另见[定向检查](docs/acceptance/p5/checks.md)。
+
+本阶段审批与窗口操作均由代理受托执行，模型响应、费用与原生窗口快速联验中的节点部署使用本地模拟或脚本推进。独立人工验收、生产通知渠道、真实模型扣费、节点直连真实 GHCR 部署完整便签应用、`runner/v1` 断网、双端安装包、24 小时容量测试与最终研究报告留待 P6，下一步按项目所有者确认转入 [P6](#9-p6-产品与最终评估)。
 
 ### P4 可靠性与恢复
 

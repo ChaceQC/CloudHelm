@@ -298,6 +298,11 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
     let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
         120
+    } else if request.route.ends_with("/github-actions/dispatch") {
+        // Hub 触发最多等 32 秒，按原操作查询最多等 22 秒，另留 10 秒给网络和 Hub。
+        42
+    } else if request.route.contains("/github-actions/") && request.route.ends_with("/refresh") {
+        32
     } else { 15 };
     let mut builder = session.client.request(method, format!("{}{}", session.base, request.route))
         .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", API_SCHEMA).timeout(Duration::from_secs(timeout));
@@ -426,6 +431,21 @@ pub fn hub_ack(window: WebviewWindow, app: AppHandle, state: State<'_, HubState>
 mod tests {
     use super::{confirmed_rejection_code, registered_command_id, validate, HubRequest, Reply, ValidatedPost};
     use serde_json::json;
+
+    #[test]
+    fn github_actions_journals_every_command_and_refresh_keeps_its_own_id() {
+        for suffix in ["link", "dispatch", "actions-1/refresh"] {
+            let mut request = HubRequest {
+                method: "POST".into(), route: format!("/api/projects/p1/github-actions/{suffix}"),
+                body: Some(json!({})), idempotency_key: None,
+            };
+            assert_eq!(validate(&request).err().as_deref(), Some("idempotency_key_required"));
+            request.idempotency_key = Some("request-key".into());
+            assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        }
+        let body = json!({"command_id":"refresh-2", "operation_id":"actions-1", "result":null});
+        assert_eq!(registered_command_id(&Reply { status: 200, body }), Some("refresh-2"));
+    }
 
     #[test]
     fn checks_delivery_references_before_journaling() {

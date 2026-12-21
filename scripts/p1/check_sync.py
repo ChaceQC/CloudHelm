@@ -86,7 +86,9 @@ def check(fixture):
         expect_code(lambda: SyncApplication(pools.control, "epoch-b").poll(*args), "snapshot_required")
         expect_code(lambda: sync.snapshot(outsider, "sync-project"), "permission_denied")
         app = importlib.import_module("services.hub-api.app").create_app()
-        app.state.runtime = SimpleNamespace(pools=pools, sync_epoch="epoch-a")
+        preview_installation = SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid")
+        app.state.runtime = SimpleNamespace(pools=pools, sync_epoch="epoch-a",
+                                            preview_environments=SimpleNamespace(installation=preview_installation))
         client = TestClient(app)
         headers = {"Authorization": "Bearer " + bearers["sync-owner"].get_secret_value()}
         assert client.get("/api/projects/sync-project/snapshot").status_code == 401, "anonymous_snapshot_allowed"

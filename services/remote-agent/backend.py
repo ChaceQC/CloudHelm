@@ -19,6 +19,7 @@ from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemotePlan
 from . import archive_receipts, archives, containers, emergency_ledger, observations, step_receipts
 from .channel import read_private
+from .deadline import GHCR_REJECTIONS
 from .evidence import Collector
 from .ledger import RemoteError, private_directory
 
@@ -55,7 +56,8 @@ class Backend:
             raise RemoteError("remote_recipe_unsupported")
         try:
             steps, inputs = plan_steps(deployment.manifest, plan.binding, plan.configuration,
-                expected, plan.expected_state, plan, recovery_of=getattr(plan, "recovery_of", None))
+                expected, plan.expected_state, plan, recovery_of=getattr(plan, "recovery_of", None),
+                ghcr_approval=getattr(plan, "ghcr_approval", None))
         except TaskBoundaryError as error:
             raise RemoteError(error.code) from None
         if steps != plan.steps or inputs != plan.step_inputs:
@@ -206,7 +208,10 @@ class Backend:
             result = dispatch[step.step_id](deployment, step)
         except RemoteError as error:
             # Docker 已应答失败时可以核对现场。连接中断时请求可能仍在执行，不能据此确认失败。
-            if step.step_id == "service_update" and str(error) == "remote_docker_request_unresolved":
+            if (step.kind == "artifact_prepare" and getattr(deployment.plan, "ghcr_approval", None)
+                    and str(error) in GHCR_REJECTIONS):
+                result = {"status": "failed_known", "reason_code": str(error)}
+            elif step.step_id == "service_update" and str(error) == "remote_docker_request_unresolved":
                 result = step_receipts.SERVICE_FAILURE
             elif step.kind == "health_verify" and str(error) == "remote_health_failed":
                 result = step_receipts.HEALTH_FAILURE
@@ -339,7 +344,7 @@ class Backend:
         script = Path(migration.__file__).read_text(encoding="utf-8")
         script += "\nimport sys\npayload=json.load(sys.stdin)\nprint(json.dumps(execute(payload['url'],payload['request'])))\n"
         name = plan.binding.namespace + ("-migration-query" if query_only else "-migration")
-        image = plan.step_inputs["service_update"]["local_tags"]["backend"]
+        image = containers.runtime_image(plan, "backend")
         raw = self.docker.command("run", "--name", name, "--rm", "-i", "--network", plan.binding.namespace + "-application",
             "--cgroup-parent", self.resources.parent, "--memory", str(plan.configuration.resources.memory_mib * 1024**2),
             "--cpus", str(plan.configuration.resources.cpu_millicores / 1000), "--pids-limit", str(plan.configuration.resources.pids),

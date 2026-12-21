@@ -12,7 +12,7 @@ from typing import BinaryIO
 from modules.artifacts.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
 from modules.delivery.ghcr_registry import GhcrCredential, GhcrError, Registry
-from packages.contracts.p1.build_artifacts import ArtifactLimits
+from packages.contracts.p1.build_artifacts import ArtifactContent, ArtifactLimits
 from packages.contracts.p1.build_records import BuildArtifactRecord, build_artifact_record
 from packages.contracts.p1.ghcr import GhcrImage, GhcrUploadApproval
 from packages.contracts.p1.workspace_git import content_digest
@@ -110,17 +110,17 @@ def _restore(image: GhcrImage, registry: Registry, manifest: bytes, output: Bina
         output.write(bytes(padding))
     while output.tell() < artifact.archive_bytes:
         output.write(bytes(min(artifact.archive_bytes - output.tell(), 65536)))
-    _check_archive(output, artifact)
+    return _check_archive(output, artifact)
 
 
-def download_ghcr_image(image: GhcrImage, pull: GhcrCredential, output: BinaryIO) -> None:
-    """写入调用方独占的可读写临时文件。成功返回后可复用归档导入流程。"""
+def download_ghcr_image(image: GhcrImage, pull: GhcrCredential, output: BinaryIO) -> ArtifactContent:
+    """写入调用方独占的可读写临时文件，返回已核对的归档信息供导入使用。"""
     registry = Registry(image, pull)
     manifest = registry.read_manifest(min(_LIMITS.max_json_bytes, image.artifact.archive_bytes))
     if manifest is None:
         raise GhcrError("ghcr_manifest_missing")
     try:
-        _restore(image, registry, manifest, output)
+        return _restore(image, registry, manifest, output)
     except (KeyError, TypeError, ValueError, RecursionError, tarfile.TarError, zlib.error):
         raise GhcrError("ghcr_archive_invalid") from None
 

@@ -12,6 +12,7 @@ from modules.collaboration.tables import task_wait_conditions, tasks
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.delivery.runner_tables import build_runner_dispatches
 from modules.execution.tables import resource_pools, resource_reservations
+from modules.integration.actions_tables import github_actions_operations
 from modules.operations.tables import notification_outbox
 from modules.operations.restart_tables import incident_restarts
 from modules.sync.tables import outbox
@@ -86,6 +87,7 @@ def inspect_execution(connection, client, installation_id):
     dispatch = build_runner_dispatches.c
     auth, preview = preview_authorizations.c, preview_environments.c
     requests = agent_model_requests.c
+    actions = github_actions_operations.c
     blockers = {
         "incompatible": inventory["issues"],
         "operations": operations,
@@ -121,6 +123,12 @@ def inspect_execution(connection, client, installation_id):
             incident_restarts.c.operation_id, incident_restarts.c.incident_id, incident_restarts.c.status,
         ).where(incident_restarts.c.status.in_(("pending", "approved", "issued", "unknown")))
             .order_by(incident_restarts.c.operation_id)),
+        "pending_actions": _rows(connection, select(
+            actions.operation_id, actions.project_id, actions.record_json["target"].label("target"),
+            actions.record_json["correlation_id"].astext.label("correlation_id"),
+            actions.record_json["run_id"].label("run_id"),
+            actions.record_json["result"].label("result"),
+        ).where(actions.active_target.is_not(None)).order_by(actions.operation_id)),
         "runner_pools": _rows(connection, select(
             pool.host_resource_pool_id, pool.registration_json["hub_incarnation"].astext.label("hub_incarnation"),
             pool.registration_json["resource_generation"].label("resource_generation"),

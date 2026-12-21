@@ -1,6 +1,6 @@
 # P5 持续运维执行计划
 
-2026-12-21，计划按 `dev` 的 `5b7fba0` 拆分。P5-01～12 已实现，正在从 `7739169` 接着做 P5-13～15。本文安排开发和验收，实际结果记在[项目进度](../../PROJECT_PROGRESS.md)。规则见 [D05 §8](../design/05-security-sync-operations.md#8-观测漂移与-incident) 和 [D06 §7](../design/06-implementation-validation.md#7-p5-持续运维与扩展)。
+2026-12-21，计划按 `dev` 的 `5b7fba0` 拆分。P5-01～15 已全部完成实现与阶段验收，详见[P5 阶段报告](../acceptance/p5/README.md)和[项目进度](../../PROJECT_PROGRESS.md)。规则见 [D05 §8](../design/05-security-sync-operations.md#8-观测漂移与-incident) 和 [D06 §7](../design/06-implementation-validation.md#7-p5-持续运维与扩展)。
 
 **第一场演示要回答一个问题。** 昨天部署成功，今天用户打不开便签，值班的人关着 Desktop，能否收到通知、看出哪一段出了问题，并知道什么时候真的恢复了？
 
@@ -103,7 +103,9 @@ P4 三版没有交付搜索，需要在隔离项目单独准备 A。由独立验
 
 ## 四、首批外部集成和阶段验收
 
-沿用 [P0 的选型](../decisions/p0/core-boundaries.md#6-首批外部集成范围与后续计划)。HTTP 业务探测、独立 Hub 监测和 HTTPS webhook 已排在第一场。GHCR 和 GitHub Actions 各自验证，归档交付继续可用。第一场不依赖外部 Git 仓库、模型或整套监控系统。
+沿用 [P0 的选型](../decisions/p0/core-boundaries.md#6-首批外部集成范围与后续计划)。HTTP 业务探测、独立 Hub 监测和 HTTPS webhook 已在第一场验证。GHCR 和 GitHub Actions 各自验证，归档交付继续可用。
+
+已完成[外部集成验收](../acceptance/p5/integrations.md)、[双机 Runner 演练](../acceptance/p5/runner.md)和[原生窗口联验](../acceptance/p5/desktop.md)，阶段结论与未覆盖范围见[阶段报告](../acceptance/p5/README.md)。
 
 | 编号 | 需要先解决的问题 | 完成条件 |
 | --- | --- | --- |
@@ -120,4 +122,4 @@ P4 三版没有交付搜索，需要在隔离项目单独准备 A。由独立验
 
 **待准备的条件**　独立 Hub 监测已在同机不同进程验证。生产异机监测、真实联系人、模型额度、测试仓库和集成权限另行准备。缺哪项就单列那项未验收，其他工作继续。P4 的整机重启、跨机交还及独立管理员验收仍按[原报告](../acceptance/p4/README.md)记录，生产本机应急保持关闭。
 
-**何时完成**　两场演示都能按同一故障编号查到从首次失败到持续恢复的过程，运维 Agent 的建议和用户批准的操作各有记录，首批集成逐项有实测结论。P5-05 后根据实测投入和外部条件重估剩余工作。双端安装、24 小时容量和最终研究报告留给 P6。
+**何时完成**　两场演示都能按同一故障编号查到从首次失败到持续恢复的过程，运维 Agent 的建议和用户批准的操作各有记录，首批集成逐项有实测结论。P5-01～15 均已完成阶段验收并汇入[阶段报告](../acceptance/p5/README.md)。双端安装、24 小时容量、独立人工验收和最终研究报告留待 P6。

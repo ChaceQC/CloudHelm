@@ -175,7 +175,7 @@ class DeliveryApplication:
                     return previous
                 plan, manifest = pending_manifest(context, target_id)
             if manifest is not None and request.plan_digest == plan.digest:
-                checks = inspect_delivery(manifest)
+                checks = inspect_delivery(manifest, plan.value.ghcr_approval)
         # Recheck access, command identity and live target state after any file and network I/O.
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
@@ -187,7 +187,7 @@ class DeliveryApplication:
             plan, manifest = pending_manifest(context, plan_id)
             if manifest is None:
                 raise TaskBoundaryError("deployment_already_approved")
-        checks = inspect_delivery(manifest)
+        checks = inspect_delivery(manifest, plan.value.ghcr_approval)
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
             return review_readiness(context, plan, checks)

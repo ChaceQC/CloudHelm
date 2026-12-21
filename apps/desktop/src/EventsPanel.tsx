@@ -9,6 +9,7 @@ const AGGREGATE_KIND_LABELS: Record<string, string> = {
   task: "任务",
   agent_run: "Agent 运行",
   integration: "合并队列",
+  github_actions: "GitHub Actions",
   delivery: "交付对象",
   deployment: "部署执行",
   maintenance: "目标机维护",
@@ -136,6 +137,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                                   return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
                                 })()
                                 : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets")
+                                : ev.aggregate_kind === "github_actions" ? () => nav.openActions(ev.aggregate_id)
                                 : ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair"
                                   ? () => setIncidentId(ev.aggregate_id) : undefined
                       }

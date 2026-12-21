@@ -34,7 +34,7 @@ class SyncSnapshot(Contract):
     cursor: Revision
     captured_at: UtcTimestamp
     project: ProjectView
-    available_actions: tuple[Action, ...] = Field(max_length=20)
+    available_actions: tuple[Action, ...] = Field(max_length=32)
     tasks: tuple[TaskView, ...] = Field(max_length=100)
     objects: tuple[SyncObject, ...] = Field(max_length=400)
     # P1 has no public hard-delete commands. Future deletion must populate these.

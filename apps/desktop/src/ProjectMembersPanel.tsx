@@ -7,7 +7,7 @@ import { ACTION_META, ROLE_LABELS } from "./lib/status";
 import type { MemberRole, RoleBindingPage, RoleBindingView } from "./types";
 import type { Hub } from "./useHub";
 
-const ROLE_ALLOWED_ACTIONS: Record<MemberRole, string[]> = {
+const ROLE_DEFAULT_ACTIONS: Record<MemberRole, string[]> = {
   developer: [
     "resource.read", "task.command", "task.cancel", "operation.request",
     "operation.query", "operation.stop", "operation.reconcile", "fact.archive",
@@ -25,7 +25,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
   const [error, setError] = useState("");
   const [userId, setUserId] = useState(hub.identity?.user_id ?? "");
   const [role, setRole] = useState<MemberRole>("developer");
-  const [selectedActions, setSelectedActions] = useState<string[]>(() => [...ROLE_ALLOWED_ACTIONS.developer]);
+  const [selectedActions, setSelectedActions] = useState<string[]>(() => [...ROLE_DEFAULT_ACTIONS.developer]);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const [revokingTarget, setRevokingTarget] = useState<RoleBindingView | null>(null);
@@ -51,11 +51,12 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
 
   const canManage = hub.can("project.manage");
   const manageDisabledReason = hub.whyCannot("project.manage");
-  const allowedActions = ROLE_ALLOWED_ACTIONS[role];
+  const defaults = ROLE_DEFAULT_ACTIONS[role];
+  const allowedActions = role === "deployment_approver" ? [...defaults, "actions.dispatch"] : defaults;
 
   const handleRoleChange = (nextRole: MemberRole) => {
     setRole(nextRole);
-    setSelectedActions([...ROLE_ALLOWED_ACTIONS[nextRole]]);
+    setSelectedActions([...ROLE_DEFAULT_ACTIONS[nextRole]]);
   };
 
   const toggleAction = (action: string) => {
@@ -164,10 +165,13 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         <div className="ch-field">
           <div className="ch-field-label">
             <span>授予动作清单（已限定在该角色允许的范围内，当前选中 {selectedActions.length} 项）</span>
-            <button type="button" className="ch-preset-btn" onClick={() => setSelectedActions([...allowedActions])}>
+            <button type="button" className="ch-preset-btn" onClick={() => setSelectedActions([...defaults])}>
               全选该角色推荐动作
             </button>
           </div>
+          {role === "deployment_approver" && <p className="ch-field-hint">
+            触发 GitHub Actions 需单独勾选。使用该功能的成员还需有读取项目资源的权限。
+          </p>}
           <div className="ch-perm-grid">
             {allowedActions.map(action => {
               const checked = selectedActions.includes(action);

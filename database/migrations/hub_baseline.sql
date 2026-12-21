@@ -2285,5 +2285,21 @@ CREATE TABLE cloudhelm.priority_decisions (
 
 CREATE INDEX ix_priority_waiting ON cloudhelm.priority_decisions (waiting_workflow_id);
 
+CREATE TABLE cloudhelm.github_actions_operations (
+    operation_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    active_target VARCHAR(160),
+    record_json JSONB NOT NULL,
+    CONSTRAINT pk_github_actions_operations PRIMARY KEY (operation_id),
+    CONSTRAINT uq_github_actions_operations_command_id UNIQUE (command_id),
+    CONSTRAINT uq_github_actions_operations_active_target UNIQUE (active_target),
+    CONSTRAINT ck_github_actions_operations_record CHECK (jsonb_typeof(record_json) = 'object' AND octet_length(record_json::text) <= 8192 AND (record_json ->> 'operation_id') IS NOT DISTINCT FROM operation_id AND (record_json ->> 'project_id') IS NOT DISTINCT FROM project_id),
+    CONSTRAINT fk_github_actions_operations_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_github_actions_operations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE INDEX ix_github_actions_project ON cloudhelm.github_actions_operations (project_id);
+
 ALTER TABLE ONLY cloudhelm.agent_model_requests
     ADD CONSTRAINT fk_agent_model_requests_emergency_budget_id_emergency_budgets FOREIGN KEY (emergency_budget_id) REFERENCES cloudhelm.emergency_budgets (budget_id);

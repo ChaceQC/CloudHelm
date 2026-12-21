@@ -39,7 +39,8 @@ DOCKER_SOCKET = "unix:///var/run/docker.sock"
 
 
 def _clean_env(cfg: StackConfig, extras: dict[str, str] | None = None) -> dict[str, str]:
-    excluded = ("DBOS_", "CLOUDHELM_") if cfg.instance_name == "demo-full" else ("DBOS_",)
+    excluded = ("DBOS_", "CLOUDHELM_") if cfg.instance_name == "demo-full" else (
+        "DBOS_", "CLOUDHELM_GHCR_", "CLOUDHELM_ACTIONS_")
     env = {k: v for k, v in os.environ.items() if not k.startswith(excluded)}
     env["PYTHONPATH"] = str(ROOT)
     env["CLOUDHELM_STATE_ROOT"] = str(cfg.state_dir)
@@ -230,6 +231,8 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
 
 def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_state: dict[str, Any]) -> dict[str, Any]:
     tls_info = ensure_remote_tls(cfg) if cfg.profile == "L3" else None
+    # API 审批、Worker 排队前复核、远端通道发放许可都需要同一批准编号。
+    ghcr = {key: value for key, value in cfg.integration_env.items() if key == "CLOUDHELM_GHCR_APPROVAL_ID"}
     common_runtime_env = {
         **cfg.operations_env,
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": str(paths["model_secret_key"]),
@@ -243,6 +246,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     worker_offset = worker_log.stat().st_size if worker_log.is_file() else 0
     worker_env = _clean_env(cfg, {
         **common_runtime_env,
+        **ghcr,
         "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
     })
     worker_pid, _ = _spawn_daemon(
@@ -257,6 +261,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     # 4. Hub API
     api_env = _clean_env(cfg, {
         **common_runtime_env,
+        **cfg.integration_env,
         "CLOUDHELM_API_DATABASE_URL_FILE": str(paths["api_url"]),
     })
     if tls_info:
@@ -309,6 +314,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     # 6. L3 Remote HTTPS channel
     if tls_info:
         remote_env = _clean_env(cfg, {
+            **ghcr,
             "CLOUDHELM_NOTES_PROBE_BINDING_ID": cfg.operations_env.get("CLOUDHELM_NOTES_PROBE_BINDING_ID", ""),
             "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
             "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),

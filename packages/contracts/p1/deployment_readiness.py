@@ -13,7 +13,7 @@ class DeploymentCheck(Contract):
     kind: Literal["https", "archive", "resources", "configuration", "callback", "plan"]
     code: Identifier
     passed: StrictBool
-    detail: str = Field(min_length=1, max_length=320)
+    detail: str = Field(min_length=1, max_length=640)
     role: BuildArtifactRole | None = None
 
 

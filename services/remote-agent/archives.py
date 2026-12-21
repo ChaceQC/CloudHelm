@@ -11,11 +11,14 @@ import time
 import zlib
 from contextlib import ExitStack, contextmanager
 
-from modules.artifacts.content_files import _absolute_parts, file_shape
+from pydantic import TypeAdapter, ValidationError
+
+from modules.artifacts.content_files import _absolute_parts, file_shape, new_file
 from modules.artifacts.errors import ArtifactContentError
+from modules.delivery.ghcr import GhcrCredential, GhcrError, download_ghcr_image
 from packages.contracts.p1.build_artifacts import OCI_LAYER_GZIP
 from . import archive_receipts, deadline
-from .channel import RemoteChannelError
+from .channel import RemoteChannelError, read_private
 from .ledger import RemoteError
 
 
@@ -69,6 +72,54 @@ def _try_reuse_local_image(docker, expected, tag, layers):
 def _publish_archive(directory_fd, name):
     os.replace(name + ".part", name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
     os.fsync(directory_fd)
+
+
+def _remove_stale_part(directory_fd, part):
+    try:
+        info = os.lstat(part, dir_fd=directory_fd)
+    except FileNotFoundError:
+        return
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise RemoteError("remote_archive_file_not_private")
+    os.unlink(part, dir_fd=directory_fd)
+
+
+def _download_ghcr(image, directory_fd, budget):
+    try:
+        path = os.environ["CLOUDHELM_GHCR_PULL_CREDENTIAL_FILE"]
+        credential = TypeAdapter(GhcrCredential).validate_json(read_private(path))
+    except (KeyError, OSError, RemoteError, ValidationError):
+        raise RemoteError("remote_ghcr_access_denied") from None
+
+    name = image.artifact.storage_id + ".tar"
+    part = name + ".part"
+    _remove_stale_part(directory_fd, part)
+    created = False
+    try:
+        with new_file(directory_fd, part) as output:
+            created = True
+            content = download_ghcr_image(image, credential, output)
+            layers = archive_receipts.image_layers(output, content)
+            sizes = _measure_layers(output, content.layers, layers, budget)
+    except BaseException as error:
+        if created:
+            try:
+                os.unlink(part, dir_fd=directory_fd)
+            except FileNotFoundError:
+                pass
+        if isinstance(error, GhcrError):
+            if error.code in {"ghcr_credential_mismatch", "ghcr_access_denied", "ghcr_location_rejected"}:
+                raise RemoteError("remote_ghcr_access_denied") from None
+            if error.code == "ghcr_transfer_unknown":
+                raise RemoteChannelError("remote_archive_transfer_unknown") from None
+            if error.code in {"ghcr_rate_limited", "ghcr_manifest_missing", "ghcr_token_unavailable",
+                              "ghcr_manifest_unavailable", "ghcr_blob_unavailable"}:
+                raise RemoteChannelError("remote_artifact_store_unavailable") from None
+            raise RemoteError("remote_archive_content_mismatch") from None
+        raise
+    _publish_archive(directory_fd, name)
+    return content.layers, layers, sizes
 
 
 def _download_with_resume(channel, operation, artifact, directory_fd, *, check_resources, work_deadline, budget):
@@ -190,8 +241,12 @@ def _measure_layers(stream, descriptors, layers, budget):
     return sizes
 
 
-def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *, node_root, node_only,
+def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *, node_root, node_only, ghcr_image,
                      check_resources, work_deadline, budget):
+    if ghcr_image and artifact.role == ghcr_image.role:
+        if check_resources()["available_bytes"] < artifact.archive_bytes:
+            raise RemoteError("remote_archive_space_insufficient")
+        return _download_ghcr(ghcr_image, directory_fd, budget), False
     name = artifact.storage_id + ".tar"
     try:
         with archive_receipts.private_file(directory_fd, name, artifact.archive_bytes) as stream:
@@ -218,6 +273,10 @@ def _prepare_archive(channel, operation, artifact, directory_fd, previous_fd, *,
 def prepare(channel, docker, deployment, directory, *, check_resources, work_deadline, previous_completion=None,
             node_root=None):
     artifacts = deployment.manifest.artifacts
+    approval = getattr(deployment.plan, "ghcr_approval", None)
+    if approval:
+        # 先验证获批的镜像，再处理其他角色，避免拒绝拉取时已修改本机镜像标签。
+        artifacts = sorted(artifacts, key=lambda item: item.role != approval.image.role)
     budget = deployment.plan.configuration.resources.disk_bytes
     local_tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
     manifest_identity = deployment.plan.docker_identity_kind == "oci_manifest"
@@ -239,7 +298,7 @@ def prepare(channel, docker, deployment, directory, *, check_resources, work_dea
             (descriptors, layers, sizes), existing = _prepare_archive(
                 channel, operation, artifact, directory_fd, previous_fd if matches_previous else None,
                 node_root=node_root, node_only=getattr(deployment.manifest, "node_runner_id", None) is not None,
-                check_resources=check_resources,
+                check_resources=check_resources, ghcr_image=approval.image if approval else None,
                 work_deadline=work_deadline, budget=budget - sum(unpacked))
             expected = artifact.manifest_digest if manifest_identity else artifact.config_digest
             tag = local_tags[artifact.role]

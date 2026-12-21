@@ -12,6 +12,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import latest_observation
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.tables import project_policies, users
+from modules.integration.actions_tables import github_actions_operations
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
@@ -70,6 +71,7 @@ def task_inventory(connection, installation_id, *, handback=None):
     cmd, event, flow, merge = commands.c, event_log.c, workflow_bindings.c, merge_queue.c
     user, policy, model = users.c, project_policies.c, model_config_commands.c
     target, pool, runner = delivery_targets.c, resource_pools.c, resource_runners.c
+    actions = github_actions_operations.c
     scopes = {
         # 离线管理员可停用账号或登记节点，这些变化不会出现在任务事件里。
         "users": select(user.user_id, user.status, user.revision).order_by(user.user_id),
@@ -86,6 +88,8 @@ def task_inventory(connection, installation_id, *, handback=None):
         "workflows": select(flow.workflow_id, flow.command_id, flow.business_id, flow.request_digest)
             .order_by(flow.workflow_id),
         "merges": select(merge.entry_id, merge.task_id, merge.state, merge.record_json).order_by(merge.entry_id),
+        "github_actions": select(actions.operation_id, actions.active_target, actions.record_json)
+            .order_by(actions.operation_id),
     }
     if handback:
         # 原库停写后，只有本轮重新交还的命令与事件不在原清单内。其他行仍逐组比对。

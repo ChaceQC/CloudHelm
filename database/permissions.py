@@ -67,6 +67,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
         )
         if role == "api":
             connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (active_target, record_json) ON cloudhelm.github_actions_operations TO {name}"
+            )
+            connection.exec_driver_sql(
                 f"GRANT INSERT ON cloudhelm.probe_policies, cloudhelm.probe_trials, cloudhelm.notification_policies TO {name}"
             )
             connection.exec_driver_sql(

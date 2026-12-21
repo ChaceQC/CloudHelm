@@ -4,7 +4,19 @@
 
 持续运维从「交付对象 → 环境」配置机内、机外探测和故障通知。在「业务事件 → 项目故障」认领故障、确认收到、查看诊断与日志，按需申请重启或从线上版本创建修复任务，并跟踪排队、预算和业务恢复进度。关闭窗口后由 Hub Worker 继续处理通知。「连接与会话」单列控制面独立监测是否已登记。权限、时限和复跑步骤见[持续运维手册](p5-operations.md)。
 
-客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r21` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+客户端源码在 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r22` 版本的 Hub（连接时自动核对接口版本），同步协议为 `p1-sync-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 worker 故障与控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，Agent 参数和权限见 [Runtime 说明](p2-runtime.md#task-页面与-http-入口)。
+
+## 关联和触发 GitHub Actions
+
+在「研发协作 → GitHub Actions」查看项目已批准的仓库、工作流 ID 和完整提交 SHA。首次使用请先按[集成说明](p5-actions.md)配置 Hub。页面显示“缺少依据”时，先核对源码导入记录和批准的提交。点击「刷新概览」只读取 Hub 保存的目标和最近 50 条操作，未决触发排在前面。
+
+1. **关联已有运行**。在「GitHub run ID」填写 GitHub 运行详情页 URL 中 `/actions/runs/` 后面的数字，点「只读关联」。这一步只向 GitHub 查询已有运行，Hub 会保存关联记录。查看、关联和刷新需要 `resource.read`。
+2. **触发工作流**。先确认 Hub 已开启触发。项目负责人可直接操作。其他成员需要在「成员权限」的「部署批准人」角色下单独勾选「触发 GitHub Actions 工作流」（`actions.dispatch`），推荐动作默认不含此项。点「触发工作流」，再次核对仓库、工作流 ID 和提交后点「确认触发」。
+3. **核对运行**。从左侧选择原操作，或按 `Ctrl+K` 粘贴 `actions-` 开头的操作编号。点「刷新原操作」让 Hub 查询 GitHub。业务事件和请求记录也能跳回该操作。页面分别显示关联结果、运行进度和运行结论，例如“已关联、已结束、失败”。外部运行成功后仍需完成平台验收和审批。
+
+丢失响应时先刷新概览，按原操作查看进度。出现“需人工核对”时，在 GitHub 按运行名称中的关联编号、提交和 run ID 查证。不要重复触发。同一仓库和工作流最多有一条未决触发，Hub 当前触发最多等待 32 秒，恢复查询最多等待 22 秒。各次操作记录会列出对应的 API 版本和等待上限。
+
+若窗口顶部仍有待确认命令，点「按原请求核对 / 重试」，核对原项目和触发目标后点「按原请求继续」。Desktop 沿用原请求体和幂等键。Hub 已登记该命令时只读取记录，原请求从未送达时会发起首次触发。
 
 ## 给同一任务分工
 
@@ -116,4 +128,6 @@ Hub、PostgreSQL 和 worker 跑在 WSL `Ubuntu-24.04`，先按 [Hub 说明](p1-h
 
 ## 定向检查
 
-Windows 跑 `npm.cmd run build`、Rust 编译及 Tauri 构建；根目录运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 核对生成的 Agent TypeScript 类型和 OpenAPI 一致。WSL 跑 `uv run --locked --offline --no-sync python -m scripts.p1.check_sync` 用临时 PostgreSQL（端口 `55436`）验同步快照、分发和 SSE，跑完自动清理。结果记在 [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md)。
+在 Windows 的仓库根目录运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`，核对生成的 Agent 和 GitHub Actions 项目概览类型与 OpenAPI 一致。在 `apps/desktop` 运行 `npm.cmd run build`，在 `src-tauri` 运行 `cargo test --locked --offline github_actions` 检查 Actions 路由和命令编号，运行 `cargo build --locked --offline --features custom-protocol` 将刚构建的前端打入调试版程序。
+
+在 WSL 运行 `uv run --locked --offline --no-sync python -m scripts.p1.check_sync`，用临时 PostgreSQL（端口 `55436`）验证同步快照、分发和 SSE，跑完自动清理。结果记在 [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md)。

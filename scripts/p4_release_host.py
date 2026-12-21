@@ -111,6 +111,13 @@ def seed_images(endpoint):
         assert observed.stdout.strip() == ref.partition("@")[2], "seed_image_missing"
 
 
+def hub_size_bytes(db):
+    import psycopg
+
+    with psycopg.connect(dbname=db.database, user="cloudhelm_migrator") as connection:
+        return connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+
+
 def check(connection, directory, account, integrate):
     os.setpgrp()
     os.initgroups(account.pw_name, account.pw_gid)
@@ -127,6 +134,10 @@ def check(connection, directory, account, integrate):
         with _postgres(directory / "hub"):
             db = ReleaseDatabase(directory, "hub")
             db.initialize()
+            measure = os.environ.get("P5_OPERATIONS") == "1" or os.environ.get("P5_REPAIRS") == "1"
+            if measure:
+                initial_bytes = hub_size_bytes(db)
+                print("Hub 数据库初始化后（字节）", initial_bytes, flush=True)
             connection.send(db)
             engineering = connection.recv()
             if engineering == "host_stopped":
@@ -137,6 +148,9 @@ def check(connection, directory, account, integrate):
             finally:
                 connection.send("finished")
                 assert connection.recv() == "host_stopped"
+            if measure:
+                final_bytes = hub_size_bytes(db)
+                print("Hub 数据库演练结束（字节）", final_bytes, "增长", final_bytes - initial_bytes, flush=True)
             if integrate:
                 saved = capture(db, *result)
                 offsite = ExitStack()
@@ -326,6 +340,9 @@ def main():
     parser.add_argument("--desktop", action="store_true", help="联调后等待原生窗口审批恢复")
     args = parser.parse_args()
     repairs = os.environ.get("P5_REPAIRS") == "1"
+    if os.environ.get("P5_DESKTOP") == "1" and not (repairs or all(
+            os.environ.get(key) == "1" for key in ("P5_OPERATIONS", "P5_EXTERNAL", "P5_INCIDENTS"))):
+        parser.error("P5_DESKTOP 需同时启用 P5_OPERATIONS、P5_EXTERNAL 和 P5_INCIDENTS，或单独启用 P5_REPAIRS。")
     if repairs and any(os.environ.get(key) == "1" for key in ("P5_OPERATIONS", "P5_EXTERNAL", "P5_INCIDENTS")):
         parser.error("P5_REPAIRS 需单独运行，请关闭首场演练的 P5_OPERATIONS、P5_EXTERNAL 和 P5_INCIDENTS。")
     if (repairs or os.environ.get("P5_OPERATIONS") == "1") and (

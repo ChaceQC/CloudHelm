@@ -19,6 +19,7 @@ TABLE_MODULES = (
     "modules.agent_runtime.billing_tables", "modules.agent_runtime.operation_tables",
     "modules.agent_runtime.model_config_tables",
     "modules.integration.tables",
+    "modules.integration.actions_tables",
     "modules.workspaces.handoff_tables",
     "modules.integration.merge_tables",
     "modules.integration.human_test_tables",

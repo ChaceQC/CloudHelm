@@ -15,6 +15,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { CreateTaskModal } from "./CreateTaskModal";
 import { EventsPanel } from "./EventsPanel";
+import { GitHubActionsPanel } from "./GitHubActionsPanel";
 import type { AppNavigation, AppPage, MergeQueueJumpTarget, OperationJumpTarget, TaskTab, VerificationJumpTarget } from "./lib/navigation";
 import { MergeQueuePanel } from "./MergeQueuePanel";
 import { ModelConfigPanel } from "./ModelConfigPanel";
@@ -56,6 +57,7 @@ export default function App() {
   const [taskTabIntent, setTaskTabIntent] = useState<{ tab: TaskTab; nonce: number } | null>(null);
   const [verificationIntent, setVerificationIntent] = useState<VerificationJumpTarget | null>(null);
   const [mergeJump, setMergeJump] = useState<MergeQueueJumpTarget | null>(null);
+  const [actionsJump, setActionsJump] = useState<{ id: string; nonce: number } | null>(null);
   const [planId, setPlanId] = useState("");
   const [objectId, setObjectId] = useState("");
   const [opJump, setOpJump] = useState<OperationJumpTarget | null>(null);
@@ -141,6 +143,7 @@ export default function App() {
   useEffect(() => {
     setTaskId(""); setPlanId(""); setObjectId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null); setReceiptOpen(false); setToastOpen(false);
     lastReceiptKey.current = "";
+    setActionsJump(null);
   }, [scopeKey]);
 
   useEffect(() => {
@@ -191,6 +194,7 @@ export default function App() {
       setPage("merge_queue");
       setMergeJump({ entryId, taskId: targetTaskId, nonce: ++jumpNonce.current });
     },
+    openActions: id => { setPage("github_actions"); setActionsJump({ id, nonce: ++jumpNonce.current }); },
     openPlan: id => { setPage("plans"); setPlanId(id); setPlanFilter("all"); setPlanSearch(""); },
     openObject: id => { setPage("delivery"); setObjectId(id); setObjFilter("all"); setObjSearch(""); },
     openOperation: target => { setPage("operations"); setOpJump({ ...target, nonce: ++jumpNonce.current }); },
@@ -276,6 +280,8 @@ export default function App() {
             </div>
           ) : page === "merge_queue" ? (
             <MergeQueuePanel key={scopeKey} hub={hub} jumpTarget={mergeJump} nav={nav} />
+          ) : page === "github_actions" ? (
+            <GitHubActionsPanel key={scopeKey} hub={hub} project={snapshot.project} jump={actionsJump} />
           ) : page === "plans" ? (
             <div className="ch-split">
               <PlanListPane

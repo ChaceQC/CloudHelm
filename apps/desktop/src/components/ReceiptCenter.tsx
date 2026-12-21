@@ -68,6 +68,7 @@ export function ReceiptCenter({
 
   const { receipt, route, recordedAt } = currentEntry;
   const fields = extractFields(receipt);
+  const actions = route.includes("/github-actions/");
 
   return (
     <div
@@ -145,15 +146,15 @@ export function ReceiptCenter({
                 ),
               }] : []),
               ...(fields.runId ? [{
-                label: "Run ID",
+                label: actions ? "GitHub run ID" : "Run ID",
                 value: (
                   <IdChip
                     value={fields.runId}
-                    onClick={fields.taskId ? () => {
+                    onClick={!actions && fields.taskId ? () => {
                       nav.openTask(fields.taskId!, "agent");
                       onOpenChange(false);
                     } : undefined}
-                    jumpTitle="跳转到 Agent 推进查看该 Run"
+                    jumpTitle={!actions && fields.taskId ? "跳转到 Agent 推进查看该 Run" : undefined}
                   />
                 ),
               }] : []),
@@ -163,13 +164,14 @@ export function ReceiptCenter({
                   <IdChip
                     value={fields.operationId}
                     onClick={() => {
-                      nav.openOperation(buildOperationJump(fields.operationId!, {
+                      if (actions) nav.openActions(fields.operationId!);
+                      else nav.openOperation(buildOperationJump(fields.operationId!, {
                         taskId: fields.taskId ?? undefined,
                         fallback: route.includes("deployment-plans") ? "deployment" : undefined,
                       }));
                       onOpenChange(false);
                     }}
-                    jumpTitle="前往操作状态查询核对该操作"
+                    jumpTitle={actions ? "前往 GitHub Actions 核对该操作" : "前往操作状态查询核对该操作"}
                   />
                 ),
               }] : []),
@@ -296,6 +298,7 @@ export function ReceiptToast({
   if (!open || !receipt) return null;
 
   const fields = extractFields(receipt);
+  const actions = route?.includes("/github-actions/");
   const tone = fields.rejected ? "rejected" : receipt.status === 202 ? "accepted" : "success";
   const explained = fields.code ? explainCode(fields.code) : null;
   const title = fields.rejected
@@ -305,13 +308,16 @@ export function ReceiptToast({
       : "操作已提交";
   const desc = fields.rejected
     ? (explained?.hint ?? "请展开回执详情查看具体原因与阻塞对象。")
+    : actions ? "请在 GitHub Actions 中分别核对关联结果、运行进度和结论。"
     : fields.runId
       ? "可在「Agent 推进」中查看本轮实时进展。"
       : fields.operationId
         ? "可在「操作状态查询」按原操作 ID 核对执行结果。"
         : "状态已同步更新，可随时在底部查看完整回执。";
 
-  const jumpAction = fields.entryId
+  const jumpAction = actions && fields.operationId
+    ? { label: "查看 GitHub Actions", run: () => nav.openActions(fields.operationId!) }
+    : fields.entryId
     ? { label: "查看合并队列", run: () => nav.openMergeQueue(fields.entryId!, fields.taskId ?? undefined) }
     : fields.reportId && fields.taskId
       ? { label: "查看验收报告", run: () => nav.openVerification(fields.taskId!, fields.reportId!) }

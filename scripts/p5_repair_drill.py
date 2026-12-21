@@ -14,6 +14,7 @@ from scripts.p4_node_hub import installation, wait_deployment, wait_observation
 from scripts.p4_node_ssh import tunnel
 from scripts.p4_release import accept_items, complete_task, release, review, verify
 from scripts.p5_budget_drill import exercise_budget
+from scripts.p5_desktop import wait_for_desktop
 from scripts.p5_incident_drill import post, session, wait_until
 from scripts.p5_repair_inputs import prepare_repair
 from scripts.p5_restart_drill import exercise_restart, get
@@ -199,6 +200,7 @@ def recover_search(client, url, fixed, operation):
     assert progress["deployed_at"] and progress["backmerge_state"] == "draft"
     print("故障", item["incident_id"], "业务恢复", item["resolved_at"], "受托关闭", item["closed_at"],
           closed["command_id"], "上线与回合并进度", progress, flush=True)
+    return item["incident_id"]
 
 
 def exercise_repairs(root, address, tasks, main_inputs, delivery, deployed, tools, archives):
@@ -213,10 +215,11 @@ def exercise_repairs(root, address, tasks, main_inputs, delivery, deployed, tool
             ids = seed(node)
             print("已部署搜索版本 A", datetime.now(UTC), binding.binding_id, deployed.release_id, deployed.source_commit,
                   operation, "便签", ids, flush=True)
+            incident_ids = []
             if os.environ.get("P5_SKIP_RESTART") == "1":
                 print("本轮只复跑搜索修复，未执行后端重启", flush=True)
             else:
-                exercise_restart(task, node, binding, ids[0])
+                incident_ids.append(exercise_restart(task, node, binding, ids[0]))
 
             agents = TaskAgentApplication(task.pools.normal, task.pools.control, task.client,
                                           engineering_registration=task.eng.registry.registration)
@@ -228,4 +231,5 @@ def exercise_repairs(root, address, tasks, main_inputs, delivery, deployed, tool
                 operation = deploy_search(delivery, actor, binding, config, fixed)
                 check(node, ids)
                 print("线上搜索修复已核对", datetime.now(UTC), fixed.release_id, fixed.source_commit, operation, flush=True)
-                recover_search(client, url, fixed, operation)
+                incident_ids.append(recover_search(client, url, fixed, operation))
+            wait_for_desktop(task, binding, incident_ids)

@@ -309,7 +309,9 @@ class RemoteApplication:
             deployment = package_plan(uow.connection, plan, approval)
             if deployment.manifest.node_runner_id is not None:
                 raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
-            if storage_id not in {item.storage_id for item in deployment.manifest.artifacts}:
+            ghcr = deployment.plan.ghcr_approval
+            if storage_id not in {item.storage_id for item in deployment.manifest.artifacts
+                    if ghcr is None or item.role != ghcr.image.role}:
                 raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
             project_id, binding_id = context.project_id, plan.value.binding.binding_id
         if self.artifact_store is None:
@@ -358,8 +360,11 @@ def validate_result(plan, result, grant):
                 or any(service.state != "running" for service in result.state.services.values())):
             raise TaskBoundaryError("remote_health_window_incomplete")
         inputs = plan.value.step_inputs["service_update"]
+        ghcr = plan.value.ghcr_approval
         for role, service in result.state.services.items():
             if (service.loaded_image_id != inputs["expected_loaded_image_ids"][role]
                     or service.config_digest != inputs["expected_config_digests"][role]
+                    or (ghcr is not None and role == ghcr.image.role
+                        and service.manifest_digest != ghcr.image.artifact.manifest_digest)
                     or service.docker_identity_kind != plan.value.docker_identity_kind):
                 raise TaskBoundaryError("remote_service_identity_mismatch")

@@ -12,6 +12,10 @@ from pathlib import Path
 from .ledger import RemoteError
 
 
+GHCR_REJECTIONS = {"remote_ghcr_access_denied", "remote_archive_content_mismatch",
+                   "remote_loaded_image_identity_mismatch"}
+
+
 def parent_death_signal(parent_pid):
     """Kill this process if its supervising parent disappears, including a fork race."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -82,8 +86,11 @@ def run(end, request):
             if message.get("ok") is True:
                 return message["value"]
             code = message.get("code")
-            if message.get("ok") is False and isinstance(code, str) and code in CHANNEL_ERROR_ACTIONS:
-                raise RemoteChannelError(code)
+            if message.get("ok") is False and isinstance(code, str):
+                if code in CHANNEL_ERROR_ACTIONS:
+                    raise RemoteChannelError(code)
+                if code in GHCR_REJECTIONS:
+                    raise RemoteError(code)
         raise ValueError("invalid result")
     except (KeyError, UnicodeError, ValueError):
         raise RemoteError("remote_archive_supervisor_unresolved") from None

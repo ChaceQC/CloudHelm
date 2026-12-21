@@ -23,7 +23,7 @@ npm.cmd run desktop:build -- --debug
 
 ## 协议与连接机制
 
-- 当前客户端对接 `p1-hub-api-r21` 版本的 Hub API。
+- 当前客户端对接 `p1-hub-api-r22` 版本的 Hub API。
 - 打开任务页时，Agent 面板先加载摘要信息；展开单轮 Run 后再读取详情，并订阅实时输出流（`p2-agent-stream-r1`）；工作区差异按工作项单独查询。
 - 写请求的响应由原生层落盘保存后再展示给界面；网络断线后可[按原操作 ID 查询结果或重发](../../docs/development/p1-desktop.md#未确认命令)。
 

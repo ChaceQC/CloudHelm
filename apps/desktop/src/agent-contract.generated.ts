@@ -4,6 +4,8 @@ export type AgentSummary = TaskAgentSummary;
 
 export type AgentRunDetail = TaskAgentRunDetail;
 
+export type ProjectActions = ActionsOverview;
+
 type TaskAgentSummary = {
   "task_id": string;
   "project_id": string;
@@ -48,6 +50,13 @@ type TaskAgentRunDetail = {
   "verification_report_id": string | null;
   "handoff"?: TaskAgentHandoffSummary | null;
   "truncated": boolean;
+};
+
+type ActionsOverview = {
+  "target": ActionsTarget | null;
+  "reason": "ready" | "not_configured" | "invalid_configuration" | "source_mismatch";
+  "can_dispatch": boolean;
+  "operations": Array<ActionsOperation>;
 };
 
 type TaskAgentWorkItemSummary = {
@@ -173,6 +182,29 @@ type TaskAgentHandoffSummary = {
   "uncovered"?: Array<string>;
 };
 
+type ActionsTarget = {
+  "repository": string;
+  "workflow_id": number;
+  "commit": string;
+};
+
+type ActionsOperation = {
+  "operation_id": string;
+  "project_id": string;
+  "action": "link" | "dispatch";
+  "target": ActionsTarget;
+  "correlation_id": string | null;
+  "run_id": number | null;
+  "result"?: ActionsResult | null;
+  "created_at": string;
+  "updated_at": string;
+  "revision"?: number;
+  "api_version"?: string;
+  "dispatch_limit"?: number;
+  "dispatch_timeout_seconds"?: number;
+  "lookup_timeout_seconds"?: number;
+};
+
 type WorkItemCapabilities = {
   "task_id": string;
   "work_item_id": string;
@@ -231,6 +263,14 @@ type TaskAgentHandoffFinding = {
   "line": number;
   "title": string;
   "reason": string;
+};
+
+type ActionsResult = {
+  "state": "matched" | "unverified" | "rejected" | "manual_review";
+  "reason": "matched" | "read_credential" | "dispatch_credential" | "tag_unavailable" | "tag_mismatch" | "dispatch_refused" | "lookup_failed" | "lookup_limit" | "multiple_runs" | "missing_run" | "run_unavailable" | "run_mismatch";
+  "run_id"?: number | null;
+  "status"?: "queued" | "in_progress" | "completed" | "waiting" | "requested" | "pending" | null;
+  "conclusion"?: "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "startup_failure" | null;
 };
 
 type WorkItemPrerequisite = {

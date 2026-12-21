@@ -52,7 +52,7 @@ def check(ledger):
     old = deployment("old", EnvironmentState(environment_revision=1))
     ledger.db.executemany("INSERT INTO steps VALUES ('old', ?, ?, 'original', 'succeeded', NULL)",
         [(step, DIGEST) for step in ("database_migrate", "service_update")])
-    live = {"demo-" + role: {"Image": DIGEST, "Config": {"Labels": containers.labels(old, 2)},
+    live = {"demo-" + role: {"Id": role, "Image": DIGEST, "Config": {"Labels": containers.labels(old, 2)},
         "HostConfig": {"RestartPolicy": {"Name": spec.restart}}, "State": {"Running": True},
         "NetworkSettings": {"Networks": {"demo-application": {}}}} for role in roles}
     volume = {"Name": "demo-database", "Labels": containers.labels(old, 2), "Mountpoint": "/fixture"}

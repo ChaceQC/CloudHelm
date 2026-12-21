@@ -44,11 +44,19 @@ def prepare_storage(docker, deployment, revision, authorize_network):
         raise RemoteError("remote_volume_ownership_conflict")
 
 
+def runtime_image(plan, role):
+    update = plan.step_inputs["service_update"]
+    approval = getattr(plan, "ghcr_approval", None)
+    if getattr(plan, "recovery_of", None) or (approval and approval.image.role == role):
+        return update["expected_loaded_image_ids"][role]
+    return update["local_tags"][role]
+
+
 def service_payload(resources, deployment, role, environment, revision):
     plan, namespace = deployment.plan, deployment.plan.binding.namespace
     spec = plan.normalized_spec.services[role]
     ports = port_bindings(spec)
-    payload = {"Image": plan.step_inputs["service_update"]["local_tags"][role],
+    payload = {"Image": runtime_image(plan, role),
         "Env": [key + "=" + value for key, value in environment.items()],
         "Labels": labels(deployment, revision), "ExposedPorts": {key: {} for key in ports},
         "HostConfig": {"NetworkMode": namespace + "-application", "CgroupParent": resources.parent,
@@ -69,10 +77,13 @@ def service_payload(resources, deployment, role, environment, revision):
 
 def create_service(docker, resources, deployment, role, environment, revision):
     payload = service_payload(resources, deployment, role, environment, revision)
-    if getattr(deployment.plan, "recovery_of", None):
-        payload["Image"] = deployment.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role]
     name = deployment.plan.binding.namespace + "-" + role
-    docker.api("POST", "/containers/create?name=" + name, payload)
+    created = docker.api("POST", "/containers/create?name=" + name, payload)
+    approval = getattr(deployment.plan, "ghcr_approval", None)
+    if approval and approval.image.role == role:
+        name = created["Id"]
+        if docker.inspect(name)["Image"] != payload["Image"]:
+            raise RemoteError("remote_loaded_image_identity_mismatch")
     docker.api("POST", "/containers/" + name + "/start")
 
 

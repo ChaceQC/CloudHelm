@@ -2,6 +2,23 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-21 P5-13～15 外部集成、独立 Runner 交接、原生窗口联验与阶段总结
+
+- **已完成**　软件升至 `0.34.0`，Hub 接口 `p1-hub-api-r22`，Remote 接口与 DBOS 应用均为 `0.10.0`，沿用 `0001_hub_baseline`（91 张表）从空库安装。接通 GHCR 节点按摘要拉取与双模式容器核对、GitHub Actions 关联/触发/恢复盘点及 Desktop 面板、双机独立 Runner 断线核对与跨机重建工作区、P5 原生窗口联验及阶段报告。同步更新[支持矩阵](docs/acceptance/support-matrix.md)、[P5 执行计划](docs/implementation/p5-operations-plan.md)和[项目计划第 154 版](PROJECT_PLAN.md#p5-持续运维)。
+- **问题修复**　同步修复审查与实测发现的 5 处问题：
+  - GHCR 下载异常和进程强杀后残留 `.part` 临时文件未清理的问题；
+  - GitHub Actions 单次触发重复写审计及角色权限复用问题；
+  - `SyncSnapshot.available_actions` 上限从 20 提高到 32，解决同时兼任项目负责人与 `developer`（共 21 项权限）拉取快照报 HTTP 500；
+  - Actions 弹窗在断网或失权时防卡死，以及提交时的界面防闪现处理；
+  - SSH 子进程设置 `stdin=DEVNULL` 防止无输入挂起，并补齐 `check_sync` 的预览测试运行时。
+- **GHCR 验证**　私有测试仓库 `ChaceQC/cloudhelm-p5-lab-20261221` 实网运行 `50736019272` 与 `50747251827` 均通过推送和只读拉取核对。WSL Ubuntu 24.04 运行 `scripts.p5_ghcr_check`、`scripts.p5_ghcr_node_check`、`scripts.p4_archive_check` 全部通过。真实 Docker 检查 `scripts.p5_ghcr_docker_check` 在 WSL `29.1.3`（`oci_manifest`）和独立 Debian 13 `26.1.5+dfsg1`（`oci_config`）双端通过，详见[外部集成验收](docs/acceptance/p5/integrations.md)。
+- **GitHub Actions 验证**　独立 Debian 13 节点直连实网完成 P5-14a 只读关联（`50736019272` 匹配、`50735694252` 与 `50731201607` 拒绝）和 P5-14b 触发反查（`actions-62c0d8c410ca47a38373d406790c52dc` 查回 `50747251827` 成功）。WSL 运行 `scripts.p5_actions_check` 与 `scripts.p5_actions_hub_check` 均通过。Windows 原生窗口 `0.34.0`（Edge WebView2 `159.0.4402.72`）走通关联、断网模拟、反查刷新和退登联调，见[外部集成验收](docs/acceptance/p5/integrations.md)。
+- **独立 Runner 验证**　Debian 13 与 WSL 双机运行 `scripts.p5_runner_trial` 退出 `0`，核对拒绝超限申请、强杀控制器后查回原容器与序号 `3`、停止回收及跨机按锁定提交重建工作区并拒绝旧写入版本，详见[双机 Runner 演练](docs/acceptance/p5/runner.md)。
+- **原生窗口与数据库增长**　在真实空库 PostgreSQL 16.13、`0.34.0` Hub API、真实 HTTPS 接收端与 Windows 原生窗口走通第一场（认领、确认收到、恢复后关闭、核对 4 条真实通知）与第二场（停机预设诊断、容器日志与指标、窗口内申请并批准重启、搜索故障修复、排队与预算页签），详见[原生窗口记录](docs/acceptance/p5/desktop.md)。Hub 数据库由初始化 `12,909,591` 字节增至 `13,982,743` 字节（+`1,073,152` 字节），控制台错误、警告与本轮本地命令暂存表均为 `0`。另记录一次 `0.34.0` 跨机复跑第一场在 `unlink` 时因 SSH 标准输入阻塞超时中止，修复 `stdin=DEVNULL` 后已完成临时环境清理。
+- **基础回归**　WSL 运行 `uv lock --check --offline`、`scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（Hub 155 路径 / 174 操作 / 360 模型、Remote 15、Runner 13）、`scripts.p1.check_workspace_git`（22 项）、`scripts.p1.check_artifact_content`、`scripts.p1.check_database`（91 表）与 `scripts.p1.check_sync` 全部通过。Windows 运行 `node scripts/generate-agent-contract.mjs --check`、`npm.cmd run build`、`cargo test --locked --offline`（9 项）与 `cargo build --locked --offline --features custom-protocol` 全部通过。
+- **涉及文件**　`modules/delivery/`、`modules/integration/`、`modules/identity/policy.py`、`modules/workflow/`、`database/`、`packages/contracts/`、`services/hub-api/`、`services/remote-agent/`、`apps/desktop/`、`scripts/p5_*.py`、`scripts/p4_*.py`、`scripts/p1/check_sync.py`、相关开发手册、四份 P5 验收记录、[支持矩阵](docs/acceptance/support-matrix.md)及计划。
+- **进行中、风险与下一步**　P5-01～15 阶段开发与受托验收无剩余阻塞。本阶段审批与窗口步骤由代理受托执行，独立人工验收、生产通知渠道、真实模型扣费、节点直连真实 GHCR 部署完整便签应用、`runner/v1` 断网、双端安装包、24 小时容量测试及最终研究报告均未执行，留待 P6，详见[P5 阶段报告](docs/acceptance/p5/README.md)。下一步待项目所有者确认后转入 P6。
+
 ## 2026-12-21 P5-13a 核对 GHCR 返回的上传路径
 
 - **已完成**　独立私有仓库用分开的发布和核对作业测试 20,480 字节合成 OCI 归档。第一次发布在创建会话后报 `ghcr_location_rejected`。第二次只记录地址格式，确认 GHCR 返回同仓库的 `blobs/upload/`。已更新 [Registry 客户端](modules/delivery/ghcr_registry.py)、[离线检查](scripts/p5_ghcr_check.py)和[使用说明](docs/development/p5-ghcr.md)。

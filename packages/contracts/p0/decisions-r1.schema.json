@@ -146,7 +146,8 @@
             "emergency.handover",
             "incident.respond",
             "incident.request",
-            "incident.approve"
+            "incident.approve",
+            "actions.dispatch"
           ],
           "title": "Action",
           "type": "string"
@@ -356,7 +357,8 @@
             "emergency.handover",
             "incident.respond",
             "incident.request",
-            "incident.approve"
+            "incident.approve",
+            "actions.dispatch"
           ],
           "title": "Action",
           "type": "string"

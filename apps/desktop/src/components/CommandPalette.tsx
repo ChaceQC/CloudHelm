@@ -18,6 +18,7 @@ interface PaletteItem {
 const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
   { page: "tasks", title: "任务工作台", subtitle: "概览、阻塞、Agent 推进、验证报告与人工测试" },
   { page: "merge_queue", title: "合并队列", subtitle: "项目 FIFO 集成尝试、人工审查与合入推进" },
+  { page: "github_actions", title: "GitHub Actions", subtitle: "只读关联已有运行、触发已批准的工作流、刷新原操作" },
   { page: "models", title: "模型配置", subtitle: "管理全局与项目级自定义 URL、密钥、协议、模型与价格" },
   { page: "plans", title: "部署批准", subtitle: "创建、审阅并批准部署计划" },
   { page: "delivery", title: "交付对象", subtitle: "创建与查看 Release、配置修订与环境观察" },
@@ -60,7 +61,12 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const list: PaletteItem[] = [];
 
-    if (q.length >= 6) {
+    if (q.startsWith("actions-")) {
+      list.push({
+        id: "actions-lookup", group: "直达查询", title: `查看 GitHub Actions 操作 · ${shortenId(query.trim())}`,
+        run: () => { nav.openActions(query.trim()); onClose(); },
+      });
+    } else if (q.length >= 6 && !"github actions".includes(q)) {
       const trimmed = query.trim();
       const guessedKind = inferOperationKind(trimmed);
       list.push({

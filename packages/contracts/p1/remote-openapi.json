@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.9.0"
+    "version": "0.10.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -2303,6 +2303,16 @@
             "minProperties": 1,
             "title": "Step Inputs"
           },
+          "ghcr_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GhcrUploadApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "start_before": {
             "type": "string",
             "format": "date-time",
@@ -2894,6 +2904,77 @@
           "message"
         ],
         "title": "EvidenceLine"
+      },
+      "GhcrImage": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "repository": {
+            "type": "string",
+            "maxLength": 240,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "title": "Repository"
+          },
+          "artifact": {
+            "$ref": "#/components/schemas/BuildArtifactRecord"
+          },
+          "pull_identity": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "title": "Pull Identity"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "maximum": 1073741824.0,
+            "minimum": 1024.0,
+            "title": "Max Bytes"
+          },
+          "archive_layout": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Archive Layout"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "repository",
+          "artifact",
+          "pull_identity",
+          "max_bytes",
+          "archive_layout"
+        ],
+        "title": "GhcrImage"
+      },
+      "GhcrUploadApproval": {
+        "properties": {
+          "image": {
+            "$ref": "#/components/schemas/GhcrImage"
+          },
+          "push_identity": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "title": "Push Identity"
+          },
+          "approved_for_upload": {
+            "type": "boolean",
+            "title": "Approved For Upload"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "image",
+          "push_identity",
+          "approved_for_upload"
+        ],
+        "title": "GhcrUploadApproval"
       },
       "HTTPValidationError": {
         "properties": {
@@ -4446,6 +4527,7 @@
                   "remote_archive_bound_exceeded",
                   "remote_archive_space_insufficient",
                   "remote_loaded_image_identity_mismatch",
+                  "remote_ghcr_access_denied",
                   "remote_database_secret_scope_invalid",
                   "remote_database_secret_rotation_requires_plan",
                   "remote_database_readiness_unresolved",

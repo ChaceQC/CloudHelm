@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from .deadline import parent_death_signal
+from .deadline import GHCR_REJECTIONS, parent_death_signal
 
 
 def main():
@@ -35,6 +35,10 @@ def main():
         result = {"ok": True, "value": facts}
     except RemoteChannelError as error:
         result = {"ok": False, "code": error.code}
+    except RemoteError as error:
+        if deployment.plan.ghcr_approval is None or str(error) not in GHCR_REJECTIONS:
+            raise
+        result = {"ok": False, "code": str(error)}
     finally:
         channel.close()
     output = json.dumps(result, separators=(",", ":")).encode("utf-8")

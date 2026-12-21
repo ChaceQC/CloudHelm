@@ -25,8 +25,12 @@ def ssh_args():
 
 
 def ssh(command, *, data=None, timeout=120):
-    result = subprocess.run([*ssh_args(), "--", os.environ["P4_SFTP_TARGET"], command],
-                            input=data, stdout=subprocess.PIPE, timeout=timeout)
+    options = {"stdout": subprocess.PIPE, "timeout": timeout}
+    if data is None:
+        options["stdin"] = subprocess.DEVNULL
+    else:
+        options["input"] = data
+    result = subprocess.run([*ssh_args(), "--", os.environ["P4_SFTP_TARGET"], command], **options)
     if result.returncode:
         # 仅演练脚本输出的类别和调用位置可以显示，配置、命令与通道正文不进入记录。
         if "scripts.p4_build_node " in command:

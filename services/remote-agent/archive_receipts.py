@@ -100,13 +100,18 @@ def verify_archive(stream, artifact):
             or content.manifest.digest != artifact.manifest_digest or content.config.digest != artifact.config_digest
             or content.image_id != artifact.image_id or artifact_content_ref(content) != artifact.content_ref):
         raise RemoteError("remote_archive_content_mismatch")
+    return content.layers, image_layers(stream, content)
+
+
+def image_layers(stream, content):
+    limits = ArtifactLimits()
     with tarfile.open(fileobj=stream, mode="r:") as archive:
-        with archive.extractfile("blobs/sha256/" + artifact.config_digest[7:]) as source:
+        with archive.extractfile("blobs/sha256/" + content.config.digest[7:]) as source:
             raw = source.read(limits.max_json_bytes + 1)
     if (len(raw) > limits.max_json_bytes
-            or "sha256:" + hashlib.sha256(raw).hexdigest() != artifact.config_digest):
+            or "sha256:" + hashlib.sha256(raw).hexdigest() != content.config.digest):
         raise RemoteError("remote_archive_content_mismatch")
-    return content.layers, json.loads(raw)["rootfs"]["diff_ids"]
+    return json.loads(raw)["rootfs"]["diff_ids"]
 
 
 def matches_image(docker, reference, expected, layers):

@@ -23,6 +23,7 @@ from database.uow import UnitOfWork
 from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap import _insert_session
 from scripts.p4_node_ssh import ssh
+from scripts.p5_desktop import wait_for_desktop
 
 
 @contextmanager
@@ -181,3 +182,4 @@ def exercise_incidents(root, task, node, binding, note_id, resources):
             print("故障通知", detail()["notifications"], flush=True)
     finally:
         ssh(f"if test -e {marker}; then unlink {marker}; fi")
+    wait_for_desktop(task, binding, [item["incident_id"]])

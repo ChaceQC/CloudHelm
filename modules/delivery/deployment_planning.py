@@ -1,5 +1,6 @@
-"""Construct complete finite archive plans from immutable inputs and fresh target facts."""
+"""用已验收的制品和最新节点状态生成部署计划。"""
 
+import os
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -13,6 +14,7 @@ from modules.delivery.release_recipe import delivery_digest, parameter_contract_
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from packages.contracts.p0.permit_contracts import PlanStep, STEP_LIMITS
 from packages.contracts.p1.delivery_records import DeploymentPlan
+from packages.contracts.p1.ghcr import GhcrUploadApproval
 from packages.contracts.p1.migration_chain import REFERENCE_HEAD
 
 STEP_KINDS = ("artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify")
@@ -91,7 +93,13 @@ def check_baseline(connection, project_id, row, observation):
     return applied_migrations
 
 
-def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=(), recovery_of=None):
+def ghcr_authorized(approval: GhcrUploadApproval | None) -> bool:
+    # Hub 管理员单独批准一项测试制品。编号由完整批准记录重算，含项目、仓库、身份和配额。
+    return approval is None or approval.operation_id == os.environ.get("CLOUDHELM_GHCR_APPROVAL_ID")
+
+
+def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=(), recovery_of=None,
+               ghcr_approval: GhcrUploadApproval | None = None):
     artifacts = {item.role: item for item in manifest.artifacts}
     order = derive_service_order(set(artifacts))
     chain = _release_migrations(manifest)
@@ -135,6 +143,18 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
     }
     if manifest.definition.migration_chain is not None:
         inputs["database_migrate"]["migration_chain"] = [item.model_dump(mode="json") for item in chain]
+    if ghcr_approval is not None:
+        image = ghcr_approval.image
+        if (recovery_of or manifest.node_runner_id is not None or image.project_id != binding.project_id
+                or image.project_id != manifest.project_id or image.artifact != artifacts.get(image.role)
+                or image.artifact.platform != target.platform):
+            raise TaskBoundaryError("deployment_ghcr_binding_invalid", status_code=422)
+        # 升级沿用现有数据库容器，不能把新下载的镜像当成正在运行的数据库。
+        database = state.services.get("postgres")
+        if image.role == "postgres" and database and (database.manifest_digest != image.artifact.manifest_digest
+                or database.config_digest != image.artifact.config_digest):
+            raise TaskBoundaryError("deployment_ghcr_postgres_change_unsupported", status_code=422)
+        inputs["artifact_prepare"].update(delivery_mode="ghcr", ghcr_operation_id=ghcr_approval.operation_id)
     if recovery_of:
         update = inputs["service_update"]
         database = state.services.get("postgres")
@@ -164,6 +184,8 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
 
 def create_plan(context, binding_id, request):
     connection = context.uow.connection
+    if not ghcr_authorized(request.ghcr_approval):
+        raise TaskBoundaryError("deployment_ghcr_not_authorized")
     release = read_object(connection, context.project_id, "release", request.release_id)
     config = read_object(connection, context.project_id, "configuration", request.config_revision_id).value
     row, binding = lock_binding(connection, context.project_id, binding_id)
@@ -184,7 +206,7 @@ def create_plan(context, binding_id, request):
         raise TaskBoundaryError("deployment_secret_reference_unavailable")
     normalized = bind_environment_config(release.value.runtime, config.configuration)
     steps, inputs = plan_steps(release.value, binding, config, normalized, observed.state, target,
-        applied_migrations=applied_migrations, recovery_of=request.recovery_of)
+        applied_migrations=applied_migrations, recovery_of=request.recovery_of, ghcr_approval=request.ghcr_approval)
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
     if not request.recovery_of and inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
@@ -197,7 +219,7 @@ def create_plan(context, binding_id, request):
     plan = DeploymentPlan(plan_id="plan-" + identity[7:], project_id=context.project_id,
         release_id=request.release_id, manifest_digest=release.digest, variant_digest=release.value.variant_digest,
         binding=binding, executor_instance=target.executor_instance, generation=target.generation,
-        docker_identity_kind=target.docker_identity_kind,
+        docker_identity_kind=target.docker_identity_kind, ghcr_approval=request.ghcr_approval,
         expected_state=observed.state, expected_state_digest=delivery_digest(observed.state), configuration=config,
         normalized_spec=normalized, steps=steps, step_inputs=inputs, start_before=request.start_before,
         recovery_of=request.recovery_of, compensation="approved_compensation" if request.recovery_of else "stop_and_reconcile",

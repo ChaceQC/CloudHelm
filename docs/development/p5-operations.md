@@ -143,6 +143,10 @@ CLOUDHELM_WEBHOOK_CA_FILE="$HOME/p5-webhook-drill/hub-ca.pem" \
 
 在 WSL Ubuntu 24.04 的仓库根目录，以 root 运行。目标机的工具预检要求可用空间超过 18 GiB。脚本通过 Git 文件列表打包源码，新增的脚本也要在索引中。两场分别从空库运行，脚本代为认领、审查和批准，仅用于已授权的演练项目。
 
+两场演练入口都会在 Hub 数据库初始化后与演练结束时，打印数据库占用的字节大小及本轮增长量，便于核对运行期存储开销。
+
+需要用 Windows 原生窗口核对演练结果时，可将 `P5_DESKTOP=1` 与第一场（`P5_OPERATIONS=1 P5_EXTERNAL=1 P5_INCIDENTS=1`）或第二场（`P5_REPAIRS=1`）组合使用。演练结束前会保留临时库和节点并启动回环 Hub API，同时打印本轮会话文件路径与 `ready.json` 标记，供 Windows 原生窗口导入核对；删除 `ready.json` 后会自动撤销临时会话并清理环境。
+
 ### 第一场看通知、升级和恢复
 
 ```bash

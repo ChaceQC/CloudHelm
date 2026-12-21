@@ -18,7 +18,7 @@ HUMAN_TEST_ACTIONS = frozenset({
 })
 OWNER_ACTIONS = _TASK_CONTROL | {
     "resource.read", "project.manage", "deployment.approve", "review.submit", "incident.respond",
-    "incident.request", "incident.approve",
+    "incident.request", "incident.approve", "actions.dispatch",
 } | HUMAN_TEST_ACTIONS
 ENGINEERING_ACTIONS = frozenset({"workspace.write", "candidate.submit", "operation.request"})
 ROLE_ACTIONS = {
@@ -26,7 +26,7 @@ ROLE_ACTIONS = {
     "reviewer": frozenset({"resource.read", "review.submit"}),
     "tester": frozenset({"resource.read"}) | HUMAN_TEST_ACTIONS,
     "deployment_approver": frozenset({"resource.read", "deployment.approve", "incident.respond",
-                                      "incident.request", "incident.approve"}),
+                                      "incident.request", "incident.approve", "actions.dispatch"}),
 }
 AGENT_ACTIONS = ROLE_ACTIONS["developer"]
 SUPPORTED_ACTIONS = OWNER_ACTIONS | AGENT_ACTIONS

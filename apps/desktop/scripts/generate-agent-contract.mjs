@@ -5,6 +5,7 @@ const { paths, components } = JSON.parse(readFileSync(snapshot, "utf8"));
 const endpoints = {
   AgentSummary: "/api/tasks/{task_id}/agent-summary",
   AgentRunDetail: "/api/tasks/{task_id}/agent-runs/{run_id}",
+  ProjectActions: "/api/projects/{project_id}/github-actions",
 };
 const refPrefix = "#/components/schemas/";
 const referenced = new Set();
@@ -33,7 +34,7 @@ function render(schema) {
     case "boolean":
     case "null": return schema.type;
   }
-  throw new Error(`Unsupported Agent schema: ${schema.title ?? schema.type}`);
+  throw new Error(`Unsupported Hub schema: ${schema.title ?? schema.type}`);
 }
 
 const definitions = Object.entries(endpoints).map(([name, path]) => {
@@ -51,7 +52,7 @@ const source = [
 if (process.argv.includes("--check")) {
   const output = new URL("../src/agent-contract.generated.ts", import.meta.url);
   if (readFileSync(output, "utf8").replaceAll("\r\n", "\n") !== source) {
-    throw new Error("Desktop Agent types are out of date with the Hub OpenAPI snapshot.");
+    throw new Error("Generated Desktop types are out of date with the Hub OpenAPI snapshot.");
   }
 } else {
   process.stdout.write(source);

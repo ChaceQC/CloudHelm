@@ -89,13 +89,13 @@ async def _get(client, path, model, *, params=None):
         return None
 
 
-async def _read(client, target, run_id, title=None):
-    state = "manual_review" if title else "unverified"
+async def _read(client, target, run_id, correlation_id=None):
+    state = "manual_review" if correlation_id else "unverified"
     run = await _get(client, f"actions/runs/{run_id}", _Run)
     if run is None:
         return ActionsResult(state=state, reason="run_unavailable")
     if (run.id != run_id or not run.belongs_to(target)
-            or title and (run.event != "workflow_dispatch" or run.display_title != title)):
+            or correlation_id and (run.event != "workflow_dispatch" or run.display_title != f"CloudHelm {correlation_id}")):
         return ActionsResult(state=state, reason="run_mismatch")
     return ActionsResult(state="matched", reason="matched", run_id=run.id,
                          status=run.status, conclusion=run.conclusion)
@@ -119,7 +119,7 @@ async def _lookup(client, target, correlation_id):
             run = runs[0]
             if run.event != "workflow_dispatch" or not run.belongs_to(target):
                 return ActionsResult(state="manual_review", reason="run_mismatch")
-            return await _read(client, target, run.id, title)
+            return await _read(client, target, run.id, correlation_id)
     return ActionsResult(state="manual_review", reason="missing_run")
 
 
@@ -149,7 +149,7 @@ async def _dispatch(client, target, correlation_id):
     return await _lookup(client, target, correlation_id)
 
 
-async def _execute(target, action, key, transport):
+async def _execute(target, action, transport, *args):
     reader = _token("CLOUDHELM_ACTIONS_READ_TOKEN_FILE")
     if reader is None:
         state = {_read: "unverified", _dispatch: "rejected", _lookup: "manual_review"}[action]
@@ -164,17 +164,18 @@ async def _execute(target, action, key, transport):
         base_url=f"https://api.github.com/repos/{target.repository}/", headers=headers,
         trust_env=False, follow_redirects=False, timeout=None, transport=transport,
     ) as client:
-        return await action(client, target, key)
+        return await action(client, target, *args)
 
 
-def read_run(target: ActionsTarget, run_id: ActionsRunId, *, transport=None) -> ActionsResult:
-    return asyncio.run(_execute(target, _read, run_id, transport))
+def read_run(target: ActionsTarget, run_id: ActionsRunId, *, correlation_id: CorrelationId | None = None,
+             transport=None) -> ActionsResult:
+    return asyncio.run(_execute(target, _read, transport, run_id, correlation_id))
 
 
 def dispatch(target: ActionsTarget, correlation_id: CorrelationId, *, transport=None) -> ActionsResult:
     """仅供首次发起。Hub 必须先登记操作，恢复和重复请求都走 lookup_dispatch。"""
-    return asyncio.run(_execute(target, _dispatch, correlation_id, transport))
+    return asyncio.run(_execute(target, _dispatch, transport, correlation_id))
 
 
 def lookup_dispatch(target: ActionsTarget, correlation_id: CorrelationId, *, transport=None) -> ActionsResult:
-    return asyncio.run(_execute(target, _lookup, correlation_id, transport))
+    return asyncio.run(_execute(target, _lookup, transport, correlation_id))

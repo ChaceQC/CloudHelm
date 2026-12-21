@@ -18,6 +18,7 @@ from modules.delivery.ssh_https import channel_available
 from packages.contracts.p1.build_records import build_artifact_record
 from packages.contracts.p1.delivery_records import ReleaseManifest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
+from packages.contracts.p1.ghcr import GhcrUploadApproval
 
 
 def _approved(context, plan_id):
@@ -36,7 +37,7 @@ def pending_manifest(context, plan_id):
     return plan, release.value
 
 
-def inspect_delivery(manifest: ReleaseManifest) -> tuple[DeploymentCheck, ...]:
+def inspect_delivery(manifest: ReleaseManifest, ghcr_approval: GhcrUploadApproval | None = None) -> tuple[DeploymentCheck, ...]:
     port = os.environ.get("CLOUDHELM_REMOTE_PORT")
     path = os.environ.get("CLOUDHELM_REMOTE_CA_FILE")
     try:
@@ -51,6 +52,14 @@ def inspect_delivery(manifest: ReleaseManifest) -> tuple[DeploymentCheck, ...]:
     root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
     for artifact in manifest.artifacts:
         size = f"{artifact.archive_bytes / 1024**2:.2f} MiB"
+        if ghcr_approval is not None and artifact.role == ghcr_approval.image.role:
+            image = ghcr_approval.image
+            checks.append(DeploymentCheck(kind="archive", role=artifact.role, passed=True,
+                code="deployment_ghcr_image_bound",
+                detail=f"计划使用 {image.reference}（{artifact.platform}），拉取身份为 {image.pull_identity}。"
+                    f"归档大小为 {artifact.archive_bytes} 字节，上限为 {image.max_bytes} 字节。"
+                    "审批时不访问 GHCR，目标节点获批后按清单摘要下载并核对归档。"))
+            continue
         if manifest.node_runner_id is not None:
             checks.append(DeploymentCheck(kind="archive", role=artifact.role, passed=True,
                 code="deployment_node_archive_registered",
@@ -127,6 +136,7 @@ def _current_checks(context, plan):
         detail = {
             "deployment_plan_expired": "计划已过期，请重新生成计划。",
             "deployment_policy_changed": "审批权限或策略已变更，请重新生成计划。",
+            "deployment_ghcr_not_authorized": "Hub 未批准此 GHCR 镜像，或原授权已撤销。请核对项目和镜像批准记录。",
             "environment_execution_pending": "此环境已有进行中的操作，请先核对原操作。",
             "replan_required": "环境与计划起点不一致，请重新生成计划。",
         }.get(error.code, "请复核发布版本、验收记录、环境配置和部署步骤。")

@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r21";
+pub const API_SCHEMA: &str = "p1-hub-api-r22";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -152,7 +152,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
         ("GET", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "snapshot" | "merge-queue" | "model-configs" | "role-bindings"
+            "snapshot" | "merge-queue" | "github-actions" | "model-configs" | "role-bindings"
             | "source-imports" | "targets" | "releases" | "environments"
             | "deployment-plans" | "verification-environments" | "emergency-maintenance" | "incidents"),
         ("GET", ["", "api", "tasks", _]) => true,
@@ -186,6 +186,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"
             | "role-bindings" | "source-imports" | "git-source-imports" | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
+        ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
+            | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
@@ -226,6 +228,25 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
 mod tests {
     use super::{is_markdown_route, is_readonly_post, is_secret_route, route_allowed, secret_route_limits};
     use std::time::Duration;
+
+    #[test]
+    fn github_actions_routes_only_allow_overview_and_project_commands() {
+        let base = "/api/projects/p1/github-actions";
+        assert!(route_allowed("GET", base));
+        assert!(!route_allowed("POST", base));
+        for suffix in ["link", "dispatch", "actions-1/refresh"] {
+            let route = format!("{base}/{suffix}");
+            assert!(route_allowed("POST", &route));
+            assert!(!route_allowed("GET", &route));
+            assert!(!is_readonly_post("POST", &route));
+            assert!(!is_secret_route("POST", &route));
+        }
+        for suffix in ["refresh", "rerun", "actions-1/dispatch", "actions-1/cancel",
+                       "%2e%2e/refresh", "a%2Fb/refresh", "dispatch?ref=main"] {
+            assert!(!route_allowed("POST", &format!("{base}/{suffix}")));
+        }
+        assert!(!route_allowed("POST", "/api/github-actions/dispatch"));
+    }
 
     #[test]
     fn incident_routes_distinguish_reads_requests_and_approvals() {

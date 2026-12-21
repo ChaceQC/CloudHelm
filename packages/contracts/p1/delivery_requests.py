@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.compose_contracts import ComposeEnvironmentConfig
+from packages.contracts.p1.ghcr import GhcrUploadApproval
 
 
 class CreateReleaseRequest(Contract):
@@ -32,6 +33,7 @@ class CreateEnvironmentConfigRequest(Contract):
 
 class CreateDeploymentPlanRequest(Contract):
     release_id: Identifier
+    ghcr_approval: GhcrUploadApproval | None = Field(default=None, exclude_if=lambda value: value is None)
     recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     config_revision_id: Identifier
     expected_environment_revision: Revision

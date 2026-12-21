@@ -1,12 +1,20 @@
+import { useState } from "react";
 import type { AppPage } from "../lib/navigation";
 import { explainCode } from "../lib/status";
 import type { Hub } from "../useHub";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { IconAlert, IconClose, IconInfo } from "./Icons";
 import { ActionButton, IdChip } from "./Primitives";
 
 export interface PreviewCloseoutFact {
   closed?: true;
   removed?: boolean;
+}
+
+function formatDispatchField(value: unknown): string {
+  if (value == null) return "未记录";
+  const text = String(value).trim();
+  return text || "未记录";
 }
 
 export function GlobalBanners({
@@ -21,6 +29,8 @@ export function GlobalBanners({
   onOpenConnection: (page: AppPage) => void;
 }) {
   const explainedError = hub.error ? explainCode(hub.error) : null;
+  const [dispatchKey, setDispatchKey] = useState<string>();
+  const dispatch = dispatchKey && hub.pending.find(item => item.idempotency_key === dispatchKey);
 
   return (
     <div className="ch-banners">
@@ -84,7 +94,7 @@ export function GlobalBanners({
           <div className="ch-banner-body">
             <IconAlert size={14} />
             <strong>协议版本不兼容</strong>
-            <span>当前桌面端要求配对 p1-hub-api-r21 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
+            <span>当前桌面端要求配对 p1-hub-api-r22 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
           </div>
         </div>
       )}
@@ -134,13 +144,23 @@ export function GlobalBanners({
               size="sm"
               disabled={hub.connection !== "live" || hub.busy}
               disabledReason={hub.whyCannot()}
-              onClick={() => hub.retry(original)}
+              onClick={() => original.route.endsWith("/github-actions/dispatch")
+                ? setDispatchKey(original.idempotency_key) : hub.retry(original)}
             >
               按原请求核对 / 重试
             </ActionButton>
           </div>
         </div>
       ))}
+      {dispatch && <ConfirmDialog open={hub.writable} title="核对原 GitHub Actions 触发请求" confirmLabel="按原请求继续"
+        description={<div className="ch-section" style={{ overflowWrap: "anywhere" }}>
+          <div>原请求 <span className="ch-mono">{dispatch.route}</span></div>
+          <div>仓库 <strong>{formatDispatchField(dispatch.body?.repository)}</strong>　工作流 ID <strong>{formatDispatchField(dispatch.body?.workflow_id)}</strong></div>
+          <div>提交 SHA <span className="ch-mono">{formatDispatchField(dispatch.body?.commit)}</span></div>
+          <div>请先查看项目概览。若 Hub 已登记原请求，继续时只读取记录。若此前没有送达，继续将触发工作流。</div>
+        </div>}
+        onCancel={() => setDispatchKey(undefined)}
+        onConfirm={() => { setDispatchKey(undefined); hub.retry(dispatch); }} />}
     </div>
   );
 }

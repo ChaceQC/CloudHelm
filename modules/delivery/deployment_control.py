@@ -6,7 +6,7 @@ from database.readiness import assert_schema_ready
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.compose import bind_environment_config
-from modules.delivery.deployment_planning import deployment_baseline, plan_steps
+from modules.delivery.deployment_planning import deployment_baseline, ghcr_authorized, plan_steps
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
 from modules.delivery.environment_commands import check_resources
@@ -43,6 +43,8 @@ def check_plan_inputs(context, plan, row, target, observation, now):
     current = context.authorization.envelope
     if current.policy_revision != plan.policy_revision or current.permission_revision != plan.authorization_revision:
         raise TaskBoundaryError("deployment_policy_changed")
+    if not ghcr_authorized(plan.ghcr_approval):
+        raise TaskBoundaryError("deployment_ghcr_not_authorized")
     if now >= plan.start_before:
         raise TaskBoundaryError("deployment_plan_expired")
     release = read_object(connection, context.project_id, "release", plan.release_id)
@@ -56,7 +58,7 @@ def check_plan_inputs(context, plan, row, target, observation, now):
     applied_migrations = deployment_baseline(connection, context.project_id, row, observation, plan.recovery_of,
         release.value, configuration)
     steps, inputs = plan_steps(release.value, plan.binding, configuration, plan.normalized_spec, observation.state, target,
-        applied_migrations=applied_migrations, recovery_of=plan.recovery_of)
+        applied_migrations=applied_migrations, recovery_of=plan.recovery_of, ghcr_approval=plan.ghcr_approval)
     if steps != plan.steps or inputs != plan.step_inputs:
         raise TaskBoundaryError("deployment_plan_binding_invalid")
     if any(step.kind not in target.supported_steps for step in steps):
@@ -152,7 +154,8 @@ def check_approval_current(context, plan, approval, now):
     decision = authorize_current(context.uow, actor, AuthoritativeResource(
         context.project_id, "project", context.project_id), "deployment.approve")
     if (decision.envelope.policy_revision != approval.policy_revision
-            or decision.envelope.permission_revision != approval.authorization_revision):
+            or decision.envelope.permission_revision != approval.authorization_revision
+            or not ghcr_authorized(plan.value.ghcr_approval)):
         raise TaskBoundaryError("deployment_policy_changed")
     session = context.uow.connection.execute(select(device_sessions).where(
         device_sessions.c.session_id == actor.audit_session_id,

@@ -170,6 +170,7 @@ export const ACTION_META: Record<string, { label: string; group: string }> = {
   "human_test.request_changes": { label: "提交人工测试需修改", group: "审查与人测" },
   "human_test.skip": { label: "按策略跳过人工测试", group: "审查与人测" },
   "deployment.approve": { label: "批准部署计划", group: "发布交付" },
+  "actions.dispatch": { label: "触发 GitHub Actions 工作流", group: "工程执行" },
   "incident.respond": { label: "认领和关闭故障、确认通知、参与模型调查", group: "发布交付" },
   "incident.request": { label: "申请重启、创建修复任务和申请应急预算", group: "发布交付" },
   "incident.approve": { label: "批准重启、紧急排序和应急预算", group: "发布交付" },
@@ -183,6 +184,12 @@ export interface CodeExplanation {
 }
 
 const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
+  actions_not_configured: { title: "该项目尚未配置 GitHub Actions", hint: "请管理员在 Hub 中登记获批的仓库、工作流和提交。" },
+  actions_invalid_configuration: { title: "GitHub Actions 配置有误", hint: "请管理员核对 Hub 中的仓库、工作流 ID 和完整提交 SHA。" },
+  actions_source_mismatch: { title: "缺少依据，无法核实批准的提交", hint: "请核对项目导入的源码和 Hub 配置的提交 SHA。" },
+  actions_target_changed: { title: "GitHub Actions 目标已更改", hint: "请刷新概览。查询原操作时需恢复原仓库、工作流和提交配置。" },
+  actions_dispatch_active: { title: "该工作流还有未结束或待核对的触发", hint: "请在 GitHub Actions 中选择原操作，刷新并核对运行结果。" },
+  actions_operation_not_found: { title: "当前项目没有这条 GitHub Actions 操作", hint: "请核对项目和操作编号。" },
   workspace_not_materialized: { title: "工作区还没有准备好代码", hint: "请查看工作区准备进度，准备完成后再读取文件。" },
   workspace_operation_pending: { title: "工作区操作还在执行", hint: "请等待原操作返回结果。" },
   workspace_already_materialized: { title: "代码已经准备好，可以读取文件。" },
@@ -232,7 +239,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r21，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r22，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",

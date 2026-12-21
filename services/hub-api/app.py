@@ -37,6 +37,7 @@ from .routes_tunnels import router as tunnels_router
 from .routes_deployed_app import router as deployed_app_router
 from .routes_sync import router as sync_router
 from .routes_integration import router as integration_router
+from .routes_actions import router as actions_router
 from .routes_previews import router as previews_router
 from .preview_proxy import PreviewProxy
 from .preview_page import ManagementHostBoundary, router as preview_page_router
@@ -92,6 +93,7 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     app.include_router(deployed_app_router)
     app.include_router(sync_router)
     app.include_router(integration_router)
+    app.include_router(actions_router)
     app.include_router(previews_router)
     app.include_router(preview_page_router)
 

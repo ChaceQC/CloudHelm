@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import type { AppPage } from "../lib/navigation";
 import {
-  IconActivity, IconGitMerge, IconLink, IconPackage, IconPlan, IconSearch, IconServer, IconSidebar, IconSliders, IconTasks, IconUsers,
+  IconActivity, IconGitMerge, IconLink, IconPackage, IconPlan, IconPlay, IconSearch, IconServer, IconSidebar, IconSliders, IconTasks, IconUsers,
 } from "./Icons";
 
 interface NavItem {
@@ -56,6 +56,13 @@ export function Sidebar({
           label: "合并队列",
           hint: "查看候选代码入队、审查与合并状态",
           icon: IconGitMerge,
+          requiresConnection: true,
+        },
+        {
+          key: "github_actions",
+          label: "GitHub Actions",
+          hint: "关联已有运行、触发已批准的工作流并核对进度",
+          icon: IconPlay,
           requiresConnection: true,
         },
         {

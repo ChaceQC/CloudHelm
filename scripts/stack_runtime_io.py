@@ -50,6 +50,7 @@ class StackConfig:
     resource_control_socket: str
     allow_private_model_endpoints: bool
     operations_env: dict[str, str]
+    integration_env: dict[str, str]
     worker_shutdown_grace: int
     demo_user_id: str
     demo_user_name: str
@@ -237,6 +238,7 @@ def load_stack_config(
     eng_reg = merged.get("CLOUDHELM_ENGINEERING_REGISTRY_FILE", "").strip() or None
     res_cfg = merged.get("CLOUDHELM_RESOURCE_HOST_CONFIG", "").strip() or None
     export_dir = merged.get("CLOUDHELM_DEMO_SESSION_EXPORT_DIR", "").strip() or None
+    integrations = os.environ if restore_demo else merged
 
     return StackConfig(
         instance_name=instance,
@@ -262,6 +264,11 @@ def load_stack_config(
         operations_env={name: merged[name].strip() for name in (
             "CLOUDHELM_NOTES_PROBE_BINDING_ID", "CLOUDHELM_WEBHOOK_CA_FILE", "CLOUDHELM_HUB_MONITOR_CONFIGURED",
         ) if name in merged},
+        integration_env={name: integrations[name].strip() for name in (
+            "CLOUDHELM_GHCR_APPROVAL_ID", "CLOUDHELM_ACTIONS_PROJECT_ID", "CLOUDHELM_ACTIONS_REPOSITORY",
+            "CLOUDHELM_ACTIONS_WORKFLOW_ID", "CLOUDHELM_ACTIONS_COMMIT", "CLOUDHELM_ACTIONS_READ_TOKEN_FILE",
+            "CLOUDHELM_ACTIONS_ALLOW_DISPATCH", "CLOUDHELM_ACTIONS_DISPATCH_TOKEN_FILE",
+        ) if name in integrations},
         worker_shutdown_grace=_env_int(merged, "CLOUDHELM_WORKER_SHUTDOWN_GRACE", 10, low=0, high=30),
         demo_user_id=merged.get("CLOUDHELM_DEMO_USER_ID", "demo-owner").strip() or "demo-owner",
         demo_user_name=merged.get("CLOUDHELM_DEMO_USER_NAME", "演示负责人").strip() or "演示负责人",

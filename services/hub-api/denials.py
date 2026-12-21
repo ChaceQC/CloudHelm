@@ -7,6 +7,8 @@ from modules.identity.audit import record_denial
 
 _LOGGER = logging.getLogger("cloudhelm.hub_api")
 _ACTIONS = {
+    "actions.overview": "resource.read", "actions.link": "resource.read",
+    "actions.dispatch": "actions.dispatch", "actions.refresh": "resource.read",
     "operations.probes": "resource.read", "operations.save_probe": "project.manage",
     "operations.trial": "project.manage", "operations.policy": "resource.read",
     "operations.save_policy": "project.manage", "operations.incidents": "resource.read",

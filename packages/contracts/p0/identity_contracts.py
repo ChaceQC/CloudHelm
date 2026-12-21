@@ -22,6 +22,7 @@ Action = Literal[
     "deployment.approve", "operation.request", "operation.query", "operation.stop",
     "operation.reconcile", "fact.archive", "step.execute", "emergency.execute",
     "emergency.handover", "incident.respond", "incident.request", "incident.approve",
+    "actions.dispatch",
 ]
 Role = Literal[
     "project_owner", "developer", "reviewer", "tester", "deployment_approver",
@@ -120,13 +121,13 @@ _CONTROL = {"task.command", "task.cancel", "operation.request", "operation.query
             "operation.stop", "operation.reconcile", "fact.archive"}
 _ROLE_ACTIONS: dict[str, set[str]] = {
     "project_owner": _CONTROL | {"resource.read", "project.manage", "deployment.approve", "incident.respond",
-                                 "incident.request", "incident.approve"},
+                                 "incident.request", "incident.approve", "actions.dispatch"},
     "developer": _CONTROL | {"resource.read", "workspace.write", "candidate.submit"},
     "reviewer": {"resource.read", "review.submit"},
     "tester": {"human_test.enter", "human_test.pass", "human_test.request_changes",
                "human_test.skip"},
     "deployment_approver": {"resource.read", "deployment.approve", "incident.respond",
-                            "incident.request", "incident.approve"},
+                            "incident.request", "incident.approve", "actions.dispatch"},
     "agent": _CONTROL | {"resource.read", "workspace.write", "candidate.submit"},
     "executor": {"step.execute", "operation.query", "fact.archive"},
     "emergency_admin": {"emergency.execute", "emergency.handover"},

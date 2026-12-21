@@ -20,7 +20,7 @@ def archive_closeout_scope(plan) -> ArchiveCloseoutScope | None:
     archive = plan.step_inputs.get("artifact_prepare", {})
     if (state.unregistered_resources or plan.expected_state_digest != delivery_digest(state)
             or plan.steps[0].step_id != "artifact_prepare" or plan.steps[0].kind != "artifact_prepare"
-            or archive.get("delivery_mode") != "archive"
+            or archive.get("delivery_mode") not in ("archive", "ghcr")
             or archive.get("total_writable_disk_limit_bytes") != plan.configuration.resources.disk_bytes):
         return None
     if state.environment_revision == 0:
