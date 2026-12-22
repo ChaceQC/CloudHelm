@@ -243,6 +243,13 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   validation_operation_pending: { title: "原验证仍在执行或等待核对", hint: "请刷新并查看原操作，确认结果前不能再次提交。" },
   final_build_unconfirmed: { title: "尚未取得最终构建回执", hint: "请打开原构建操作核对状态。" },
   final_build_failed: { title: "最终构建失败", hint: "请打开构建操作查看原因，修复后再验收。" },
+  build_project_delivery_required: { title: "项目缺少交付声明", hint: "请在 cloudhelm.project.json 的 delivery 中填写入口、数据模式和检查编号。" },
+  build_site_acceptance_mismatch: { title: "站点检查与登记的验收包不符", hint: "请检查服务键和首页、入口脚本、帮助页三个检查编号。" },
+  build_site_recipe_unsupported: { title: "站点构建文件不受支持", hint: "请使用观星手册的离线 Dockerfile，并移除自定义构建参数。" },
+  build_site_server_unsupported: { title: "请使用观星手册随附的 nginx.conf" },
+  build_site_port_unsupported: { title: "站点需声明一个端口映射，容器端口为 8080" },
+  build_site_offline_dependencies_unsupported: { title: "站点暂不支持外部 npm 依赖" },
+  static_site_deployment_unsupported: { title: "静态站点目前支持创建 Release，暂未开放目标机部署" },
   validation_interrupted: { title: "验证中断，尚未找到完整结果", hint: "请按原操作核对执行器与资源，避免重复启动。" },
   verification_round_interrupted: { title: "验收中断，已确认没有在用的验收资源", hint: "请重新发起构建并验收。" },
   verification_resource_stop_unconfirmed: { title: "验收资源回收尚未确认", hint: "请核对原资源服务的停止回执。" },
@@ -275,7 +282,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r25，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r26，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",

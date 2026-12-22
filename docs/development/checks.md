@@ -13,6 +13,7 @@
 | `python -B -m scripts.p1.check_deployment_materials` | 文件范围、脱敏、草稿检查、依据行号和差异生成 | 修改部署分析材料或输出检查时，离线运行 |
 | `python -B -m scripts.p1.check_deployment_analysis` | 临时 Hub 和托管 Git 上的只读分析、费用、撤权、取消、重复提交、采纳、切换提交及开发输入 | 修改分析、采纳或开发任务入口时，使用离线模型响应 |
 | `python -B -m scripts.p1.check_project_writable_paths` | 临时工作区接管、交还、跨项写入限制、新增文件及组合与合并候选的文件来源 | 修改开发范围或分工时，停在待验收的合并候选 |
+| `python -B -m scripts.static_site.check_inputs` | 单站点与便签构建声明、范围、锁文件变更、错误服务键、镜像与平台 | 修改构建定义或制品绑定时。完整的 WSL 和独立 Runner 重放见[第三批验收记录](../acceptance/static-site-release.md) |
 | `python -B -m scripts.p1.check_artifact_content` | 合成 OCI tar 的内容、摘要、文件列表与超限拒绝 | CI 或修改制品打包逻辑时 |
 | `python -B -m scripts.p1.check_database` | 临时 PostgreSQL 实例初始化、角色权限、并发互斥与事务回滚 | 按需（自动创建并清理独立临时库） |
 | `python -B -m scripts.p1.check_sync` | 快照、持久化分发回滚/去重、流与权限重建及短窗口 HTTP SSE | 同步逻辑改动时按需（仅用独立临时库，不启动 worker、模型或远端服务） |

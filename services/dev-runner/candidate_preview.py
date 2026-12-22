@@ -14,6 +14,7 @@ import shutil
 import stat
 
 from modules.artifacts.content_store import ArtifactStore
+from modules.delivery.release_recipe import build_runtime
 from packages.contracts.p1.build_records import BuildView, build_artifact_record, build_digest
 from packages.contracts.p1.development_environment import POSTGRES_MANIFEST, candidate_migration_revision
 from packages.contracts.p1.workspace_git import content_digest
@@ -68,8 +69,8 @@ class CandidatePreview:
         refs = candidate.input_set.references
         build_refs = [item for item in refs if item.kind == "build" and item.object_id == record.build_run_id]
         artifacts = {item.role: item for item in content.artifacts}
-        runtime = record.fixed_inputs.definition.runtime_contract_ref
-        migration = candidate_migration_revision(record.fixed_inputs.definition)
+        definition = record.fixed_inputs.definition
+        runtime = definition.runtime_contract_ref
         evidence = {item.scope: item for item in candidate.evidence}
         if (len(build_refs) != 1 or build_refs[0].authority != "delivery"
                 or build_refs[0].digest != build_digest(record)
@@ -78,14 +79,25 @@ class CandidatePreview:
                 or evidence["build_execution"].evidence_ref.digest != build_digest(execution)
                 or evidence["artifact_content"].subject_ref != build_refs[0]
                 or evidence["artifact_content"].evidence_ref.digest != build_digest(content)
-                or set(artifacts) != {"frontend", "backend", "postgres"}
-                or any(item.content_ref not in refs for item in artifacts.values())
-                or artifacts["postgres"].manifest_digest != POSTGRES_MANIFEST
-                or runtime.object_id != "reference-local-artifact-verification"
-                or runtime.revision != "p1-reference-runtime-r1" or runtime.authority != "runner"
-                or runtime.digest != content_digest(_controlled("runtime.compose.yaml"))
-                or migration is None):
+                or any(item.content_ref not in refs for item in artifacts.values())):
             raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
+        site_port = migration = None
+        if definition.database_mode == "none":
+            if self.operation_prefix != "candidate-verification-":
+                raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
+            compiled = build_runtime(definition, content.artifacts)
+            service, = compiled.services.values()
+            site_port = service.ports[0].target
+            self.profile = "static-site-verification-r1"
+        else:
+            migration = candidate_migration_revision(definition)
+            if (set(artifacts) != {"frontend", "backend", "postgres"}
+                    or artifacts["postgres"].manifest_digest != POSTGRES_MANIFEST
+                    or runtime.object_id != "reference-local-artifact-verification"
+                    or runtime.revision != "p1-reference-runtime-r1" or runtime.authority != "runner"
+                    or runtime.digest != content_digest(_controlled("runtime.compose.yaml"))
+                    or migration is None):
+                raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
         self.operation_id, self.candidate, self.build = operation_id, candidate, build
         self.store, self.admission, self.group, self.artifacts = store, admission, group, artifacts
         self.start_gate = start_gate
@@ -97,7 +109,8 @@ class CandidatePreview:
                         "artifacts": {role: item.model_dump(mode="json") for role, item in sorted(artifacts.items())}}
         self.binding_digest = content_digest(json.dumps(self.binding, sort_keys=True, separators=(",", ":")).encode())
         self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, artifacts,
-                                             include_sample=self.include_sample, migration_revision=migration)
+                                             include_sample=self.include_sample, migration_revision=migration,
+                                             site_port=site_port)
 
     def _gate(self):
         if self.group.stopped or not callable(self.start_gate):

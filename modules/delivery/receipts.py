@@ -63,13 +63,13 @@ class _VerifiedBuildObservation:
 
 def verify_build_content(record: BuildRunRecord, store: ArtifactStore,
                          artifacts: tuple[BuildArtifactLocator, ...]) -> _VerifiedBuildContent:
-    """Outside any UoW, rehash all three archives through the real content store."""
+    """在事务外重新读取构建声明中每个服务的归档。"""
     if type(record) is not BuildRunRecord or type(store) is not ArtifactStore:
         raise BuildBoundaryError("trusted_build_content_store_required")
     record = BuildRunRecord.model_validate(record.model_dump(mode="python"))
     try:
         locators = tuple(BuildArtifactLocator.model_validate(item.model_dump(mode="python")) for item in artifacts)
-        if len(locators) != 3 or {item.role for item in locators} != set(record.fixed_inputs.definition.output_roles):
+        if not record.fixed_inputs.definition.matches_services(locators):
             raise ValueError
     except (ValueError, AttributeError):
         raise BuildBoundaryError("build_artifact_roles_incomplete") from None
@@ -101,6 +101,8 @@ def verify_build_observation(
 def verify_node_content(record: BuildRunRecord, producer) -> _VerifiedBuildContent:
     """从原派发的认证通道读取节点复核的制品记录，不能把普通构建请求当作来源。"""
     artifacts = producer.read_node_artifacts(record.operation_id)
+    if not record.fixed_inputs.definition.matches_services(artifacts):
+        raise BuildBoundaryError("build_artifact_roles_incomplete")
     return _VerifiedBuildContent(record.operation_id, record.build_input_digest,
                                  tuple(sorted(artifacts, key=lambda item: item.role)), datetime.now(UTC), _CONTENT_PROOF)
 
@@ -163,7 +165,8 @@ def register_verified_build_observation(uow, operation_id: str, verified: _Verif
     record, applicable = _archive_access(uow, operation_id, actor)
     receipt = verified.observation
     if (receipt.operation_id != operation_id or receipt.request_digest != record.request_digest
-            or receipt.build_input_digest != record.build_input_digest):
+            or receipt.build_input_digest != record.build_input_digest
+            or receipt.artifacts and not record.fixed_inputs.definition.matches_services(receipt.artifacts)):
         raise BuildBoundaryError("build_execution_input_mismatch")
     event_id = observation_event_id(receipt.observation_id)
     existing = uow.connection.execute(select(event_log).where(event_log.c.event_id == event_id)).mappings().one_or_none()

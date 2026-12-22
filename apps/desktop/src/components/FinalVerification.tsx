@@ -28,7 +28,7 @@ export function FinalVerification({ hub, view, task, nav, onMutated }: {
           entry_id: entry.entry_id, attempt_id: entry.attempt_id, expected_version: task.version,
         })}>{active ? "正在执行…" : "构建并验收"}</ActionButton>
     </div>
-    <p className="ch-muted">使用当前集成提交构建三份镜像，在隔离环境依次检查基线、写入、重启后持久化和依赖中断。完成后请审查实际报告。</p>
+    <p className="ch-muted">使用当前集成提交构建服务镜像，在隔离环境运行本项目登记的独立检查。完成后请查看验收报告。</p>
     <CheckProgress check={check} />
     <div className="ch-btn-group">
       {run?.build_operation_id && <IdChip value={run.build_operation_id} label="最终构建"

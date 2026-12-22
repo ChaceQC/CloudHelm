@@ -68,6 +68,8 @@ def _read_descriptor(
         for item in error.errors(include_input=False, include_context=False, include_url=False):
             field = ".".join(str(part) for part in item["loc"]) or "$"
             reason = _FIELD_ERRORS.get(item["type"], "字段格式不符合项目描述的要求。")
+            if field.startswith("delivery") and item["type"] == "value_error":
+                reason = "请检查数据库模式与服务的对应关系，并确认检查编号没有重复。"
             issues.append(_issue("descriptor_invalid_field", reason, safe_context_text(field)[:128]))
     except (RecursionError, ValueError):
         issues.append(_issue("descriptor_invalid_json", "JSON 嵌套过深或数值过大，请简化项目描述。"))
@@ -110,6 +112,8 @@ def inspect_inventory(
     status, descriptor = _read_descriptor(files.get(DESCRIPTOR_FILENAME), read_file, issues)
     apps, deployments, dependencies, candidates = _discover(files)
     if descriptor:
+        if descriptor.delivery is None and descriptor.project_kind != "reference-notes-fastapi-react":
+            issues.append(_issue("delivery_missing", "请在 delivery 中声明入口服务、数据模式和独立检查编号。", "delivery"))
         for index, manifest in enumerate(descriptor.dependency_manifests):
             for key, path in (("manifest_path", manifest.manifest_path), ("lock_path", manifest.lock_path)):
                 field = f"dependency_manifests.{index}.{key}"

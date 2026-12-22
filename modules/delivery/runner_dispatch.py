@@ -125,8 +125,10 @@ def append_inspection(connection, inspection: RunnerBuildInspection) -> bool:
     """Append a changed read-back of the original attempt; an equal one is not repeated."""
     row, submission = _bound(connection, inspection)
     observation = inspection.observation
-    needs_node_records = (submission.artifact_destination == "node" and observation is not None
-                          and len(observation.artifacts) == 3)
+    has_artifacts = observation is not None and bool(observation.artifacts)
+    if has_artifacts and not submission.record.fixed_inputs.definition.matches_services(observation.artifacts):
+        raise BuildBoundaryError("runner_artifact_rejected")
+    needs_node_records = submission.artifact_destination == "node" and has_artifacts
     if bool(inspection.node_artifacts) != needs_node_records:
         raise BuildBoundaryError("runner_artifact_rejected")
     if inspection.node_artifacts:

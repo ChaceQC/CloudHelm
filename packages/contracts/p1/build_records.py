@@ -117,14 +117,14 @@ def build_artifact_record(role: str, content: ArtifactContent) -> BuildArtifactR
 class BuildContentRegistration(Contract):
     operation_id: Identifier
     build_input_digest: Digest
-    artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=3, max_length=3)
+    artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     observed_at: UtcTimestamp
     applicable: StrictBool
 
     @model_validator(mode="after")
     def check_names(self):
-        if {item.role for item in self.artifacts} != {"frontend", "backend", "postgres"}:
-            raise ValueError("build_artifact_roles_incomplete")
+        if len({item.role for item in self.artifacts}) != len(self.artifacts):
+            raise ValueError("duplicate_build_artifact_role")
         return self
 
 
@@ -150,7 +150,7 @@ class BuildExecutionObservation(Contract):
     previous_observation_id: Identifier | None = None
     closure: Literal["closed_unstarted", "ended_reconciled", "safely_stopped", "running", "unknown"]
     exit_code: int | None = Field(default=None, strict=True, ge=-255, le=255)
-    artifacts: tuple[BuildExecutionArtifact, ...] = Field(default=(), max_length=3)
+    artifacts: tuple[BuildExecutionArtifact, ...] = Field(default=(), max_length=16)
     method_ref: EngineeringRef
     observed_at: UtcTimestamp
 
@@ -163,15 +163,13 @@ class BuildExecutionObservation(Contract):
             raise ValueError("build_observation_self_supersession")
         if len({item.role for item in self.artifacts}) != len(self.artifacts):
             raise ValueError("duplicate_build_artifact_role")
-        if self.closure == "ended_reconciled" and self.exit_code == 0 and {
-            item.role for item in self.artifacts
-        } != {"frontend", "backend", "postgres"}:
+        if self.closure == "ended_reconciled" and self.exit_code == 0 and not self.artifacts:
             raise ValueError("build_execution_artifacts_incomplete")
         return self
 
     def matches_artifacts(self, artifacts: tuple[BuildArtifactRecord, ...]) -> bool:
         loaded = {item.role: item for item in self.artifacts}
-        if len(loaded) != 3 or set(loaded) != {item.role for item in artifacts}:
+        if not loaded or len(loaded) != len(artifacts) or set(loaded) != {item.role for item in artifacts}:
             return False
         for item in artifacts:
             actual = loaded[item.role]

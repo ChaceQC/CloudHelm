@@ -1,6 +1,6 @@
 # CloudHelm 部署 Agent 与跨项目交付设计及执行方案
 
-> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的现状。[第一批](../decisions/2026-12-22-deployment-import.md)与[第二批](../decisions/2026-12-22-deployment-planning.md)已完成，范围和验证结果见[项目进度](../../PROJECT_PROGRESS.md)。第三批起仍为拟议方案。现行设计见[设计索引](../design/README.md)。
+> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的起点。[第一批](../decisions/2026-12-22-deployment-import.md)、[第二批](../decisions/2026-12-22-deployment-planning.md)和[第三批](../decisions/2026-12-22-deployment-release.md)已完成，范围和验证结果见[项目进度](../../PROJECT_PROGRESS.md)。第四批起仍为拟议方案。现行设计见[设计索引](../design/README.md)。
 
 **交付目标**　用户导入自己的 Git 仓库，能看到项目需要哪些服务、平台识别的依据、缺少的输入和无法支持的要求。对支持的项目，用户确认必要选择后，系统在隔离环境构建、试跑和验收，生成可核对的部署计划。审批后，目标机使用同一批制品上线，用户能看到每个服务实际运行的版本和业务检查结果。
 
@@ -266,7 +266,7 @@ networks:
     internal: true
 ```
 
-拟在 `cloudhelm.project.json` 中增加下列部署信息。这里只展示该扩展的示例，独立验收包由平台另行登记。示例中的健康检查由平台从服务网络发起，不要求镜像内安装探测程序。
+下面只展示项目描述的部署部分。[可运行的完整文件](../../examples/static-site/delivery/cloudhelm.project.json)还包含 npm 依赖清单和锁文件路径。独立验收包由平台另行登记。平台从服务网络检查就绪状态，镜像内无需安装探测程序。
 
 ```json
 {
@@ -327,6 +327,8 @@ T06～T11 已完成，见[设计决定](../decisions/2026-12-22-deployment-plann
 | T11 | T10 | 统一[工作项能力](../../modules/agent_runtime/work_item_capabilities.py)、[分工](../../modules/collaboration/work_plan.py)和[文件组合](../../modules/integration/combine_files.py)的路径来源 | 开发者能补齐获准的部署文件，受保护文件仍不可改，合并后来源可查 |
 
 ### 第三批　让一个无库项目真正通过构建和验收
+
+T12～T18 已完成，见[设计决定](../decisions/2026-12-22-deployment-release.md)、[站点接入说明](../../examples/static-site/README.md#构建验收和发布)与[隔离联验记录](../acceptance/static-site-release.md)。WSL 本机和独立 Linux Runner 均按实际归档验证了两个正常版本与一个错误版本。两个 Release 分属独立测试项目。目标机首装、原地升级和线上访问留给第四批。
 
 | 编号 | 前置 | 负责范围与工作 | 完成标准 |
 | --- | --- | --- | --- |

@@ -18,7 +18,7 @@ from modules.integration.candidate_read import read_current_candidate_spec
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
 from modules.integration.verification import (
     VerificationApplication, _assets, _event, check_verification_asset_records, read_verification_asset_records,
-    verification_assets,
+    verification_assets, verification_phases,
 )
 from modules.integration.verification_readable import verification_headline, verification_report_path
 from modules.integration.validity import verification_view
@@ -121,6 +121,7 @@ def render_verification_context(verification_spec: VerificationContextSpec, repo
         "method": {"reference": method.reference.model_dump(mode="json"),
                    "content": method.metadata.model_dump(mode="json")},
         "expected_check_ids": assets.required_check_ids,
+        "phases": verification_phases(assets),
         "prepared_phase": verification_spec.prepared_phase,
         "setup_evidence_ref": setup_evidence_ref.model_dump(mode="json") if setup_evidence_ref else None,
     }
@@ -143,7 +144,8 @@ def verification_summary(view, *, human_summary=None):
         "failed_check_ids": report.failed_check_ids, "missing_check_ids": report.missing_check_ids,
         "integrity_errors": report.integrity_errors,
         "phases": [{"phase_id": phase.phase_id, "phase": phase.phase, "exit_code": phase.exit_code,
-                    "output_digest": phase.output_digest, "observed_at": phase.observed_at.isoformat()}
+                    "output_digest": phase.output_digest, "observed_at": phase.observed_at.isoformat(),
+                    "failure_detail": phase.failure_detail}
                    for phase in report.phases],
     }
 
@@ -248,7 +250,7 @@ class VerificationGateway:
                         raise TaskBoundaryError("agent_verification_report_binding_mismatch")
                     return verification_summary(view)
                 lock_task_access(uow, actor, task["task_id"], "fact.archive")
-                _, acceptance, _ = _assets(uow.connection, task["project_id"], candidate, self.repository)
+                assets, acceptance, _ = _assets(uow.connection, task["project_id"], candidate, self.repository)
                 revisions = dict(expected_version=task["version"],
                     expected_control_revision=task["control_revision"],
                     expected_input_validity_revision=task["input_validity_revision"],
@@ -277,7 +279,9 @@ class VerificationGateway:
                         if phase is None:
                             raise TaskBoundaryError("verification_phase_outcome_unknown")
                         return phase.model_dump(mode="json")
-                    order = ("baseline", "seed", "verify-persisted", "not-ready")
+                    order = verification_phases(assets)
+                    if query.phase not in order:
+                        raise TaskBoundaryError("agent_verification_phase_not_prepared")
                     finished = {row["payload"]["phase"]: VerificationPhase.model_validate(row["payload"])
                                 for row in events if row["event_type"] == "verification.phase_finished"}
                     preceding = order[:order.index(query.phase)]

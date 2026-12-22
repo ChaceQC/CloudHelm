@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -890,11 +890,7 @@
         "properties": {
           "role": {
             "type": "string",
-            "enum": [
-              "frontend",
-              "backend",
-              "postgres"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Role"
           },
           "storage_id": {
@@ -958,7 +954,8 @@
             "type": "string",
             "enum": [
               "p1-build-definition-r1",
-              "p1-build-definition-r2"
+              "p1-build-definition-r2",
+              "p1-build-definition-r3"
             ],
             "title": "Schema Revision",
             "default": "p1-build-definition-r1"
@@ -1015,7 +1012,14 @@
             "$ref": "#/components/schemas/EngineeringRef"
           },
           "config_schema": {
-            "$ref": "#/components/schemas/BuildFileInput"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildFileInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "migrations": {
             "items": {
@@ -1023,8 +1027,38 @@
             },
             "type": "array",
             "maxItems": 128,
-            "minItems": 1,
             "title": "Migrations"
+          },
+          "database_mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "postgres_no_change",
+              "postgres_alembic"
+            ],
+            "title": "Database Mode",
+            "default": "postgres_alembic"
+          },
+          "context_files": {
+            "items": {
+              "$ref": "#/components/schemas/BuildFileInput"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Context Files",
+            "default": []
+          },
+          "compose_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32768
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Source"
           },
           "migration_chain": {
             "anyOf": [
@@ -1058,13 +1092,11 @@
           "output_roles": {
             "items": {
               "type": "string",
-              "enum": [
-                "frontend",
-                "backend",
-                "postgres"
-              ]
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
             },
             "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
             "title": "Output Roles",
             "default": [
               "frontend",
@@ -3914,7 +3946,10 @@
           },
           "variant": {
             "type": "string",
-            "const": "reference-notes-archive-linux-amd64-r1",
+            "enum": [
+              "reference-notes-archive-linux-amd64-r1",
+              "static-site-archive-linux-amd64-r1"
+            ],
             "title": "Variant",
             "default": "reference-notes-archive-linux-amd64-r1"
           },

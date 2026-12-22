@@ -89,7 +89,7 @@ def serve(host, settings):
         control.dispose()
 
 
-def seed_images(endpoint):
+def seed_images(endpoint, *, buildkit_only=False):
     """仅复制已锁定的公开构建依赖，专用 Docker 内再次核对身份。"""
     from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
     tool = runner("toolchain")
@@ -97,6 +97,8 @@ def seed_images(endpoint):
             tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST)
     source = ("docker.io/library/python:3.12.13-slim-bookworm", "docker.io/library/postgres:16.13",
               "docker.io/moby/buildkit@" + tool.TOOLCHAIN_DIGEST)
+    if buildkit_only:
+        refs, source = refs[-1:], source[-1:]
     dest = ["ctr", "-a", str(endpoint.parent / "containerd.sock"), "-n", "cloudhelm-development"]
     with subprocess.Popen(["ctr", "-n", "moby", "images", "export", "-", *source],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as output:
@@ -209,9 +211,9 @@ def wait_for_release(process, parent, engineering):
     terminate = signal.signal(signal.SIGTERM, interrupt)
     try:
         event = parent.recv()
-        if event[0] == "warm":
+        if event[0] in {"warm", "warm-buildkit"}:
             try:
-                seed_images(Path(event[1]))
+                seed_images(Path(event[1]), buildkit_only=event[0] == "warm-buildkit")
             except Exception as error:
                 failure(error)
                 parent.send("failed")
@@ -253,7 +255,7 @@ def rebind(host, incarnation):
     return updated
 
 
-def run(directory, account, integrate):
+def run(directory, account, integrate, *, worker=check):
     from database.connection import create_engine_from_settings
     from database.uow import UnitOfWork
     from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
@@ -262,7 +264,7 @@ def run(directory, account, integrate):
     backing = 9 * 1024**3
     context = multiprocessing.get_context("fork")
     parent, child = context.Pipe()
-    process = context.Process(target=check, args=(child, directory, account, integrate))
+    process = context.Process(target=worker, args=(child, directory, account, integrate))
     process.start()
     child.close()
     service = disk = None

@@ -57,9 +57,9 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r25`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
+Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r26`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
 
-业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.12.0` 和[软件版本](../../pyproject.toml)分开管理。新装包含 `deployment_analyses` 和 `deployment_adoptions`，记录部署分析和采纳决定。Hub、Worker、Desktop 配套使用，新版本从独立空库安装，旧实例保留原版本和操作记录。
+业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.13.0` 和[软件版本](../../pyproject.toml)分开管理。新装包含 `deployment_analyses` 和 `deployment_adoptions`，记录部署分析和采纳决定。Hub、Worker、Desktop 配套使用，新版本从独立空库安装，旧实例保留原版本和操作记录。
 
 Worker 在独立 `autopilot` 队列执行 `workflow.autopilot.v1`，每分钟检查机外入口和到期通知。只读部署分析复用 `models` 队列，查询和采纳方式见[工程手册](p1-engineering.md#分析部署要求与采纳文件建议)。
 
@@ -114,7 +114,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 
 管理接口调用规则：
 - **认证**：`Authorization: Bearer` 传令牌；客户端直接读受保护凭据文件，不放进 URL、命令行参数或日志。
-- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r25`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
+- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r26`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
 - **客户端配对**：Desktop 与 Hub 同版配对；Agent 统计真实请求数并通过短窗口 SSE 推脱敏展示流；人测选项只列可测候选和测试者。
 
 | 用途 | 入口 |

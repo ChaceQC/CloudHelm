@@ -22,5 +22,8 @@ class FrontendBuildBoundary(ProductBuildBoundary):
     scope, method, error_prefix, wall_seconds = SCOPE, METHOD, "frontend", WALL_SECONDS
 
     def _sources(self) -> dict[str, Path]:
-        return {"/probe/context": self.directory / "context", "/probe/npm-seed": self.seed,
-                "/probe/node": frontend_layout_path("node"), "/probe/nginx": frontend_layout_path("nginx")}
+        sources = {"/probe/context": self.directory / "context",
+                   "/probe/node": frontend_layout_path("node"), "/probe/nginx": frontend_layout_path("nginx")}
+        if self.seed is not None:
+            sources["/probe/npm-seed"] = self.seed
+        return sources

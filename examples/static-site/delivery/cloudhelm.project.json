@@ -1,0 +1,21 @@
+{
+  "project_kind": "static-site",
+  "compose_path": "compose.yaml",
+  "mutable_path_globs": ["site/**", "compose.yaml", "cloudhelm.project.json"],
+  "dependency_manifests": [
+    {
+      "ecosystem": "node-npm",
+      "manifest_path": "site/package.json",
+      "lock_path": "site/package-lock.json"
+    }
+  ],
+  "delivery": {
+    "entry_service": "site",
+    "database": { "mode": "none" },
+    "checks": [
+      { "service": "site", "check_id": "site.home" },
+      { "service": "site", "check_id": "site.entry_asset" },
+      { "service": "site", "check_id": "site.help_route" }
+    ]
+  }
+}

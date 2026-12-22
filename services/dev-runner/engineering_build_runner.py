@@ -1,4 +1,4 @@
-"""Durable fixed-reference build execution and verified physical observations."""
+"""执行离线构建，按原操作核对构建进程、归档和实际加载的镜像。"""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from .engineering_build_attempt import (
     read_attempt_intent, try_lock_intent, write_journal,
 )
 from .engineering_build_observation import (
-    BUILD_METHOD, FINAL_OBSERVATION, UNKNOWN_OBSERVATION, check_previous_builds, read_observations, read_result,
-    verify_build_artifacts,
+    BUILD_METHOD, FINAL_OBSERVATION, SITE_BUILD_METHOD, UNKNOWN_OBSERVATION, build_steps,
+    check_previous_builds, read_observations, read_result, verify_build_artifacts,
 )
-from .engineering_definition import PreparedBuild
+from .engineering_definition import PreparedBuild, PreparedSiteBuild
 from .engineering_seeds import prepare_build_seeds
 from .frontend_build_runtime import build_frontend
 from .resource_context import current_group
@@ -35,11 +35,14 @@ STOP_RECONCILIATION_METHOD = EngineeringRef(kind="method", object_id="controlled
 
 
 class _GatedDockerClient:
-    def __init__(self, client, gate):
+    def __init__(self, client, gate, *, offline: bool):
         self._client, self._gate = client, gate
+        self._offline = offline
         self.config_directory = client.config_directory
 
     def run(self, *arguments, **kwargs):
+        if self._offline and arguments[0] == "pull":
+            raise ProbeFailure("engineering_offline_toolchain_missing")
         if arguments[0] in {"create", "start", "pull", "build", "cp", "exec", "manifest"}:
             self._gate()
         return self._client.run(*arguments, **kwargs)
@@ -127,7 +130,8 @@ class ControlledBuildRunner:
             raise ProbeFailure("engineering_build_stop_requested")
 
     def _operation_ids(self):
-        return tuple("engineering-" + role + "-" + self.record.command_id for role in ("backend", "frontend"))
+        return tuple("engineering-" + step + "-" + self.record.command_id
+                     for step, _ in build_steps(self.record.fixed_inputs.definition) if step != "postgres")
 
     def _containers(self):
         group = current_group()
@@ -137,7 +141,8 @@ class ControlledBuildRunner:
         operations = set(self._operation_ids())
         return [item for item in values if (item.get("Labels") or {}).get("cloudhelm.operation_id") in operations]
 
-    def submit(self, prepared: PreparedBuild | None, frontend_bases: dict | None, *, start_resource):
+    def submit(self, prepared: PreparedBuild | PreparedSiteBuild | None,
+               frontend_bases: dict | None, *, start_resource):
         """Accept only once, then execute synchronously on the admitted group."""
         self._open(create=True)
         lease = None
@@ -203,48 +208,49 @@ class ControlledBuildRunner:
                 pass  # The intent is durable. Only an original physical receipt settles it.
         return self.inspect()
 
-    def _execute(self, prepared: PreparedBuild, frontend_bases: dict):
+    def _execute(self, prepared: PreparedBuild | PreparedSiteBuild, frontend_bases: dict):
         reports, loaded, invoked = {}, {}, []
         closure, exit_code = "closed_unstarted", None
         failure = None
         try:
             self.gate()
             private_directory(self.storage.archive_root / "artifacts")
-            seeds = prepare_build_seeds(self.storage, backend_source=prepared.backend.inputs)
+            seeds = (prepare_build_seeds(self.storage, backend_source=prepared.backend.inputs)
+                     if isinstance(prepared, PreparedBuild) else {})
             client_directory = self.directory / "client"
             private_directory(client_directory)
-            client = _GatedDockerClient(DockerClient.create(client_directory), self.gate)
+            client = _GatedDockerClient(DockerClient.create(client_directory), self.gate,
+                                        offline=isinstance(prepared, PreparedSiteBuild))
             content = _GatedContentStore(self.store, self.gate)
-            from .backend_build_runtime import build_backend
-
-            for role in ("backend", "frontend"):
+            for step, role in build_steps(prepared.definition):
                 self.gate()
-                directory = self.directory / role
+                directory = self.directory / step
                 private_directory(directory)
-                operation = "engineering-" + role + "-" + self.record.command_id
+                if step == "postgres":
+                    receipt = export_postgres(content, directory, before_side_effect=self.gate)
+                    reports[role] = {"artifact": receipt.model_dump(mode="json")}
+                    self._write("postgres.json", reports[role])
+                    continue
+                operation = "engineering-" + step + "-" + self.record.command_id
                 invoked.append(role)
-                if role == "backend":
+                if step == "backend":
+                    from .backend_build_runtime import build_backend
+
                     report = build_backend(client, operation, directory, seeds["python_root"],
                         seeds["python_manifest"], source=prepared.backend, recipe=prepared.backend_recipe,
                         source_ref=self.record.fixed_inputs.candidate.candidate_commit, content_store=content,
                         expected_migration_head=prepared.definition.deployment_migrations()[-1].revision)
                 else:
-                    report = build_frontend(client, operation, directory, seeds["npm_root"],
-                        seeds["npm_manifest"], source_inputs=prepared.frontend, recipe=prepared.frontend_recipe,
+                    report = build_frontend(client, operation, directory, seeds.get("npm_root"),
+                        seeds.get("npm_manifest"), source_inputs=prepared.frontend, recipe=prepared.frontend_recipe,
                         expected_source_manifest_digest=prepared.frontend.receipt["manifest_digest"],
-                        content_store=content, seed_spec=seeds["npm_spec"], bases=frontend_bases)
+                        content_store=content, seed_spec=seeds.get("npm_spec"), bases=frontend_bases)
                 reports[role] = report
-                self._write(role + ".json", report)
+                self._write(step + ".json", report)
                 if not report.get("all_required_verified"):
-                    raise ProbeFailure("engineering_" + role + "_build_unverified")
-            self.gate()
-            postgres = self.directory / "postgres"
-            private_directory(postgres)
-            receipt = export_postgres(content, postgres, before_side_effect=self.gate)
-            reports["postgres"] = {"artifact": receipt.model_dump(mode="json")}
-            self._write("postgres.json", reports["postgres"])
-            for role in ("backend", "frontend", "postgres"):
-                receipt = self.store.query(reports[role]["artifact"]["storage_id"])
+                    raise ProbeFailure("engineering_" + step + "_build_unverified")
+            for role, report in reports.items():
+                receipt = self.store.query(report["artifact"]["storage_id"])
                 self.gate()
                 loaded[role] = load(self.store, receipt)
             closure, exit_code = "ended_reconciled", 0
@@ -318,10 +324,11 @@ class ControlledBuildRunner:
             if result is not None and result["closure"] != "unknown":
                 try:
                     if not self._containers():
+                        definition = intent.record.fixed_inputs.definition
                         if result["closure"] == "ended_reconciled" and result["exit_code"] == 0:
-                            artifacts = verify_build_artifacts(self.root.fd, result, self.store)
+                            artifacts = verify_build_artifacts(self.root.fd, result, self.store, definition)
                         closure, exit_code = result["closure"], result["exit_code"]
-                        method = BUILD_METHOD
+                        method = SITE_BUILD_METHOD if definition.database_mode == "none" else BUILD_METHOD
                 except ProbeFailure as error:
                     if error.category != "artifact_environment_docker_unavailable":
                         raise

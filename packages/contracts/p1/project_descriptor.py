@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import fnmatch
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
@@ -78,12 +78,54 @@ class ProjectDependencyManifest(Contract):
         return workspace_path(value)
 
 
+ServiceKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
+DatabaseMode = Literal["none", "postgres_no_change", "postgres_alembic"]
+
+
+class DeliveryDatabase(Contract):
+    mode: DatabaseMode
+    service: ServiceKey | None = None
+    migration_service: ServiceKey | None = None
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        if ((self.mode == "none") != (self.service is None)
+                or (self.mode == "postgres_alembic") != (self.migration_service is not None)):
+            raise ValueError("project_database_services_mismatch")
+        return self
+
+
+class DeliveryCheck(Contract):
+    service: ServiceKey
+    check_id: Identifier
+
+
+class ProjectDelivery(Contract):
+    entry_service: ServiceKey
+    database: DeliveryDatabase
+    checks: tuple[DeliveryCheck, ...] = Field(min_length=1, max_length=64)
+
+    @field_validator("checks")
+    @classmethod
+    def unique_checks(cls, checks):
+        if len({check.check_id for check in checks}) != len(checks):
+            raise ValueError("project_delivery_check_duplicate")
+        return checks
+
+    def check_services(self, services: set[str]) -> None:
+        required = {self.entry_service, *(check.service for check in self.checks)}
+        required.update(key for key in (self.database.service, self.database.migration_service) if key)
+        if not required <= services:
+            raise ValueError("project_delivery_service_missing")
+
+
 class ProjectDescriptor(Contract):
     """Thin project extension declaring safe developer checks, probes, dependency files and edit scope."""
 
     schema_revision: Literal["p2-project-descriptor-r1"] = DESCRIPTOR_SCHEMA_REVISION
     project_kind: Identifier = "generic-web"
     compose_path: str = "compose.yaml"
+    delivery: ProjectDelivery | None = Field(default=None, exclude_if=lambda value: value is None)
     mutable_path_globs: tuple[str, ...] = Field(default=(), max_length=64)
     protected_path_globs: tuple[str, ...] = Field(
         default=(
@@ -230,5 +272,7 @@ PROJECT_DESCRIPTOR_SCHEMA_HINT = (
     "test_suites[{suite_id, runner('pytest'|'python_unittest'|'vitest'|'npm_test'), working_dir, default_target, allowed_path_prefix, timeout_seconds}]; "
     "lint_targets[{target_id, runner('python_syntax'|'ruff'|'mypy'|'tsc'|'eslint'), working_dir, paths, timeout_seconds}]; "
     "http_probe_services[{service, host('127.0.0.1'|'localhost'|'backend'|'frontend'), port, allowed_methods}]; "
-    "dependency_manifests[{ecosystem('python-uv'|'node-npm'), manifest_path, lock_path}]."
+    "dependency_manifests[{ecosystem('python-uv'|'node-npm'), manifest_path, lock_path}]; "
+    "delivery{entry_service,database{mode('none'|'postgres_no_change'|'postgres_alembic'),"
+    "service?,migration_service?},checks[{service,check_id}]}."
 )

@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, Header, Request
 from starlette.responses import JSONResponse, Response
 
 from modules.agent_runtime.task_files import read_returned_diff
+from modules.delivery.deployment_requirements import site_compose
+from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
@@ -248,6 +250,12 @@ def candidate_status(request: Request, workspace_id: Identifier, candidate_id: I
              responses=_command_errors(BuildCommandResult))
 def request_build(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                   body: RequestBuildRequest = Depends(strict_body(RequestBuildRequest))):
+    source = body.definition.compose_source
+    if source is not None:
+        try:
+            site_compose(source, body.definition.output_roles[0])
+        except WorkspaceFileError as error:
+            raise ApiRequestError(error.code, 422) from None
     return _response(get_runtime(request).builds.request(actor, task_id, body, idempotency_key=idempotency_key))
 
 

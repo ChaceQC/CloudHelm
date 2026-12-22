@@ -13,6 +13,7 @@ import type { FixedCandidateView, Task, VerificationListView, VerificationSummar
 import type { Hub } from "./useHub";
 
 const PHASE_LABELS: Record<string, string> = {
+  site: "静态站点页面检查",
   baseline: "基线校验 (baseline)",
   seed: "数据写入 (seed)",
   "verify-persisted": "重启持久校验 (verify-persisted)",
@@ -409,7 +410,9 @@ export function VerificationPanel({
                       <tbody>
                         {view.report.phases.map(phase => (
                           <tr key={phase.phase_id}>
-                            <td style={{ fontWeight: 500 }}>{PHASE_LABELS[phase.phase] ?? phase.phase}</td>
+                            <td style={{ fontWeight: 500 }}>{PHASE_LABELS[phase.phase] ?? phase.phase}
+                              {phase.failure_detail && <div className="ch-mono">{phase.failure_detail}</div>}
+                            </td>
                             <td className="num" style={{ color: "var(--success-fg)" }}>{phase.passed_check_ids.length}</td>
                             <td className="num" style={{ color: phase.failed_check_ids.length ? "var(--danger-fg)" : undefined }}>
                               {phase.failed_check_ids.length}

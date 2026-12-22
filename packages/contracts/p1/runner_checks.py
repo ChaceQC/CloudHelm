@@ -12,7 +12,7 @@ from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.resource_protocol import ReserveResourcesRequest
 from packages.contracts.p1.runner_channel import RunnerBinding
 from packages.contracts.p2.candidates import FixedCandidateRecord
-from packages.contracts.p2.verification import Phase
+from packages.contracts.p2.verification import FailureDetail, Phase
 
 
 class NodeCheckStep(Contract):
@@ -67,6 +67,7 @@ class NodePhase(Contract):
     asset_bundle_digest: Digest
     passed_check_ids: tuple[Identifier, ...] = Field(max_length=64)
     failed_check_ids: tuple[Identifier, ...] = Field(max_length=64)
+    failure_detail: FailureDetail | None = None
     integrity_errors: tuple[Identifier, ...] = Field(max_length=16)
     exit_code: int | None
     output_digest: Digest | None

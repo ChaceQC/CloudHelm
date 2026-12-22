@@ -5,7 +5,12 @@
 ## 2026-12-22 跨项目交付第三批
 
 - **设计评审**　按[第三批决定](docs/decisions/2026-12-22-deployment-release.md)更新总体设计 v4.10、D03、D04、D06、D06a，索引与各专题对齐 v4.10.0。先支持单站点隔离构建、独立验收与发布，远端首装留到第四批。
-- **改动前检查**　WSL Ubuntu 24.04 在 `dev / 89fe27f` 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，Hub r25、Runner 和 Remote 三份 OpenAPI 均匹配。进行中为 T12～T18，尚未执行新流程验收。阻塞项无。
+- **改动前检查**　WSL Ubuntu 24.04 在 `dev / 89fe27f` 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，Hub r25、Runner 和 Remote 三份 OpenAPI 均匹配。
+- **T12～T15 已完成**　[项目描述](packages/contracts/p1/project_descriptor.py)增加交付声明，构建请求和归档记录使用 Compose 服务键。[站点构建输入](services/dev-runner/site_build_inputs.py)核对源码、npm 锁、离线构建文件和镜像。Runner 只生成一个归档，Hub 按原派发核对服务、实际镜像、平台和归档位置。
+- **T16～T18 已完成**　[正式验收](modules/integration/final_verification.py)按登记版本运行 [Edge 独立检查](modules/integration/site_acceptance.py)。[站点运行验证](services/dev-runner/site_validation.py)和[发布](modules/delivery/release_commands.py)使用同一批制品与编译规格。Desktop 可显示站点阶段、错误路径和响应类型。Hub 与 Desktop 配对 r26，Runner 消息升至 r2，工作流应用升至 0.13.0。无业务表变更。
+- **实测**　[验收记录](docs/acceptance/static-site-release.md)保存输入提交、归档、报告和 Release 编号。在 WSL 临时空库运行 `scripts.static_site.validate`，先本机验证，再通过独立 Linux Runner 跨机验证。每轮两个正常版本均通过，错误版被拦在发布前。补测失败报告、跨提交和跨项目引用均遭拒绝。最后一轮业务进程成功，WSL 清理首次报磁盘仍挂载。按原编号核对并卸载本次残留挂载，已回收 9 GiB。目标机原有服务保持运行。
+- **定向检查**　WSL Python 3.12.13 使用 `.venv/bin/python -X utf8 -B -m` 运行 `scripts.static_site.check_inputs`、`scripts.p1.check_deployment_requirements` 和 `scripts.p1.check_public_contracts` 均通过。构建声明检查覆盖便签、站点、输入变化和错误归档。Hub 165 条路径、186 个操作，Remote 15 条、Runner 13 条路径，均匹配。Windows 执行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 与 `npm.cmd --prefix apps/desktop run build` 通过。已更新[手册](docs/development/p1-delivery.md)、[支持矩阵](docs/acceptance/support-matrix.md)、[样例](examples/static-site/README.md)与[计划](PROJECT_PLAN.md)。
+- **进行中与阻塞**　无。站点目前要求经过审核的 Dockerfile、Nginx 配置和无外部 npm 依赖的锁文件。未执行真实模型、独立人工测试、原生窗口操作、便签全流程回归或站点上线，本批只验证静态站点到 Release。下一项为 T19，按无库声明检查目标环境。
 
 ## 2026-12-22 跨项目交付第二批
 

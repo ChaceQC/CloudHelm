@@ -85,7 +85,7 @@ def _resource_draft(uow, actor, task, run, report):
     declaration = read_declaration(uow.connection, task)
     draft = declaration.model_copy(update={
         "title": "发布验证 · " + report.source_ref.revision[:12],
-        "goal": f"为构建 {report.build_operation_id} 预留隔离实例，核对迁移、服务和健康状态。",
+        "goal": f"为构建 {report.build_operation_id} 预留隔离实例，核对制品、服务和健康状态。",
         "budget": TaskBudget(amount="0", currency=declaration.budget.currency),
     })
     created = create_task(uow, actor, run.project_id, CreateTaskRequest(

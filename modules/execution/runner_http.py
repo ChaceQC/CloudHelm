@@ -129,7 +129,7 @@ def create_app(application=None):
             if pools is not None:
                 pools.dispose()
 
-    app = FastAPI(title="CloudHelm development Runner channel", version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title="CloudHelm development Runner channel", version="0.2.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, debug=False)
     app.state.runner = application
 

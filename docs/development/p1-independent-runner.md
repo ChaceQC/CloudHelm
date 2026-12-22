@@ -2,7 +2,9 @@
 
 首次启动独立控制器前，按[资源账本初始化与恢复](p4-runner.md)在开发宿主上为整个资源池运行一次 `initialize`。丢失账本时暂停服务并核对原占用。
 
-本文对应 D04，说明如何把便签示例项目的构建交给另一台 Linux 主机上的开发 Runner 执行。Git 仓库、工作区、候选、开发环境和预览仍留在 Hub 宿主机，`engineering` 队列保持单并发。Hub 初始化见 [Hub 说明](p1-hub.md#2-数据库初始化)，验证范围见 [D04 记录](../acceptance/d04.md) 和 [支持矩阵](../acceptance/support-matrix.md)。
+本文说明如何把便签或观星手册的构建交给另一台 Linux 主机上的开发 Runner。Git 仓库、工作区、候选、开发环境和预览仍留在 Hub 宿主机，`engineering` 队列保持单并发。Hub 初始化见 [Hub 说明](p1-hub.md#2-数据库初始化)，验证范围见[支持矩阵](../acceptance/support-matrix.md)。
+
+通道路径仍为 `/runner/v1`，消息版本为 `p1-runner-channel-r2`。同版分发包含 [Edge 执行程序](../../modules/integration/site_edge.py)和[独立站点断言](../../scripts/static_site/check.py)。单站点只需准备 BuildKit、Node 和 Nginx 三个构建依赖，产出一份站点归档。节点准备方式和检查结果见[第三批记录](../acceptance/static-site-release.md)。
 
 ## 1. 分工与状态归属
 
@@ -56,7 +58,7 @@ Hub 下发交接记录、Runner 本地受理、节点执行状态和最终构建
 1. **预留与交接**：Worker 在独立池预留存储和构建资源组，暂存候选源码并写交接记录（同操作 ID 重发读回原记录，摘要不同拒绝）。
 2. **受理**：Runner 拉取任务、核对身份和预留 ID，先落盘再拉源码并逐文件校清单摘要。
 3. **启动**：root 控制器在本地账本受理预留，拉容器前常驻进程向 Hub 查资格（失效则本地写未启动作废标记）；构建内每次新副作用前复查。
-4. **交回**　Runner 核对后端、前端、PostgreSQL 三份归档和加载结果，停止进程组，向 Worker 上报归档长度、摘要、镜像身份和停止记录。默认在原节点保留镜像。配置为 `hub` 时，Worker 重新读取回传的三份归档后登记结果。
+4. **交回**　Runner 核对服务清单中每个归档和加载结果，停止进程组，向 Worker 上报归档长度、摘要、镜像身份和停止记录。默认在原节点保留镜像。配置为 `hub` 时，Worker 重新读取全部回传归档后登记结果。
 5. **停止**：取消 Task 时写停止请求并将预留标 `releasing`，Runner 停进程组并上报，确认停稳前不释放配额。
 6. **断线与重启**：Runner 重启从本地日志恢复，只回查补报不重跑；断网时结果攒在本地连上补报；Worker 重启由 DBOS 读回交接继续等。
 
@@ -86,9 +88,9 @@ L3 的 Runner 资源控制器与轮询进程分别由 `cloudhelm-l3-<编号>-hos
 
 独立构建默认采用 `CLOUDHELM_BUILD_ARTIFACT_DESTINATION=node`。只有仍需在 Hub 存放和读取归档的安装才设为 `hub`。已有交接按首次登记的去向恢复。节点模式下 Hub 拒绝镜像上传和部署下载。Release 的 `node_runner_id` 记录原构建执行器，目标机必须具备对应归档或经核对的副本，参见[同机交接方式](p1-remote-agent.md)。
 
-候选验收在原节点启动临时实例，依次完成 `baseline`、`seed`、`verify-persisted`、`not-ready`，再关闭实例。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，核对五步输入、数据库版本、服务镜像及健康观察窗口。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
+候选验收在原节点启动临时实例。观星手册只执行 `site`，便签依次执行 `baseline`、`seed`、`verify-persisted`、`not-ready`。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，依次核对归档、运行配置、服务镜像及健康观察窗口。便签在启动服务前还需执行数据库迁移和后置检查。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
 
-Hub 在 `runner_check_steps` 保存每步请求与结果，Runner 在 `archive/runner-checks/<run_id>/` 保存初始请求和结束记录。遇到断线，先查原步骤，再补报。Worker 中断后只清理原实例、核对已有结果。发布验证缺少完整证据时保留 `unknown`。本次增加了初装表，开发环境应配对使用同版组件并从空库初始化。
+Hub 在 `runner_check_steps` 保存每步请求与结果，Runner 在 `archive/runner-checks/<run_id>/` 保存初始请求和结束记录。遇到断线，先查原步骤，再补报。Worker 中断后只清理原实例、核对已有结果。发布验证缺少完整证据时保留 `unknown`。开发环境应配对使用同版组件并从空库初始化。
 
 ## 5. Runner 主机
 

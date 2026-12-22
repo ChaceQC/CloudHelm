@@ -441,5 +441,5 @@ type DeploymentCheck = {
   "code": string;
   "passed": boolean;
   "detail": string;
-  "role"?: "frontend" | "backend" | "postgres" | null;
+  "role"?: string | null;
 };

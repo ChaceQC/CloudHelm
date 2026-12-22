@@ -123,7 +123,8 @@ export interface TaskCompletionReport {
 }
 export interface VerificationPhase {
   phase_id: string; project_id: string; task_id: string; candidate_id: string; round_id: string;
-  phase: "baseline" | "seed" | "verify-persisted" | "not-ready";
+  phase: "baseline" | "seed" | "verify-persisted" | "not-ready" | "site";
+  failure_detail?: string | null;
   setup_evidence_ref: EngineeringRef; asset_bundle_digest: string;
   passed_check_ids: string[]; failed_check_ids: string[]; integrity_errors: string[];
   exit_code: number | null; output_digest: string | null; observed_at: string;

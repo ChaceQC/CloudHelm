@@ -1,8 +1,9 @@
-"""Fix the supported build recipe and migration chain from actual input bytes."""
+"""按候选文件和独立验收包选择构建流程，记录实际使用的输入。"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from modules.delivery.compose_compiler import _load_raw_document
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
@@ -19,9 +20,15 @@ from .backend_build_inputs import VerifiedBackendSource, _read_fixed
 from .frontend_build_inputs import SOURCE_DIGESTS, VerifiedFrontendSource, validate_recipe
 from .frontend_images import BASES
 from .offline_images import SOURCE_REFERENCE
+from .site_build_inputs import PreparedSiteBuild, prepare_site_build
 from .toolchain import TOOLCHAIN_DIGEST
 
 CONTROLLED_ROOT = "infra/p1/reference-build/"
+NOTES_ACCEPTANCE = {
+    "reference-acceptance-r1",
+    *(f"p3-search-{field}-acceptance" for field in ("title", "body", "keyword")),
+    *(f"p3-{family}-{stage}-acceptance" for family in ("copy", "migration") for stage in ("initial", "revised")),
+}
 FRONTEND_SOURCE_METADATA = {
     ".dockerignore": "80d80bd24d6f35ad894790ce2a9a23784ccfd69e84eb41d383c3c990dfc5c9b4",
     "Dockerfile": "33fab9b0b86547f6b5c049e66c767ce1d583215c2aea2fcad52245fffeb5087a",
@@ -67,7 +74,7 @@ def _reference(name, reference):
                           digest=digest, digest_algorithm="sha256")
 
 
-def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) -> PreparedBuild:
+def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) -> PreparedBuild | PreparedSiteBuild:
     """Fix the definition from the same verified inputs the builders will use."""
     descriptor = None
     if DESCRIPTOR_FILENAME in files:
@@ -77,11 +84,33 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
             descriptor = parse_project_descriptor_bytes(files[DESCRIPTOR_FILENAME])
         except ValueError:
             raise WorkspaceFileError("workspace_project_descriptor_invalid") from None
+    compose_path = descriptor.compose_path if descriptor is not None else "compose.yaml"
+    if not isinstance(files.get(compose_path), bytes):
+        raise WorkspaceFileError("build_candidate_compose_missing")
+    toolchain = EngineeringRef(kind="artifact", object_id="moby-buildkit-rootless", revision="0.34.0",
+        authority="runner", digest=TOOLCHAIN_DIGEST, digest_algorithm="sha256")
+    frontend_bases = tuple(_reference(name + "-base", image) for name, image in BASES.items())
+    delivery = descriptor.delivery if descriptor else None
+    if delivery and delivery.database.mode == "none":
+        return prepare_site_build(files, descriptor, acceptance_ref, toolchain, frontend_bases)
+    if acceptance_ref.object_id not in NOTES_ACCEPTANCE or acceptance_ref.authority != "integration":
+        raise WorkspaceFileError("build_project_delivery_required" if not delivery else "build_acceptance_unsupported")
+    if delivery:
+        document, diagnostics = _load_raw_document(files[compose_path].decode("utf-8"))
+        if diagnostics or not isinstance(document.get("services"), dict):
+            raise WorkspaceFileError("build_candidate_compose_invalid")
+        services = document["services"]
+        delivery.check_services(set(services))
+        if (set(services) != {"frontend", "backend", "postgres"} or delivery.entry_service != "frontend"
+                or delivery.database.mode != "postgres_alembic" or delivery.database.service != "postgres"
+                or delivery.database.migration_service != "backend"):
+            raise WorkspaceFileError("build_reference_delivery_unsupported")
+        if (not all(isinstance(spec, dict) for spec in services.values())
+                or services["postgres"].get("image") != POSTGRES_REFERENCE
+                or not all(services[role].get("build") for role in ("backend", "frontend"))):
+            raise WorkspaceFileError("build_reference_image_source_mismatch")
     backend = VerifiedBackendSource.from_inputs(split_sources(files, "backend", descriptor=descriptor), descriptor=descriptor)
     frontend = VerifiedFrontendSource.from_inputs(split_sources(files, "frontend", descriptor=descriptor), descriptor=descriptor)
-    compose_path = descriptor.compose_path if descriptor is not None else "compose.yaml"
-    if compose_path not in files:
-        raise WorkspaceFileError("build_candidate_compose_missing")
 
     def candidate(path):
         if path not in files or type(files[path]) is not bytes:
@@ -96,17 +125,15 @@ def prepare_build(files: Mapping[str, bytes], acceptance_ref: EngineeringRef) ->
     runtime = EngineeringRef(kind="runtime", object_id="reference-local-artifact-verification",
         revision="p1-reference-runtime-r1", authority="runner",
         digest=content_digest(_controlled("runtime.compose.yaml")), digest_algorithm="sha256")
-    toolchain = EngineeringRef(kind="artifact", object_id="moby-buildkit-rootless", revision="0.34.0",
-        authority="runner", digest=TOOLCHAIN_DIGEST, digest_algorithm="sha256")
     backend_recipe_input, backend_recipe = controlled("backend.offline.Dockerfile")
     frontend_recipe_input, frontend_recipe = controlled("frontend.offline.Dockerfile")
     validate_recipe(frontend_recipe)
     fixed = dict(recipes=(backend_recipe_input, frontend_recipe_input),
         locks=tuple(candidate(path) for path in ("backend/uv.lock", "frontend/package-lock.json")),
-        toolchain_refs=(toolchain,), base_image_refs=tuple(_reference(name, reference) for name, reference in (
-            ("python-base", SOURCE_REFERENCE), ("node-base", BASES["node"]), ("nginx-base", BASES["nginx"]),
-            ("postgres-dependency", POSTGRES_REFERENCE))),
-        descriptor=controlled("project-descriptor.json")[0], compose=candidate(compose_path),
+        toolchain_refs=(toolchain,), base_image_refs=(_reference("python-base", SOURCE_REFERENCE),
+            *frontend_bases, _reference("postgres-dependency", POSTGRES_REFERENCE)),
+        descriptor=controlled("project-descriptor.json")[0],
+        compose=candidate(compose_path),
         runtime_contract_ref=runtime, config_schema=controlled("config.schema.json")[0],
         migrations=tuple(candidate(path) for path in sorted(files) if path.startswith("backend/migrations/")),
         acceptance_assets_ref=acceptance_ref)

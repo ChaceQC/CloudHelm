@@ -229,8 +229,8 @@ class BuildSession:
         self._acknowledged = True
 
     def _upload(self, runner, observation) -> None:
-        """Three archives enter the Hub store by digest before the final observation is reported."""
-        if observation is None or len(observation.artifacts) != 3:
+        """按摘要上传每个服务的归档，再向 Hub 上报执行结果。"""
+        if observation is None or not observation.artifacts:
             return
         hub, binding, operation_id = self.host.hub, self.reference["binding"], self.record.operation_id
         for artifact in observation.artifacts:
@@ -244,7 +244,7 @@ class BuildSession:
     def _post(self, storage, runner, inspection) -> None:
         observation = inspection.observation
         node_artifacts = ()
-        if self._node_artifacts is not None and observation is not None and len(observation.artifacts) == 3:
+        if self._node_artifacts is not None and observation is not None and observation.artifacts:
             node_artifacts = tuple(build_artifact_record(item.role, runner.query_retained(item.storage_id))
                                    for item in observation.artifacts)
         value = RunnerBuildInspection(

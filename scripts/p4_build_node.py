@@ -103,7 +103,7 @@ def warm_images(socket):
         os.chown(index, UID, UID)
 
 
-def warm(runners, hub):
+def warm(runners, hub, *, site=False):
     requests = [ReserveResourcesRequest.model_validate(item) for item in json.load(sys.stdin)]
     for job in requests:
         identity = job.resources.identity
@@ -117,6 +117,13 @@ def warm(runners, hub):
         hub.receipt(ref, started)
         assert started.state == "running", started.state
     socket = executor.boundary.socket(job.resources)
+    if site:
+        from scripts.static_site.node import warm_site
+
+        warm_site(TOOLS, STATE, socket, UID)
+        assert hub.receipt(ref, executor.stop(key)).state == "released"
+        print("站点构建环境已核对 BuildKit，已复制 Node 和 Nginx 离线镜像并释放预热资源")
+        return
     SEEDS.mkdir(mode=0o700, exist_ok=True)
     if SEEDS.stat().st_uid != UID:
         # 首次复用旧工具目录时，把节点上的公开依赖交给专用账号维护。
@@ -137,7 +144,7 @@ def cleanup(runners, hub):
     storage_id = owner.registration.storage.storage_id
     archive = STATE / "development-storage" / storage_id / "data/archive"
     for result in (archive / "build-operations").glob("*/*.json"):
-        if result.stem not in {"result", "backend", "frontend"}:
+        if result.stem not in {"result", "backend", "frontend", "site"}:
             continue
         report = json.loads(result.read_bytes())
         # 准备依赖或加载制品时失败，原因只保存在本次构建的 result.json 中。
@@ -185,7 +192,10 @@ def main():
                                                   verify=str(ROOT / "ca.crt"))
     try:
         with HOST._host_lock():
-            {"warm": warm, "clean": cleanup}[action](runners, hub)
+            if action == "warm-site":
+                warm(runners, hub, site=True)
+            else:
+                {"warm": warm, "clean": cleanup}[action](runners, hub)
     finally:
         hub.close()
 

@@ -234,7 +234,7 @@ class _ChannelProducer:
 
 
 def _verified_content(runtime, record, observation):
-    """Reopen the three returned archives in the Hub store; None while any has not arrived."""
+    """逐项重读传回 Hub 的归档，尚未全部到达时继续等待。"""
     with runtime.registry.pin() as storage:
         if not (storage.archive_root / "artifacts").is_dir():
             return None
@@ -287,7 +287,7 @@ def register_latest(runtime, record, *, actor=None):
     predecessor = (verify_build_observation(operation_id, producer, predecessor=True)
                    if inspection.predecessor is not None else None)
     content = None
-    if len(observation.artifacts) == 3:
+    if observation.artifacts:
         content = (verify_node_content(record, producer) if submission.artifact_destination == "node"
                    else _verified_content(runtime, record, observation))
         if content is None:

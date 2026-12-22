@@ -15,6 +15,7 @@ from modules.collaboration.records import read_fact_source, read_registered_refe
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
 from modules.integration.reference_acceptance import _PHASE_CHECKS, CollectedPhase, collect_candidate_phase
+from modules.integration.site_acceptance import SiteAssets, load_handbook_assets
 from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
@@ -26,7 +27,7 @@ from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandInt
 from packages.contracts.p1.runner_checks import NodePhase
 from packages.contracts.p1.task_facts import EvidenceMetadata, RegisteredReference, SourceMetadata
 from packages.contracts.p2.verification import (
-    VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
+    HANDBOOK_PROFILES, VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
     VerificationPhaseRequest, VerificationReport, VerificationSelection, VerificationSummaryItem,
 )
 
@@ -68,15 +69,26 @@ def read_verification_asset_records(connection, project_id, candidate):
 
 def verification_assets(repository, acceptance_ref):
     name = acceptance_ref.object_id
-    if name.startswith(("handbook-", "deployment-analysis-")):
-        raise TaskBoundaryError("project_verification_runner_unavailable")
+    if name in HANDBOOK_PROFILES:
+        return load_handbook_assets(HANDBOOK_PROFILES[name], repository)
+    if name == "reference-acceptance-r1":
+        return load_reference_assets(repository)
     if name.startswith("p3-") and name.endswith("-acceptance"):
-        profile = name.removeprefix("p3-").removesuffix("-acceptance").removeprefix("search-")
-        return load_revision_assets(profile, repository)
-    return load_reference_assets(repository)
+        profile = name.removeprefix("p3-").removesuffix("-acceptance")
+        if profile in {"search-title", "search-body", "search-keyword"}:
+            return load_revision_assets(profile.removeprefix("search-"), repository)
+        if profile in {"copy-initial", "copy-revised", "migration-initial", "migration-revised"}:
+            return load_revision_assets(profile, repository)
+    raise TaskBoundaryError("verification_asset_revision_unsupported")
+
+
+def verification_phases(assets):
+    return ("site",) if isinstance(assets, SiteAssets) else ("baseline", *_PHASE_CHECKS)
 
 
 def verification_scope(assets):
+    if isinstance(assets, SiteAssets):
+        return ("site_edge",)
     if not isinstance(assets, RevisionAssets):
         return ("reference_http",)
     return ("reference_http", *{
@@ -87,6 +99,9 @@ def verification_scope(assets):
 
 
 def check_verification_asset_records(assets, acceptance, method):
+    if isinstance(assets, SiteAssets) and (method.reference.object_id != assets.profile + "-method"
+            or method.reference.revision != acceptance.reference.revision):
+        raise TaskBoundaryError("verification_asset_revision_unsupported")
     if acceptance.metadata != assets.acceptance(method.reference) or method.metadata != assets.method:
         raise TaskBoundaryError("verification_asset_revision_unsupported")
 
@@ -108,8 +123,18 @@ def _node_phase(assets, phase, result: NodePhase) -> CollectedPhase:
     if result.phase != phase or result.asset_bundle_digest != assets.bundle_digest:
         raise TaskBoundaryError("runner_check_phase_mismatch")
     required = set(assets.required_check_ids)
-    expected = required.difference(*_PHASE_CHECKS.values()) if phase == "baseline" else _PHASE_CHECKS[phase]
     checks = result.passed_check_ids + result.failed_check_ids
+    if phase == "site":
+        # 站点脚本在第一条失败断言处退出，后续检查在报告中列为缺少结果。
+        if result.failed_check_ids:
+            if (len(result.failed_check_ids) != 1 or checks != assets.required_check_ids[:len(checks)]
+                    or not (result.failure_detail or "").startswith(result.failed_check_ids[0] + " ")):
+                raise TaskBoundaryError("runner_check_ids_mismatch")
+        expected = set(assets.required_check_ids[:len(checks)]) if result.failed_check_ids else required
+    elif phase == "baseline":
+        expected = required.difference(*_PHASE_CHECKS.values())
+    else:
+        expected = _PHASE_CHECKS[phase]
     reported = set(checks)
     if len(checks) != len(reported) or not reported <= expected <= required:
         raise TaskBoundaryError("runner_check_ids_mismatch")
@@ -123,7 +148,7 @@ def _node_phase(assets, phase, result: NodePhase) -> CollectedPhase:
             errors = ("reference_exit_code_mismatch",)
     # 准备证据由 Hub 记时。阶段完成也用 Hub 收到结果的时间，避免跨机器比较时钟。
     return CollectedPhase(phase, assets, result.passed_check_ids, result.failed_check_ids, errors,
-                          result.exit_code, result.output_digest or "", datetime.now(UTC))
+                          result.exit_code, result.output_digest or "", datetime.now(UTC), result.failure_detail)
 
 
 class VerificationApplication:
@@ -157,6 +182,8 @@ class VerificationApplication:
                     or _current_input(uow.connection, task) != reference_key(task["project_id"], candidate.source_input_set_ref)):
                 raise TaskBoundaryError("verification_candidate_not_current")
             assets, _, _ = _assets(uow.connection, task["project_id"], candidate, self.repository)
+            if request.phase not in verification_phases(assets):
+                raise TaskBoundaryError("verification_phase_mismatch")
             setup = read_registered_reference(uow.connection, task["project_id"], request.setup_evidence_ref)
             proof = setup.metadata
             expected_target = delivery_digest({"base_url": base_url, "phase": request.phase,
@@ -187,6 +214,7 @@ class VerificationApplication:
             candidate_id=candidate.candidate_id, round_id=request.round_id, phase=request.phase,
             setup_evidence_ref=request.setup_evidence_ref, asset_bundle_digest=collected.assets.bundle_digest,
             passed_check_ids=collected.passed_check_ids, failed_check_ids=collected.failed_check_ids,
+            failure_detail=collected.failure_detail,
             integrity_errors=collected.integrity_errors, exit_code=collected.exit_code,
             output_digest=collected.output_digest or None, observed_at=collected.observed_at)
         with UnitOfWork(self.engine) as uow:

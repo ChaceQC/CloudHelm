@@ -384,6 +384,8 @@ def prepare_deployment(
         if replay := _prepare_envelope(context, binding_id, request, idempotency_key):
             return replay
         manifest = read_object(uow.connection, project_id, "release", request.release_id).value
+        if manifest.definition.database_mode == "none":
+            raise TaskBoundaryError("static_site_deployment_unsupported", status_code=422)
         exists = uow.connection.scalar(select(environment_bindings.c.binding_id).where(
             environment_bindings.c.binding_id == binding_id,
             environment_bindings.c.project_id == project_id,

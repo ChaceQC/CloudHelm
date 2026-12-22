@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -31418,11 +31418,7 @@
         "properties": {
           "role": {
             "type": "string",
-            "enum": [
-              "frontend",
-              "backend",
-              "postgres"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Role"
           },
           "storage_id": {
@@ -31615,8 +31611,8 @@
               "$ref": "#/components/schemas/BuildArtifactRecord"
             },
             "type": "array",
-            "maxItems": 3,
-            "minItems": 3,
+            "maxItems": 16,
+            "minItems": 1,
             "title": "Artifacts"
           },
           "observed_at": {
@@ -31646,7 +31642,8 @@
             "type": "string",
             "enum": [
               "p1-build-definition-r1",
-              "p1-build-definition-r2"
+              "p1-build-definition-r2",
+              "p1-build-definition-r3"
             ],
             "title": "Schema Revision",
             "default": "p1-build-definition-r1"
@@ -31703,7 +31700,14 @@
             "$ref": "#/components/schemas/EngineeringRef"
           },
           "config_schema": {
-            "$ref": "#/components/schemas/BuildFileInput"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildFileInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "migrations": {
             "items": {
@@ -31711,8 +31715,38 @@
             },
             "type": "array",
             "maxItems": 128,
-            "minItems": 1,
             "title": "Migrations"
+          },
+          "database_mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "postgres_no_change",
+              "postgres_alembic"
+            ],
+            "title": "Database Mode",
+            "default": "postgres_alembic"
+          },
+          "context_files": {
+            "items": {
+              "$ref": "#/components/schemas/BuildFileInput"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Context Files",
+            "default": []
+          },
+          "compose_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32768
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Source"
           },
           "migration_chain": {
             "anyOf": [
@@ -31746,13 +31780,11 @@
           "output_roles": {
             "items": {
               "type": "string",
-              "enum": [
-                "frontend",
-                "backend",
-                "postgres"
-              ]
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
             },
             "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
             "title": "Output Roles",
             "default": [
               "frontend",
@@ -31781,11 +31813,7 @@
         "properties": {
           "role": {
             "type": "string",
-            "enum": [
-              "frontend",
-              "backend",
-              "postgres"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Role"
           },
           "storage_id": {
@@ -31914,7 +31942,7 @@
               "$ref": "#/components/schemas/BuildExecutionArtifact"
             },
             "type": "array",
-            "maxItems": 3,
+            "maxItems": 16,
             "title": "Artifacts",
             "default": []
           },
@@ -35495,11 +35523,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "frontend",
-                  "backend",
-                  "postgres"
-                ]
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
               },
               {
                 "type": "null"
@@ -46299,7 +46323,10 @@
           },
           "variant": {
             "type": "string",
-            "const": "reference-notes-archive-linux-amd64-r1",
+            "enum": [
+              "reference-notes-archive-linux-amd64-r1",
+              "static-site-archive-linux-amd64-r1"
+            ],
             "title": "Variant",
             "default": "reference-notes-archive-linux-amd64-r1"
           },
@@ -53820,7 +53847,8 @@
               "baseline",
               "seed",
               "verify-persisted",
-              "not-ready"
+              "not-ready",
+              "site"
             ],
             "title": "Phase"
           },
@@ -53851,6 +53879,19 @@
             "type": "array",
             "maxItems": 64,
             "title": "Failed Check Ids"
+          },
+          "failure_detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 384,
+                "pattern": "^site\\.(home|entry_asset|help_route) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Detail"
           },
           "integrity_errors": {
             "items": {
@@ -54118,7 +54159,8 @@
               "baseline",
               "seed",
               "verify-persisted",
-              "not-ready"
+              "not-ready",
+              "site"
             ],
             "title": "Phase"
           },
@@ -56481,5 +56523,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r25"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r26"
 }

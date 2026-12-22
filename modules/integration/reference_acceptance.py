@@ -15,6 +15,7 @@ from modules.projects.reference_assets import (
 )
 from modules.workspaces.reference_seed import _seed_root
 from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
+from .site_acceptance import SiteAssets, collect_site_phase
 
 
 _ENTRY = ACCEPTANCE_ROOT + "verify_http.py"
@@ -40,19 +41,24 @@ _PHASE_CHECKS = {
 @dataclass(frozen=True, slots=True)
 class CollectedPhase:
     phase: str
-    assets: ReferenceAssets | RevisionAssets
+    assets: ReferenceAssets | RevisionAssets | SiteAssets
     passed_check_ids: tuple[str, ...]
     failed_check_ids: tuple[str, ...]
     integrity_errors: tuple[str, ...]
     exit_code: int | None
     output_digest: str
     observed_at: datetime
+    failure_detail: str | None = None
 
 
 def collect_candidate_phase(repository, assets, *, base_url, phase, timeout_seconds, instance=None):
     """迁移检查在首次写入前运行。文案和搜索则等基础检查清空便签后运行。"""
     from .notes_acceptance import collect_notes_checks
 
+    if isinstance(assets, SiteAssets):
+        if phase != "site":
+            raise ValueError("reference_phase_invalid")
+        return collect_site_phase(repository, assets, origin=_local_origin(base_url), timeout_seconds=timeout_seconds)
     if not isinstance(assets, RevisionAssets):
         return collect_reference_phase(repository, base_url=base_url, phase=phase, timeout_seconds=timeout_seconds)
     deadline = monotonic() + timeout_seconds
@@ -84,15 +90,7 @@ def collect_candidate_phase(repository, assets, *, base_url, phase, timeout_seco
     return CollectedPhase(phase, assets, passed, failed, errors, code, digest, datetime.now(UTC))
 
 
-def collect_reference_phase(repository, *, base_url: str, phase: str,
-                            timeout_seconds: float = _TIMEOUT_SECONDS) -> CollectedPhase:
-    """Run one phase against a disposable local instance; caller binds setup evidence.
-
-    An empty output digest means no complete, bounded output was captured. The caller
-    must provide a trusted checkout and must not treat a single phase as full acceptance.
-    """
-    if not isinstance(phase, str) or phase not in {"baseline", *_PHASE_CHECKS}:
-        raise ValueError("reference_phase_invalid")
+def _local_origin(base_url):
     try:
         if not isinstance(base_url, str):
             raise ValueError
@@ -102,10 +100,21 @@ def collect_reference_phase(repository, *, base_url: str, phase: str,
                 or parsed.username is not None or parsed.password is not None or "@" in parsed.netloc
                 or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or not port):
             raise ValueError
-        origin = f"http://{'[::1]' if host == '::1' else host}:{port}"
+        return f"http://{'[::1]' if host == '::1' else host}:{port}"
     except ValueError:
         raise ValueError("reference_base_url_invalid") from None
 
+
+def collect_reference_phase(repository, *, base_url: str, phase: str,
+                            timeout_seconds: float = _TIMEOUT_SECONDS) -> CollectedPhase:
+    """Run one phase against a disposable local instance; caller binds setup evidence.
+
+    An empty output digest means no complete, bounded output was captured. The caller
+    must provide a trusted checkout and must not treat a single phase as full acceptance.
+    """
+    if not isinstance(phase, str) or phase not in {"baseline", *_PHASE_CHECKS}:
+        raise ValueError("reference_phase_invalid")
+    origin = _local_origin(base_url)
     try:
         assets = load_reference_assets(repository)
     except (ValueError, TypeError, OSError):

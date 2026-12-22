@@ -71,7 +71,7 @@ def enroll(task, config, token):
 
 
 @contextmanager
-def independent(task, db, tools, ca):
+def independent(task, db, tools, ca, *, site=False):
     name = "trial-" + uuid4().hex[:12]
     trial = tools + "/" + name
     # 路径太长时 containerd 会把 PostgreSQL 的 lowerdir 改成相对路径，无法核实所属设备。
@@ -96,7 +96,7 @@ def independent(task, db, tools, ca):
     loaded = False
     try:
         jobs = enroll(task, host, token)
-        print(ssh(command + " warm", data=jobs, timeout=2400), flush=True)
+        print(ssh(command + (" warm-site" if site else " warm"), data=jobs, timeout=2400), flush=True)
         ssh(f"{profile} | apparmor_parser -a")
         loaded = True
         cfg = runner("runner_agent").AgentConfiguration(hub_url="https://127.0.0.1:58088", poll_seconds=1,

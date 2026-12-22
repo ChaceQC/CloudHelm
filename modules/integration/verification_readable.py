@@ -3,13 +3,14 @@
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from packages.contracts.p2.verification import VerificationView
+from packages.contracts.p2.verification import HANDBOOK_PROFILES, VerificationView
 
 from .reference_report_words import REFERENCE_CHECK_WORDS
 
 
 _RESULT = {"passed": "通过", "failed": "未通过", "unknown": "证据不完整，无法判定通过", "not_run": "未执行"}
 _PHASE = {
+    "site": "用 Edge 检查观星手册",
     "baseline": "页面、便签操作和输入校验",
     "seed": "为重启验证写入便签",
     "verify-persisted": "检查后端重启后数据是否保留",
@@ -77,6 +78,16 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
     stage = next((stage for stage in ("initial", "revised")
                   if method.object_id in {f"p3-copy-{stage}-method", f"p3-migration-{stage}-method"}), None)
     words = dict(REFERENCE_CHECK_WORDS) if reference_method or search or stage else {}
+    handbook = HANDBOOK_PROFILES.get(report.acceptance_assets_ref.object_id)
+    if handbook:
+        edition = "第一版" if handbook == "handbook-v1" else "第二版"
+        words = {
+            "site.home": ("site", "首页", "访问 / 返回 HTTP 200，标签页和一级标题显示“观星手册”。"),
+            "site.entry_asset": ("site", "入口脚本",
+                f"唯一的模块入口返回 JavaScript，执行后页面显示{edition}的观星提示和版本。"),
+            "site.help_route": ("site", "帮助页",
+                f"直接访问 /help 返回 HTTP 200，地址保持不变，页面显示{edition}的帮助内容和版本。"),
+        }
     if stage and method.object_id.startswith("p3-copy-"):
         heading = "我的便签" if stage == "initial" else "随手记"
         words[f"P3-copy.{stage}.page"] = ("baseline", "Edge 文案与便签操作",
@@ -110,6 +121,9 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
         groups[phase].append((label, status, criterion))
 
     lines = ["# 正式验收报告", "", f"**{summary}**", ""]
+    for item in report.phases:
+        if item.failure_detail:
+            lines.extend((f"失败时的检查记录为 `{item.failure_detail}`。", ""))
     if search:
         lines.extend(("在原有 50 项检查上增加搜索接口和 Edge 页面操作，以下各项均按本轮验收方法核对。", ""))
     elif reference_method:

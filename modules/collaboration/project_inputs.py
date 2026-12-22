@@ -10,7 +10,7 @@ from modules.collaboration.records import register_fact_source
 from modules.collaboration.reference_inputs import _archive, _ref, REQUIRED_CAPABILITIES
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.projects.reference_assets import _digest
+from modules.integration.site_acceptance import load_handbook_assets
 from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
 from packages.contracts.p1.reference_requests import ReferenceTaskResult
 from packages.contracts.p1.task_facts import (
@@ -34,14 +34,8 @@ ANALYSIS_CHECKS = ProjectChecks("deployment-analysis", MethodMetadata(descriptio
 
 
 def handbook_checks(profile: str) -> ProjectChecks:
-    script = "scripts/static_site/check.py"
-    try:
-        digest = _digest((Path(__file__).resolve().parents[2] / script).read_bytes())
-    except OSError:
-        raise TaskBoundaryError("project_acceptance_unavailable") from None
-    return ProjectChecks(profile, MethodMetadata(description=(
-        f"独立验收观星手册 {profile[-2:]}。由 {script} 在 Edge 中检查首页、入口脚本和帮助页。脚本摘要 {digest}。"
-    )), ("site.home", "site.entry_asset", "site.help_route"))
+    assets = load_handbook_assets(profile, Path(__file__).resolve().parents[2])
+    return ProjectChecks(profile, assets.method, assets.required_check_ids)
 
 
 def register_project_inputs(uow, actor, project_id, revision, source_ref, checks, goal, paths, human_test):

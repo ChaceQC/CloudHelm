@@ -6,7 +6,9 @@
 
 ## 1. 当前支持范围
 
-导入其他项目后可先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。报告会指出源文件中哪些设置无法按原意构建或部署。例如，解析器可以识别单服务 `site`，当前 Runner 仍要求三份归档，目标机也会按便签的服务名、端口和迁移步骤执行。静态检查不会生成 Release。
+导入其他项目后可先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。报告分别指出构建端和目标机的限制。第三批增加[观星手册](../../examples/static-site/README.md#构建验收和发布)的单服务发布，已在 WSL 和独立节点核对。详见[实测记录](../acceptance/static-site-release.md)。
+
+`static-site-archive-linux-amd64-r1` 使用构建记录中锁定的源 Compose，把唯一的 `build` 替换成本次归档的镜像摘要。正式验收、发布前试跑和 Release 使用相同的编译规则。试跑从归档重新启动服务，持续检查首页至少 30 秒，再停止实例并确认资源回收。环境准备或计划生成返回 `static_site_deployment_unsupported` 时，表示这个版本尚不支持站点上线。
 
 目前支持便签示例项目的 Linux amd64 归档交付，包括创建只读 `Release`、环境绑定与配置版本管理、分步骤部署计划、人工核对摘要审批、事务入队、状态查询和启动前预检。系统分别记录归档 SHA-256、OCI manifest digest 和 config digest / image ID；部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁现场 `build`。
 
@@ -25,7 +27,7 @@
 | `verification_refs` | 已登记且有效的独立验证记录引用（拒绝 `protocol_validation` 模拟来源） |
 | `verification_configuration` | 制品运行验证时用的配置，只允许声明参数和只读 secret 版本引用（不会变成其他环境的默认值） |
 
-建 Release 至少要有一条有效的制品运行通过记录，且 `check_ids` 含 `artifact_runtime`。内部验证服务登记的 `EvidenceMetadata.fact_digest` 必须等于 `runtime_verification_digest(record, artifacts, verification_configuration)`，把 `BuildRun`、输入、三个归档、镜像身份、交付配置和测试配置绑定在一起。
+建 Release 要有已合入提交的独立验收报告，以及同一构建的运行验证记录，后者的 `check_ids` 含 `artifact_runtime`。内部验证服务登记的 `EvidenceMetadata.fact_digest` 必须等于 `runtime_verification_digest(record, artifacts, verification_configuration)`，把 `BuildRun`、输入、各服务归档、镜像身份、运行规格和测试配置绑定在一起。
 
 校验时会核对输入集、候选 commit、验收资产和关联关系；策略要求人工测试时按策略核对，Agent 不能代填人工结论。公开 API 不开放直接把验证结果改成 `passed` 的开关。
 

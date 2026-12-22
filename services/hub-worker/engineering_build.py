@@ -93,6 +93,9 @@ def definition_for_snapshot(runtime, snapshot, acceptance_ref):
 def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
     """Read the original private journal only; querying never creates a runner."""
     runner_module = importlib.import_module("services.dev-runner.engineering_build_runner")
+    definition = record.fixed_inputs.definition
+    if definition.database_mode == "none":
+        log_role = "site"
     with runtime.registry.pin() as storage, closing(PrivateRoot(storage.archive_root)) as archive, ExitStack() as stack:
         if not exists_at(archive.fd, "build-operations"):
             return {"available": False, "failure": None, "log": None}
@@ -129,7 +132,8 @@ def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
         text = raw[start:start + max_bytes].decode("utf-8", errors="ignore")
         end = start + len(text.encode("utf-8"))
         return {"available": True, "failure": result.get("failure"), "failures": failures,
-                "log": {"role": log_role, "available": bool(captures), "text": text,
+                "log": {"role": definition.output_roles[0] if log_role == "site" else log_role,
+                        "available": bool(captures), "text": text,
                         "offset": start, "next_offset": end if end < len(raw) else None,
                         "total_bytes": len(raw), "captures": captures}}
 
@@ -204,7 +208,7 @@ def _register_inspection(runtime, record, runner, group, inspection, *, actor=No
         predecessor = verify_build_observation(operation_id, runner, predecessor=True)
     observation = physical.observation
     content = None
-    if len(observation.artifacts) == 3:
+    if observation.artifacts:
         content = verify_build_content(record, runner.store, tuple(
             BuildArtifactLocator(role=item.role, storage_id=item.storage_id) for item in observation.artifacts
         ))

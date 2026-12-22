@@ -204,6 +204,9 @@ def run(resources, storage, group, operation_id, build, configuration, progress)
     budget = _RunnerBudget(resources, group, storage)
     with (group.context(), ArtifactStore(storage.archive_root / "artifacts") as store,
           TemporaryDirectory(prefix="release-" + operation_id + "-", dir=storage.workspace_root) as work):
+        if deployment.manifest.definition.database_mode == "none":
+            site = import_module("services.dev-runner.site_validation")
+            return site.run(deployment, group, store, budget, Path(work), progress)
         area = _WorkArea(Path(work), operation_id)
         docker = _RunnerDocker(area.directory / "docker", group)
         backend = _LocalBackend(area, docker, budget, store)

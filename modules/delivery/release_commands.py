@@ -9,7 +9,7 @@ from modules.collaboration.tables import task_inputs
 from modules.delivery.deployment_store import write_object
 from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.compose import bind_environment_config
-from modules.delivery.release_recipe import archive_runtime, delivery_digest, runtime_verification_digest, variant_digest
+from modules.delivery.release_recipe import build_runtime, build_variant, delivery_digest, runtime_verification_digest, variant_digest
 from modules.delivery.runner_dispatch import node_executor
 from modules.integration.validity import require_verification_evidence
 from modules.integration.merge_validity import require_merged_report
@@ -87,15 +87,11 @@ def create_release(context, request):
     executor = node_executor(context.uow.connection, view)
     node_runner_id = executor.executor_instance_id if executor else None
     artifacts = tuple(sorted(view.content.artifacts, key=lambda item: item.role))
-    runtime = archive_runtime(artifacts)
+    definition = record.fixed_inputs.definition
+    runtime = build_runtime(definition, artifacts)
     bind_environment_config(runtime, request.verification_configuration)
     _verification(context.uow.connection, row, record, request.verification_refs,
-        runtime_verification_digest(record, artifacts, request.verification_configuration))
-    # The sole supported physical builder verifies the fixed definition before success.
-    definition = record.fixed_inputs.definition
-    if (definition.platform != "linux/amd64" or definition.descriptor.origin != "controlled_recipe"
-            or definition.descriptor.path != "infra/p1/reference-build/project-descriptor.json"):
-        raise TaskBoundaryError("release_build_variant_unsupported")
+        runtime_verification_digest(record, artifacts, request.verification_configuration, runtime=runtime))
     identity = delivery_digest({"project_id": context.project_id, "build": record.build_input_digest,
         "operation": record.operation_id, "runtime": runtime.release_digest,
         "test_configuration": request.verification_configuration.model_dump(mode="json"),
@@ -103,7 +99,8 @@ def create_release(context, request):
     manifest = ReleaseManifest(release_id="release-" + identity[7:], project_id=context.project_id,
         task_id=record.task_id, build_run_id=record.build_run_id, build_operation_id=record.operation_id,
         build_input_digest=record.build_input_digest, source_commit=record.fixed_inputs.candidate.candidate_commit,
-        input_set=record.fixed_inputs.input_set, definition=definition, variant_digest=request.variant_digest,
+        input_set=record.fixed_inputs.input_set, definition=definition, variant=build_variant(definition),
+        variant_digest=request.variant_digest,
         node_runner_id=node_runner_id, artifacts=artifacts, runtime=runtime, build_observation_id=observation.observation_id,
         build_method_ref=observation.method_ref, verification_configuration=request.verification_configuration,
         verification_refs=tuple(sorted(request.verification_refs, key=lambda ref: ref.model_dump_json())))

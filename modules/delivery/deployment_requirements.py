@@ -1,4 +1,4 @@
-"""对照已登记的文件、便签构建流程和远端运行配置，只读检查源 Compose。"""
+"""对照已登记的文件、构建能力和远端运行配置，只读检查源 Compose。"""
 
 import re
 from graphlib import CycleError, TopologicalSorter
@@ -9,6 +9,8 @@ from modules.delivery.compose import (
     CONTROLLED_VAR_MARKER, ENV_NAME, NAME, R2_SERVICE_FIELDS, SECRET_MARKER, SECRET_NAME,
 )
 from modules.delivery.compose_compiler import _PINNED_IMAGE, validate_compose_source
+from modules.workspaces.safe_paths import WorkspaceFileError
+from packages.contracts.p1.compose_contracts import ComposeValidationReport
 from packages.contracts.p1.deployment_requirements import DeploymentIssue, DeploymentService
 from packages.contracts.p1.development_environment import POSTGRES_REFERENCE, ROLES
 
@@ -64,15 +66,45 @@ def _ports(items, field, add) -> tuple[str, ...]:
     return tuple(result)
 
 
-def _check_build(name, target, path, paths, add):
+def site_compose(source: str, entry_service: str) -> ComposeValidationReport:
+    """校验将随构建记录保存的站点声明，拒绝未接入的运行字段。"""
+    if safe_context_text(source) != source:
+        raise WorkspaceFileError("build_site_compose_sensitive_value")
+    document = {}
+    report = validate_compose_source(source, document_out=document)
+    if not report.valid:
+        raise WorkspaceFileError(report.diagnostics[0].code)
+    if (set(document) - {"name", "services", "networks"}
+            or set(document["services"]) != {entry_service} or len(report.build_targets) != 1):
+        raise WorkspaceFileError("build_site_single_service_required")
+    target, = report.build_targets
+    if target.args or target.dockerfile != "Dockerfile":
+        raise WorkspaceFileError("build_site_recipe_unsupported")
+    service = document["services"][entry_service]
+    if (set(service) != {"build", "ports", "restart", "networks"}
+            or service["restart"] != "unless-stopped"
+            or service["networks"] != ["application"] or set(document.get("networks", {})) != {"application"}):
+        raise WorkspaceFileError("build_site_runtime_unsupported")
+    ports = service["ports"]
+    if len(ports) != 1 or (ports[0].split(":")[-1] if isinstance(ports[0], str)
+                           else str(ports[0]["target"])) != "8080":
+        raise WorkspaceFileError("build_site_port_unsupported")
+    return report
+
+
+def _check_build(name, target, path, paths, add, *, single):
     field = f"$.services.{name}.build"
     directory = PurePosixPath(path).parent / target.context
     if directory != PurePosixPath(".") and not any(file.startswith(f"{directory}/") for file in paths):
         add("compose", field + ".context", "build_context_missing", "当前提交的可读文件中没有这个构建目录。")
     elif str(directory / target.dockerfile) not in paths:
         add("compose", field + ".dockerfile", "build_dockerfile_missing", "构建目录中缺少可读取的 Dockerfile。")
-    if name not in _INPUTS:
-        add("runner", field, "runner_build_unsupported", "Runner 只能按便签的离线构建流程构建 frontend 和 backend。")
+    if single:
+        for file in ("package.json", "package-lock.json", "build.mjs", "nginx.conf"):
+            if str(directory / file) not in paths:
+                add("runner", field + ".context", "runner_dependency_missing", f"静态站点构建缺少 {directory / file}。")
+    elif name not in _INPUTS:
+        add("runner", field, "runner_build_unsupported", "请核对是否符合单服务静态站点或便签的离线构建要求。")
     elif str(directory) != name:
         add("runner", field + ".context", "runner_context_unsupported", f"Runner 只从仓库根目录下的 {name} 目录取构建输入。")
     else:
@@ -80,7 +112,7 @@ def _check_build(name, target, path, paths, add):
             if f"{name}/{file}" not in paths:
                 add("runner", field + ".context", "runner_dependency_missing", f"便签构建所需的 {name}/{file} 不在可读文件中。")
     if PurePosixPath(target.dockerfile) != PurePosixPath("Dockerfile"):
-        add("runner", field + ".dockerfile", "runner_dockerfile_unsupported", "Runner 使用平台维护的离线构建文件，无法执行自选 Dockerfile。")
+        add("runner", field + ".dockerfile", "runner_dockerfile_unsupported", "当前只支持经过审核的离线 Dockerfile。")
     if target.args:
         add("runner", field + ".args", "runner_build_args_unsupported", "Runner 不会把源 Compose 的构建参数传给离线构建。")
 
@@ -111,7 +143,7 @@ def _check_runtime(name, spec, ports, add):
             unsupported.add("volumes")
     for key in sorted(unsupported):
         add("remote", f"{field}.{key}", "remote_field_unsupported",
-            "发布时会重新生成便签运行配置，节点不会采用源文件中的这项设置。")
+            "现有目标机仅支持便签的运行配置，无法保留这项设置。")
 
 
 def _check_environment(name, spec, extension, add):
@@ -198,8 +230,10 @@ def inspect_compose(
     if len(declarations) > 16:
         add("compose", "$.services", "service_count_out_of_bounds", _MESSAGES["service_count_out_of_bounds"])
         return (), tuple(dict.fromkeys(issues))
+    single = len(declarations) == 1 and len(targets) == 1
     if set(declarations) != set(ROLES):
-        add("runner", "$.services", "runner_services_unsupported", "当前构建流程仅支持便签的 frontend、backend、postgres 三服务组合。")
+        if not single:
+            add("runner", "$.services", "runner_services_unsupported", "当前只支持构建单服务静态站点和便签三服务组合。")
         add("remote", "$.services", "remote_services_unsupported", "当前部署流程要求便签三服务和 PostgreSQL 的 Alembic 迁移，不能按其他组合部署。")
     for key in ("configs", "x-cloudhelm"):
         if key in document:
@@ -215,7 +249,10 @@ def inspect_compose(
         if not isinstance(spec, dict):
             continue
         if name in targets:
-            _check_build(name, targets[name], path, paths, add)
+            _check_build(name, targets[name], path, paths, add, single=single)
+            if single and set(spec) != {"build", "ports", "restart", "networks"}:
+                add("runner", f"$.services.{name}", "runner_site_fields_unsupported",
+                    "静态站点服务只支持 build、ports、restart、networks 四项，四项都需声明。")
         services.append(_inspect_service(name, spec, declarations, extension, add))
     try:
         TopologicalSorter({s.name: s.depends_on for s in services}).prepare()

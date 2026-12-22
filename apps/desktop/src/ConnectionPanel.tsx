@@ -252,7 +252,7 @@ export function ConnectionPanel({
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r25</span>
+              <span className="ch-code-tag">p1-hub-api-r26</span>
             </div>
             <KeyValueGrid
               items={[

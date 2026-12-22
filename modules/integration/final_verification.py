@@ -21,8 +21,9 @@ from modules.identity.authorization import authorize_current
 from modules.integration.candidates import FixedCandidateApplication
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head
+from modules.integration.site_acceptance import SiteAssets
 from modules.integration.verification import (
-    VerificationApplication, check_verification_asset_records, verification_assets, verification_scope,
+    VerificationApplication, check_verification_asset_records, verification_assets, verification_phases, verification_scope,
 )
 from packages.contracts.p0.engineering_contracts import EvidenceRecord
 from packages.contracts.p1.task_facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
@@ -30,7 +31,6 @@ from packages.contracts.p2.candidates import FixCandidateRequest
 from packages.contracts.p2.verification import FinalizeVerificationRequest, VerificationPhaseRequest, VerificationView
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
-_PHASES = ("baseline", "seed", "verify-persisted", "not-ready")
 
 
 def _head_revisions(connection, record, entry_id):
@@ -54,13 +54,19 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
     project_id = record.project_id
     resource = AuthoritativeResource(project_id, "project", project_id)
     assets = verification_assets(_REPOSITORY, record.fixed_inputs.definition.acceptance_assets_ref)
+    site = isinstance(assets, SiteAssets)
+    if site != (record.fixed_inputs.definition.database_mode == "none"):
+        raise TaskBoundaryError("verification_asset_revision_unsupported")
     if node is None:
         process, _ = resources._configuration()
         runner_id = process.executor_instance_id
         runner = _REPOSITORY / "services" / "dev-runner"
+        recipe = (_REPOSITORY / "modules/delivery/release_recipe.py" if site
+                  else runner / "workspace_development_recipe.py")
         scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
-                   runner / "candidate_preview_docker.py", runner / "workspace_development_recipe.py",
-                   Path(__file__).with_name("notes_acceptance.py"), Path(__file__).with_name("reference_acceptance.py"))
+                   runner / "candidate_preview_docker.py", recipe,
+                   Path(__file__).with_name("site_acceptance.py" if site else "notes_acceptance.py"),
+                   Path(__file__).with_name("reference_acceptance.py"))
         digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
         method_detail = f"执行代码摘要 {digest}。"
         platform_detail = f"Linux {platform.release()}，Python {platform.python_version()}"
@@ -68,13 +74,16 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
         runner_id = node.executor_instance_id
         method_detail = f"由原构建节点执行，资源配置摘要 {node.recipe_digest}。"
         platform_detail = f"独立节点 {node.platform}，资源版本 {node.resource_generation}"
-    setup = MethodMetadata(description=f"加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。{method_detail}")
+    procedure = ("加载站点 OCI 归档，启动隔离实例，等待站点就绪后用 Edge 打开页面。" if site else
+                 "加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。")
+    setup = MethodMetadata(description=procedure + method_detail)
     method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(project_id=project_id, source_id=f"{run_id}-execution", producer_domain="execution",
         authority="execution", purpose="product", principal=actor.principal, method_ref=method_ref,
         executor_ids=(runner_id,))
+    services = "独立站点和本机 HTTP" if site else "独立 PostgreSQL 和本机 HTTP"
     environment = EnvironmentMetadata(support_scope=verification_scope(assets), description=(
-        f"独立 PostgreSQL 和本机 HTTP，{platform_detail}。"
+        f"{services}，{platform_detail}。"
         f"运行器 {runner_id}，构建 {record.operation_id}，集成提交 {record.fixed_inputs.candidate.candidate_commit}。"))
     env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)
     with UnitOfWork(pools.normal) as uow:
@@ -100,7 +109,7 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
     if fixed.candidate_id is None:
         raise TaskBoundaryError(fixed.code)
     candidate = candidates.query(actor, record.task_id, fixed.candidate_id).record
-    return candidate, source.source_id, execution, assets.bundle_digest
+    return candidate, source.source_id, execution, assets
 
 
 def finish_verification_group(resources, binding, group=None):
@@ -165,7 +174,7 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
     resources = engineering.resources
     with UnitOfWork(pools.control) as uow:
         node = node_runner(uow.connection, build)
-    candidate, source_id, execution, asset_digest = _fix_candidate(
+    candidate, source_id, execution, assets = _fix_candidate(
         pools, actor, project_actor, build, entry_id, run_id, resources, node)
     project = AuthoritativeResource(candidate.project_id, "project", candidate.project_id)
     subject = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
@@ -178,9 +187,9 @@ def run_final_verification(pools, actor, task_id, build_operation_id, entry_id, 
     checks = None
     if node is not None:
         checks = NodeChecks(resources, node, build, run_id, task_id=task_id, command_id=run_id,
-                            candidate=candidate, asset_digest=asset_digest)
+                            candidate=candidate, asset_digest=assets.bundle_digest)
     with _instance(resources, build, candidate, entry_id, run_id, progress, checks) as (instance, origin):
-        for phase in _PHASES:
+        for phase in verification_phases(assets):
             progress(phase)
             facts_digest = (checks.send("prepare", phase).facts_digest if checks is not None
                             else delivery_digest(instance.prepare_phase(phase)))

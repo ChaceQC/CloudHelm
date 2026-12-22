@@ -1,4 +1,4 @@
-"""Only the fixed notes frontend enters this explicit offline recipe variant."""
+"""核对便签前端，按实际字节为前端和静态站点准备只读构建目录。"""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ _FRONTEND_ALWAYS_PROTECTED = frozenset({
 class VerifiedFrontendSource:
     inputs: Mapping[str, bytes]
     receipt: dict
+    recipe_variant: str = "fixed-notes-npm-offline-ignore-scripts-r2"
 
     @classmethod
     def from_inputs(cls, source_inputs: Mapping[str, bytes], *, descriptor: ProjectDescriptor | None = None):
@@ -66,11 +67,11 @@ def verify_source(inputs: dict[str, bytes], expected_manifest_digest: str | None
         for name in set(SOURCE_DIGESTS) - set(inputs):
             if name in _FRONTEND_ALWAYS_PROTECTED or not is_path_mutable(f"frontend/{name}", descriptor):
                 raise ProbeFailure("frontend_source_members_or_bounds_mismatch")
-    actual = {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}
+    receipt = source_receipt(inputs)
     for name, expected in SOURCE_DIGESTS.items():
-        if name not in actual:
+        if name not in inputs:
             continue
-        if actual[name] == expected:
+        if receipt["files"][name]["sha256"] == "sha256:" + expected:
             continue
         if not allow_candidate_changes:
             raise ProbeFailure("frontend_fixed_source_digest_mismatch")
@@ -79,12 +80,16 @@ def verify_source(inputs: dict[str, bytes], expected_manifest_digest: str | None
                 raise ProbeFailure("frontend_fixed_source_digest_mismatch")
         elif name in _FRONTEND_ALWAYS_PROTECTED or not is_path_mutable(f"frontend/{name}", descriptor):
             raise ProbeFailure("frontend_fixed_source_digest_mismatch")
-    files = {name: {"sha256": "sha256:" + actual[name], "bytes": len(inputs[name])}
+    if expected_manifest_digest is not None and receipt["manifest_digest"] != expected_manifest_digest:
+        raise ProbeFailure("frontend_source_manifest_digest_mismatch")
+    return receipt
+
+
+def source_receipt(inputs: Mapping[str, bytes]) -> dict:
+    files = {name: {"sha256": "sha256:" + hashlib.sha256(inputs[name]).hexdigest(), "bytes": len(inputs[name])}
              for name in sorted(inputs)}
     raw = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-    if expected_manifest_digest is not None and digest != expected_manifest_digest:
-        raise ProbeFailure("frontend_source_manifest_digest_mismatch")
     return {"files": files, "manifest_digest": digest,
             "file_count": len(files), "bytes": sum(map(len, inputs.values()))}
 
@@ -142,5 +147,5 @@ def prepare_context(directory: Path, source: VerifiedFrontendSource, *, recipe: 
             child.chmod(0o500)
     context.chmod(0o500)
     return source.receipt | {"recipe_digest": "sha256:" + hashlib.sha256(recipe).hexdigest(),
-        "recipe_variant": "fixed-notes-npm-offline-ignore-scripts-r2",
+        "recipe_variant": source.recipe_variant,
         "install_options": INSTALL_OPTIONS}

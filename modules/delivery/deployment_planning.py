@@ -23,9 +23,12 @@ SUPPORTED_STEPS = (*STEP_KINDS, "approved_compensation")
 
 def _release_migrations(manifest):
     try:
-        return manifest.definition.deployment_migrations()
+        chain = manifest.definition.deployment_migrations()
     except ValueError:
         raise TaskBoundaryError("deployment_migration_chain_required", status_code=422) from None
+    if not chain:
+        raise TaskBoundaryError("static_site_deployment_unsupported", status_code=422)
+    return chain
 
 
 def derive_service_order(roles: set[str]) -> list[str]:
@@ -168,6 +171,10 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
             or live.release_id != manifest.release_id or live.config_revision_id != config.configuration.config_revision_id
             or live.loaded_image_id != update["expected_loaded_image_ids"][role]]
         inputs = {"service_update": update, "health_verify": inputs["health_verify"]}
+    return make_steps(inputs, state, recovery_of=recovery_of)
+
+
+def make_steps(inputs, state, *, recovery_of=None):
     steps, previous = [], {"initial_state_digest": delivery_digest(state)}
     for step_id, value in inputs.items():
         kind = "approved_compensation" if recovery_of and step_id == "service_update" else step_id

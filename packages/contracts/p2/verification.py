@@ -1,6 +1,6 @@
 """Controlled verification facts and their separate consumer applicability."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -8,7 +8,11 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, UtcTimestamp, expect_kind
 
 VERIFICATION_SCHEMA = "p2-verification-r1"
-Phase = Literal["baseline", "seed", "verify-persisted", "not-ready"]
+Phase = Literal["baseline", "seed", "verify-persisted", "not-ready", "site"]
+HANDBOOK_PROFILES = {f"handbook-{version}-checks": f"handbook-{version}" for version in ("v1", "v2")}
+HANDBOOK_CHECK_IDS = ("site.home", "site.entry_asset", "site.help_route")
+FailureDetail = Annotated[str, Field(max_length=384,
+    pattern=r"^site\.(home|entry_asset|help_route) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$")]
 
 
 class VerificationPhaseRequest(Contract):
@@ -38,6 +42,7 @@ class VerificationPhase(Contract):
     asset_bundle_digest: Digest
     passed_check_ids: tuple[Identifier, ...] = Field(max_length=64)
     failed_check_ids: tuple[Identifier, ...] = Field(max_length=64)
+    failure_detail: FailureDetail | None = None
     integrity_errors: tuple[Identifier, ...] = Field(max_length=16)
     exit_code: int | None
     output_digest: Digest | None

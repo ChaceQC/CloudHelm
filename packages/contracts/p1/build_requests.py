@@ -9,10 +9,11 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_k
 from packages.contracts.p1.migration_chain import (
     REFERENCE_CHAIN, REFERENCE_MIGRATION_FILES, MigrationRevision, is_revision_script, order_migration_chain,
 )
-from packages.contracts.p1.workspace_git import workspace_path
+from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME, DatabaseMode, ServiceKey
+from packages.contracts.p1.workspace_git import content_digest, workspace_path
 
 BUILD_REQUEST_SCHEMA = "p1-build-request-r1"
-BuildArtifactRole = Literal["frontend", "backend", "postgres"]
+BuildArtifactRole = ServiceKey
 
 
 class BuildFileInput(Contract):
@@ -29,7 +30,9 @@ class BuildFileInput(Contract):
 
 
 class BuildDefinition(Contract):
-    schema_revision: Literal["p1-build-definition-r1", "p1-build-definition-r2"] = "p1-build-definition-r1"
+    schema_revision: Literal[
+        "p1-build-definition-r1", "p1-build-definition-r2", "p1-build-definition-r3",
+    ] = "p1-build-definition-r1"
     recipes: tuple[BuildFileInput, ...] = Field(min_length=1, max_length=16)
     locks: tuple[BuildFileInput, ...] = Field(min_length=1, max_length=32)
     toolchain_refs: tuple[EngineeringRef, ...] = Field(min_length=1, max_length=8)
@@ -38,15 +41,22 @@ class BuildDefinition(Contract):
     descriptor: BuildFileInput
     compose: BuildFileInput
     runtime_contract_ref: EngineeringRef
-    config_schema: BuildFileInput
-    migrations: tuple[BuildFileInput, ...] = Field(min_length=1, max_length=128)
+    config_schema: BuildFileInput | None
+    migrations: tuple[BuildFileInput, ...] = Field(max_length=128)
+    database_mode: DatabaseMode = "postgres_alembic"
+    context_files: tuple[BuildFileInput, ...] = Field(default=(), max_length=256, exclude_if=lambda v: not v)
+    compose_source: str | None = Field(default=None, max_length=32768, exclude_if=lambda v: v is None)
     # An absent graph must stay absent in historical input and Release digests.
     migration_chain: tuple[MigrationRevision, ...] | None = Field(
         default=None, min_length=1, max_length=128, exclude_if=lambda value: value is None,
     )
     acceptance_assets_ref: EngineeringRef
     parameter_set_ref: EngineeringRef | None = None
-    output_roles: tuple[BuildArtifactRole, ...] = ("frontend", "backend", "postgres")
+    output_roles: tuple[BuildArtifactRole, ...] = Field(
+        default=("frontend", "backend", "postgres"), min_length=1, max_length=16)
+
+    def matches_services(self, artifacts) -> bool:
+        return len(artifacts) == len(self.output_roles) and {item.role for item in artifacts} == set(self.output_roles)
 
     @field_validator("migration_chain")
     @classmethod
@@ -61,7 +71,21 @@ class BuildDefinition(Contract):
         expect_kind(self.acceptance_assets_ref, "acceptance_assets")
         if self.parameter_set_ref is not None:
             expect_kind(self.parameter_set_ref, "parameter_set")
-        if len(self.output_roles) != 3 or set(self.output_roles) != {"frontend", "backend", "postgres"}:
+        if len(set(self.output_roles)) != len(self.output_roles):
+            raise ValueError("build_output_roles_duplicate")
+        if self.schema_revision == "p1-build-definition-r3":
+            if (self.database_mode != "none" or self.migrations or self.config_schema is not None
+                    or self.descriptor.origin != "candidate" or self.descriptor.path != DESCRIPTOR_FILENAME
+                    or self.compose.origin != "candidate" or not self.compose_source
+                    or content_digest(self.compose_source.encode("utf-8")) != self.compose.digest
+                    or self.runtime_contract_ref.digest != self.compose.digest
+                    or len(self.output_roles) != 1 or not self.context_files
+                    or any(item.origin != "candidate" for item in self.context_files)
+                    or any(item not in self.context_files for item in (*self.recipes, *self.locks))):
+                raise ValueError("build_site_inputs_mismatch")
+        elif (set(self.output_roles) != {"frontend", "backend", "postgres"}
+              or self.database_mode != "postgres_alembic" or not self.migrations or not self.config_schema
+              or self.compose_source is not None or self.context_files):
             raise ValueError("build_output_roles_incomplete")
         if (self.schema_revision == "p1-build-definition-r2") != (self.migration_chain is not None):
             raise ValueError("build_migration_chain_revision_mismatch")
@@ -72,7 +96,9 @@ class BuildDefinition(Contract):
                     or any(item.origin != "candidate" for item in files)
                     or {item.path: item.digest for item in files} != declared):
                 raise ValueError("build_migration_chain_file_mismatch")
-        files = (*self.recipes, *self.locks, self.descriptor, self.compose, self.config_schema, *self.migrations)
+        files = (*self.recipes, *self.locks, self.descriptor, self.compose, *self.context_files, *self.migrations)
+        if self.config_schema:
+            files += (self.config_schema,)
         identities = {}
         for item in files:
             identity = item.origin, item.path.casefold()
@@ -82,6 +108,8 @@ class BuildDefinition(Contract):
         return self
 
     def deployment_migrations(self) -> tuple[MigrationRevision, ...]:
+        if self.database_mode == "none":
+            return ()
         if self.migration_chain is not None:
             return self.migration_chain
         if (len(self.migrations) != len(REFERENCE_MIGRATION_FILES)

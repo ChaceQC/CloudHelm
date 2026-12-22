@@ -1,4 +1,4 @@
-"""Run the one fixed frontend offline build and collect its bounded OCI output."""
+"""离线构建便签前端或无外部 npm 依赖的站点，核对导出的 OCI 归档。"""
 
 from __future__ import annotations
 
@@ -37,10 +37,11 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
     def build(self, bases: dict) -> dict:
         arguments = ["buildctl", "--addr", SOCKET, "build", "--frontend=dockerfile.v0",
             "--local=context=/probe/context", "--local=dockerfile=/probe/context",
-            "--local=npmseed=/probe/npm-seed", "--opt=context:npmseed=local:npmseed",
             "--opt=platform=linux/amd64", "--opt=target=runtime", "--no-cache", "--progress=plain",
             "--output=type=oci,dest=/probe/output/image.oci.tar,oci-mediatypes=true,compression=gzip,force-compression=true",
             "--metadata-file=/probe/output/build-metadata.json"]
+        if self.seed is not None:
+            arguments += ["--local=npmseed=/probe/npm-seed", "--opt=context:npmseed=local:npmseed"]
         for name in ("node", "nginx"):
             arguments += [f"--oci-layout={name}=/probe/{name}",
                 f"--opt=context:{name}base=oci-layout://{name}@" + bases[name]["manifest"]["digest"]]
@@ -57,19 +58,25 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
                 r"error|permission denied|read-only file system|no space left|ERR!", line, re.IGNORECASE)]
             raise ProbeFailure("frontend_offline_build_failed", detail=safe_diagnostic("\n".join(lines)))
         versions = _sentinel(output, "CLOUDHELM_FRONTEND_TOOLCHAIN=")
+        checks = {"no_ipv4_routes", "control_paths_absent"}
+        if self.seed is not None:
+            checks.add("seed_readonly")
         if (not isinstance(versions, dict)
-                or set(versions) != {"node", "npm", "seed_readonly", "no_ipv4_routes", "control_paths_absent"}
+                or set(versions) != {"node", "npm", *checks}
                 or versions["node"] != "v22.23.2" or versions["npm"] != NPM_VERSION
-                or any(versions[name] is not True for name in (
-                    "seed_readonly", "no_ipv4_routes", "control_paths_absent"))):
+                or any(versions[name] is not True for name in checks)):
             raise ProbeFailure("frontend_actual_toolchain_or_boundary_mismatch")
         dist = _sentinel(output, "CLOUDHELM_FRONTEND_DIST=")
-        if not isinstance(dist, list) or not 3 <= len(dist) <= 64:
+        # 站点入口脚本是否可访问由正式验收检查。便签仍要求至少三个文件。
+        minimum_files = 3 if self.seed is not None else 1
+        if not isinstance(dist, list) or not minimum_files <= len(dist) <= 64:
             raise ProbeFailure("frontend_dist_manifest_invalid")
+        allowed_path = (r"(?:assets/[A-Za-z0-9_.-]+|index\.html)" if self.seed is not None
+                        else r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
         for entry in dist:
             if (not isinstance(entry, dict) or set(entry) != {"path", "bytes", "sha256"}
                     or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
-                    or not re.fullmatch(r"(?:assets/[A-Za-z0-9_.-]+|index\.html)", entry["path"])
+                    or not re.fullmatch(allowed_path, entry["path"])
                     or type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= 2 * 1024**2
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", entry["sha256"])):
                 raise ProbeFailure("frontend_dist_file_unsupported")
@@ -91,7 +98,8 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
             "exporter_manifest_digest": metadata.get("containerimage.digest"),
             "exporter_config_digest": metadata.get("containerimage.config.digest"),
             "actual_toolchain": versions, "dist": dist, "build_cache_policy": "no-cache",
-            "npm_cacache": "private_tmpfs_from_verified_tgz", "lifecycle_scripts": "ignored",
+            "npm_cacache": "private_tmpfs_from_verified_tgz" if self.seed is not None else "private_tmpfs_empty",
+            "lifecycle_scripts": "ignored",
             "runtime_loaded": False, "http_checked": False}
 
     def stopped_resources(self) -> dict:
@@ -102,23 +110,18 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
             "private_builder_and_npm_cache_removed": stopped.status == "verified"}
 
 
-def build_frontend(client, operation_id: str, directory: Path, seed_root: Path,
-                   expected_seed_manifest_digest: str, *, recipe: bytes,
+def build_frontend(client, operation_id: str, directory: Path, seed_root: Path | None = None,
+                   expected_seed_manifest_digest: str | None = None, *, recipe: bytes,
                    source_inputs: dict[str, bytes] | VerifiedFrontendSource,
                    expected_source_manifest_digest: str, content_store,
-                   seed_spec: NpmDownloadSpec, bases: dict) -> dict:
-    """Run a registered fixed-reference build; the caller holds authorization and admission.
-
-    The caller supplies the fixed candidate, preflighted recipe and verified local bases.
-    Returned facts include failures and physical stop evidence; they are not a BuildRun state.
-    """
+                   seed_spec: NpmDownloadSpec | None = None, bases: dict) -> dict:
+    """调用方已核对配方和基础镜像。仅便签需要挂载已校验的 npm 离线包。"""
     result = {"all_required_verified": False, "failures": []}
     probe = None
     try:
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,95}", operation_id):
             raise ProbeFailure("frontend_operation_identity_invalid")
-        if any(not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value)
-               for value in (expected_seed_manifest_digest, expected_source_manifest_digest)):
+        if seed_root is not None and (seed_spec is None or not expected_seed_manifest_digest):
             raise ProbeFailure("frontend_expected_input_digests_required")
         private_directory(directory)
         source = (source_inputs if isinstance(source_inputs, VerifiedFrontendSource)
@@ -127,13 +130,16 @@ def build_frontend(client, operation_id: str, directory: Path, seed_root: Path,
             raise ProbeFailure("frontend_source_manifest_digest_mismatch")
         candidate = source.inputs
         result["source"] = prepare_context(directory, source, recipe=recipe)
-        with NpmDownloadStore(seed_root) as seeds:
-            seed = seeds.verify(seed_spec, expected_manifest_digest=expected_seed_manifest_digest)
-        result["seed"] = seed.model_dump(mode="json")
+        seed_path = None
+        if seed_root is not None:
+            with NpmDownloadStore(seed_root) as seeds:
+                seed = seeds.verify(seed_spec, expected_manifest_digest=expected_seed_manifest_digest)
+            result["seed"] = seed.model_dump(mode="json")
+            seed_path = seed_root / seed.manifest.cache_id
         result["toolchain"] = ensure_toolchain(client)
         result["bases"] = bases
         probe = FrontendBuildRuntime(client, operation_id, directory,
-            result["toolchain"]["reference"], time.monotonic(), seed_root / seed.manifest.cache_id)
+            result["toolchain"]["reference"], time.monotonic(), seed_path)
         probe.create()
         result["limits"] = probe.observe_boundary()
         result["output"] = probe.build(result["bases"])
@@ -147,9 +153,10 @@ def build_frontend(client, operation_id: str, directory: Path, seed_root: Path,
         result["runtime_image_contents"] = verify_frontend_image(
             content_store, receipt, result["output"]["dist"], candidate["nginx.conf"])
         result["artifact"] = receipt.model_dump(mode="json")
-        with NpmDownloadStore(seed_root) as seeds:
-            if seeds.verify(seed_spec, expected_manifest_digest=seed.manifest_digest) != seed:
-                raise ProbeFailure("frontend_seed_changed_after_build")
+        if seed_root is not None:
+            with NpmDownloadStore(seed_root) as seeds:
+                if seeds.verify(seed_spec, expected_manifest_digest=seed.manifest_digest) != seed:
+                    raise ProbeFailure("frontend_seed_changed_after_build")
     except ProbeFailure as failure:
         result["failures"].append({"category": failure.category, "diagnostic": failure.diagnostic,
                                    "detail": failure.detail})

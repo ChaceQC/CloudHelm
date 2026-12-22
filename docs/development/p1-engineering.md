@@ -42,7 +42,7 @@
 | 申请开发环境、查状态 | `POST /api/workspaces/{workspace_id}/development-environments`；`GET /api/development-environments/{environment_id}` |
 | 环境控制 | `GET /api/development-environments/{environment_id}/operations/{operation_id}`；`POST /api/development-environments/{environment_id}/suspend`、`/resume`、`/reset-data`、`/dispose` |
 
-**构建、取消与核对**：本机 Worker 调 Runner，Hub 返回 `202` 表示构建已登记。只有同一输入跑完且前后端、PostgreSQL 三份归档都校验通过，构建才算成功。取消运行中的 Task 调 `POST /api/tasks/{task_id}/cancel`，控制队列用 `operation.stop` 停构建；响应不明调 `/reconcile`（`cancellation`）继续按原 `operation_id` 查，确认停稳前资源配额不释放。如果取消在预留资源之前生效，结果直接记 `failed`。详见 [D02 验证记录](../acceptance/d02.md)。
+**构建、取消与核对**：本机 Worker 调 Runner，Hub 返回 `202` 表示构建已登记。只有同一输入跑完、各服务归档和实际加载的镜像全部核对通过，构建才算成功。取消运行中的 Task 调 `POST /api/tasks/{task_id}/cancel`，控制队列用 `operation.stop` 停构建；响应不明调 `/reconcile`（`cancellation`）继续按原 `operation_id` 查，确认停稳前资源配额不释放。如果取消在预留资源之前生效，结果直接记 `failed`。详见 [D02 验证记录](../acceptance/d02.md)。
 
 **验收目录与文件修改**：示例便签项目的 50 项独立检查登记在[版本化目录](../acceptance/reference/README.md)（`reference-public-assets-r2`），加载器直接校验摘要和 ID 清单。单文件修改上限 48KiB UTF-8，整条 JSON 请求上限 64KiB；内容先暂存私有目录，命令表和 DBOS 只记摘要和操作 ID。重试保持原 `Idempotency-Key` 和请求体，不要换新键重发结果不明的文件写入。
 
@@ -50,7 +50,13 @@
 
 开发存储用预先全分配空间的独立 loop/ext4 文件系统，Git、工作区、候选、缓存和归档共用同一配额池。普通命令互斥跑；本机构建持生命周期锁，同时允许控制队列查状态或发停止；进程退出后留在盘上的文件继续算占用。验证期间保持 WSL 发行版运行，WSL 退出后需按原实例 ID 和 backing 核对挂载，别直接覆盖重来。
 
-前后端构建在断网沙箱里跑，使用预设配方、锁文件、`linux/amd64` 工具链和离线种子。`BuildRun` 保存 `frontend`、`backend`、`postgres` 三份归档（Docker 29 containerd 环境下 image ID 为 manifest digest，OCI config digest 单记）。
+便签前后端构建在断网沙箱里跑，使用预设配方、锁文件、`linux/amd64` 工具链和离线种子。`BuildRun` 保存 `frontend`、`backend`、`postgres` 三份归档（Docker 29 containerd 环境下 image ID 为 manifest digest，OCI config digest 单记）。
+
+### 静态站点的构建输入
+
+观星手册使用 `p1-build-definition-r3`。项目根目录的 `cloudhelm.project.json` 需要填写 `delivery.entry_service`、`delivery.database.mode` 和 `delivery.checks`。检查编号由[独立验收包](p2-verification.md#执行与报告)确定。无库项目填 `none`，不填数据库服务或迁移执行服务。便签沿用原有三服务配方。解析有库声明时，`postgres_alembic` 的 `service` 指向数据库，`migration_service` 指向执行迁移的服务。`postgres_no_change` 暂不执行。
+
+Runner 按源 Compose 的构建目录收集文件，锁定相对路径和摘要，连同源 Compose、描述文件、npm 锁、工具链、基础镜像和验收包写入构建输入。开发工作区只改文档也会得到新的候选提交。构建前，Runner 用候选文件重新生成定义并核对，文件内容与登记时不符就停止。首个[样例](../../examples/static-site/README.md#构建验收和发布)只启用一个离线构建目标，容器端口为 8080。
 
 ### 检查已登记提交的部署要求
 
@@ -67,7 +73,7 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 
 ### 分析部署要求与采纳文件建议
 
-使用 [r25 的请求类型](../../packages/contracts/p2/deployment_analysis.py)。项目负责人需要 `project.manage`、`resource.read` 和 `operation.query`。发起分析另查 `task.command` 和登记输入所需的 `fact.archive`。写命令带 `Idempotency-Key`，重试时保持请求内容和键不变。
+使用 [当前请求类型](../../packages/contracts/p2/deployment_analysis.py)。项目负责人需要 `project.manage`、`resource.read` 和 `operation.query`。发起分析另查 `task.command` 和登记输入所需的 `fact.archive`。写命令带 `Idempotency-Key`，重试时保持请求内容和键不变。
 
 1. 调用分析列表，选用 `sources` 中完整的 `source_ref`。列表按登记时间倒序返回最近 128 个源码引用和 50 条分析。这里的源码来自项目托管仓库，远端 Git 分支移动不会自动更新本机登记。
 2. 发起分析时填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name`。Hub 在同一事务内登记输入、专项任务、分析、运行并入队。收到 202 后按 `analysis_id` 查询，`run.requests` 列出每次请求的预留、计算费用和账单金额。取消按详情中的 `task_id`、`version`、`control_revision` 提交，随后查询任务状态。
@@ -77,7 +83,7 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 
 直接新建与采纳变更都需要工作区写入权限。填写标题、目标、预算、协作方式、独立验收包 `acceptance`、资源策略 `resource_policy=project-development` 和人工测试要求 `human_test`（`required` 或 `disabled`）。直接新建还需填写 `expected_project_revision`、完整 `source_ref` 和 1～64 条 `writable_paths`。采纳时由已勾选的建议决定可写文件。路径相对仓库根目录，按文件逐个授权，包括准备新增的文件。
 
-Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1` 和 `handbook-v2`，检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。外部项目目前可开发和组合候选，正式构建与验收待第三批接入。误用便签入口返回 `project_task_inputs_required`。
+Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1` 和 `handbook-v2`，检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。观星手册支持从开发到[独立验收和创建 Release](p1-delivery.md#1-当前支持范围)。误用便签入口返回 `project_task_inputs_required`。
 
 工作项只能进一步缩小开发范围。项目描述禁止修改的路径、敏感文件和独立验收目录不可写。组合结果的 `file_owners` 记录每个改动文件来自哪个工作项，合并尝试的 `changed_paths` 列出相对目标分支的实际改动，包含删除的文件。范围外的改动会使合并停止。
 

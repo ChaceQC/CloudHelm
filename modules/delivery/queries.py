@@ -92,7 +92,7 @@ def read_build_content(connection, record: BuildRunRecord):
         content = BuildContentRegistration.model_validate(event["payload"])
         if (not _event_matches(event, record, "build.content_verified", "p1-build-content-event-r1")
                 or content.operation_id != record.operation_id or content.build_input_digest != record.build_input_digest
-                or {item.role for item in content.artifacts} != set(record.fixed_inputs.definition.output_roles)):
+                or not record.fixed_inputs.definition.matches_services(content.artifacts)):
             raise ValueError
         return content
     except ValueError:

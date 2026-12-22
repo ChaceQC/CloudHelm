@@ -1,0 +1,14 @@
+name: handbook
+services:
+  site:
+    build:
+      context: site
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:58120:8080"
+    restart: unless-stopped
+    networks: [application]
+networks:
+  application:
+    driver: bridge
+    internal: true

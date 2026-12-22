@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from modules.artifacts.content_store import ArtifactStore
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
-from modules.integration.verification import verification_assets
+from modules.integration.verification import verification_assets, verification_phases
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
 from packages.contracts.p1.resource_protocol import canonical_digest, match_runner
 from packages.contracts.p1.runner_checks import (
@@ -27,7 +27,6 @@ from .runner_hub_channel import RunnerHubError
 from .runner_sessions import RunnerHost, failure_code
 from .toolchain import private_directory
 
-_PHASES = ("baseline", "seed", "verify-persisted", "not-ready")
 _INTENT, _RESULT = "intent.json", "result.json"
 
 
@@ -114,17 +113,14 @@ class _Session:
         step = self.step
         if step.action == "prepare":
             return NodeSetup(facts_digest=delivery_digest(instance.prepare_phase(step.phase)))
-        ref = self.first.build.record.fixed_inputs.definition.acceptance_assets_ref
-        assets = verification_assets(REPOSITORY, ref)
-        if assets.bundle_digest != step.asset_digest:
-            raise ValueError("runner_check_assets_mismatch")
         self.gate()
-        result = collect_candidate_phase(REPOSITORY, assets, base_url=origin, phase=step.phase,
+        result = collect_candidate_phase(REPOSITORY, self.assets, base_url=origin, phase=step.phase,
                                          timeout_seconds=300, instance=instance)
         return NodePhase(phase=result.phase, asset_bundle_digest=result.assets.bundle_digest,
             passed_check_ids=result.passed_check_ids, failed_check_ids=result.failed_check_ids,
             integrity_errors=result.integrity_errors, exit_code=result.exit_code,
-            output_digest=result.output_digest or None, observed_at=result.observed_at)
+            output_digest=result.output_digest or None, observed_at=result.observed_at,
+            failure_detail=result.failure_detail)
 
     def _serve(self, storage, *, interrupted):
         with self.group.context(), ArtifactStore(storage.archive_root / "artifacts") as store:
@@ -163,7 +159,11 @@ class _Session:
         raise ValueError("runner_check_unconfirmed")
 
     def _commands(self, instance, origin):
-        commands = ((action, phase) for phase in _PHASES for action in ("prepare", "collect"))
+        ref = self.first.build.record.fixed_inputs.definition.acceptance_assets_ref
+        self.assets = verification_assets(REPOSITORY, ref)
+        if self.assets.bundle_digest != self.step.asset_digest:
+            raise ValueError("runner_check_assets_mismatch")
+        commands = ((action, phase) for phase in verification_phases(self.assets) for action in ("prepare", "collect"))
         report = NodeCheckReport(step=self.step, outcome=NodeReady(origin=origin))
         while True:
             self.step = self._next(report)

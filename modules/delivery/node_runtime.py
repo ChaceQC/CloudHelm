@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
-from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import archive_runtime, delivery_digest, parameter_contract_digest
+from modules.delivery.deployment_planning import make_steps, plan_steps
+from modules.delivery.release_recipe import build_runtime, delivery_digest, parameter_contract_digest
 from packages.contracts.p1.delivery_records import (
     EnvironmentBinding, EnvironmentConfigRevision, EnvironmentState, ObservedService,
 )
@@ -14,19 +14,28 @@ from packages.contracts.p1.runner_checks import NodeRuntime
 
 def runtime_recipe(operation_id, build, configuration, resources):
     artifacts = tuple(sorted(build.content.artifacts, key=lambda item: item.role))
-    runtime = archive_runtime(artifacts)
+    definition = build.record.fixed_inputs.definition
+    runtime = build_runtime(definition, artifacts)
     normalized = bind_environment_config(runtime, configuration)
     binding = EnvironmentBinding(binding_id=operation_id, project_id=build.record.project_id,
         environment_id=operation_id, target_id=resources.identity.executor_instance_id,
         installation_id=operation_id, namespace="ch-" + operation_id)
     config = EnvironmentConfigRevision(binding_id=operation_id, revision=1, configuration=configuration,
         parameter_contract_digest=parameter_contract_digest(runtime), resources=resources.hard_limits)
-    # 复用实际部署的五步输入。验证尚未创建 Release，也没有远端部署计划或审批。
-    manifest = SimpleNamespace(artifacts=artifacts, definition=build.record.fixed_inputs.definition)
+    manifest = SimpleNamespace(artifacts=artifacts, definition=definition)
     plan = SimpleNamespace(binding=binding, normalized_spec=normalized, configuration=config,
         expected_state=EnvironmentState(environment_revision=0), docker_identity_kind="oci_manifest",
         release_id=runtime.release_id)
-    plan.steps, plan.step_inputs = plan_steps(manifest, binding, config, normalized, plan.expected_state, plan)
+    if definition.database_mode == "none":
+        artifact, = artifacts
+        plan.steps, plan.step_inputs = make_steps({
+            "artifact_prepare": {"artifacts": [artifact.model_dump(mode="json")]},
+            "runtime_input_check": {"spec_digest": normalized.plan_digest, "configuration": delivery_digest(config)},
+            "service_update": {"expected_loaded_image_ids": {artifact.role: artifact.manifest_digest}},
+            "health_verify": {"window_seconds": 30, "required_services": [artifact.role], "path": "/"},
+        }, plan.expected_state)
+    else:
+        plan.steps, plan.step_inputs = plan_steps(manifest, binding, config, normalized, plan.expected_state, plan)
     digest = delivery_digest({"operation_id": operation_id, "build_input_digest": build.record.build_input_digest,
         "configuration": delivery_digest(config), "steps": plan.step_inputs})
     return SimpleNamespace(operation_id=operation_id, manifest=manifest, plan=plan, plan_digest=digest)
@@ -39,12 +48,13 @@ def verify_node_runtime(deployment, result: NodeRuntime) -> None:
             or result.configuration_digest != delivery_digest(plan.configuration)):
         raise TaskBoundaryError("release_validation_input_mismatch")
     health = plan.step_inputs["health_verify"]
-    if result.database_postchecks != ("schema_integrity", "data_integrity", "application_probe"):
+    checks = ("schema_integrity", "data_integrity", "application_probe") if "database_migrate" in plan.step_inputs else ()
+    if result.database_postchecks != checks:
         raise TaskBoundaryError("release_validation_migration_unconfirmed")
     config_id = plan.configuration.configuration.config_revision_id
     images = plan.step_inputs["service_update"]["expected_loaded_image_ids"]
     expected = EnvironmentState(environment_revision=plan.expected_state.environment_revision + 1, release_id=plan.release_id,
-        config_revision_id=config_id, database_revision=health["database_revision"],
+        config_revision_id=config_id, database_revision=health.get("database_revision"),
         services={item.role: ObservedService(operation_id=deployment.operation_id, release_id=plan.release_id,
             config_revision_id=config_id, state="running", docker_identity_kind=plan.docker_identity_kind,
             manifest_digest=item.manifest_digest, config_digest=item.config_digest,

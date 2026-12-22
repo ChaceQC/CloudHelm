@@ -1,4 +1,4 @@
-"""为正式 HTTP 验收启动临时便签实例，仅向本机提供检查入口。"""
+"""为正式验收启动隔离实例，仅向本机提供检查入口。"""
 
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
@@ -58,7 +58,7 @@ class CandidateVerification(CandidatePreview):
     def include_sample(self):
         # 这三类任务自己准备验收数据。普通预览仍保留示例。
         acceptance = self.build.record.fixed_inputs.definition.acceptance_assets_ref
-        return not acceptance.object_id.startswith(("p3-search-", "p3-copy-", "p3-migration-"))
+        return not acceptance.object_id.startswith(("handbook-", "p3-search-", "p3-copy-", "p3-migration-"))
 
     def check_migration(self, stage, sql, seed, orm, upgrade, *, deadline):
         """主库从空库升级。第二个库使用同一份镜像，先在 0002 写样本并检查就绪响应。"""
@@ -113,7 +113,8 @@ class CandidateVerification(CandidatePreview):
             if self.ready["host_ports_published"]:
                 raise ProbeFailure("verification_container_port_published")
             with _LocalHTTP(("127.0.0.1", 0), _Forward) as server:
-                server.frontend = self.ready["targets"]["frontend"]
+                targets = self.ready["targets"]
+                server.frontend = next(iter(targets.values())) if self.runtime.site_port else targets["frontend"]
                 thread = Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -136,7 +137,9 @@ class CandidateVerification(CandidatePreview):
 
     def prepare_phase(self, phase):
         self._gate()
-        if phase in ("baseline", "seed"):
+        if (phase == "site") != bool(self.runtime.site_port):
+            raise ProbeFailure("verification_phase_invalid")
+        if phase in ("baseline", "seed", "site"):
             ready = self.observe()
             if ready["state"] != "ready" or ready["network_id"] != self.ready["network_id"]:
                 raise ProbeFailure("verification_healthy_instance_unconfirmed")

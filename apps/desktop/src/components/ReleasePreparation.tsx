@@ -59,7 +59,7 @@ export function ReleasePreparation({ hub, setDraft }: {
       onClick={() => void check.start("release-validations", {
         expected_version: task!.version, report_id: selected!.report_id, resource_task_id: null,
         expected_project_revision: hub.snapshot!.project.revision,
-      })}>{check.active ? "正在验证三份镜像…" : "验证并准备发布"}</ActionButton>}
+      })}>{check.active ? "正在验证服务镜像…" : "验证并准备发布"}</ActionButton>}
     <CheckProgress check={check} />
     {draft && <div className="ch-card-subtle">
       <strong>已核对运行证据，请确认发布内容</strong>

@@ -1,4 +1,4 @@
-"""Worker 为已合入的正式报告验证三份归档，返回创建 Release 所需的输入。"""
+"""Worker 按已合入的正式报告验证本次构建的归档，返回创建 Release 所需的输入。"""
 
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -57,10 +57,6 @@ def _authorized_build(uow, actor, project_actor, build_id):
     build = build_view(uow.connection, record)
     if build.state != "succeeded" or not build.content.applicable or not build.execution.applicable:
         raise TaskBoundaryError("release_build_not_verified")
-    definition = record.fixed_inputs.definition
-    if (definition.descriptor.origin != "controlled_recipe"
-            or definition.descriptor.path != "infra/p1/reference-build/project-descriptor.json"):
-        raise TaskBoundaryError("release_build_variant_unsupported")
     return task, row, build, manage, archive
 
 
@@ -109,9 +105,11 @@ def _archive(uow, project_actor, operation_id, row, build, view, manage, archive
     digest = runtime_verification_digest(build.record, build.content.artifacts, configuration)
     observed_at = datetime.now(UTC)
     event_id = "artifact-runtime-" + operation_id
+    site = build.record.fixed_inputs.definition.database_mode == "none"
     method = MethodMetadata(description=(
-        "在开发 Runner 中加载本次构建的三份 OCI 归档，执行迁移和后置检查，"
-        "启动三个服务并连续检查健康状态，最后核对资源回收回执。运行记录为 " + event_id + "。"))
+        "在开发 Runner 中加载本站点的 OCI 归档并按源 Compose 启动服务。" if site else
+        "在开发 Runner 中加载便签的三份 OCI 归档，执行迁移和后置检查并启动三个服务。"
+    ) + f"连续检查健康状态并核对资源回收结果。运行记录为 {event_id}。")
     method_ref = _ref("method", "runtime-method-" + operation_id, SCHEMA, "integration", method)
     source = TaskFactSource(project_id=report.project_id, source_id="runtime-source-" + operation_id,
         producer_domain="integration", authority="integration", principal=project_actor.principal,
@@ -122,7 +120,7 @@ def _archive(uow, project_actor, operation_id, row, build, view, manage, archive
         acceptance_assets_ref=report.acceptance_assets_ref, evidence=EvidenceRecord(
             evidence_id=event_id, subject_ref=basis.subject_ref, input_set_ref=basis.input_set_ref,
             environment_ref=basis.environment_ref, method_ref=method_ref, observed_at=observed_at,
-            support_scope=("reference_http",), result="passed"))
+            support_scope=("site_edge" if site else "reference_http",), result="passed"))
     evidence_ref = _ref("evidence", event_id, SCHEMA, "integration", proof)
     for ref, metadata in ((method_ref, method), (evidence_ref, proof)):
         archive_reference(uow, report.project_id, source.source_id, ref, metadata, ref.digest, archive)
@@ -148,12 +146,13 @@ def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: Rec
         raise TaskBoundaryError("release_validation_resource_scope_invalid", status_code=403)
     with UnitOfWork(runtime.control_engine) as uow:
         task, _, build, _, _ = _authorized_build(uow, actor, project_actor, build_operation_id)
+        site = build.record.fixed_inputs.definition.database_mode == "none"
         view = require_verified_report(uow.connection, task, report_id, build_operation_id=build_operation_id)
         require_merged_report(uow.connection, task, view)
         if (view.report.acceptance_assets_ref != build.record.fixed_inputs.definition.acceptance_assets_ref
                 or view.report.source_input_set_ref != build.record.fixed_inputs.source_input_set_ref
                 or task["input_validity_revision"] != build.record.input_validity_revision
-                or "reference_http" not in view.report.evidence.support_scope):
+                or ("site_edge" if site else "reference_http") not in view.report.evidence.support_scope):
             raise TaskBoundaryError("release_evidence_not_applicable")
         check_release_human(uow.connection, task, read_declaration(uow.connection, task), view.report.evidence.subject_ref)
         process = node_runner(uow.connection, build)
@@ -168,7 +167,8 @@ def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: Rec
                 require_verified_report(uow.connection, current, report_id, build_operation_id=build_operation_id)
 
     configuration = ComposeEnvironmentConfig(config_revision_id="validation-" + operation_id,
-        parameters={"NGINX_WORKER_PROCESSES": nginx_workers}, secret_refs=REFERENCE_DATABASE_REFS)
+        parameters={} if site else {"NGINX_WORKER_PROCESSES": nginx_workers},
+        secret_refs={} if site else REFERENCE_DATABASE_REFS)
     progress("reserving_resources")
     task_id = resource_actor.source_scope.resource_id
     if process is None:
