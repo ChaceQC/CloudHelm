@@ -5,7 +5,8 @@
 ## 2026-12-22 跨项目交付第一批
 
 - **已完成**　T01 [设计决定](docs/decisions/2026-12-22-deployment-import.md)明确本批只开放源码静态检查与独立样例准备。D04 和索引升至 v4.8.1，仓库版本表、方案与计划已同步。
-- **进行中**　T02～T05。下一步准备三份站点输入，按项目权限核对源码、解析文件并接入 Desktop。
+- **已完成**　T02 的[观星手册样例](examples/static-site/README.md)由独立验收子代理准备。站点仓库只含 `site/`，重建和断言工具保留在 `scripts/static_site/`。下一步 T03～T05 按项目权限核对源码、解析文件并接入 Desktop。
+- **T02 验证**　Windows 使用 Node 24.13.0、npm 11.6.2、Edge 159.0.4402.72 执行 `uv run --no-project --python 3.12 --with playwright==1.59.0 python -X utf8 -u -m scripts.static_site.replay`。首版 `e2eb3f6ea0d3` 与升级版 `f8a076f22593` 的首页、入口脚本、实际渲染与帮助页通过。错误版 `e59bae32e6cf` 首页 200，断言准确报告 `site.entry_asset /missing.js HTTP 200 text/html`。WSL Ubuntu 24.04 用 `python3 -m scripts.static_site.prepare` 在新临时目录复建，三个提交 ID 与 Windows 一致。本轮只测本机站点，平台验收包登记、镜像和实机部署未执行。
 - **阻塞与风险**　无开发阻塞。模型角色和无库执行步骤仍待后续版本评审，现有交付范围不变。
 - **验证**　核对总体设计、D01～D06a、源码登记事件、Runner 构建定义与远端三服务限制。改动前在 WSL Ubuntu 24.04 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，三份 OpenAPI 一致，Hub 为 r23。T01 只改文档，未运行构建、模型或部署。
 
