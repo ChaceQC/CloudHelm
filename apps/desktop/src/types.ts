@@ -661,26 +661,46 @@ export interface SourceImportView {
   source: {
     project_id: string;
     source_id: string;
-    revision: number;
-    commit_sha?: string | null;
-    [key: string]: unknown;
+    source_revision: number;
   };
   request_digest: string;
   accepted_project_revision: number;
   accepted_at: string;
   registration: {
     operation_id: string;
-    source_record: {
-      source: Json;
-      commit_sha: string;
-      tree_digest?: string;
-    };
-    [key: string]: unknown;
+    source_ref: EngineeringRef;
   } | null;
 }
 
 export interface SourceImportListView {
   items: SourceImportView[];
+}
+
+export interface DeploymentRequirements {
+  project_id: string;
+  operation_id: string;
+  commit: string;
+  registered_commits: string[];
+  manifest_digest: string;
+  application_dirs: string[];
+  deployment_files: string[];
+  dependency_files: string[];
+  descriptor_status: "missing" | "invalid" | "restricted" | "valid";
+  compose_path: string | null;
+  selection: "descriptor" | "candidate" | "manual" | "draft" | "none";
+  services: {
+    name: string;
+    image_source: "build" | "image" | "missing";
+    depends_on: string[];
+    ports: string[];
+  }[];
+  issues: {
+    source: "project" | "compose" | "runner" | "remote";
+    path: string;
+    field: string;
+    code: string;
+    message: string;
+  }[];
 }
 
 export interface VerificationEnvironmentView {

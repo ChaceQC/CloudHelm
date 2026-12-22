@@ -10,7 +10,9 @@
 - **已完成**　T03～T04 在 `modules/projects/` 核对源码登记、提交归属与清单，区分描述缺失、无效和禁止读取。在 `modules/delivery/` 复用 Compose 编译器，修正 `build: .` 误报，按服务和字段指出构建与远端限制。新增[只读查询](docs/development/p1-engineering.md#检查已登记提交的部署要求)。Hub 和 Desktop 升至 `p1-hub-api-r24`，同步 OpenAPI、Tauri 路由、客户端版本提示及 P6 演练脚本的请求头。未改数据库、工作流和执行器协议。
 - **T03～T04 验证**　WSL Ubuntu 24.04、Python 3.12.13 运行 `.venv/bin/python -B -m scripts.p1.check_deployment_requirements`。用临时 PostgreSQL、观星手册 Git 仓库和带错误描述的新提交，通过 Hub TestClient 核对 V01、切换提交、未登记提交、项目外用户、路径越界、敏感路径、草稿不写回、宿主挂载和单服务限制。初次测试未设置管理入口，又用 Worker 连接模拟用户操作，修正临时环境和会话所属连接池后通过。使用本地 Git 传输、临时目录和测试身份，未连接真实远端仓库或开发存储池。
 - **其他检查**　WSL 定向检查有效描述、缺锁文件、循环依赖、等待就绪但缺健康检查、MySQL/Flyway 和宿主挂载。V12 只验静态提示，未实现保存分析。相同 Python 入口运行 `scripts.p1.check_workspace_git`（22 项）与 `scripts.p1.check_public_contracts`（Hub 161 路径、181 操作、381 模型，Remote 15 路径，Runner 13 路径），均通过。Windows 的 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 及 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml deployment_requirements_only_allow_readonly_post` 通过。
-- **进行中**　T05 桌面源码选择器接入与验证。
+- **已完成**　T05 在 [SourceImportSelector](apps/desktop/src/components/SourceImportSelector.tsx) 接入[部署要求面板](apps/desktop/src/components/DeploymentRequirementsPanel.tsx)，按实际 `source_ref.revision` 显示提交，提供文件依据、服务、阻塞项、手动路径和不落盘的草稿试查。同步 [Desktop 手册](docs/development/p1-desktop.md#导入后检查部署要求)与[支持矩阵](docs/acceptance/support-matrix.md)。
+- **T05 验证**　Windows 执行 `npm.cmd --prefix apps/desktop run build` 通过。Playwright CLI 默认禁止打开本地 HTML，改用 Windows Python Playwright 启动 Edge 159.0.4402.72，给实际源码选择器组件重放临时 Hub 的查询响应。验证文件选择、回车试查、端口与问题字段、切换提交后显示旧报告来源、手写草稿和表单零次提交。未走原生窗口与运行中 Hub 的端到端联调，未执行真实模型和目标机部署。
+- **进行中**　无。下一步 T06 评审并登记分析和采纳记录。
 - **阻塞与风险**　无开发阻塞。模型角色和无库执行步骤仍待后续版本评审，现有交付范围不变。
 - **验证**　核对总体设计、D01～D06a、源码登记事件、Runner 构建定义与远端三服务限制。改动前在 WSL Ubuntu 24.04 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，三份 OpenAPI 一致，Hub 为 r23。T01 只改文档，未运行构建、模型或部署。
 

@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：160
+> 计划修订：161
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-22（Asia/Shanghai）
 > 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.8 和[详细设计索引](docs/design/README.md#2-版本规则)。
@@ -53,7 +53,7 @@ P07 受托操作和 P08 模拟审查均未验收独立人工审批。按项目�
 
 ### 部署 Agent 与跨项目交付
 
-[设计及执行方案](docs/implementation/ai-deployment-plan.md)列出从项目接入到实机升级的 T01～T30。第一批按 [T01 决定](docs/decisions/2026-12-22-deployment-import.md)准备独立站点样例、读取已登记提交、核对执行能力并在桌面展示部署要求。当前仍按 v4.8 和已验证的便签项目范围交付。
+[设计及执行方案](docs/implementation/ai-deployment-plan.md)第一批 T01～T05 已完成。按 [T01 决定](docs/decisions/2026-12-22-deployment-import.md)准备了[独立站点样例](examples/static-site/README.md)，可在[源码选择器](docs/development/p1-desktop.md#导入后检查部署要求)按已登记提交查看部署要求和试查草稿。下一项 T06 设计分析与采纳记录、初装表和接口。启用新角色或无库部署前仍需评审相应设计，实机交付范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ### 当前开发版安装清理
 
@@ -1864,3 +1864,4 @@ D06 §16 为专项清单权威来源。执行时按具体入口和变更选择�
 |158|2026-12-22|完成第四批原生联验，登记 L3 目标机 Runner，按 Hub 时间校正节点上报和桌面审批时间。|
 |159|2026-12-22|登记部署 Agent 与跨项目交付的 T01～T30。|
 |160|2026-12-22|按 T01 决定启动第一批，范围限于源码静态检查和独立站点样例。|
+|161|2026-12-22|完成 T01～T05，Hub 与 Desktop 配对 r24。记录静态识别与页面重放范围，下一项为 T06。|

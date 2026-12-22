@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { IconPlus, IconRefresh } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, StatusBadge } from "./Primitives";
+import { DeploymentRequirementsPanel } from "./DeploymentRequirementsPanel";
 import { shortenId } from "../lib/format";
 import type { SourceImportListView, SourceImportView } from "../types";
 import type { Hub } from "../useHub";
@@ -41,10 +42,6 @@ export function SourceImportSelector({
       data => {
         setImports(data.items);
         setLoading(false);
-        const registered = data.items.filter(item => item.state === "registered");
-        if (!sourceId && registered.length > 0) {
-          onChangeSourceId(registered[0].operation_id);
-        }
       },
       reason => {
         setLoading(false);
@@ -67,6 +64,11 @@ export function SourceImportSelector({
   const registeredItems = imports.filter(item => item.state === "registered");
   const pendingItems = imports.filter(item => item.state === "accepted");
   const failedItems = imports.filter(item => item.state === "failed");
+  const selected = registeredItems.find(item => item.operation_id === sourceId.trim());
+
+  useEffect(() => {
+    if (!sourceId && registeredItems.length) onChangeSourceId(registeredItems[0].operation_id);
+  }, [imports]);
 
   const handleImport = async () => {
     setImportError("");
@@ -95,14 +97,13 @@ export function SourceImportSelector({
     }
   };
 
-  const canImport = hub.can("operation.request") && hub.can("workspace.write");
-  const importDisabledReason = hub.whyCannot("operation.request") ?? hub.whyCannot("workspace.write");
+  const importDisabledReason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div className="ch-field">
         <div className="ch-field-label">
-          <span>已登记源码导入 (`source_operation_id`)</span>
+          <span>已登记源码</span>
           <div style={{ display: "flex", gap: 6 }}>
             <button type="button" className="ch-preset-btn" onClick={() => setManualInput(v => !v)}>
               {manualInput ? "切回下拉选择" : "手动输入 ID"}
@@ -127,10 +128,10 @@ export function SourceImportSelector({
           >
             <option value="">请选择已登记的源码导入…</option>
             {registeredItems.map(item => {
-              const sha = item.registration?.source_record.commit_sha ?? "";
+              const sha = item.registration?.source_ref.revision;
               return (
                 <option key={item.operation_id} value={item.operation_id}>
-                  {shortenId(item.operation_id, 18, 6)} · {item.source.source_id} (r{item.source.revision}
+                  {shortenId(item.operation_id, 18, 6)} · {item.source.source_id} (r{item.source.source_revision}
                   {sha ? ` · ${sha.slice(0, 8)}` : ""})
                 </option>
               );
@@ -149,6 +150,14 @@ export function SourceImportSelector({
       </div>
 
       {listError && <ErrorNotice code={listError} prefix="查询源码导入列表失败" />}
+
+      <DeploymentRequirementsPanel
+        key={JSON.stringify([hub.generation, projectId])}
+        hub={hub}
+        projectId={projectId}
+        sourceId={sourceId.trim()}
+        importCommit={selected?.registration?.source_ref.revision}
+      />
 
       {pendingItems.length > 0 && (
         <Callout tone="info" title={`有 ${pendingItems.length} 项源码导入正在等待后台 Worker 完成登记（自动轮询中）`}>
@@ -220,9 +229,10 @@ export function SourceImportSelector({
               收起
             </button>
             <ActionButton
+              type="button"
               size="sm"
               variant="primary"
-              disabled={importing || !canImport || (importKind === "git" && !repoUrl.trim())}
+              disabled={importing || !!importDisabledReason || (importKind === "git" && !repoUrl.trim())}
               disabledReason={importDisabledReason ?? (importKind === "git" && !repoUrl.trim() ? "请填写 Git 仓库地址" : undefined)}
               onClick={() => void handleImport()}
             >
