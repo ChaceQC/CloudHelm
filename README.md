@@ -41,7 +41,7 @@
 
 ## 文档导航
 
-- [总体设计书：云舵 CloudHelm 毕设设计书 v4.9](./云舵%20CloudHelm%20毕设设计书%20v4.9.md)
+- [总体设计书：云舵 CloudHelm 毕设设计书 v4.10](./云舵%20CloudHelm%20毕设设计书%20v4.10.md)
 - [详细设计索引](./docs/design/README.md)
 - [D06：实施计划与验收标准](./docs/design/06-implementation-validation.md)
 - [项目执行计划](./PROJECT_PLAN.md)

@@ -2,6 +2,11 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-22 跨项目交付第三批
+
+- **设计评审**　按[第三批决定](docs/decisions/2026-12-22-deployment-release.md)更新总体设计 v4.10、D03、D04、D06、D06a，索引与各专题对齐 v4.10.0。先支持单站点隔离构建、独立验收与发布，远端首装留到第四批。
+- **改动前检查**　WSL Ubuntu 24.04 在 `dev / 89fe27f` 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，Hub r25、Runner 和 Remote 三份 OpenAPI 均匹配。进行中为 T12～T18，尚未执行新流程验收。阻塞项无。
+
 ## 2026-12-22 跨项目交付第二批
 
 - **设计评审**　按[第二批决定](docs/decisions/2026-12-22-deployment-planning.md)区分分析和开发的完成条件。总体设计升至 v4.9，各专题与索引对齐 v4.9.0，同步了仓库入口和 CI 文件清单。
@@ -633,7 +638,7 @@
 
 - **已完成**：
   - 修订 `AGENTS.md §7`，补充面向人读的写作检查规则（明确把[摘要必要性评审](docs/architecture/2026-11-28-hash-necessity-review.md)和[多 Agent 协作执行计划](docs/implementation/p3-multi-agent-plan.md)作为范例，禁换皮黑话、“有权人类”腔调、压缩电报体和段尾堆砌免责套话），并清理 `AGENTS.md` 自身措辞。
-  - 重写整套 `v4.7` 设计文档：[云舵 CloudHelm 毕设设计书（现行版）](云舵%20CloudHelm%20毕设设计书%20v4.9.md)、[docs/design/README.md](docs/design/README.md) 以及 `D01`～`D06a`（`docs/design/01-domain-collaboration.md` 至 `06a-workpackages.md`），保留全部版本号、字段名、状态枚举、协议参数与现有未提交改动事实（含 2026-12-14 移除外部时钟证明与单轮时长/单次预留上限），拆短长段并改为直白工程表述。
+  - 重写整套 `v4.7` 设计文档：[云舵 CloudHelm 毕设设计书（现行版）](云舵%20CloudHelm%20毕设设计书%20v4.10.md)、[docs/design/README.md](docs/design/README.md) 以及 `D01`～`D06a`（`docs/design/01-domain-collaboration.md` 至 `06a-workpackages.md`），保留全部版本号、字段名、状态枚举、协议参数与现有未提交改动事实（含 2026-12-14 移除外部时钟证明与单轮时长/单次预留上限），拆短长段并改为直白工程表述。
   - 重写常用开发与维护手册：`docs/development/{demo-workflow,p1-hub,p1-desktop,p1-delivery,p1-remote-agent,p1-engineering,p1-resources,p1-independent-runner,p2-runtime,p2-previews,p2-candidates,p2-verification,p2-handoffs,p2-merge-queue,p2-review,p2-rework}.md`。
   - 清理活跃文档与入口：[docs/acceptance/support-matrix.md](docs/acceptance/support-matrix.md)、[README.md](README.md)、[apps/desktop/README.md](apps/desktop/README.md) 及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 的当前入口与 P2 出口～P6/未决项/交付流程，顺带修复 16 处历史失效章节锚点。早期 P0/P1/P2 验收归档与历史流水日志保持原貌。
 - **核验（UTC `2026-12-15T12:31Z～12:32Z`）**：

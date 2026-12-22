@@ -1,7 +1,7 @@
 # 04 Release 与远程部署
 
-> 文档版本：v4.9.0
-> 对齐总体设计：v4.9
+> 文档版本：v4.10.0
+> 对齐总体设计：v4.10
 > 修订日期：2026-12-22
 > 状态：设计说明，待实现及专项验证。
 > 待验证重点：独立远程目标交付。
@@ -270,7 +270,8 @@ P4 的事后恢复计划用 `recovery_of` 关联原操作。先停止原操作�
 1. **SSH 只用于一次性引导与维护**：有 `project.manage` 权限的用户可通过 Desktop 专用秘密通道（见 [D05 第 10.3 节](05-security-sync-operations.md#103-引导秘密通道数据库初始化与底座健康观测)）提交一次性 SSH 引导请求，连之前必须核对远端主机密钥 SHA-256 指纹。Hub 只在引导期分发独立打包的 `Remote Agent`、挂载配额隔离文件系统、配 systemd cgroup v2 `.slice` 和专属隔离 `dockerd`、写 `0600` 凭据（`hub-ca.pem`/`remote-token`/`remote.json`/`secret_files`）并起服务，采集真实硬件、容器和执行器 ID 后写入 `delivery_targets` 与 `remote_credentials`。SSH 凭据绝不写进命令表、DBOS 参数、事件流或日志。装完以后，日常拉计划、计时和回报全部走 `Remote Agent` 主动出站 HTTPS（支持直连或可选 SSH 反向隧道）。
 2. **Remote Agent 重启后的重新登记**。先核对安装 ID、全部环境绑定和未结束操作。仍占用环境的部署必须有 Hub 已核实的停止记录，且与原账本中已停止、待恢复的操作逐一对应。任何步骤结果不明或未用许可仍可启动时，拒绝切换。Hub 暂停该目标领取新步骤，远端确认旧进程已停后写入下一 `generation` 并重启。Hub 从实际运行进程核实 `(executor_instance, generation)` 后完成登记。结果不明时保持暂停，按原请求复查，不重复递增。重新登记保留原部署的环境占用。新实例上报的现场与原停止记录一致后，才可按第 9.3 节重新编制和审批恢复计划。
 3. **归档复用、断点续传与非首次归档清理**：`artifact_prepare` 在同一有效许可截止前，按已确认字节偏移用 HTTP `Range` 续传，收齐后做全量 OCI 摘要和逐层校验。只有本地归档、摘要、平台、层校验以及专属 `dockerd` 里已加载镜像完全一致时才跳过加载，否则重下重验。非首次部署（`environment_revision >= 1`）如果只在 `artifact_prepare` 阶段超时进入 `unknown`、确认没碰运行中的数据库和服务，同样允许走手动清理：永久作废原操作、保持现有运行服务与版本不变并递增 `environment_revision`。
-4. **通用项目迁移链与服务顺序推导**：构建时锁定每个迁移脚本的路径、摘要、`revision` 和 `down_revision`，动态构建的 `Release` 必须是单根单头线性链。Hub 规划审批时对照目标已应用链推导唯一目标头，执行时对照目标库实际 `alembic_version` 核对起点。首批交付维持 `frontend`/`backend`/`postgres` 三服务；缺少迁移链声明的历史 Release 需重构建才能走此入口。
+4. 项目描述中的 `delivery.database.mode` 声明数据处理方式。`none` 省去数据库、迁移、凭据与结构版本。`postgres_alembic` 锁定脚本路径、摘要、`revision` 和 `down_revision`，要求单根单头线性链，执行时核对目标库的 `alembic_version`。`postgres_no_change` 只用于已核实同库同版本的升级，在能核实前拒绝执行。缺少声明时不得推断为无库。
+5. 单服务静态站点用源 Compose 的服务键关联归档。独立验收、发布前试跑和 Release 都使用同一份编译结果，镜像来自本次构建，检查来自本次登记的独立验收包。现阶段只开放到创建 Release。远端部署仍限 `frontend`、`backend`、`postgres` 三服务便签项目。
 
 ## 10. standalone 与离线重启
 

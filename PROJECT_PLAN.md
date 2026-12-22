@@ -3,7 +3,7 @@
 > 计划修订：163
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-22（Asia/Shanghai）
-> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.9 和[详细设计索引](docs/design/README.md#2-版本规则)。
+> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.10 和[详细设计索引](docs/design/README.md#2-版本规则)。
 > 第 1 节列当前要做的事，后文保留原工作包和各轮安排供追溯。实际进展、验证结果与限制见[项目进度](PROJECT_PROGRESS.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 1. 当前入口与计划范围
@@ -983,7 +983,7 @@ T-SIM-07 本轮仅承接 07a、07b，顺序为：核对同一 UoW 的锁与调�
 |简称|现有输入|用于本计划的范围|
 |---|---|---|
 |规范|[AGENTS.md](AGENTS.md)|UTF-8、文件修改、协作、Git、验证和交付约束|
-|总体|[云舵 CloudHelm 毕设设计书 v4.9](云舵%20CloudHelm%20毕设设计书%20v4.9.md)|完整产品目标、模块化单体、三端边界与核心决策|
+|总体|[云舵 CloudHelm 毕设设计书 v4.10](云舵%20CloudHelm%20毕设设计书%20v4.10.md)|完整产品目标、模块化单体、三端边界与核心决策|
 |索引|[详细设计索引](docs/design/README.md)|规则的唯一归属、设计版本和冲突处理|
 |D01|[领域模型与 Agent 协作](docs/design/01-domain-collaboration.md)|状态、命令事务、Task 完成/取消、Runtime 与证据适用性|
 |D02|[可靠执行与恢复协议](docs/design/02-execution-recovery.md)|DBOS、身份/摘要、实时门禁、停止核对及兼容|
