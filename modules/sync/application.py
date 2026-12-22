@@ -6,6 +6,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.projects.queries import get_project
 from modules.sync.dispatch import dispatch_pending, public_stream_id, read_batch, stream_head
+from modules.sync.inbox_queries import build_project_inbox
 from modules.sync.snapshot import build_snapshot
 
 
@@ -19,6 +20,12 @@ class SyncApplication:
             project = get_project(uow, actor, project_id)
             head = stream_head(uow.connection, project_id)
             return build_snapshot(uow, actor, project, head, public_stream_id(head, self.epoch))
+
+    def inbox(self, actor, project_id):
+        with UnitOfWork(self.engine) as uow:
+            uow.connection.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            project = get_project(uow, actor, project_id)
+            return build_project_inbox(uow, actor, project)
 
     def poll(self, actor, project_id, stream_id, after, permission_revision):
         with UnitOfWork(self.engine) as uow:

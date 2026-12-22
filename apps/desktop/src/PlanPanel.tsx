@@ -81,7 +81,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const plan = value.plan.value;
   const configId = plan.configuration.configuration.config_revision_id;
   const pending = value.status === "approval_pending";
-  const expired = inProgress && approval && Date.parse(approval.expires_at) <= Date.now();
+  const expired = inProgress && approval && Date.parse(approval.expires_at) <= hub.now();
   const current = value.step_progress.find(step => step.status !== "succeeded");
 
   return (

@@ -83,7 +83,7 @@ def record_handoff_input_invalidation(
 
 def confirm_handoff_input(
     engine: Engine, actor: Actor, workspace_id: str, handoff_id: str,
-    request: WorkspaceHandoffInputConfirmationRequest, *, idempotency_key: str,
+    request: WorkspaceHandoffInputConfirmationRequest, *, idempotency_key: str, client=None,
 ) -> WorkspaceHandoffInputConfirmationResult:
     if actor.principal.kind != "human" or actor.authentication_source != "device_session":
         raise WorkspaceError("workspace_handoff_human_required", status_code=403)
@@ -107,7 +107,7 @@ def confirm_handoff_input(
             expected_input_validity_revision=request.expected_input_validity_revision)
         if task["ordinary_progress_closed"]:
             raise WorkspaceError("task_progress_closed")
-        if task["state"] not in {"draft", "active"}:
+        if task["state"] not in {"draft", "active", "paused"}:
             raise WorkspaceError("task_source_not_allowed")
         record = read_handoff(connection, handoff_id)
         if (record.workspace_id, record.task_id) != (workspace_id, task["task_id"]):
@@ -125,6 +125,14 @@ def confirm_handoff_input(
         append_event(connection, command_id=command.command_id, project_id=task["project_id"],
             aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
             event_type="task.handoff_input_confirmed", schema_version=_SCHEMA, payload=result)
+        if client is not None and context.task["state"] == "active" and not context.task["is_internal"]:
+            from modules.workflow.autopilot import enqueue_autopilot
+
+            enqueue_autopilot(
+                uow, client, "task.resume_progress",
+                context.task["task_id"], command.command_id,
+                f"auto-handoff-confirmed-{handoff_id}-{command.command_id}",
+            )
         return result
 
 

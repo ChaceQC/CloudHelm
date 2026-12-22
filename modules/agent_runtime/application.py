@@ -21,6 +21,7 @@ from modules.identity.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
+from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import workspaces
 from pydantic_ai.tools import DeferredToolResults
@@ -624,8 +625,23 @@ class AgentRuntimeApplication:
                 receipt = receive_run_feedback_in_uow(uow, run_id, run["source_command_id"])
                 result["rework"] = receipt.model_dump(mode="json")
                 uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
+            resumed_run_id = None
             if current:
-                resume_ready_waits_in_uow(uow, self.client, session["session_id"],
+                resumed_run_id = resume_ready_waits_in_uow(uow, self.client, session["session_id"],
                     engineering_registration=self.engineering_registration,
                     preview_installation=self.preview_installation)
+            if current and self.client is not None and not waits and failure is None and not task["is_internal"]:
+                reason = turn.reason_code
+                should_autopilot = (
+                    (request.policy.role == "coordinator" and reason == "agent_plan_ready")
+                    or (request.policy.role == "developer" and reason == "agent_candidate_ready")
+                    or (request.policy.role == "developer" and resumed_run_id is None and reason in {
+                        "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
+                    })
+                )
+                if should_autopilot:
+                    enqueue_autopilot(
+                        uow, self.client, "task.after_agent_run", task["task_id"],
+                        stored["source_command_id"], f"auto-after-run-{run_id}",
+                    )
             return result

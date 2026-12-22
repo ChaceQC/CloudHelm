@@ -12,6 +12,9 @@
 | `python -B -m scripts.p1.check_artifact_content` | 合成 OCI tar 的内容、摘要、文件列表与超限拒绝 | CI 或修改制品打包逻辑时 |
 | `python -B -m scripts.p1.check_database` | 临时 PostgreSQL 实例初始化、角色权限、并发互斥与事务回滚 | 按需（自动创建并清理独立临时库） |
 | `python -B -m scripts.p1.check_sync` | 快照、持久化分发回滚/去重、流与权限重建及短窗口 HTTP SSE | 同步逻辑改动时按需（仅用独立临时库，不启动 worker、模型或远端服务） |
+| `python -B -m scripts.p6_autopilot_check` | 单/多 Agent 全自动开发、验收、返工、合入完成、Release 与部署预检、边界刹停及故障自动调查/一键处置 | 自动推进或待办聚合改动时按需（单隔离临时库 + DBOS + 离线模型流，不启动 Docker 或外部网络） |
+| `python -B -m scripts.p6_autopilot_resume_check` | 暂停后恢复、接管后交还和 gzip 模型流 | 自动续跑逻辑改动时按需 |
+| `python -B -m scripts.p6_autopilot_release_check` | 本机 HTTPS 通道与三份归档的自动预检 | 使用隔离库和合成镜像，跨机源码交付按[演示流程](demo-workflow.md)另测 |
 | `python -B -m services.dev-runner.development_storage_maintenance verify-pool` | 开发存储维护检查（底层调用 `scripts.p1.probe_development_storage`） | 按需在 WSL 环境执行 |
 | `python -B docs/acceptance/reference/r1/verify_http.py --base-url http://127.0.0.1:58080` | 独立示例便签项目 HTTP 验证脚本（保持原文件不变） | 已启动示例服务时按需执行 |
 

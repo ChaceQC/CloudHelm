@@ -11,6 +11,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_ordinary_progress, task_resource
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head, read_attempt
 from modules.integration.merge_validity import require_merged_report
@@ -89,7 +90,7 @@ def _resource_draft(uow, actor, task, run, report):
     })
     created = create_task(uow, actor, run.project_id, CreateTaskRequest(
         expected_project_revision=run.request.expected_project_revision, declaration=draft,
-    ), "release-draft-" + run.command_id)
+    ), "release-draft-" + run.command_id, is_internal=True)
     if created.status_code != 201:
         raise TaskBoundaryError(created.body.code)
     bound = bind_initial_input_in_uow(uow, actor, created.body.task_id, BindInitialTaskInputRequest(
@@ -101,10 +102,13 @@ def _resource_draft(uow, actor, task, run, report):
     return created.body.task_id
 
 
-def _authorize_execution(uow, actor, task, run):
+def _authorize_execution(uow, actor, task, run, *, project_actor=None):
+    proj_actor = project_actor or actor
+    if proj_actor.principal != actor.principal:
+        raise IdentityError("authorization_binding_mismatch")
     project = AuthoritativeResource(run.project_id, "project", run.project_id)
-    manage = authorize_current(uow, actor, project, "project.manage")
-    authorize_current(uow, actor, project, "fact.archive")
+    manage = authorize_current(uow, proj_actor, project, "project.manage")
+    authorize_current(uow, proj_actor, project, "fact.archive")
     grants = [("project", manage.envelope)]
     request = run.request
     if isinstance(request, FinalCheckRequest):
@@ -113,8 +117,13 @@ def _authorize_execution(uow, actor, task, run):
     else:
         view = require_verified_report(uow.connection, task, request.report_id)
         require_merged_report(uow.connection, task, view)
-        resource_id = request.resource_task_id or _resource_draft(uow, actor, task, run, view.report)
-        resource, grant = lock_task_access(uow, actor, resource_id, "operation.request")
+        if request.resource_task_id is None:
+            resource_id = _resource_draft(uow, proj_actor, task, run, view.report)
+            resource_caller = proj_actor
+        else:
+            resource_id = request.resource_task_id
+            resource_caller = actor
+        resource, grant = lock_task_access(uow, resource_caller, resource_id, "operation.request")
         if resource["project_id"] != run.project_id:
             raise TaskBoundaryError("release_resource_project_mismatch")
         check_ordinary_progress(resource, expected_version=resource["version"],
@@ -131,7 +140,7 @@ def _authorize_execution(uow, actor, task, run):
     return run
 
 
-def start_check(runtime, actor, task_id, request, key):
+def start_check(runtime, actor, task_id, request, key, *, project_actor=None):
     final = isinstance(request, FinalCheckRequest)
     subject = request.attempt_id if final else request.report_id
     with UnitOfWork(runtime.pools.normal) as uow:
@@ -150,7 +159,7 @@ def start_check(runtime, actor, task_id, request, key):
             raise TaskBoundaryError("validation_operation_pending", object_ids=(previous.command_id,))
         run = ProductCheck(command_id=command.command_id, project_id=task["project_id"], task_id=task_id,
                            subject_id=subject, request=request)
-        run = _authorize_execution(uow, actor, task, run)
+        run = _authorize_execution(uow, actor, task, run, project_actor=project_actor)
         save_result(uow.connection, command, run, status_code=202, authorization=grant.envelope)
         record_check(uow, run)
         enqueue = engineering_enqueuer(runtime.client, "final_check" if final else "release_check")

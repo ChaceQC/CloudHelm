@@ -10,6 +10,7 @@ from modules.collaboration.facts import (
 )
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
+from modules.collaboration.task_stage import derive_task_stage
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.sync.tables import event_log
 from packages.contracts.p0.task_control_contracts import cancellation_readiness
@@ -69,12 +70,17 @@ def task_view(context) -> TaskView:
         event_log.c.project_id == task["project_id"], event_log.c.aggregate_id == task["task_id"],
         event_log.c.event_type == "task.requirement_changed",
     ).order_by(event_log.c.aggregate_version.desc()).limit(1))
+    composition = latest_composition(context.uow.connection, task)
+    visible = visible_blockers(context, blockers)
+    stage, attention = derive_task_stage(context.uow.connection, task, items, visible, composition)
     return TaskView(
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
         declaration=declaration, latest_requirement_change=last_change,
-        latest_composition=latest_composition(context.uow.connection, task),
+        latest_composition=composition,
         cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
         input_status=task["input_status"], ordinary_progress_closed=task["ordinary_progress_closed"],
-        work_items=tuple(items), blockers=visible_blockers(context, blockers),
+        is_internal=bool(task["is_internal"]), collaboration_mode=task["collaboration_mode"],
+        stage=stage, attention=attention,
+        work_items=tuple(items), blockers=visible,
     )

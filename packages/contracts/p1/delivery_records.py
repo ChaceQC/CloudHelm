@@ -12,6 +12,7 @@ from packages.contracts.p1.build_records import BuildArtifactRecord
 from packages.contracts.p1.build_requests import BuildDefinition
 from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt
 from packages.contracts.p1.compose_contracts import ComposeDeploymentPlan, ComposeEnvironmentConfig, ComposeReleaseSpec
+from packages.contracts.p1.deployment_readiness import DeploymentReadiness
 from packages.contracts.p1.ghcr import GhcrUploadApproval
 
 ARCHIVE_VARIANT = "reference-notes-archive-linux-amd64-r1"
@@ -240,6 +241,7 @@ class DeploymentStepProgress(Contract):
 
 class DeploymentView(Contract):
     plan: DeliveryObject
+    node_runner_id: Identifier | None = None
     observed_state: EnvironmentState | None = None
     observed_at: UtcTimestamp | None = None
     observed_state_digest: Digest | None = None
@@ -256,6 +258,7 @@ class DeploymentView(Contract):
     step_progress: tuple[DeploymentStepProgress, ...] = Field(min_length=1, max_length=16)
     closeout_receipt: RemoteCloseoutReceipt | None
     closeout_receipt_digest: Digest | None
+    latest_readiness: DeploymentReadiness | None = None
 
 
 class DeploymentStagedEvent(Contract):

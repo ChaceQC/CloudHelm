@@ -12,9 +12,10 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress, task_resource
 from modules.collaboration.rework_records import read_rework_issues, rework_needs_decision, rework_view
 from modules.collaboration.tables import work_items
+from modules.collaboration.work_dependencies import refresh_work_dependencies
 from modules.identity.actors import actor_for_command
 from modules.integration.rework_resolution import verify_rework_resolution_in_uow
-from modules.integration.rework_sources import load_feedback_source, load_human_feedback_source
+from modules.integration.rework_sources import human_rework_composition, load_feedback_source, load_human_feedback_source
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -56,7 +57,8 @@ def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_
                 work_items.c.work_item_id == source["work_item_id"]).with_for_update()).mappings().one()
             if item["revision"] == MAX_REVISION:
                 raise TaskBoundaryError("revision_exhausted")
-            assignment = WorkItemRequirements.model_validate(item["run_requirements_json"]).assignment
+            requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
+            assignment = requirements.assignment
             stalled = assignment is not None and rework_needs_decision(
                 uow.connection, task, previous, blocking, assignment.rework_limit)
             uow.connection.execute(update(work_items).where(
@@ -64,6 +66,20 @@ def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_
                 state="blocked" if stalled else "ready", revision=item["revision"] + 1, required=True,
                 blocked_reason="rework_needs_decision" if stalled else None,
                 accepted_input_set_key=None, acceptance_evidence_key=None))
+            if human_session and not stalled and assignment and assignment.key == "integration":
+                composition = human_rework_composition(uow.connection, task, human_session.session_id)
+                if composition is None or composition.candidate_id != requirements.submitted_candidate_id:
+                    raise TaskBoundaryError("rework_source_work_item_unavailable")
+                # 反馈只登记在集成项。原开发项按依赖顺序重提，不能拿旧候选提前组合。
+                uow.connection.execute(update(work_items).where(
+                    work_items.c.task_id == task["task_id"],
+                    work_items.c.work_item_id.in_([src.work_item_id for src in composition.sources]),
+                    work_items.c.state.in_(("submitted", "accepted")),
+                ).values(state="ready", revision=work_items.c.revision + 1,
+                    accepted_input_set_key=None, acceptance_evidence_key=None,
+                    run_requirements_json=work_items.c.run_requirements_json.delete_path(
+                        ["submitted_candidate_id"]).delete_path(["dependency_candidates"])))
+                refresh_work_dependencies(uow.connection, task["task_id"])
         update_task(context)
         for issue in new:
             append_event(uow.connection, command_id=context.envelope.command_id,

@@ -4,24 +4,31 @@ from uuid import uuid4
 
 from sqlalchemy import insert, select, update
 
-from database.commands import lock_and_get, save_result
+from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
-from modules.collaboration.command_support import command_result, record_event, update_task
+from database.uow import require_transaction
+from modules.collaboration.command_support import (
+    assert_result_read_access, command_result, persist_result, prepare_task_command,
+    record_event, rejected_result, update_task,
+)
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import require_ordinary_progress
+from modules.collaboration.guards import read_task, require_ordinary_progress
 from modules.collaboration.records import contract_digest, validate_declaration_references
 from modules.collaboration.tables import task_declarations, tasks, work_items
-from modules.identity.actors import AuthoritativeResource
+from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject, lock_project_policy
+from modules.operations.investigation_tables import incident_investigations
 from modules.projects.tables import projects
 from modules.sync.events import append_event
+from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import INITIAL_WORKFLOW
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.commands import WorkflowDispatch
 from packages.contracts.p1.task_internal import TaskChangedEvent
+from packages.contracts.p1.task_requests import StartTaskRequest
 from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskCreateRejection, TaskHttpResult
 
 
@@ -46,7 +53,7 @@ def _create_context(uow, actor, project_id, request, key):
     return project, authorization, envelope
 
 
-def _insert_task(uow, envelope, project, request):
+def _insert_task(uow, envelope, project, request, *, is_internal: bool = False):
     if project["revision"] != request.expected_project_revision:
         raise TaskBoundaryError("resource_revision_conflict")
     validate_declaration_references(uow.connection, project["project_id"], request.declaration)
@@ -63,6 +70,7 @@ def _insert_task(uow, envelope, project, request):
         task_id=task_id, project_id=project["project_id"], declaration_id=declaration_id,
         state="draft", version=1, control_revision=0, input_validity_revision=0,
         input_status="valid", operation_set_revision=0, ordinary_progress_closed=False,
+        is_internal=is_internal, collaboration_mode=request.collaboration_mode,
     ))
     result = TaskCommandResult(command_id=envelope.command_id, task_id=task_id, outcome="created",
                                code="task_created", state="draft", version=1, control_revision=0,
@@ -74,7 +82,7 @@ def _insert_task(uow, envelope, project, request):
     return result
 
 
-def create_task(uow, actor, project_id, request, key) -> TaskHttpResult:
+def create_task(uow, actor, project_id, request, key, *, is_internal: bool = False) -> TaskHttpResult:
     project, authorization, envelope = _create_context(uow, actor, project_id, request, key)
     existing = lock_and_get(uow.connection, envelope)
     if existing is not None:
@@ -82,7 +90,7 @@ def create_task(uow, actor, project_id, request, key) -> TaskHttpResult:
     status = 201
     try:
         with uow.connection.begin_nested():
-            result = _insert_task(uow, envelope, project, request)
+            result = _insert_task(uow, envelope, project, request, is_internal=is_internal)
     except TaskBoundaryError as error:
         status = error.status_code
         result = TaskCreateRejection(command_id=envelope.command_id, project_id=project_id,
@@ -117,7 +125,32 @@ def start_task(context, request, client):
     return result, 202
 
 
-def advance_initial(context, request):
+def start_task_in_uow(
+    uow, actor, task_id: str, request: StartTaskRequest, client, *, idempotency_key: str,
+) -> TaskHttpResult:
+    """Start a newly created Task inside the caller's UoW with full command idempotency."""
+    require_transaction(uow.connection)
+    if type(request) is not StartTaskRequest:
+        raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
+    validate_actor(actor)
+    try:
+        context, existing = prepare_task_command(uow, actor, task_id, request, idempotency_key)
+        if existing is not None:
+            result = TaskCommandResult.model_validate(existing.result)
+            assert_result_read_access(context, result)
+            return TaskHttpResult(status_code=existing.status_code, body=result)
+        try:
+            with uow.connection.begin_nested():
+                result, status = start_task(context, request, client)
+        except TaskBoundaryError as error:
+            context.task = read_task(uow.connection, task_id, for_update=True)
+            result, status = rejected_result(context, error)
+        return persist_result(context, result, status)
+    except CommandConflict as error:
+        raise TaskBoundaryError(str(error)) from None
+
+
+def advance_initial(context, request, client=None):
     context.task = require_ordinary_progress(
         context.uow.connection, context.task["task_id"], expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
@@ -134,4 +167,17 @@ def advance_initial(context, request):
         raise TaskBoundaryError("initial_work_item_missing")
     result = command_result(context, "ready", "work_item_ready")
     record_event(context, result, "task.initial_work_item_ready", source_command_id=request.source_command_id)
+    if client is not None and not context.task["is_internal"]:
+        is_investigation = context.uow.connection.scalar(select(incident_investigations.c.incident_id).where(
+            incident_investigations.c.task_id == context.task["task_id"],
+        ).limit(1)) is not None
+        if not is_investigation:
+            enqueue_autopilot(
+                context.uow,
+                client,
+                "task.start_initial",
+                context.task["task_id"],
+                request.source_command_id,
+                f"auto-start-initial-{context.task['task_id']}-{request.source_command_id}",
+            )
     return result, 200

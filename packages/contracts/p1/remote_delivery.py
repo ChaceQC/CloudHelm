@@ -140,6 +140,7 @@ class RemotePollResult(Contract):
 
 
 class RemoteBindings(Contract):
+    hub_time: UtcTimestamp
     bindings: tuple[EnvironmentBinding, ...] = Field(default=(), max_length=16)
     probes: tuple[ProbeJob, ...] = Field(default=(), max_length=16)
 

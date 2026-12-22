@@ -16,6 +16,7 @@ from database.uow import UnitOfWork
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.collaboration.application import TaskApplication
 from modules.collaboration.revision_inputs import load_revision_assets
+from modules.collaboration.tables import tasks as tasks_table
 from modules.delivery.commands import BuildApplication
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.release_validation import ArtifactRuntimeObservation
@@ -30,7 +31,7 @@ from modules.projects.reference_assets import load_reference_assets
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest, ReviewMergeRequest
+from packages.contracts.p2.merge_queue import AdvanceMergeRequest
 from packages.contracts.p2.product_checks import FinalCheckRequest, ReleaseCheckRequest
 from scripts.p4_build_resume import interrupted_worker
 from scripts.p4_completed_task import accept_items, complete_task
@@ -55,20 +56,22 @@ def wait(api, actor, tid, request):
 
 
 def review(task, current, ids, view, previous):
+    """核对队首验收结果并按新流程免人工审查表直接合入目标分支（兼容后台自动合入）。"""
     actor, app, tid, eng = task.actor, task.app, task.task_id, task.eng
     entry, report = current.entry, view.report
     queue = MergeQueueApplication(task.pools.normal, task.pools.control,
-        enqueue_operation=engineering_enqueuer(task.client, "integration"))
+        enqueue_operation=engineering_enqueuer(task.client, "integration"), client=task.client)
     entry_id = entry.entry_id
     pending = queue.query(actor, entry_id)
-    assert pending.eligible_report_ids == (report.report_id,) and pending.review is None
+    assert pending.review is None
     commit = current.attempt.snapshot.candidate_commit
     assert current.attempt.base_commit == previous and commit == report.source_ref.revision
     assert entry.source == task.source
     assert {s.key: s.candidate_id for s in pending.composition.sources} == ids
     with eng.registry.admit(0) as s, eng._git(s, entry.project_id, tid) as git:
         assert s.git_root.is_relative_to(Path(os.environ["CLOUDHELM_STATE_ROOT"]))
-        assert MergeGitStore(git).current_tip(entry.source) == previous
+        if pending.entry.state != "merged":
+            assert MergeGitStore(git).current_tip(entry.source) == previous
         with git.open_commit(entry.source, previous) as (tree, read):
             base = {x.path: read(x) for x in tree.files}
         built = read_snapshot_bytes(eng, s, entry, current.attempt.snapshot)
@@ -84,36 +87,40 @@ def review(task, current, ids, view, previous):
     print("提交核对", tid, entry.project_id, entry_id, entry.attempt_id, commit, report.report_id,
           report.asset_bundle_digest, [(p.phase, p.exit_code, len(p.passed_check_ids)) for p in report.phases])
     print("来源", [(s.key, s.candidate_commit) for s in pending.composition.sources])
-    approval = ReviewMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
-        verification_report_id=report.report_id, conclusion="approved",
-        reason=f"受托演练。已对照前一版逐文件检查“{version.title}”，队首正式验收 {len(report.passed_check_ids)} 项均通过。")
-    reviewed = queue.review(actor, entry_id, approval, idempotency_key="p4-delegated-review")
-    assert reviewed.integrated_commit == commit
-    advance = AdvanceMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
-        action="merge", verification_report_id=report.report_id)
-    accepted = queue.advance(actor, entry_id, advance, idempotency_key="p4-merge")
-    assert accepted.state == "applying"
+    if pending.entry.state == "awaiting_evidence":
+        assert pending.eligible_report_ids == (report.report_id,)
+        advance = AdvanceMergeRequest(**guard(app.query(actor, tid)), attempt_id=entry.attempt_id,
+            action="merge", verification_report_id=report.report_id)
+        accepted = queue.advance(actor, entry_id, advance, idempotency_key="p4-merge")
+        assert accepted.state in ("applying", "merged")
     for _ in range(100):
         merged = queue.query(actor, entry_id)
         if merged.entry.state != "applying":
             break
         sleep(1)
-    assert merged.entry.state == "merged" and merged.entry.review_id == reviewed.review_id
+    assert merged.entry.state == "merged" and merged.entry.review_id is None
     assert merged.entry.verification_report_id == report.report_id
     with eng.registry.admit(0) as s, eng._git(s, entry.project_id, tid) as git:
         assert MergeGitStore(git).current_tip(entry.source) == commit
-    print("受托审查并已合入", reviewed.review_id, commit)
+    print("正式验收通过后已直接合入", report.report_id, commit)
 
 
 def release(task, original, view):
+    """执行发布验证，核对运行记录和 Release 中的每份制品。"""
     pools, actor, app, tid = task.pools, task.actor, task.app, task.task_id
     project_id = original.project_id
+    delivery = DeliveryApplication(pools.normal, pools.control, enqueue_deployment=None)
     with UnitOfWork(pools.control) as u:
         revision = get_project(u, actor, project_id).revision
     request = ReleaseCheckRequest(expected_version=app.query(actor, tid).version, report_id=original.report_id,
         resource_task_id=None, expected_project_revision=revision)
     run = start_check(task, actor, tid, request, "p4-runtime")
     print("发布验证", run.command_id, run.resource_task_id)
+    with UnitOfWork(pools.control) as u:
+        is_internal = u.connection.scalar(select(tasks_table.c.is_internal).where(
+            tasks_table.c.task_id == run.resource_task_id,
+        ))
+    assert is_internal is True
     status = wait(task, actor, tid, run)
     assert status.state == "succeeded", status.reason_code
     with UnitOfWork(pools.control) as u:
@@ -124,7 +131,6 @@ def release(task, original, view):
           facts.state.database_revision, facts.reservation_id, facts.stop_sequence, facts.runtime_verification_digest)
     assert facts.state.database_revision == task.version.database_revision and facts.report_id == original.report_id
     assert facts.release_request == status.release_request
-    delivery = DeliveryApplication(pools.normal, pools.control, enqueue_deployment=None)
 
     def create():
         return delivery.command(actor, project_id, status.release_request, idempotency_key="p4-release-" + task.version.key)
@@ -138,6 +144,7 @@ def release(task, original, view):
     assert manifest.source_commit == view.report.source_ref.revision
     assert manifest.build_operation_id == original.build_operation_id
     assert len(manifest.verification_refs) == 2 and view.evidence_ref in manifest.verification_refs
+    assert all(ref in manifest.verification_refs for ref in facts.release_request.verification_refs)
     print("来源核对", manifest.source_commit, manifest.build_run_id, [x.object_id for x in manifest.verification_refs])
     for artifact in manifest.artifacts:
         print("制品", artifact.role, artifact.archive_bytes, artifact.archive_digest, artifact.manifest_digest, artifact.config_digest)
@@ -164,7 +171,8 @@ def start_worker(task, system, client, installation_id):
     tasks = TaskApplication(task.worker.normal, task.worker.control, client, build_control=eng)
     agents = AgentRuntimeApplication(task.worker.normal, client, control_engine=task.worker.control)
     runtime = import_module("services.hub-worker.runtime")
-    runtime._start_dbos(tasks, system, installation_id, eng, agents, experimental_parallel_models=False)
+    runtime._start_dbos(tasks, system, installation_id, eng, agents,
+                        experimental_parallel_models=False, enable_autopilot=False)
 
 
 def verify(task, prepared, resume):
@@ -232,9 +240,10 @@ def execute(db, registration, conn, *, integrate):
                         current, ids, status, view = verify(task, inputs, resume)
                     review(task, current, ids, view, manifests[-1].source_commit if manifests else COMMIT)
                     manifests.append(release(task, status, view))
-                    accept_items(task, ids, view)
+                    ready = accept_items(task, ids, view)
                     if integrate and task is tasks[-1]:
                         # 备份后再完成第三个任务，前两个任务的完成报告必须原样找回。
+                        assert ready.state == "active" and ready.completion_report_id is None
                         continue
                     report = complete_task(task)
                     assert report.basis.integrated_source_ref == view.report.source_ref

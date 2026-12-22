@@ -8,13 +8,14 @@ from starlette.responses import JSONResponse
 from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.grants import list_project_roles
-from modules.projects.queries import get_project, list_projects
+from modules.projects.queries import get_project, get_project_automation, list_projects
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.identity_contracts import ProjectPage, ProjectView, RoleBindingPage
 from packages.contracts.p1.identity_requests import (
     CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
 )
 from packages.contracts.p1.identity_results import ProjectCommandResult
+from packages.contracts.p1.projects import ProjectAutomationSettingsView, UpdateProjectAutomationRequest
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .requests import strict_body
@@ -44,6 +45,26 @@ def project_list(request: Request, actor: ControlActor, after: Identifier | None
 def project_get(request: Request, project_id: Identifier, actor: ControlActor):
     with UnitOfWork(get_runtime(request).pools.control) as uow:
         return get_project(uow, actor, project_id)
+
+
+@router.get("/{project_id}/automation-settings", response_model=ProjectAutomationSettingsView,
+            name="projects.automation_get")
+def project_automation_get(request: Request, project_id: Identifier, actor: ControlActor):
+    with UnitOfWork(get_runtime(request).pools.control) as uow:
+        return get_project_automation(uow, actor, project_id)
+
+
+@router.post("/{project_id}/automation-settings", response_model=ProjectCommandResult,
+             name="projects.automation_update",
+             responses={409: {"model": ProjectCommandResult | ApiErrorResponse}})
+def project_automation_update(
+    request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+    body: UpdateProjectAutomationRequest = Depends(strict_body(UpdateProjectAutomationRequest)),
+):
+    result = get_runtime(request).projects.update_automation(
+        actor, project_id, body, idempotency_key=idempotency_key,
+    )
+    return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
 
 
 @router.get("/{project_id}/role-bindings", response_model=RoleBindingPage, name="projects.roles")

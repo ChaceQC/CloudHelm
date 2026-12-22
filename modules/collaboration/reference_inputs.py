@@ -15,7 +15,7 @@ from database.commands import CommandConflict
 from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.input_commands import bind_initial_input_in_uow
-from modules.collaboration.lifecycle_commands import create_task
+from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
 from modules.collaboration.records import (
     contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
 )
@@ -24,15 +24,18 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, v
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.projects.reference_assets import ReferenceAssets, load_reference_assets
+from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import read_import_intent
 from modules.projects.source_receipts import read_source_registration
+from modules.projects.tables import projects
 from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.p1.projects import CollaborationMode
 from packages.contracts.p1.source_records import SourceImportRegistration
 from packages.contracts.p1.task_facts import (
     HumanPolicyMetadata, InputSetMetadata, RegisteredReference, ResourcePolicyMetadata, TaskFactSource,
 )
 from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
-from packages.contracts.p1.task_requests import CreateTaskRequest, TaskBudget, TaskDeclaration
+from packages.contracts.p1.task_requests import CreateTaskRequest, StartTaskRequest, TaskBudget, TaskDeclaration
 from packages.contracts.p1.task_results import TaskHttpResult
 
 RESOURCE_SCOPE_ID = "cloudhelm-wsl-controlled-development-r1"
@@ -61,10 +64,15 @@ class ReferenceTaskInputBinding:
     inputs: RegisteredReferenceTaskInputs
     created: TaskHttpResult
     bound: TaskHttpResult
+    started: TaskHttpResult | None = None
+
+    @property
+    def task_result(self) -> TaskHttpResult:
+        return self.started if self.started is not None else self.bound
 
     @property
     def task_id(self) -> str:
-        return self.bound.body.task_id
+        return self.task_result.body.task_id
 
 
 def _archive(uow, project_id, source_id, reference, metadata, source_record_id, authorization):
@@ -149,33 +157,78 @@ def register_reference_inputs_in_uow(
     return RegisteredReferenceTaskInputs(declaration, reference)
 
 
+def _latest_registered_source(connection, project_id: str) -> SourceImportRegistration:
+    rows = connection.execute(
+        select(project_source_imports)
+        .where(
+            project_source_imports.c.project_id == project_id,
+            project_source_imports.c.failure_code.is_(None),
+        )
+        .order_by(project_source_imports.c.accepted_at.desc(), project_source_imports.c.operation_id.desc())
+        .limit(32)
+    ).mappings().all()
+    for row in rows:
+        registration = read_source_registration(connection, row)
+        if registration is not None:
+            return registration
+    raise TaskBoundaryError("source_import_not_registered", status_code=409)
+
+
 class ReferenceTaskApplication:
-    def __init__(self, engine, asset_repository):
+    def __init__(self, engine, asset_repository, *, dbos_client=None):
         self.engine, self.asset_repository = engine, asset_repository
+        self.dbos_client = dbos_client
 
     def create(
-        self, actor, project_id: str, source_registration: SourceImportRegistration,
+        self, actor, project_id: str, source_registration: SourceImportRegistration | None = None,
         *, expected_project_revision: int, idempotency_key: str,
         title: str = "固定便签参照的工程准备", goal: str = "按固定参照需求建立独立工程输入与工作区，后续构建和验收另行登记。",
         budget: TaskBudget | None = None,
+        collaboration_mode: CollaborationMode | None = None,
+        auto_start: bool | None = None,
     ) -> ReferenceTaskInputBinding:
-        """One short transaction covers registration, draft creation and initial binding.
+        """One short transaction covers registration, creation, initial binding, and optional direct start.
 
-        Asset reading occurs before it. No Git, filesystem writes, workflow enqueue,
-        candidate, acceptance result or human conclusion is produced by this call.
+        Asset reading occurs before it. When dbos_client is configured (or auto_start=True),
+        the Task starts directly into active state inside the same database transaction.
         """
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 160:
             raise TaskBoundaryError("reference_task_idempotency_key_invalid", status_code=422)
+        should_start = (self.dbos_client is not None) if auto_start is None else auto_start
+        if should_start and self.dbos_client is None:
+            raise TaskBoundaryError("workflow_client_unavailable", status_code=500)
         assets = load_reference_assets(self.asset_repository)
         key = "reference-task-" + _identity(idempotency_key)
         try:
             with UnitOfWork(self.engine) as uow:
+                validate_actor(actor)
+                if not isinstance(actor, AuthenticatedActor):
+                    raise IdentityError("authentication_failed")
+                authorize_current(
+                    uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read",
+                )
+                project = uow.connection.execute(select(projects).where(
+                    projects.c.project_id == project_id,
+                ).with_for_update()).mappings().one_or_none()
+                if project is None:
+                    raise TaskBoundaryError("project_not_found", status_code=404)
+                effective_source = (
+                    source_registration if source_registration is not None
+                    else _latest_registered_source(uow.connection, project_id)
+                )
+                effective_budget = budget or TaskBudget(
+                    amount=project["default_budget_amount"],
+                    currency=project["default_budget_currency"],
+                )
+                effective_mode = collaboration_mode or project["default_collaboration_mode"]
                 inputs = register_reference_inputs_in_uow(
-                    uow, actor, project_id, source_registration, assets,
-                    title=title, goal=goal, budget=budget or TaskBudget(amount="0", currency="USD"),
+                    uow, actor, project_id, effective_source, assets,
+                    title=title, goal=goal, budget=effective_budget,
                 )
                 created = create_task(uow, actor, project_id, CreateTaskRequest(
-                    expected_project_revision=expected_project_revision, declaration=inputs.declaration,
+                    expected_project_revision=expected_project_revision,
+                    declaration=inputs.declaration,
+                    collaboration_mode=effective_mode,
                 ), key + "-create")
                 if created.status_code != 201:
                     raise TaskBoundaryError(created.body.code, status_code=created.status_code)
@@ -186,6 +239,19 @@ class ReferenceTaskApplication:
                 bound = bind_initial_input_in_uow(uow, actor, created.body.task_id, initial, idempotency_key=key + "-bind")
                 if bound.status_code != 200:
                     raise TaskBoundaryError(bound.body.code, status_code=bound.status_code)
-                return ReferenceTaskInputBinding(inputs, created, bound)
+                started = None
+                if should_start:
+                    start_request = StartTaskRequest(
+                        expected_version=bound.body.version,
+                        expected_control_revision=bound.body.control_revision,
+                        expected_input_validity_revision=bound.body.input_validity_revision,
+                    )
+                    started = start_task_in_uow(
+                        uow, actor, bound.body.task_id, start_request, self.dbos_client,
+                        idempotency_key=key + "-start",
+                    )
+                    if started.status_code != 202:
+                        raise TaskBoundaryError(started.body.code, status_code=started.status_code)
+                return ReferenceTaskInputBinding(inputs, created, bound, started)
         except CommandConflict as error:
             raise TaskBoundaryError(str(error)) from None

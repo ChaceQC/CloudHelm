@@ -648,7 +648,21 @@ CREATE TABLE cloudhelm.projects (
     name character varying(160) NOT NULL,
     owner_user_id character varying(160) NOT NULL,
     revision bigint DEFAULT '1'::bigint NOT NULL,
+    default_budget_amount character varying(25) DEFAULT '10'::character varying NOT NULL,
+    default_budget_currency character varying(3) DEFAULT 'USD'::character varying NOT NULL,
+    default_collaboration_mode character varying(16) DEFAULT 'single'::character varying NOT NULL,
+    max_auto_continue_rounds integer DEFAULT 8 NOT NULL,
+    max_auto_rework_attempts integer DEFAULT 3 NOT NULL,
+    incident_investigation_budget_amount character varying(25) DEFAULT '2'::character varying NOT NULL,
+    default_deployment_binding_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_projects_project_default_budget_amount CHECK (((default_budget_amount)::text ~ '^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$'::text)),
+    CONSTRAINT ck_projects_project_default_budget_currency CHECK (((default_budget_currency)::text = ANY ((ARRAY['USD'::character varying, 'CNY'::character varying])::text[]))),
+    CONSTRAINT ck_projects_project_default_collaboration_mode CHECK (((default_collaboration_mode)::text = ANY ((ARRAY['single'::character varying, 'multi'::character varying])::text[]))),
+    CONSTRAINT ck_projects_project_default_deployment_binding_ids CHECK (((jsonb_typeof(default_deployment_binding_ids) = 'array'::text) AND (octet_length((default_deployment_binding_ids)::text) <= 8192))),
+    CONSTRAINT ck_projects_project_incident_investigation_budget_amount CHECK (((incident_investigation_budget_amount)::text ~ '^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$'::text)),
+    CONSTRAINT ck_projects_project_max_auto_continue_rounds CHECK (((max_auto_continue_rounds >= 0) AND (max_auto_continue_rounds <= 32))),
+    CONSTRAINT ck_projects_project_max_auto_rework_attempts CHECK (((max_auto_rework_attempts >= 0) AND (max_auto_rework_attempts <= 16))),
     CONSTRAINT ck_projects_project_name_length CHECK (((length((name)::text) >= 1) AND (length((name)::text) <= 160))),
     CONSTRAINT ck_projects_project_revision_positive CHECK (((revision >= 1) AND (revision <= '9007199254740991'::bigint)))
 );
@@ -899,6 +913,8 @@ CREATE TABLE cloudhelm.tasks (
     input_status character varying(16) DEFAULT 'needs_review'::character varying NOT NULL,
     operation_set_revision bigint DEFAULT '0'::bigint NOT NULL,
     ordinary_progress_closed boolean DEFAULT false NOT NULL,
+    is_internal boolean DEFAULT false NOT NULL,
+    collaboration_mode character varying(16) DEFAULT 'single'::character varying NOT NULL,
     cancel_command_id character varying(160),
     cancel_requested_at timestamp with time zone,
     cancel_requested_by jsonb,
@@ -911,6 +927,7 @@ CREATE TABLE cloudhelm.tasks (
     CONSTRAINT ck_tasks_cancelled_has_intent CHECK ((((state)::text <> 'cancelled'::text) OR (cancel_requested_at IS NOT NULL))),
     CONSTRAINT ck_tasks_completion_excludes_cancel CHECK ((((state)::text <> 'completed'::text) OR (cancel_requested_at IS NULL))),
     CONSTRAINT ck_tasks_operation_set_revision CHECK (((operation_set_revision >= 0) AND (operation_set_revision <= '9007199254740991'::bigint))),
+    CONSTRAINT ck_tasks_task_collaboration_mode CHECK (((collaboration_mode)::text = ANY ((ARRAY['single'::character varying, 'multi'::character varying])::text[]))),
     CONSTRAINT ck_tasks_task_control_revision CHECK (((control_revision >= 0) AND (control_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_tasks_task_input_revision CHECK (((input_validity_revision >= 0) AND (input_validity_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_tasks_task_input_status CHECK (((input_status)::text = ANY ((ARRAY['valid'::character varying, 'needs_review'::character varying, 'superseded'::character varying])::text[]))),
@@ -972,7 +989,7 @@ CREATE TABLE cloudhelm.workflow_bindings (
     request_digest character varying(71) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_workflow_bindings_advance_revision CHECK (((advance_revision >= 0) AND (advance_revision <= '9007199254740991'::bigint))),
-    CONSTRAINT ck_workflow_bindings_p1_business_kind CHECK (((business_kind)::text = ANY ((ARRAY['task'::character varying, 'project'::character varying, 'workspace'::character varying, 'build'::character varying, 'deployment'::character varying, 'agent_run'::character varying])::text[])))
+    CONSTRAINT ck_workflow_bindings_p1_business_kind CHECK (((business_kind)::text = ANY ((ARRAY['task'::character varying, 'project'::character varying, 'workspace'::character varying, 'build'::character varying, 'deployment'::character varying, 'agent_run'::character varying, 'autopilot'::character varying])::text[])))
 );
 
 CREATE TABLE cloudhelm.workspace_candidates (
@@ -2303,3 +2320,35 @@ CREATE INDEX ix_github_actions_project ON cloudhelm.github_actions_operations (p
 
 ALTER TABLE ONLY cloudhelm.agent_model_requests
     ADD CONSTRAINT fk_agent_model_requests_emergency_budget_id_emergency_budgets FOREIGN KEY (emergency_budget_id) REFERENCES cloudhelm.emergency_budgets (budget_id);
+
+CREATE TABLE cloudhelm.autopilot_jobs (
+    workflow_id VARCHAR(160) NOT NULL,
+    dedupe_key VARCHAR(160) NOT NULL,
+    action VARCHAR(64) NOT NULL,
+    subject_kind VARCHAR(32) NOT NULL,
+    subject_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    source_command_id VARCHAR(160) NOT NULL,
+    expected_permission_revision BIGINT NOT NULL,
+    expected_control_revision BIGINT,
+    expected_input_validity_revision BIGINT,
+    request_digest VARCHAR(71) NOT NULL,
+    state VARCHAR(16) DEFAULT 'queued' NOT NULL,
+    reason_code VARCHAR(64),
+    attempts INTEGER DEFAULT 0 NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_autopilot_jobs PRIMARY KEY (workflow_id),
+    CONSTRAINT uq_autopilot_jobs_dedupe_key UNIQUE (dedupe_key),
+    CONSTRAINT ck_autopilot_jobs_autopilot_subject_kind CHECK (subject_kind IN ('task', 'release', 'incident')),
+    CONSTRAINT ck_autopilot_jobs_autopilot_state CHECK (state IN ('queued', 'running', 'succeeded', 'skipped', 'failed')),
+    CONSTRAINT ck_autopilot_jobs_autopilot_permission_revision CHECK (expected_permission_revision BETWEEN 1 AND 9007199254740991),
+    CONSTRAINT ck_autopilot_jobs_autopilot_control_revision CHECK (expected_control_revision IS NULL OR expected_control_revision BETWEEN 0 AND 9007199254740991),
+    CONSTRAINT ck_autopilot_jobs_autopilot_input_revision CHECK (expected_input_validity_revision IS NULL OR expected_input_validity_revision BETWEEN 0 AND 9007199254740991),
+    CONSTRAINT ck_autopilot_jobs_autopilot_attempts CHECK (attempts >= 0),
+    CONSTRAINT ck_autopilot_jobs_autopilot_request_digest CHECK (request_digest ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT fk_autopilot_jobs_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_autopilot_jobs_source_command_id_commands FOREIGN KEY(source_command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE INDEX ix_autopilot_jobs_project_subject ON cloudhelm.autopilot_jobs (project_id, subject_id);

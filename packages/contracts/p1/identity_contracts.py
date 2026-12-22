@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.identity_contracts import Action
+from packages.contracts.p1.projects import ProjectAutomationSettings
 
 
 IDENTITY_SCHEMA_REVISION = "p1-identity-r1"
@@ -45,6 +46,7 @@ class ProjectView(Contract):
     revision: Revision
     permission_revision: Revision
     policy_revision: Revision
+    automation: ProjectAutomationSettings = Field(default_factory=ProjectAutomationSettings)
 
 
 class ProjectPage(Contract):

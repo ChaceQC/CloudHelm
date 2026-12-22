@@ -93,6 +93,23 @@ class LocalChannel(channel.Channel):
         self.receipt = receipt
 
 
+def check_hub_time(delivery, actor, agent):
+    observed = delivery.list_environments(actor, PROJECT).items[0].observation
+    # 两端校时后仍有微小偏差时，首次接收时间决定时效，重发不延长有效期。
+    ahead = observed.model_copy(update={"observation_id": uuid4().hex,
+        "observed_at": datetime.now(UTC) + timedelta(seconds=1)})
+    agent.channel.observe(ahead)
+    current = delivery.list_environments(actor, PROJECT).items[0]
+    assert current.reported_recently and current.observation.observation_id == ahead.observation_id
+    assert current.observation.observed_at < ahead.observed_at
+    agent.channel.observe(ahead)
+    assert delivery.list_environments(actor, PROJECT).items[0].observation == current.observation
+    for offset in (-61, 10):
+        stale = observed.model_copy(update={"observation_id": uuid4().hex,
+            "observed_at": datetime.now(UTC) + timedelta(seconds=offset)})
+        denied("remote_observation_stale", agent.channel.observe, stale)
+
+
 def check(delivery, actor, agent, maintenance):
     def command(request, target=None, *, rejected=None):
         response = delivery.command(actor, PROJECT, request, idempotency_key=uuid4().hex, target_id=target)
@@ -122,6 +139,7 @@ def check(delivery, actor, agent, maintenance):
     command(CreateEnvironmentConfigRequest(release_id=release, expected_config_revision=0,
         configuration=CONFIG, resources=TARGET.capacity), binding)
     assert agent.run_once() == "no_pending_plan"
+    check_hub_time(delivery, actor, agent)
     initial = plan()
     original = approval(initial)
     assert agent.run_once() == "needs_reconciliation"

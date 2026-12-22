@@ -210,11 +210,12 @@ class WorkspaceDevelopmentApplication:
     """Hub interface for mutable development env intents; Runner facts stay trusted."""
 
     def __init__(self, engine, control_engine, *, prepared_spec_for=None, runtime_for=None,
-                 enqueue_operation=None, notify_observation=None):
+                 enqueue_operation=None, notify_observation=None, notify_disposed=None):
         self.engine, self.control_engine = engine, control_engine
         self.prepared_spec_for, self.runtime_for = prepared_spec_for, runtime_for
         self.enqueue_operation = enqueue_operation
         self.notify_observation = notify_observation
+        self.notify_disposed = notify_disposed
 
     def prepare(self, actor, workspace_id, request: PrepareWorkspaceDevelopmentRequest, key, *, admit=None):
         request = validated_development_request(request, "prepare")
@@ -286,8 +287,10 @@ class WorkspaceDevelopmentApplication:
         if self.runtime_for is None:
             raise WorkspaceDevelopmentError("workspace_development_controller_unavailable")
         controller = self.runtime_for(operation_id)
-        return register_development_observation(self.engine, operation_id, controller,
-                                                notify=self.notify_observation)
+        return register_development_observation(
+            self.engine, operation_id, controller,
+            notify=self.notify_observation, notify_disposed=self.notify_disposed,
+        )
 
 
 def _initial_workspace_task(uow, workspace_id):

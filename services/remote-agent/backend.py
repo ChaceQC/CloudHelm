@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -48,6 +48,19 @@ class Backend:
         self.evidence = Collector()
         # 仅常驻 Remote Agent 接管目标机回环端口。开发 Runner 复用执行配方。
         self.loopback = None
+        self._hub_time = None
+
+    def sync_hub_time(self, hub_time):
+        # 从收到响应时开始计时，不把无法确定的网络耗时提前加进上报时间。
+        self._hub_time = hub_time, time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+    def utc_now(self):
+        if self._hub_time is None:
+            # 离线发布验证和本机维护没有在线轮询。
+            return datetime.now(UTC)
+        sampled, received_ns = self._hub_time
+        elapsed_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - received_ns
+        return sampled + timedelta(microseconds=elapsed_ns // 1000)
 
     def validate(self, deployment):
         plan = deployment.plan
@@ -81,7 +94,7 @@ class Backend:
 
     def check_current(self, deployment):
         self.check_local_gate()
-        if datetime.now(UTC) >= min(deployment.plan.start_before, deployment.approval.expires_at):
+        if self.utc_now() >= min(deployment.plan.start_before, deployment.approval.expires_at):
             raise RemoteError("remote_plan_expired")
         if not set(deployment.plan.configuration.configuration.secret_refs.values()) <= set(self.available_secret_refs()):
             raise RemoteError("remote_secret_reference_unavailable")
@@ -239,7 +252,7 @@ class Backend:
             outcome = self._migration_process(deployment, step, query_only=True)
         elif step.step_id in {"runtime_input_check", "service_update", "health_verify"}:
             outcome = step_receipts.query_completed(self.directory / deployment.operation_id,
-                deployment, step, intent["grant_id"])
+                deployment, step, intent["grant_id"], now=self.utc_now())
             if outcome is None and step.step_id != "service_update":
                 return {"status": "unknown"}
         else:
@@ -395,7 +408,7 @@ class Backend:
                         or time.monotonic() >= startup_deadline):
                     raise
                 time.sleep(1)
-        started, deadline, samples = datetime.now(UTC), time.monotonic() + 30, 0
+        started, deadline, samples = self.utc_now(), time.monotonic() + 30, 0
         while True:
             self._probe(deployment)
             samples += 1
@@ -403,7 +416,7 @@ class Backend:
                 break
             time.sleep(2)
         return {"status": "succeeded", "health_started_at": started.isoformat(),
-            "health_finished_at": datetime.now(UTC).isoformat(), "health_samples": samples}
+            "health_finished_at": self.utc_now().isoformat(), "health_samples": samples}
 
     def _probe(self, deployment):
         namespace = deployment.plan.binding.namespace

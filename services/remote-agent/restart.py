@@ -1,7 +1,5 @@
 """获批后重启原后端容器。按启动时间和容器身份核对原操作，绝不重放 Docker 请求。"""
 
-from datetime import UTC, datetime
-
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p0.decision_common import Contract
 from packages.contracts.p0.permit_contracts import accept_grant, check_start
@@ -15,10 +13,10 @@ class RestartIntent(Contract):
     request: RestartPermitRequest
 
 
-def _result(job, status, **proof):
+def _result(agent, job, status, **proof):
     return RestartResult(operation_id=job.operation_id, plan_digest=job.plan_digest, grant_id=job.grant_id,
         executor_instance=job.plan.executor_instance, generation=job.plan.generation,
-        status=status, observed_at=datetime.now(UTC), **proof)
+        status=status, observed_at=agent.backend.utc_now(), **proof)
 
 
 def _save(ledger, result):
@@ -58,28 +56,28 @@ def _query(agent, intent):
     try:
         state, actual = _inspect(agent.backend, job.plan)
     except RemoteError:
-        return saved or _save(agent.ledger, _result(job, "unknown"))
+        return saved or _save(agent.ledger, _result(agent, job, "unknown"))
     after = delivery_digest(actual["State"]["StartedAt"])
     if (actual["State"]["Status"] != "running" or delivery_digest(actual["Id"]) != request.container_digest
             or after == request.before_digest or state.release_id != job.plan.release_id
             or state.config_revision_id != job.plan.config_revision_id):
-        return saved or _save(agent.ledger, _result(job, "unknown"))
-    return _save(agent.ledger, _result(job, "succeeded", container_digest=request.container_digest,
+        return saved or _save(agent.ledger, _result(agent, job, "unknown"))
+    return _save(agent.ledger, _result(agent, job, "succeeded", container_digest=request.container_digest,
         before_digest=request.before_digest, after_digest=after, loaded_image_id=actual["Image"]))
 
 
 def _start(agent, job):
     plan, channel, ledger = job.plan, agent.channel, agent.ledger
     if (plan.executor_instance != agent.registration.executor_instance or plan.generation != agent.registration.generation
-            or datetime.now(UTC) >= plan.expires_at):
-        return _result(job, "not_started")
+            or agent.backend.utc_now() >= plan.expires_at):
+        return _result(agent, job, "not_started")
     try:
         state, actual = _inspect(agent.backend, plan)
         agent.backend.check_local_gate()
     except RemoteError:
-        return _result(job, "not_started")
+        return _result(agent, job, "not_started")
     if delivery_digest(state) != plan.state_digest:
-        return _result(job, "not_started")
+        return _result(agent, job, "not_started")
     mapping = agent.clock.sample(channel, plan.executor_instance, plan.generation)
     request = RestartPermitRequest(operation_id=job.operation_id, plan_digest=job.plan_digest, mapping=mapping,
         actual_state_digest=plan.state_digest, container_digest=delivery_digest(actual["Id"]),
@@ -96,7 +94,7 @@ def _start(agent, job):
     live, container = _inspect(agent.backend, plan)
     if (live != state or container["Id"] != actual["Id"]
             or container["State"]["StartedAt"] != actual["State"]["StartedAt"]):
-        return _result(job, "not_started")
+        return _result(agent, job, "not_started")
     intent = RestartIntent(job=job, request=request)
     # 与部署共用同一把环境锁、唯一占用索引及维护触发器。持久化后只允许查证。
     with ledger.transaction():
@@ -109,7 +107,7 @@ def _start(agent, job):
     try:
         check_start(acceptance, mapping, agent._gate(grant, mapping))
     except (RemoteError, ValueError):
-        return _save(ledger, _result(job, "not_started"))
+        return _save(ledger, _result(agent, job, "not_started"))
     try:
         agent.backend.docker.api("POST", "/containers/" + actual["Id"] + "/restart?t=20")
     except RemoteError:
@@ -131,7 +129,7 @@ def run(agent, job):
             result = _query(agent, intent)
         elif job.grant_id:
             # 已签发但没有启动记录，关闭这次机会。即使许可响应丢失也不会补发。
-            result = _result(job, "not_started")
+            result = _result(agent, job, "not_started")
         else:
             result = _start(agent, job)
         if result is None:

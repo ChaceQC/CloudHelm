@@ -62,8 +62,9 @@ def _operation(connection, operation_id, *, record=None):
 
 
 class WorkspaceHandoffApplication:
-    def __init__(self, engine, control_engine, *, enqueue_operation=None):
+    def __init__(self, engine, control_engine, *, enqueue_operation=None, client=None):
         self.engine, self.control_engine, self.enqueue_operation = engine, control_engine, enqueue_operation
+        self.client = client
 
     def request(self, actor, workspace_id, request: WorkspaceHandoffRequest, *, idempotency_key):
         if actor.principal.kind != "human" or actor.authentication_source != "device_session":
@@ -171,7 +172,7 @@ class WorkspaceHandoffApplication:
 
     def confirm_input(self, actor, workspace_id, handoff_id, request, *, idempotency_key):
         return confirm_handoff_input(self.engine, actor, workspace_id, handoff_id, request,
-                                     idempotency_key=idempotency_key)
+                                     idempotency_key=idempotency_key, client=self.client)
 
     def record_for_operation(self, operation_id):
         with UnitOfWork(self.control_engine) as uow:

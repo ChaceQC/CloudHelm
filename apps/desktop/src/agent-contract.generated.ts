@@ -59,6 +59,19 @@ type ActionsOverview = {
   "operations": Array<ActionsOperation>;
 };
 
+export type ProjectInbox = {
+  "schema_revision"?: "p1-inbox-r1";
+  "project_id": string;
+  "captured_at": string;
+  "action_required_count": number;
+  "running_pipelines"?: Array<InboxPipelineItem>;
+  "pending_approvals"?: Array<InboxPendingApproval>;
+  "config_needed"?: Array<InboxConfigNeeded>;
+  "incident_actions"?: Array<InboxIncidentAction>;
+  "task_attentions"?: Array<InboxTaskAttention>;
+  "human_tests"?: Array<InboxHumanTest>;
+};
+
 type TaskAgentWorkItemSummary = {
   "work_item_id": string;
   "revision": number;
@@ -205,6 +218,96 @@ type ActionsOperation = {
   "lookup_timeout_seconds"?: number;
 };
 
+type InboxPipelineItem = {
+  "task_id": string;
+  "title": string;
+  "collaboration_mode": "single" | "multi";
+  "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
+  "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
+  "step_index": number;
+  "step_total"?: 5;
+  "progress_summary": string;
+  "work_item_total": number;
+  "work_item_done": number;
+};
+
+type InboxPendingApproval = {
+  "plan_id": string;
+  "plan_digest": string;
+  "binding_id": string;
+  "environment_id": string;
+  "target_id": string;
+  "release_id": string;
+  "current_release_id"?: string | null;
+  "task_id": string;
+  "task_title": string;
+  "task_goal_summary"?: string | null;
+  "change_summary": string;
+  "change_highlights"?: Array<string>;
+  "changed_paths"?: Array<string>;
+  "source_commit": string;
+  "services"?: Array<string>;
+  "has_database_migration": boolean;
+  "from_database_revision"?: string | null;
+  "target_database_revision"?: string | null;
+  "start_before": string;
+  "created_at": string;
+  "readiness"?: DeploymentReadiness | null;
+  "readiness_ready": boolean;
+  "can_approve": boolean;
+};
+
+type InboxConfigNeeded = {
+  "binding_id": string;
+  "environment_id": string;
+  "target_id": string;
+  "release_id": string;
+  "task_id": string;
+  "task_title": string;
+  "missing_parameters"?: Array<MissingParameterSlot>;
+  "missing_secret_slots"?: Array<MissingSecretSlot>;
+  "available_secret_refs"?: Array<string>;
+  "summary": string;
+  "can_manage": boolean;
+};
+
+type InboxIncidentAction = {
+  "incident_id": string;
+  "binding_id": string;
+  "environment_id": string;
+  "severity": "critical" | "warning";
+  "status": "investigating" | "observing" | "resolved";
+  "impact": string;
+  "opened_at": string;
+  "owner_id"?: string | null;
+  "release_id"?: string | null;
+  "diagnosis_recommendation"?: "inspect_entry" | "request_restart" | "request_repair" | "inspect" | null;
+  "diagnosis_summary": string;
+  "investigation_state"?: "queued" | "running" | "succeeded" | "failed" | "interrupted" | null;
+  "agent_summary"?: string | null;
+  "suggested_action": "request_restart" | "request_repair" | "close" | "inspect";
+  "can_quick_restart": boolean;
+  "can_quick_repair": boolean;
+};
+
+type InboxTaskAttention = {
+  "task_id": string;
+  "title": string;
+  "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
+  "collaboration_mode": "single" | "multi";
+  "attention": TaskAttention;
+};
+
+type InboxHumanTest = {
+  "task_id": string;
+  "title": string;
+  "session_id"?: string | null;
+  "session_state"?: "preparing" | "awaiting_human" | "testing" | null;
+  "summary": string;
+  "next_action": string;
+  "can_conclude": boolean;
+};
+
 type WorkItemCapabilities = {
   "task_id": string;
   "work_item_id": string;
@@ -273,6 +376,42 @@ type ActionsResult = {
   "conclusion"?: "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "startup_failure" | null;
 };
 
+type DeploymentReadiness = {
+  "plan_id": string;
+  "plan_digest": string;
+  "checked_at": string;
+  "ready": boolean;
+  "checks": Array<DeploymentCheck>;
+};
+
+type MissingParameterSlot = {
+  "name": string;
+  "service": string;
+  "kind": "enum" | "string" | "integer" | "boolean" | "url";
+  "allowed_values"?: Array<string> | null;
+  "pattern"?: string | null;
+  "min_length"?: number | null;
+  "max_length"?: number | null;
+  "min_value"?: number | null;
+  "max_value"?: number | null;
+  "allowed_schemes"?: Array<"http" | "https"> | null;
+  "reason": string;
+};
+
+type MissingSecretSlot = {
+  "name": string;
+  "service": string;
+  "available_secret_refs"?: Array<string>;
+  "reason": string;
+};
+
+type TaskAttention = {
+  "kind": "paused" | "cancelling" | "failed" | "human_decision" | "human_handoff" | "human_test" | "budget_exhausted" | "rework_limit" | "merge_conflict" | "input_review" | "operation_unknown" | "blocked";
+  "code": string;
+  "summary": string;
+  "next_action": string;
+};
+
 type WorkItemPrerequisite = {
   "kind": "contract" | "artifact" | "integration" | "environment";
   "subject_ref": EngineeringRef;
@@ -295,4 +434,12 @@ type DeveloperAssignment = {
   "writable_paths": Array<string>;
   "depends_on"?: Array<string>;
   "budget_limit"?: string | null;
+};
+
+type DeploymentCheck = {
+  "kind": "https" | "archive" | "resources" | "configuration" | "callback" | "plan";
+  "code": string;
+  "passed": boolean;
+  "detail": string;
+  "role"?: "frontend" | "backend" | "postgres" | null;
 };

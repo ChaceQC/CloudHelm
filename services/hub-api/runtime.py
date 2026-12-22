@@ -145,7 +145,9 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             tasks=TaskApplication(pools.normal, pools.control, client),
             sources=SourceImportApplication(pools.normal, pools.control,
                                             enqueue_operation=engineering_enqueuer(client, "project")),
-            reference_tasks=ReferenceTaskApplication(pools.normal, Path(__file__).resolve().parents[2]),
+            reference_tasks=ReferenceTaskApplication(
+                pools.normal, Path(__file__).resolve().parents[2], dbos_client=client,
+            ),
             workspaces=WorkspaceApplication(pools.normal, pools.control,
                 runtime_scope_for=workspace_runtime_scope_id,
                 enqueue_operation=engineering_enqueuer(client, "workspace")),
@@ -156,13 +158,14 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             ),
             resources=ResourceApplication(pools.normal, pools.control),
             delivery=DeliveryApplication(pools.normal, pools.control,
-                enqueue_deployment=engineering_enqueuer(client, "deployment")),
+                enqueue_deployment=engineering_enqueuer(client, "deployment"),
+                autopilot_client=client),
             remote_bootstrap=RemoteBootstrapApplication(pools.normal, pools.control),
             candidates=FixedCandidateApplication(pools.normal, pools.control),
             verifications=VerificationApplication(pools.normal, pools.control, Path(__file__).resolve().parents[2]),
             verification_impacts=VerificationImpactApplication(pools.normal),
             handoffs=WorkspaceHandoffApplication(pools.normal, pools.control,
-                enqueue_operation=engineering_enqueuer(client, "workspace")),
+                enqueue_operation=engineering_enqueuer(client, "workspace"), client=client),
             merges=MergeQueueApplication(pools.normal, pools.control,
                 enqueue_operation=engineering_enqueuer(client, "integration")),
             rework=ReworkApplication(pools.normal),
@@ -173,7 +176,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
                 preview_installation=preview_environments.installation),
             model_configs=ModelConfigApplication(pools.normal, pools.control),
             previews=previews, preview_environments=preview_environments,
-            human_tests=human_test_application(pools.normal, pools.control, preview_environments),
+            human_tests=human_test_application(pools.normal, pools.control, preview_environments, client=client),
         )
     except Exception as error:
         code = _classify_startup_error(error)

@@ -35,7 +35,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
     }
     return (
       <Callout tone={status === "execution_registered" ? "info" : "warn"}
-        title={status === "execution_registered" ? "如果归档传输中断" : "请先按原操作 ID 核对节点结果"}>
+        title={status === "execution_registered" ? "如果制品准备中断" : "请先按原操作 ID 核对节点结果"}>
         {guidance}
       </Callout>
     );

@@ -212,7 +212,7 @@ export function ConnectionPanel({
               <span className="ch-connect-step-num">3</span>
               <div>
                 <div className="ch-connect-step-title">连接并选项目</div>
-                <div className="ch-connect-step-desc">进入任务工作台开始协作</div>
+                <div className="ch-connect-step-desc">进入待办总览开始协作</div>
               </div>
             </div>
           </div>
@@ -233,7 +233,7 @@ export function ConnectionPanel({
         </div>
         {hub.snapshot && onConnectedOpenTasks && (
           <button type="button" className="ch-btn ch-btn-primary ch-btn-sm" onClick={onConnectedOpenTasks}>
-            返回任务工作台
+            返回待办总览
           </button>
         )}
       </div>
@@ -252,7 +252,7 @@ export function ConnectionPanel({
           <section className="ch-card">
             <div className="ch-section-head">
               <h2 className="ch-section-title">当前已验证会话</h2>
-              <span className="ch-code-tag">p1-hub-api-r22</span>
+              <span className="ch-code-tag">p1-hub-api-r23</span>
             </div>
             <KeyValueGrid
               items={[

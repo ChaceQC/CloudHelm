@@ -275,7 +275,7 @@ def read_target(connection, project_id, target_id, installation_id):
     return _target_registration(_read_target_row(connection, project_id, target_id, installation_id))
 
 
-def register_observation(uow, project_id, proof):
+def register_observation(uow, project_id, proof, *, received_at=None, client=None):
     from modules.delivery.deployment_store import lock_binding
     from modules.operations.drift import record_drift
 
@@ -285,9 +285,11 @@ def register_observation(uow, project_id, proof):
     target = read_target(uow.connection, project_id, binding.target_id, binding.installation_id)
     _match_target(value, target)
     digest = delivery_digest(value)
+    # 原文和摘要保留节点上报的时间。排序和时效检查使用 Hub 首次接收时校正的时间，重复上报不刷新。
+    observed_at = min(value.observed_at, received_at) if received_at is not None else value.observed_at
     inserted = uow.connection.scalar(insert(target_observations).values(observation_id=value.observation_id,
         binding_id=value.binding_id, digest=digest, value_json=value.model_dump(mode="json"),
-        observed_at=value.observed_at).on_conflict_do_nothing().returning(target_observations.c.observation_id))
+        observed_at=observed_at).on_conflict_do_nothing().returning(target_observations.c.observation_id))
     if inserted is None:
         existing = uow.connection.scalar(select(target_observations.c.digest).where(
             target_observations.c.observation_id == value.observation_id))
@@ -296,7 +298,7 @@ def register_observation(uow, project_id, proof):
     else:
         latest = latest_observation(uow.connection, binding, current_only=True)
         if latest and latest.observation_id == inserted:
-            record_drift(uow.connection, row, value, target)
+            record_drift(uow.connection, row, latest, target, client=client)
     return digest
 
 
@@ -331,7 +333,7 @@ def latest_observation(connection, binding, *, current_only=False):
     value = TargetObservation.model_validate(row["value_json"])
     if delivery_digest(value) != row["digest"] or value.binding_id != binding.binding_id:
         raise TaskBoundaryError("target_observation_invalid")
-    return value
+    return value.model_copy(update={"observed_at": row["observed_at"]})
 
 
 def fresh_target(connection, binding):

@@ -43,7 +43,7 @@ class CreateDeploymentPlanRequest(Contract):
 
 class ApproveDeploymentPlanRequest(Contract):
     plan_digest: Digest
-    expires_at: UtcTimestamp
+    expires_at: UtcTimestamp | None = None
 
 
 class CheckDeploymentPlanRequest(Contract):

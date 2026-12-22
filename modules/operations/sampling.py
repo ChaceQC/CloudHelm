@@ -93,7 +93,7 @@ def external_job(connection, binding_id: str, now: datetime) -> ProbeJob | None:
     return _policy_job(row, now)
 
 
-def _record_sample(connection, row, report, executor_instance=None, generation=None):
+def _record_sample(connection, row, report, executor_instance=None, generation=None, *, client=None):
     sample_time = row.now if executor_instance else report.observed_at
     if report.job != _policy_job(row, sample_time, executor_instance, generation):
         return
@@ -110,31 +110,33 @@ def _record_sample(connection, row, report, executor_instance=None, generation=N
         from modules.operations.incidents import evaluate
 
         record_probe(connection, row, report)
-        evaluate(connection, row.binding_id)
+        evaluate(connection, row.binding_id, client=client)
 
 
-def record_internal(connection, observation: TargetObservation, report: ProbeReport):
+def record_internal(connection, observation: TargetObservation, report: ProbeReport, *, client=None):
     # 认证通道已核对执行器、上报时间并锁住环境。丢弃不匹配的探测，不影响环境上报。
     job = report.job
     if job.binding_id != observation.binding_id or report.observed_at != observation.observed_at:
         return
     row = _rows(connection, [(observation.binding_id, "internal_http")]).one()
+    if report.observed_at > row.now:
+        report = report.model_copy(update={"observed_at": row.now})
     if job.trial_id:
         if job == _trial_job(row) and report.observed_at >= row.trial_at:
             connection.execute(update(probe_trials).where(probe_trials.c.trial_id == job.trial_id)
                 .values(result_json=report.result.model_dump(mode="json")))
         return
-    _record_sample(connection, row, report, observation.executor_instance, observation.generation)
+    _record_sample(connection, row, report, observation.executor_instance, observation.generation, client=client)
 
 
-def record_external(connection, report: ProbeReport):
+def record_external(connection, report: ProbeReport, *, client=None):
     binding_id = report.job.binding_id
     if binding_id != targets.external_binding_id():
         return
     connection.execute(select(environment_bindings.c.binding_id).where(
         environment_bindings.c.binding_id == binding_id).with_for_update())
     row = _rows(connection, [(binding_id, "external_http")]).one()
-    _record_sample(connection, row, report)
+    _record_sample(connection, row, report, client=client)
 
 
 def probe_entries(connection, binding: EnvironmentBinding, now: datetime) -> tuple[ProbeEntry, ...]:

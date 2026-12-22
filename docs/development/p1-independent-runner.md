@@ -80,7 +80,9 @@ uv run --locked --offline --no-sync uvicorn modules.execution.runner_http:create
   --factory --host 127.0.0.1 --port 58120 --no-access-log
 ```
 
-给 Worker 配 `CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID=<构建 Runner 的 executor_instance_id>` 后，新构建自动路由到该节点；未设时留在 Hub 本机构建。
+单独启动 Worker 时，用 `CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID=<构建 Runner 的 executor_instance_id>` 指定构建节点，未设时在 Hub 本机构建。通过一键脚本启动的桌面 L3 则以[目标机登记](demo-workflow.md#让目标机自行构建)为准。API 和 Worker 都会核对项目和 Runner，预检和审批还要核对发布版本的构建来源与目标安装。缺少登记时请先接入节点。
+
+L3 的 Runner 资源控制器与轮询进程分别由 `cloudhelm-l3-<编号>-host.service`、`cloudhelm-l3-<编号>-runner.service` 托管。轮询凭据有效期为 90 天。控制器重启时核对原盘，挂载丢失时按原登记尝试重新挂载。若旧操作尚未结束，先核对账本和进程。构建盘保留期间继续计入磁盘配额。
 
 独立构建默认采用 `CLOUDHELM_BUILD_ARTIFACT_DESTINATION=node`。只有仍需在 Hub 存放和读取归档的安装才设为 `hub`。已有交接按首次登记的去向恢复。节点模式下 Hub 拒绝镜像上传和部署下载。Release 的 `node_runner_id` 记录原构建执行器，目标机必须具备对应归档或经核对的副本，参见[同机交接方式](p1-remote-agent.md)。
 
@@ -112,7 +114,9 @@ sudo .venv/bin/python -B -m services.dev-runner.resource_host serve-independent 
 
 进行[便签同机恢复演练](p4-backup.md#8-从独立副本恢复便签应用)时，WSL 和目标机都需提供 `age` 和 `age-keygen`。WSL 从 `PATH` 调用，目标机可用系统命令，也可把两个可执行文件放在 `P4_NODE_TOOLS` 目录的顶层。在 WSL 运行 `P4_NODE_RECOVERY=1 python -X utf8 -B -m scripts.p4_node_tools` 会先后检查两端的工具。
 
-如果内核审计显示 `docker-default` 拒绝 rootlesskit 的 `userns_create`，管理员可为 BuildKit 单独加载经审核的 AppArmor 配置，再给 Runner 设置 `CLOUDHELM_BUILDKIT_APPARMOR_PROFILE`。Runner 会检查容器实际使用的配置名。演练用的[专用配置](../../infra/p1/p4-buildkit.apparmor)允许 rootlesskit 在容器内创建用户命名空间并挂载构建目录。它只用于本轮无网络的构建容器，结束后移除。其他容器继续使用原有规则。
+如果内核审计显示 `docker-default` 拒绝 rootlesskit 的 `userns_create`，管理员可为 BuildKit 单独加载经审核的 AppArmor 配置，再给 Runner 设置 `CLOUDHELM_BUILDKIT_APPARMOR_PROFILE`。Runner 会检查容器实际使用的配置名。
+
+跨机演练用的[专用配置](../../infra/p1/p4-buildkit.apparmor)允许 rootlesskit 在无网络的构建容器内创建用户命名空间并挂载构建目录。脚本按本轮编号加载 `cloudhelm-p4-buildkit-trial-<编号>`，同步替换规则里的 `peer` 名称。结束时只移除本轮配置，保留节点原有的 AppArmor 规则。
 
 ```json
 {

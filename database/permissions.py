@@ -15,7 +15,7 @@ IMMUTABLE_TABLES = (
 TASK_MUTABLE_TABLES = ("tasks", "work_items", "task_wait_conditions", "task_run_links")
 WORKSPACE_INSERTS = {
     "api": ("project_git_sources", "project_source_imports", "workspaces"),
-    "worker": ("project_git_sources", "workspace_candidates"),
+    "worker": ("project_git_sources", "workspaces", "workspace_candidates"),
 }
 WORKSPACE_RECEIPT_COLUMNS = (
     "workspace_revision", "write_generation", "binding_json", "binding_digest",
@@ -41,11 +41,16 @@ WORKSPACE_DEVELOPMENT_OPERATION_RECEIPT_COLUMNS = (
 _IDENTITY_UPDATES = {
     "api": {
         "users": ("revision",), "device_sessions": ("revoked_at", "revision"),
-        "projects": ("name", "revision"), "project_policies": ("authorization_revision",),
+        "projects": (
+            "name", "revision", "default_budget_amount", "default_budget_currency",
+            "default_collaboration_mode", "max_auto_continue_rounds", "max_auto_rework_attempts",
+            "incident_investigation_budget_amount", "default_deployment_binding_ids",
+        ),
+        "project_policies": ("authorization_revision",),
         "role_bindings": ("actions", "revision", "revoked_at"),
         "delegations": ("revoked_at", "revision"),
     },
-    "worker": {"users": ("revision",), "project_policies": ("authorization_revision",)},
+    "worker": {"users": ("revision",), "projects": ("revision",), "project_policies": ("authorization_revision",)},
 }
 
 
@@ -91,7 +96,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"duration_ms, failures, gap) ON cloudhelm.evidence_metrics TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.incident_investigations TO {name}"
+                f"GRANT INSERT, UPDATE (report_json, task_id) ON cloudhelm.incident_investigations TO {name}"
             )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"
@@ -114,7 +119,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.model_config_commands TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.sync_streams, cloudhelm.sync_dispatch_events TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (last_cursor) ON cloudhelm.sync_streams TO {name}")
-        for table in (*IMMUTABLE_TABLES, *TASK_MUTABLE_TABLES, "outbox", "task_fact_sources"):
+        for table in (*IMMUTABLE_TABLES, *TASK_MUTABLE_TABLES, "outbox", "task_fact_sources", "autopilot_jobs"):
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT, UPDATE (applicability) ON cloudhelm.verification_dependencies TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT, UPDATE (state, record_json) ON cloudhelm.workspace_handoffs TO {name}")
@@ -132,6 +137,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
         for table in WORKSPACE_INSERTS[role]:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
         if role == "worker":
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (state, reason_code, attempts, finished_at) ON cloudhelm.autopilot_jobs TO {name}"
+            )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (failure_code, failed_at) ON cloudhelm.project_source_imports TO {name}"
             )
@@ -201,8 +209,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
             )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.build_runner_inspections TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.runner_check_steps TO {name}")
-            connection.exec_driver_sql("GRANT UPDATE (environment_revision, release_id, config_revision_id, active_operation_id) "
-                                      f"ON cloudhelm.environment_bindings TO {name}")
+            connection.exec_driver_sql(
+                "GRANT UPDATE (environment_revision, config_revision, release_id, config_revision_id, active_operation_id) "
+                f"ON cloudhelm.environment_bindings TO {name}"
+            )
     connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA dbos FROM {DBOS_RUNTIME_ROLE}")
     connection.exec_driver_sql(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA dbos TO {DBOS_RUNTIME_ROLE}")
     connection.exec_driver_sql(f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA dbos FROM {DBOS_RUNTIME_ROLE}")

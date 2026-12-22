@@ -1,8 +1,9 @@
-"""Project identity and ownership; role grants belong to identity."""
+"""Project identity, ownership and default automation settings; role grants belong to identity."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, String, Table, func,
+    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Table, func, text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 from database.metadata import metadata
 
@@ -13,7 +14,31 @@ projects = Table(
     Column("name", String(160), nullable=False),
     Column("owner_user_id", String(160), ForeignKey("cloudhelm.users.user_id"), nullable=False),
     Column("revision", BigInteger, nullable=False, server_default="1"),
+    Column("default_budget_amount", String(25), nullable=False, server_default="10"),
+    Column("default_budget_currency", String(3), nullable=False, server_default="USD"),
+    Column("default_collaboration_mode", String(16), nullable=False, server_default="single"),
+    Column("max_auto_continue_rounds", Integer, nullable=False, server_default="8"),
+    Column("max_auto_rework_attempts", Integer, nullable=False, server_default="3"),
+    Column("incident_investigation_budget_amount", String(25), nullable=False, server_default="2"),
+    Column("default_deployment_binding_ids", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("length(name) BETWEEN 1 AND 160", name="project_name_length"),
     CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="project_revision_positive"),
+    CheckConstraint(
+        "default_budget_amount ~ '^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,8})?$'",
+        name="project_default_budget_amount",
+    ),
+    CheckConstraint("default_budget_currency IN ('USD', 'CNY')", name="project_default_budget_currency"),
+    CheckConstraint("default_collaboration_mode IN ('single', 'multi')", name="project_default_collaboration_mode"),
+    CheckConstraint("max_auto_continue_rounds BETWEEN 0 AND 32", name="project_max_auto_continue_rounds"),
+    CheckConstraint("max_auto_rework_attempts BETWEEN 0 AND 16", name="project_max_auto_rework_attempts"),
+    CheckConstraint(
+        "incident_investigation_budget_amount ~ '^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,8})?$'",
+        name="project_incident_investigation_budget_amount",
+    ),
+    CheckConstraint(
+        "jsonb_typeof(default_deployment_binding_ids) = 'array' "
+        "AND octet_length(default_deployment_binding_ids::text) <= 8192",
+        name="project_default_deployment_binding_ids",
+    ),
 )

@@ -174,7 +174,7 @@ export function RemoteSshBootstrapModal({
                 ? <Callout tone="warn" title="节点已登记，隧道待重连">请在远端节点页查看断线原因并重新连接。</Callout>
                 : <Callout tone="success" title="远端节点已安装并完成登记">
                 Remote Agent 已在目标机以 systemd 托管运行，Hub 已自动采集并保存其安装标识与执行器信息。
-                请先绑定逻辑环境，再等待节点上报状态。
+                请绑定环境并等待节点上报。桌面 L3 还需管理员在 Hub 运行 connect-runner，完成目标机构建配置后再提交需求。
               </Callout>}
               <KeyValueGrid
                 items={[

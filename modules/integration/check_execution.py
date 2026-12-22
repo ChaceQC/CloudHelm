@@ -11,6 +11,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
+from modules.collaboration.tables import tasks as tasks_table
 from modules.delivery.commands import accept_build
 from modules.delivery.queries import build_view, read_build_intent
 from modules.execution.node_checks import recover_node_check
@@ -20,6 +21,7 @@ from modules.integration.product_checks import final_inputs, last_check, record_
 from modules.integration.verification import VerificationApplication
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.engineering_enqueuers import build_enqueuer
 from packages.contracts.p1.build_requests import RequestBuildRequest
 from packages.contracts.p1.delivery_requests import CreateReleaseRequest
@@ -54,8 +56,13 @@ def _submit_build(runtime, run, actor):
 
 
 def _report_result(view):
-    return dict(state="succeeded" if view.usable else "failed", report_id=view.report.report_id,
-                reason_code=None if view.usable else view.reason_code,
+    if view.usable:
+        state, reason = "succeeded", None
+    elif view.report.evidence.result in {"unknown", "not_run"}:
+        state, reason = "unknown", "verification_result_unknown"
+    else:
+        state, reason = "failed", view.reason_code
+    return dict(state=state, report_id=view.report.report_id, reason_code=reason,
                 passed_count=len(view.report.passed_check_ids), failed_count=len(view.report.failed_check_ids))
 
 
@@ -129,6 +136,28 @@ def execute_check(runtime, command_id):
                     aggregate_id=command_id, aggregate_version=1, event_type="verification.ready_for_report",
                     schema_version="p2-verification-r1", payload=report_request)
             record_check(uow, next_run)
+            if runtime.client is not None and next_run.state in {"succeeded", "failed", "unknown"}:
+                task_row = uow.connection.execute(select(
+                    tasks_table.c.state, tasks_table.c.is_internal,
+                    tasks_table.c.deleted_at, tasks_table.c.cancel_requested_at,
+                    tasks_table.c.ordinary_progress_closed,
+                ).where(tasks_table.c.task_id == run.task_id)).mappings().one_or_none()
+                if (final and task_row is not None and task_row["deleted_at"] is None
+                        and not task_row["is_internal"] and task_row["state"] == "active"
+                        and task_row["cancel_requested_at"] is None
+                        and not task_row["ordinary_progress_closed"]):
+                    enqueue_autopilot(
+                        uow, runtime.client, "task.after_final_check",
+                        run.task_id, command_id, f"auto-after-final-check-{command_id}",
+                    )
+                elif (not final and next_run.state == "succeeded" and task_row is not None
+                        and task_row["deleted_at"] is None and not task_row["is_internal"]
+                        and task_row["state"] == "completed"
+                        and task_row["cancel_requested_at"] is None):
+                    enqueue_autopilot(
+                        uow, runtime.client, "task.after_release_check",
+                        run.task_id, command_id + "-project", f"auto-after-release-check-{command_id}",
+                    )
         run = next_run
 
     try:

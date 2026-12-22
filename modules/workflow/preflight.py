@@ -5,7 +5,9 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection
 
 from modules.workflow.tables import workflow_bindings
-from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, WORKFLOW_QUEUES
+from modules.workflow.version import (
+    APPLICATION_NAME, APPLICATION_VERSION, AUTOPILOT_WORKFLOW, WORKFLOW_QUEUES,
+)
 
 
 EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
@@ -48,6 +50,7 @@ def workflow_inventory(connection: Connection, client: DBOSClient, installation_
             queue = "models" if item.name == "agent_runtime.advance.v1" else WORKFLOW_QUEUES.get(item.name)
             compatible &= (binding is not None and queue is not None
                            and binding.workflow_name == item.name and binding.queue_name == item.queue_name == queue
+                           and (item.name != AUTOPILOT_WORKFLOW or binding.business_kind == "autopilot")
                            and binding.application_name == APPLICATION_NAME
                            and binding.application_version == APPLICATION_VERSION)
         if not compatible:

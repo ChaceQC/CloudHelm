@@ -10,9 +10,17 @@ from packages.contracts.p1.remote_bootstrap import (
     RemoteBootstrapRequest, SshInstallCheck, SshProbeRequest, SshSystemProbe,
 )
 
+# Debian 把 dockerd 放在 /usr/sbin。uv 只查已安装的解释器，预检不下载依赖。
+INSTALL_TOOLS = r"""
+dockerd=/usr/bin/dockerd
+if [ ! -x "$dockerd" ]; then dockerd=/usr/sbin/dockerd; fi
+py="$(command -v python3.12 || uv python find --no-python-downloads 3.12 2>/dev/null || command -v python3 || true)"
+"""
+
 # Emit only requested facts. This works even on a host without a Python interpreter.
 _SYSTEM_FACTS = r"""set -eu
 export LC_ALL=C
+""" + INSTALL_TOOLS + r"""
 fact() { printf 'ch.%s=%s\n' "$1" "$2"; }
 check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then fact "$name" 1; else fact "$name" 0; fi; }
 fact uid "$(id -u)"
@@ -30,10 +38,9 @@ controllers_ready() {
 }
 check systemd systemd_ready
 check cgroup controllers_ready
-check dockerd /usr/bin/dockerd --version
+check dockerd "$dockerd" --version
 check docker docker --version
 check iptables /usr/sbin/iptables --version
-py="$(command -v python3.12 || command -v python3 || true)"
 fact python "$("$py" -B -I -c 'import platform; print(platform.python_version())' 2>/dev/null || true)"
 check uv uv --version
 check venv "$py" -B -I -c 'import ensurepip, venv; ensurepip.version()'
@@ -105,7 +112,7 @@ def _installation_checks(request, facts, privilege, ca_pem):
     check("systemd", facts["systemd"] == "1", "systemd 正在运行", "检查 systemd、systemd-run 和 journalctl")
     check("cgroup", facts["cgroup"] == "1", "cgroup v2 可限制 CPU、内存和进程数",
           "需要 cgroup v2 的 cpu、memory、pids 控制器")
-    check("dockerd", facts["dockerd"] == "1", "已安装 Docker Engine", "缺少 /usr/bin/dockerd 或无法执行")
+    check("dockerd", facts["dockerd"] == "1", "已安装 Docker Engine", "在 /usr/bin 和 /usr/sbin 中找不到可执行的 dockerd")
     check("docker", facts["docker"] == "1", "已安装 Docker CLI", "找不到可用的 docker 命令")
     check("iptables", facts["iptables"] == "1", "已安装 iptables", "缺少 /usr/sbin/iptables 或无法执行")
     version = facts["python"] or "未安装"

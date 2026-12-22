@@ -51,23 +51,30 @@ class EngineeringRuntime:
         self.resources = EngineeringResources(engine, control_engine, registry)
         self.instance_id = "engineering-worker-" + uuid4().hex
         self.sources = SourceImportApplication(engine, control_engine)
-        self.handoffs = WorkspaceHandoffApplication(engine, control_engine)
+        self.handoffs = WorkspaceHandoffApplication(engine, control_engine, client=client)
         from modules.integration.merge_queue import MergeQueueApplication
         from modules.workflow.engineering_enqueuers import engineering_enqueuer
 
         self.merges = MergeQueueApplication(engine, control_engine,
-            enqueue_operation=engineering_enqueuer(client, "integration") if client is not None else None)
+            enqueue_operation=engineering_enqueuer(client, "integration") if client is not None else None,
+            client=client)
         if client is not None:
+            from modules.agent_runtime.autopilot_handlers import enqueue_unlocked_dependents_in_uow
             from modules.agent_runtime.operations import notify_operation_in_uow
 
             notify = lambda uow, operation_id: notify_operation_in_uow(uow, client, operation_id,
                 engineering_registration=registry.registration, preview_installation=self.preview_installation)
+            notify_candidate = lambda uow, operation_id, registration: enqueue_unlocked_dependents_in_uow(
+                uow, client, operation_id, registration,
+            )
         else:
             notify = None
+            notify_candidate = None
         self.workspaces = WorkspaceApplication(
             engine, control_engine, admit_operation=self._admitted,
             runtime_scope_for=self.runtime_scope_for, load_mutation_content=self._load_mutation_content,
             notify_materialization=notify,
+            notify_candidate=notify_candidate,
         )
         self._development = EngineeringDevelopmentRuntime(
             engine, control_engine, registry, controller_factory=development_controller_factory,
@@ -75,10 +82,14 @@ class EngineeringRuntime:
         self._development.resources = self.resources
         self.development = self._development.application
         if client is not None:
+            from modules.integration.autopilot_handlers import enqueue_after_dev_env_disposed_in_uow
             from modules.workflow.engineering_enqueuers import development_environment_enqueuer
 
             self.development.enqueue_operation = development_environment_enqueuer(client)
             self.development.notify_observation = notify
+            self.development.notify_disposed = lambda uow, operation_id, observation: (
+                enqueue_after_dev_env_disposed_in_uow(uow, client, operation_id, observation)
+            )
 
     def development_controller_for(self, operation_id):
         return self._development.controller_for(operation_id)

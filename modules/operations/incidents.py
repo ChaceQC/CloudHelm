@@ -79,7 +79,7 @@ def _change(connection, incident, now, status):
     persist_incident(connection, updated, "reopened" if status == "investigating" else status)
 
 
-def _failure(connection, binding, now, policy, *, source, reason, group_key, impact, times, drift_id=None):
+def _failure(connection, binding, now, policy, *, source, reason, group_key, impact, times, drift_id=None, client=None):
     columns = incidents.c
     value = connection.scalar(select(columns.value_json).where(
         columns.binding_id == binding.binding_id, columns.group_key == group_key,
@@ -101,7 +101,7 @@ def _failure(connection, binding, now, policy, *, source, reason, group_key, imp
         policy_id=policy.policy_id, command_id=policy.command_id, first_failed_at=times[-1],
         previous_id=previous.incident_id if previous else None, status="investigating", opened_at=now, updated_at=now,
     )
-    persist_incident(connection, incident, "opened")
+    persist_incident(connection, incident, "opened", client=client)
 
 
 def _recovery(connection, binding, now, entries, drift, since):
@@ -156,14 +156,14 @@ def recovery_progress(connection, binding_id) -> tuple[str, ...]:
     return (*blocked, *waiting)
 
 
-def evaluate(connection, binding_id):
+def evaluate(connection, binding_id, *, client=None):
     binding, now, entries, drift = _context(connection, binding_id, lock=True)
     if not entries:
         return
     if drift and drift.kind == "unexpected":
         _failure(connection, binding, now, entries[0].policy, source="drift", reason="unexpected",
                  group_key="drift:unexpected", impact="线上版本或配置与交付记录不一致",
-                 times=[drift.observed_at], drift_id=drift.drift_id)
+                 times=[drift.observed_at], drift_id=drift.drift_id, client=client)
     for entry in entries:
         if entry.coverage != "current" or entry.latest.result.passed:
             continue
@@ -175,7 +175,7 @@ def evaluate(connection, binding_id):
             reason = f"返回 HTTP 200，搜索结果与预期不符。应仅按顺序返回 ID 为 {first}、{second} 的两条便签"
         _failure(connection, binding, now, entry.policy, source=entry.source, reason=result.reason,
                  group_key=f"{entry.source}:{path}:{result.reason}", impact=f"{_SOURCE[entry.source]}访问 {path} {reason}",
-                 times=_streak(connection, entry))
+                 times=_streak(connection, entry), client=client)
 
     # 先核对整组必需检查，再一起推进该环境的故障，避免两条已达标的故障互相等待。
     active = [Incident.model_validate(value) for value in connection.scalars(select(incidents.c.value_json).where(

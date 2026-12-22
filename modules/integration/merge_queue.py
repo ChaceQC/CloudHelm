@@ -47,9 +47,10 @@ def check_entry_task(connection, task, entry):
 
 
 class MergeQueueApplication:
-    def __init__(self, engine, control_engine, *, enqueue_operation=None):
+    def __init__(self, engine, control_engine, *, enqueue_operation=None, client=None):
         self.engine, self.control_engine = engine, control_engine
         self.enqueue_operation = enqueue_operation
+        self.client = client
 
     def _dispatch(self, uow, entry, phase, command_id):
         if self.enqueue_operation is not None:
@@ -175,10 +176,10 @@ class MergeQueueApplication:
                 if queue_head(uow.connection, entry.project_id).entry_id != entry_id:
                     raise TaskBoundaryError("merge_entry_not_head")
                 attempt, view = verified_final(uow.connection, context.task, entry, request.verification_report_id)
+                if not view.usable or len(view.report.failed_check_ids) != 0:
+                    raise TaskBoundaryError("verification_not_applicable")
                 review = read_review(uow.connection, entry.review_id)
-                if (review is None or review.conclusion != "approved" or review.attempt_id != attempt.attempt_id
-                        or review.input_set_ref != view.report.evidence.input_set_ref
-                        or review.verification_report_id != view.report.report_id):
+                if review is not None and review.attempt_id == attempt.attempt_id and review.conclusion != "approved":
                     raise TaskBoundaryError("integration_review_required")
                 values = dict(state="applying", verification_report_id=view.report.report_id,
                               apply_command_id=context.envelope.command_id)

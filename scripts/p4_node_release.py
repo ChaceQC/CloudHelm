@@ -90,12 +90,14 @@ def independent(task, db, tools, ca):
     raw = ssh(f"{command} init {db.baseline.installation_id}")
     host = runner("resource_host").HostConfiguration.model_validate_json(raw)
     builder = host.registrations[1].runner
-    profile = trial + "/infra/p1/p4-buildkit.apparmor"
+    # 节点可能已有同名配置。本轮使用独立名称，连同规则中的 peer 引用一起替换。
+    profile_name = "cloudhelm-p4-buildkit-" + name
+    profile = f"sed 's/cloudhelm-p4-buildkit/{profile_name}/g' {trial}/infra/p1/p4-buildkit.apparmor"
     loaded = False
     try:
         jobs = enroll(task, host, token)
         print(ssh(command + " warm", data=jobs, timeout=2400), flush=True)
-        ssh(f"apparmor_parser -a {profile}")
+        ssh(f"{profile} | apparmor_parser -a")
         loaded = True
         cfg = runner("runner_agent").AgentConfiguration(hub_url="https://127.0.0.1:58088", poll_seconds=1,
             ca_file=trial + "/ca.crt", token_file=state + "/credential", registration_file=state + "/host.json")
@@ -103,7 +105,7 @@ def independent(task, db, tools, ca):
             f"install -o {uid} -g {uid} -m 600 /dev/stdin {state}/agent.json && "
             f"{systemd} --unit={name}-host {python} -X utf8 -B -u -m services.dev-runner.resource_host "
             "serve-independent --registration-file host.json && "
-            f"{systemd} --unit={name}-runner --setenv=CLOUDHELM_BUILDKIT_APPARMOR_PROFILE=cloudhelm-p4-buildkit "
+            f"{systemd} --unit={name}-runner --setenv=CLOUDHELM_BUILDKIT_APPARMOR_PROFILE={profile_name} "
             f"/usr/bin/setpriv --reuid={uid} --regid={uid} --clear-groups "
             f"{python} -X utf8 -B -u "
             f"-m services.dev-runner.runner_agent --config {state}/agent.json", data=cfg.model_dump_json().encode("utf-8"))
@@ -115,7 +117,7 @@ def independent(task, db, tools, ca):
             ssh(f"if systemctl is-active -q {unit}; then systemctl stop {unit}; fi")
         print(ssh(command + " clean"), flush=True)
         if loaded:
-            ssh(f"apparmor_parser -R {profile}")
+            ssh(f"{profile} | apparmor_parser -R")
         ssh(f"test -z \"$(findmnt -rn -o TARGET | grep -E '^({trial}|{state})/')\" && rm -r -- {trial} {state}")
 
 

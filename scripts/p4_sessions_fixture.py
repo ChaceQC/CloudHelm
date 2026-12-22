@@ -25,7 +25,7 @@ from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 from modules.workspaces.source_import import ReferenceSourceImporter
 from packages.contracts.p1.identity_requests import CreateProjectApiRequest, CreateUserRequest, IssueSessionRequest
 from packages.contracts.p1.source_requests import ImportReferenceSourceRequest
-from packages.contracts.p1.task_requests import StartTaskRequest, TaskBudget
+from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from packages.contracts.p2.task_agent import StartTaskAgentRequest
 from packages.contracts.p2.work_plan import SetWorkPlanRequest
@@ -103,12 +103,11 @@ def create_pair(hub):
         executor.finish_import(operation, importer)
     source = imports.query(actor, PROJECT, operation)
     assert source.state == "registered", source.code
-    binding = ReferenceTaskApplication(api.normal, ROOT).create(
+    binding = ReferenceTaskApplication(api.normal, ROOT, dbos_client=hub.client).create(
         actor, PROJECT, source.registration, expected_project_revision=source.accepted_project_revision,
         title="便签搜索", goal="按标题搜索便签。", budget=TaskBudget(amount="1", currency="USD"), idempotency_key="task")
+    assert binding.started is not None and binding.started.status_code == 202, binding.task_result.body.code
     task = binding.task_id
-    started = hub.tasks.start(actor, task, StartTaskRequest(**guard(binding.bound.body)), idempotency_key="start")
-    assert started.status_code == 202, started.body.code
     developers = [
         dict(key="frontend", goal="输入搜索词", deliverable="页面",
              writable_paths=["frontend/src/App.tsx", "frontend/src/api.ts"]),

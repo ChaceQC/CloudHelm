@@ -16,16 +16,20 @@ interface PaletteItem {
 }
 
 const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
-  { page: "tasks", title: "任务工作台", subtitle: "概览、阻塞、Agent 推进、验证报告与人工测试" },
-  { page: "merge_queue", title: "合并队列", subtitle: "项目 FIFO 集成尝试、人工审查与合入推进" },
-  { page: "github_actions", title: "GitHub Actions", subtitle: "只读关联已有运行、触发已批准的工作流、刷新原操作" },
-  { page: "models", title: "模型配置", subtitle: "管理全局与项目级自定义 URL、密钥、协议、模型与价格" },
-  { page: "plans", title: "部署批准", subtitle: "创建、审阅并批准部署计划" },
-  { page: "delivery", title: "交付对象", subtitle: "创建与查看 Release、配置修订与环境观察" },
-  { page: "targets", title: "远端节点", subtitle: "管理远端目标、通过 SSH 一键安装 Remote Agent 与重启后重新登记" },
-  { page: "members", title: "成员权限", subtitle: "查看项目角色绑定并授予或撤销 developer/reviewer/tester/部署批准权限" },
-  { page: "operations", title: "操作状态查询", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态" },
-  { page: "events", title: "业务事件", subtitle: "当前同步流游标与已提交事件" },
+  { page: "inbox", title: "待办总览", subtitle: "需要拍板的事项与正在自动运行的任务进度" },
+  { page: "tasks", title: "研发任务", subtitle: "查看需求自动开发、验收、合入进度与执行明细" },
+  { page: "deploy", title: "发布与环境", subtitle: "按环境查看线上版本、自动预检结果与一键批准部署" },
+  { page: "incidents", title: "运维与故障", subtitle: "线上故障自动诊断、重启后端与发起自动修复" },
+  { page: "settings", title: "项目自动化设置", subtitle: "设置默认预算、协作方式、续跑与返工上限及默认环境" },
+  { page: "models", title: "模型配置", subtitle: "管理全局与项目级 AI 模型地址、密钥、协议与价格" },
+  { page: "members", title: "成员权限", subtitle: "查看并管理项目成员角色与权限" },
+  { page: "github_actions", title: "GitHub Actions", subtitle: "关联已有运行、触发已批准的工作流并核对进度" },
+  { page: "merge_queue", title: "合并队列", subtitle: "排查候选代码集成、冲突与合入记录" },
+  { page: "plans", title: "部署计划（底层）", subtitle: "查看历史部署计划与逐步骤执行记录" },
+  { page: "delivery", title: "交付对象（底层）", subtitle: "查看 Release、配置修订与环境绑定对象" },
+  { page: "targets", title: "远端节点（底层）", subtitle: "SSH 引导远端节点、重连隧道与维护交还" },
+  { page: "operations", title: "操作核对", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态" },
+  { page: "events", title: "业务事件", subtitle: "查看项目实时同步事件流" },
   { page: "connection", title: "连接与会话", subtitle: "管理 Hub 连接、凭据与已获授权限" },
 ];
 

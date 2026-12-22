@@ -1,0 +1,519 @@
+"""Single-transaction project inbox aggregation for decision-first desktop views."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from sqlalchemy import func, select
+
+from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.agent_runtime.tables import agent_runs, agent_sessions
+from modules.collaboration.guards import read_task, task_resource
+from modules.collaboration.tables import task_declarations, tasks, work_items
+from modules.delivery.deployment_prepare import (
+    analyze_config_compatibility, latest_binding_config, latest_plan_readiness,
+)
+from modules.delivery.deployment_store import read_object
+from modules.delivery.deployment_tables import (
+    deployment_approvals, deployment_plans, environment_bindings, releases,
+)
+from modules.delivery.target_facts import latest_observation
+from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
+from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
+from modules.identity.tables import role_bindings
+from modules.integration.human_test_tables import human_test_sessions
+from modules.operations.investigation_tables import incident_investigations
+from modules.operations.tables import incidents
+from modules.sync.snapshot import task_views
+from modules.sync.tables import event_log
+from modules.workspaces.handoff_tables import workspace_handoffs
+from modules.workspaces.tables import workspaces
+from packages.contracts.p1.delivery_records import EnvironmentBinding, ReleaseManifest
+from packages.contracts.p1.inbox import (
+    InboxConfigNeeded, InboxHumanTest, InboxIncidentAction, InboxPendingApproval,
+    InboxPipelineItem, InboxTaskAttention, ProjectInbox,
+)
+from packages.contracts.p1.incidents import Incident
+from packages.contracts.p1.investigation import DiagnosisReport
+
+_RUNNING_STAGE_META: dict[str, tuple[int, str]] = {
+    "starting": (1, "正在初始化任务与工作区"),
+    "planning": (1, "正在由协调 Agent 拆解任务分工"),
+    "developing": (2, "正在自动编写代码并提交候选"),
+    "composing": (2, "正在组合多工作项候选版本"),
+    "verifying": (3, "正在构建镜像并执行四阶段正式验收"),
+    "merging": (4, "正在合并队列中集成并合入目标分支"),
+    "completing": (4, "正在接受工作项并生成完成报告"),
+    "preparing_release": (5, "正在执行发布运行验证并打包 Release"),
+}
+
+
+def _trim(text: str | None, limit: int) -> str:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return "待查看详情"
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+
+
+def _change_paths(connection, project_id: str, task_id: str, assignments: dict) -> tuple[str, ...]:
+    # 只取当前分工的路径，不加载完整工作区记录或人工交还的文件内容。
+    ws = workspaces.c
+    events = event_log.c
+    receipt = events.payload["receipt"]
+    edits = connection.execute(
+        select(ws.work_item_id, receipt["path"].astext)
+        .select_from(workspaces.join(event_log, events.aggregate_id == ws.workspace_id))
+        .where(
+            ws.task_id == task_id, ws.work_item_id.in_(assignments),
+            events.project_id == project_id, events.aggregate_kind == "workspace",
+            events.event_type == "workspace.operation_registered",
+            events.payload["applicable"].as_boolean(), receipt["outcome"].astext == "applied",
+        )
+        .order_by(events.created_at.desc(), events.aggregate_version.desc()).limit(128)
+    )
+    handoffs = workspace_handoffs.c
+    returned = connection.execute(
+        select(ws.work_item_id, func.jsonb_array_elements(handoffs.record_json["changes"]).op("->>")("path"))
+        .select_from(workspaces.join(workspace_handoffs, handoffs.workspace_id == ws.workspace_id))
+        .where(ws.task_id == task_id, ws.work_item_id.in_(assignments), handoffs.state == "agent_owned")
+        .order_by(handoffs.created_at.desc()).limit(128)
+    )
+    recorded = [*edits, *returned]
+    edited_items = {item_id for item_id, _ in recorded}
+    paths = [path for _, path in recorded]
+    for item_id, assignment in assignments.items():
+        if item_id not in edited_items:
+            paths.extend(assignment.get("writable_paths", ()))
+    return tuple(path for path in dict.fromkeys(paths) if path and path != "." and len(path) <= 240
+                 and not secret_context_path(path) and safe_context_text(path) == path)[:32]
+
+
+def _task_change_context(
+    connection,
+    project_id: str,
+    task_id: str,
+    title_cache: dict[str, str],
+    detail_cache: dict[str, tuple[str, str | None, tuple[str, ...], tuple[str, ...]]],
+) -> tuple[str, str | None, tuple[str, ...], tuple[str, ...]]:
+    if task_id in detail_cache:
+        return detail_cache[task_id]
+
+    declaration = task_declarations.c.declaration_json
+    title, goal, declaration_id = connection.execute(
+        select(declaration["title"].astext, declaration["goal"].astext, tasks.c.declaration_id)
+        .select_from(tasks.join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id))
+        .where(tasks.c.task_id == task_id, tasks.c.project_id == project_id)
+    ).one()
+    task_title = title_cache[task_id] = _trim(safe_context_text(title), 160)
+    goal_summary = _trim(safe_context_text(goal), 256) if goal else None
+
+    items = work_items.c
+    rows = connection.execute(select(items.work_item_id, items.run_requirements_json["assignment"]).where(
+        items.task_id == task_id, items.declaration_id == declaration_id,
+        items.state.in_(("submitted", "accepted")),
+    ).order_by(items.work_item_id))
+    assignments = {item_id: assignment or {} for item_id, assignment in rows
+                   if not assignment or (not assignment.get("transferred_to") and assignment["key"] != "integration")}
+
+    # 每个开发项只展示最近一次成功交付的摘要，等待工具或要求续跑的说明不属于交付内容。
+    runs = agent_runs.c
+    item_id = runs.start_json["context"]["work_item_id"].astext
+    summaries = connection.execute(
+        select(item_id, runs.result_json["handoff"]["summary"].astext)
+        .join(agent_sessions, agent_sessions.c.session_id == runs.session_id)
+        .where(
+            agent_sessions.c.task_id == task_id, agent_sessions.c.deleted_at.is_(None),
+            item_id.in_(assignments), runs.state == "succeeded",
+            runs.start_json["policy"]["role"].astext == "developer",
+            runs.result_json["turn"]["reason_code"].astext == "agent_candidate_ready",
+        )
+        .distinct(item_id).order_by(item_id, runs.created_at.desc(), runs.run_id.desc()).limit(6)
+    )
+    highlights = []
+    for work_item_id, summary in summaries:
+        if summary:
+            key = assignments[work_item_id].get("key")
+            text = f"[{key}] {summary}" if key and len(assignments) > 1 else summary
+            highlights.append(_trim(safe_context_text(text), 220))
+    paths = _change_paths(connection, project_id, task_id, assignments)
+    result = (task_title, goal_summary, tuple(highlights), paths)
+    detail_cache[task_id] = result
+    return result
+
+
+def _user_actions(connection, actor, project) -> set[str]:
+    actions = set(OWNER_ACTIONS) if actor.principal.subject_id == project.owner_user_id else set()
+    rows = connection.execute(select(role_bindings).where(
+        role_bindings.c.project_id == project.project_id,
+        role_bindings.c.user_id == actor.principal.subject_id,
+        role_bindings.c.revoked_at.is_(None),
+    )).mappings().all()
+    for row in rows:
+        actions.update(validate_role_actions(row["role"], row["actions"]))
+    return actions
+
+
+def _task_title(connection, task_id: str, cache: dict[str, str]) -> str:
+    if task_id in cache:
+        return cache[task_id]
+    title = connection.scalar(
+        select(task_declarations.c.declaration_json["title"].astext)
+        .select_from(tasks.join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id))
+        .where(tasks.c.task_id == task_id)
+    )
+    resolved = _trim(safe_context_text(title), 160) if title else task_id
+    cache[task_id] = resolved
+    return resolved
+
+
+def _read_release_cached(connection, project_id: str, release_id: str, cache: dict[str, ReleaseManifest]) -> ReleaseManifest:
+    if release_id not in cache:
+        cache[release_id] = read_object(connection, project_id, "release", release_id).value
+    return cache[release_id]
+
+
+def _collect_task_sections(
+    uow, actor, project_id: str, actions: set[str],
+) -> tuple[list[InboxPipelineItem], list[InboxTaskAttention], list[InboxHumanTest]]:
+    views = task_views(uow, actor, project_id)
+    ht_rows = uow.connection.execute(select(
+        human_test_sessions.c.task_id,
+        human_test_sessions.c.session_id,
+        human_test_sessions.c.state,
+    ).where(
+        human_test_sessions.c.project_id == project_id,
+        human_test_sessions.c.state.in_(("preparing", "awaiting_human", "testing")),
+    ).order_by(human_test_sessions.c.created_at.desc())).mappings().all()
+    active_ht: dict[str, Mapping[str, Any]] = {}
+    for row in ht_rows:
+        active_ht.setdefault(row["task_id"], row)
+
+    can_conclude = bool({"human_test.pass", "human_test.skip"} & actions)
+    pipelines: list[InboxPipelineItem] = []
+    attentions: list[InboxTaskAttention] = []
+    human_tests: list[InboxHumanTest] = []
+    seen_ht_tasks: set[str] = set()
+
+    for view in views:
+        title = _trim(view.declaration.title, 160)
+        if view.stage in _RUNNING_STAGE_META:
+            step_index, summary = _RUNNING_STAGE_META[view.stage]
+            req_items = [item for item in view.work_items if item.required]
+            done_items = sum(1 for item in req_items if item.state in {"submitted", "accepted"})
+            if view.stage == "developing" and len(req_items) > 1:
+                summary = f"{summary}（已完成 {done_items}/{len(req_items)} 项）"
+            pipelines.append(InboxPipelineItem(
+                task_id=view.task_id,
+                title=title,
+                collaboration_mode=view.collaboration_mode,
+                state=view.state,
+                stage=view.stage,
+                step_index=step_index,
+                progress_summary=summary,
+                work_item_total=len(req_items),
+                work_item_done=done_items,
+            ))
+        elif view.stage == "needs_attention" and view.attention is not None:
+            if view.attention.kind == "human_test":
+                ht = active_ht.get(view.task_id)
+                seen_ht_tasks.add(view.task_id)
+                human_tests.append(InboxHumanTest(
+                    task_id=view.task_id,
+                    title=title,
+                    session_id=ht["session_id"] if ht else None,
+                    session_state=ht["state"] if ht else None,
+                    summary=view.attention.summary,
+                    next_action=view.attention.next_action,
+                    can_conclude=can_conclude,
+                ))
+            else:
+                attentions.append(InboxTaskAttention(
+                    task_id=view.task_id,
+                    title=title,
+                    state=view.state,
+                    collaboration_mode=view.collaboration_mode,
+                    attention=view.attention,
+                ))
+        if view.state == "active" and view.task_id in active_ht and view.task_id not in seen_ht_tasks:
+            ht = active_ht[view.task_id]
+            seen_ht_tasks.add(view.task_id)
+            human_tests.append(InboxHumanTest(
+                task_id=view.task_id,
+                title=title,
+                session_id=ht["session_id"],
+                session_state=ht["state"],
+                summary="正在进行人工测试，请完成后提交测试结论。",
+                next_action="打开隔离预览核对功能并提交通过或跳过结论。",
+                can_conclude=can_conclude,
+            ))
+    return pipelines, attentions, human_tests
+
+
+def _collect_delivery_sections(
+    connection, project, actions: set[str], now,
+) -> tuple[list[InboxPendingApproval], list[InboxConfigNeeded]]:
+    env_rows = connection.execute(select(environment_bindings).where(
+        environment_bindings.c.project_id == project.project_id,
+    ).order_by(environment_bindings.c.environment_id.asc()).limit(128)).mappings().all()
+    bindings_by_id = {row["binding_id"]: row for row in env_rows}
+    title_cache: dict[str, str] = {}
+    detail_cache: dict[str, tuple[str, str | None, tuple[str, ...], tuple[str, ...]]] = {}
+    release_cache: dict[str, ReleaseManifest] = {}
+
+    plans, approvals = deployment_plans.c, deployment_approvals.c
+    plan_rows = connection.execute(
+        select(plans.plan_id, plans.created_at)
+        .outerjoin(deployment_approvals, approvals.plan_id == plans.plan_id)
+        .where(plans.project_id == project.project_id, approvals.plan_id.is_(None))
+        .order_by(plans.created_at.desc(), plans.plan_id.desc())
+        .limit(64)
+    ).mappings().all()
+
+    can_approve = "deployment.approve" in actions
+    can_manage = "project.manage" in actions
+    pending_approvals: list[InboxPendingApproval] = []
+    seen_bindings: set[str] = set()
+    pending_binding_releases: set[tuple[str, str]] = set()
+
+    for row in plan_rows:
+        plan_obj = read_object(connection, project.project_id, "plan", row["plan_id"])
+        plan = plan_obj.value
+        binding_id = plan.binding.binding_id
+        binding_row = bindings_by_id.get(binding_id)
+        if (binding_row is None or binding_id in seen_bindings
+                or plan.start_before <= now
+                or plan.expected_state.environment_revision != binding_row["environment_revision"]
+                or binding_row["active_operation_id"] != plan.recovery_of):
+            continue
+        seen_bindings.add(binding_id)
+        pending_binding_releases.add((binding_id, plan.release_id))
+        manifest = _read_release_cached(connection, project.project_id, plan.release_id, release_cache)
+        task_title, task_goal_summary, change_highlights, changed_paths = _task_change_context(
+            connection, project.project_id, manifest.task_id, title_cache, detail_cache,
+        )
+        services = tuple(
+            plan.step_inputs.get("service_update", {}).get("order") or sorted(plan.normalized_spec.services)
+        )
+        mig = plan.step_inputs.get("database_migrate") or {}
+        from_rev = mig.get("expected_database_revision")
+        target_rev = mig.get("target_database_revision")
+        has_migration = bool(target_rev is not None and target_rev != from_rev)
+        action_label = "首次部署" if not binding_row["release_id"] else "版本升级"
+        mig_label = "，包含数据库迁移" if has_migration else "，无数据库迁移"
+        summary = _trim(
+            f"需求《{task_title}》（提交 {manifest.source_commit[:8]}）：{action_label}，涉及 {len(services)} 个服务{mig_label}。",
+            512,
+        )
+        readiness = latest_plan_readiness(connection, project.project_id, plan.plan_id)
+        pending_approvals.append(InboxPendingApproval(
+            plan_id=plan.plan_id,
+            plan_digest=plan_obj.digest,
+            binding_id=binding_id,
+            environment_id=plan.binding.environment_id,
+            target_id=plan.binding.target_id,
+            release_id=plan.release_id,
+            current_release_id=binding_row["release_id"],
+            task_id=manifest.task_id,
+            task_title=task_title,
+            task_goal_summary=task_goal_summary,
+            change_summary=summary,
+            change_highlights=change_highlights,
+            changed_paths=changed_paths,
+            source_commit=manifest.source_commit,
+            services=services,
+            has_database_migration=has_migration,
+            from_database_revision=from_rev,
+            target_database_revision=target_rev,
+            start_before=plan.start_before,
+            created_at=row["created_at"],
+            readiness=readiness,
+            readiness_ready=bool(readiness is not None and readiness.ready),
+            can_approve=can_approve,
+        ))
+
+    config_needed: list[InboxConfigNeeded] = []
+    latest_release_id = connection.scalar(select(releases.c.release_id).where(
+        releases.c.project_id == project.project_id,
+    ).order_by(releases.c.created_at.desc(), releases.c.release_id.desc()).limit(1))
+    if latest_release_id is not None:
+        manifest = _read_release_cached(connection, project.project_id, latest_release_id, release_cache)
+        task_title = _task_title(connection, manifest.task_id, title_cache)
+        default_ids = project.automation.default_deployment_binding_ids
+        target_rows = (
+            [bindings_by_id[bid] for bid in default_ids if bid in bindings_by_id]
+            if default_ids else list(env_rows)
+        )
+        for binding_row in target_rows:
+            binding_id = binding_row["binding_id"]
+            if (binding_row["release_id"] == latest_release_id
+                    or binding_row["active_operation_id"] is not None
+                    or (binding_id, latest_release_id) in pending_binding_releases):
+                continue
+            binding = EnvironmentBinding.model_validate(binding_row["value_json"])
+            observed = latest_observation(connection, binding, current_only=True)
+            avail_refs = observed.available_secret_refs if observed is not None else ()
+            prev_config = latest_binding_config(
+                connection, project.project_id, binding_id, binding_row["config_revision_id"],
+            )
+            analysis = analyze_config_compatibility(manifest, prev_config, avail_refs)
+            missing_params = analysis.missing_parameters
+            missing_secrets = analysis.missing_secret_slots if observed is not None else ()
+            if not missing_params and not missing_secrets:
+                continue
+            parts: list[str] = []
+            if missing_params:
+                parts.append(f"{len(missing_params)} 个必填参数")
+            if missing_secrets:
+                parts.append(f"{len(missing_secrets)} 个密钥槽位")
+            summary = _trim(
+                f"环境 {binding.environment_id} 准备新版本还缺少{'和'.join(parts)}，补充后即可自动生成部署计划。",
+                512,
+            )
+            config_needed.append(InboxConfigNeeded(
+                binding_id=binding_id,
+                environment_id=binding.environment_id,
+                target_id=binding.target_id,
+                release_id=latest_release_id,
+                task_id=manifest.task_id,
+                task_title=task_title,
+                missing_parameters=missing_params,
+                missing_secret_slots=missing_secrets,
+                available_secret_refs=avail_refs,
+                summary=summary,
+                can_manage=can_manage,
+            ))
+
+    return pending_approvals, config_needed
+
+
+def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) -> list[InboxIncidentAction]:
+    connection = uow.connection
+    rows = connection.execute(
+        select(
+            incidents.c.value_json,
+            incident_investigations.c.task_id,
+            incident_investigations.c.report_json,
+        )
+        .outerjoin(incident_investigations, incident_investigations.c.incident_id == incidents.c.incident_id)
+        .where(
+            incidents.c.project_id == project_id,
+            incidents.c.status.in_(("investigating", "observing", "resolved")),
+        )
+        .order_by(incidents.c.opened_at.desc())
+        .limit(64)
+    ).mappings().all()
+
+    can_restart_perm = {"incident.respond", "deployment.approve"} <= actions
+    can_repair_perm = {
+        "incident.respond", "incident.request", "task.command", "project.manage", "fact.archive",
+    } <= actions
+    items: list[InboxIncidentAction] = []
+
+    for row in rows:
+        item = Incident.model_validate(row["value_json"])
+        report = DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None
+        release_id = report.release_id if report else None
+        diag_summary = _trim(
+            (report.inferences[0] if report and report.inferences
+             else report.suggestions[0] if report and report.suggestions
+             else item.impact),
+            512,
+        )
+        inv_state = None
+        agent_summary = None
+        agent_req = None
+        if row["task_id"]:
+            inv_task = read_task(connection, row["task_id"], include_deleted=True)
+            allowed = True
+            try:
+                authorize_current(uow, actor, task_resource(inv_task), "operation.query")
+            except IdentityError as error:
+                if error.code != "permission_denied":
+                    raise
+                allowed = False
+            if allowed:
+                runs = agent_runs.c
+                run = connection.execute(
+                    select(runs.state, runs.result_json)
+                    .join(agent_sessions, agent_sessions.c.session_id == runs.session_id)
+                    .where(
+                        agent_sessions.c.task_id == row["task_id"],
+                        agent_sessions.c.deleted_at.is_(None),
+                        runs.start_json["policy"]["role"].astext == "operator",
+                    )
+                    .order_by(runs.created_at.desc())
+                    .limit(1)
+                ).first()
+                if run is not None:
+                    inv_state = run.state
+                    if run.state == "succeeded" and isinstance(run.result_json, dict):
+                        turn = run.result_json.get("turn") or {}
+                        if turn.get("reason_code") == "agent_diagnosis_ready":
+                            handoff = run.result_json.get("handoff") or {}
+                            agent_summary = _trim(
+                                f"{handoff.get('summary', '')}\n建议：{handoff.get('next_action', '')}",
+                                1200,
+                            )
+                            agent_req = handoff.get("requested_action")
+
+        if item.status == "resolved":
+            suggested = "close"
+        elif item.status == "observing" and (agent_req or (report and report.recommendation)) == "request_restart":
+            suggested = "inspect"
+        elif agent_req in {"request_restart", "request_repair"}:
+            suggested = agent_req
+        elif report is not None and report.recommendation in {"request_restart", "request_repair"}:
+            suggested = report.recommendation
+        else:
+            suggested = "inspect"
+
+        is_open = item.status in {"investigating", "observing"}
+        items.append(InboxIncidentAction(
+            incident_id=item.incident_id,
+            binding_id=item.binding_id,
+            environment_id=item.environment_id,
+            severity=item.severity,
+            status=item.status,
+            impact=_trim(item.impact, 512),
+            opened_at=item.opened_at,
+            owner_id=item.owner_id,
+            release_id=release_id,
+            diagnosis_recommendation=report.recommendation if report else None,
+            diagnosis_summary=diag_summary,
+            investigation_state=inv_state,
+            agent_summary=agent_summary,
+            suggested_action=suggested,
+            can_quick_restart=bool(item.status == "investigating" and can_restart_perm and release_id),
+            can_quick_repair=bool(is_open and can_repair_perm and release_id),
+        ))
+    return items
+
+
+def build_project_inbox(uow, actor, project) -> ProjectInbox:
+    """Build a bounded, consistent inbox view within the caller's read-only transaction."""
+    connection = uow.connection
+    now = connection.scalar(select(func.clock_timestamp()))
+    actions = _user_actions(connection, actor, project)
+    pipelines, attentions, human_tests = _collect_task_sections(uow, actor, project.project_id, actions)
+    pending_approvals, config_needed = _collect_delivery_sections(connection, project, actions, now)
+    incident_actions = _collect_incident_actions(uow, actor, project.project_id, actions)
+    action_required_count = (
+        len(pending_approvals)
+        + len(config_needed)
+        + len(incident_actions)
+        + len(attentions)
+        + len(human_tests)
+    )
+    return ProjectInbox(
+        project_id=project.project_id,
+        captured_at=now,
+        action_required_count=action_required_count,
+        running_pipelines=tuple(pipelines),
+        pending_approvals=tuple(pending_approvals),
+        config_needed=tuple(config_needed),
+        incident_actions=tuple(incident_actions),
+        task_attentions=tuple(attentions),
+        human_tests=tuple(human_tests),
+    )

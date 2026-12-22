@@ -130,13 +130,26 @@ def approve(agent, delivery, actor, binding, config, release, recovery_of=None):
 def approve_observed(delivery, actor, binding, config, release, recovery_of=None):
     project, key = binding.project_id, binding.binding_id
     state = delivery.query(actor, project, "environment", key)
-    plan = delivery.command(actor, project, CreateDeploymentPlanRequest(release_id=release, recovery_of=recovery_of,
-        config_revision_id=config.config_revision_id, expected_environment_revision=state.environment_revision,
-        expected_state_digest=state.observation_state_digest, start_before=datetime.now(UTC) + timedelta(hours=1)),
-        target_id=key, idempotency_key=uuid4().hex).body
-    assert plan.outcome == "created", plan.code
-    approved = delivery.command(actor, project, ApproveDeploymentPlanRequest(plan_digest=plan.digest,
-        expires_at=datetime.now(UTC) + timedelta(minutes=30)), target_id=plan.object_id, idempotency_key=uuid4().hex).body
+    plan_id = None
+    plan_digest = None
+    if recovery_of is None:
+        for item in delivery.list_deployments(actor, project).items:
+            val = item.plan.value
+            if (item.status == "approval_pending" and val.binding.binding_id == key
+                    and val.release_id == release and val.recovery_of is None
+                    and val.expected_state.environment_revision == state.environment_revision):
+                plan_id = item.plan.object_id
+                plan_digest = item.plan.digest
+                break
+    if plan_id is None:
+        plan = delivery.command(actor, project, CreateDeploymentPlanRequest(release_id=release, recovery_of=recovery_of,
+            config_revision_id=config.config_revision_id, expected_environment_revision=state.environment_revision,
+            expected_state_digest=state.observation_state_digest, start_before=datetime.now(UTC) + timedelta(hours=1)),
+            target_id=key, idempotency_key=uuid4().hex).body
+        assert plan.outcome == "created", plan.code
+        plan_id, plan_digest = plan.object_id, plan.digest
+    approved = delivery.command(actor, project, ApproveDeploymentPlanRequest(plan_digest=plan_digest),
+        target_id=plan_id, idempotency_key=uuid4().hex).body
     assert approved.outcome == "approved", approved.code
     print("已审批", release, approved.operation_id, flush=True)
     return approved.operation_id

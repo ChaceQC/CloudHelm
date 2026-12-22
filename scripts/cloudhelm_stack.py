@@ -239,8 +239,65 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     }
     if cfg.engineering_registry_file:
         common_runtime_env["CLOUDHELM_ENGINEERING_REGISTRY_FILE"] = cfg.engineering_registry_file
+    if tls_info:
+        common_runtime_env["CLOUDHELM_REMOTE_CA_FILE"] = str(tls_info["ca_cert"])
+        common_runtime_env["CLOUDHELM_REMOTE_ARTIFACT_ROOT"] = str(cfg.artifact_dir)
+        common_runtime_env["CLOUDHELM_REMOTE_PORT"] = str(cfg.remote_port)
+        common_runtime_env["CLOUDHELM_TARGET_BUILD_REQUIRED"] = "1"
+        common_runtime_env["CLOUDHELM_BUILD_ARTIFACT_DESTINATION"] = "node"
+        # 只读取当前实例登记的目标机，不能继承外层 shell 或其他项目的 Runner。
+        binding_file = cfg.instance_dir / "target-build.json"
+        binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
+        common_runtime_env["CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"] = binding.get("runner_id", "")
+        common_runtime_env["CLOUDHELM_BUILD_TARGET_INSTALLATION_ID"] = binding.get("installation_id", "")
+        common_runtime_env["CLOUDHELM_BUILD_TARGET_PROJECT_ID"] = binding.get("project_id", "")
 
-    # 3. Hub Worker
+    # 3. L3 Remote HTTPS channel (start before Hub Worker so automatic readiness checks see the port immediately)
+    l3_remote_channel: dict[str, Any] | None = None
+    if tls_info:
+        remote_env = _clean_env(cfg, {
+            **ghcr,
+            "CLOUDHELM_NOTES_PROBE_BINDING_ID": cfg.operations_env.get("CLOUDHELM_NOTES_PROBE_BINDING_ID", ""),
+            "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
+            "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),
+        })
+        if cfg.engineering_registry_file:
+            remote_env["CLOUDHELM_ENGINEERING_REGISTRY_FILE"] = cfg.engineering_registry_file
+        else:
+            remote_env.pop("CLOUDHELM_ENGINEERING_REGISTRY_FILE", None)
+        remote_cmd = [
+            sys.executable, "-B", "-m", "uvicorn",
+            "modules.execution.l3_http:create_app", "--factory",
+            "--host", cfg.remote_bind_host,
+            "--port", str(cfg.remote_port),
+            "--ssl-certfile", str(tls_info["server_cert"]),
+            "--ssl-keyfile", str(tls_info["server_key"]),
+            "--no-access-log", "--no-server-header", "--log-level", "warning",
+        ]
+        remote_pid, remote_log = _spawn_daemon("remote-http", remote_cmd, remote_env, cfg)
+        if not wait_http_health(
+            f"https://127.0.0.1:{cfg.remote_port}/remote/v1/sample",
+            timeout=20.0, ca_file=str(tls_info["ca_cert"]), expected_statuses={405, 401, 422},
+        ):
+            raise RuntimeError("remote_http_health_timeout")
+        if not wait_http_health(
+            f"https://127.0.0.1:{cfg.remote_port}/runner/v1/hello",
+            timeout=5.0, ca_file=str(tls_info["ca_cert"]), expected_statuses={405},
+        ):
+            raise RuntimeError("Runner 通道未启动，请先停止原 L3 服务，再按当前版本启动。")
+        host_ip = tls_info.get("detected_host_ip") or "127.0.0.1"
+        l3_remote_channel = {
+            "pid": remote_pid,
+            "listen": f"https://{cfg.remote_bind_host}:{cfg.remote_port}",
+            "suggested_hub_url": f"https://{host_ip}:{cfg.remote_port}",
+            "ca_cert": tls_info["ca_cert"],
+            "san": tls_info["san"],
+            "artifact_root": str(cfg.artifact_dir),
+            "target_build": binding or "尚未接入目标机 Runner，新构建将暂停。",
+            "log": str(remote_log),
+        }
+
+    # 4. Hub Worker
     worker_log = cfg.log_dir / "hub-worker.log"
     worker_already = pid_alive(read_pid(cfg.run_dir / "hub-worker.pid"))
     worker_offset = worker_log.stat().st_size if worker_log.is_file() else 0
@@ -258,16 +315,12 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     if not worker_already:
         _wait_worker_ready(worker_pid, worker_log, offset=worker_offset, timeout=30.0)
 
-    # 4. Hub API
+    # 5. Hub API
     api_env = _clean_env(cfg, {
         **common_runtime_env,
         **cfg.integration_env,
         "CLOUDHELM_API_DATABASE_URL_FILE": str(paths["api_url"]),
     })
-    if tls_info:
-        api_env["CLOUDHELM_REMOTE_CA_FILE"] = str(tls_info["ca_cert"])
-        api_env["CLOUDHELM_REMOTE_ARTIFACT_ROOT"] = str(cfg.artifact_dir)
-        api_env["CLOUDHELM_REMOTE_PORT"] = str(cfg.remote_port)
     api_args = ([sys.executable, "-B", "-m", "services.hub-api", "--uds", cfg.api_uds]
                 if cfg.api_uds else
                 [sys.executable, "-B", "-m", "services.hub-api", "--dev-loopback-port", str(cfg.api_port)])
@@ -297,7 +350,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
         "hub_api": {"pid": api_pid, "url": cfg.api_base_url, "log": str(api_log)},
     }
 
-    # 5. L2 ResourceHost & Engineering visibility
+    # 6. L2 ResourceHost & Engineering visibility
     if cfg.profile in {"L2", "L3"}:
         rh_ok = socket_reachable(cfg.resource_control_socket)
         result["l2_engineering"] = {
@@ -311,39 +364,8 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
             ),
         }
 
-    # 6. L3 Remote HTTPS channel
-    if tls_info:
-        remote_env = _clean_env(cfg, {
-            **ghcr,
-            "CLOUDHELM_NOTES_PROBE_BINDING_ID": cfg.operations_env.get("CLOUDHELM_NOTES_PROBE_BINDING_ID", ""),
-            "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
-            "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),
-        })
-        remote_cmd = [
-            sys.executable, "-B", "-m", "uvicorn",
-            "modules.delivery.remote_http:create_app", "--factory",
-            "--host", cfg.remote_bind_host,
-            "--port", str(cfg.remote_port),
-            "--ssl-certfile", str(tls_info["server_cert"]),
-            "--ssl-keyfile", str(tls_info["server_key"]),
-            "--no-access-log", "--no-server-header", "--log-level", "warning",
-        ]
-        remote_pid, remote_log = _spawn_daemon("remote-http", remote_cmd, remote_env, cfg)
-        if not wait_http_health(
-            f"https://127.0.0.1:{cfg.remote_port}/remote/v1/sample",
-            timeout=20.0, ca_file=str(tls_info["ca_cert"]), expected_statuses={405, 401, 422},
-        ):
-            raise RuntimeError("remote_http_health_timeout")
-        host_ip = tls_info.get("detected_host_ip") or "127.0.0.1"
-        result["l3_remote_channel"] = {
-            "pid": remote_pid,
-            "listen": f"https://{cfg.remote_bind_host}:{cfg.remote_port}",
-            "suggested_hub_url": f"https://{host_ip}:{cfg.remote_port}",
-            "ca_cert": tls_info["ca_cert"],
-            "san": tls_info["san"],
-            "artifact_root": str(cfg.artifact_dir),
-            "log": str(remote_log),
-        }
+    if l3_remote_channel is not None:
+        result["l3_remote_channel"] = l3_remote_channel
 
     return result
 
@@ -478,6 +500,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="检查 WSL/Linux 环境、Docker、端口与路径前提")
     sub.add_parser("up", help="按档位初始化当前数据库并拉起服务栈")
+    node = sub.add_parser("connect-runner", help="为已安装 Remote Agent 的 L3 目标机启用同机构建")
+    node.add_argument("--project-id", required=True)
+    node.add_argument("--target-id", required=True)
+    node.add_argument("--identity-file", type=Path, required=True, help="目标机管理员的 SSH 私钥文件")
+    node.add_argument("--tools-dir", required=True, help="目标机上已经准备好的 Runner 工具目录")
+    node.add_argument("--session-file", type=Path, help="项目管理会话文件，默认用本实例的演示用户")
     restore = sub.add_parser("restore", help="只读核对原演示数据库、工作盘、服务和端口，默认 demo-full / L2")
     restore.add_argument("--start", action="store_true", help="使用原登记挂载工作盘并启动服务，不初始化数据库")
     restore.add_argument("--foreground", action="store_true", help="启动后保持 WSL 会话，直到 Hub 停止")
@@ -493,14 +521,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_stack_config(
             env_file=args.env_file, profile_override=args.profile, instance_override=args.instance,
+            starting=args.command == "up",
             restore_demo=args.command == "restore" or (
-                args.instance == "demo-full" and args.command in {"status", "doctor", "down"}
+                args.instance == "demo-full" and args.command in {"status", "doctor", "down", "connect-runner"}
             ),
         )
         if args.command == "doctor":
             out = cmd_doctor(cfg)
         elif args.command == "up":
             out = cmd_up(cfg)
+        elif args.command == "connect-runner":
+            from scripts.stack_node import connect_runner
+
+            out = connect_runner(cfg, args)
         elif args.command == "restore":
             from scripts.stack_restore import restore_demo
 
@@ -518,7 +551,9 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(3)
         return 0
     except Exception as exc:
-        if args.command == "restore" and not isinstance(exc, RuntimeError):
+        if args.command == "connect-runner" and not isinstance(exc, RuntimeError):
+            error = getattr(exc, "code", None) or f"目标机接入失败（{type(exc).__name__}），请核对登记与节点状态。"
+        elif args.command == "restore" and not isinstance(exc, RuntimeError):
             error = f"恢复检查失败（{type(exc).__name__}），请核对原实例文件和本机运行环境。"
         else:
             error = str(exc)

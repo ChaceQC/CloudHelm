@@ -4,16 +4,18 @@ from pydantic import field_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p1.projects import CollaborationMode
 from packages.contracts.p1.task_requests import PublicGoal, PublicTitle, TaskBudget
 from packages.contracts.p1.task_results import TaskCommandResult
 
 
 class CreateReferenceTaskRequest(Contract):
-    source_operation_id: Identifier
+    source_operation_id: Identifier | None = None
     expected_project_revision: Revision
     title: PublicTitle
     goal: PublicGoal
-    budget: TaskBudget
+    budget: TaskBudget | None = None
+    collaboration_mode: CollaborationMode | None = None
 
     @field_validator("title", "goal")
     @classmethod

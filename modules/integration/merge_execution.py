@@ -2,6 +2,7 @@
 
 import time
 from contextlib import contextmanager
+from typing import Literal
 
 from sqlalchemy import select
 
@@ -16,13 +17,51 @@ from modules.integration.merge_records import entry_for_attempt, queue_head, rea
 from modules.integration.merge_validity import verified_final
 from modules.operations.backmerge import BackmergeSource, create_backmerge
 from modules.operations.repair_tables import incident_repairs
+from modules.sync.tables import event_log
+from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.candidate_view import retain_candidate_manifest
 from modules.workspaces.git_objects import read_commit_files
+from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.workspace_git import CandidateSnapshot, content_digest
 from packages.contracts.p2.merge_queue import IntegrationAttempt
 
 
 _CLOSE_APPLY_ON = {"merge_inputs_not_current", "input_not_current", "verification_not_applicable", "task_progress_closed"}
+
+
+class _MergeOutcomeUnknown(Contract):
+    entry_id: Identifier
+    attempt_id: Identifier
+    phase: Literal["prepare", "apply"]
+    reason_code: Identifier
+
+
+def _record_unknown(application, original, phase: Literal["prepare", "apply"], command_id: str, reason_code: str) -> None:
+    expected_state = "applying" if phase == "apply" else "preparing"
+    event_type = f"integration.{phase}_unknown"
+    with UnitOfWork(application.engine) as uow:
+        actor = actor_for_command(uow, command_id)
+        lock_task_access(uow, actor, original.task_id, "candidate.submit")
+        entry = read_entry(uow.connection, original.entry_id, for_update=True)
+        if entry.attempt_id != original.attempt_id or entry.state != expected_state:
+            return
+        latest = uow.connection.execute(select(event_log.c.event_type, event_log.c.payload).where(
+            event_log.c.project_id == entry.project_id,
+            event_log.c.aggregate_kind == "integration",
+            event_log.c.aggregate_id == entry.entry_id,
+        ).order_by(event_log.c.created_at.desc(), event_log.c.aggregate_version.desc()).limit(1)).mappings().one_or_none()
+        if (latest is not None and latest["event_type"] == event_type
+                and isinstance(latest["payload"], dict)
+                and latest["payload"].get("attempt_id") == entry.attempt_id):
+            return
+        record_event(
+            uow, entry, None, event_type,
+            _MergeOutcomeUnknown(
+                entry_id=entry.entry_id, attempt_id=entry.attempt_id,
+                phase=phase, reason_code=reason_code,
+            ),
+            command_id,
+        )
 
 
 def _access(uow, attempt_id, phase, *, starting=False, command_id=None):
@@ -40,10 +79,11 @@ def _access(uow, attempt_id, phase, *, starting=False, command_id=None):
             raise TaskBoundaryError("merge_entry_not_head")
         check_entry_task(uow.connection, task, entry)
         if phase == "apply":
-            _, view = verified_final(uow.connection, task, entry, entry.verification_report_id)
+            attempt, view = verified_final(uow.connection, task, entry, entry.verification_report_id)
+            if not view.usable or len(view.report.failed_check_ids) != 0:
+                raise TaskBoundaryError("verification_not_applicable")
             review = read_review(uow.connection, entry.review_id)
-            if (review is None or review.conclusion != "approved" or review.attempt_id != attempt_id
-                    or review.input_set_ref != view.report.evidence.input_set_ref):
+            if review is not None and review.attempt_id == attempt.attempt_id and review.conclusion != "approved":
                 raise TaskBoundaryError("integration_review_required")
         require_ordinary_progress(uow.connection, task["task_id"], expected_version=task["version"],
             expected_control_revision=entry.control_revision,
@@ -85,11 +125,19 @@ def execute_merge(runtime, operation_id):
             if phase == "prepare":
                 if fixed is None:
                     if reconciling:
+                        _record_unknown(
+                            application, entry, "prepare",
+                            reconcile_command_id or entry.command_id, "merge_prepare_unknown",
+                        )
                         return {"entry_id": entry.entry_id, "state": "unknown"}
                     with UnitOfWork(application.control_engine) as uow:
                         _access(uow, attempt_id, phase, starting=True)
                     fixed = store.prepare(source, attempt_id, entry.candidate.candidate_commit)
                 if fixed.state == "pending":
+                    _record_unknown(
+                        application, entry, "prepare",
+                        reconcile_command_id or entry.command_id, "merge_prepare_unknown",
+                    )
                     return {"entry_id": entry.entry_id, "state": "unknown"}
                 snapshot = None
                 if fixed.state == "prepared":
@@ -151,7 +199,7 @@ def _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, 
 def _finish_prepare(application, original, attempt, command_id):
     with UnitOfWork(application.engine) as uow:
         actor = actor_for_command(uow, command_id)
-        lock_task_access(uow, actor, original.task_id, "candidate.submit")
+        task, _ = lock_task_access(uow, actor, original.task_id, "candidate.submit")
         entry = read_entry(uow.connection, original.entry_id, for_update=True)
         if entry.attempt_id != attempt.attempt_id:
             raise TaskBoundaryError("integration_attempt_not_current")
@@ -160,11 +208,20 @@ def _finish_prepare(application, original, attempt, command_id):
         if entry.state == "preparing":
             entry = save_entry(uow.connection, entry,
                 state="awaiting_evidence" if attempt.state == "prepared" else "conflict")
+        if (application.client is not None and not task["is_internal"]
+                and task["state"] == "active" and task["cancel_requested_at"] is None
+                and not task["ordinary_progress_closed"]
+                and entry.state in {"awaiting_evidence", "conflict"}):
+            enqueue_autopilot(
+                uow, application.client, "task.after_merge_prepared",
+                entry.task_id, original.command_id, f"auto-merge-prepared-{attempt.attempt_id}",
+            )
         return {"entry_id": entry.entry_id, "state": entry.state}
 
 
 def _finish_apply(application, original, outcome, command_id, tip, backmerge):
     if outcome == "unknown":
+        _record_unknown(application, original, "apply", command_id, "merge_apply_unknown")
         return {"entry_id": original.entry_id, "state": "unknown"}
     with UnitOfWork(application.engine) as uow:
         actor = actor_for_command(uow, command_id)
@@ -181,6 +238,13 @@ def _finish_apply(application, original, outcome, command_id, tip, backmerge):
                          entry, command_id)
             if backmerge:
                 create_backmerge(uow, actor, authorization, task, entry, backmerge)
+            if (outcome == "merged" and application.client is not None
+                    and not task["is_internal"] and task["state"] == "active"
+                    and task["cancel_requested_at"] is None and not task["ordinary_progress_closed"]):
+                enqueue_autopilot(
+                    uow, application.client, "task.after_merge_applied",
+                    entry.task_id, command_id, f"auto-after-merge-{original.attempt_id}",
+                )
         else:
             suffix = content_digest((original.attempt_id + ":" + tip).encode("utf-8"))[7:]
             entry = save_entry(uow.connection, entry, state="queued", attempt_id="merge-attempt-" + suffix,

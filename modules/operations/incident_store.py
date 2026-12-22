@@ -1,6 +1,7 @@
 """同一事务保存故障、同步事件和独立于客户端的通知队列。"""
 
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -21,7 +22,7 @@ def current_policy(connection, binding_id) -> NotificationPolicyRevision | None:
             command_id=row["command_id"], created_at=row["created_at"], settings=row["settings_json"])
 
 
-def persist_incident(connection, incident: Incident, change: str, *, command_id=None):
+def persist_incident(connection, incident: Incident, change: str, *, command_id=None, client=None):
     now = incident.updated_at
     values = dict(status=incident.status, updated_at=now, value_json=incident.model_dump(mode="json"))
     if change == "opened":
@@ -34,6 +35,17 @@ def persist_incident(connection, incident: Incident, change: str, *, command_id=
         event_type="incident." + change, schema_version="p5-incident-event-r1", payload=incident)
     if change in {"opened", "reopened"}:
         record_diagnosis(connection, incident)
+    if change == "opened" and client is not None:
+        from modules.workflow.autopilot import enqueue_autopilot
+
+        enqueue_autopilot(
+            SimpleNamespace(connection=connection),
+            client,
+            "incident.auto_investigate",
+            incident.incident_id,
+            incident.command_id,
+            f"auto-investigate-{incident.incident_id}",
+        )
     if change not in {"opened", "resolved", "closed"}:
         return
     policy = current_policy(connection, incident.binding_id)

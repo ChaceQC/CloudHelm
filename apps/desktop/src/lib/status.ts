@@ -54,61 +54,96 @@ export const STATUS_META: Record<string, StatusInfo> = {
 
   // Agent Session, Run, Wait, Request
   idle: { label: "空闲", tone: "neutral" },
-  queued: { label: "已排队", tone: "info" },
+  queued: { label: "排队中", tone: "info" },
   interrupted: { label: "已中断", tone: "warn" },
   waiting: { label: "等待中", tone: "warn" },
-  satisfied: { label: "已满足", tone: "success" },
+  satisfied: { label: "已完成", tone: "success" },
   closed: { label: "已关闭", tone: "neutral" },
-  observed: { label: "已观察", tone: "success" },
-  unknown: { label: "unknown · 待核对", tone: "warn" },
+  observed: { label: "已记录", tone: "success" },
+  unknown: { label: "结果待核对", tone: "warn" },
 
   // Human Test & Verification
   preparing: { label: "准备中", tone: "info" },
-  awaiting_human: { label: "待人工进入", tone: "warn" },
+  awaiting_human: { label: "等待测试", tone: "warn" },
   testing: { label: "人工测试中", tone: "info" },
-  expired: { label: "已到期", tone: "neutral" },
+  expired: { label: "已过期", tone: "neutral" },
   passed: { label: "通过", tone: "success" },
   changes_requested: { label: "需修改", tone: "warn" },
   skipped: { label: "已跳过", tone: "neutral" },
   not_run: { label: "未执行", tone: "neutral" },
 
   // Merge Queue & Integration Review
-  awaiting_evidence: { label: "待验证与审查", tone: "warn" },
-  applying: { label: "合入中", tone: "info" },
+  awaiting_evidence: { label: "等待验收", tone: "info" },
+  applying: { label: "正在合入", tone: "info" },
   merged: { label: "已合入", tone: "success" },
   conflict: { label: "合并冲突", tone: "danger" },
   withdrawn: { label: "已撤回", tone: "neutral" },
-  prepared: { label: "已准备集成候选", tone: "info" },
+  prepared: { label: "已生成集成候选", tone: "info" },
   approved: { label: "审查通过", tone: "success" },
 
   // Delivery & Deployment
   approval_pending: { label: "待批准", tone: "warn" },
-  awaiting_remote_agent: { label: "待远端执行", tone: "info" },
-  execution_registered: { label: "执行已登记", tone: "info" },
-  needs_reconciliation: { label: "unknown · 待核对", tone: "warn" },
-  succeeded: { label: "执行成功", tone: "success" },
-  failed_known: { label: "已知失败", tone: "danger" },
-  partially_applied: { label: "服务更新未完成", tone: "warn" },
-  closeout_pending: { label: "收尾待确认", tone: "warn" },
-  closed_retained: { label: "已收尾 · 磁盘保留", tone: "neutral" },
+  awaiting_remote_agent: { label: "等待节点执行", tone: "info" },
+  execution_registered: { label: "正在部署", tone: "info" },
+  needs_reconciliation: { label: "结果待核对", tone: "warn" },
+  succeeded: { label: "部署成功", tone: "success" },
+  failed_known: { label: "执行失败", tone: "danger" },
+  partially_applied: { label: "部分服务未完成", tone: "warn" },
+  closeout_pending: { label: "待确认收尾", tone: "warn" },
+  closed_retained: { label: "已停止（数据保留）", tone: "neutral" },
   awaiting_hub: { label: "待 Hub 确认交还", tone: "warn" },
   awaiting_local: { label: "待目标机确认交还", tone: "info" },
   handed_back: { label: "控制权已交还", tone: "success" },
 
   // Environment / Observation / Services
-  missing: { label: "尚无观察", tone: "neutral" },
-  current: { label: "观察最新", tone: "success" },
-  stale: { label: "观察过期", tone: "warn" },
+  missing: { label: "尚未上报", tone: "neutral" },
+  current: { label: "状态最新", tone: "success" },
+  stale: { label: "上报已过期", tone: "warn" },
   stopped: { label: "已停止", tone: "neutral" },
-  healthy: { label: "服务健康", tone: "success" },
-  degraded: { label: "服务降级", tone: "warn" },
+  healthy: { label: "运行正常", tone: "success" },
+  degraded: { label: "部分降级", tone: "warn" },
   online: { label: "在线", tone: "success" },
-  never_observed: { label: "尚未心跳", tone: "neutral" },
-  inconclusive: { label: "结论未定", tone: "warn" },
+  never_observed: { label: "尚未连上", tone: "neutral" },
+  inconclusive: { label: "结论待定", tone: "warn" },
   effective: { label: "已确认撤销", tone: "success" },
-  effective_late: { label: "已确认 · 超时后完成", tone: "warn" },
-  pending_time_unknown: { label: "待确认 · 时间未知", tone: "warn" },
-  timed_out: { label: "待确认 · 已超时", tone: "danger" },
+  effective_late: { label: "已确认（超时后完成）", tone: "warn" },
+  pending_time_unknown: { label: "待确认", tone: "warn" },
+  timed_out: { label: "待确认（已超时）", tone: "danger" },
+};
+
+export const TASK_STAGE_LABELS: Record<string, string> = {
+  starting: "正在启动",
+  planning: "自动拆分分工",
+  developing: "自动开发中",
+  composing: "自动组合代码",
+  verifying: "构建与验收中",
+  merging: "自动合入中",
+  completing: "自动完成中",
+  preparing_release: "准备发布中",
+  needs_attention: "需要你处理",
+  done: "已完成",
+};
+
+export const TASK_ATTENTION_LABELS: Record<string, string> = {
+  paused: "任务已暂停",
+  cancelling: "正在取消",
+  failed: "执行失败",
+  human_decision: "需求待你拍板",
+  human_handoff: "人工接管中",
+  human_test: "等待人工测试",
+  budget_exhausted: "预算已用尽",
+  rework_limit: "自动返工达上限",
+  merge_conflict: "合并冲突待处理",
+  input_review: "输入待复核",
+  operation_unknown: "操作结果待核对",
+  blocked: "流程已暂停",
+};
+
+export const DELIVERY_KIND_LABELS: Record<"release" | "configuration" | "environment" | "plan", string> = {
+  release: "Release",
+  configuration: "配置修订",
+  environment: "环境",
+  plan: "部署计划",
 };
 
 export function statusInfo(value: string): StatusInfo {
@@ -142,7 +177,7 @@ export const STEP_KIND_LABELS: Record<string, string> = {
 };
 
 export const STOP_MODE_LABELS: Record<string, string> = {
-  cancel_transfer_then_reconcile: "取消传输并核对原操作状态",
+  cancel_transfer_then_reconcile: "停止制品准备并核对原操作状态",
   stop_read_only: "只读检查停止",
   database_transaction_boundary: "等待数据库事务安全结束",
   reconcile_service_transition: "安全结束服务切换并核对实例",
@@ -194,7 +229,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   workspace_operation_pending: { title: "工作区操作还在执行", hint: "请等待原操作返回结果。" },
   workspace_already_materialized: { title: "代码已经准备好，可以读取文件。" },
   agent_workspace_environment_not_ready: { title: "开发环境尚未就绪", hint: "请查看环境启动进度和最近的错误。" },
-  agent_workspace_preparing: { title: "本轮已提交代码准备请求，收到回执后 AI 会自动继续。" },
+  agent_workspace_preparing: { title: "正在准备工作区代码，就绪后会自动开始开发。" },
   verification_passed: { title: "正式验收通过" },
   verification_failed: { title: "正式验收未通过", hint: "请打开报告查看未通过的检查项。" },
   verification_unusable: { title: "当前验收报告不可用", hint: "请核对报告对应的候选版本、输入与运行环境。" },
@@ -239,7 +274,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r22，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r23，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -251,11 +286,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   request_unconfirmed: {
     title: "请求发送后未收到明确响应",
-    hint: "请勿直接重复提交，请在顶部「上次操作结果待确认」处按原请求核对。",
+    hint: "请勿直接重复提交，在顶部黄色提示条按原请求核对结果即可。",
   },
   command_unconfirmed: {
     title: "操作结果尚未确认",
-    hint: "请按原请求核对或重试，以服务端最终结果为准。",
+    hint: "请按原请求核对或重试，以服务端最终状态为准。",
   },
   json_object_required: {
     title: "TaskDeclaration 必须是 JSON 对象（以 { 开头）",
@@ -347,6 +382,12 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   restart_approval_mismatch: { title: "申请已处理或计划摘要不匹配，请按原操作编号核对" },
   restart_not_found: { title: "找不到这次重启记录，请刷新故障详情" },
   target_observation_missing: { title: "尚未收到目标机上报，请检查节点连接" },
+  target_build_not_configured: { title: "尚未接入目标机 Runner，请先在 Hub 运行 connect-runner 并重启 L3 服务" },
+  target_build_destination_invalid: { title: "目标机构建需要把镜像保存在本机，请检查 Runner 配置" },
+  target_build_node_archive_required: { title: "该版本只有 Hub 镜像，请在目标机重新构建后再部署" },
+  target_build_runner_mismatch: { title: "这个版本在另一台 Runner 上构建，请选择当前目标机构建的版本" },
+  target_build_installation_mismatch: { title: "构建节点与部署目标不符，请核对环境绑定" },
+  target_build_project_mismatch: { title: "当前项目尚未绑定这台构建节点，请核对 Hub 的目标机配置" },
   target_observation_stale: { title: "目标机上报已过期，请等待节点重新上报再核对" },
   target_state_unknown: { title: "目标机尚未核清当前状态，请查看环境和节点记录" },
   repair_environment_busy: { title: "目标机仍在维护或有未完成的操作，请等待核对结果" },
@@ -660,12 +701,35 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请核对当前 Task 输入修订，必要时撤回后基于新输入重新入队。",
   },
   integration_human_review_required: {
-    title: "当前状态不支持提交人工审查或需要人类身份",
-    hint: "仅 `awaiting_evidence` 状态且具备 `review.submit` 的人类主体可提交审查。",
+    title: "当前状态不支持提交审查，或需要有权限的用户账号操作",
+    hint: "仅在等待验收阶段且具备代码审查权限的用户账号可以提交审查意见。",
   },
   integration_review_required: {
-    title: "缺少绑定当前尝试与报告的通过审查",
-    hint: "请先提交 `approved` 集成审查，且报告与尝试 ID 必须完全一致。",
+    title: "已有审查意见要求修改，暂不能合入",
+    hint: "请先查看审查意见并完成修改后再合入。",
+  },
+  auto_continue_limit_reached: {
+    title: "已达到自动续跑轮次上限",
+    hint: "可在任务明细中手动继续，或在「项目自动化设置」里调高续跑上限。",
+  },
+  auto_rework_limit_reached: {
+    title: "自动返工已达到次数上限",
+    hint: "请查看最近的验收失败项或冲突文件，决定补充指导或人工接管修改。",
+  },
+  deployment_configuration_required: {
+    title: "新版本有新增必填参数或密钥槽位，无法自动沿用旧配置",
+    hint: "请按页面提示补全缺失的配置项后重新生成部署计划。",
+  },
+  deployment_configuration_invalid: {
+    title: "提交的运行参数或密钥引用不符合版本要求",
+    hint: "请检查参数取值范围和目标节点可用的密钥引用后重试。",
+  },
+  duplicate_deployment_binding_ids: {
+    title: "默认部署环境列表中包含重复项",
+  },
+  source_import_not_found: {
+    title: "项目还没有可用的已登记源码",
+    hint: "请先在「新建需求」的高级选项或「项目自动化设置」中导入源码仓库。",
   },
   merge_entry_not_reconcilable: {
     title: "当前条目不处于可核对的准备或合入中状态",
@@ -683,8 +747,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请核对内存、CPU、磁盘字节数和 PIDs 均大于 0 且不超过目标容量。",
   },
   replan_required: {
-    title: "环境起始状态与最新观察不一致，需要重新计划",
-    hint: "请刷新目标环境观察，基于最新 `environment_revision` 与状态摘要生成计划。",
+    title: "目标环境状态已变化，需要重新生成部署计划",
+    hint: "请点击「部署其他版本」或刷新环境后重新生成计划。",
   },
   first_installation_not_empty: {
     title: "首次部署要求目标环境为空基线",

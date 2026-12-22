@@ -2,6 +2,238 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-22 桌面自动交付第四批、目标机构建与 Hub 校时
+
+在 WSL Ubuntu 24.04 的独立空库实例 `demo-full-b4`、Windows Tauri 原生窗口和 Debian 目标机上完成受托联验。模型为 `deepseek-flash`。首版从 Hub 传了三份归档，升级版改为只传源码，镜像在目标机上构建、验收和加载。原 `demo-full` 实例未重建。
+
+**本轮改动**
+
+- `scripts/cloudhelm_stack.py`、`stack_runtime_io.py`、`stack_node.py`、`stack_node_services.py`、`p4_build_node.py` 和 `stack_restore.py` 接入独立构建节点。沿用 SSH 隧道，单独登记构建池、控制器及非 root Runner。Remote Agent 只读挂载构建归档，重启时按原操作核对执行器。恢复时按原派发记录识别归档位置。
+- `modules/execution/l3_http.py` 让两个通道共用 HTTPS 端口，分别认证并按请求类型记录正文长度。`modules/delivery` 和 `services/hub-worker/engineering_remote_build.py` 在受理、派发、预检和批准时核对项目、构建去向、Runner 和目标安装。缺少目标机配置时拒绝新构建。已有派发继续使用原执行器和去向。
+- `packages/contracts/p1`、`modules/delivery/remote_application.py`、`target_facts.py`、`modules/operations/sampling.py` 和 `services/remote-agent` 同步绑定响应、环境上报、探测和部署时间。节点每轮按 Hub 数据库 UTC 和本机单调时钟校准。接收时若仍超前不超过 2 秒，Hub 保留原文和摘要，按首次接收时间核对时效。原部署许可窗口不变。
+- `apps/desktop/src` 在首页、环境卡片和部署步骤展示镜像来源，区分归档大小与网络传输。快照和待办的 `captured_at` 用于校准桌面相对时间及批准期限。同步更新[演示流程](docs/development/demo-workflow.md)、[独立 Runner](docs/development/p1-independent-runner.md)、[远端说明](docs/development/p1-remote-agent.md)、Hub 与 Desktop 手册、检查入口和项目计划。
+
+**实机结果**
+
+1. 首版 `552094af` 通过 50 项正式检查和 8 项 L3 预检，环境 `notes-demo` 上线至 r1。此时只装了 Remote Agent，Hub 发出 249,078,272 字节镜像归档。原生窗口打开应用，新增「升级前的便签」并核对正文。
+2. 复用目标机已有依赖和缓存，执行 `scripts.cloudhelm_stack --profile L3 connect-runner`，完成工作盘预热、资源登记和同机只读挂载。Runner 一次性安装资料为 1,706,882 字节。重复修改首版标题行的试验遇到 Git 冲突，自动返工中工具调用失败，已在桌面取消并核实状态为 `cancelled`，未触发构建或上线。
+3. 将列表上方文案改为「随手记录」的提交 `4abbd6af` 在目标机完成构建、正式验收和发布验证。节点时钟一度比 Hub 快约 2.5 秒，导致上报过期，自动建计划跳过了当时离线的节点。此 Release 未单独部署。更新 Hub 和 Remote Agent 校时协议时另传了 305,942 字节的 Agent 源码，核对执行器后恢复轮询。
+4. 在原生窗口提交修改 `frontend/index.html` 窗口标题的需求并关窗。后台合入 `cca060f1`，通过 50 项正式检查和发布验证，沿用原配置自动生成计划。重新打开桌面，待办显示 8/8 项通过，差异为一行，环境卡片和「部署其他版本」均选中最新版本。核对 Runner、目标安装及三份只读归档后，受托在首页批准。
+5. 两次节点构建各领取 144,184 字节源码与清单。L3 通道日志合计 288,368 字节，镜像上传和下载均为 0 次、0 字节。升级版三份归档合计 249,077,760 字节，全部保留在节点。统计不包括一次性安装、控制消息、网络协议和公开依赖。
+6. 升级途中节点时间仍偶尔略快，Hub 在接收端校正后按原操作继续。记录到一次 22.556 毫秒的修正。五个步骤各签发一次许可并全部成功，健康窗口 32.62741 秒、13 次采样。环境升至 r2，三个服务运行，原生 WebView2 显示窗口标题「我的便签」、列表小标题「随手记录」及原便签正文。重启 L3 后仍读取相同登记，节点继续上报，无在途部署。
+
+**定向验证**
+
+- 第四批前段在 WSL 运行 `scripts.p1.check_database`、`scripts.p6_autopilot_check` 和 `scripts.p6_autopilot_resume_check`。空库、角色和回滚、自动推进、暂停恢复和两种接管交还场景通过。模型流增加 gzip 解码检查。离线脚本中的模拟构建和验收与上述实机结果分开记录。
+- WSL 运行 `.venv/bin/python -X utf8 -B -m scripts.p6_autopilot_release_check` 通过。本机 HTTPS 和三份合成 OCI 归档的预检通过。`scripts.p1.check_public_contracts` 核对 Hub、Remote、Runner 三份 OpenAPI 一致。`scripts.p4_permits` 通过，含超前 1 秒的校正、重复上报时间不变、过旧 61 秒和超前 10 秒的拒绝，以及许可失效、撤权、断线核对和恢复审批。另做了缺失 Runner、错误项目、Hub 归档和目标不匹配的定向检查。
+- Windows 在 `apps/desktop` 运行 `npm.cmd run build` 和 `cargo.exe build --manifest-path src-tauri/Cargo.toml --locked --offline --features custom-protocol` 通过。通过 Playwright 连接原生 Edge WebView2 完成实际操作。
+- 提交前核对四批改动的 189 个文件，全部可以按 UTF-8 读取，WSL 用 `compile()` 检查其中 125 个 Python 文件通过。`git diff --cached --check` 通过，新增行的常见凭据格式检查无匹配。未将本地配置、临时脚本、运行目录或构建产物加入提交。
+
+**进行中、阻塞与下一步**　演示升级无阻塞。当前一套 L3 实例登记一个项目和一个构建节点。目标机工具需预先准备，首次接入需用管理员 SSH 和反向隧道，Runner 凭据有效期 90 天。重新启动整台目标机、长期容量测试、独立人工验收及生产发布未执行。另需跟进同一行连续修改时的冲突返工。后续阶段按项目计划执行。
+
+## 2026-12-22 桌面端全自动流程缺陷修复第三批（3.1～3.5）
+
+按[修复计划](docs/implementation/desktop-automation-fix-plan.md)调整历史演练脚本和使用说明。生产 Worker 仍默认自动推进，没有新增命令行参数或环境变量。
+
+- **3.1、3.2**　`scripts/p4_completed_task.py` 通过 `selected_verification()` 查询已选报告，只在报告不同或尚未选择时提交。演练自行处理发布，完成任务时不再排入新的发布作业，避免在备份后多出一条无法随完成报告补记的工作流。
+- **3.2**　`services/hub-worker/runtime.py` 的内部启动函数增加 `enable_autopilot`。`scripts/p4_release.py` 和 `scripts/p4_build_resume.py` 启动的演练 Worker 都关闭四组自动处理器，已入队的自动作业仍能结束。每次创建 Release 都核对模型请求、正式验收和运行验证两份证据、数据库版本及三个服务加载的镜像。第三个任务在备份前保持 `active`。
+- **3.3、3.4**　`scripts/p4_switch_check.py` 在正常停机前等待排队和执行中的工作流结束，保留强杀分支。`scripts/p5_repair_inputs.py` 要求普通修复先创建 `draft`，再手动启动并等待初始工作流完成。一键修复仍由 P6 脚本单独验证。
+- **3.5**　[演示手册](docs/development/demo-workflow.md)和 [Desktop 手册](docs/development/p1-desktop.md)改为接入节点、绑定环境并等到上报后再提交需求。已生成 Release 后才绑定的环境可用「部署其他版本」手动建计划并预检。直连 HTTPS 可以部署，桌面端打开便签还需要安装时保存的 SSH 隧道配置。同步更新[项目计划](PROJECT_PLAN.md)。
+
+**定向验证**
+
+- WSL Ubuntu 24.04 以 root 运行 `P4_INTERRUPT_BUILD=1 .venv/bin/python -X utf8 -B -u -m scripts.p4_release_host --integrate`。临时项目 `p4-3aa85e746c51` 首版构建写盘后强杀 Worker，同一构建工作流恢复成功，未重复构建。三版分别通过 50、53、51 项正式检查，每版运行验证各有 12 次健康采样，三份 Release 均通过证据核对。构建盘回收 9 GiB。
+- 备份后完成第三个任务 `b0a4e1149bb44a328f62af9ec206f2ff`。隔离还原准确识别出 `active` 到 `completed` 的差异，按原命令和原事件补记成功。重启还原库 Worker 后，三份完成报告、任务事件和工作流均未变化。
+- 从还原库在本机部署三版。第二版模拟迁移响应丢失、前端创建失败和补建后进程中断，重新登记执行器后恢复成功。第三版显示“我的便签”，保留原数据，新增后共 5 条。另在迁移期间撤销审批，1.534 秒后确认进程退出，2.126 秒后 Hub 收到停止记录。重新审批后只恢复应用服务和健康检查，保留原迁移。整场演练退出码为 0。
+- WSL 运行 `.venv/bin/python -X utf8 -B -m scripts.p4_switch_check` 通过。强杀后阻止切换，同版恢复后只有一次工作项就绪事件，正常停机检查通过，旧版排队工作流被拒绝启动。
+- WSL 运行临时脚本 `PYTHONPATH=. .venv/bin/python -X utf8 -B -u .thesis-work/batch3_repair_check.py` 通过。使用隔离 PostgreSQL、DBOS 和托管 Git，复用 P6 的模拟构建、四阶段结果及节点上报，调用 P5 普通修复接口和预算演练。重复申请只创建一个草稿，手动启动后为 `active`，预算申请、批准和到期检查通过。维护分支从 A 修复到 C，主线保留 B，回合并草稿基于 B。三个未完成任务分别调用两次 `accept_items()`，每个任务只有一次报告选择事件，第二次调用不改变任务版本。临时脚本已移除。
+- 补做 [P5 跨机复验](docs/acceptance/p5/repair.md#2026-12-22-第三批修复复验)。节点已加载同名 AppArmor 配置，`scripts/p4_node_release.py` 改为按演练编号生成专用配置名，并同步替换规则中的 `peer` 引用，结束时仅卸载本轮配置。同步更新 [Runner 手册](docs/development/p1-independent-runner.md#p4-演练的节点工具)。WSL 用临时 Git 索引打包当前源码，保留原暂存区。
+- WSL 运行 `.venv/bin/python -X utf8 -B -m scripts.p4_node_tools` 和 `P5_REPAIRS=1 .venv/bin/python -X utf8 -B -u -m scripts.p4_release_host` 均退出 0。独立 Debian 13 节点的 A、B、C 分别通过 52、51、52 项正式检查。后端只重启一次。普通修复从 A 创建草稿，手动启动后合入维护分支并只上线 C，主线保留 B，回合并仍为草稿。两次搜索成功相隔 65.425 秒，两条故障均受托关闭。节点 10 项预留全部释放，WSL 回收 9 GiB，临时目录、服务、端口和挂载均已清理。
+- 7 个 Python 文件通过 WSL 的 UTF-8 读取和 `compile()` 语法检查。核对两份桌面手册中的命令、参数、权限、界面名称及 18 个本地链接（含 5 个章节锚点）。`git diff --check` 通过。
+
+**进行中、阻塞与下一步**　第三批五项修复及跨机复验已完成，无正在运行的演练，无已知阻塞。人工操作由代理受托执行。第四批后端补充验证、Windows Tauri 原生首次交付与二次升级实测未执行，下一步按第四批计划推进。
+
+## 2026-12-22 桌面端全自动流程缺陷修复第二批（2.1～2.8）
+
+按[修复计划](docs/implementation/desktop-automation-fix-plan.md)核对工作区已有实现，补齐第二批八项修复并完成定向验证。
+
+- **2.1、2.2**　待办和故障页只在排查中允许快捷重启，进入观察期后说明禁用原因。自动修复在两个阶段均可发起，接口和两处按钮统一要求 `incident.respond`、`incident.request`、`task.command`、`project.manage` 和 `fact.archive`。
+- **2.3、2.4**　人工测试打回时，在保存结论的事务中登记问题并安排返工。单开发沿用原会话，多 Agent 按被打回的组合找到来源工作项，清除旧候选选择，按依赖重新提交。保留历史合入，返工进度、未解决的问题和返工超限优先于待人工测试。当前控制版本和输入版本下，较新的成功作业、Run、合并或验收进展会清除旧错误。
+- **2.5、2.6**　准备部署计划时用预检规则判断能否复用资源，保留合法的重任务槽和预览槽。点击「查看环境」会滚动到对应绑定并高亮约 2.5 秒，离开页面后清除跳转目标。
+- **2.7、2.8**　待办和环境卡片展示脱敏后的目标、各开发项最近一次成功提交候选时的摘要和涉及路径。路径来自工作区操作、人工交还或分工范围。点击「查看代码差异」优先打开组合工作区，无查询权限时说明原因。环境卡片列出失败、部分应用、待首装清理、正在停止或已停止的计划与步骤，优先显示当前操作，成功升级后不再显示旧告警。
+
+**自动验证**
+
+- WSL `Ubuntu-24.04` 下运行 `uv run --locked --offline --no-sync python -B -m scripts.p6_autopilot_operations_check`。首次运行发现演练只注册了开发和合入处理器，修复任务完成后尚未进入发布完成阶段。为修复任务注册发布处理器，等待发布准备结束后重跑通过。观察期禁用重启，开发者和部署审批人均在待办看到修复不可用，直接请求均返回 403。项目负责人发起成功，重复提交返回同一任务，自动验收、合入和发布准备完成。
+- 同环境运行 `uv run --locked --offline --no-sync python -B -m scripts.p6_autopilot_release_check` 通过。核对了单开发审批摘要和路径、保留两个为 0 的槽位、内存少 1 MiB 时恢复节点容量及对应预检结果。
+- 另用临时脚本 `PYTHONPATH=. .venv/bin/python -B .thesis-work/second_batch_check.py` 和 `PYTHONPATH=. .venv/bin/python -B .thesis-work/second_batch_l3.py` 做专项检查。初次运行分别遇到测试预览记录标识冲突和等待计划超时，区分预览记录并修正临时归档清理权限后重跑通过。使用隔离 PostgreSQL、DBOS、托管 Git 和离线模型，模拟预览就绪、镜像构建与验收执行。单开发和多 Agent 打回各唤醒原会话，四项反馈齐全，重复提交只安排一次返工，旧合入记录保留。上限为 0 时显示 `rework_limit`。通过数据库事务内的失败记录验证，后续成功作业和三类业务进展均会清除旧报错。
+- 专项部署检查使用本机真实 HTTPS 通道、`ArtifactStore` 和三份合成 OCI 归档，沿用原 `inspect_delivery()`。首次计划、保留较小槽位和硬配额回退的计划均通过 L3 预检。两条开发摘要及涉及路径与组合工作区 `agent-diff` 返回的实际文件一致。
+- WSL 运行 `scripts.p1.check_public_contracts --export` 比对 Hub 定义，再运行 `scripts.p1.check_public_contracts`，Hub、Remote、Runner 均一致。13 个相关 Python 文件通过 UTF-8 语法检查。Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 并比对重新生成的内容，一致。Desktop 执行 `npm.cmd run build` 通过，共 140 个模块。
+- Windows 使用 `playwright-cli --browser=msedge` 和模拟 Hub 响应检查实际 React 页面。验证五个环境中定位目标、高亮自动清除、两处审批卡片展开路径和跳转差异、观察期按钮、缺少权限时禁用、失败及未知步骤、部分应用、处理入口请求正确的计划、新操作与成功升级后隐藏旧失败。最终运行无控制台错误。临时检查脚本未入库。已核对工作区及 `git diff --check`。
+
+**涉及文件**　后端涉及 `modules/operations/repair.py`、`modules/sync/inbox_queries.py`、`modules/integration/{human_tests,autopilot_completion,autopilot_rework,rework_sources}.py`、`modules/collaboration/{rework,task_stage}.py`、`modules/agent_runtime/context.py` 和 `modules/delivery/deployment_prepare.py`。协议与客户端涉及 `packages/contracts/p1/{inbox.py,hub-openapi.json}`、Desktop 生成类型、导航、任务页、待办、运维和环境卡片及样式。同步了上述两份 P6 演练脚本、[Desktop 手册](docs/development/p1-desktop.md)和[项目计划](PROJECT_PLAN.md)。
+
+**进行中、阻塞与下一步**　第二批无未完成项或已知阻塞。未运行无关全量回归，未执行第三批历史演练适配和第四批 Windows Tauri 原生首次交付、二次升级实测。下一步按计划进入第三批。
+
+## 2026-12-22 桌面端全自动流程缺陷修复第一批（1.1～1.6）
+
+- **已完成（1.1：给 Hub Worker 补齐 L3 自动预检配置）**　按[桌面端全自动流程缺陷修复与收尾执行步骤](docs/implementation/desktop-automation-fix-plan.md)修改 `scripts/cloudhelm_stack.py` 的 `_start_hub()`：L3 模式下将 `CLOUDHELM_REMOTE_CA_FILE`、`CLOUDHELM_REMOTE_ARTIFACT_ROOT`、`CLOUDHELM_REMOTE_PORT` 写入 `common_runtime_env` 同步透传给 `hub-worker` 与 `hub-api`，并将 `remote-http` 通道启动与就绪等待提前到 `hub-worker` 之前，避免 Worker 启动初期消费历史 `release.prepare_deployments` 时因端口尚未监听而误报预检失败；同步核对 `scripts/p4_desktop.py`、`scripts/p5_desktop.py` 与 `scripts/stack_restore.py` 无额外遗漏。
+- **已完成（1.2：任务暂停恢复后重新安排自动推进）**　在 `modules/workflow/autopilot.py` 新增 `task.resume_progress` 动作；在 `modules/collaboration/application.py` 的 `TaskApplication._execute()` 中 `persist_result()` 之后、同一数据库事务提交之前，为成功恢复的非内部任务入队 `task.resume_progress`；在 `modules/agent_runtime/autopilot_handlers.py` 实现并注册 `handle_resume_progress()`（并在 `modules/integration/autopilot_handlers.py` 抽取组合冲突、合并冲突与正式验收结果复用处理），按实时数据库状态续接初始启动（含 `pending` 与 `ready` 初始项）、协调器分工、多 Agent 就绪工作项（修正 `_ready_dev_targets()` 不再在 `require_depends_on=False` 时跳过已有 `idle` 会话的工作项，并按续跑上限控制）、候选组合与合并队列后续阶段，同时避免与已有活跃 Run 或未关闭等待项重复调度。
+- **已完成（1.3：工作区人工交还确认后自动继续并解除与暂停状态的互锁）**　将 `modules/workspaces/handoff_input.py` 中 `confirm_handoff_input()` 的任务状态校验放宽为 `{"draft", "active", "paused"}`（`paused` 状态下仅确认输入有效而不擅自切换为 `active`）；为 `WorkspaceHandoffApplication`、`services/hub-api/runtime.py` 与 `services/hub-worker/engineering_runtime.py` 透传 `client`，在 `active` 非内部任务保存确认结果并写事件后的同一事务中入队 `task.resume_progress`；同步在 `apps/desktop/src/components/WorkspaceControlDrawer.tsx` 放开 `paused` 状态下的「确认交还输入」按钮，并在 `apps/desktop/src/components/InboxActionCard.tsx` 与 `apps/desktop/src/components/TaskAutoSummary.tsx` 当 `paused` 且 `input_status !== "valid"` 时禁用恢复按钮并给出操作指引。
+- **已完成（1.4 & 1.5：修正最新 Release 排序与按环境修订匹配线上部署计划）**　在 `modules/sync/snapshot.py` 的 `delivery_objects()` 中，将 `releases` 与 `deployment_plans` 改为按 `created_at.desc(), <主键>.desc()` 返回，为 `release` 生成从 1 起递增的展示序号，并关联 `environment_revisions` 为 `plan` 填充执行修订号 `revision`（未登记执行时为 `0`）；在 `apps/desktop/src/types.ts`、`DeployHubPanel.tsx` 与 `components/CreatePlanModal.tsx` 改用服务端按创建时间倒序返回的 `GET /api/projects/{project_id}/releases` 作为最新 Release 来源和默认选中项，展示源提交短号与关联任务短 ID，去掉无意义的 `r0` 标记；在 `apps/desktop/src/components/EnvironmentDeployCard.tsx` 按 `status === "succeeded" && revision === currentEnvRevision` 精确匹配当前线上部署计划，切换计划时清空旧状态并在渲染 `<DeployedApp>` 前校验 `execution_revision === environment_revision`。
+- **已完成（1.6：修正合入结果不明和发布步骤跳过时的阶段展示）**　在 `modules/integration/merge_execution.py` 遇到 `prepare`/`apply` 结果为 `unknown` 时，维持原有 `preparing`/`applying` 状态不变并在事务中向 `event_log` 写入 `integration.prepare_unknown` / `integration.apply_unknown` 事件；在 `modules/collaboration/task_stage.py` 识别当前尝试的未确认事件并返回 `needs_attention`（`kind="operation_unknown"`, `code="merge_operation_unknown"`），同时调整 `_completed_stage()` 顺序（先检查是否已存在任务对应 `releases` 记录，无 Release 时对非正常跳过的 `task.after_completed`/`task.after_release_check` 作业返回 `needs_attention`）；在 `apps/desktop/src/components/TaskAutoSummary.tsx` 按任务实际是否已生成 Release 展示“已完成发布打包”或仅展示“研发任务已完成”。
+- **自动验证**
+  - WSL `Ubuntu-24.04` 运行第一批专项定向验证脚本（隔离 PostgreSQL + 真实最小权限角色 + 真实 DBOS 全队列 + 真实 `serve_https` 与真实 `ArtifactStore` 归档，未替换 `inspect_delivery()`；`2026-12-22T01:10:48Z`～`2026-12-22T01:12:59Z`，2m36s）全部 10 项通过：覆盖 L3 进程启动顺序与 Worker 环境变量、真实 HTTPS+3 份真实 OCI 归档 L3 预检通过与 `/inbox.pending_approvals.readiness_ready=true`、创建后暂停再恢复自动完成、首轮结束后暂停再恢复无重复活跃 Run、运行中接管交还确认自动续推完成、暂停叠加交还先确认输入（保持 `paused` 不提前入队）再恢复完成、字典序更小但更新的 Release 排在 `/releases` 与 `/snapshot` 第 0 位、多版成功部署按 `environment_revision=2` 唯一匹配新计划、合入 `unknown` 记事件并进入 `needs_attention` 且真实 Git 核对后告警清除、发布步骤因 `permission_denied` 跳过且无 Release 时进入 `needs_attention`（正常跳过与已有 Release 时返回 `done`）。
+  - WSL 运行 `py_compile`、`scripts.p1.check_public_contracts`（三份 OpenAPI 快照一致）、`scripts.p1.check_sync` 与 `git diff --check` 均通过。
+  - Windows 本机运行 `npm run build`（`apps/desktop`，`tsc --noEmit && vite build`，139 模块）零错误、零警告通过。
+- **未执行范围**　未开始第二批（2.1～2.8）、第三批（3.1～3.5）修改与第四批 Windows Tauri 原生窗口实机演练；此外运行既有 `scripts.p6_autopilot_check` 时场景 1、2、3a 通过，场景 3b 第 704 行因测试脚本本身在创建任务后未对 `cancel` 做 `resource_revision_conflict` 重试出现竞态报错，与本批改动无关。
+- **涉及文件**　`scripts/cloudhelm_stack.py`、`modules/workflow/autopilot.py`、`modules/collaboration/{application,task_stage}.py`、`modules/agent_runtime/autopilot_handlers.py`、`modules/integration/{autopilot_handlers,merge_execution}.py`、`modules/workspaces/{handoff_input,handoffs}.py`、`modules/sync/snapshot.py`、`services/hub-api/runtime.py`、`services/hub-worker/engineering_runtime.py`、`apps/desktop/src/{types.ts,DeployHubPanel.tsx}`、`apps/desktop/src/components/{WorkspaceControlDrawer,InboxActionCard,CreatePlanModal,EnvironmentDeployCard,TaskAutoSummary}.tsx`、`PROJECT_PROGRESS.md`。
+- **进行中、风险与下一步**　第一批 6 项修复已全部完成并通过定向自动验证，无阻塞项；下一步按修复计划推进第二批（2.1～2.8）。
+
+## 2026-12-22 全自动流程改造阶段四（4.1～4.3）：后端全自动端到端验证、旧脚本适配与文档重写
+
+- **已完成（4.1：后端全自动端到端验证脚本与基础回归）**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)新增 `scripts/p6_autopilot_check.py`，在单隔离 PostgreSQL + 真实最小权限角色 + 真实 DBOS 全队列 + 真实托管 Git 仓库 + 离线预设模型流 + 轻量构建/验收/发布验证与节点观察桩环境中，完整验证全部 4 个核心端到端场景：
+  1. **单 Agent 全自动**：仅发 1 次 `POST /api/projects/{project_id}/reference-tasks`（免选源码与预算），零手动干预自动走完开发、入合并队列、三方集成、正式验收、无审查表直合、接受工作项并生成唯一完成报告进入 `completed`、静默内部发布验证（`is_internal = true`，在 `/snapshot` 隐藏）、生成不可变 `Release`、自动推导兼容配置并生成带 L3 绿灯预检的待批准 `DeploymentPlan`（暴露于 `/inbox.pending_approvals`，且绝不未经人工批准自动部署）。
+  2. **多 Agent 协作与自动返工**：发 1 次 `collaboration_mode = "multi"` 需求，自动协调拆出前后端并行开工、自动组合入队，注入第 1 次正式验收失败后自动撤回失效条目并唤醒后端开发返工（`auto_rework_count = 1`），第 2 次通过后自动合入目标分支、接受全部 3 项必需工作项完成任务，并自动打包新 `Release` 与待批准升级计划。
+  3. **边界与刹车验证**：验证暂停（`paused`）与取消（`cancellation` + `control_revision` 推进）即时刹停排队中的自动步骤；验证需求歧义（`human_decision`）、预算耗尽（`budget_exhausted`）与连续返工超限（`max_auto_rework_attempts = 1` → `rework_limit`）均自动停下并汇总至 `/inbox.task_attentions`；核对全程绝无未经人工审批的远端部署或服务重启。
+  4. **故障自动调查与一键处置**：模拟机外 HTTP 503 触发故障后自动产出预设诊断并自动拉起运维 Agent 完成只读调查产出 `request_restart` 建议（汇总至 `/inbox.incident_actions`，且未自动批准重启）；调用一键重启接口 `restarts/quick-approve` 自动认领、确认通知、批准并经 Remote Agent 轮询签发有效许可；触发第 2 条故障后调用一键修复接口 `repair/quick-start` 自动建维护分支并直启，由后台全自动跑完修复任务至 `completed` 且主分支保持隔离。
+- **已完成（4.3：适配旧演练脚本与重写使用说明）**
+  - 更新 `scripts/p4_release_project.py`、`scripts/p4_switch_check.py` 与 `scripts/p4_sessions_fixture.py`，改为通过 `ReferenceTaskApplication(..., dbos_client=...)` 同事务直启任务，移除旧的“先建草稿再手动启动”两步调用。
+  - 更新 `scripts/p4_release.py`、`scripts/p4_completed_task.py`、`scripts/p4_integrated.py` 与 `scripts/p5_repair_inputs.py`，移除合入前强制手填人工审查表（`ReviewMergeRequest`）步骤、兼容后台自动合入/自动接受工作项/自动完成与自动产出的 `Release`、校验内部发布验证草稿 `is_internal = true`，并简化部署批准调用省略手填 `expires_at`、兼容 `repair/quick-start` 直接启动后的活跃任务。
+  - 用自然直白的简体中文重写 `docs/development/p1-desktop.md` 与 `docs/development/demo-workflow.md`，同步更新 `apps/desktop/README.md`、`docs/development/checks.md` 与 `PROJECT_PLAN.md`（修订 155）：协议版本统一更新为 `p1-hub-api-r23`，删除已淘汰的草稿启动、手动组合/销毁开发环境/入队/审查表/零预算草稿验证/手填内部修订号等旧步骤，补充「待办总览 + 4 主页 + 折叠设置与排障」和 `scripts.p6_autopilot_check` 验证入口说明。
+- **自动验证**
+  - WSL `Ubuntu-24.04` 运行 `uv run --locked --offline --no-sync python -B -m scripts.p6_autopilot_check`（`2026-12-21T22:31:06Z`～`2026-12-21T22:33:22Z`，2m39s）全部 4 个核心场景通过。
+  - WSL 运行基础回归全部通过：`uv lock --check --offline`（49 包）、`scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（Hub `p1-hub-api-r23` 160 路径 / 180 操作 / 377 模型，Remote 15 路径，Runner 13 路径均一致）、`scripts.p1.check_workspace_git`（22 项）、`scripts.p1.check_artifact_content`、`scripts.p1.check_database`（92 张业务表，API/Worker 各 11 项最小权限拒绝）、`scripts.p1.check_sync`（快照、分发回滚、并发去重、游标重置、权限复验与短窗口 SSE），以及全部新增/改动脚本的 `py_compile` 语法检查。
+  - Windows 本机运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`（139 模块，2.17s，零错误零警告）、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（9/9 项单测通过）、全仓库 1115 个跟踪文件 UTF-8 编码校验及 `git diff --check` 均通过。
+- **未执行范围**　按本次任务明确要求避免耗时较长的测试，未执行 4.2 的“真实空库 Hub + Worker + Windows Tauri 原生窗口手工走查与真实 Docker 三镜像构建/独立目标机部署实机演练”，也未重跑耗时的 Tauri 调试/安装程序全量编译（`cargo build --features custom-protocol`）；以上实机人工验收留待后续按需安排。
+- **涉及文件**　`scripts/{p6_autopilot_check,p4_release_project,p4_release,p4_completed_task,p4_integrated,p4_switch_check,p4_sessions_fixture,p5_repair_inputs}.py`、`docs/development/{p1-desktop,demo-workflow,checks}.md`、`apps/desktop/README.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`。
+- **进行中、风险与下一步**　全自动流程改造计划（阶段一～四）的代码实现、后端端到端自动验证、桌面端构建与单测、旧脚本适配及文档更新已全部收口，无代码阻塞项；后续可按需提交当前 `dev` 改动，并在有空闲时间时按 [demo-workflow.md](docs/development/demo-workflow.md) 补做一次 Windows 原生桌面端实机走查。
+
+## 2026-12-22 全自动流程改造阶段三（3.1～3.4）：桌面端待办中心与 4 主页重写
+
+- **已完成（3.1：两层侧边导航、待办聚合同步与契约生成修复）**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 3.1：
+  - 修复 `apps/desktop/scripts/generate-agent-contract.mjs` 在导出名与 OpenAPI 模型名相同时产生自引用别名 `export type ProjectInbox = ProjectInbox` 的问题，重新生成 `apps/desktop/src/agent-contract.generated.ts`，并在 `apps/desktop/src/types.ts` 补齐 `ProjectInbox` 子项、`PrepareDeploymentResult`、`ProjectAutomationSettingsView` 与 `Deployment.latest_readiness` 类型。
+  - 重排侧边导航（`apps/desktop/src/components/Sidebar.tsx`、`apps/desktop/src/lib/navigation.ts`、`apps/desktop/src/App.tsx`、`apps/desktop/src/components/CommandPalette.tsx`）：将原来的 11 个平级菜单收拢为 4 个日常主页（「待办总览」「研发任务」「发布与环境」「运维与故障」，连接后默认进入「待办总览」）与底部默认折叠的「设置与排障」区（项目自动化设置、模型配置、成员权限、GitHub Actions、合并队列与底层对象、操作核对、业务事件、连接与会话）。
+  - 在 `apps/desktop/src/useHub.ts` 接入 `GET /api/projects/{project_id}/inbox`，刷新快照、收到 SSE 增量事件以及连接保活周期时自动更新待办与流水线进度，清理 `ReceiptCenter.tsx` 与 `EnvironmentProbes.tsx` 中的“请点刷新查看结果”提示。
+- **已完成（3.2：首页「待办总览」）**　新增 `apps/desktop/src/InboxPanel.tsx`、`apps/desktop/src/components/PipelineStrip.tsx`、`apps/desktop/src/components/InboxActionCard.tsx`、`apps/desktop/src/components/InboxDeliveryCards.tsx` 与 `apps/desktop/src/components/MissingConfigForm.tsx`：
+  - 顶部提供醒目的「新建需求」按钮与正在自动推进的任务进度条（展示 5 步流水线与实时说明，点击直达对应任务）。
+  - 下方按优先级汇总线上故障处置（直接支持一键「批准重启后端」「发起自动修复」）、待批准部署（直接展示改动摘要、服务列表、数据库迁移判断、L3 自动预检结果与「批准部署」）、缺配置环境（仅展示新增必填参数与密钥槽位输入框，提交后直接生成计划）、需人工测试与卡住/暂停的任务卡片；无待办时显示清爽空状态。
+- **已完成（3.3：极简「新建需求」与「研发任务」自动进度视图）**　重写 `apps/desktop/src/CreateTaskModal.tsx`、`apps/desktop/src/TaskPanel.tsx`，新增 `apps/desktop/src/components/TaskAutoSummary.tsx`，同步更新 `apps/desktop/src/components/ListPanes.tsx`、`apps/desktop/src/components/ReleasePreparation.tsx` 与 `apps/desktop/src/components/MergeTaskProgress.tsx`：
+  - 「新建需求」弹窗主界面收拢为需求标题、目标说明和协作方式（单开发自动 / 多 Agent 自动协作）3 项，源码选择、预算修改与 JSON 声明折叠进「高级选项」，提交按钮改为「提交并开始开发」，未指定源码与预算时直接沿用项目默认配置并立即启动；若新项目尚未导入源码，给出快捷导入提示。
+  - 「研发任务」主视图改为顶部 5 步横向进度条（启动 → 开发 → 验收 → 合入完成 → 准备发布），主体区优先展示停机提示条、需求目标、实时执行流/最新进展摘要、代码改动 Diff 预览、正式验收结论、费用进度与完成报告；将逐轮会话、工作区接管、全部报告、资源与底层排障收拢到底部可展开的「执行明细与人工干预」抽屉中，移除主路径上的旧手动按钮与“新建零预算草稿”暴露。
+- **已完成（3.4：「发布与环境」「运维与故障」「项目自动化设置」、文案通顺化与前端分包）**　新增 `apps/desktop/src/DeployHubPanel.tsx`、`apps/desktop/src/components/EnvironmentDeployCard.tsx`、`apps/desktop/src/ProjectSettingsPanel.tsx` 与 `apps/desktop/src/components/IncidentDetailsSubsections.tsx`，重构 `apps/desktop/src/components/PlanApproval.tsx`、`apps/desktop/src/components/CreatePlanModal.tsx`、`apps/desktop/src/components/CreateDeliveryModal.tsx`、`apps/desktop/src/components/ProjectIncidents.tsx`、`apps/desktop/src/EventsPanel.tsx` 与 `apps/desktop/src/lib/status.ts`，并配置 `apps/desktop/vite.config.ts`：
+  - 「发布与环境」以环境卡片为核心，集中展示节点在线状态、线上运行版本、最新 Release、健康探测和一键「打开已部署应用」；存在待批准计划时直接在卡片内展开变更对比和 L3 自动预检结果，选择快捷有效期（默认自动取 30 分钟内安全窗口，不暴露 ISO UTC 字符串）即可一键批准；「部署其他版本」改走 `prepare-deployment`，隐藏 `expected_environment_revision`、`expected_state_digest`、`config_revision_id` 等内部字段，缺配置时仅补填新增项；提供「接入新节点」与「绑定新环境」快捷入口。
+  - 「运维与故障」独立为主页，第一屏直接呈现故障影响、预设诊断与运维 Agent 自动调查结论，并提供「批准重启后端」（`restarts/quick-approve`）与「发起自动修复」（`repair/quick-start`）两个主操作按钮，将原有 6 个子页签折叠进下方「排查详情与历史记录」。
+  - 新增「项目自动化设置」页，支持读写项目默认协作方式、默认预算与币种、自动续跑上限、自动返工上限、故障自动调查预算、默认部署环境列表及项目默认源码。
+  - 通顺改写 `lib/status.ts` 状态标签与错误说明，补充 `TASK_STAGE_LABELS`、`TASK_ATTENTION_LABELS` 与新阶段错误码；通过 `React.lazy` 与 `vite.config.ts` `manualChunks` 拆分前端代码包，消除主包超过 500 kB 的构建警告。
+- **自动验证**
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 通过。
+  - Windows 运行 `npm.cmd --prefix apps/desktop run build`（`tsc --noEmit && vite build`，139 模块，1.72s）零错误、零警告通过；最大分包 `feature-delivery` 为 `187.61 kB`（gzip `55.36 kB`），主入口包 `116.75 kB`（gzip `35.59 kB`），已无 >500 kB 警告。
+  - Windows 运行 `git diff --check` 通过。
+- **未执行范围**　按本次任务要求未运行耗时较长的 Tauri 全量 Rust 构建（`cargo build --features custom-protocol`，本步未改动 `apps/desktop/src-tauri/` 源码）、原生桌面端实机交互联调或 WSL 端到端全自动演练（留待阶段四）。
+- **涉及文件**　`apps/desktop/vite.config.ts`、`apps/desktop/scripts/generate-agent-contract.mjs`、`apps/desktop/src/{agent-contract.generated.ts,types.ts,useHub.ts,App.tsx,InboxPanel.tsx,CreateTaskModal.tsx,TaskPanel.tsx,DeployHubPanel.tsx,ProjectSettingsPanel.tsx,EventsPanel.tsx,ConnectionPanel.tsx}`、`apps/desktop/src/lib/{navigation.ts,status.ts}`、`apps/desktop/src/components/{Icons,Sidebar,CommandPalette,ListPanes,PipelineStrip,InboxActionCard,InboxDeliveryCards,MissingConfigForm,TaskAutoSummary,EnvironmentDeployCard,PlanApproval,CreatePlanModal,CreateDeliveryModal,ProjectIncidents,IncidentDetailsSubsections,ReleasePreparation,MergeTaskProgress,ReceiptCenter,EnvironmentProbes}.tsx`、`apps/desktop/src/styles/{shell,panels}.css`。
+- **进行中、风险与下一步**　阶段三（3.1～3.4）已全部完成且无剩余阻塞；下一步按改造计划进入阶段四（端到端全自动验证、Windows 原生桌面端实测、旧演练脚本适配与手册更新）。
+
+## 2026-12-22 全自动流程改造阶段二（2.1～2.3）：自动打包 Release、部署准备与「待我处理」聚合接口
+
+- **已完成（2.1：隐藏内部发布验证任务与自动打包 Release）**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 2.1：
+  - `modules/integration/product_checks.py` 中的 `_resource_draft` 创建的发布验证资源草稿统一标记 `is_internal = true`，在 `modules/sync/snapshot.py` 的用户任务列表查询中自动隐藏；同步在 `modules/identity/authorization.py` 增加仅针对当前用户会话所建 `release-draft-*` 内部资源任务的受限作用域核对。
+  - `modules/collaboration/application.py` 在 `CompleteTaskRequest` 将非内部且已有已合入记录的任务标为 `completed` 的同一事务内入队 `task.after_completed`；`modules/integration/check_execution.py` 在 `release_check` 落库 `succeeded` 的同一事务内入队 `task.after_release_check`（绑定项目级原命令 `command_id + "-project"`）。
+  - 新增 `modules/delivery/autopilot_handlers.py` 并在 `services/hub-worker/runtime.py` 注册：`task.after_completed` 自动核对已合入的正式验收报告并启动 `release_check`；`task.after_release_check` 拿到核对好的构建、变体摘要、验收证据和运行配置自动调用 `create_release` 产出不可变 `Release`。同步在 `modules/collaboration/task_stage.py` 补齐任务完成后的发布准备阶段（`preparing_release`）及异常提示。
+- **已完成（2.2：兼容配置推导、自动生成部署计划与简化批准）**　按改造计划完成 2.2：
+  - 新增 `packages/contracts/p1/deployment_prepare.py` 与 `modules/delivery/deployment_prepare.py`，并在 `services/hub-api/routes_delivery.py` 开放 `POST /api/projects/{project_id}/environments/{binding_id}/prepare-deployment`：自动读取环境最新节点观察、上一版配置修订（首次部署时复用 Release 验证参数默认值与节点可用密钥引用）并比对新 Release 的 `parameter_contract` 与 `secret_reference_contract`；兼容时复用或新建配置修订、设置默认执行截止时间 `+4 小时`、生成或复用 `approval_pending` 计划并立刻执行且持久化只读 L3 预检结果（`deployment.readiness_checked`，同步在 `DeploymentView.latest_readiness` 暴露）；缺少新增必填参数或密钥槽位时不猜测，直接返回 `outcome = "config_needed"` 及精确的 `missing_parameters` / `missing_secret_slots` 供补充后重试。
+  - `modules/delivery/deployment_application.py` 在新建 `Release` 成功的同一事务内入队 `release.prepare_deployments`；Worker 处理该步骤时遍历项目默认部署环境（未指定时覆盖项目下全部已绑定环境），对节点在线且空闲的环境自动准备待批准计划并保存 L3 预检结果。同步在 `database/permissions.py` 为 `cloudhelm_worker` 补齐 `environment_bindings.config_revision` 的最小更新权限。
+  - 简化 `POST /api/projects/{project_id}/deployment-plans/{plan_id}/approvals`：`ApproveDeploymentPlanRequest.expires_at` 改为可选，未传时由 `modules/delivery/deployment_control.py` 自动计算为 `min(plan.start_before, now + 30 分钟, 当前审批人会话到期前 1 分钟)`。
+- **已完成（2.3：「待我处理」聚合查询接口与契约同步）**　按改造计划完成 2.3：
+  - 新增 `packages/contracts/p1/inbox.py`、`modules/sync/inbox_queries.py`，并在 `modules/sync/application.py` 与 `services/hub-api/routes_sync.py` 新增 `GET /api/projects/{project_id}/inbox`：在单个 `REPEATABLE READ` 只读事务内汇总 `running_pipelines`、`pending_approvals`（含改动摘要、服务列表、数据库迁移判断与最新预检结论）、`config_needed`、`incident_actions`、`task_attentions`、`human_tests` 与待办总数 `action_required_count`。
+  - 同步更新 `packages/contracts/p1/hub-openapi.json`（`p1-hub-api-r23`，160 路径 / 180 操作 / 377 模型）、`apps/desktop/src-tauri/src/security.rs` 路由白名单及单测，以及 `apps/desktop/scripts/generate-agent-contract.mjs` 与 `apps/desktop/src/agent-contract.generated.ts`（新增 `ProjectInbox` 类型导出）。
+- **自动验证**
+  - WSL Ubuntu 24.04 运行新增定向脚本 `scripts.p6_autopilot_release_check`（单隔离 PostgreSQL + 真实最小权限角色 + 真实 DBOS 队列 + 轻量构建/发布验证与节点观察桩，无 Docker 构建与远端 SSH）通过：验证内部发布验证草稿标为 `is_internal = true` 且不出现在 `/snapshot`、单次提需求后零手工干预自动走到 `Release` 与在线环境的 `DeploymentPlan` + `latest_readiness.ready = true`（自动跳过离线环境）、不传 `expires_at` 一键批准部署且有效期受安全上界约束、不兼容升级准确返回 `config_needed` 缺失参数与缺失密钥槽位并进入 `/inbox.config_needed`、仅补填缺失项后生成计划并转入 `/inbox.pending_approvals`，以及 `/inbox` 聚合暂停任务与线上故障并拦截外部用户（HTTP 403）。
+  - WSL 运行 `scripts.p1.check_database`（92 张业务表，API/Worker 各 11 项最小权限拒绝）、`scripts.p1.check_sync`、`scripts.p1.check_public_contracts`（三份 OpenAPI 均一致）及全部改动 Python 文件 `py_compile` 均通过。
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`、`cargo test --locked --offline`（9 项 Rust 路由与桥接单测）及 `git diff --check` 均通过。
+- **未执行范围**　按本次任务要求未运行耗时较长的真实 Docker 三镜像构建、真实四阶段容器验收、独立目标机 Remote Agent 实机部署、Desktop 前端全量构建或原生桌面端实测，也尚未开始阶段三（3.1～3.4）的桌面端页面重写。
+- **涉及文件**　`database/permissions.py`、`modules/identity/authorization.py`、`modules/collaboration/{application,task_stage}.py`、`modules/integration/{product_checks,check_execution}.py`、`modules/delivery/{autopilot_handlers,deployment_prepare,deployment_control,deployment_queries,deployment_application}.py`、`modules/sync/{inbox_queries,application}.py`、`packages/contracts/p1/{delivery_requests,delivery_records,deployment_prepare,inbox,hub-openapi.json}`、`services/hub-api/{routes_delivery,routes_sync,runtime}.py`、`services/hub-worker/runtime.py`、`apps/desktop/src-tauri/src/security.rs`、`apps/desktop/scripts/generate-agent-contract.mjs`、`apps/desktop/src/agent-contract.generated.ts`、`scripts/p6_autopilot_release_check.py`。
+- **进行中、风险与下一步**　阶段二（2.1～2.3）已全部完成且无剩余阻塞；下一步按改造计划进入阶段三（3.1～3.4，重写桌面端导航、首页待办总览、研发任务、发布与环境及运维故障主视图）。
+
+## 2026-12-21 全自动流程改造 1.4 与 1.5：自动合入完成、故障自动只读调查与一键处置接口
+
+- **已完成（1.4：验收全过自动合入与自动完成任务）**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 1.4：
+  - 移除合入前的强制人工审查限制：更新 `modules/integration/merge_queue.py`、`modules/integration/merge_execution.py` 和 `modules/integration/merge_validity.py`，只要队首集成提交对应的正式验收报告有效且失败数为 `0`（`view.usable` 且 `len(failed_check_ids) == 0`），即可直接合入并在后续完成与发布流程中通过校验；若有人主动提交了 `changes_requested` 审查意见，仍继续阻止合入。
+  - 接通正式验收通过自动合入与合入后自动完成：新增 `modules/integration/autopilot_completion.py` 并在 `modules/integration/autopilot_handlers.py` 接线：
+    - `task.after_final_check` 在正式验收全项通过后自动调用 `MergeQueueApplication.advance(action="merge", verification_report_id=...)` 合入目标分支。
+    - `_finish_apply` 确认 `outcome == "merged"` 后在同一事务内入队 `task.after_merge_applied`，依次自动选中验收报告、逐项接受本次合入覆盖的全部必需工作项，并在不要求人工测试且无未结束写操作时调用 `complete_task` 生成唯一只读完成报告，把任务标为 `completed`。
+    - 若任务策略明确要求人工测试，合入并接受工作项后自动停住等待测试人员提交结论；在 `HumanTestApplication.conclude` 提交 `passed`/`skipped` 及 `services/hub-worker/engineering_previews.py` 确认隔离预览停止释放资源后，同事务入队 `task.after_human_test` 自动完成任务。
+  - 完善 `modules/collaboration/task_stage.py`：补齐 `human_test_gate_unresolved` / `human_test_not_current`、`writes_unsettled` 和 `rework_unresolved` 的阶段与停机提示，避免合入后被阻塞时仍一直显示“正在完成”。
+- **已完成（1.5：故障自动只读调查与一键处置接口）**　按改造计划完成 1.5：
+  - 故障建单自动只读调查：在 `modules/operations/incident_store.py`、`incidents.py`、`sampling.py`、`drift.py`、`workflows.py`、`modules/delivery/target_facts.py`、`remote_application.py` 与 `remote_http.py` 透传只做事务内入队的 `DBOSClient`，新故障写 `opened` 落库并保存预设诊断后，在同一事务内入队 `incident.auto_investigate`。新增 `modules/operations/autopilot_handlers.py` 并在 `services/hub-worker/runtime.py` 注册，自动核对故障关联的线上版本、项目 `incident_investigation_budget_amount > 0` 和可用默认模型后拉起运维 Agent 做一轮只读调查。同步补齐 `database/permissions.py` 中 `cloudhelm_worker` 所需最小权限、`modules/operations/investigation.py` 的运行角色核对，以及 `modules/identity/authorization.py` 仅针对当前故障命令绑定的专属调查任务的受限作用域核对。
+  - 一键批准重启后端（`POST /api/projects/{project_id}/incidents/{incident_id}/restarts/quick-approve`）：在 `modules/operations/application.py` 新增事务内辅助 `ensure_claimed_and_acknowledged_in_uow`，在 `modules/operations/restart.py` 和 `services/hub-api/routes_restart.py` 实现单事务自动补齐故障认领、确认已送达的未确认通知、创建并批准后端重启请求（统一校验人工会话、`incident.respond` 和 `deployment.approve`），并在 `modules/operations/restart_remote.py` 的许可签发复核中同步校验 `incident.respond` 与 `deployment.approve`。
+  - 一键发起线上修复（`POST /api/projects/{project_id}/incidents/{incident_id}/repair/quick-start`）：在 `modules/operations/repair.py`、`repair_source.py` 和 `services/hub-api/routes_repair.py` 实现单次请求自动补齐故障认领与通知确认、核对线上运行版本与构建提交、使用项目默认预算与协作方式创建修复任务、建立维护分支并在同一事务内直接启动任务交给阶段一自动流水线。
+  - 同步更新 `packages/contracts/p1/{restart,repair,hub-openapi.json}`（Hub `p1-hub-api-r23`，158 路径 / 178 操作 / 366 模型）与 `apps/desktop/src-tauri/src/security.rs` 路由白名单及单测。
+- **自动验证**
+  - WSL Ubuntu 24.04 运行新增定向脚本 `scripts.p6_autopilot_completion_check`（单隔离 PostgreSQL + 真实最小权限角色 + 真实 Git 目标分支更新 + 真实 DBOS 队列 + 轻量构建/验收桩，无 Docker 构建）全部通过，覆盖 5 项场景：单开发零人工干预全自动合入并生成唯一完成报告（`review_id=null`）、多工作项自动协调组合合入并接受全部 3 个必需工作项完成、显式人工测试门禁合入后准确停住并在测试人员提交 `skipped` 后自动完成、显式 `changes_requested` 审查仍拒绝合入（`integration_review_required`），以及存在未结束写操作意图时准确拒绝自动完成（`writes_unsettled`）。
+  - WSL 运行新增定向脚本 `scripts.p6_autopilot_operations_check`（同上轻量隔离环境，无 Docker 构建）全部通过，覆盖 4 项场景：机外 HTTP 503 自动建单并自动拉起运维 Agent 完成只读调查产出 `request_restart` 建议、项目自动调查预算设为 `0` 时准确跳过（`incident_auto_investigation_disabled`）、一键批准重启后端拦截无 `deployment.approve` 的开发者（403）并由 `deployment_approver` 一次完成认领/确认通知/批准且通过 Remote Agent 许可签发复核，以及一键发起线上修复自动认领/确认通知/建维护分支并由阶段一自动流水线跑完修复任务至 `completed`。
+  - WSL 运行 `scripts.p1.check_database`（92 张业务表，API/Worker 各 11 项最小权限拒绝）、`scripts.p1.check_public_contracts`（三份 OpenAPI 均一致）与全部改动 Python 文件 `py_compile` 均通过。
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`、`cargo test --locked --offline`（9 项 Rust 路由与桥接单测）及 `git diff --check` 均通过。
+- **未执行范围**　按本次任务要求未运行耗时较长的真实 Docker 三镜像构建、真实四阶段容器验收、独立节点部署演练、Tauri 客户端打包或原生桌面端实测，也尚未开始阶段二（2.1～2.3）的发布准备自动化与 `/inbox` 聚合接口。
+- **涉及文件**　`database/permissions.py`、`modules/identity/authorization.py`、`modules/collaboration/task_stage.py`、`modules/integration/{merge_validity,merge_queue,merge_execution,autopilot_completion,autopilot_handlers,human_tests,human_test_wiring}.py`、`modules/operations/{incident_store,incidents,sampling,drift,investigation,workflows,application,restart,restart_remote,repair,repair_source,autopilot_handlers}.py`、`modules/delivery/{target_facts,remote_application,remote_http}.py`、`packages/contracts/p1/{restart,repair,hub-openapi.json}`、`services/hub-api/{runtime,routes_restart,routes_repair}.py`、`services/hub-worker/{runtime,engineering_previews}.py`、`apps/desktop/src-tauri/src/security.rs`、`scripts/{p6_autopilot_completion_check,p6_autopilot_operations_check}.py`。
+- **进行中、风险与下一步**　阶段一（1.1～1.5）已全部完成且无剩余阻塞；下一步按改造计划进入阶段二 2.1（隐藏内部发布验证任务并自动打包不可变 Release）。
+
+## 2026-12-21 全自动流程改造 1.3：自动组合、自动清开发环境、自动入队、自动构建验收与自动返工
+
+- **已完成**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 1.3：
+  - 接入 4 处同事务自动推进触发点：
+    - `modules/integration/composition_runtime.py`：`execute_composition` 在落库 `ready` 或 `blocked` 组合结果的同一事务中入队 `task.after_composition`。
+    - `modules/integration/merge_queue.py` 与 `modules/integration/merge_execution.py`：`MergeQueueApplication` 接入 `DBOSClient`，`_finish_prepare` 在落库 `awaiting_evidence` 或 `conflict` 的同一事务中入队 `task.after_merge_prepared`。
+    - `modules/workspaces/development_application.py` 与 `modules/workspaces/development_receipts.py`：新增 `notify_disposed` 回调，在开发环境确认 `disposed` 落库的同一事务中入队 `task.after_dev_env_disposed`。
+    - `modules/integration/product_checks.py` 与 `modules/integration/check_execution.py`：`start_check` 支持 Worker 端传入同发起人的项目级授权身份 `project_actor`；`_report_result` 将 `unknown` / `not_run` 验收报告准确标为 `unknown`；`execute_check` 在 `final_check` 落库终态的同一事务中入队 `task.after_final_check`。
+  - 新增 `modules/integration/autopilot_rework.py` 与 `modules/integration/autopilot_handlers.py`，并在 `services/hub-worker/runtime.py`、`services/hub-worker/engineering_runtime.py` 与 `modules/agent_runtime/autopilot_handlers.py` 完成接线：
+    - 候选交齐后自动流转：单开发交出有效候选后自动入合并队列；多工作项模式在 `integration` 依赖全齐后自动发起组合，组合 `ready` 后自动入合并队列；若上游返工更新了候选导致下游已提交项依赖过时，自动刷新依赖并唤醒下游核对重提。
+    - 队首清理空闲开发环境与启动正式验收：队首进入 `awaiting_evidence` 后检查任务关联的未销毁开发环境；无人工接管且无未完成操作时自动发起 `dispose`，确认销毁后再自动调用 `start_check(..., FinalCheckRequest)`；若存在人工接管或 `unknown` 开发操作则立即停住。
+    - 冲突与验收失败自动返工：组合冲突（`candidate_file_conflict` / `candidate_path_not_allowed`）、合并队列 `conflict`、`final_check` 有失败用例或构建失败（`final_build_failed`）时，在项目 `max_auto_rework_attempts` 上限内自动撤回失效队列条目、定位责任开发工作项并携带结构化冲突路径或失败检查项唤醒对应开发 Session；达到返工上限时撤回失效队列条目并停住；遇到任何 `unknown` 结果时保持现场不撤回、不返工并停住通知用户。
+  - 完善 `modules/collaboration/task_stage.py`：排除正常流水线依赖/组合等待状态不被误判为阻塞，补充 `auto_rework_limit_reached`（`rework_limit`）、开发环境或验收 `unknown`（`operation_unknown`）和权限不匹配等停机提示，避免正在自动返工或排队处理时被旧失败记录误覆盖。
+- **自动验证**
+  - WSL Ubuntu 24.04 运行新增定向脚本 `scripts.p6_autopilot_integration_check`（单隔离 PostgreSQL + 真实最小权限角色 + 真实 Git 组合/三方合并/冲突 + 真实 DBOS 队列 + 轻量构建/验收桩）全部通过，覆盖 7 项场景：单开发自动入队并在清理空闲开发环境后完成正式验收（走完 5 条真实 DBOS 队列）、人工接管期间保护开发环境不销毁、多工作项自动组合并在首次验收失败后精准返工修复通过、多工作项组合冲突自动唤醒越界开发修复、真实 Git 三方合并冲突自动撤回并带冲突路径返工修复、连续失败达到 `max_auto_rework_attempts` 上限后撤回条目并准确停住（`rework_limit`），以及验收结果 `unknown` 保持现场不撤回不返工（`operation_unknown`）。
+  - WSL 运行 `scripts.p1.check_public_contracts`（三份 OpenAPI 均一致，Hub `p1-hub-api-r23`）和全部改动 Python 文件 `py_compile` 语法检查通过。
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 与 `git diff --check` 均通过。
+- **未执行范围**　本步聚焦 1.3 集成编排与返工链路，未接入 1.4 的验收全过自动合入与自动完成任务，也未在本次定向检查中执行耗时较长的真实 Docker 三镜像构建、真实四阶段容器验收或桌面端窗口实测。
+- **涉及文件**　`modules/integration/{autopilot_rework,autopilot_handlers,composition_runtime,merge_queue,merge_execution,product_checks,check_execution}.py`、`modules/workspaces/{development_application,development_receipts}.py`、`modules/agent_runtime/autopilot_handlers.py`、`modules/workflow/autopilot.py`、`modules/collaboration/task_stage.py`、`services/hub-worker/{engineering_runtime,runtime}.py`、`scripts/p6_autopilot_integration_check.py`。
+- **进行中、风险与下一步**　1.3 无剩余阻塞，下一步按改造计划进入 1.4（移除合入前强制人工审查限制、验收全过自动合入与自动完成任务）。
+
+## 2026-12-21 全自动流程改造 1.2：建任务直启、自动分工开工与跨轮自动续跑
+
+- **已完成**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 1.2：
+  - 改造 `POST /api/projects/{project_id}/reference-tasks` 与 `ReferenceTaskApplication`：`source_operation_id`、`budget`、`collaboration_mode` 均改为可选，未传时在同一数据库事务中自动取项目最新有效源码、默认预算和默认协作方式；注册输入、创建任务、绑定初始输入后直接调用 `start_task_in_uow` 启动，任务建完即进入 `active` 并入队初始工作流（保留同键幂等重放）。
+  - 改造 `advance_initial`：初始工作项更新为 `ready` 时（排除内部资源任务与故障调查任务），在同一事务中入队 `task.start_initial`。
+  - 新增 `modules/agent_runtime/autopilot_handlers.py` 并在 Hub Worker 注册 `task.start_initial` 与 `task.after_agent_run` 处理器：
+    - `task.start_initial`：`single` 模式自动用项目默认模型配置创建开发 Session 并启动首轮 Run，`multi` 模式自动启动协调 Agent；同步为 `cloudhelm_worker` 补齐 `workspaces` 插入权限，并在 `TaskAgentApplication` 支持按 `worker` 角色核对数据库就绪状态。
+    - `task.after_agent_run`（由 `AgentRuntimeApplication._finish()` 与候选冻结完成 `finish_candidate` 在各自数据库事务末尾触发）：
+      - 协调 Agent 返回 `agent_plan_ready` 时，自动调用 `set_work_plan` 校验并保存分工，紧接着一次性启动全部无前置依赖阻塞的开发工作项；返回 `agent_human_decision_required` 时停止自动推进，在 `TaskView.attention` 中完整展示协调选项（上限 512 字符）。
+      - 开发 Agent 遇到 `agent_continue_required`、`turn_limit_reached` 或 `agent_run_deadline_exceeded` 时，在未取消、无预算不足、无连续无进展且未超过项目 `max_auto_continue_rounds` 上限时，自动排队下一轮开发 Run。
+      - 上游开发项交出有效候选并解除下游依赖等待时，自动唤醒已变为 `ready` 的下游开发工作项开工。
+  - 完善 `modules/collaboration/task_stage.py`：补齐 `model_budget_exhausted` 等预算停止码识别，并结合最新有效 `autopilot_jobs` 终态准确生成续跑超限、预算不足、未配默认模型、分工校验未通过和权限变更的 `needs_attention` 提示；同步更新 `packages/contracts/p1/hub-openapi.json`。
+- **自动验证**
+  - WSL Ubuntu 24.04 运行 `scripts.p1.check_database`（92 表，API/Worker 各 11 项最小权限拒绝）、`scripts.p1.check_public_contracts`（三份 OpenAPI 一致，Hub `p1-hub-api-r23`）和 `scripts.p6_autopilot_foundation_check` 全部通过。
+  - WSL 运行新增定向脚本 `scripts.p6_autopilot_dev_check`（单隔离 PostgreSQL + 真实 DBOS 队列 + 离线预设模型流）全部通过，覆盖 9 项场景：免选源码/预算直接启动与幂等重放、单人直跑跨轮续跑至交出有效候选、双人有依赖分工并由上游候选自动解锁下游交付双候选、双人无依赖分工一次性并发开工交付双候选，以及需求歧义、连续无进展、预算耗尽、连续续跑超上限、手动暂停与取消的即时刹停。
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 与 `git diff --check` 均通过。
+- **未执行范围**　本步聚焦 1.2 自动开发与刹停链路，未接入 1.3～1.5 的自动组合、自动清理开发环境、自动入合并队列、自动验收/返工与合入完成，也未执行真实外网模型调用或桌面端窗口实测。
+- **涉及文件**　`database/permissions.py`、`packages/contracts/p1/{reference_requests.py,hub-openapi.json}`、`modules/projects/source_commands.py`、`modules/collaboration/{lifecycle_commands,reference_inputs,step_commands,application,task_stage}.py`、`modules/agent_runtime/{task_entry,application,autopilot_handlers}.py`、`modules/workspaces/application.py`、`services/hub-api/{runtime,routes_engineering}.py`、`services/hub-worker/{runtime,engineering_runtime}.py`、`scripts/{p6_autopilot_foundation_check,p6_autopilot_dev_check}.py`。
+- **进行中、风险与下一步**　1.2 无剩余阻塞，下一步按改造计划进入 1.3（自动组合、自动清理开发环境、自动入合并队列、自动构建验收与自动返工）。
+
+## 2026-12-21 全自动流程改造 1.1：项目默认配置与自动推进底座
+
+- **已完成**　按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)完成 1.1：
+  - 在 `projects` 表补齐 7 项默认自动化配置字段（默认预算 `10`、币种 `USD`、默认协作方式 `single`、自动续跑上限 `8`、自动返工上限 `3`、故障自动调查预算 `2`、默认部署环境列表 `[]`），在 `ProjectView` 中暴露 `automation`，并新增读写接口 `GET/POST /api/projects/{project_id}/automation-settings`（含版本号冲突、环境绑定归属和 `project.manage` 权限校验）。
+  - 在 `tasks` 表增加 `is_internal` 与 `collaboration_mode` 字段，`SyncSnapshot` 默认过滤 `is_internal = true` 的内部资源任务；新增 `modules/collaboration/task_stage.py`，在 `TaskView` 中补齐用户可读的当前阶段 `stage` 与等待/卡住提示 `attention`。
+  - 新增 `cloudhelm.autopilot_jobs` 表与 `modules/workflow/autopilot.py`，提供事务内幂等入队函数 `enqueue_autopilot(uow, client, action, subject_id, source_command_id, dedupe_key)` 与统一入口检查（核对任务状态、暂停/取消标志、人工接管状态、原触发者当前权限、权限版本和输入有效性，不满足时静默跳过），并在 Hub Worker 注册独立 `autopilot` 队列的 `workflow.autopilot.v1` 工作流。
+  - 同步更新 `database/migrations/hub_baseline.sql`（92 张业务表）、`database/permissions.py`、工作流应用版本 `cloudhelm-hub/0.11.0`、Hub 接口协议 `p1-hub-api-r23`、Hub OpenAPI 快照（156 路径 / 176 操作 / 364 模型）以及 Desktop Rust 路由白名单和前端类型。
+- **自动验证**
+  - WSL Ubuntu 24.04（Python 3.12.13、PostgreSQL 16.13、Docker 29.1.3）运行 `uv lock --check --offline`、`scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（三份 OpenAPI 均匹配）、`scripts.p1.check_workspace_git`（22 项）、`scripts.p1.check_artifact_content`、`scripts.p1.check_database`（92 表，API/Worker 各 11 项最小权限拒绝）、`scripts.p1.check_sync` 全部通过。
+  - WSL 运行定向脚本 `scripts.p6_autopilot_foundation_check` 通过：核对项目自动化配置读写与权限/冲突拒绝、内部任务快照过滤、任务 `stage`/`attention` 推导、`workflow_inventory` 启动预检兼容、真实 DBOS 队列执行且同 `dedupe_key` 严格只执行一次、同键异参冲突拒绝，以及暂停、人工接管、取消、角色撤销（权限版本变化）、账号禁用、输入失效 6 种刹停路径均静默跳过。
+  - Windows 运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`、`cargo test --locked --offline`（9 项）与 `cargo build --locked --offline --features custom-protocol` 全部通过。
+- **未执行范围**　本步仅完成 1.1 底座与接口契约，未接入 1.2～1.5 具体业务自动触发器，也未执行桌面端原生窗口联调或端到端模型实测。
+- **涉及文件**　`database/migrations/hub_baseline.sql`、`database/permissions.py`、`modules/projects/{tables,commands,queries}.py`、`modules/collaboration/{tables,lifecycle_commands,queries,task_stage}.py`、`modules/sync/snapshot.py`、`modules/workflow/{tables,version,preflight,autopilot}.py`、`packages/contracts/p1/{projects,identity_contracts,identity_requests,identity_results,task_requests,task_results,commands,hub-openapi.json}`、`services/hub-api/{contracts,routes_projects}.py`、`services/hub-worker/runtime.py`、`apps/desktop/`、`docs/development/p1-hub.md`、`scripts/p6_autopilot_foundation_check.py`。
+- **进行中、风险与下一步**　1.1 无剩余阻塞，下一步按改造计划进入 1.2（创建任务直接启动、自动分工开工与跨轮自动续跑）。
+
 ## 2026-12-21 P5-13～15 外部集成、独立 Runner 交接、原生窗口联验与阶段总结
 
 - **已完成**　软件升至 `0.34.0`，Hub 接口 `p1-hub-api-r22`，Remote 接口与 DBOS 应用均为 `0.10.0`，沿用 `0001_hub_baseline`（91 张表）从空库安装。接通 GHCR 节点按摘要拉取与双模式容器核对、GitHub Actions 关联/触发/恢复盘点及 Desktop 面板、双机独立 Runner 断线核对与跨机重建工作区、P5 原生窗口联验及阶段报告。同步更新[支持矩阵](docs/acceptance/support-matrix.md)、[P5 执行计划](docs/implementation/p5-operations-plan.md)和[项目计划第 154 版](PROJECT_PLAN.md#p5-持续运维)。

@@ -95,11 +95,13 @@ def _within_idle_grace(session, at):
 
 
 class HumanTestApplication:
-    def __init__(self, engine, control_engine, *, prepare, readiness, stop, can_renew, create_repair, preview_blocker):
+    def __init__(self, engine, control_engine, *, prepare, readiness, stop, can_renew, create_repair, preview_blocker,
+                 client=None):
         self.engine, self.control_engine = engine, control_engine
         self.prepare, self.readiness, self.stop = prepare, readiness, stop
         self.can_renew, self.create_repair = can_renew, create_repair
         self.preview_blocker = preview_blocker
+        self.client = client
 
     def start(self, actor, task_id, request, *, idempotency_key):
         if actor.principal.kind != "human":
@@ -272,7 +274,18 @@ class HumanTestApplication:
                 update_task(context)
             self.stop(uow, session)
             record_session(uow.connection, session, "human_test.concluded", command.command_id)
-            return _save_command(uow, command, auth, session)
+            saved = _save_command(uow, command, auth, session)
+            if self.client is not None and context.task["state"] != "completed":
+                from modules.integration.autopilot_completion import enqueue_after_human_test_in_uow
+
+                prefix = ("auto-human-test-rework" if request.conclusion == "changes_requested"
+                          else "auto-after-human-test")
+                enqueue_after_human_test_in_uow(
+                    uow, self.client, context.task,
+                    session_command_id=session.command_id,
+                    dedupe_key=f"{prefix}-{session.session_id}-{command.command_id}",
+                )
+            return saved
 
     def control(self, actor, session_id, request, action, *, idempotency_key):
         if action not in {"activity", "renew", "give_up", "cancel"}:

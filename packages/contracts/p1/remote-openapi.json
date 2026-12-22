@@ -3994,6 +3994,11 @@
       },
       "RemoteBindings": {
         "properties": {
+          "hub_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Hub Time"
+          },
           "bindings": {
             "items": {
               "$ref": "#/components/schemas/EnvironmentBinding"
@@ -4015,6 +4020,9 @@
         },
         "additionalProperties": false,
         "type": "object",
+        "required": [
+          "hub_time"
+        ],
         "title": "RemoteBindings"
       },
       "RemoteCloseoutReceipt": {

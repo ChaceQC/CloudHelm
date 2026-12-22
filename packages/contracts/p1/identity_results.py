@@ -12,13 +12,16 @@ from packages.contracts.p1.identity_contracts import ProjectView, RoleBindingVie
 ManagementRejectionCode = Literal[
     "resource_revision_conflict", "permission_revision_conflict", "target_user_not_current",
     "role_binding_not_found", "role_action_denied", "revision_limit_reached", "project_already_exists",
+    "deployment_binding_not_found",
 ]
 
 
 class ProjectCommandResult(Contract):
     command_id: Identifier
     project_id: Identifier
-    outcome: Literal["created", "renamed", "role_granted", "role_revoked", "unchanged", "rejected"]
+    outcome: Literal[
+        "created", "renamed", "automation_updated", "role_granted", "role_revoked", "unchanged", "rejected",
+    ]
     code: Identifier
     project: ProjectView
     role_binding: RoleBindingView | None = None
@@ -31,7 +34,7 @@ class ProjectHttpResult(Contract):
 
 class ProjectChangedEvent(Contract):
     project: ProjectView
-    change: Literal["created", "renamed", "role_granted", "role_revoked"]
+    change: Literal["created", "renamed", "automation_updated", "role_granted", "role_revoked"]
     role_binding: RoleBindingView | None = None
 
 

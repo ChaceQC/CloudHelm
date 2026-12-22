@@ -33,7 +33,7 @@ export interface RelativeTimeInfo {
   tone: "normal" | "urgent" | "expired";
 }
 
-export function formatRelativeTime(iso: string | null | undefined, nowMs = Date.now(), mode: "auto" | "countdown" = "auto"): RelativeTimeInfo | null {
+export function formatRelativeTime(iso: string | null | undefined, nowMs: number, mode: "auto" | "countdown" = "auto"): RelativeTimeInfo | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;

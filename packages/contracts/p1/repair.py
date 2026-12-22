@@ -5,6 +5,8 @@ from pydantic import Field
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.delivery_records import ObservedService
+from packages.contracts.p1.projects import CollaborationMode
+from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p1.workspace_git import GitObjectId
 
 
@@ -27,6 +29,13 @@ class RepairSource(Contract):
 class RequestRepair(Contract):
     observation_id: Identifier
     acceptance_criteria: str = Field(min_length=1, max_length=2048, pattern=r"\S")
+
+
+class QuickRepairRequest(Contract):
+    observation_id: Identifier | None = None
+    acceptance_criteria: str | None = Field(default=None, min_length=1, max_length=2048, pattern=r"\S")
+    budget: TaskBudget | None = None
+    collaboration_mode: CollaborationMode | None = None
 
 
 class IncidentRepair(Contract):

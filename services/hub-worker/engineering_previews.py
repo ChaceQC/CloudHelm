@@ -143,6 +143,18 @@ def _save(runtime, operation_id, observation, reason, *, stopped=False):
         if changes:
             save_environment(uow.connection, PreviewEnvironmentRecord.model_validate(
                 record.model_dump() | changes))
+        if (stopped and changes.get("state") == "stopped" and record.purpose == "human_test"
+                and record.human_test_session_id and runtime.client is not None):
+            session = read_session(uow.connection, record.human_test_session_id)
+            if session.state == "completed" and session.conclusion and session.conclusion.conclusion in {"passed", "skipped"}:
+                from modules.integration.autopilot_completion import enqueue_after_human_test_in_uow
+
+                task_row = read_task(uow.connection, record.task_id)
+                enqueue_after_human_test_in_uow(
+                    uow, runtime.client, task_row,
+                    session_command_id=session.command_id,
+                    dedupe_key=f"auto-after-human-preview-stopped-{record.environment_id}",
+                )
     return {"operation_id": operation_id, "state": "stopped" if stopped else "unknown", "code": reason}
 
 

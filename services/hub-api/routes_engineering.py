@@ -103,14 +103,18 @@ def register_verification_environment(
 def reference_task(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                    body: CreateReferenceTaskRequest = Depends(strict_body(CreateReferenceTaskRequest))):
     runtime = get_runtime(request)
-    source = runtime.sources.query(actor, project_id, body.source_operation_id)
-    if source.registration is None:
-        raise ApiRequestError("source_import_not_registered", 409)
+    registration = None
+    if body.source_operation_id is not None:
+        source = runtime.sources.query(actor, project_id, body.source_operation_id)
+        if source.registration is None:
+            raise ApiRequestError("source_import_not_registered", 409)
+        registration = source.registration
     result = runtime.reference_tasks.create(
-        actor, project_id, source.registration, expected_project_revision=body.expected_project_revision,
-        idempotency_key=idempotency_key, title=body.title, goal=body.goal, budget=body.budget,
+        actor, project_id, registration, expected_project_revision=body.expected_project_revision,
+        idempotency_key=idempotency_key, title=body.title, goal=body.goal,
+        budget=body.budget, collaboration_mode=body.collaboration_mode,
     )
-    return ReferenceTaskResult(task=result.bound.body, input_set_ref=result.inputs.input_set_ref)
+    return ReferenceTaskResult(task=result.task_result.body, input_set_ref=result.inputs.input_set_ref)
 
 
 @router.post("/tasks/{task_id}/workspaces", response_model=WorkspaceCommandResult, status_code=201,

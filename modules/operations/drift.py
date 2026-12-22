@@ -131,7 +131,7 @@ def _classify(connection, row, actual, identity):
     return ("unexpected" if changes else "matched"), changes
 
 
-def record_drift(connection, row, observation, target):
+def record_drift(connection, row, observation, target, *, client=None):
     from modules.operations.incidents import evaluate
 
     kind, differences = _classify(connection, row, observation.state, target.docker_identity_kind)
@@ -146,4 +146,4 @@ def record_drift(connection, row, observation, target):
     connection.execute(insert(drift_records).values(drift_id=record.drift_id, binding_id=record.binding_id,
         observation_id=record.observation_id, observed_at=record.observed_at,
         value_json=record.model_dump(mode="json")))
-    evaluate(connection, record.binding_id)
+    evaluate(connection, record.binding_id, client=client)

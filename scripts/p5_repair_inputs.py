@@ -19,9 +19,10 @@ def start_repair(task, repair: IncidentRepair):
     with task.eng.registry.admit(0) as root, task.eng._git(root, task.project_id, repair.task_id) as git:
         assert MergeGitStore(git).current_tip(source) == commit
 
-    draft = task.app.query(task.actor, repair.task_id)
-    assert draft.declaration.source_ref.revision == commit
-    started = task.app.start(task.actor, repair.task_id, StartTaskRequest(**guard(draft)),
+    view = task.app.query(task.actor, repair.task_id)
+    assert view.state == "draft", view.state
+    assert view.declaration.source_ref.revision == commit
+    started = task.app.start(task.actor, repair.task_id, StartTaskRequest(**guard(view)),
                              idempotency_key="p5-start-repair")
     assert started.status_code == 202, started.body.code
     task.client.retrieve_workflow(started.body.workflow_id).get_result()

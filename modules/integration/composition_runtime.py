@@ -15,6 +15,7 @@ from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.sync.tables import event_log
+from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
@@ -152,4 +153,13 @@ def execute_composition(engineering, operation_id: str) -> dict:
         context = TaskCommandContext(uow, actor, task, None, command.envelope)
         update_task(context)
         record_composition(uow.connection, context.task, plan.model_copy(update=outcome))
+        if (engineering.client is not None and not context.task["is_internal"]
+                and context.task["state"] == "active"
+                and context.task["cancel_requested_at"] is None
+                and not context.task["ordinary_progress_closed"]
+                and outcome["state"] in {"ready", "blocked"}):
+            enqueue_autopilot(
+                uow, engineering.client, "task.after_composition",
+                plan.task_id, plan.command_id, f"auto-after-compose-{plan.operation_id}",
+            )
     return {"operation_id": operation_id, "state": outcome["state"], "code": outcome["code"]}

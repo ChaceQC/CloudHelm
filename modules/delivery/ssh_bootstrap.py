@@ -22,7 +22,7 @@ from modules.delivery.deployment_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import delivery_targets
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_packager import build_remote_agent_bundle
-from modules.delivery.ssh_probe import probe_installation
+from modules.delivery.ssh_probe import INSTALL_TOOLS, probe_installation
 from modules.delivery.ssh_transport import SshSession, probe_host_key
 from modules.delivery.ssh_tunnel import ReconnectTunnelRequest, RemoteTunnelView, TunnelLogin, inspect_tunnel
 from modules.delivery.target_facts import (
@@ -72,8 +72,8 @@ def _render_remote_install_script(payload_b64: str) -> str:
     # Self-contained idempotent root script that provisions bounded mount, systemd cgroup v2 slice,
     # dedicated dockerd, minimal venv, 0600 credentials, ledger init and systemd agent service.
     return f"""set -euo pipefail
-py="$(command -v python3.12 || command -v python3)"
-"$py" -B -I - <<'PYINSTALL'
+{INSTALL_TOOLS}
+"$py" -B -I - "$dockerd" <<'PYINSTALL'
 import base64, json, os, pathlib, pwd, secrets, shutil, subprocess, sys, tarfile, time
 
 cfg = json.loads(base64.b64decode("{payload_b64}").decode("utf-8"))
@@ -155,7 +155,7 @@ docker_exec_root.mkdir(parents=True, exist_ok=True)
     f"[Unit]\\nDescription=CloudHelm Dedicated Docker Daemon ({{slug}})\\nAfter=network-online.target\\n"
     f"RequiresMountsFor={{mount_root}}\\nAssertPathIsMountPoint={{mount_root}}\\n\\n"
     f"[Service]\\nType=notify\\nSlice={{slice_unit}}\\nRuntimeDirectory=cloudhelm-remote/{{slug}}\\n"
-    f"ExecStart=/usr/bin/dockerd --host=unix://{{docker_sock}} --pidfile={{docker_pid}} "
+    f"ExecStart={{sys.argv[1]}} --host=unix://{{docker_sock}} --pidfile={{docker_pid}} "
     f"--data-root={{docker_data_root}} --exec-root={{docker_exec_root}} "
     f"--exec-opt=native.cgroupdriver=systemd --cgroup-parent={{slice_unit}} --bridge=none\\n"
     f"Restart=always\\nRestartSec=3\\n\\n"

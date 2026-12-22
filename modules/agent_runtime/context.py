@@ -185,14 +185,28 @@ def read_context_spec_in_uow(uow, task, run, request):
     if request.policy.role == "developer":
         from modules.collaboration.rework_records import unresolved_rework
 
+        issues = unresolved_rework(connection, task, work_item_id=context.work_item_id)
         if work_item.assignment:
+            from modules.integration.rework_sources import human_rework_composition
             from .peer_diff import developer_collaboration
 
             contacts = developer_collaboration(uow, task, run, request)
+            # 下游会话在上游重新提交后才启动，也要看到原组合收到的人工反馈。
+            integration_id = connection.scalar(select(work_items.c.work_item_id).where(
+                work_items.c.task_id == task_id, work_items.c.declaration_id == task["declaration_id"],
+                work_items.c.run_requirements_json["assignment"]["key"].astext == "integration"))
+            if integration_id:
+                for issue in unresolved_rework(connection, task, work_item_id=integration_id):
+                    if issue["source_kind"] != "human_test":
+                        continue
+                    composition = human_rework_composition(connection, task, issue["source_id"])
+                    if composition and any(src.work_item_id == context.work_item_id and
+                            src.owner_session_id == request.runtime_input.session_id for src in composition.sources):
+                        issues.append(issue)
         rework = [{key: issue[key] for key in (
             "issue_id", "source_kind", "source_id", "candidate_id", "candidate_commit", "evidence_refs",
             "title", "reason", "severity", "path", "line", "check_ids", "previous_issue_ids", "state")}
-            for issue in unresolved_rework(connection, task, work_item_id=context.work_item_id)]
+            for issue in issues]
     task_goal = work_plan["goal"] if work_plan is not None else read_declaration(connection, task).goal
     return ContextReadSpec(request, task_goal,
         work_item.goal if work_item is not None else item["goal"], item["state"], requirement, acceptance,

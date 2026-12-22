@@ -104,11 +104,11 @@ def _new_invocation(source_command_id, original, task, purpose):
                               expected_input_validity_revision=inputs)
 
 
-def _apply_step(context, invocation):
+def _apply_step(context, invocation, *, client=None):
     try:
         with context.uow.connection.begin_nested():
             if invocation.purpose == "initial":
-                return advance_initial(context, invocation)
+                return advance_initial(context, invocation, client=client)
             return advance_control(context, invocation)
     except TaskBoundaryError as error:
         context.task = read_task(context.uow.connection, context.task["task_id"], for_update=True)
@@ -147,7 +147,7 @@ def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[s
         return tuple((operation_id, generation) for operation_id, generation in uow.connection.execute(attempts))
 
 
-def run_step(engine, source_command_id: str, workflow_name: str) -> TaskCommandResult:
+def run_step(engine, source_command_id: str, workflow_name: str, *, client=None) -> TaskCommandResult:
     with UnitOfWork(engine) as uow:
         binding, original, purpose = _source(uow, source_command_id, workflow_name)
         actor = actor_for_command(uow, source_command_id)
@@ -168,7 +168,7 @@ def run_step(engine, source_command_id: str, workflow_name: str) -> TaskCommandR
         existing = lock_and_get(uow.connection, envelope)
         if existing is not None:
             return _restore_record(uow, context, existing, source_command_id, purpose)
-        result, status = _apply_step(context, invocation)
+        result, status = _apply_step(context, invocation, client=client)
         record = TaskWorkflowRecord(invocation=invocation, result=result, status_code=status)
         save_result(uow.connection, envelope, record, status_code=status, authorization=authorization.envelope)
         return result

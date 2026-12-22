@@ -31,12 +31,10 @@ function QueueStep({ hub, entry, task, nav }: {
     message = "排队的候选已过期，请撤回条目并根据当前输入重新保存候选。";
   } else if (entry.state === "conflict") message = "集成遇到冲突，请查看冲突文件，返工后再提交候选。";
   else if (entry.state === "awaiting_evidence") {
-    if (!detail) message = "正在核对正式验收和人工审查记录…";
+    if (!detail) message = "正在核对正式验收记录…";
     else if (detail.review?.conclusion === "changes_requested") message = "审查人要求修改，请查看审查理由并安排返工。";
-    else if (!detail.eligible_report_ids.length) message = "集成候选已生成，请在队首完成最终构建和正式验收。";
-    else if (detail.review && detail.eligible_report_ids.includes(detail.review.verification_report_id)) {
-      message = "已通过验收和人工审查，请核对最终提交并确认合入。";
-    } else message = "正式验收已通过，请人工审查本次集成提交和报告。";
+    else if (!detail.eligible_report_ids.length) message = "集成候选已生成，后台正在队首执行构建和正式验收。";
+    else message = "正式验收已通过，后台将自动执行合入。";
   }
   const action = <ActionButton size="sm" onClick={() => nav.openMergeQueue(entry.entry_id, entry.task_id)}>查看队列条目</ActionButton>;
   return error ? <ErrorNotice code={error} prefix="核对合入进度失败" action={action} />

@@ -21,7 +21,7 @@ from modules.workflow.version import APPLICATION_VERSION
 from modules.workspaces.source_import import ReferenceSourceImporter
 from packages.contracts.p1.identity_requests import CreateProjectApiRequest
 from packages.contracts.p1.source_requests import ImportReferenceSourceRequest
-from packages.contracts.p1.task_requests import PauseTaskRequest, StartTaskRequest
+from packages.contracts.p1.task_requests import PauseTaskRequest
 from scripts.p4_sessions_fixture import PROJECT, ROOT, client_for, guard, isolated_hub, services
 
 WORKER = [sys.executable, "-B", "-m", "services.hub-worker"]
@@ -39,11 +39,12 @@ def start_task(hub):
     with closing(ReferenceSourceImporter(hub.directory / "git", ROOT, executor.resolve_import_operation)) as importer:
         importer.import_reference(accepted.body.operation_id)
         registration = executor.finish_import(accepted.body.operation_id, importer)
-    task = ReferenceTaskApplication(api.normal, ROOT).create(actor, PROJECT, registration,
-        expected_project_revision=accepted.body.project_revision, idempotency_key="task")
-    started = hub.tasks.start(actor, task.task_id, StartTaskRequest(**guard(task.bound.body)), idempotency_key="start")
-    assert started.status_code == 202, started.body.code
-    return started.body
+    task = ReferenceTaskApplication(api.normal, ROOT, dbos_client=hub.client).create(
+        actor, PROJECT, registration,
+        expected_project_revision=accepted.body.project_revision, idempotency_key="task",
+    )
+    assert task.started is not None and task.started.status_code == 202, task.task_result.body.code
+    return task.started.body
 
 
 def check_switch(fixture, expected):
@@ -63,8 +64,13 @@ def run_worker(env, client, workflow_id, *, interrupt):
                     raise RuntimeError(process.stdout.read())
                 workflow, = client.list_workflows(workflow_ids=[workflow_id], load_input=False, load_output=False)
                 if workflow.status == ("PENDING" if interrupt else "SUCCESS"):
-                    break
-                assert workflow.status in {"PENDING", "ENQUEUED"}, workflow.status
+                    # 初始工作项就绪时还会入队自动推进工作流，正常停机前等它执行完。
+                    if interrupt or not client.list_workflows(
+                        status=["PENDING", "ENQUEUED"], limit=1, load_input=False, load_output=False,
+                    ):
+                        break
+                else:
+                    assert workflow.status in {"PENDING", "ENQUEUED"}, workflow.status
                 time.sleep(0.1)
             else:
                 raise AssertionError("等待工作流超时")

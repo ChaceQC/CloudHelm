@@ -2,9 +2,11 @@
 
 from fastapi import APIRouter, Depends, Request
 
-from modules.operations.restart import change_restart, read_restarts
+from modules.operations.restart import change_restart, quick_approve_restart, read_restarts
 from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.restart import RestartApproval, RestartList, RestartOperation, RestartRequest
+from packages.contracts.p1.restart import (
+    QuickApproveRestartRequest, RestartApproval, RestartList, RestartOperation, RestartRequest,
+)
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
@@ -27,6 +29,15 @@ def restart(request: Request, project_id: Identifier, incident_id: Identifier, o
 def request_restart(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
                     idempotency_key: IdempotencyKey, body: RestartRequest = Depends(strict_body(RestartRequest))):
     return change_restart(get_runtime(request).pools.normal, actor, project_id, incident_id, idempotency_key, body)
+
+
+@router.post("/quick-approve", response_model=RestartOperation, status_code=201,
+             name="operations.quick_approve_restart")
+def quick_approve(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
+                  idempotency_key: IdempotencyKey,
+                  body: QuickApproveRestartRequest = Depends(strict_body(QuickApproveRestartRequest))):
+    return quick_approve_restart(get_runtime(request).pools.normal, actor, project_id, incident_id,
+                                 idempotency_key, body)
 
 
 @router.post("/{operation_id}/approve", response_model=RestartOperation, name="operations.approve_restart")

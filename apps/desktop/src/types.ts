@@ -1,6 +1,52 @@
+import type { ProjectInbox as GeneratedProjectInbox } from "./agent-contract.generated";
+
 export type Json = Record<string, unknown>;
+export type ProjectInbox = GeneratedProjectInbox;
+export type InboxPipelineItem = NonNullable<ProjectInbox["running_pipelines"]>[number];
+export type InboxPendingApproval = NonNullable<ProjectInbox["pending_approvals"]>[number];
+export type InboxConfigNeeded = NonNullable<ProjectInbox["config_needed"]>[number];
+export type InboxIncidentAction = NonNullable<ProjectInbox["incident_actions"]>[number];
+export type InboxTaskAttention = NonNullable<ProjectInbox["task_attentions"]>[number];
+export type InboxHumanTest = NonNullable<ProjectInbox["human_tests"]>[number];
+export type MissingParameterSlot = NonNullable<InboxConfigNeeded["missing_parameters"]>[number];
+export type MissingSecretSlot = NonNullable<InboxConfigNeeded["missing_secret_slots"]>[number];
+
+export interface ProjectAutomationSettingsView {
+  project_id: string;
+  project_revision: number;
+  automation: ProjectAutomationSettings;
+}
+
+export interface PrepareDeploymentResult {
+  command_id: string;
+  project_id: string;
+  binding_id: string;
+  release_id: string;
+  outcome: "planned" | "config_needed" | "rejected";
+  code: string;
+  config_revision_id: string | null;
+  plan_id: string | null;
+  plan_digest: string | null;
+  readiness: DeploymentReadiness | null;
+  missing_parameters: MissingParameterSlot[];
+  missing_secret_slots: MissingSecretSlot[];
+  available_secret_refs: string[];
+}
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
-export interface Project { project_id: string; name: string; revision: number; permission_revision: number; policy_revision: number }
+export type CollaborationMode = "single" | "multi";
+export interface ProjectAutomationSettings {
+  default_budget_amount: string;
+  default_budget_currency: "USD" | "CNY";
+  default_collaboration_mode: CollaborationMode;
+  max_auto_continue_rounds: number;
+  max_auto_rework_attempts: number;
+  incident_investigation_budget_amount: string;
+  default_deployment_binding_ids: string[];
+}
+export interface Project {
+  project_id: string; name: string; revision: number; permission_revision: number; policy_revision: number;
+  automation?: ProjectAutomationSettings;
+}
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
 export interface WorkAssignment {
   key: string; deliverable: string; writable_paths: string[]; depends_on: string[];
@@ -29,9 +75,24 @@ export interface CompositionView {
   candidate_id: string | null; candidate_commit: string | null;
   conflict_path: string | null; conflict_owners: string[];
 }
+export type TaskStage =
+  | "starting" | "planning" | "developing" | "composing" | "verifying"
+  | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
+export type TaskAttentionKind =
+  | "paused" | "cancelling" | "failed" | "human_decision" | "human_handoff"
+  | "human_test" | "budget_exhausted" | "rework_limit" | "merge_conflict"
+  | "input_review" | "operation_unknown" | "blocked";
+export interface TaskAttention {
+  kind: TaskAttentionKind;
+  code: string;
+  summary: string;
+  next_action: string;
+}
 export interface Task {
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
+  is_internal?: boolean; collaboration_mode?: CollaborationMode;
+  stage?: TaskStage; attention?: TaskAttention | null;
   declaration: { title: string; goal: string; budget: { amount: string; currency: string }; acceptance_assets_ref: EngineeringRef };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
   latest_requirement_change: (RequirementChange & {
@@ -177,6 +238,20 @@ export interface DeliveryObject {
   revision: number; binding_id?: string | null; release_id: string | null; config_revision_id: string | null;
   target_id: string | null; operation_id: string | null; approved: boolean; status?: string | null;
 }
+export interface ReleaseListItem {
+  object_id: string;
+  digest: string;
+  value: {
+    release_id: string;
+    project_id: string;
+    task_id: string;
+    source_commit: string;
+    [key: string]: unknown;
+  };
+}
+export interface ReleaseListView {
+  items: ReleaseListItem[];
+}
 export interface Snapshot {
   schema_revision: "p1-sync-r1"; stream_id: string; cursor: number; captured_at: string;
   project: Project; tasks: Task[]; objects: DeliveryObject[]; tombstones: string[];
@@ -234,6 +309,7 @@ export interface EnvironmentView extends Json {
   probe_coverage: { containers: Deployment["observation_status"]; internal_http: ProbeCoverage; external_http: ProbeCoverage };
 }
 export interface Deployment extends Json {
+  node_runner_id: string | null;
   plan: DomainObject & { value: {
     project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;
     health_window_seconds: number; on_disconnect: string; compensation: string;
@@ -260,6 +336,7 @@ export interface Deployment extends Json {
   observation_status: "missing" | "current" | "stale" | "unknown";
   step_progress: DeploymentStepProgress[];
   closeout_receipt_digest: string | null; closeout_receipt: RemoteCloseoutReceipt | null;
+  latest_readiness?: DeploymentReadiness | null;
 }
 export interface HubRequest { method: "GET" | "POST"; route: string; body?: Json; idempotency_key?: string }
 export interface PendingCommand extends HubRequest { generation: string }

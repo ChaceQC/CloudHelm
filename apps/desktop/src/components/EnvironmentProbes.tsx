@@ -181,7 +181,7 @@ function ProbeCard({ hub, route, entry, canManage }: {
         <div className="ch-card-subtle">
           <div className="ch-btn-group"><strong>上次试跑</strong><TimeText value={trial.created_at} /></div>
           <p className="ch-muted">{settingsText(trial.settings)} · 超时 {trial.settings.timeout_seconds} 秒</p>
-          {trial.result ? resultText(trial.result) : trial.expired ? "试跑已过期" : "已提交试跑，稍后点击「刷新环境状态」查看结果。"}
+          {trial.result ? resultText(trial.result) : trial.expired ? "试跑已过期" : "已提交试跑，完成后会自动更新结果。"}
         </div>
       )}
       {available && canManage && <ProbeEditor key={policy?.revision} hub={hub} route={route} entry={entry} />}

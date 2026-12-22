@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { stringify } from "../api";
 import { formatLocalTime, formatRelativeTime, formatUtcTime, shortenId } from "../lib/format";
+import { useHubTime } from "../lib/hubTime";
 import { explainCode, statusInfo } from "../lib/status";
 import { IconAlert, IconArrowUpRight, IconCheck, IconChevronDown, IconCopy, IconInfo } from "./Icons";
 
@@ -82,13 +83,7 @@ export function TimeText({
   mode?: "auto" | "countdown";
   fallback?: string;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!value) return;
-    const id = setInterval(() => setNow(Date.now()), mode === "countdown" ? 15000 : 60000);
-    return () => clearInterval(id);
-  }, [value, mode]);
+  const now = useHubTime(!value ? null : mode === "countdown" ? 15_000 : 60_000);
 
   if (!value) return <span className="ch-muted">{fallback}</span>;
   const local = formatLocalTime(value);

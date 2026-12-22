@@ -15,6 +15,7 @@ from modules.collaboration.tables import task_inputs
 from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.queries import build_operation_digest, build_view, read_build_intent
 from modules.delivery.tables import build_runs
+from modules.delivery.target_build import required_build_runner
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import integration_candidate, verify_integration_snapshot
@@ -92,6 +93,7 @@ def _result(context, outcome, code, **values):
 
 def _accept(context, request):
     connection, task = context.uow.connection, context.task
+    required_build_runner(task["project_id"])
     require_ordinary_progress(
         connection, task["task_id"], expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,

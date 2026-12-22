@@ -38,8 +38,10 @@ def _worker(db, registration, task_id):
         return register(worker, record, runner, group, inspection, **options)
 
     create = partial(engineering.create_engineering_runtime, registration=registration)
+    start = partial(runtime._start_dbos, enable_autopilot=False)
     try:
         with patch.object(runtime, "load_database_settings", db.settings), \
+             patch.object(runtime, "_start_dbos", start), \
              patch.object(engineering, "create_engineering_runtime", create), \
              patch.object(builds, "_register_inspection", interrupt):
             runtime.run_worker(Event())

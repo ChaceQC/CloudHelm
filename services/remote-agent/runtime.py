@@ -1,6 +1,5 @@
 """Exactly one finite local progression; durable intent is never an automatic retry."""
 
-from datetime import UTC, datetime
 from typing import get_args
 from uuid import uuid4
 
@@ -42,6 +41,7 @@ class Agent:
                 self.backend.loopback.close()
                 return error.code
             raise
+        self.backend.sync_hub_time(bindings.hub_time)
         if self.backend.loopback.binding not in bindings.bindings:
             self.backend.loopback.close()
         jobs = {job.binding_id: job for job in bindings.probes}
@@ -54,13 +54,13 @@ class Agent:
                     outcome = run_probe(job.settings)
                 else:
                     outcome = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
-                probe = ProbeReport(job=job, observed_at=datetime.now(UTC), result=outcome)
+                probe = ProbeReport(job=job, observed_at=self.backend.utc_now(), result=outcome)
             observation = TargetObservation(observation_id="remote-observation-" + uuid4().hex,
                 binding_id=binding.binding_id, target_id=target.target_id, installation_id=target.installation_id,
                 executor_instance=target.executor_instance, generation=target.generation,
                 reconciled=not bool(state.unregistered_resources), state=state,
                 available_secret_refs=self.backend.available_secret_refs(),
-                observed_at=probe.observed_at if probe else datetime.now(UTC))
+                observed_at=probe.observed_at if probe else self.backend.utc_now())
             evidence = self.backend.evidence.collect(self.backend.docker, observation)
             self.channel.observe(observation, probe=probe, evidence=evidence)
         result = self.channel.poll(target.executor_instance, target.generation)
@@ -81,7 +81,7 @@ class Agent:
             binding_id=plan.binding.binding_id, target_id=target.target_id, installation_id=target.installation_id,
             executor_instance=target.executor_instance, generation=target.generation,
             reconciled=not bool(state.unregistered_resources), state=state,
-            available_secret_refs=self.backend.available_secret_refs(), observed_at=datetime.now(UTC))
+            available_secret_refs=self.backend.available_secret_refs(), observed_at=self.backend.utc_now())
 
     def advance(self, deployment, issued_grant_ids):
         self.ledger.require_open(deployment.operation_id)
@@ -154,7 +154,7 @@ class Agent:
             receipt = RemoteStopReceipt(operation_id=operation, plan_digest=deployment.plan_digest,
                 control_revision=request.control_revision, executor_instance=plan.executor_instance,
                 generation=plan.generation, closed_grant_ids=tuple(sorted(unused)), result_digests=results,
-                state=state, observed_at=datetime.now(UTC))
+                state=state, observed_at=self.backend.utc_now())
             self.channel.stop(receipt)
             return "stopped"
 
@@ -330,4 +330,4 @@ class Agent:
             executor_instance=deployment.plan.executor_instance, generation=deployment.plan.generation,
             status=status, reason_code=reason if status in {"unknown", "failed_known"} else None,
             state=state if state is not None else self.backend.observe(deployment), evidence_digest=delivery_digest(outcome),
-            observed_at=datetime.now(UTC), **{key: value for key, value in outcome.items() if key in allowed})
+            observed_at=self.backend.utc_now(), **{key: value for key, value in outcome.items() if key in allowed})

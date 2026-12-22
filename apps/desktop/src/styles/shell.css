@@ -82,6 +82,53 @@
   gap: 2px;
 }
 
+.ch-nav-group-bottom {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ch-nav-collapse-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.ch-nav-collapse-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ch-nav-divider {
+  height: 1px;
+  margin: 4px 6px 6px;
+  background: var(--border-subtle);
+}
+
+.ch-underlying-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
 .ch-nav-group-label {
   padding: 0 8px 4px;
   font-size: 11px;
@@ -841,6 +888,7 @@
   }
   .ch-sidebar .ch-brand-text,
   .ch-sidebar .ch-nav-group-label,
+  .ch-sidebar .ch-nav-collapse-toggle,
   .ch-sidebar .ch-nav-item-label,
   .ch-sidebar .ch-nav-badge,
   .ch-sidebar .ch-user-name {

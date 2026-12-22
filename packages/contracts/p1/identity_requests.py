@@ -6,6 +6,7 @@ from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p1.identity_contracts import MemberRole
+from packages.contracts.p1.projects import ProjectAutomationSettings
 
 GrantableAction = Literal[
     "resource.read", "task.command", "task.cancel", "operation.query",
@@ -64,6 +65,7 @@ class CreateProjectApiRequest(Contract):
     project_id: Identifier
     name: str = Field(min_length=1, max_length=160)
     grant_owner_developer: bool = True
+    automation: ProjectAutomationSettings | None = None
 
     @field_validator("name")
     @classmethod

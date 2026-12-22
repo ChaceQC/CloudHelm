@@ -7,8 +7,9 @@ from sqlalchemy import and_, func, select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import closeout_matches_results
+from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions
+from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions, releases
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
@@ -121,7 +122,10 @@ def deployment_view(connection, project_id, plan_id):
             except TaskBoundaryError:
                 continue
             recoverable.append(release_id)
+    node_runner_id = connection.scalar(select(releases.c.value_json["node_runner_id"].astext).where(
+        releases.c.project_id == project_id, releases.c.release_id == plan.value.release_id))
     return DeploymentView(plan=plan, approval=approval, operation_id=operation_id, status=status,
+        node_runner_id=node_runner_id,
         observed_state=observation.state if observation else None, observed_at=observation.observed_at if observation else None,
         observed_state_digest=delivery_digest(observation.state) if observation else None,
         recovery_release_ids=tuple(recoverable),
@@ -133,4 +137,5 @@ def deployment_view(connection, project_id, plan_id):
         observation_status=state,
         step_progress=tuple(_step_progress(connection, plan.value.steps, operation_id, results, receipt)),
         closeout_receipt=receipt if pending else None,
-        closeout_receipt_digest=revision["digest"] if pending else None)
+        closeout_receipt_digest=revision["digest"] if pending else None,
+        latest_readiness=latest_plan_readiness(connection, project_id, plan_id))

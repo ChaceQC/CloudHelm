@@ -10,11 +10,12 @@ from modules.agent_runtime.source_context import safe_context_text
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
-from modules.collaboration.lifecycle_commands import _insert_task
+from modules.collaboration.lifecycle_commands import _insert_task, start_task_in_uow
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.release_recipe import delivery_digest
-from modules.operations.application import read_incident
+from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
+from modules.operations.investigation_tables import incident_investigations
 from modules.operations.repair_live import ensure_branch, live_source, verified_repository
 from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.operations.repair_tables import incident_repairs
@@ -23,7 +24,7 @@ from modules.sync.events import append_event
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.delivery_requests import DeliveryCommandBody
 from packages.contracts.p1.repair import IncidentRepair
-from packages.contracts.p1.task_requests import CreateTaskRequest
+from packages.contracts.p1.task_requests import CreateTaskRequest, StartTaskRequest, TaskBudget
 
 
 def _existing(db, project_id, incident_id):
@@ -74,7 +75,7 @@ def _begin(uow, actor, project_id, incident_id, body, key):
     return context, item, live_source(db, row, binding, requested=body.observation_id)
 
 
-def _create(context, incident, source, criteria):
+def _create(context, incident, source, criteria, *, budget=None, collaboration_mode=None, dbos_client=None):
     uow, project_id, envelope = context.uow, context.project_id, context.envelope
     db, auth = uow.connection, context.authorization.envelope
     project = db.execute(select(projects).where(projects.c.project_id == project_id).with_for_update()).mappings().one()
@@ -83,9 +84,13 @@ def _create(context, incident, source, criteria):
     declaration = linked_declaration(db, envelope, auth, original, reference,
         title="修复线上故障：" + incident.impact,
         goal=(f"修复故障 {incident.incident_id}。{incident.impact}。\n"
-              f"从线上版本 {source.release_id} 的提交 {source.source_commit} 修复。\n验收要求：{criteria}"))
-    created = _insert_task(uow, envelope, project, CreateTaskRequest(
-        expected_project_revision=project["revision"], declaration=declaration))
+              f"从线上版本 {source.release_id} 的提交 {source.source_commit} 修复。\n验收要求：{criteria}"),
+        budget=budget)
+    create_request = CreateTaskRequest(
+        expected_project_revision=project["revision"], declaration=declaration,
+        collaboration_mode=collaboration_mode or "single",
+    )
+    created = _insert_task(uow, envelope, project, create_request)
     bind_task_inputs(uow, context.actor, context.authorization, envelope, source.original_task_id, created, declaration)
     branch = "refs/heads/cloudhelm/repair-" + delivery_digest([incident.incident_id, source.source_commit])[7:]
     result = IncidentRepair(incident_id=incident.incident_id, project_id=project_id, command_id=envelope.command_id,
@@ -97,8 +102,105 @@ def _create(context, incident, source, criteria):
     append_event(db, command_id=envelope.command_id, project_id=project_id, aggregate_kind="incident_repair",
         aggregate_id=incident.incident_id, aggregate_version=1, event_type="incident.repair_created",
         schema_version="p5-incident-repair-r1", payload=result)
+    if dbos_client is not None:
+        bound_task = read_task(db, created.task_id)
+        started = start_task_in_uow(
+            uow, context.actor, created.task_id,
+            StartTaskRequest(
+                expected_version=bound_task["version"],
+                expected_control_revision=bound_task["control_revision"],
+                expected_input_validity_revision=bound_task["input_validity_revision"],
+            ),
+            dbos_client,
+            idempotency_key=f"quick-repair-start-{envelope.command_id}",
+        )
+        if started.status_code != 202:
+            raise TaskBoundaryError(started.body.code, status_code=started.status_code)
     save_result(db, envelope, result, status_code=201, authorization=auth)
     return result
+
+
+def _default_repair_criteria(db, incident) -> str:
+    parts = [f"修复线上故障：{incident.impact}，确保探测与全部正式验收项恢复通过。"]
+    report = db.scalar(select(incident_investigations.c.report_json).where(
+        incident_investigations.c.incident_id == incident.incident_id,
+    ))
+    if isinstance(report, dict):
+        inferences = report.get("inferences") or ()
+        if inferences and isinstance(inferences[0], str):
+            parts.append("初诊判断：" + inferences[0])
+    text = safe_context_text(" ".join(parts)).strip()
+    return text[:2048] if text else "修复当前线上故障并确保全部正式验收通过。"
+
+
+def _begin_quick(uow, actor, project_id, incident_id, body, key):
+    db = uow.connection
+    delivery_context(uow, actor, project_id, "incident.respond")
+    delivery_context(uow, actor, project_id, "task.command")
+    delivery_context(uow, actor, project_id, "project.manage")
+    delivery_context(uow, actor, project_id, "fact.archive")
+    context = delivery_context(uow, actor, project_id, "incident.request")
+    auth = context.authorization.envelope
+    intent = CommandIntent(request_schema_revision="p5-incident-repair-quick-r1", caller=actor.principal,
+        scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
+    request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
+    context.envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
+                                      request_digest=request_digest(intent, request))
+    if replay := lock_and_get(db, context.envelope):
+        return IncidentRepair.model_validate(replay.result)
+    item = read_incident(db, project_id, incident_id)
+    row, binding = lock_binding(db, project_id, item.binding_id)
+    if previous := _existing(db, project_id, incident_id):
+        if body.acceptance_criteria is not None and previous.acceptance_criteria != body.acceptance_criteria:
+            raise TaskBoundaryError("repair_already_created", object_ids=(previous.task_id,))
+        save_result(db, context.envelope, previous, status_code=201, authorization=auth)
+        return previous
+    item = read_incident(db, project_id, incident_id)
+    if item.status not in ("investigating", "observing"):
+        raise TaskBoundaryError("repair_incident_inactive")
+    return context, item, live_source(db, row, binding, requested=body.observation_id)
+
+
+def quick_start_repair(engine, registration, actor, project_id, incident_id, body, key, *, dbos_client):
+    """补齐故障认领与通知确认，基于线上版本创建修复任务并直接启动自动研发流水线。"""
+    if body.acceptance_criteria is not None and safe_context_text(body.acceptance_criteria) != body.acceptance_criteria:
+        raise TaskBoundaryError("repair_criteria_contains_credentials", status_code=422)
+    if dbos_client is None:
+        raise TaskBoundaryError("workflow_client_unavailable", status_code=500)
+    with UnitOfWork(engine) as uow:
+        prepared = _begin_quick(uow, actor, project_id, incident_id, body, key)
+        if isinstance(prepared, IncidentRepair):
+            return prepared
+        _, _, (source, repository, digest) = prepared
+    with verified_repository(registration, source, repository, digest) as git:
+        with UnitOfWork(engine) as uow:
+            current = _begin_quick(uow, actor, project_id, incident_id, body, key)
+            if isinstance(current, IncidentRepair):
+                return current
+            context, incident, (latest, current_repo, current_digest) = current
+            if (latest.source_commit, current_repo, current_digest) != (source.source_commit, repository, digest):
+                raise TaskBoundaryError("repair_observation_changed")
+            db = uow.connection
+            auth = context.authorization.envelope
+            now = db.scalar(select(func.clock_timestamp()))
+            incident = ensure_claimed_and_acknowledged_in_uow(
+                db, incident, user_id=auth.caller.subject_id, command_id=context.envelope.command_id, now=now,
+            )
+            project = db.execute(select(
+                projects.c.default_budget_amount, projects.c.default_budget_currency,
+                projects.c.default_collaboration_mode,
+            ).where(projects.c.project_id == project_id)).mappings().one()
+            criteria = body.acceptance_criteria or _default_repair_criteria(db, incident)
+            effective_budget = body.budget or TaskBudget(
+                amount=project["default_budget_amount"], currency=project["default_budget_currency"],
+            )
+            effective_mode = body.collaboration_mode or project["default_collaboration_mode"]
+            result = _create(
+                context, incident, latest, criteria,
+                budget=effective_budget, collaboration_mode=effective_mode, dbos_client=dbos_client,
+            )
+            ensure_branch(git, repository, result.maintenance_branch, source.source_commit)
+            return result
 
 
 def request_repair(engine, registration, actor, project_id, incident_id, body, key):

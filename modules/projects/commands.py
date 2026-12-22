@@ -8,6 +8,7 @@ from sqlalchemy.engine import Engine
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
+from modules.delivery.deployment_tables import environment_bindings
 from modules.identity.actors import Actor, AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError, ManagementRejection
@@ -17,34 +18,69 @@ from modules.identity.grants import (
 from modules.identity.locking import lock_current_subject
 from modules.identity.policy import POLICY_REVISION, ROLE_ACTIONS
 from modules.identity.tables import project_policies
+from modules.projects.queries import project_automation_from_row, project_view_from_row
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from packages.contracts.p0.identity_contracts import (
-    AuthorizationEnvelope, CommandEnvelope, CommandIntent, ResourceScope, request_digest,
+    CommandEnvelope, CommandIntent, ResourceScope, request_digest,
 )
 from packages.contracts.p1.identity_contracts import ProjectView
 from packages.contracts.p1.identity_requests import (
     CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
 )
 from packages.contracts.p1.identity_results import ProjectChangedEvent, ProjectCommandResult, ProjectHttpResult
+from packages.contracts.p1.projects import ProjectAutomationSettings, UpdateProjectAutomationRequest
 
-ProjectRequest = RenameProjectRequest | GrantProjectRoleRequest | RevokeProjectRoleRequest
+ProjectRequest = (
+    RenameProjectRequest
+    | UpdateProjectAutomationRequest
+    | GrantProjectRoleRequest
+    | RevokeProjectRoleRequest
+)
 _SCHEMAS = {
     RenameProjectRequest: "p1-project-rename-r1",
+    UpdateProjectAutomationRequest: "p1-project-automation-r1",
     GrantProjectRoleRequest: "p1-project-role-grant-r1",
     RevokeProjectRoleRequest: "p1-project-role-revoke-r1",
 }
 
 
+def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object]:
+    return {
+        "default_budget_amount": settings.default_budget_amount,
+        "default_budget_currency": settings.default_budget_currency,
+        "default_collaboration_mode": settings.default_collaboration_mode,
+        "max_auto_continue_rounds": settings.max_auto_continue_rounds,
+        "max_auto_rework_attempts": settings.max_auto_rework_attempts,
+        "incident_investigation_budget_amount": settings.incident_investigation_budget_amount,
+        "default_deployment_binding_ids": list(settings.default_deployment_binding_ids),
+    }
+
+
+def _check_deployment_bindings(uow: UnitOfWork, project_id: str, binding_ids: tuple[str, ...]) -> None:
+    if not binding_ids:
+        return
+    found = set(uow.connection.scalars(select(environment_bindings.c.binding_id).where(
+        environment_bindings.c.project_id == project_id,
+        environment_bindings.c.binding_id.in_(binding_ids),
+    )).all())
+    if found != set(binding_ids):
+        raise ManagementRejection("deployment_binding_not_found")
+
+
 def _projection(uow: UnitOfWork, project_id: str) -> ProjectView:
     row = uow.connection.execute(select(
-        projects.c.project_id, projects.c.name, projects.c.owner_user_id, projects.c.revision,
+        projects,
         project_policies.c.authorization_revision.label("permission_revision"),
         project_policies.c.policy_revision,
     ).join(project_policies, project_policies.c.project_id == projects.c.project_id).where(
         projects.c.project_id == project_id,
     )).mappings().one()
-    return ProjectView(**row)
+    return project_view_from_row(
+        row,
+        permission_revision=row["permission_revision"],
+        policy_revision=row["policy_revision"],
+    )
 
 
 def _target_and_locks(uow: UnitOfWork, actor: Actor, project_id: str, request: ProjectRequest):
@@ -81,8 +117,17 @@ def _apply(uow: UnitOfWork, project, request: ProjectRequest):
     if project["revision"] >= MAX_REVISION:
         raise ManagementRejection("revision_limit_reached")
     binding = None
+    values: dict[str, object] = {}
     if isinstance(request, RenameProjectRequest):
         changed, outcome = project["name"] != request.name, "renamed"
+        if changed:
+            values["name"] = request.name
+    elif isinstance(request, UpdateProjectAutomationRequest):
+        _check_deployment_bindings(uow, project["project_id"], request.automation.default_deployment_binding_ids)
+        changed = project_automation_from_row(project) != request.automation
+        outcome = "automation_updated"
+        if changed:
+            values.update(_automation_columns(request.automation))
     elif isinstance(request, GrantProjectRoleRequest):
         binding, changed = grant_project_role(uow, project["project_id"], request)
         outcome = "role_granted"
@@ -90,9 +135,7 @@ def _apply(uow: UnitOfWork, project, request: ProjectRequest):
         binding, changed = revoke_project_role(uow, project["project_id"], request)
         outcome = "role_revoked"
     if changed:
-        values = {"revision": project["revision"] + 1}
-        if isinstance(request, RenameProjectRequest):
-            values["name"] = request.name
+        values["revision"] = project["revision"] + 1
         uow.connection.execute(update(projects).where(
             projects.c.project_id == project["project_id"],
         ).values(**values))
@@ -136,9 +179,15 @@ class ProjectApplication:
                 from modules.collaboration.errors import TaskBoundaryError
 
                 raise TaskBoundaryError("project_already_exists", status_code=409)
+            automation = request.automation or ProjectAutomationSettings()
+            if automation.default_deployment_binding_ids:
+                from modules.collaboration.errors import TaskBoundaryError
+
+                raise TaskBoundaryError("deployment_binding_not_found", status_code=409)
             owner_user_id = actor.principal.subject_id
             uow.connection.execute(insert(projects).values(
                 project_id=request.project_id, owner_user_id=owner_user_id, name=request.name, revision=1,
+                **_automation_columns(automation),
             ))
             uow.connection.execute(insert(project_policies).values(
                 project_id=request.project_id, authorization_revision=1, policy_revision=POLICY_REVISION,
@@ -176,6 +225,11 @@ class ProjectApplication:
 
     def rename(self, actor: Actor, project_id: str, request: RenameProjectRequest, *, idempotency_key: str) -> ProjectHttpResult:
         return self._execute(actor, project_id, request, RenameProjectRequest, idempotency_key)
+
+    def update_automation(
+        self, actor: Actor, project_id: str, request: UpdateProjectAutomationRequest, *, idempotency_key: str,
+    ) -> ProjectHttpResult:
+        return self._execute(actor, project_id, request, UpdateProjectAutomationRequest, idempotency_key)
 
     def grant_role(self, actor: Actor, project_id: str, request: GrantProjectRoleRequest, *, idempotency_key: str) -> ProjectHttpResult:
         return self._execute(actor, project_id, request, GrantProjectRoleRequest, idempotency_key)

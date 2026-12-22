@@ -21,6 +21,7 @@ from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CheckDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest,
     CreateEnvironmentConfigRequest, CreateEnvironmentRequest, CreateReleaseRequest, DeliveryCommandResult,
 )
+from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest, PrepareDeploymentResult
 from packages.contracts.p1.remote_bootstrap import (
     RemoteBootstrapRequest, RemoteBootstrapResult, RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
     SshProbeRequest, SshProbeResult, TargetListView,
@@ -139,6 +140,17 @@ def create_plan(request: Request, project_id: Identifier, binding_id: Identifier
                 idempotency_key: IdempotencyKey,
                 body: CreateDeploymentPlanRequest = Depends(strict_body(CreateDeploymentPlanRequest))):
     return _command(request, actor, project_id, body, idempotency_key, binding_id)
+
+
+@router.post("/environments/{binding_id}/prepare-deployment", response_model=PrepareDeploymentResult,
+             name="delivery.plan.prepare")
+def prepare_deployment(request: Request, project_id: Identifier, binding_id: Identifier, actor: NormalActor,
+                       idempotency_key: IdempotencyKey,
+                       body: PrepareDeploymentRequest = Depends(strict_body(PrepareDeploymentRequest))):
+    result = get_runtime(request).delivery.prepare_deployment(
+        actor, project_id, binding_id, body, idempotency_key=idempotency_key,
+    )
+    return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
 
 
 @router.get("/deployment-plans/{plan_id}", response_model=DeploymentView, name="delivery.plan.query")

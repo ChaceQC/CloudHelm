@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p0.identity_contracts import canonical_decimal
+from packages.contracts.p1.projects import CollaborationMode
 
 TASK_API_SCHEMA_REVISION = "p1-task-api-r1"
 PublicTitle = Annotated[str, Field(min_length=1, max_length=160)]
@@ -59,6 +60,7 @@ class TaskDeclaration(Contract):
 class CreateTaskRequest(Contract):
     expected_project_revision: Revision
     declaration: TaskDeclaration
+    collaboration_mode: CollaborationMode = "single"
 
 
 class StartTaskRequest(Contract):

@@ -2,9 +2,9 @@
 
 from fastapi import APIRouter, Depends, Request
 
-from modules.operations.repair import read_repair, read_repair_source, request_repair
+from modules.operations.repair import quick_start_repair, read_repair, read_repair_source, request_repair
 from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.repair import IncidentRepair, RepairSource, RequestRepair
+from packages.contracts.p1.repair import IncidentRepair, QuickRepairRequest, RepairSource, RequestRepair
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
@@ -29,3 +29,15 @@ def create(request: Request, project_id: Identifier, incident_id: Identifier, ac
     runtime = get_runtime(request)
     return request_repair(runtime.pools.normal, runtime.agents.engineering_registration, actor, project_id, incident_id,
                           body, idempotency_key)
+
+
+@router.post("/repair/quick-start", status_code=201, response_model=IncidentRepair,
+             name="operations.quick_start_repair")
+def quick_start(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
+                idempotency_key: IdempotencyKey,
+                body: QuickRepairRequest = Depends(strict_body(QuickRepairRequest))):
+    runtime = get_runtime(request)
+    return quick_start_repair(
+        runtime.pools.normal, runtime.agents.engineering_registration, actor,
+        project_id, incident_id, body, idempotency_key, dbos_client=runtime.client,
+    )

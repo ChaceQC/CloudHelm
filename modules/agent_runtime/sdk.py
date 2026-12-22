@@ -37,6 +37,7 @@ from pydantic_ai.messages import (
     repair_messages,
 )
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
@@ -87,19 +88,18 @@ class _RuntimeStop(Exception):
 
 
 class _ObservedSSEStream(httpx.AsyncByteStream):
-    """Pass raw SSE chunks immediately while observing billing metadata and recording on close."""
+    """在 HTTP 解压后解析事件和用量，流关闭时记录本次调用。"""
 
     def __init__(
         self,
-        inner: httpx.AsyncByteStream,
+        response: httpx.Response,
         *,
-        headers: httpx.Headers,
         record_id: str,
         record_response: ResponseRecorder,
         stop_reason: Callable[[], str | None] | None,
     ) -> None:
-        self._inner = inner
-        self._headers = headers
+        self._response = response
+        self._headers = response.headers
         self._record_id = record_id
         self._record_response = record_response
         self._stop_reason = stop_reason
@@ -116,7 +116,7 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
         }
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        async for chunk in self._inner:
+        async for chunk in self._response.aiter_bytes():
             if self._stop_reason is not None and (reason := self._stop_reason()):
                 raise _RuntimeStop(reason)
             self._accumulator.feed(chunk)
@@ -133,7 +133,7 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
 
     async def aclose(self) -> None:
         try:
-            await self._inner.aclose()
+            await self._response.aclose()
         finally:
             if not self._finalized:
                 await self._finalize(strict=False)
@@ -251,16 +251,18 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             return response
 
         wrapped = _ObservedSSEStream(
-            response.stream,
-            headers=response.headers,
+            response,
             record_id=record_id,
             record_response=self._record_response,
             stop_reason=self._stop_reason,
         )
         self._last_stream = wrapped
+        headers = response.headers.copy()
+        headers.pop("content-encoding", None)
+        headers.pop("content-length", None)
         return httpx.Response(
             status_code=response.status_code,
-            headers=response.headers,
+            headers=headers,
             stream=wrapped,
             extensions=response.extensions,
             request=request,
@@ -427,7 +429,9 @@ async def run_turn(
                 if options.extra_headers:
                     client_kwargs["default_headers"] = dict(options.extra_headers)
                 client = AsyncOpenAI(**client_kwargs)
-                provider = OpenAIProvider(openai_client=client)
+                # DeepSeek 在连续工具调用中要求回传上一轮的 reasoning_content。
+                provider = (DeepSeekProvider(openai_client=client) if client.base_url.host == "api.deepseek.com"
+                            else OpenAIProvider(openai_client=client))
                 model_settings: dict[str, Any] = {
                     "max_tokens": max_output_tokens,
                     "parallel_tool_calls": gateway is not None,

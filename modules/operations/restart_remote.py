@@ -2,6 +2,7 @@
 
 from sqlalchemy import DateTime, func, or_, select
 
+from database.commands import get_by_id
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import environment_bindings
@@ -53,7 +54,12 @@ def issue_restart(uow, credential, request, clock):
     # 再查批准人的账号、原会话、当前角色和策略。只用来查结果的请求不依赖旧权限。
     try:
         actor = actor_for_command(uow, record.approval_command_id)
-        auth = delivery_context(uow, actor, credential["project_id"], "incident.approve").authorization.envelope
+        approval_cmd = get_by_id(db, record.approval_command_id)
+        if approval_cmd is not None and approval_cmd.envelope.action == "deployment.approve":
+            delivery_context(uow, actor, credential["project_id"], "incident.respond")
+            auth = delivery_context(uow, actor, credential["project_id"], "deployment.approve").authorization.envelope
+        else:
+            auth = delivery_context(uow, actor, credential["project_id"], "incident.approve").authorization.envelope
         lock_target_execution(db, credential["installation_id"])
         _, now = current_plan(db, credential["project_id"], record.incident_id, plan.incident_revision,
                               auth, previous=plan)

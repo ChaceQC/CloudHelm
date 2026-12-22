@@ -14,6 +14,7 @@ from modules.identity.actors import AuthenticatedActor
 from modules.identity.errors import IdentityError
 from modules.sync.application import SyncApplication
 from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.inbox import ProjectInbox
 from packages.contracts.p1.sync import SyncSnapshot
 from .auth import control_actor, get_runtime
 
@@ -29,6 +30,11 @@ def _application(request):
 @router.get("/snapshot", response_model=SyncSnapshot, name="sync.snapshot")
 def snapshot(request: Request, project_id: Identifier, actor: ControlActor):
     return _application(request).snapshot(actor, project_id)
+
+
+@router.get("/inbox", response_model=ProjectInbox, name="sync.inbox")
+def inbox(request: Request, project_id: Identifier, actor: ControlActor):
+    return _application(request).inbox(actor, project_id)
 
 
 def _frame(event, value):

@@ -1,5 +1,8 @@
 """Bounded project projections with current, transaction-scoped authorization."""
 
+from collections.abc import Mapping
+from typing import Any
+
 from sqlalchemy import exists, or_, select
 
 from database.uow import UnitOfWork
@@ -10,6 +13,29 @@ from modules.identity.locking import lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects
 from packages.contracts.p1.identity_contracts import ProjectPage, ProjectView
+from packages.contracts.p1.projects import ProjectAutomationSettings, ProjectAutomationSettingsView
+
+
+def project_automation_from_row(row: Mapping[str, Any]) -> ProjectAutomationSettings:
+    return ProjectAutomationSettings(
+        default_budget_amount=row["default_budget_amount"],
+        default_budget_currency=row["default_budget_currency"],
+        default_collaboration_mode=row["default_collaboration_mode"],
+        max_auto_continue_rounds=row["max_auto_continue_rounds"],
+        max_auto_rework_attempts=row["max_auto_rework_attempts"],
+        incident_investigation_budget_amount=row["incident_investigation_budget_amount"],
+        default_deployment_binding_ids=tuple(row["default_deployment_binding_ids"] or ()),
+    )
+
+
+def project_view_from_row(
+    row: Mapping[str, Any], *, permission_revision: int, policy_revision: int,
+) -> ProjectView:
+    return ProjectView(
+        project_id=row["project_id"], name=row["name"], owner_user_id=row["owner_user_id"],
+        revision=row["revision"], permission_revision=permission_revision,
+        policy_revision=policy_revision, automation=project_automation_from_row(row),
+    )
 
 
 def get_project(uow: UnitOfWork, actor: Actor, project_id: str) -> ProjectView:
@@ -19,10 +45,21 @@ def get_project(uow: UnitOfWork, actor: Actor, project_id: str) -> ProjectView:
     row = uow.connection.execute(select(projects).where(
         projects.c.project_id == project_id,
     )).mappings().one()
-    return ProjectView(
-        project_id=row["project_id"], name=row["name"], owner_user_id=row["owner_user_id"],
-        revision=row["revision"], permission_revision=decision.envelope.permission_revision,
+    return project_view_from_row(
+        row,
+        permission_revision=decision.envelope.permission_revision,
         policy_revision=decision.envelope.policy_revision,
+    )
+
+
+def get_project_automation(
+    uow: UnitOfWork, actor: Actor, project_id: str,
+) -> ProjectAutomationSettingsView:
+    view = get_project(uow, actor, project_id)
+    return ProjectAutomationSettingsView(
+        project_id=view.project_id,
+        project_revision=view.revision,
+        automation=view.automation,
     )
 
 

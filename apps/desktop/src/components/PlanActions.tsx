@@ -36,7 +36,7 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
       config_revision_id: configId,
       expected_environment_revision: deployment.environment_revision,
       expected_state_digest: observed_state_digest,
-      start_before: new Date(Date.now() + hours * 3600_000).toISOString(),
+      start_before: new Date(hub.now() + hours * 3600_000).toISOString(),
     });
     setConfirmed(false);
     const id = outcome.receipt?.result.object_id;

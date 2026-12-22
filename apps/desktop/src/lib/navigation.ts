@@ -1,4 +1,19 @@
-export type AppPage = "tasks" | "merge_queue" | "github_actions" | "plans" | "delivery" | "targets" | "models" | "members" | "operations" | "events" | "connection";
+export type AppPage =
+  | "inbox"
+  | "tasks"
+  | "deploy"
+  | "incidents"
+  | "settings"
+  | "models"
+  | "members"
+  | "github_actions"
+  | "merge_queue"
+  | "plans"
+  | "delivery"
+  | "targets"
+  | "operations"
+  | "events"
+  | "connection";
 
 export type TaskTab = "overview" | "agent" | "verification" | "human_test";
 
@@ -24,12 +39,29 @@ export interface MergeQueueJumpTarget {
   nonce: number;
 }
 
+export interface IncidentJumpTarget {
+  incidentId?: string;
+  nonce: number;
+}
+
+export interface DeployJumpTarget {
+  bindingId?: string;
+  nonce: number;
+}
+
+export interface TaskDiffIntent {
+  taskId: string;
+  nonce: number;
+}
+
 export interface AppNavigation {
   goPage: (page: AppPage) => void;
-  openTask: (taskId: string, tab?: TaskTab) => void;
+  openTask: (taskId: string, tab?: TaskTab, options?: { openDiff?: boolean }) => void;
   openVerification: (taskId: string, reportId?: string) => void;
   openMergeQueue: (entryId?: string, taskId?: string) => void;
   openActions: (operationId: string) => void;
+  openDeploy: (bindingId?: string) => void;
+  openIncident: (incidentId?: string) => void;
   openPlan: (planId: string) => void;
   openObject: (objectId: string) => void;
   openOperation: (target: Omit<OperationJumpTarget, "nonce">) => void;

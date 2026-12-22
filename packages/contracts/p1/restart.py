@@ -18,6 +18,10 @@ class RestartApproval(Contract):
     plan_digest: Digest
 
 
+class QuickApproveRestartRequest(Contract):
+    incident_revision: Revision | None = None
+
+
 class RestartPlan(Contract):
     incident_id: Identifier
     incident_revision: Revision

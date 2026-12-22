@@ -15,7 +15,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.tables import role_bindings
-from modules.operations.application import read_incident
+from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
 from modules.operations.drift import latest_drift
 from modules.operations.restart_tables import incident_restarts, restart_unconfirmed
 from modules.sync.events import append_event
@@ -63,9 +63,9 @@ def current_plan(db, project_id, incident_id, revision, auth, *, previous=None):
     return plan, now
 
 
-def save_restart(db, record, *, finished_at=None):
+def save_restart(db, record, *, finished_at=None, is_new=False):
     values = dict(status=record.status, value_json=record.model_dump(mode="json"))
-    if record.status == "pending":
+    if is_new or record.status == "pending":
         db.execute(insert(incident_restarts).values(operation_id=record.operation_id, incident_id=record.incident_id,
             binding_id=record.plan.binding.binding_id, created_at=record.created_at, **values))
     else:
@@ -130,6 +130,49 @@ def change_restart(engine, actor, project_id, incident_id, key, body, *, operati
         else:
             value = _request(db, auth, project_id, incident_id, envelope.command_id, body.incident_revision)
         save_result(db, envelope, value, status_code=200 if operation_id else 201, authorization=auth)
+        return value
+
+
+def quick_approve_restart(engine, actor, project_id, incident_id, key, body):
+    """单事务补齐故障认领与通知确认，并直接创建和批准后端重启请求。"""
+    if not isinstance(actor, AuthenticatedActor):
+        raise TaskBoundaryError("restart_requires_human", status_code=403)
+    with UnitOfWork(engine) as uow:
+        db = uow.connection
+        delivery_context(uow, actor, project_id, "incident.respond")
+        auth = delivery_context(uow, actor, project_id, "deployment.approve").authorization.envelope
+        intent = CommandIntent(request_schema_revision="p5-restart-quick-approve-r1", caller=actor.principal,
+            scope=auth.scope, target=auth.target, action="deployment.approve", expected_resource_revision=0)
+        request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
+        envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
+            request_digest=request_digest(intent, request))
+        if previous := lock_and_get(db, envelope):
+            return RestartOperation.model_validate(previous.result)
+        item = read_incident(db, project_id, incident_id)
+        lock_binding(db, project_id, item.binding_id)
+        item = read_incident(db, project_id, incident_id)
+        if item.status != "investigating":
+            raise TaskBoundaryError("restart_incident_changed")
+        if body.incident_revision is not None and item.revision != body.incident_revision:
+            raise TaskBoundaryError("restart_incident_changed")
+        now = db.scalar(select(func.clock_timestamp()))
+        item = ensure_claimed_and_acknowledged_in_uow(
+            db, item, user_id=auth.caller.subject_id, command_id=envelope.command_id, now=now,
+        )
+        plan, now = current_plan(db, project_id, incident_id, item.revision, auth)
+        rows = incident_restarts.c
+        pending = select(rows.operation_id).where(rows.binding_id == plan.binding.binding_id,
+            rows.status.in_(("pending", "approved")),
+            rows.value_json["plan"]["expires_at"].astext.cast(DateTime(timezone=True)) > now)
+        if db.scalar(select(pending.exists())):
+            raise TaskBoundaryError("restart_environment_busy")
+        value = save_restart(db, RestartOperation(
+            operation_id="restart-" + uuid4().hex, incident_id=incident_id,
+            command_id=envelope.command_id, requested_by=auth.caller.subject_id, created_at=now,
+            approval_command_id=envelope.command_id, approved_by=auth.caller.subject_id, approved_at=now,
+            status="approved", plan=plan, plan_digest=delivery_digest(plan),
+        ), is_new=True)
+        save_result(db, envelope, value, status_code=201, authorization=auth)
         return value
 
 

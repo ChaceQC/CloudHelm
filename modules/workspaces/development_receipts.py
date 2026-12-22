@@ -228,10 +228,12 @@ def register_verified_observation_in_uow(uow, operation_id, verified):
     return observation
 
 
-def register_development_observation(engine, operation_id, runtime, *, notify=None):
+def register_development_observation(engine, operation_id, runtime, *, notify=None, notify_disposed=None):
     verified = verify_development_observation(operation_id, runtime)
     with UnitOfWork(engine) as uow:
         observation = register_verified_observation_in_uow(uow, operation_id, verified)
         if notify is not None:
             notify(uow, operation_id)
+        if notify_disposed is not None and observation.state == "disposed":
+            notify_disposed(uow, operation_id, observation)
         return observation

@@ -15,6 +15,7 @@ from modules.delivery.deployment_control import (
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.ssh_https import channel_available
+from modules.delivery.target_build import check_target_archive, check_target_installation
 from packages.contracts.p1.build_records import build_artifact_record
 from packages.contracts.p1.delivery_records import ReleaseManifest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
@@ -49,6 +50,17 @@ def inspect_delivery(manifest: ReleaseManifest, ghcr_approval: GhcrUploadApprova
         code="deployment_https_ready" if online else "deployment_https_unavailable",
         detail="本实例的 HTTPS 证书和远端通道响应正常。" if online else
             "无法验证本实例的 HTTPS 通道。请检查 L3 服务、端口和 CA 证书。")]
+    try:
+        check_target_archive(manifest)
+    except TaskBoundaryError as error:
+        detail = {
+            "target_build_not_configured": "请先在 Hub 运行 connect-runner 接入目标机，再重启 L3 服务。",
+            "target_build_destination_invalid": "请将构建产物的保存位置设为 node，让镜像留在目标机。",
+            "target_build_project_mismatch": "当前项目尚未绑定这台构建节点，请核对 Hub 的目标机配置。",
+            "target_build_node_archive_required": "该版本只有 Hub 归档，请在目标机重新构建后再部署。",
+            "target_build_runner_mismatch": "该版本由另一台 Runner 构建，请选择当前目标机构建的版本。",
+        }[error.code]
+        return (*checks, DeploymentCheck(kind="archive", passed=False, code=error.code, detail=detail))
     root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
     for artifact in manifest.artifacts:
         size = f"{artifact.archive_bytes / 1024**2:.2f} MiB"
@@ -128,12 +140,14 @@ def _current_checks(context, plan):
         yield DeploymentCheck(kind="configuration", passed=True, code="deployment_references_ready",
             detail="节点已确认所需的数据库口令和应用连接串引用可用。")
     try:
+        check_target_installation(plan.binding.installation_id)
         check_plan_inputs(context, plan, row, target, observed, now)
     except ComposeParseError:
         yield DeploymentCheck(kind="plan", passed=False, code="deployment_configuration_invalid",
             detail="环境参数与发布配方不一致，请修改配置后重新生成计划。")
     except TaskBoundaryError as error:
         detail = {
+            "target_build_installation_mismatch": "当前环境的安装 ID 与构建节点不符，请核对环境绑定。",
             "deployment_plan_expired": "计划已过期，请重新生成计划。",
             "deployment_policy_changed": "审批权限或策略已变更，请重新生成计划。",
             "deployment_ghcr_not_authorized": "Hub 未批准此 GHCR 镜像，或原授权已撤销。请核对项目和镜像批准记录。",

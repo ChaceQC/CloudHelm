@@ -14,6 +14,7 @@ from modules.delivery.closeout_application import close_deployment
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
+from modules.delivery.deployment_prepare import prepare_deployment as prepare_deployment_plan
 from modules.delivery.deployment_queries import deployment_view, project_deployment_status
 from modules.delivery.deployment_readiness import inspect_delivery, pending_manifest, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
@@ -30,6 +31,7 @@ from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from modules.workflow.autopilot import enqueue_autopilot
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
@@ -74,7 +76,7 @@ _REQUESTS = {
 
 
 def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
-                     delivery_checks=()):
+                     delivery_checks=(), autopilot_client=None):
     if type(request) not in _REQUESTS:
         raise TaskBoundaryError("delivery_request_invalid", status_code=422)
     approving = isinstance(request, ApproveDeploymentPlanRequest)
@@ -84,7 +86,7 @@ def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target
     if closing and not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("deployment_closeout_requires_human", status_code=403)
     return _execute_delivery(context, request, idempotency_key=idempotency_key, target_id=target_id,
-        enqueue_deployment=enqueue_deployment)
+        enqueue_deployment=enqueue_deployment, autopilot_client=autopilot_client)
 
 
 def _delivery_replay(context, request, idempotency_key, target_id):
@@ -101,7 +103,8 @@ def _delivery_replay(context, request, idempotency_key, target_id):
         return DeliveryHttpResult(status_code=existing.status_code, body=DeliveryCommandResult.model_validate(existing.result))
 
 
-def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqueue_deployment=None):
+def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
+                      autopilot_client=None):
     if previous := _delivery_replay(context, request, idempotency_key, target_id):
         return previous
     uow, project_id = context.uow, context.project_id
@@ -135,6 +138,13 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
             outcome="rejected", code=error.code)
         status = error.status_code
     save_result(uow.connection, context.envelope, result, status_code=status, authorization=context.authorization.envelope)
+    if (autopilot_client is not None and isinstance(request, CreateReleaseRequest)
+            and status == 201 and result.outcome == "created" and result.object_id is not None):
+        enqueue_autopilot(
+            uow, autopilot_client, "release.prepare_deployments",
+            result.object_id, context.envelope.command_id,
+            f"auto-prepare-deployments-{result.object_id}",
+        )
     return DeliveryHttpResult(status_code=status, body=result)
 
 
@@ -162,8 +172,10 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
 
 
 class DeliveryApplication:
-    def __init__(self, engine, control_engine, *, enqueue_deployment):
-        self.engine, self.control_engine, self.enqueue_deployment = engine, control_engine, enqueue_deployment
+    def __init__(self, engine, control_engine, *, enqueue_deployment, autopilot_client=None):
+        self.engine, self.control_engine = engine, control_engine
+        self.enqueue_deployment = enqueue_deployment
+        self.autopilot_client = autopilot_client
 
     def command(self, actor, project_id, request, *, idempotency_key, target_id=None):
         engine = self.control_engine if isinstance(request, CloseDeploymentRequest) else self.engine
@@ -179,7 +191,14 @@ class DeliveryApplication:
         # Recheck access, command identity and live target state after any file and network I/O.
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
-                target_id=target_id, enqueue_deployment=self.enqueue_deployment, delivery_checks=checks)
+                target_id=target_id, enqueue_deployment=self.enqueue_deployment, delivery_checks=checks,
+                autopilot_client=self.autopilot_client)
+
+    def prepare_deployment(self, actor, project_id, binding_id, request, *, idempotency_key):
+        return prepare_deployment_plan(
+            self.engine, self.control_engine, actor, project_id, binding_id, request,
+            idempotency_key=idempotency_key,
+        )
 
     def readiness(self, actor, project_id, plan_id) -> DeploymentReadiness:
         with UnitOfWork(self.control_engine) as uow:

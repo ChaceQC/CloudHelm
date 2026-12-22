@@ -26,6 +26,7 @@ from modules.delivery.receipts import (
 from modules.delivery.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
+from modules.delivery.target_build import DESTINATION_ENV, RUNNER_ENV, required_build_runner, target_build_required
 from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
@@ -47,8 +48,6 @@ from .engineering_build import _candidate_bytes
 from .engineering_resources import _reservation_id
 from .runner_spool import RunnerSpool
 
-RUNNER_ENV = "CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"
-DESTINATION_ENV = "CLOUDHELM_BUILD_ARTIFACT_DESTINATION"
 WAIT_GRACE = timedelta(minutes=5)
 POLL_SECONDS, STOP_WAIT_SECONDS = 2, 20
 runner_module = "services.dev-runner."
@@ -70,7 +69,7 @@ def handles(runtime, record) -> bool:
         # Admission already chose the executor; a later configuration change cannot move the attempt.
         registration = runtime.registry.registration
         return reserved["executor_instance_id"] != (registration.resource_runner_id if registration else None)
-    if not configured:
+    if not configured and not target_build_required():
         return False
     with runtime.registry.pin() as storage:
         return not (storage.archive_root / "build-operations" / record.command_id / "intent.json").exists()
@@ -150,8 +149,10 @@ def _offer_stored(runtime, record, *, stop=None):
             failure = import_module(runner_module + "toolchain").ProbeFailure
             raise failure("engineering_build_resource_binding_mismatch")
         row = read_dispatch(uow.connection, record.operation_id)
-        destination = (dispatch_submission(row).artifact_destination if row is not None
-                       else os.environ.get(DESTINATION_ENV, "node"))
+        if row is not None:
+            destination = dispatch_submission(row).artifact_destination
+        else:
+            destination = "node" if target_build_required() else os.environ.get(DESTINATION_ENV, "node")
         row = offer_dispatch(uow.connection, RunnerBuildSubmission(
             record=record, resources=request, storage_owner=ReserveResourcesRequest.model_validate(owner),
             artifact_destination=destination))
@@ -183,12 +184,17 @@ def execute_build(runtime, record, *, recovery_runner_id=None):
             if reserved is None and uow.connection.scalar(select(func.clock_timestamp())) >= deadline:
                 raise BuildBoundaryError("build_recovery_window_expired")
     if offered is None:
+        if reserved is None:
+            runner = required_build_runner(record.project_id)
+            if runner is not None and recovery_runner_id is not None and runner != recovery_runner_id:
+                raise BuildBoundaryError("target_build_runner_mismatch")
+            executor_id = recovery_runner_id or runner or os.environ[RUNNER_ENV]
         _gate(runtime, record)
         _stage_source(runtime, record)
         _gate(runtime, record)
         if reserved is None:
             with UnitOfWork(runtime.control_engine) as uow:
-                process, backing = _runners(uow, recovery_runner_id or os.environ[RUNNER_ENV])
+                process, backing = _runners(uow, executor_id)
             _reserve(runtime, record, process, backing, deadline)
         if _offer_stored(runtime, record) is None:
             raise ValueError("engineering_build_resource_binding_mismatch")

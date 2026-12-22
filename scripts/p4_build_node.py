@@ -26,7 +26,7 @@ MAINTENANCE = runner("development_storage_maintenance")
 SEEDS = TOOLS / "seeds"
 
 
-def initialize(installation):
+def initialize(installation, prefix="p4-node"):
     STATE.mkdir(mode=0o700)
     os.chown(STATE, UID, UID)
     size = 9 * 1024**3
@@ -35,7 +35,7 @@ def initialize(installation):
     disk = MAINTENANCE.create_instance(size, managed_docker=True)
     reference = DevelopmentStorageRef.model_validate(disk["references"]["workspace"])
     try:
-        host, _ = registration(installation, reference, size, prefix="p4-node", capacity_before=capacity_before)
+        host, _ = registration(installation, reference, size, prefix=prefix, capacity_before=capacity_before)
         HOST.initialize(host)
         body = host.model_dump_json()
         (ROOT / "host.json").write_text(body, encoding="utf-8")
@@ -175,12 +175,13 @@ def main():
     os.umask(0o077)
     action = sys.argv[1]
     if action == "init":
-        return initialize(sys.argv[2])
+        return initialize(*sys.argv[2:])
     if action == "seeds":
         return prepare_seeds(sys.argv[2])
     host = HOST.read_registration_file(ROOT / "host.json", HOST.HostConfiguration)
     runners = HOST.local_runners(host)
-    hub = runner("runner_hub_channel").HubChannel("https://127.0.0.1:58088", ROOT / "credential",
+    url = os.environ.get("CLOUDHELM_RUNNER_HUB_URL", "https://127.0.0.1:58088")
+    hub = runner("runner_hub_channel").HubChannel(url, ROOT / "credential",
                                                   verify=str(ROOT / "ca.crt"))
     try:
         with HOST._host_lock():

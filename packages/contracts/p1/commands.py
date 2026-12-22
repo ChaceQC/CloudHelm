@@ -14,6 +14,7 @@ MAX_RESULT_BYTES = 65_536
 WorkflowName = Literal[
     "collaboration.task_initial.v1", "collaboration.task_control.v1"
 ]
+AutopilotWorkflowName = Literal["workflow.autopilot.v1"]
 HttpResultStatus = Annotated[int, Field(strict=True, ge=200, le=499)]
 
 

@@ -21,7 +21,7 @@ from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 from modules.workspaces.application import WorkspaceApplication
 from packages.contracts.p1.identity_requests import CreateProjectApiRequest, CreateUserRequest
 from packages.contracts.p1.source_requests import ImportReferenceSourceRequest
-from packages.contracts.p1.task_requests import StartTaskRequest, TaskBudget
+from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from scripts.p4_permits_fixture import new_session
@@ -53,14 +53,13 @@ def start_tasks(db, pools, client, actor, engineering):
     tasks = []
     versions = REPAIR_VERSIONS if os.environ.get("P5_REPAIRS") == "1" else VERSIONS
     for version in versions:
-        binding = ReferenceTaskApplication(pools.normal, Path.cwd()).create(
+        binding = ReferenceTaskApplication(pools.normal, Path.cwd(), dbos_client=client).create(
             actor, project_id, imported.registration, expected_project_revision=imported.accepted_project_revision,
             title=version.title, goal=version.goal, budget=TaskBudget(amount="1", currency="USD"),
             idempotency_key="p4-create-" + version.key)
-        started = app.start(actor, binding.task_id, StartTaskRequest(**guard(binding.bound.body)),
-                            idempotency_key="p4-start-" + version.key)
-        assert started.status_code == 202 and app.query(actor, binding.task_id).state == "active"
-        tasks.append((version, started.body))
+        assert binding.started is not None and binding.started.status_code == 202
+        assert app.query(actor, binding.task_id).state == "active"
+        tasks.append((version, binding.started.body))
     # 登记工作区需要模型配置。全部会话都在启动 Worker 前停止，演练不调用模型。
     config = UpsertModelConfigRequest(config_id="p4-local", display_name="仅登记会话", auth_mode="none",
         base_url="https://p4.invalid/v1", default_model_name="p4-free", set_as_default=True,

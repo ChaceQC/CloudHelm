@@ -1,5 +1,7 @@
 """Human approval and fresh preflight; neither is a physical execution receipt."""
 
+from datetime import UTC, timedelta
+
 from sqlalchemy import insert, select, update
 
 from database.readiness import assert_schema_ready
@@ -11,6 +13,7 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.release_recipe import delivery_digest
+from modules.delivery.target_build import check_target_archive, check_target_installation
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
@@ -63,6 +66,7 @@ def check_plan_inputs(context, plan, row, target, observation, now):
         raise TaskBoundaryError("deployment_plan_binding_invalid")
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
+    return release.value
 
 
 def check_plan_references(configuration, observation):
@@ -86,10 +90,10 @@ def check_plan_resources(resources, target):
 def validate_preflight(context, plan_object):
     plan = plan_object.value
     row, target, observation, now = current_plan_target(context, plan)
-    check_plan_inputs(context, plan, row, target, observation, now)
+    manifest = check_plan_inputs(context, plan, row, target, observation, now)
     check_plan_references(plan.configuration.configuration, observation)
     check_plan_resources(plan.configuration.resources, target)
-    return row, now
+    return manifest, now
 
 
 def approve_plan(context, plan_id, request):
@@ -98,16 +102,33 @@ def approve_plan(context, plan_id, request):
     plan = read_object(context.uow.connection, context.project_id, "plan", plan_id)
     if request.plan_digest != plan.digest:
         raise TaskBoundaryError("deployment_approval_digest_mismatch", status_code=422)
-    _, now = validate_preflight(context, plan)
-    if not now < request.expires_at <= plan.value.start_before:
+    manifest, now = validate_preflight(context, plan)
+    if request.expires_at is None:
+        session_expires_at = context.uow.connection.scalar(select(device_sessions.c.expires_at).where(
+            device_sessions.c.session_id == context.actor.audit_session_id,
+            device_sessions.c.user_id == context.actor.principal.subject_id,
+            device_sessions.c.revoked_at.is_(None),
+        ))
+        if session_expires_at is None:
+            raise TaskBoundaryError("deployment_approval_credential_not_current")
+        expires_at = min(
+            plan.value.start_before,
+            now + timedelta(minutes=30),
+            session_expires_at - timedelta(minutes=1),
+        ).astimezone(UTC)
+    else:
+        expires_at = request.expires_at
+    if not now < expires_at <= plan.value.start_before:
         raise TaskBoundaryError("deployment_approval_expiry_invalid", status_code=422)
     exists = context.uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
         deployment_approvals.c.plan_id == plan_id))
     if exists is not None:
         previous = read_object(context.uow.connection, context.project_id, "approval", plan_id)
-        if previous.value.expires_at != request.expires_at:
+        if request.expires_at is not None and previous.value.expires_at != expires_at:
             raise TaskBoundaryError("deployment_approval_immutable")
         return previous
+    check_target_archive(manifest)
+    check_target_installation(plan.value.binding.installation_id)
     if not context.delivery_checks:
         raise TaskBoundaryError("deployment_readiness_required")
     for check in context.delivery_checks:
@@ -121,7 +142,7 @@ def approve_plan(context, plan_id, request):
         approver_user_id=context.actor.principal.subject_id,
         authorization_revision=context.authorization.envelope.permission_revision,
         policy_revision=context.authorization.envelope.policy_revision, approved_at=now,
-        expires_at=request.expires_at, operation_id="deployment-" + plan.digest[7:])
+        expires_at=expires_at, operation_id="deployment-" + plan.digest[7:])
     result = write_object(context, "approval", plan_id, value)
     context.enqueue_deployment(context.uow, operation_id=value.operation_id, command_id=context.envelope.command_id,
         business_id=plan_id, advance_revision=1, request_digest=context.envelope.request_digest)

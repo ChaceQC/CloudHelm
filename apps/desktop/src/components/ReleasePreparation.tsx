@@ -13,7 +13,6 @@ export function ReleasePreparation({ hub, setDraft }: {
   const [taskId, setTaskId] = useState(() =>
     (hub.tasks.find(t => t.state === "completed") ?? hub.tasks[0])?.task_id ?? "");
   const [reportId, setReportId] = useState("");
-  const [resourceTask, setResourceTask] = useState("");
   const [reports, setReports] = useState<VerificationSummaryItem[]>([]);
   const [error, setError] = useState("");
   const task = hub.tasks.find(t => t.task_id === taskId);
@@ -35,11 +34,9 @@ export function ReleasePreparation({ hub, setDraft }: {
     return () => { current = false; };
   }, [taskId, task?.version, hub.generation]);
 
-  const resources = hub.tasks.filter(t => ["draft", "active"].includes(t.state)
-    && !t.ordinary_progress_closed && !t.cancellation && t.input_status === "valid");
   const reason = hub.whyCannot("project.manage") ?? hub.whyCannot("operation.request")
     ?? hub.whyCannot("fact.archive") ?? hub.whyCannot("operation.query")
-    ?? (!resourceTask ? hub.whyCannot("task.command") : undefined)
+    ?? hub.whyCannot("task.command")
     ?? (!selected ? "需要已合入且仍然适用的正式报告。" : check.active ? "请等待原验证结束。"
       : check.run?.state === "unknown" ? "请核对原操作。" : undefined);
   return <>
@@ -58,17 +55,9 @@ export function ReleasePreparation({ hub, setDraft }: {
         </option>)}
       </select>
     </label> : <Callout tone="info">请选择已通过正式验收并完成合入的任务。</Callout>}
-    {selected && !draft && !check.active && <label className="ch-field">
-      <span className="ch-field-label">隔离运行所用的资源任务</span>
-      <select className="ch-select" value={resourceTask} onChange={e => setResourceTask(e.target.value)}>
-        <option value="">新建零预算的发布验证草稿</option>
-        {resources.map(t => <option key={t.task_id} value={t.task_id}>{t.declaration.title} · {shortenId(t.task_id)}</option>)}
-      </select>
-      <span className="ch-field-hint">验证会占用一个开发重任务槽。新建的草稿保留在项目中，不调用模型，已完成的来源任务保持原状。</span>
-    </label>}
     {!draft && <ActionButton type="button" variant="primary" disabled={!!reason} disabledReason={reason}
       onClick={() => void check.start("release-validations", {
-        expected_version: task!.version, report_id: selected!.report_id, resource_task_id: resourceTask || null,
+        expected_version: task!.version, report_id: selected!.report_id, resource_task_id: null,
         expected_project_revision: hub.snapshot!.project.revision,
       })}>{check.active ? "正在验证三份镜像…" : "验证并准备发布"}</ActionButton>}
     <CheckProgress check={check} />

@@ -69,7 +69,7 @@ def register_task_commit(db, project_id, repository_id, commit, observed_at, aut
     return ref
 
 
-def linked_declaration(db, envelope, auth, original, source_ref, *, title, goal):
+def linked_declaration(db, envelope, auth, original, source_ref, *, title, goal, budget=None):
     """Agent 从需求引用读取正文。给新任务登记自己的要求，保留独立验收资产。"""
     project_id = envelope.scope.project_id
     previous = read_registered_reference(db, project_id, original.requirement_ref)
@@ -80,9 +80,10 @@ def linked_declaration(db, envelope, auth, original, source_ref, *, title, goal)
     record = RegisteredReference(project_id=project_id, registration_id=identity, source_id=previous.source_id,
         source_record_id=identity, reference=ref, metadata=metadata, observed_at_utc=db.scalar(select(func.clock_timestamp())))
     _store_reference(db, record, ref.digest, auth)
+    effective_budget = budget if budget is not None else TaskBudget(amount="0", currency=original.budget.currency)
     return original.model_copy(update={
         "title": title[:160], "goal": goal, "requirement_ref": ref, "source_ref": source_ref,
-        "budget": TaskBudget(amount="0", currency=original.budget.currency),
+        "budget": effective_budget,
     })
 
 

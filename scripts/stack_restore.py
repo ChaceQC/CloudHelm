@@ -18,7 +18,8 @@ from database.settings import load_database_settings
 from modules.agent_runtime.model_config_tables import model_config_defaults
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from modules.delivery.queries import read_build_content, read_build_intent
+from modules.delivery.queries import build_view, read_build_intent
+from modules.delivery.runner_dispatch import node_executor
 from modules.delivery.tables import build_runs
 from modules.execution.cli import read_registration_file
 from modules.execution.tables import resource_pools, resource_runners
@@ -156,7 +157,9 @@ def _database(engine, cfg, pool, runners, operation):
         if not selected:
             raise RuntimeError("原演示项目中未找到对应构建的归档登记。")
         _, record = read_build_intent(conn, selected)
-        return baseline, read_build_content(conn, record), defaults
+        build = build_view(conn, record)
+        executor = node_executor(conn, build)
+        return baseline, build.content, defaults, executor
 
 
 def _inspect_archives(cfg, content):
@@ -194,8 +197,8 @@ def _check_storage(cfg, report, registry, content, start):
             raise RuntimeError("未能在当前 WSL 中确认原盘挂载，请核对存储维护记录和挂载视图。")
     with engineering.EngineeringRegistry(registry).pin():
         report["storage"]["mounted"] = True
-        checks = _inspect_archives(cfg, content)
-    report["archives"] = checks
+        checks = {} if report["node_runner_id"] else _inspect_archives(cfg, content)
+    report["archives"] = "归档保存在构建节点，由目标机加载前核验。" if report["node_runner_id"] else checks
     failed = [role for role, result in checks.items() if result != "verified"]
     if failed and start and cfg.profile == "L3":
         raise RuntimeError("以下归档缺失或内容与构建登记不一致：" + "、".join(failed))
@@ -256,11 +259,12 @@ def restore_demo(cfg, args, start_hub):
         if args.renew_session:
             raise RuntimeError("原数据库已停止，请先恢复实例。")
         return report
-    baseline, content, defaults = _database(maintenance, cfg, pool, runners, args.build_operation)
+    baseline, content, defaults, executor = _database(maintenance, cfg, pool, runners, args.build_operation)
     postgres.update(installation_id=baseline.installation_id, business_revision=baseline.business_revision)
     report["project"] = {"id": cfg.demo_project_id, "name": cfg.demo_project_name,
                          "owner": cfg.demo_user_id, "developer": True, "default_model_scopes": defaults}
     report["build_operation"] = content.operation_id
+    report["node_runner_id"] = executor.executor_instance_id if executor else None
     _check_storage(cfg, report, registry, content, args.start)
     if args.start:
         report["services"] = start_hub(cfg, paths, "status", postgres)

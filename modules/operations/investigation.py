@@ -106,7 +106,7 @@ def _create_investigation(uow, actor, auth, item, link, budget):
 def start_investigation(agents, actor, project_id, incident_id, body, key):
     with UnitOfWork(agents.engine) as uow:
         db = uow.connection
-        assert_runtime_ready(db, role="api")
+        assert_runtime_ready(db, role=getattr(agents, "runtime_role", "api"))
         auth = delivery_context(uow, actor, project_id, "incident.respond").authorization.envelope
         item = read_incident(db, project_id, incident_id)
         link = db.execute(select(incident_investigations).where(

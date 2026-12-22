@@ -44,16 +44,18 @@ from .work_item_capabilities import project_work_item_capabilities_in_uow, requi
 
 class TaskAgentApplication:
     def __init__(self, engine, control_engine, client, *, diff_reader=None,
-                 descriptor_reader=None, engineering_registration=None, preview_installation=None):
+                 descriptor_reader=None, engineering_registration=None, preview_installation=None,
+                 runtime_role="api"):
         self.engine, self.control_engine, self.client = engine, control_engine, client
         self.diff_reader = diff_reader
         self.descriptor_reader = descriptor_reader
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
+        self.runtime_role = runtime_role
 
     def start(self, actor, task_id, request, *, idempotency_key):
         validate_actor(actor)
         with UnitOfWork(self.engine) as uow:
-            assert_runtime_ready(uow.connection, role="api")
+            assert_runtime_ready(uow.connection, role=self.runtime_role)
             task, authorization = lock_task_access(uow, actor, task_id, "task.command")
             resource = task_resource(task)
             intent = CommandIntent(request_schema_revision="p2-task-agent-start-r3", caller=actor.principal,

@@ -37,19 +37,30 @@ def create_app(application=None):
     @asynccontextmanager
     async def lifespan(app):
         engine = None
+        client = None
         if app.state.remote is None:
+            from dbos import DBOSClient, DBOSPortableJSONSerializer
             from database.connection import create_engine_from_settings
             from database.settings import load_database_settings
             from modules.delivery.remote_application import RemoteApplication
             from modules.artifacts.content_store import ArtifactStore
+            from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
             engine = create_engine_from_settings(load_database_settings("worker"), purpose="control")
+            client = DBOSClient(
+                system_database_engine=engine, dbos_system_schema=DBOS_SCHEMA,
+                application_name=APPLICATION_NAME, serializer=DBOSPortableJSONSerializer(),
+                use_listen_notify=False, retry_connection_errors=False,
+                system_database_polling_concurrency=1, observability_query_timeout_sec=5,
+            )
             artifact_root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
             store = ArtifactStore(artifact_root) if artifact_root else None
-            app.state.remote = RemoteApplication(engine, artifact_store=store)
+            app.state.remote = RemoteApplication(engine, artifact_store=store, client=client)
         try:
             yield
         finally:
+            if client is not None:
+                client.destroy()
             if engine is not None:
                 engine.dispose()
 

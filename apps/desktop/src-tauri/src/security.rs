@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r22";
+pub const API_SCHEMA: &str = "p1-hub-api-r23";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -152,8 +152,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
         ("GET", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "snapshot" | "merge-queue" | "github-actions" | "model-configs" | "role-bindings"
-            | "source-imports" | "targets" | "releases" | "environments"
+            "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
+            | "role-bindings" | "source-imports" | "targets" | "releases" | "environments"
             | "deployment-plans" | "verification-environments" | "emergency-maintenance" | "incidents"),
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
@@ -176,15 +176,16 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
         ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
             "investigation" | "restarts" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
-        ("GET", ["", "api", "projects", _, "incidents", _, "restarts", _]) => true,
+        ("GET", ["", "api", "projects", _, "incidents", _, "restarts", op]) => *op != "quick-approve",
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "tasks" | "reference-tasks" | "releases" | "environments" | "model-configs"
-            | "role-bindings" | "source-imports" | "git-source-imports" | "verification-environments"),
+            "tasks" | "reference-tasks" | "automation-settings" | "releases" | "environments"
+            | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports"
+            | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
         ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
             | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
@@ -215,10 +216,12 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "incidents", _, action]) => matches!(*action,
             "actions" | "investigation" | "restarts" | "repair" | "priority" | "budgets"),
         ("POST", ["", "api", "projects", _, "incidents", _, "restarts", _, "approve"]
+            | ["", "api", "projects", _, "incidents", _, "restarts", "quick-approve"]
+            | ["", "api", "projects", _, "incidents", _, "repair", "quick-start"]
             | ["", "api", "projects", _, "incidents", _, "budgets", _, "decision"]) => true,
         ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
-            matches!(*action, "configurations" | "deployment-plans" | "probes" | "notification-policy"),
+            matches!(*action, "configurations" | "deployment-plans" | "prepare-deployment" | "probes" | "notification-policy"),
         ("POST", ["", "api", "projects", _, "environments", _, "probes", "trials"]) => true,
         _ => false,
     }
@@ -261,7 +264,7 @@ mod tests {
             assert!(route_allowed("GET", &route));
             assert!(!route_allowed("POST", &route));
         }
-        for suffix in ["restarts/r1/approve", "budgets/b1/decision"] {
+        for suffix in ["restarts/r1/approve", "restarts/quick-approve", "repair/quick-start", "budgets/b1/decision"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");
             assert!(route_allowed("POST", &route));
             assert!(!is_readonly_post("POST", &route));
@@ -284,6 +287,9 @@ mod tests {
         for (method, route) in [
             ("GET", "/api/health/stack"),
             ("POST", "/api/projects"),
+            ("GET", "/api/projects/p1/automation-settings"),
+            ("POST", "/api/projects/p1/automation-settings"),
+            ("GET", "/api/projects/p1/inbox"),
             ("GET", "/api/projects/p1/role-bindings"),
             ("POST", "/api/projects/p1/role-bindings"),
             ("POST", "/api/projects/p1/role-bindings/revoke"),
@@ -351,6 +357,7 @@ mod tests {
             ("POST", "/api/projects/p1/environments"),
             ("POST", "/api/projects/p1/environments/b1/configurations"),
             ("POST", "/api/projects/p1/environments/b1/deployment-plans"),
+            ("POST", "/api/projects/p1/environments/b1/prepare-deployment"),
             ("POST", "/api/projects/p1/deployment-plans/pl1/preflight"),
             ("POST", "/api/projects/p1/deployment-plans/pl1/closeout"),
             ("POST", "/api/tasks/t1/review-runs"),
@@ -408,6 +415,9 @@ mod tests {
         assert!(!is_readonly_post("POST", "/api/projects/p1/emergency-maintenance/m1/approvals"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/probes/trials"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/notification-policy"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/prepare-deployment"));
+        assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/prepare-deployment"));
+        assert!(!route_allowed("POST", "/api/projects/p1/inbox"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/notification-policy/webhook"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/drift/restore"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/incidents/i1/actions"));

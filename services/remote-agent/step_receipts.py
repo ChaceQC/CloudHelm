@@ -2,7 +2,6 @@
 
 import json
 import os
-from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import Field
@@ -41,7 +40,7 @@ def record_completed(directory, deployment, step, grant_id, outcome):
         os.fsync(descriptor)
 
 
-def query_completed(directory, deployment, step, grant_id):
+def query_completed(directory, deployment, step, grant_id, *, now):
     try:
         with operation_directory(deployment.operation_id, directory) as descriptor:
             with regular_at(descriptor, step.kind + "-completed.json", 4096, readonly=True) as stream:
@@ -59,7 +58,7 @@ def query_completed(directory, deployment, step, grant_id):
         window = _HealthWindow.model_validate(outcome)
         duration = window.health_finished_at - window.health_started_at
         if (duration.total_seconds() >= deployment.plan.health_window_seconds
-                and window.health_finished_at <= datetime.now(UTC)):
+                and window.health_finished_at <= now):
             return outcome
     except (OSError, ArtifactContentError, RemoteError, ValueError, KeyError, TypeError):
         # 缺失、残缺或与原许可不符的回执不能证明检查已完成。

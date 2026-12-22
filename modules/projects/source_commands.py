@@ -235,6 +235,24 @@ class SourceImportApplication:
                 raise SourceImportError("source_import_not_found")
             return import_view(row, spec, read_source_registration(uow.connection, row))
 
+    def latest_registered(self, actor, project_id: str) -> SourceImportRegistration | None:
+        with UnitOfWork(self.control_engine) as uow:
+            current_project_access(uow, actor, project_id)
+            rows = uow.connection.execute(
+                select(project_source_imports)
+                .where(
+                    project_source_imports.c.project_id == project_id,
+                    project_source_imports.c.failure_code.is_(None),
+                )
+                .order_by(project_source_imports.c.accepted_at.desc(), project_source_imports.c.operation_id.desc())
+                .limit(32)
+            ).mappings().all()
+            for row in rows:
+                registration = read_source_registration(uow.connection, row)
+                if registration is not None:
+                    return registration
+            return None
+
     def finish_failed_git_import(self, operation_id: str, importer: ExternalGitSourceImporter) -> str:
         verified = verify_failed_git_import(operation_id, importer)
         with UnitOfWork(self.engine) as uow:

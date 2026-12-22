@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { codeOf, HubError, objectPath, postRead as apiPostRead, read, request, sessionChanged, submitSecret as apiSubmitSecret, taskPath } from "./api";
-import type { CommandReceipt, CommandRejection, Connected, Connection, HubRequest, Identity, PendingCommand, Project, Reply, Snapshot, StackHealthView, SyncEvent, SyncNotice, Task } from "./types";
+import type { CommandReceipt, CommandRejection, Connected, Connection, HubRequest, Identity, PendingCommand, Project, ProjectInbox, Reply, Snapshot, StackHealthView, SyncEvent, SyncNotice, Task } from "./types";
 
 import { ACTION_META } from "./lib/status";
 
@@ -25,6 +25,9 @@ export function useHub() {
   const [projectsNextCursor, setProjectsNextCursor] = useState<string | null>(null);
   const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [hubTimeOrigin, setHubTimeOrigin] = useState<number | null>(null);
+  const [inbox, setInbox] = useState<ProjectInbox | null>(null);
+  const [inboxError, setInboxError] = useState("");
   const [taskViews, setTaskViews] = useState(() => new Map<string, { cursor: number; task: Task }>());
   const [connection, setConnection] = useState<Connection>("disconnected");
   const [error, setError] = useState("");
@@ -45,6 +48,8 @@ export function useHub() {
   const transitions = useRef<Promise<void>>(Promise.resolve());
   const subscriptions = useRef<Promise<void>>(Promise.resolve());
   const snapshotFlights = useRef(new Map<string, { trailingRevision?: number }>());
+  const inboxFlights = useRef(new Map<string, { trailingRevision?: number }>());
+  const inboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const scope = useRef<SyncScope | null>(null);
   const snapshotReady = useRef(false);
   const previewEpoch = useRef(0);
@@ -52,6 +57,13 @@ export function useHub() {
   const receiver = useRef<(notice: SyncNotice) => void>(() => {});
   const matches = (generation: string, expected: number) =>
     active.current === generation && epoch.current === expected;
+  const now = () => hubTimeOrigin === null ? Date.now() : hubTimeOrigin + performance.now();
+  const syncClock = (capturedAt: string, sentAt: number) => {
+    const capturedMs = Date.parse(capturedAt);
+    if (!Number.isFinite(capturedMs)) throw new HubError("api_schema_not_supported");
+    // 用请求往返的中点估算 Hub 取时的时刻，后续只按单调时钟计时。
+    setHubTimeOrigin(capturedMs - (sentAt + performance.now()) / 2);
+  };
   const closePreviews = () => {
     ++previewEpoch.current;
     void invoke("preview_close_all").catch(() => {});
@@ -61,12 +73,14 @@ export function useHub() {
   const clearScope = () => {
     ++revision.current;
     clearTimeout(timer.current);
+    clearTimeout(inboxTimer.current);
     scope.current = null;
     snapshotReady.current = false;
+    setHubTimeOrigin(null);
     void invoke("hub_unsubscribe_agent_run").catch(() => {});
     void invoke("deployed_app_close_all").catch(() => {});
     closePreviews();
-    setSnapshot(null); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
+    setSnapshot(null); setInbox(null); setInboxError(""); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
   };
   const denied = (reason: unknown) => {
     if (reason instanceof HubError && (reason.status === 401 || reason.code === "access_revoked")) {
@@ -107,6 +121,39 @@ export function useHub() {
     });
   };
 
+  const refreshInbox = async (id = project.current, generation = renderedGeneration) => {
+    const expected = epoch.current;
+    if (!id || id !== project.current || !generation || !matches(generation, expected)) return;
+    const key = JSON.stringify([generation, id]);
+    const inFlight = inboxFlights.current.get(key);
+    if (inFlight) { inFlight.trailingRevision = revision.current; return; }
+    const flight: { trailingRevision?: number } = {};
+    inboxFlights.current.set(key, flight);
+    const sequence = revision.current;
+    const selected = () => matches(generation, expected) && id === project.current;
+    const applies = () => selected() && sequence === revision.current;
+    try {
+      const sentAt = performance.now();
+      const next = await read<ProjectInbox>(generation, objectPath(id, "inbox", "").replace(/\/$/, ""));
+      if (!applies()) return;
+      syncClock(next.captured_at, sentAt);
+      setInbox(next);
+      setInboxError("");
+    } catch (reason) {
+      if (!applies()) return;
+      if (denied(reason)) return;
+      setInboxError(codeOf(reason));
+    } finally {
+      inboxFlights.current.delete(key);
+      if (flight.trailingRevision === revision.current && selected()) void refreshInbox(id, generation);
+    }
+  };
+
+  const scheduleInboxRefresh = (id: string, generation: string) => {
+    clearTimeout(inboxTimer.current);
+    inboxTimer.current = setTimeout(() => { void refreshInbox(id, generation); }, 250);
+  };
+
   const refresh = async (id = project.current, generation = renderedGeneration) => {
     const expected = epoch.current;
     if (!id || id !== project.current || !generation || !matches(generation, expected)) return;
@@ -123,6 +170,7 @@ export function useHub() {
     snapshotReady.current = false;
     setConnection("syncing");
     try {
+      const sentAt = performance.now();
       const next = await read<Snapshot>(generation, objectPath(id, "snapshot", "").replace(/\/$/, ""));
       if (!applies()) return;
       if (next.schema_revision !== "p1-sync-r1" || next.project.project_id !== id) {
@@ -132,6 +180,7 @@ export function useHub() {
       if (previous && (next.stream_id !== previous.streamId || next.project.permission_revision !== previous.permissionRevision)) {
         clearScope();
       }
+      syncClock(next.captured_at, sentAt);
       // Only a new scope takes its starting cursor from a snapshot.
       const value = (scope.current ??= { projectId: id, streamId: next.stream_id,
         permissionRevision: next.project.permission_revision, consumedCursor: next.cursor, subscriptionId: "", live: false,
@@ -144,6 +193,7 @@ export function useHub() {
       snapshotReady.current = true;
       setTaskViews(previous => new Map([...previous].filter(([, item]) => item.cursor > next.cursor)));
       setSnapshot(next); setError("");
+      void refreshInbox(id, generation);
       if (value.live) setConnection("live");
       if (!value.subscriptionId) subscribe(value, generation);
     } catch (reason) {
@@ -239,6 +289,7 @@ export function useHub() {
       if (needsSnapshot) void refresh(value.projectId, generation);
       else {
         for (const [id, change] of changedTasks) void refreshTask(value, generation, id, change);
+        scheduleInboxRefresh(value.projectId, generation);
         if (snapshotReady.current) setConnection("live");
       }
     } else if (notice.kind === "access_revoked") {
@@ -260,7 +311,7 @@ export function useHub() {
     void listen<SyncNotice>("hub-sync", e => receiver.current(e.payload)).then(stop => {
       if (cancelled) stop(); else unlisten = stop;
     }).catch(() => setError("请使用 Windows Desktop 原生程序连接 Hub"));
-    return () => { cancelled = true; unlisten?.(); clearTimeout(timer.current); };
+    return () => { cancelled = true; unlisten?.(); clearTimeout(timer.current); clearTimeout(inboxTimer.current); };
   }, []);
 
   // Keep confirmed replies durable until the current session has actually rendered them.
@@ -309,6 +360,14 @@ export function useHub() {
     const id = setInterval(() => { void refreshStackHealth(renderedGeneration); }, 30_000);
     return () => clearInterval(id);
   }, [renderedGeneration, identity]);
+
+  useEffect(() => {
+    if (!renderedGeneration || !identity || connection !== "live" || !snapshot) return;
+    const id = setInterval(() => {
+      void refreshInbox(snapshot.project.project_id, renderedGeneration);
+    }, 20_000);
+    return () => clearInterval(id);
+  }, [renderedGeneration, identity, connection, snapshot?.project.project_id]);
 
   const reloadProjects = async (selectId?: string, generation = renderedGeneration) => {
     const expected = epoch.current;
@@ -452,7 +511,7 @@ export function useHub() {
               result: rejection.result,
             },
             route: command.route,
-            recordedAt: new Date().toISOString(),
+            recordedAt: new Date(now()).toISOString(),
           },
           ...previous.filter(item => item.receipt.idempotency_key !== rejection.idempotency_key),
         ].slice(0, RECEIPT_HISTORY_LIMIT));
@@ -466,7 +525,7 @@ export function useHub() {
       }
       setDisplayedReceipt({ receipt: result.receipt, generation, epoch: expected });
       setReceiptHistory(previous => [
-        { receipt: result.receipt, route: command.route, recordedAt: new Date().toISOString() },
+        { receipt: result.receipt, route: command.route, recordedAt: new Date(now()).toISOString() },
         ...previous.filter(item => item.receipt.idempotency_key !== result.receipt.idempotency_key),
       ].slice(0, RECEIPT_HISTORY_LIMIT));
       void refresh(project.current, generation);
@@ -549,10 +608,10 @@ export function useHub() {
     }
     return undefined;
   };
-  return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, reloadProjects, snapshot, tasks, connection, error, events, previewRevision,
-    stackHealth, refreshStackHealth,
+  return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, reloadProjects, snapshot, inbox, inboxError, tasks, connection, error, events, previewRevision,
+    now, stackHealth, refreshStackHealth,
     receipt: displayedReceipt?.receipt ?? null, receiptHistory, pending, busy,
-    connect, disconnect, selectProject, refresh, query, postRead, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
+    connect, disconnect, selectProject, refresh, refreshInbox, query, postRead, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
     clearError: () => setError(""),
     retry: (original: PendingCommand) => {
       if (!busy && connection === "live") void execute(original, true, original.generation);

@@ -10,7 +10,7 @@ from modules.collaboration.tables import tasks
 from modules.delivery.deployment_application import project_deployment_status
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_plans, environment_bindings, environment_configs, releases,
+    deployment_approvals, deployment_plans, environment_bindings, environment_configs, environment_revisions, releases,
 )
 from modules.identity.authorization import authorize_current
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
@@ -30,6 +30,7 @@ def task_views(uow, actor, project_id):
     for task in bounded(uow.connection, select(tasks).where(
         tasks.c.project_id == project_id,
         tasks.c.deleted_at.is_(None),
+        tasks.c.is_internal.is_(False),
     ).order_by(tasks.c.task_id)):
         decision = authorize_current(uow, actor, task_resource(task), "resource.read")
         views.append(task_view(TaskAccessContext(uow, actor, task, decision)))
@@ -53,12 +54,33 @@ def delivery_objects(connection, project_id):
         ("release", releases, "release_id"), ("configuration", environment_configs, "config_revision_id"),
         ("environment", environment_bindings, "binding_id"), ("plan", deployment_plans, "plan_id"),
     ):
-        rows = env_rows if kind == "environment" else bounded(
-            connection, select(table).where(table.c.project_id == project_id).order_by(table.c[key]))
-        for row in rows:
+        if kind == "environment":
+            rows = env_rows
+        elif kind in {"release", "plan"}:
+            rows = bounded(
+                connection,
+                select(table)
+                .where(table.c.project_id == project_id)
+                .order_by(table.c.created_at.desc(), table.c[key].desc()),
+            )
+        else:
+            rows = bounded(
+                connection, select(table).where(table.c.project_id == project_id).order_by(table.c[key]),
+            )
+        plan_revisions: dict[str, int] = {}
+        if kind == "plan" and rows:
+            rev_rows = connection.execute(
+                select(environment_revisions.c.plan_id, environment_revisions.c.environment_revision)
+                .where(environment_revisions.c.plan_id.in_([row[key] for row in rows]))
+            ).all()
+            plan_revisions = {plan_id: int(env_rev) for plan_id, env_rev in rev_rows}
+        total_rows = len(rows)
+        for idx, row in enumerate(rows):
             value = row["value_json"]
             extra = {}
-            if kind == "plan":
+            if kind == "release":
+                extra = dict(revision=total_rows - idx)
+            elif kind == "plan":
                 # Decode through the immutable domain reader before projecting approval and execution status.
                 plan = read_object(connection, project_id, "plan", row[key]).value
                 approval_row = connection.scalar(select(deployment_approvals.c.plan_id).where(
@@ -66,7 +88,8 @@ def delivery_objects(connection, project_id):
                 approval = read_object(connection, project_id, "approval", approval_row).value if approval_row else None
                 status = project_deployment_status(
                     connection, project_id, plan, bindings_by_id.get(plan.binding.binding_id), approval)
-                extra = dict(binding_id=plan.binding.binding_id, release_id=plan.release_id,
+                extra = dict(revision=plan_revisions.get(row[key], 0),
+                             binding_id=plan.binding.binding_id, release_id=plan.release_id,
                              target_id=plan.binding.target_id,
                              config_revision_id=plan.configuration.configuration.config_revision_id,
                              approved=approval is not None, operation_id=approval.operation_id if approval else None,

@@ -188,7 +188,7 @@ export function OperationPanel({
       setResult({ kind: targetKind, data, operation: cleanOp, owner: cleanOwner });
       const entryKey = `${targetKind}:${cleanOwner}:${cleanOp}`;
       setHistory(prev => [
-        { id: entryKey, kind: targetKind, owner: cleanOwner, operation: cleanOp, state: parsed.state, queriedAt: new Date().toISOString() },
+        { id: entryKey, kind: targetKind, owner: cleanOwner, operation: cleanOp, state: parsed.state, queriedAt: new Date(hub.now()).toISOString() },
         ...prev.filter(item => item.id !== entryKey),
       ].slice(0, 15));
     }).catch(reason => {

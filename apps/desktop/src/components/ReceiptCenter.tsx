@@ -103,12 +103,12 @@ export function ReceiptCenter({
           )}
 
           {receipt.status === 202 && (
-            <Callout tone="info" title="HTTP 202 表示请求已接收，后台正在处理">
+            <Callout tone="info" title="请求已收到，后台正在自动处理">
               {fields.runId
-                ? "请进入对应任务的「Agent 推进」查看该 Run 的最新进展。"
+                ? "页面会自动刷新进度，也可点击下方链接查看该轮实时输出。"
                 : fields.operationId
-                  ? "请进入「操作状态查询」按原操作 ID 查询当前执行与物理状态。"
-                  : "请到对应任务或交付对象页面查看服务端最新状态。"}
+                  ? "后台完成后会自动同步状态；如需核对细节可点下方操作编号查看。"
+                  : "后台完成后界面会自动同步最新状态。"}
             </Callout>
           )}
 
@@ -307,13 +307,13 @@ export function ReceiptToast({
       ? "请求已接收，后台处理中"
       : "操作已提交";
   const desc = fields.rejected
-    ? (explained?.hint ?? "请展开回执详情查看具体原因与阻塞对象。")
-    : actions ? "请在 GitHub Actions 中分别核对关联结果、运行进度和结论。"
+    ? (explained?.hint ?? "点击下方按钮查看具体原因。")
+    : actions ? "可在 GitHub Actions 中查看运行进度和结论。"
     : fields.runId
-      ? "可在「Agent 推进」中查看本轮实时进展。"
+      ? "后台正在执行，进度会自动同步。"
       : fields.operationId
-        ? "可在「操作状态查询」按原操作 ID 核对执行结果。"
-        : "状态已同步更新，可随时在底部查看完整回执。";
+        ? "后台正在执行，结果会自动同步，也可直接查看操作进度。"
+        : "操作已生效，页面状态会自动更新。";
 
   const jumpAction = actions && fields.operationId
     ? { label: "查看 GitHub Actions", run: () => nav.openActions(fields.operationId!) }

@@ -197,8 +197,14 @@ export function CreateDeliveryModal({
       <form className="ch-modal" style={{ width: "min(640px, 100%)" }} onSubmit={handleSubmit}>
         <div className="ch-modal-head">
           <div>
-            <h2 id="ch-delivery-create-title" className="ch-modal-title">新建交付对象</h2>
-            <span className="ch-field-hint">项目：{project.name} · 仅提交引用、参数与脱敏 Secret 引用，不含明文秘密</span>
+            <h2 id="ch-delivery-create-title" className="ch-modal-title">
+              {kind === "environment" ? "绑定目标环境" : kind === "release" ? "手动打包 Release" : "手动创建配置修订"}
+            </h2>
+            <span className="ch-field-hint">
+              {kind === "environment"
+                ? `项目：${project.name} · 将逻辑环境（如 staging / prod）绑定到已接入的远端节点`
+                : `项目：${project.name} · 仅提交参数与密钥引用，不包含明文密钥`}
+            </span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
             <IconClose size={15} />
@@ -208,9 +214,9 @@ export function CreateDeliveryModal({
         <div className="ch-modal-body">
           <div className="ch-preset-row">
             {([
-              ["release", "创建 Release"],
               ["environment", "绑定目标环境"],
-              ["configuration", "创建配置修订"],
+              ["release", "手动打包 Release"],
+              ["configuration", "手动配置修订"],
             ] as const).map(([k, label]) => (
               <button
                 key={k}

@@ -10,7 +10,7 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 
 | 入口 | 用途 |
 |---|---|
-| `POST /remote/v1/bindings` | 返回当前凭据所属项目、目标和安装的绑定。`probes` 为本轮待做的机内检查，每个环境至多一项，试跑优先 |
+| `POST /remote/v1/bindings` | 返回当前凭据所属项目、目标和安装的绑定、Hub 数据库 UTC 时间 `hub_time` 和本轮机内检查 `probes`。每个环境至多一项，试跑优先 |
 | `POST /remote/v1/observations` | 执行器上报节点状态。可同时用 `probe` 提交[机内读取结果](p5-operations.md)，与原部署结果分开保存。HTTP 失败后仍会继续领取部署和停止请求 |
 | `POST /remote/v1/poll` | 拉取完整的只读计划、Manifest、批准和 `Operation`，或返回等待原因 |
 | `POST /remote/v1/sample` | 返回绑定 nonce、两端 ID、通道和计时纪元的在线时间样本（同 nonce 重发不刷新） |
@@ -159,7 +159,11 @@ ReadOnlyPaths=/srv/cloudhelm/runner/artifacts
 
 ## 3. 计时协议与本地启动检查
 
-Hub 与 Remote Agent 默认用 Linux `CLOCK_BOOTTIME` 和 `hub-monotonic-us-v2` 协议取在线样本，按 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议) 算往返区间和误差余量（最长 30 秒许可、2 秒最大半区间、60 秒样本有效期、5 秒首次启动窗口），不要求外部硬件时钟证明。进程重启切新纪元、时钟回拨立刻停启新步骤。
+Remote Agent 每轮收到绑定响应时记录 `hub_time` 和本机 `CLOCK_BOOTTIME` 读数。本轮节点状态、探测、部署结果和健康检查时间按 Hub 时间加上收到响应后经过的时间计算，网络回程耗时不计入。双方须配对更新，不修改目标机的系统时间。
+
+以 Hub 数据库接收时间为准。节点状态上报超前不超过 2 秒时，Hub 按首次接收时间排序和检查时效，保留原文及其摘要。重复上报不延长有效期。超前超过 2 秒或已过 60 秒的上报会被拒绝，下一轮重新校时。此修正不会延长已签发的部署许可。
+
+步骤启动许可单独用 Linux `CLOCK_BOOTTIME` 和 `hub-monotonic-us-v2` 协议取在线样本，按 [D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议) 算往返区间和误差余量（最长 30 秒许可、2 秒最大半区间、60 秒样本有效期、5 秒首次启动窗口）。进程重启切换计时纪元，时钟回拨时立即停止启动新步骤。
 
 每步启动前，节点在本地锁内依次校验许可、存接受记录、查现状/维护锁定/物理资源、落盘步骤 intent，真正调底层前再复核有效期。已有 intent 的步骤只查原结果；失联、前序不明、旧许可没作废或处于维护锁定时不启动新步骤，也不因许可过期强杀正在跑的迁移。
 

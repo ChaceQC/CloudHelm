@@ -103,12 +103,15 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   } : null;
   const taskBlocked = !["active", "draft"].includes(task.state) || task.cancellation || task.ordinary_progress_closed
     ? "当前任务暂时无法继续开发" : undefined;
+  const confirmTaskBlocked = !["active", "draft", "paused"].includes(task.state)
+    || task.cancellation || task.ordinary_progress_closed
+    ? "当前任务暂时无法确认输入" : undefined;
   const progressBlocked = taskBlocked ?? (task.input_status !== "valid" ? "请先核对任务输入"
     : !work || !["ready", "running", "submitted"].includes(work.state)
       || work.assignment?.transferred_to || work.assignment?.key === "integration" ? "当前工作项不可编辑" : undefined);
   const writeDisabled = blocked ?? (guardFields ? undefined : "请等待工作区文件就绪");
   const takeoverDisabled = progressBlocked ?? writeDisabled;
-  const confirmDisabled = blocked ?? hub.whyCannot("task.command") ?? taskBlocked
+  const confirmDisabled = blocked ?? hub.whyCannot("task.command") ?? confirmTaskBlocked
     ?? (!owner ? "请由交还工作区的用户确认" : undefined);
 
   const requestHandoff = async (action: "takeover" | "return") => {

@@ -1,12 +1,11 @@
 import { shortenId } from "../lib/format";
-import { explainCode } from "../lib/status";
-import { kindNames } from "../ObjectPanel";
+import { DELIVERY_KIND_LABELS, TASK_STAGE_LABELS } from "../lib/status";
 import type { DeliveryObject, Task } from "../types";
 import type { Hub } from "../useHub";
 import { IconPackage, IconPlan, IconPlus, IconSearch, IconTasks } from "./Icons";
 import { ActionButton, EmptyState, StatusBadge } from "./Primitives";
 
-export type TaskFilter = "all" | "active" | "blocked" | "draft" | "done";
+export type TaskFilter = "all" | "active" | "attention" | "done";
 export type PlanFilter = "all" | "pending" | "approved";
 export type ObjectFilter = "all" | "release" | "configuration" | "environment";
 
@@ -40,7 +39,7 @@ export function TaskListPane({
       <div className="ch-list-header">
         <div className="ch-list-title-row">
           <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
-            <h1 className="ch-list-title">任务</h1>
+            <h1 className="ch-list-title">研发任务</h1>
             <span className="ch-list-count">{tasks.length}/{allCount}</span>
           </div>
           <ActionButton
@@ -51,7 +50,7 @@ export function TaskListPane({
             onClick={onCreate}
           >
             <IconPlus size={13} />
-            <span>提交任务</span>
+            <span>新建需求</span>
           </ActionButton>
         </div>
 
@@ -62,16 +61,15 @@ export function TaskListPane({
             aria-label="搜索任务"
             value={search}
             onChange={e => onSearch(e.target.value)}
-            placeholder="搜索标题或 Task ID…"
+            placeholder="搜索需求标题或编号…"
           />
         </div>
 
         <div className="ch-filter-chips" role="group" aria-label="按任务状态筛选">
           {([
             ["all", `全部 ${allCount}`],
-            ["active", "进行中"],
-            ["blocked", `阻塞 ${blockedCount}`],
-            ["draft", "草稿"],
+            ["active", "自动推进中"],
+            ["attention", `需处理 ${blockedCount}`],
             ["done", "已结束"],
           ] as const).map(([key, label]) => (
             <button
@@ -87,37 +85,40 @@ export function TaskListPane({
       </div>
 
       <div className="ch-list-scroll">
-        {tasks.map(task => (
-          <button
-            type="button"
-            key={task.task_id}
-            className={`ch-list-row ${selectedId === task.task_id ? "selected" : ""}`}
-            onClick={() => onSelect(task.task_id)}
-          >
-            <div className="ch-row-top">
-              <span className="ch-row-title">{task.declaration.title}</span>
-              <StatusBadge value={task.state} />
-            </div>
-            <div className="ch-row-meta">
-              <span className="ch-row-sub ch-mono">{shortenId(task.task_id, 10, 5)}</span>
-              <span className="ch-tabular" title={`业务版本 v${task.version} · 输入修订 r${task.input_validity_revision}`}>
-                v{task.version} · r{task.input_validity_revision}
-              </span>
-            </div>
-            {task.blockers.length > 0 && (
-              <div className="ch-row-meta" style={{ color: "var(--warn-fg)" }}>
-                <span className="ch-row-sub">
-                  阻塞 ({task.blockers.length})：{explainCode(task.blockers[0].code).title}
-                </span>
+        {tasks.map(task => {
+          const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
+          const stageLabel = TASK_STAGE_LABELS[stage] ?? stage;
+          const badgeVal = stage === "needs_attention" ? "warn" : stage === "done" ? task.state : "running";
+          return (
+            <button
+              type="button"
+              key={task.task_id}
+              className={`ch-list-row ${selectedId === task.task_id ? "selected" : ""}`}
+              onClick={() => onSelect(task.task_id)}
+            >
+              <div className="ch-row-top">
+                <span className="ch-row-title">{task.declaration.title}</span>
+                <StatusBadge value={badgeVal} label={stageLabel} />
               </div>
-            )}
-          </button>
-        ))}
+              <div className="ch-row-meta">
+                <span className="ch-row-sub">
+                  {task.collaboration_mode === "multi" ? "多 Agent" : "单开发"} · {shortenId(task.task_id, 10, 4)}
+                </span>
+                <span className="ch-tabular">v{task.version}</span>
+              </div>
+              {task.attention && (
+                <div className="ch-row-meta" style={{ color: "var(--warn-fg)" }}>
+                  <span className="ch-row-sub">{task.attention.summary}</span>
+                </div>
+              )}
+            </button>
+          );
+        })}
         {tasks.length === 0 && (
           <EmptyState
             icon={<IconTasks size={18} />}
-            title={allCount === 0 ? "暂无任务" : "无匹配任务"}
-            description={allCount === 0 ? "点击上方「提交任务」创建新任务。" : "尝试切换状态筛选或清空搜索关键词。"}
+            title={allCount === 0 ? "还没有研发任务" : "没有匹配的任务"}
+            description={allCount === 0 ? "点击上方「新建需求」，输入标题和目标即可自动开工。" : "试试切换筛选条件或清空搜索词。"}
           />
         )}
       </div>
@@ -315,7 +316,7 @@ export function ObjectListPane({
               <span className="ch-row-title">
                 {obj.target_id ? `${obj.target_id}` : shortenId(obj.object_id, 14, 6)}
               </span>
-              <span className="ch-code-tag">{kindNames[obj.kind]}</span>
+              <span className="ch-code-tag">{DELIVERY_KIND_LABELS[obj.kind]}</span>
             </div>
             <div className="ch-row-meta">
               <span className="ch-mono">{shortenId(obj.object_id, 12, 6)}</span>

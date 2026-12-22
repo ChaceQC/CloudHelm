@@ -40,6 +40,8 @@ tasks = Table(
     Column("input_status", String(16), nullable=False, server_default="needs_review"),
     Column("operation_set_revision", BigInteger, nullable=False, server_default="0"),
     Column("ordinary_progress_closed", Boolean, nullable=False, server_default="false"),
+    Column("is_internal", Boolean, nullable=False, server_default="false"),
+    Column("collaboration_mode", String(16), nullable=False, server_default="single"),
     Column("cancel_command_id", String(160), ForeignKey(
         "cloudhelm.commands.command_id", use_alter=True, name="fk_tasks_cancel_command_id_commands",
         deferrable=True, initially="DEFERRED",
@@ -63,6 +65,7 @@ tasks = Table(
     CheckConstraint("input_validity_revision BETWEEN 0 AND 9007199254740991", name="task_input_revision"),
     CheckConstraint("operation_set_revision BETWEEN 0 AND 9007199254740991", name="operation_set_revision"),
     CheckConstraint("input_status IN ('valid', 'needs_review', 'superseded')", name="task_input_status"),
+    CheckConstraint("collaboration_mode IN ('single', 'multi')", name="task_collaboration_mode"),
     CheckConstraint("(state = 'completed') = (completion_report_id IS NOT NULL)", name="task_report_required"),
     CheckConstraint("state <> 'completed' OR cancel_requested_at IS NULL", name="completion_excludes_cancel"),
     CheckConstraint(

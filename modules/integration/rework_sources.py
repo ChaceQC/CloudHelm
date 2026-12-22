@@ -248,6 +248,21 @@ def load_feedback_source(uow, actor, task, *, source_run_id=None, verification_r
     return result
 
 
+def human_rework_composition(connection, task, session_id):
+    """按本轮人测所用的验收报告找到原组合，后续合入不能改变反馈的归属。"""
+    from modules.integration.composition import latest_composition
+    from modules.integration.human_test_tables import human_test_sessions
+    from modules.integration.merge_tables import merge_queue
+
+    candidate_id = connection.scalar(select(merge_queue.c.record_json["candidate"]["candidate_id"].astext)
+        .join(human_test_sessions, human_test_sessions.c.task_id == merge_queue.c.task_id)
+        .where(merge_queue.c.task_id == task["task_id"], merge_queue.c.state == "merged",
+               human_test_sessions.c.session_id == session_id,
+               merge_queue.c.record_json["verification_report_id"].astext
+               == human_test_sessions.c.record_json["verification_report_id"].astext))
+    return latest_composition(connection, task, candidate_id=candidate_id) if candidate_id else None
+
+
 def load_human_feedback_source(uow, task, session):
     """Use the saved conclusion and the merge queue's original developer work item."""
     from modules.integration.human_test_records import current_verification

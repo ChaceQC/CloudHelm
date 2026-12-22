@@ -7,6 +7,7 @@ from pydantic import Field
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.task_control_contracts import CancellationIntent, TaskState
+from packages.contracts.p1.projects import CollaborationMode
 from packages.contracts.p1.task_requests import TaskDeclaration
 from packages.contracts.p2.composition import CompositionView
 from packages.contracts.p2.work_plan import Assignment, RequirementChange
@@ -14,6 +15,41 @@ from packages.contracts.p2.work_plan import Assignment, RequirementChange
 WorkItemState = Literal[
     "pending", "ready", "running", "blocked", "submitted", "accepted", "failed", "cancelled",
 ]
+TaskStage = Literal[
+    "starting",
+    "planning",
+    "developing",
+    "composing",
+    "verifying",
+    "merging",
+    "completing",
+    "preparing_release",
+    "needs_attention",
+    "done",
+]
+TaskAttentionKind = Literal[
+    "paused",
+    "cancelling",
+    "failed",
+    "human_decision",
+    "human_handoff",
+    "human_test",
+    "budget_exhausted",
+    "rework_limit",
+    "merge_conflict",
+    "input_review",
+    "operation_unknown",
+    "blocked",
+]
+
+
+class TaskAttention(Contract):
+    """Readable explanation when automatic progress stops or waits for a user decision."""
+
+    kind: TaskAttentionKind
+    code: Identifier
+    summary: str = Field(min_length=1, max_length=512)
+    next_action: str = Field(min_length=1, max_length=512)
 
 
 class TaskBlocker(Contract):
@@ -51,6 +87,10 @@ class TaskView(Contract):
     completion_report_id: Identifier | None = None
     input_status: Literal["valid", "needs_review", "superseded"]
     ordinary_progress_closed: bool
+    is_internal: bool = False
+    collaboration_mode: CollaborationMode = "single"
+    stage: TaskStage = "starting"
+    attention: TaskAttention | None = None
     work_items: tuple[WorkItemView, ...] = Field(default=(), max_length=128)
     blockers: tuple[TaskBlocker, ...] = Field(default=(), max_length=128)
 

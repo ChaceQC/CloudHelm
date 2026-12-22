@@ -97,6 +97,30 @@ def read_incident(connection, project_id, incident_id):
     return Incident.model_validate(value)
 
 
+def ensure_claimed_and_acknowledged_in_uow(db, item: Incident, *, user_id: str, command_id: str, now) -> Incident:
+    """在已锁住环境的同一事务里补齐认领和未确认通知，返回更新后的故障对象。"""
+    current = item
+    if current.owner_id is None:
+        current = current.model_copy(update={
+            "revision": current.revision + 1, "updated_at": now, "owner_id": user_id,
+        })
+        persist_incident(db, current, "claimed", command_id=command_id)
+    queue = notification_outbox.c
+    notices = db.scalars(select(queue.notification_id).where(
+        queue.incident_id == current.incident_id,
+        queue.change.in_(("opened", "escalated")),
+        queue.status == "delivered",
+        queue.acknowledged_at.is_(None),
+    ).with_for_update()).all()
+    if notices:
+        db.execute(update(notification_outbox).where(
+            queue.notification_id.in_(notices),
+        ).values(acknowledged_at=now, acknowledged_by=user_id))
+        current = current.model_copy(update={"revision": current.revision + 1, "updated_at": now})
+        persist_incident(db, current, "acknowledged", command_id=command_id)
+    return current
+
+
 def respond(engine, actor, project_id, incident_id, body, key):
     with UnitOfWork(engine) as uow:
         db = uow.connection

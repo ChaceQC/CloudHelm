@@ -63,6 +63,8 @@ def verified_final(connection, task, entry, report_id):
     if attempt is None or attempt.state != "prepared" or attempt.snapshot is None:
         raise TaskBoundaryError("integration_final_candidate_required")
     view = require_verified_report(connection, task, report_id)
+    if not view.usable or len(view.report.failed_check_ids) != 0:
+        raise TaskBoundaryError("verification_not_applicable", object_ids=(report_id,))
     _, build = read_build_intent(connection, view.report.build_operation_id)
     if (build.fixed_inputs.candidate != attempt.snapshot
             or view.report.source_ref.revision != attempt.snapshot.candidate_commit
@@ -82,11 +84,15 @@ def require_merged_report(connection, task, view):
     entry = entry_for_attempt(connection, snapshot.freeze_operation_id)
     attempt, checked = verified_final(connection, task, entry, view.report.report_id)
     review = read_review(connection, entry.review_id)
+    review_rejected = (
+        review is not None
+        and review.attempt_id == attempt.attempt_id
+        and review.conclusion != "approved"
+    )
     if (entry.state != "merged" or entry.verification_report_id != checked.report.report_id
-            or review is None or review.conclusion != "approved"
-            or review.attempt_id != attempt.attempt_id
-            or review.integrated_commit != snapshot.candidate_commit
-            or review.input_set_ref != checked.report.evidence.input_set_ref):
+            or not checked.usable or len(checked.report.failed_check_ids) != 0
+            or attempt.snapshot.candidate_commit != snapshot.candidate_commit
+            or review_rejected):
         raise TaskBoundaryError("project_integration_not_accepted")
     return entry
 

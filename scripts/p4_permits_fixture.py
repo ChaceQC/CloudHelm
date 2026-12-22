@@ -149,7 +149,7 @@ class SimulatedBackend(import_module("services.remote-agent.backend").Backend):
             elif step.kind == "service_update":
                 outcome.update(status="failed_known", reason_code="remote_service_update_failed")
         if step.kind == "health_verify":
-            now = datetime.now(UTC)
+            now = self.utc_now()
             outcome.update(health_started_at=(now - timedelta(seconds=30)).isoformat(),
                 health_finished_at=now.isoformat(), health_samples=2)
         self.last_state = self.state

@@ -18,13 +18,14 @@ from .sampling import external_job, record_external
 from .targets import external_binding_id
 
 _engine: Engine
+_client = None
 
 
 def _current_schedule(scheduled_at: datetime) -> bool:
     return scheduled_at <= datetime.now(UTC) < scheduled_at + timedelta(minutes=1)
 
 
-def run_external_probe(engine: Engine, *, scheduled_at: datetime | None = None) -> None:
+def run_external_probe(engine: Engine, *, scheduled_at: datetime | None = None, client=None) -> None:
     binding_id = external_binding_id()
     if scheduled_at is not None and not _current_schedule(scheduled_at):
         return
@@ -42,12 +43,12 @@ def run_external_probe(engine: Engine, *, scheduled_at: datetime | None = None) 
     result = run_probe(job.settings)
     report = ProbeReport(job=job, observed_at=datetime.now(UTC), result=result)
     with UnitOfWork(engine) as uow:
-        record_external(uow.connection, report)
+        record_external(uow.connection, report, client=client)
 
 
 @DBOS.step(name="operations.external_probe.apply.v1", retries_allowed=False)
 def _probe(scheduled_at: datetime) -> None:
-    run_external_probe(_engine, scheduled_at=scheduled_at)
+    run_external_probe(_engine, scheduled_at=scheduled_at, client=_client)
 
 
 @DBOS.workflow(name=EXTERNAL_PROBE_WORKFLOW, serialization_type=WorkflowSerializationFormat.PORTABLE,
@@ -68,6 +69,7 @@ def notifications(scheduled_at: datetime, context) -> None:
     _dispatch(scheduled_at)
 
 
-def register_operations_workflows(engine: Engine) -> None:
-    global _engine
+def register_operations_workflows(engine: Engine, *, client=None) -> None:
+    global _engine, _client
     _engine = engine
+    _client = client

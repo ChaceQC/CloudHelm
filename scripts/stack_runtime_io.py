@@ -182,7 +182,7 @@ def _env_int(env: dict[str, str], key: str, default: int, *, low: int, high: int
 
 def load_stack_config(
     *, env_file: Path | None = None, profile_override: str | None = None, instance_override: str | None = None,
-    restore_demo: bool = False,
+    restore_demo: bool = False, starting: bool = False,
 ) -> StackConfig:
     if restore_demo:
         if env_file or instance_override not in {None, "demo-full"} or profile_override == "L1":
@@ -236,6 +236,13 @@ def load_stack_config(
     artifact_dir = Path(artifact_raw) if artifact_raw else inst_dir / "artifacts"
     api_uds = merged.get("CLOUDHELM_API_UDS", "").strip() or None
     eng_reg = merged.get("CLOUDHELM_ENGINEERING_REGISTRY_FILE", "").strip() or None
+    if starting and profile == "L3" and eng_reg and not artifact_raw:
+        from importlib import import_module
+
+        engineering = import_module("services.dev-runner.engineering_registry")
+        registry = engineering.EngineeringRegistry(engineering.load_registration(eng_reg))
+        with registry.admit(0) as storage:
+            artifact_dir = storage.archive_root / "artifacts"
     res_cfg = merged.get("CLOUDHELM_RESOURCE_HOST_CONFIG", "").strip() or None
     export_dir = merged.get("CLOUDHELM_DEMO_SESSION_EXPORT_DIR", "").strip() or None
     integrations = os.environ if restore_demo else merged

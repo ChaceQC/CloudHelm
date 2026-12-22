@@ -288,8 +288,12 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                 )}
                 {step.kind === "artifact_prepare" && (
                   <div className="ch-muted">
-                    计划归档共 {formatBytes(input.archive_bytes as number)}。传输、校验、解包和加载共用本步时限。
-                    每份归档最多尝试 3 次，退出本步后只核对原操作，不再续传。
+                    {deployment.node_runner_id
+                      ? `目标机 Runner ${deployment.node_runner_id} 已用源码构建镜像。本步在目标机校验并加载，镜像不经 Hub 传输。`
+                      : input.delivery_mode === "ghcr"
+                        ? "目标节点从 GHCR 拉取获批的镜像，其余镜像从归档加载。"
+                        : "目标节点优先复用本地归档，缺少时从 Hub 下载。每份归档最多尝试 3 次，退出本步后不再续传。"}
+                    镜像归档共 {formatBytes(input.archive_bytes as number)}，此处未统计网络流量。
                   </div>
                 )}
 

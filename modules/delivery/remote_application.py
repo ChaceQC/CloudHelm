@@ -30,6 +30,7 @@ from modules.operations.evidence_store import record_services
 from modules.operations.sampling import internal_jobs, record_internal
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from packages.contracts.p0.permit_contracts import MAX_UNCERTAINTY_US
 from packages.contracts.p1.remote_delivery import RemoteBindings, RemotePollResult, RemoteTimeSample
 
 
@@ -42,11 +43,12 @@ class _ChannelProducer:
 
 
 class RemoteApplication:
-    def __init__(self, engine, *, clock=None, artifact_store=None, emergency_drill=False):
+    def __init__(self, engine, *, clock=None, artifact_store=None, emergency_drill=False, client=None):
         self.engine = engine
         self.clock = clock if clock is not None else PermitClock()
         self.artifact_store = artifact_store
         self.emergency_drill = emergency_drill
+        self.client = client
         self._reconciliation_turn = count()
 
     def bindings(self, token, request):
@@ -66,7 +68,8 @@ class RemoteApplication:
                 raise TaskBoundaryError("remote_bindings_scope_exceeded")
             bindings = tuple(EnvironmentBinding.model_validate(row) for row in rows)
             probes = internal_jobs(uow.connection, bindings, target.executor_instance, target.generation)
-            return RemoteBindings(bindings=bindings, probes=probes)
+            return RemoteBindings(bindings=bindings, probes=probes,
+                hub_time=uow.connection.scalar(select(func.clock_timestamp())))
 
     def sample(self, token, hello):
         with UnitOfWork(self.engine) as uow:
@@ -166,14 +169,15 @@ class RemoteApplication:
             if value.target_id != credential["target_id"] or value.installation_id != credential["installation_id"]:
                 raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
             now = uow.connection.scalar(select(func.clock_timestamp()))
-            if not 0 <= (now - value.observed_at).total_seconds() < 60:
+            # 校时后 Hub 的 UTC 仍可能在同一轮执行中回调。小幅超前按接收时间算，旧消息不能续期。
+            if not -MAX_UNCERTAINTY_US / 1_000_000 <= (now - value.observed_at).total_seconds() < 60:
                 raise TaskBoundaryError("remote_observation_stale")
             digest = register_observation(uow, credential["project_id"],
-                collect_target_observation(_ChannelProducer(value), value))
+                collect_target_observation(_ChannelProducer(value), value), received_at=now, client=self.client)
             if request.evidence:
                 record_services(uow.connection, value, request.evidence, now)
             if request.probe is not None:
-                record_internal(uow.connection, value, request.probe)
+                record_internal(uow.connection, value, request.probe, client=self.client)
             return {"digest": digest}
 
     def permit(self, token, request):
