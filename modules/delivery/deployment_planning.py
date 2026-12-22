@@ -6,7 +6,7 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import bind_environment_config
+from modules.delivery.compose import bind_environment_config, service_start_order
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
@@ -28,23 +28,24 @@ def _release_migrations(manifest):
         raise TaskBoundaryError("deployment_migration_chain_required", status_code=422) from None
 
 
-def derive_service_order(roles: set[str]) -> list[str]:
-    priority = {"postgres": 0, "database": 0, "db": 0, "redis": 1, "backend": 2, "api": 2, "frontend": 3}
-    return sorted(roles, key=lambda name: (priority.get(name, 5), name))
-
-
-def _derive_http_probes(order: list[str], target_revision: str | None) -> list[dict]:
-    if target_revision is None:
-        service, = order
-        return [{"service": service, "path": path, "expected_status": 200}
-                for path in ("/", "/app.js", "/edition.js", "/help")]
-    probes: list[dict] = []
-    if "backend" in order:
-        probes += [{"service": "backend", "path": path, "expected_status": 200} for path in ("/health", "/ready")]
-    if "frontend" in order:
-        frontend_paths = ("/", "/api/notes") if target_revision == REFERENCE_HEAD else ("/",)
-        probes += [{"service": "frontend", "path": path, "expected_status": 200} for path in frontend_paths]
-    return probes
+def _health_checks(definition, order, target):
+    entry, *dependencies = (("frontend", "backend", "postgres") if target and not definition.delivery
+                            else definition.output_roles)
+    checks = {"window_seconds": 30, "required_services": order, "database_revision": target,
+              "entry_service": entry, "on_failure": "stop_and_reconcile"}
+    if target:
+        api, database = dependencies
+        checks.update(database_service=database, migration_service=api)
+        probes = [(api, 8000, "/health"), (api, 8000, "/ready"), (entry, 80, "/")]
+        if target == REFERENCE_HEAD or definition.delivery:
+            probes.append((entry, 80, "/api/notes"))
+    elif dependencies:
+        probes = [(dependencies[0], 3000, "/status"), (entry, 8080, "/"), (entry, 8080, "/api/status")]
+    else:
+        probes = [(entry, 8080, path) for path in ("/", "/app.js", "/edition.js", "/help")]
+    checks["http_probes"] = [{"service": role, "port": port, "path": path, "expected_status": 200}
+                             for role, port, path in probes]
+    return checks
 
 
 def check_baseline(connection, project_id, row, observation):
@@ -106,8 +107,12 @@ def ghcr_authorized(approval: GhcrUploadApproval | None) -> bool:
 def plan_steps(manifest, binding, config, normalized, state, target, *, applied_migrations=(), recovery_of=None,
                ghcr_approval: GhcrUploadApproval | None = None):
     artifacts = {item.role: item for item in manifest.artifacts}
-    order = derive_service_order(set(artifacts))
+    definition = manifest.definition
+    if not definition.matches_services(manifest.artifacts) or set(artifacts) != set(normalized.services):
+        raise TaskBoundaryError("release_artifact_roles_incomplete")
     chain = _release_migrations(manifest)
+    order = (list(service_start_order(normalized.services)) if definition.delivery or not chain
+             else ["postgres", "backend", "frontend"])
     if (chain[:len(applied_migrations)] != applied_migrations
             or (state.database_revision is not None and all(item.revision != state.database_revision for item in chain))):
         raise TaskBoundaryError("deployment_migration_baseline_incompatible")
@@ -116,12 +121,22 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
     target_revision = chain[-1].revision if chain else None
     local_tags = {role: f"cloudhelm/{binding.namespace}/{role}:{item.config_digest[7:]}"
                   for role, item in artifacts.items()}
-    downtime_services = [role for role in order if not chain or role != "postgres"]
+    health = _health_checks(definition, order, target_revision)
+    database_role = health.get("database_service")
+    downtime_services = [role for role in order if role != database_role]
+    if definition.delivery and not chain and not recovery_of:
+        # 双服务的 API 运行参数和就绪命令已由编译器核对。保留同配置的原容器与操作编号。
+        api = definition.output_roles[1]
+        live = state.services.get(api)
+        if (live and live.state == "running" and live.config_revision_id == config.configuration.config_revision_id
+                and live.manifest_digest == artifacts[api].manifest_digest
+                and live.config_digest == artifacts[api].config_digest):
+            downtime_services.remove(api)
     inputs = {
         "artifact_prepare": {"delivery_mode": "archive", "artifacts": [item.model_dump(mode="json") for item in manifest.artifacts],
             "local_tags": local_tags, "verify": ["archive_sha256", "config_digest", "platform", "loaded_image_id"],
             "pull": "never", "build": False,
-            "archive_bytes": sum(item.archive_bytes for item in manifest.artifacts),
+            "archive_bytes": sum({item.storage_id: item.archive_bytes for item in manifest.artifacts}.values()),
             "total_writable_disk_limit_bytes": config.resources.disk_bytes,
             "require_load_unpack_space_preflight": True},
         "runtime_input_check": {"spec": normalized.model_dump(mode="json"), "namespace": binding.namespace,
@@ -131,8 +146,10 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
     }
     if chain:
         inputs["database_migrate"] = {
-            "backend_artifact": artifacts["backend"].model_dump(mode="json"),
-            "postgres_artifact": artifacts["postgres"].model_dump(mode="json"),
+            "migration_service": health["migration_service"], "database_service": database_role,
+            "database_instance_id": binding.namespace + "-" + database_role,
+            "backend_artifact": artifacts[health["migration_service"]].model_dump(mode="json"),
+            "postgres_artifact": artifacts[database_role].model_dump(mode="json"),
             "migration_files": [item.model_dump(mode="json") for item in manifest.definition.migrations],
             "expected_database_revision": state.database_revision, "target_database_revision": target_revision,
             "command": ["alembic", "upgrade", target_revision],
@@ -149,10 +166,7 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
             "expected_config_digests": {role: item.config_digest for role, item in artifacts.items()},
             "order": order, "downtime_services": downtime_services,
             "pull": "never", "build": False},
-        "health_verify": {"window_seconds": 30, "required_services": order,
-            "database_revision": target_revision,
-            "http_probes": _derive_http_probes(order, target_revision),
-            "on_failure": "stop_and_reconcile"},
+        "health_verify": health,
     })
     if ghcr_approval is not None:
         image = ghcr_approval.image
@@ -161,17 +175,17 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
                 or image.artifact.platform != target.platform):
             raise TaskBoundaryError("deployment_ghcr_binding_invalid", status_code=422)
         # 升级沿用现有数据库容器，不能把新下载的镜像当成正在运行的数据库。
-        database = state.services.get("postgres")
-        if chain and image.role == "postgres" and database and (database.manifest_digest != image.artifact.manifest_digest
+        database = state.services.get(database_role)
+        if chain and image.role == database_role and database and (database.manifest_digest != image.artifact.manifest_digest
                 or database.config_digest != image.artifact.config_digest):
             raise TaskBoundaryError("deployment_ghcr_postgres_change_unsupported", status_code=422)
         inputs["artifact_prepare"].update(delivery_mode="ghcr", ghcr_operation_id=ghcr_approval.operation_id)
     if recovery_of:
         update = inputs["service_update"]
-        database = state.services.get("postgres")
+        database = state.services.get(database_role)
         if (state.unregistered_resources or state.database_revision != target_revision
                 or (chain and (not database or database.state != "running"
-                    or database.loaded_image_id != update["expected_loaded_image_ids"]["postgres"]))):
+                    or database.loaded_image_id != update["expected_loaded_image_ids"][database_role]))):
             raise TaskBoundaryError("deployment_recovery_incompatible")
         update["recovery_of"] = recovery_of
         update["downtime_services"] = [role for role in downtime_services
@@ -283,8 +297,9 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
         raise TaskBoundaryError("deployment_recovery_incompatible")
     if not chain:
         return ()
-    database = observed.state.services.get("postgres")
-    postgres = next(item for item in manifest.artifacts if item.role == "postgres")
+    role = manifest.definition.delivery.database.service if manifest.definition.delivery else "postgres"
+    database = observed.state.services.get(role)
+    postgres = next(item for item in manifest.artifacts if item.role == role)
     if (not database or database.state != "running" or database.config_digest != postgres.config_digest
             or database.manifest_digest != postgres.manifest_digest
             or observed.state.database_revision != chain[-1].revision):

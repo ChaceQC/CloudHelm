@@ -7,7 +7,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import closeout_daemons
+from . import closeout_daemons, containers
 from .ledger import RemoteError
 
 
@@ -113,22 +113,16 @@ def _filesystem(ledger, resources, docker_root, disk_cap):
     return root, device, total
 
 
-def collect_upgrade(backend, docker_root, disk_cap, binding):
+def collect_upgrade(backend, docker_root, disk_cap, plan):
     resources, docker = backend.resources, backend.docker
     root, device, total = _filesystem(backend.ledger, resources, docker_root, disk_cap)
     pid = closeout_daemons.verify_running(docker.endpoint, resources.daemon_pid_file, root)
-    namespace = binding.namespace
-    database = docker.inspect(namespace + "-postgres")
-    volume = docker.api("GET", "/volumes/" + namespace + "-database")
-    labels = volume.get("Labels") or {}
-    if (volume["Name"] != namespace + "-database" or labels.get("cloudhelm.installation") != binding.installation_id
-            or labels.get("cloudhelm.namespace") != namespace
-            or not any(mount.get("Name") == volume["Name"] and mount.get("Source") == volume["Mountpoint"]
-                       and mount.get("Destination") == "/var/lib/postgresql/data"
-                       for mount in database["Mounts"])):
-        raise RemoteError("remote_volume_ownership_conflict")
-    return {"docker_root": str(root), "device": device, "filesystem_bytes": total,
-        "daemon_pid": pid, "database_container": database["Id"], "database_volume": volume["Name"]}
+    facts = {"docker_root": str(root), "device": device, "filesystem_bytes": total, "daemon_pid": pid}
+    if role := containers.database_service(plan):
+        database = docker.inspect(plan.binding.namespace + "-" + role)
+        volume = containers.check_database_mount(docker, plan, database)
+        facts.update(database_container=database["Id"], database_volume=volume)
+    return facts
 
 
 def collect(ledger, resources, docker_root, unit, disk_cap, unrelated_socket=None):

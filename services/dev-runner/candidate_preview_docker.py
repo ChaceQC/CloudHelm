@@ -1,4 +1,4 @@
-"""便签与静态站点的隔离运行环境，调用方不能传 Docker 选项或任意目标地址。"""
+"""便签、静态站点与 Node 双服务的隔离运行环境。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 from http.client import HTTPConnection, HTTPException
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
 
@@ -34,13 +35,18 @@ POSTGRES_USER = f"{runtime_uid()}:{runtime_gid()}"
 
 class CandidatePreviewDocker:
     def __init__(self, operation_id, binding_digest, group, directory, artifacts, *, include_sample, migration_revision,
-                 site_port=None):
+                 services=None, output_roles=(), probes=()):
         self.operation_id, self.binding_digest, self.group = operation_id, binding_digest, group
         self.directory, self.artifacts = directory, artifacts
         self.include_sample = include_sample
         self.migration_revision = migration_revision
-        self.site_port = site_port
-        self.roles = tuple(artifacts) if site_port else ROLES
+        self.services = services
+        self.probes = probes
+        self.entry = output_roles[0] if services else "frontend"
+        self.api = output_roles[1] if services and len(output_roles) == 2 else None
+        self.roles = tuple(reversed(output_roles)) if services else ROLES
+        self.profiles = ({role: "frontend" if role == self.entry else "backend" for role in output_roles}
+                         if services else {role: role for role in ROLES})
         kind = operation_id.rsplit("-", 1)[0]
         self.name = kind + "-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32]
         self.labels = {"cloudhelm.method": METHOD, "cloudhelm.operation_id": operation_id,
@@ -91,8 +97,8 @@ class CandidatePreviewDocker:
             self.containers[role] = identity
 
     def _configuration(self, role, owner_password, app_password):
-        actual_role = "backend" if not self.site_port and role == "migration" else role
-        profile = "frontend" if self.site_port else actual_role
+        actual_role = "backend" if not self.services and role == "migration" else role
+        profile = self.profiles[actual_role]
         memory, cpu, pids = LIMITS[profile]
         host = {"ReadonlyRootfs": True, "NetworkMode": self.network_id, "CgroupParent": self.group.unit,
                 "Memory": memory, "MemorySwap": memory, "CpuPeriod": 100000, "CpuQuota": cpu,
@@ -101,14 +107,24 @@ class CandidatePreviewDocker:
                 "LogConfig": {"Type": "none", "Config": {}}, "RestartPolicy": {"Name": "no"},
                 "DnsOptions": ["timeout:1", "attempts:1"], "Sysctls": IPV6_DISABLED,
                 "Tmpfs": {path: f"rw,nosuid,nodev,noexec,size={size},uid=1000,gid=1000,mode=1777"
-                          for path, size in TMPFS[profile].items()}}
-        connection = endpoint(self.network_id, "frontend" if self.site_port else role)
-        connection["Aliases"] = [role]
+                          for path, size in TMPFS["backend" if self.api else profile].items()}}
+        connection = endpoint(self.network_id, self.profiles[role])
+        if self.services:
+            connection["Aliases"] = [role]
+        elif role != "migration":
+            name = self.artifacts[role].role
+            connection["Aliases"] = [name, "backend"] if role == "backend" and name != role else [name]
         config = {"Image": self.artifacts[actual_role].manifest_digest,
                   "User": POSTGRES_USER if profile == "postgres" else "0:0",
                   "Labels": self.labels | {"cloudhelm.role": role}, "HostConfig": host,
                   "NetworkingConfig": {"EndpointsConfig": {self.network_id: connection}}}
-        if profile == "postgres":
+        if self.api:
+            service = self.services[role]
+            config["User"] = "1000:1000"
+            config["Env"] = [f"{key}={value}" for key, value in service.environment.items()]
+            if service.healthcheck:
+                config["Healthcheck"] = import_module("services.remote-agent.containers").healthcheck(service.healthcheck)
+        elif profile == "postgres":
             host["Mounts"] = [{"Type": "bind", "Source": str(self.directory / "database"),
                                "Target": "/var/lib/postgresql/data", "ReadOnly": False},
                               {"Type": "bind", "Source": str(self.directory / "secrets"),
@@ -120,13 +136,15 @@ class CandidatePreviewDocker:
                              "-c", "log_min_messages=panic", "-c", "log_statement=none"]
         elif profile == "backend":
             username, password = ("reference_owner", owner_password) if role == "migration" else ("reference_app", app_password)
-            config["Env"] = [f"DATABASE_URL=postgresql+psycopg://{username}:{password}@postgres:5432/reference_notes",
+            database = self.artifacts["postgres"].role
+            config["Env"] = [f"DATABASE_URL=postgresql+psycopg://{username}:{password}@{database}:5432/reference_notes",
                              "PYTHONDONTWRITEBYTECODE=1"]
             if role == "migration":
                 config["Entrypoint"], config["Cmd"] = ["alembic"], ["upgrade", self.migration_revision]
         else:
             host["CapAdd"] = ["SETUID", "SETGID", "CHOWN"]
-            config["ExposedPorts"] = {f"{self.site_port or 80}/tcp": {}}
+            port = self.services[role].ports[0].target if self.services else 80
+            config["ExposedPorts"] = {f"{port}/tcp": {}}
         return config
 
     def _create_start(self, role, owner_password, app_password, client, gate):
@@ -155,8 +173,17 @@ class CandidatePreviewDocker:
         self._discover()
         if self.network_id is None:
             raise ProbeFailure("candidate_preview_network_start_unconfirmed")
-        if self.site_port:
-            self._create_start(self.roles[0], None, None, client, gate)
+        if self.services:
+            if self.api:
+                self._create_start(self.api, None, None, client, gate)
+                for _ in range(60):
+                    gate()
+                    if self._inspect_running(self.api)["healthy"]:
+                        break
+                    time.sleep(0.5)
+                else:
+                    raise ProbeFailure("candidate_api_readiness_unconfirmed")
+            self._create_start(self.entry, None, None, client, gate)
             return
         (self.directory / "database").mkdir(mode=0o700)
         (self.directory / "secrets").mkdir(mode=0o700)
@@ -196,24 +223,26 @@ class CandidatePreviewDocker:
         identity = self.containers[role]
         value = engine("GET", "/containers/" + identity + "/json")
         state, host = value["State"], value["HostConfig"]
-        profile = "frontend" if self.site_port else role
+        profile = self.profiles[role]
         memory, cpu, pids = LIMITS[profile]
-        caps = {"SETUID", "SETGID", "CHOWN"} if profile == "frontend" else set()
-        if (not state["Running"] or state["Pid"] <= 0 or state.get("Paused") or state.get("Restarting")
-                or value["Image"] not in {self.artifacts[role].manifest_digest, self.artifacts[role].config_digest}
+        config = self._configuration(role, "", "")
+        configured = config["HostConfig"]
+        if not state["Running"] or state["Pid"] <= 0 or state.get("Paused") or state.get("Restarting"):
+            raise ProbeFailure("candidate_preview_container_not_running")
+        if (value["Image"] not in {self.artifacts[role].manifest_digest, self.artifacts[role].config_digest}
                 or value["Config"]["Image"] != self.artifacts[role].manifest_digest
-                or value["Config"]["User"] != (POSTGRES_USER if profile == "postgres" else "0:0")
-                or host["CgroupParent"] != self.group.unit or host["Memory"] != memory
+                or value["Config"]["User"] != config["User"]):
+            raise ProbeFailure("candidate_preview_image_or_user_mismatch")
+        if (host["CgroupParent"] != self.group.unit or host["Memory"] != memory
                 or host["MemorySwap"] != memory or host["CpuPeriod"] != 100000 or host["CpuQuota"] != cpu
                 or host["PidsLimit"] != pids or host.get("Privileged") or not host["ReadonlyRootfs"]
                 or set(host.get("CapDrop") or []) != {"ALL"}
-                or {item.removeprefix("CAP_") for item in host.get("CapAdd") or []} != caps
+                or {item.removeprefix("CAP_") for item in host.get("CapAdd") or []} != set(configured.get("CapAdd", ()))
                 or host.get("Devices") or host.get("PortBindings") or host.get("PublishAllPorts")
                 or host["NetworkMode"] != self.network_id or host["LogConfig"]["Type"] != "none"
                 or host.get("Sysctls") != IPV6_DISABLED
                 or host["RestartPolicy"]["Name"] != "no"):
             raise ProbeFailure("candidate_preview_container_boundary_mismatch")
-        configured = self._configuration(role, "", "")["HostConfig"]
         if (host["Tmpfs"] != configured["Tmpfs"] or host["ShmSize"] != configured["ShmSize"]
                 or host["IpcMode"] != "private" or host.get("SecurityOpt") != ["no-new-privileges:true"]):
             raise ProbeFailure("candidate_preview_runtime_isolation_mismatch")
@@ -222,7 +251,7 @@ class CandidatePreviewDocker:
         binds = {item["Destination"]: (item["Source"], not item["RW"])
                  for item in value["Mounts"] if item["Type"] == "bind"}
         if (binds != expected_mounts or any(item["Type"] not in {"bind", "tmpfs"}
-                or item["Type"] == "tmpfs" and item["Destination"] not in set(TMPFS[profile]) | {"/dev/shm"}
+                or item["Type"] == "tmpfs" and item["Destination"] not in set(configured["Tmpfs"]) | {"/dev/shm"}
                 for item in value["Mounts"])):
             raise ProbeFailure("candidate_preview_mount_boundary_mismatch")
         lines = Path(f'/proc/{state["Pid"]}/cgroup').read_text(encoding="utf-8").splitlines()
@@ -247,7 +276,10 @@ class CandidatePreviewDocker:
         if (str(address) != addresses(engine("GET", "/networks/" + self.network_id))[profile]
                 or endpoints[0].get("GlobalIPv6Address") or endpoints[0].get("IPv6Gateway")):
             raise ProbeFailure("candidate_preview_endpoint_invalid")
-        return {"container_id": identity, "ipv4": str(address), "pid": state["Pid"], "image_id": value["Image"]}
+        facts = {"container_id": identity, "ipv4": str(address), "pid": state["Pid"], "image_id": value["Image"]}
+        if role == self.api:
+            facts["healthy"] = state.get("Health", {}).get("Status") == "healthy"
+        return facts
 
     def observe(self):
         self.group.observe()
@@ -255,7 +287,7 @@ class CandidatePreviewDocker:
         if self.network_id is None or set(self.containers) != set(self.roles):
             return {"state": "preparing"}
         self.group.authorize_network(self.network_id)
-        if self.site_port:
+        if self.services:
             return self._site_status()
         migration_value = engine("GET", "/containers/" + self.containers["migration"] + "/json")
         migration, host, config = migration_value["State"], migration_value["HostConfig"], migration_value["Config"]
@@ -299,20 +331,25 @@ class CandidatePreviewDocker:
                 "network_id": self.network_id, "host_ports_published": False}
 
     def _site_status(self):
-        role, = self.roles
-        facts = self._inspect_running(role)
-        target = {"ipv4": facts["ipv4"], "port": self.site_port}
-        connection = HTTPConnection(target["ipv4"], target["port"], timeout=2)
-        try:
-            connection.request("GET", "/")
-            with connection.getresponse() as response:
-                if response.status != 200 or not response.read(1):
-                    return {"state": "preparing"}
-        except (HTTPException, OSError):
+        facts = {role: self._inspect_running(role) for role in self.roles}
+        if self.api and not facts[self.api]["healthy"]:
             return {"state": "preparing"}
-        finally:
-            connection.close()
-        return {"state": "ready", "containers": {role: facts}, "targets": {role: target},
+        port = self.services[self.entry].ports[0].target
+        targets = {self.entry: {"ipv4": facts[self.entry]["ipv4"], "port": port}}
+        if self.api:
+            targets[self.api] = {"ipv4": facts[self.api]["ipv4"], "port": 3000}
+        for probe in self.probes or ({"service": self.entry, "port": port, "path": "/", "expected_status": 200},):
+            connection = HTTPConnection(facts[probe["service"]]["ipv4"], probe["port"], timeout=2)
+            try:
+                connection.request("GET", probe["path"])
+                with connection.getresponse() as response:
+                    if response.status != probe["expected_status"] or not response.read(1):
+                        return {"state": "preparing"}
+            except (HTTPException, OSError):
+                return {"state": "preparing"}
+            finally:
+                connection.close()
+        return {"state": "ready", "containers": facts, "targets": targets,
                 "network_id": self.network_id, "host_ports_published": False}
 
     def wait_ready(self, gate):

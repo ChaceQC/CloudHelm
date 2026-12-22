@@ -52,7 +52,7 @@ def query_completed(directory, deployment, step, grant_id, *, now):
             expected = {"status": "succeeded", "configuration_digest": delivery_digest(deployment.plan.configuration)}
             return outcome if outcome == expected else None
         if step.step_id == "service_update":
-            return outcome if outcome in ({"status": "succeeded"}, SERVICE_FAILURE) else None
+            return outcome if outcome in ({"status": "succeeded"}, SERVICE_FAILURE, HEALTH_FAILURE) else None
         if outcome == HEALTH_FAILURE:
             return outcome
         window = _HealthWindow.model_validate(outcome)

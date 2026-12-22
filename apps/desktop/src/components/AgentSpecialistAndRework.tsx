@@ -19,8 +19,9 @@ const SOURCE_LABELS: Record<ReworkIssueView["source_kind"], string> = {
   human_test: "人工测试",
 };
 
-type VerificationPhaseName = "baseline" | "seed" | "verify-persisted" | "not-ready" | "site";
+type VerificationPhaseName = "baseline" | "seed" | "verify-persisted" | "not-ready" | "site" | "node-pair";
 const VERIFICATION_PHASES: { value: VerificationPhaseName; label: string }[] = [
+  { value: "node-pair", label: "node-pair（Node 双服务检查）" },
   { value: "site", label: "site（静态站点页面检查）" },
   { value: "baseline", label: "baseline（基线空库）" },
   { value: "seed", label: "seed（写入种子）" },

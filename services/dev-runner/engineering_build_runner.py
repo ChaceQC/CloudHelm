@@ -20,10 +20,10 @@ from .engineering_build_attempt import (
     read_attempt_intent, try_lock_intent, write_journal,
 )
 from .engineering_build_observation import (
-    BUILD_METHOD, FINAL_OBSERVATION, SITE_BUILD_METHOD, UNKNOWN_OBSERVATION, build_steps,
+    FINAL_OBSERVATION, UNKNOWN_OBSERVATION, build_method, build_steps,
     check_previous_builds, read_observations, read_result, verify_build_artifacts,
 )
-from .engineering_definition import PreparedBuild, PreparedSiteBuild
+from .engineering_definition import PreparedBuild, PreparedNodeBuild, PreparedSiteBuild
 from .engineering_seeds import prepare_build_seeds
 from .frontend_build_runtime import build_frontend
 from .resource_context import current_group
@@ -141,7 +141,7 @@ class ControlledBuildRunner:
         operations = set(self._operation_ids())
         return [item for item in values if (item.get("Labels") or {}).get("cloudhelm.operation_id") in operations]
 
-    def submit(self, prepared: PreparedBuild | PreparedSiteBuild | None,
+    def submit(self, prepared: PreparedBuild | PreparedSiteBuild | PreparedNodeBuild | None,
                frontend_bases: dict | None, *, start_resource):
         """Accept only once, then execute synchronously on the admitted group."""
         self._open(create=True)
@@ -208,7 +208,7 @@ class ControlledBuildRunner:
                 pass  # The intent is durable. Only an original physical receipt settles it.
         return self.inspect()
 
-    def _execute(self, prepared: PreparedBuild | PreparedSiteBuild, frontend_bases: dict):
+    def _execute(self, prepared: PreparedBuild | PreparedSiteBuild | PreparedNodeBuild, frontend_bases: dict):
         reports, loaded, invoked = {}, {}, []
         closure, exit_code = "closed_unstarted", None
         failure = None
@@ -220,10 +220,14 @@ class ControlledBuildRunner:
             client_directory = self.directory / "client"
             private_directory(client_directory)
             client = _GatedDockerClient(DockerClient.create(client_directory), self.gate,
-                                        offline=isinstance(prepared, PreparedSiteBuild))
+                                        offline=not isinstance(prepared, PreparedBuild))
             content = _GatedContentStore(self.store, self.gate)
+            built = {}
             for step, role in build_steps(prepared.definition):
                 self.gate()
+                if step in built:
+                    reports[role] = built[step]
+                    continue
                 directory = self.directory / step
                 private_directory(directory)
                 if step == "postgres":
@@ -241,18 +245,27 @@ class ControlledBuildRunner:
                         source_ref=self.record.fixed_inputs.candidate.candidate_commit, content_store=content,
                         expected_migration_head=prepared.definition.deployment_migrations()[-1].revision)
                 else:
+                    if isinstance(prepared, PreparedNodeBuild):
+                        source = prepared.sources[role]
+                        recipe = source.inputs["Dockerfile"]
+                    else:
+                        source, recipe = prepared.frontend, prepared.frontend_recipe
                     report = build_frontend(client, operation, directory, seeds.get("npm_root"),
-                        seeds.get("npm_manifest"), source_inputs=prepared.frontend, recipe=prepared.frontend_recipe,
-                        expected_source_manifest_digest=prepared.frontend.receipt["manifest_digest"],
+                        seeds.get("npm_manifest"), source_inputs=source, recipe=recipe,
+                        expected_source_manifest_digest=source.receipt["manifest_digest"],
                         content_store=content, seed_spec=seeds.get("npm_spec"), bases=frontend_bases)
-                reports[role] = report
+                reports[role] = built[step] = report
                 self._write(step + ".json", report)
                 if not report.get("all_required_verified"):
-                    raise ProbeFailure("engineering_" + step + "_build_unverified")
+                    raise ProbeFailure("engineering_" + step.replace("-", "_") + "_build_unverified")
+            images = {}
             for role, report in reports.items():
-                receipt = self.store.query(report["artifact"]["storage_id"])
-                self.gate()
-                loaded[role] = load(self.store, receipt)
+                storage_id = report["artifact"]["storage_id"]
+                if storage_id not in images:
+                    receipt = self.store.query(storage_id)
+                    self.gate()
+                    images[storage_id] = load(self.store, receipt)
+                loaded[role] = images[storage_id]
             closure, exit_code = "ended_reconciled", 0
         except Exception as error:
             failure = error.category if isinstance(error, ProbeFailure) else "engineering_build_" + type(error).__name__
@@ -328,7 +341,7 @@ class ControlledBuildRunner:
                         if result["closure"] == "ended_reconciled" and result["exit_code"] == 0:
                             artifacts = verify_build_artifacts(self.root.fd, result, self.store, definition)
                         closure, exit_code = result["closure"], result["exit_code"]
-                        method = SITE_BUILD_METHOD if definition.database_mode == "none" else BUILD_METHOD
+                        method = build_method(definition)
                 except ProbeFailure as error:
                     if error.category != "artifact_environment_docker_unavailable":
                         raise

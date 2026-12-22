@@ -292,7 +292,10 @@ def prepare(channel, docker, deployment, directory, *, check_resources, work_dea
                 archive_receipts.verify_receipt(previous_fd, previous_completion)
             except (OSError, ArtifactContentError, RemoteError):
                 previous_fd = None
+        shared = {}
         for artifact in artifacts:
+            if artifact.storage_id in shared:
+                continue
             matches_previous = previous_fd is not None and (
                 previous_completion["archives"].get(artifact.role) == artifact.archive_digest)
             (descriptors, layers, sizes), existing = _prepare_archive(
@@ -302,6 +305,7 @@ def prepare(channel, docker, deployment, directory, *, check_resources, work_dea
                 work_deadline=work_deadline, budget=budget - sum(unpacked))
             expected = artifact.manifest_digest if manifest_identity else artifact.config_digest
             tag = local_tags[artifact.role]
+            shared[artifact.storage_id] = (artifact, tag, expected, layers)
             if existing:
                 check_resources()
                 if _try_reuse_local_image(docker, expected, tag, layers):
@@ -321,6 +325,15 @@ def prepare(channel, docker, deployment, directory, *, check_resources, work_dea
                     docker.command("image", "tag", expected, tag, supervised=True)
                 else:
                     _load_classic(docker, directory, artifact, stream, descriptors, sizes, tag)
+            if not archive_receipts.matches_image(docker, tag, expected, layers):
+                raise RemoteError("remote_loaded_image_identity_mismatch")
+        for artifact in artifacts:
+            source, original, expected, layers = shared[artifact.storage_id]
+            if source.role == artifact.role:
+                continue
+            tag = local_tags[artifact.role]
+            check_resources()
+            docker.command("image", "tag", original, tag, supervised=True)
             if not archive_receipts.matches_image(docker, tag, expected, layers):
                 raise RemoteError("remote_loaded_image_identity_mismatch")
     return {item.role: item.archive_digest for item in artifacts}

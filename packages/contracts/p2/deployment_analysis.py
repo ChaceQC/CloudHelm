@@ -43,7 +43,7 @@ class ProjectDevelopment(Contract):
     title: PublicTitle
     goal: PublicGoal
     budget: TaskBudget
-    acceptance: Literal["handbook-v1", "handbook-v2"]
+    acceptance: Literal["handbook-v1", "handbook-v2", "node-pair-v1", "node-pair-v2", "reference-notes"]
     resource_policy: Literal["project-development"]
     human_test: Literal["required", "disabled"]
     collaboration_mode: CollaborationMode = "single"

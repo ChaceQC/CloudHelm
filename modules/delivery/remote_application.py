@@ -374,5 +374,7 @@ def validate_result(plan, result, grant):
                     or (role in inputs["downtime_services"] and (
                         service.operation_id != result.operation_id or service.release_id != result.state.release_id
                         or service.config_revision_id != result.state.config_revision_id))
+                    or (role not in inputs["downtime_services"] and role in plan.value.expected_state.services
+                        and service != plan.value.expected_state.services[role])
                     or service.docker_identity_kind != plan.value.docker_identity_kind):
                 raise TaskBoundaryError("remote_service_identity_mismatch")

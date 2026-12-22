@@ -1,7 +1,7 @@
 import type { BudgetCurrency } from "../types";
 
 export interface PolicySelection {
-  acceptance: "" | "handbook-v1" | "handbook-v2";
+  acceptance: "" | "handbook-v1" | "handbook-v2" | "node-pair-v1" | "node-pair-v2" | "reference-notes";
   human_test: "" | "required" | "disabled";
 }
 
@@ -19,6 +19,9 @@ export function DevelopmentPolicies({ value, onChange }: {
             <option value="">请选择与项目对应的包</option>
             <option value="handbook-v1">观星手册 v1</option>
             <option value="handbook-v2">观星手册 v2</option>
+            <option value="node-pair-v1">Node 双服务 v1</option>
+            <option value="node-pair-v2">Node 双服务 v2</option>
+            <option value="reference-notes">便签应用（含服务改名版）</option>
           </select>
         </label>
         <label className="ch-field">

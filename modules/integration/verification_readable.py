@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from packages.contracts.p2.verification import HANDBOOK_PROFILES, VerificationView
+from packages.contracts.p2.verification import HANDBOOK_PROFILES, NODE_PROFILES, VerificationView
 
 from .reference_report_words import REFERENCE_CHECK_WORDS
 
@@ -11,6 +11,7 @@ from .reference_report_words import REFERENCE_CHECK_WORDS
 _RESULT = {"passed": "通过", "failed": "未通过", "unknown": "证据不完整，无法判定通过", "not_run": "未执行"}
 _PHASE = {
     "site": "用 Edge 检查观星手册",
+    "node-pair": "检查 Node 首页和 API",
     "baseline": "页面、便签操作和输入校验",
     "seed": "为重启验证写入便签",
     "verify-persisted": "检查后端重启后数据是否保留",
@@ -87,6 +88,12 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
                 f"唯一的模块入口返回 JavaScript，执行后页面显示{edition}的观星提示和版本。"),
             "site.help_route": ("site", "帮助页",
                 f"直接访问 /help 返回 HTTP 200，地址保持不变，页面显示{edition}的帮助内容和版本。"),
+        }
+    if pair := NODE_PROFILES.get(report.acceptance_assets_ref.object_id):
+        words = {
+            "web.home": ("node-pair", "首页版本", f"访问 / 返回 HTTP 200 和纯文本版本号 {pair[-2:]}。"),
+            "api.status": ("node-pair", "API 直连和前端转发",
+                "访问 API 的 /status 和前端的 /api/status 均返回 HTTP 200，JSON 仅含 status 字段且值为 ok。"),
         }
     if stage and method.object_id.startswith("p3-copy-"):
         heading = "我的便签" if stage == "initial" else "随手记"

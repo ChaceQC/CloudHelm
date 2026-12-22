@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm development Runner channel",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "paths": {
     "/runner/v1/hello": {
@@ -1004,7 +1004,8 @@
             "enum": [
               "p1-build-definition-r1",
               "p1-build-definition-r2",
-              "p1-build-definition-r3"
+              "p1-build-definition-r3",
+              "p1-build-definition-r4"
             ],
             "title": "Schema Revision",
             "default": "p1-build-definition-r1"
@@ -1108,6 +1109,16 @@
               }
             ],
             "title": "Compose Source"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "migration_chain": {
             "anyOf": [
@@ -1655,6 +1666,71 @@
           "config_revision_id"
         ],
         "title": "ComposeEnvironmentConfig"
+      },
+      "DeliveryCheck": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "check_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Check Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "check_id"
+        ],
+        "title": "DeliveryCheck"
+      },
+      "DeliveryDatabase": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "postgres_no_change",
+              "postgres_alembic"
+            ],
+            "title": "Mode"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "migration_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Service"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "DeliveryDatabase"
       },
       "DevelopmentStorageRef": {
         "properties": {
@@ -2423,7 +2499,8 @@
                   "seed",
                   "verify-persisted",
                   "not-ready",
-                  "site"
+                  "site",
+                  "node-pair"
                 ]
               },
               {
@@ -2523,7 +2600,8 @@
               "seed",
               "verify-persisted",
               "not-ready",
-              "site"
+              "site",
+              "node-pair"
             ],
             "title": "Phase"
           },
@@ -2557,7 +2635,7 @@
               {
                 "type": "string",
                 "maxLength": 384,
-                "pattern": "^site\\.(home|entry_asset|help_route) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$"
+                "pattern": "^(site\\.(home|entry_asset|help_route)|web\\.home|api\\.status) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$"
               },
               {
                 "type": "null"
@@ -2845,6 +2923,35 @@
         ],
         "title": "PoolRegistration"
       },
+      "ProjectDelivery": {
+        "properties": {
+          "entry_service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Entry Service"
+          },
+          "database": {
+            "$ref": "#/components/schemas/DeliveryDatabase"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheck"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Checks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry_service",
+          "database",
+          "checks"
+        ],
+        "title": "ProjectDelivery"
+      },
       "ReserveResourcesRequest": {
         "properties": {
           "protocol_revision": {
@@ -3112,9 +3219,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p1-runner-channel-r2",
+            "const": "p1-runner-channel-r3",
             "title": "Protocol Revision",
-            "default": "p1-runner-channel-r2"
+            "default": "p1-runner-channel-r3"
           },
           "executor_instance_id": {
             "type": "string",
@@ -3381,9 +3488,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p1-runner-channel-r2",
+            "const": "p1-runner-channel-r3",
             "title": "Protocol Revision",
-            "default": "p1-runner-channel-r2"
+            "default": "p1-runner-channel-r3"
           },
           "record": {
             "$ref": "#/components/schemas/BuildRunRecord"

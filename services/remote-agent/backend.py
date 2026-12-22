@@ -14,7 +14,7 @@ from modules.delivery.compose import ComposeParseError, bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
 from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentState
-from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
+from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_CHAIN
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemotePlan
 from . import archive_receipts, archives, containers, emergency_ledger, observations, step_receipts
@@ -22,15 +22,16 @@ from .channel import read_private
 from .deadline import GHCR_REJECTIONS
 from .evidence import Collector
 from .ledger import RemoteError, private_directory
-from .loopback import entry
+from .loopback import entry, probe_internal
 
 
-def _application_url(value):
+def _application_url(value, database_service=None):
     try:
         url = make_url(value)
     except (ArgumentError, ValueError):
         raise RemoteError("remote_database_secret_scope_invalid") from None
-    if (url.drivername != "postgresql+psycopg" or url.host != "postgres" or url.username != "reference_app"
+    if (url.drivername != "postgresql+psycopg" or not url.host or url.username != "reference_app"
+            or (database_service is not None and url.host != database_service)
             or url.database != "reference_notes" or url.port not in (None, 5432) or not url.password or url.query):
         raise RemoteError("remote_database_secret_scope_invalid")
     return url
@@ -242,7 +243,7 @@ class Backend:
                 result = {"status": "failed_known", "reason_code": str(error)}
             elif step.step_id == "service_update" and str(error) == "remote_docker_request_unresolved":
                 result = step_receipts.SERVICE_FAILURE
-            elif step.kind == "health_verify" and str(error) == "remote_health_failed":
+            elif step.step_id in {"service_update", "health_verify"} and str(error) == "remote_health_failed":
                 result = step_receipts.HEALTH_FAILURE
             else:
                 raise
@@ -261,8 +262,8 @@ class Backend:
             return {"status": "unknown"}
         if step.kind == "database_migrate":
             # 网络或卷创建失败时数据库可能还不存在，此时启动查询容器也无法核对原操作。
-            postgres = "/" + deployment.plan.binding.namespace + "-postgres"
-            if not any(postgres in item["Names"] and item["State"] == "running"
+            database = "/" + deployment.plan.binding.namespace + "-" + containers.database_service(deployment.plan)
+            if not any(database in item["Names"] and item["State"] == "running"
                        for item in containers.inventory(self.docker, deployment)):
                 return {"status": "unknown"}
             outcome = self._migration_process(deployment, step, query_only=True)
@@ -326,21 +327,32 @@ class Backend:
             resources=self.resources, work_deadline=work_deadline, previous_completion=self.previous_completion(deployment))
         return {"status": "succeeded", "archives": facts}
 
-    def _check_database_inputs(self, deployment):
-        if deployment.plan.step_inputs["health_verify"]["database_revision"] is None:
+    def _check_database_inputs(self, deployment, *, running=False):
+        plan = deployment.plan
+        database = containers.database_service(plan)
+        if database is None:
             return
-        refs = deployment.plan.configuration.configuration.secret_refs
+        refs = plan.configuration.configuration.secret_refs
         if refs["POSTGRES_PASSWORD"] == refs["DATABASE_URL"]:
             raise RemoteError("remote_database_secret_scope_invalid")
-        _application_url(self._environment(deployment, "backend")["DATABASE_URL"])
-        owner = self._environment(deployment, "postgres")
-        if not owner["POSTGRES_PASSWORD"]:
+        service = plan.step_inputs["health_verify"].get("migration_service", "backend")
+        url = _application_url(self._environment(deployment, service)["DATABASE_URL"], database)
+        owner = self._environment(deployment, database)
+        if (not owner["POSTGRES_PASSWORD"] or owner["POSTGRES_DB"] != url.database
+                or owner["POSTGRES_USER"] != "reference_owner"):
             raise RemoteError("remote_database_secret_scope_invalid")
-        if deployment.plan.expected_state.services.get("postgres") is not None:
-            actual = self.docker.inspect(deployment.plan.binding.namespace + "-postgres")
+        if running or database in plan.expected_state.services:
+            actual = self.docker.inspect(plan.binding.namespace + "-" + database)
+            previous = plan.expected_state.services.get(database)
+            operation = previous.operation_id if previous else deployment.operation_id
+            if (actual["Config"]["Labels"].get("cloudhelm.operation") != operation
+                    or actual["Image"] != plan.step_inputs["service_update"]["expected_loaded_image_ids"][database]):
+                raise RemoteError("remote_actual_state_drift")
+            containers.check_database_mount(self.docker, plan, actual)
             environment = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
             if any(environment.get(key) != value for key, value in owner.items()):
                 raise RemoteError("remote_database_secret_rotation_requires_plan")
+        return service, url, owner
 
     def _inputs(self, deployment, step):
         if self.loopback:
@@ -353,33 +365,37 @@ class Backend:
     def _migrate(self, deployment, step):
         self.check_local_gate()
         containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
-        present = containers.inventory(self.docker, deployment)
-        if not any("/" + deployment.plan.binding.namespace + "-postgres" in item["Names"] for item in present):
-            containers.create_service(self.docker, self.resources, deployment, "postgres",
-                self._environment(deployment, "postgres"), self.revision)
-        containers.wait_postgres(self.docker, deployment.plan.binding.namespace + "-postgres", deadline=time.monotonic() + 60)
+        database = containers.database_service(deployment.plan)
+        name = deployment.plan.binding.namespace + "-" + database
+        if database not in deployment.plan.expected_state.services:
+            containers.create_service(self.docker, self.resources, deployment, database,
+                self._environment(deployment, database), self.revision)
+        containers.wait_ready(self.docker, name, condition="service_healthy",
+            deadline=time.monotonic() + 60, failure="remote_database_readiness_unresolved")
         return self._migration_process(deployment, step, query_only=False)
 
     def _migration_process(self, deployment, step, *, query_only):
-        # Query uses an independent read/control process and the original database identity.
+        # 查询进程沿用原操作和数据库身份，只读迁移账本与业务数据。
         from . import migration
 
         plan = deployment.plan
         chain = deployment.manifest.definition.deployment_migrations()
-        application_url = _application_url(self._environment(deployment, "backend")["DATABASE_URL"])
-        owner = self._environment(deployment, "postgres")
-        url = application_url.set(username="reference_owner", password=owner["POSTGRES_PASSWORD"])
+        service, application_url, owner = self._check_database_inputs(deployment, running=True)
+        url = application_url.set(username=owner["POSTGRES_USER"], password=owner["POSTGRES_PASSWORD"])
         request = {"operation_id": deployment.operation_id, "input_digest": step.input_digest,
-            "installation_id": plan.binding.installation_id, "database_instance_id": plan.binding.namespace + "-postgres",
+            "installation_id": plan.binding.installation_id,
+            "database_instance_id": plan.step_inputs["database_migrate"]["database_instance_id"],
             "target_database_revision": plan.step_inputs["database_migrate"]["target_database_revision"],
             "migration_chain": [item.model_dump(mode="json") for item in chain],
-            "reference_schema": chain == REFERENCE_CHAIN,
-            "query_only": query_only, "expected_revision": plan.expected_state.database_revision,
-            "application_password": application_url.password}
+            "reference_schema": chain == REFERENCE_CHAIN or (
+                chain[:-1] == REFERENCE_CHAIN and chain[-1].revision == NOTES_TITLE_HEAD),
+            "query_only": query_only, "expected_revision": plan.expected_state.database_revision}
+        if not query_only:
+            request["application_password"] = application_url.password
         script = Path(migration.__file__).read_text(encoding="utf-8")
         script += "\nimport sys\npayload=json.load(sys.stdin)\nprint(json.dumps(execute(payload['url'],payload['request'])))\n"
         name = plan.binding.namespace + ("-migration-query" if query_only else "-migration")
-        image = containers.runtime_image(plan, "backend")
+        image = plan.step_inputs["service_update"]["expected_loaded_image_ids"][service]
         raw = self.docker.command("run", "--name", name, "--rm", "-i", "--network", plan.binding.namespace + "-application",
             "--cgroup-parent", self.resources.parent, "--memory", str(plan.configuration.resources.memory_mib * 1024**2),
             "--cpus", str(plan.configuration.resources.cpu_millicores / 1000), "--pids-limit", str(plan.configuration.resources.pids),
@@ -400,25 +416,42 @@ class Backend:
     def _services(self, deployment, step):
         plan = deployment.plan
         update = plan.step_inputs["service_update"]
+        restart = [name for name in update["order"] if name in update["downtime_services"]]
         if self.loopback:
             self.loopback.require_available(plan)
-        site = plan.step_inputs["health_verify"]["database_revision"] is None
-        if site or step.kind == "approved_compensation":
-            containers.verify_images(self.docker, update, update["downtime_services"])
-        if site:
+        no_database = containers.database_service(plan) is None
+        if no_database or step.kind == "approved_compensation":
+            containers.verify_images(self.docker, update, restart)
+        if no_database:
             self.check_local_gate()
             containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
-        if self.loopback:
+        # 只更新前端时，先确认沿用的 API 可用，再动旧前端。
+        for role in restart:
+            self._wait_dependencies(deployment, role, replaced=False)
+        if self.loopback and entry(plan)[0] in restart:
             self.loopback.close()
-        for role in update["downtime_services"]:
+        for role in reversed(restart):
             self.check_local_gate()
-            name = deployment.plan.binding.namespace + "-" + role
+            name = plan.binding.namespace + "-" + role
             if any("/" + name in item["Names"] for item in containers.inventory(self.docker, deployment)):
                 self.docker.api("POST", "/containers/" + name + "/stop?t=20", expected=(204, 304))
                 self.docker.api("DELETE", "/containers/" + name)
+        for role in restart:
+            self._wait_dependencies(deployment, role, replaced=True)
+            self.check_local_gate()
             containers.create_service(self.docker, self.resources, deployment, role,
                 self._environment(deployment, role), self.revision)
         return {"status": "succeeded"}
+
+    def _wait_dependencies(self, deployment, role, *, replaced):
+        plan = deployment.plan
+        for name, dependency in (plan.normalized_spec.services[role].depends_on or {}).items():
+            if (name in plan.step_inputs["service_update"]["downtime_services"]) != replaced:
+                continue
+            actual = containers.wait_ready(self.docker, plan.binding.namespace + "-" + name,
+                condition=dependency.condition, deadline=time.monotonic() + 60)
+            if dependency.condition == "service_healthy" and containers.database_service(plan) is None:
+                probe_internal(self.docker, deployment, name, actual)
 
     def _health(self, deployment, step):
         startup_deadline = time.monotonic() + 60
@@ -446,20 +479,22 @@ class Backend:
         namespace = deployment.plan.binding.namespace
         health = deployment.plan.step_inputs["health_verify"]
         role, port = entry(deployment.plan)
+        probes = health["http_probes"]
         for service in health["required_services"]:
             if service == role and self.loopback:
                 continue  # 下面会同时核对入口容器、网桥和本机响应。
             actual = self.docker.inspect(namespace + "-" + service)
             if not actual["State"]["Running"]:
                 raise RemoteError("remote_health_failed")
+            if service != role and health["database_revision"] is None:
+                probe_internal(self.docker, deployment, service, actual, deadline=deadline)
         if health["database_revision"] is None and not self.loopback:
             raise RemoteError("remote_health_failed")
-        probes = health["http_probes"]
         for probe in probes:
-            if probe["service"] != role:
+            if probe["service"] != role and health["database_revision"] is not None:
                 code = "import sys, urllib.request; assert urllib.request.urlopen(sys.argv[1], timeout=2).status == int(sys.argv[2])"
                 self.docker.command("exec", namespace + "-" + probe["service"], "python", "-c", code,
-                    "http://127.0.0.1:8000" + probe["path"], str(probe["expected_status"]))
+                    f"http://127.0.0.1:{probe.get('port', 8000)}" + probe["path"], str(probe["expected_status"]))
             elif not self.loopback:
                 self.docker.command("exec", namespace + "-" + role, "wget", "-q", "-O", "/dev/null",
                     f"http://127.0.0.1:{port.target}" + probe["path"])

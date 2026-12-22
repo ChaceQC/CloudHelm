@@ -63,7 +63,9 @@ def read_deployment_requirements(engine, registration, actor, project_id, operat
                 if commit == receipt.import_commit and tree.manifest_digest != receipt.manifest_digest:
                     raise SourceImportError("source_registration_fact_invalid")
                 files = {entry.path: entry for entry in tree.files if not restricted_path(entry.path)}
-                inventory = inspect_inventory(files, read_file, request.compose_path, draft=request.compose_draft is not None)
+                inventory, delivery = inspect_inventory(
+                    files, read_file, request.compose_path, draft=request.compose_draft is not None,
+                )
                 path = inventory.compose_path
                 issues = list(inventory.issues)
                 raw = None
@@ -81,7 +83,7 @@ def read_deployment_requirements(engine, registration, actor, project_id, operat
 
     services = ()
     if raw is not None:
-        services, diagnostics = inspect_compose(path, raw, set(files))
+        services, diagnostics = inspect_compose(path, raw, set(files), delivery=delivery)
         issues.extend(diagnostics)
     return DeploymentRequirements(
         project_id=project_id, operation_id=operation_id, commit=commit, registered_commits=commits,

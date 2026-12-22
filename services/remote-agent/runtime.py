@@ -14,7 +14,7 @@ from packages.contracts.p1.probes import ProbeResult
 from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
 from .channel import RemoteChannelError
 from .ledger import RemoteError
-from .loopback import FrontendLoopback, ProbeFailure
+from .loopback import FrontendLoopback, ProbeFailure, entry
 from . import restart
 
 
@@ -75,12 +75,15 @@ class Agent:
     def _probe(self, binding, job, state):
         deployment = self.backend.observed_deployment
         unavailable = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
-        if self.backend.loopback.binding != binding or not deployment:
+        if self.backend.loopback.binding != binding or not deployment or job.plan_id != deployment.plan.plan_id:
             return unavailable
-        if job.settings.check != "site":
-            return run_probe(job.settings) if state.database_revision is not None else unavailable
         plan = deployment.plan
-        if job.plan_id != plan.plan_id or deployment.manifest.definition.database_mode != "none":
+        if job.settings.check != "site":
+            if state.database_revision is None:
+                return unavailable
+            _, port = entry(plan)
+            return run_probe(job.settings, port=port.published)
+        if deployment.manifest.definition.database_mode != "none":
             return unavailable
         started = monotonic()
         try:

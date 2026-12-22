@@ -20,7 +20,7 @@ from packages.contracts.p1.resource_protocol import (
 )
 from packages.contracts.p1.workspace_git import WorkspaceFile, WorkspaceManifest, content_digest, manifest_bytes
 
-PROTOCOL = "p1-runner-channel-r2"
+PROTOCOL = "p1-runner-channel-r3"
 MAX_MESSAGE_BYTES = 131072
 MAX_SOURCE_HEADER_BYTES = 8 * 1024**2
 EXECUTOR_HEADER = "X-CloudHelm-Executor"

@@ -26,7 +26,7 @@ def runtime_recipe(operation_id, build, configuration, resources):
     plan = SimpleNamespace(binding=binding, normalized_spec=normalized, configuration=config,
         expected_state=EnvironmentState(environment_revision=0), docker_identity_kind="oci_manifest",
         release_id=runtime.release_id)
-    if definition.database_mode == "none":
+    if len(artifacts) == 1:
         artifact, = artifacts
         plan.steps, plan.step_inputs = make_steps({
             "artifact_prepare": {"artifacts": [artifact.model_dump(mode="json")]},

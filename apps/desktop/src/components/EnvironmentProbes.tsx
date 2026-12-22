@@ -43,7 +43,7 @@ export interface ProbeEntry {
 interface Probes { can_manage: boolean; entries: ProbeEntry[]; drift: DriftRecord | null }
 
 const checks = {
-  site: "按当前计划检查首页、入口脚本和帮助页",
+  site: "按当前计划检查入口和相关服务",
   note_id: "GET /api/notes/{id} · 返回的便签 ID 与请求一致",
   search_ids: "GET /api/notes?q=周报 · 仅返回两条指定便签，按 ID 升序排列",
   health: "GET /health · status 为 ok",

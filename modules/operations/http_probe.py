@@ -9,15 +9,19 @@ import httpx
 from packages.contracts.p1.probes import ProbeResult, ProbeSettings
 
 _MAX_BYTES = 64 * 1024
-_PORTS = {"internal_http": 58080, "external_http": 58092}
+_EXTERNAL_PORT = 58092
 
 
-def run_probe(settings: ProbeSettings) -> ProbeResult:
-    return asyncio.run(_read(settings))
+def run_probe(settings: ProbeSettings, *, port: int | None = None) -> ProbeResult:
+    if settings.source == "external_http":
+        port = _EXTERNAL_PORT
+    elif port is None:
+        raise ValueError("internal_probe_port_required")
+    return asyncio.run(_read(settings, port))
 
 
-async def _read(settings: ProbeSettings) -> ProbeResult:
-    url = f"http://127.0.0.1:{_PORTS[settings.source]}{settings.path}"
+async def _read(settings: ProbeSettings, port: int) -> ProbeResult:
+    url = f"http://127.0.0.1:{port}{settings.path}"
     started = monotonic()
     status = None
 

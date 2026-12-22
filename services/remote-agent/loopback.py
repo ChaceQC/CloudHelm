@@ -1,5 +1,6 @@
 """按部署入口核对容器与本机端口，内部网桥未发布端口时由 Agent 提供转发。"""
 
+import json
 from contextlib import closing, suppress
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException
@@ -18,14 +19,14 @@ from .ledger import RemoteError
 
 # 便签本机演练脚本使用的默认地址。部署按批准规格读取。
 _LOOPBACK = ("127.0.0.1", 58080)
-_MEDIA = {"/": {"text/html"}, "/help": {"text/html"},
+_MEDIA = {"/": {"text/html"}, "/help": {"text/html"}, "/status": {"application/json"}, "/api/status": {"application/json"},
     "/app.js": {"text/javascript", "application/javascript"},
     "/edition.js": {"text/javascript", "application/javascript"}, "/api/notes": {"application/json"}}
 
 
 def entry(plan):
     ports = [(role, port) for role, service in plan.normalized_spec.services.items() for port in service.ports]
-    if len(ports) != 1:
+    if len(ports) != 1 or plan.step_inputs["health_verify"].get("entry_service", ports[0][0]) != ports[0][0]:
         raise RemoteError("remote_recipe_unsupported")
     return ports[0]
 
@@ -62,15 +63,23 @@ def _target(docker, deployment):
     actual = docker.inspect(namespace + "-" + role)
     labels = containers.labels(deployment, plan.expected_state.environment_revision + 1)
     ports = containers.port_bindings(plan.normalized_spec.services[role])
-    networks = actual["NetworkSettings"]["Networks"]
     published = {key: value for key, value in (actual["NetworkSettings"].get("Ports") or {}).items() if value}
     if (not actual["State"]["Running"]
             or not labels.items() <= (actual["Config"].get("Labels") or {}).items()
             or actual["Image"] != plan.step_inputs["service_update"]["expected_loaded_image_ids"][role]
-            or actual["HostConfig"].get("PortBindings") != ports
-            or (published and published != ports) or set(networks) != {namespace + "-application"}):
+            or actual["HostConfig"].get("PortBindings") != ports or (published and published != ports)):
         raise RemoteError("remote_actual_state_drift")
 
+    endpoint = _endpoint(docker, plan, actual)
+    return _Target(role, actual["Id"], endpoint["NetworkID"], (endpoint["IPAddress"], port.target),
+        (port.host_ip, port.published), bool(published))
+
+
+def _endpoint(docker, plan, actual):
+    namespace = plan.binding.namespace
+    networks = actual["NetworkSettings"]["Networks"]
+    if set(networks) != {namespace + "-application"}:
+        raise RemoteError("remote_network_ownership_conflict")
     endpoint = networks[namespace + "-application"]
     network = docker.api("GET", "/networks/" + endpoint["NetworkID"])
     owner = network.get("Labels") or {}
@@ -81,8 +90,7 @@ def _target(docker, deployment):
             or owner.get("cloudhelm.installation") != plan.binding.installation_id
             or not address or member.get("IPv4Address", "").partition("/")[0] != address):
         raise RemoteError("remote_network_ownership_conflict")
-    return _Target(role, actual["Id"], endpoint["NetworkID"], (address, port.target),
-        (port.host_ip, port.published), bool(published))
+    return endpoint
 
 
 class _Home(HTMLParser):
@@ -102,7 +110,7 @@ class ProbeFailure(RemoteError):
         self.reason, self.status = reason, status
 
 
-def _get(address, loopback, deadline, path="/", status=200):
+def _get(address, loopback, deadline, path="/", status=200, *, plain_home=False):
     remaining = deadline - monotonic() if deadline else 2
     if remaining <= 0:
         raise ProbeFailure("timeout")
@@ -113,7 +121,8 @@ def _get(address, loopback, deadline, path="/", status=200):
             raise ProbeFailure("invalid_response")
         if response.status != status:
             raise ProbeFailure("http_status", response.status)
-        if response.headers.get_content_type() not in _MEDIA[path]:
+        media = {"text/plain"} if plain_home else _MEDIA[path]
+        if response.headers.get_content_type() not in media:
             raise ProbeFailure("assertion_failed", response.status)
         body = response.read(1024 * 1024 + 1)
         if deadline and monotonic() > deadline:
@@ -122,7 +131,31 @@ def _get(address, loopback, deadline, path="/", status=200):
             raise ProbeFailure("too_large" if body else "invalid_response", response.status)
         if path.endswith(".js") and (not body.strip() or body.lstrip().startswith(b"<")):
             raise ProbeFailure("assertion_failed", response.status)
+        if path in {"/status", "/api/status"} and json.loads(body) != {"status": "ok"}:
+            raise ProbeFailure("assertion_failed", response.status)
         return body
+
+
+def probe_internal(docker, deployment, role, actual, *, deadline=None):
+    plan = deployment.plan
+    update = plan.step_inputs["service_update"]
+    operation = (deployment.operation_id if role in update["downtime_services"]
+                 else plan.expected_state.services[role].operation_id)
+    if (actual["Image"] != update["expected_loaded_image_ids"][role]
+            or actual["Config"]["Labels"].get("cloudhelm.operation") != operation):
+        raise RemoteError("remote_actual_state_drift")
+    address = _endpoint(docker, plan, actual)["IPAddress"]
+    try:
+        for probe in plan.step_inputs["health_verify"]["http_probes"]:
+            if probe["service"] == role:
+                port = probe["port"]
+                _get((address, port), (role, port), deadline, probe["path"], probe["expected_status"])
+    except TimeoutError:
+        raise ProbeFailure("timeout") from None
+    except (HTTPException, ValueError):
+        raise ProbeFailure("invalid_response") from None
+    except OSError:
+        raise ProbeFailure("unreachable") from None
 
 
 class _Forward(BaseRequestHandler):
@@ -186,19 +219,21 @@ class FrontendLoopback:
             raise RemoteError("remote_network_ownership_conflict")
         target = _target(docker, deployment)
         address = target.loopback
+        plan = deployment.plan
+        plain = plan.step_inputs["health_verify"]["database_revision"] is None and len(plan.normalized_spec.services) > 1
         if self.server is not None and self.server.target != target:
             self.close()
         try:
-            expected = _get(target.address, address, deadline)
+            expected = _get(target.address, address, deadline, plain_home=plain)
             actual = None
             if target.published and self.server is None:
                 with suppress(ConnectionRefusedError):
-                    actual = _get(address, address, deadline)
+                    actual = _get(address, address, deadline, plain_home=plain)
             if actual is None and self.server is None:
                 self.server = _Relay(docker, deployment, target)
                 Thread(target=self.server.serve_forever, daemon=True).start()
             self.binding = deployment.plan.binding
-            if (actual or _get(address, address, deadline)) != expected:
+            if (actual or _get(address, address, deadline, plain_home=plain)) != expected:
                 raise ProbeFailure("assertion_failed", 200)
             for probe in probes:
                 if probe["service"] != target.role or probe["path"] == "/":

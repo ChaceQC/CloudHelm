@@ -2,9 +2,9 @@
 
 首次启动独立控制器前，按[资源账本初始化与恢复](p4-runner.md)在开发宿主上为整个资源池运行一次 `initialize`。丢失账本时暂停服务并核对原占用。
 
-本文说明如何把便签或观星手册的构建交给另一台 Linux 主机上的开发 Runner。Git 仓库、工作区、候选、开发环境和预览仍留在 Hub 宿主机，`engineering` 队列保持单并发。Hub 初始化见 [Hub 说明](p1-hub.md#2-数据库初始化)，验证范围见[支持矩阵](../acceptance/support-matrix.md)。
+本文说明如何把便签、Node 双服务或观星手册的构建交给另一台 Linux 主机上的开发 Runner。Git 仓库、工作区、候选、开发环境和预览仍留在 Hub 宿主机，`engineering` 队列保持单并发。Hub 初始化见 [Hub 说明](p1-hub.md#2-数据库初始化)，验证范围见[支持矩阵](../acceptance/support-matrix.md)。
 
-通道路径仍为 `/runner/v1`，消息版本为 `p1-runner-channel-r2`。同版分发包含 [Edge 执行程序](../../modules/integration/site_edge.py)和[独立站点断言](../../scripts/static_site/check.py)。单站点只需准备 BuildKit、Node 和 Nginx 三个构建依赖，产出一份站点归档。节点准备方式和检查结果见[第三批记录](../acceptance/static-site-release.md)。
+通道路径仍为 `/runner/v1`，消息版本为 `p1-runner-channel-r3`。同版分发包含 [Edge 执行程序](../../modules/integration/site_edge.py)、[独立站点断言](../../scripts/static_site/check.py)和[Node 断言](../../scripts/node_pair/check.py)。单站点只需准备 BuildKit、Node 和 Nginx 三个构建依赖，产出一份站点归档。节点准备方式和检查结果见[第三批记录](../acceptance/static-site-release.md)。
 
 ## 1. 分工与状态归属
 
@@ -88,7 +88,7 @@ L3 的 Runner 资源控制器与轮询进程分别由 `cloudhelm-l3-<编号>-hos
 
 独立构建默认采用 `CLOUDHELM_BUILD_ARTIFACT_DESTINATION=node`。只有仍需在 Hub 存放和读取归档的安装才设为 `hub`。已有交接按首次登记的去向恢复。节点模式下 Hub 拒绝镜像上传和部署下载。Release 的 `node_runner_id` 记录原构建执行器，目标机必须具备对应归档或经核对的副本，参见[同机交接方式](p1-remote-agent.md)。
 
-候选验收在原节点启动临时实例。观星手册只执行 `site`，便签依次执行 `baseline`、`seed`、`verify-persisted`、`not-ready`。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，依次核对归档、运行配置、服务镜像及健康观察窗口。便签在启动服务前还需执行数据库迁移和后置检查。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
+候选验收在原节点启动临时实例。观星手册只执行 `site`，[Node 双服务](../../examples/node-pair/README.md)执行 `node-pair`，便签依次执行 `baseline`、`seed`、`verify-persisted`、`not-ready`。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，依次核对归档、运行配置、服务镜像及健康观察窗口。便签在启动服务前还需执行数据库迁移和后置检查。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
 
 Hub 在 `runner_check_steps` 保存每步请求与结果，Runner 在 `archive/runner-checks/<run_id>/` 保存初始请求和结束记录。遇到断线，先查原步骤，再补报。Worker 中断后只清理原实例、核对已有结果。发布验证缺少完整证据时保留 `unknown`。开发环境应配对使用同版组件并从空库初始化。
 

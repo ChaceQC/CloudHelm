@@ -32,7 +32,11 @@ class DeployedAppRequest(Contract):
     path: str = Field(max_length=200)
     payload: dict[Literal["title", "body"], str] | None = None
 
-    def response_type(self, *, site=False):
+    def response_type(self, *, site=False, node_pair=False):
+        if node_pair:
+            if self.method == "GET" and self.payload is None and self.path in {"/", "/api/status"}:
+                return "text/plain" if self.path == "/" else "application/json"
+            raise TaskBoundaryError("deployed_app_route_denied", status_code=403)
         if site:
             if self.method == "GET" and self.payload is None and self.path in {"/", "/help", "/app.js", "/edition.js"}:
                 return "text/javascript" if self.path.endswith(".js") else "text/html"
@@ -53,7 +57,7 @@ class DeployedAppRequest(Contract):
 
 class DeployedAppResponse(Contract):
     status: Literal[200, 201, 204, 404, 422]
-    media_type: Literal["text/html", "text/javascript", "text/css", "application/json"]
+    media_type: Literal["text/html", "text/plain", "text/javascript", "text/css", "application/json"]
     content: str
 
 
@@ -79,7 +83,7 @@ def _current_binding(engine, actor, project_id, plan_id):
         check_baseline(connection, project_id, row, observation)
         if any(service.state != "running" for service in observation.state.services.values()):
             raise TaskBoundaryError("deployed_app_not_running")
-        return binding, services[entry].ports[0].published, health["database_revision"] is None
+        return binding, services[entry].ports[0].published, len(services)
 
 
 def _forward(binding, application_port, body, media_type):
@@ -133,8 +137,8 @@ def application(request: Request, project_id: Identifier, plan_id: Identifier, a
                 body: DeployedAppRequest = Depends(strict_body(DeployedAppRequest))):
     if actor.principal.kind != "human" or "origin" in request.headers or request.query_params:
         raise TaskBoundaryError("deployed_app_access_denied", status_code=403)
-    binding, port, site = _current_binding(get_runtime(request).pools.normal, actor, project_id, plan_id)
-    media_type = body.response_type(site=site)
+    binding, port, count = _current_binding(get_runtime(request).pools.normal, actor, project_id, plan_id)
+    media_type = body.response_type(site=count == 1, node_pair=count == 2)
     # The authorization transaction is complete before we wait for SSH or the application.
     try:
         return _forward(binding, port, body, media_type)

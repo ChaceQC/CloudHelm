@@ -2,6 +2,15 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-22 跨项目交付第五批
+
+- **已完成**　按[设计决定](docs/decisions/2026-12-22-deployment-multi.md)和[执行方案](docs/implementation/ai-deployment-plan.md#第五批验证多服务存量数据和故障恢复)完成 T25～T29。总体设计 v4.12、详细设计 v4.12.0、软件 0.35.0、Hub API r28、工作流 0.15.0、Runner 消息 r3 和 HTTP 0.3.0、Remote 通道 0.13.0。沿用原初装表结构。补充[交付](docs/development/p1-delivery.md)、[桌面](docs/development/p1-desktop.md)、[独立 Runner](docs/development/p1-independent-runner.md)、[远端](docs/development/p1-remote-agent.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
+- **T25～T26**　[构建定义](packages/contracts/p1/build_requests.py)按服务键锁定构建目录、配方、依赖和获准的 PostgreSQL 镜像。[编译](modules/delivery/compose_delivery.py)、[计划](modules/delivery/deployment_planning.py)、[执行](services/remote-agent/backend.py)按依赖和就绪条件启动。共享镜像只构建和加载一次，逐项核对身份。桌面展示依赖、更新范围和保留容器。运维按计划的端口和原操作检查。
+- **T27～T28**　按声明找数据库与迁移服务，检查安装、卷、实例、目标库和迁移链。[实机记录](docs/acceptance/multi-service-deployment.md)覆盖双目录 Node 前端升级、共享镜像下 API 未就绪阻止入口启动、改名便签丢弃迁移成功响应后查询原操作并在部分更新后只补建入口。迁移一次执行、一次查询，原便签可读。原服务名便签另用 58141 回归，两版各通过 50 项独立检查，正常升级后数据库容器和记录均保留。
+- **T29**　WSL Ubuntu 空库启动配套组件，独立 Linux 节点按 `pair`、`renamed`、`notes`、`shared` 分轮运行 `.venv/bin/python -X utf8 -B -u -m scripts.static_site.validate`。四轮业务进程均退出 0。两轮 WSL 清理首次退出 1，核实后卸载 `wsl-pro-service` 所在命名空间保留的对应挂载，用原存储编号确认各回收 9 GiB。已有常驻实例未切换，58080 回环入口复查为 200。
+- **定向检查**　WSL 运行 `uv lock --check --offline`、`scripts.p1.check_public_contracts`、`scripts.p1.check_deployment_materials`、`scripts.p1.check_deployment_requirements`、`scripts.p1.check_deployment_analysis`、`scripts.static_site.check_inputs`、`scripts.multi_service.check_inputs`、`scripts.multi_service.check_migration`、`scripts.p4_observation_check`、`scripts.p4_archive_check` 和 `scripts.p4_emergency_actions_check` 通过。后两项补齐测试计划里的更新范围及原数据库容器来源后复查，保留原断言。Windows 的 `generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build` 和 `cargo check --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --features custom-protocol` 通过。
+- **进行中与阻塞**　无。**限制**　按委托在演练账号下审批，未代填人工测试结果。未重跑 A 的完整实机验收、原生窗口、真实模型、整机重启和公网验证。实机演练后增加的标题索引和正文后置检查已在 WSL 一次性 PostgreSQL 复查。**下一步**　按方案单独评审 T30 队列、在途任务和非 HTTP Worker。
+
 ## 2026-12-22 跨项目交付第四批
 
 - **已完成**　按[第四批决定](docs/decisions/2026-12-22-deployment-site.md)和[执行计划](docs/implementation/ai-deployment-plan.md#第四批让静态站点在真实目标机首装和升级)完成 T19～T24。总体设计 v4.11，D01～D06a 与索引 v4.11.0。同步 [Desktop](docs/development/p1-desktop.md)、[交付](docs/development/p1-delivery.md)、[Remote Agent](docs/development/p1-remote-agent.md)、[模型](docs/development/p2-runtime.md)、[观星手册](examples/static-site/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。

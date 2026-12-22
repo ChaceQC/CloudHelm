@@ -190,8 +190,13 @@ def exercise(db, registration, connection, *, credential=None):
         hub.spaces = WorkspaceApplication(hub.api.normal, hub.api.control, runtime_scope_for=workspace_runtime_scope_id,
                                          enqueue_operation=engineering_enqueuer(hub.client, "workspace"))
         live = os.environ.get("SITE_DESKTOP") == "1"
-        cases = {version: prepare_candidate(hub, version, shared=live)
-                 for version in (("v1", "v2", "broken") if live else ("v1", "broken", "v2"))}
+        scenario = os.environ.get("DELIVERY_SCENARIO")
+        if scenario:
+            from scripts.multi_service.validate import prepare_cases, exercise_delivery
+            cases = prepare_cases(hub, scenario)
+        else:
+            cases = {version: prepare_candidate(hub, version, shared=live)
+                     for version in (("v1", "v2", "broken") if live else ("v1", "broken", "v2"))}
         task_id, _, command = cases["v1"]
         if os.environ.get("P4_NODE_TOOLS"):
             from modules.execution.runner_application import RunnerChannelApplication
@@ -208,7 +213,7 @@ def exercise(db, registration, connection, *, credential=None):
             app = create_app(RunnerChannelApplication(hub.worker.control, spool=spool))
             address, ca = stack.enter_context(serve_https(hub.directory / "runner-tls", app))
             stack.enter_context(tunnel(address, 58088))
-            archives = stack.enter_context(independent(hub, db, tools, ca, site=True))
+            archives = stack.enter_context(independent(hub, db, tools, ca, site=scenario not in ("renamed", "notes")))
         else:
             with registry.admit(0) as storage:
                 group = hub.eng.resources.binding(key="site-warm", task_id=task_id, command_id=command,
@@ -219,6 +224,9 @@ def exercise(db, registration, connection, *, credential=None):
                 finally:
                     group.stop()
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=45)
+        if scenario:
+            start_worker(hub, system, client, db.baseline.installation_id)
+            return exercise_delivery(hub, scenario, cases, tools, archives)
         if live:
             from scripts.static_site.desktop import exercise_site
 

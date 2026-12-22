@@ -322,7 +322,7 @@ export function RemoteSshBootstrapModal({
                 <span className="ch-field-label">部署应用</span>
                 <select className="ch-select" value={site ? "site" : "notes"} onChange={e => setSite(e.target.value === "site")}>
                   <option value="notes">便签项目 · PostgreSQL</option>
-                  <option value="site">单服务静态站点 · 无数据库</option>
+                  <option value="site">静态站点或 Node 双服务 · 无数据库</option>
                 </select>
               </label>
               {site && <label className="ch-field">

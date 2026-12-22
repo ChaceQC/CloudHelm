@@ -21,6 +21,7 @@ from modules.identity.authorization import authorize_current
 from modules.integration.candidates import FixedCandidateApplication
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head
+from modules.integration.node_acceptance import NodeAssets
 from modules.integration.site_acceptance import SiteAssets
 from modules.integration.verification import (
     VerificationApplication, check_verification_asset_records, verification_assets, verification_phases, verification_scope,
@@ -53,19 +54,28 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
     record = build.record
     project_id = record.project_id
     resource = AuthoritativeResource(project_id, "project", project_id)
-    assets = verification_assets(_REPOSITORY, record.fixed_inputs.definition.acceptance_assets_ref)
-    site = isinstance(assets, SiteAssets)
-    if site != (record.fixed_inputs.definition.database_mode == "none"):
+    definition = record.fixed_inputs.definition
+    assets = verification_assets(_REPOSITORY, definition.acceptance_assets_ref)
+    if isinstance(assets, NodeAssets):
+        count, checks, services = 2, "node_acceptance.py", "隔离的 Node 双服务和本机 HTTP"
+        procedure = "加载两个服务的 OCI 归档，等待 API 就绪后启动入口服务，检查首页和两条 API 路径。"
+    elif isinstance(assets, SiteAssets):
+        count, checks, services = 1, "site_acceptance.py", "独立站点和本机 HTTP"
+        procedure = "加载站点 OCI 归档，启动隔离实例，等待站点就绪后用 Edge 打开页面。"
+    else:
+        count, checks, services = 3, "notes_acceptance.py", "独立 PostgreSQL 和本机 HTTP"
+        procedure = "加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。"
+    if len(definition.output_roles) != count:
         raise TaskBoundaryError("verification_asset_revision_unsupported")
     if node is None:
         process, _ = resources._configuration()
         runner_id = process.executor_instance_id
         runner = _REPOSITORY / "services" / "dev-runner"
-        recipe = (_REPOSITORY / "modules/delivery/release_recipe.py" if site
+        recipe = (_REPOSITORY / "modules/delivery/release_recipe.py" if definition.database_mode == "none"
                   else runner / "workspace_development_recipe.py")
         scripts = (Path(__file__), runner / "candidate_verification.py", runner / "candidate_preview.py",
                    runner / "candidate_preview_docker.py", recipe,
-                   Path(__file__).with_name("site_acceptance.py" if site else "notes_acceptance.py"),
+                   Path(__file__).with_name(checks),
                    Path(__file__).with_name("reference_acceptance.py"))
         digest = delivery_digest({path.name: sha256(path.read_bytes()).hexdigest() for path in scripts})
         method_detail = f"执行代码摘要 {digest}。"
@@ -74,14 +84,11 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
         runner_id = node.executor_instance_id
         method_detail = f"由原构建节点执行，资源配置摘要 {node.recipe_digest}。"
         platform_detail = f"独立节点 {node.platform}，资源版本 {node.resource_generation}"
-    procedure = ("加载站点 OCI 归档，启动隔离实例，等待站点就绪后用 Edge 打开页面。" if site else
-                 "加载三份 OCI 归档，启动隔离实例，重启后端并停止独立数据库。")
     setup = MethodMetadata(description=procedure + method_detail)
     method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(project_id=project_id, source_id=f"{run_id}-execution", producer_domain="execution",
         authority="execution", purpose="product", principal=actor.principal, method_ref=method_ref,
         executor_ids=(runner_id,))
-    services = "独立站点和本机 HTTP" if site else "独立 PostgreSQL 和本机 HTTP"
     environment = EnvironmentMetadata(support_scope=verification_scope(assets), description=(
         f"{services}，{platform_detail}。"
         f"运行器 {runner_id}，构建 {record.operation_id}，集成提交 {record.fixed_inputs.candidate.candidate_commit}。"))

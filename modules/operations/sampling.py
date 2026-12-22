@@ -5,22 +5,28 @@ from datetime import datetime, timedelta
 from sqlalchemy import BigInteger, String, and_, column, func, select, true, update, values
 from sqlalchemy.dialects.postgresql import insert
 
-from modules.delivery.deployment_tables import delivery_targets, environment_bindings, environment_revisions, releases
+from modules.delivery.deployment_tables import delivery_targets, environment_bindings, releases
 from modules.operations import targets
+from modules.operations.drift import effective_plan_id
 from modules.operations.evidence_store import record_probe
 from modules.operations.tables import probe_policies, probe_samples, probe_trials
-from packages.contracts.p1.delivery_records import EnvironmentBinding, SITE_VARIANT, TargetObservation
+from packages.contracts.p1.delivery_records import EnvironmentBinding, NODE_VARIANT, SITE_VARIANT, TargetObservation
 from packages.contracts.p1.probe_records import (
     TRIAL_SECONDS, ObservedState, ProbeEntry, ProbeJob, ProbePolicyRevision, ProbeReport, ProbeTrial,
 )
 
 
+def _probe_plans(connection, binding_ids):
+    b, m = environment_bindings.c, releases.c
+    site = m.value_json["variant"].astext.in_((SITE_VARIANT, NODE_VARIANT))
+    query = (select(b.binding_id, effective_plan_id(b.binding_id, b.environment_revision).label("plan_id"),
+                    site.label("site"))
+        .join(releases, m.release_id == b.release_id).where(b.binding_id.in_(binding_ids)))
+    return {row.binding_id: row for row in connection.execute(query)}
+
+
 def site_plans(connection, binding_ids):
-    b, r, m = environment_bindings.c, environment_revisions.c, releases.c
-    return dict(connection.execute(select(b.binding_id, r.plan_id).select_from(
-        environment_bindings.join(environment_revisions, and_(b.binding_id == r.binding_id,
-            b.environment_revision == r.environment_revision)).join(releases, m.release_id == b.release_id))
-        .where(b.binding_id.in_(binding_ids), m.value_json["variant"].astext == SITE_VARIANT)).all())
+    return {key: plan.plan_id for key, plan in _probe_plans(connection, binding_ids).items() if plan.site}
 
 
 def _rows(connection, pairs, *, overview: EnvironmentBinding | None = None):
@@ -87,11 +93,13 @@ def internal_jobs(connection, bindings: tuple[EnvironmentBinding, ...], executor
     if not bindings:
         return ()
     jobs = []
-    plans = site_plans(connection, [binding.binding_id for binding in bindings])
+    plans = _probe_plans(connection, [binding.binding_id for binding in bindings])
     for row in _rows(connection, [(binding.binding_id, "internal_http") for binding in bindings]):
-        plan_id = plans.get(row.binding_id)
-        job = _trial_job(row, plan_id) or _policy_job(row, row.now, executor_instance, generation, plan_id)
-        if job and (job.settings.check == "site") == bool(plan_id):
+        plan = plans.get(row.binding_id)
+        if not plan:
+            continue
+        job = _trial_job(row, plan.plan_id) or _policy_job(row, row.now, executor_instance, generation, plan.plan_id)
+        if job and (job.settings.check == "site") == plan.site:
             jobs.append(job)
     return tuple(jobs)
 
@@ -129,13 +137,13 @@ def record_internal(connection, observation: TargetObservation, report: ProbeRep
     if job.binding_id != observation.binding_id or report.observed_at != observation.observed_at:
         return
     row = _rows(connection, [(observation.binding_id, "internal_http")]).one()
-    plan_id = site_plans(connection, [job.binding_id]).get(job.binding_id)
-    if plan_id != job.plan_id or (job.settings.check == "site") != bool(plan_id):
+    plan = _probe_plans(connection, [job.binding_id]).get(job.binding_id)
+    if not plan or plan.plan_id != job.plan_id or (job.settings.check == "site") != plan.site:
         return
     if report.observed_at > row.now:
         report = report.model_copy(update={"observed_at": row.now})
     if job.trial_id:
-        if job == _trial_job(row, plan_id) and report.observed_at >= row.trial_at:
+        if job == _trial_job(row, plan.plan_id) and report.observed_at >= row.trial_at:
             connection.execute(update(probe_trials).where(probe_trials.c.trial_id == job.trial_id)
                 .values(result_json=report.result.model_dump(mode="json")))
         return

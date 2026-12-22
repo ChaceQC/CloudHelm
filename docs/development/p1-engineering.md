@@ -52,7 +52,9 @@
 
 便签前后端构建在断网沙箱里跑，使用预设配方、锁文件、`linux/amd64` 工具链和离线种子。`BuildRun` 保存 `frontend`、`backend`、`postgres` 三份归档（Docker 29 containerd 环境下 image ID 为 manifest digest，OCI config digest 单记）。
 
-### 静态站点的构建输入
+### 项目构建输入
+
+[Node 双服务](../../examples/node-pair/README.md)和[改名便签](../../examples/renamed-notes/README.md)使用 `p1-build-definition-r4`。服务键由项目描述和 Compose 共同确定。Runner 核对每个服务的构建目录、依赖锁、配方和源码。共享构建目录只导出一份镜像，每个服务仍有独立的启动记录。便签第三方镜像只允许指定的 PostgreSQL 索引及对应的 Linux amd64 镜像。
 
 观星手册使用 `p1-build-definition-r3`。项目根目录的 `cloudhelm.project.json` 需要填写 `delivery.entry_service`、`delivery.database.mode` 和 `delivery.checks`。检查编号由[独立验收包](p2-verification.md#执行与报告)确定。无库项目填 `none`，不填数据库服务或迁移执行服务。便签沿用原有三服务配方。解析有库声明时，`postgres_alembic` 的 `service` 指向数据库，`migration_service` 指向执行迁移的服务。`postgres_no_change` 暂不执行。
 
@@ -83,7 +85,7 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 
 直接新建与采纳变更都需要工作区写入权限。填写标题、目标、预算、协作方式、独立验收包 `acceptance`、资源策略 `resource_policy=project-development` 和人工测试要求 `human_test`（`required` 或 `disabled`）。直接新建还需填写 `expected_project_revision`、完整 `source_ref` 和 1～64 条 `writable_paths`。采纳时由已勾选的建议决定可写文件。路径相对仓库根目录，按文件逐个授权，包括准备新增的文件。
 
-Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1` 和 `handbook-v2`，检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。观星手册支持从开发到[独立验收和创建 Release](p1-delivery.md#1-当前支持范围)。误用便签入口返回 `project_task_inputs_required`。
+Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1`、`handbook-v2`，[Node 双服务](../../examples/node-pair/README.md)的 `node-pair-v1`、`node-pair-v2`，以及 `reference-notes` 便签验收包。检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。观星手册支持从开发到[独立验收和创建 Release](p1-delivery.md#1-当前支持范围)。误用便签入口返回 `project_task_inputs_required`。
 
 工作项只能进一步缩小开发范围。项目描述禁止修改的路径、敏感文件和独立验收目录不可写。组合结果的 `file_owners` 记录每个改动文件来自哪个工作项，合并尝试的 `changed_paths` 列出相对目标分支的实际改动，包含删除的文件。范围外的改动会使合并停止。
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -955,7 +955,8 @@
             "enum": [
               "p1-build-definition-r1",
               "p1-build-definition-r2",
-              "p1-build-definition-r3"
+              "p1-build-definition-r3",
+              "p1-build-definition-r4"
             ],
             "title": "Schema Revision",
             "default": "p1-build-definition-r1"
@@ -1059,6 +1060,16 @@
               }
             ],
             "title": "Compose Source"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "migration_chain": {
             "anyOf": [
@@ -2153,6 +2164,71 @@
           "target"
         ],
         "title": "ComposeVolumeMount"
+      },
+      "DeliveryCheck": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "check_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Check Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "check_id"
+        ],
+        "title": "DeliveryCheck"
+      },
+      "DeliveryDatabase": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "postgres_no_change",
+              "postgres_alembic"
+            ],
+            "title": "Mode"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "migration_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Service"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "DeliveryDatabase"
       },
       "DeploymentApproval": {
         "properties": {
@@ -3808,6 +3884,35 @@
         ],
         "title": "ProbeSettings"
       },
+      "ProjectDelivery": {
+        "properties": {
+          "entry_service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Entry Service"
+          },
+          "database": {
+            "$ref": "#/components/schemas/DeliveryDatabase"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheck"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Checks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry_service",
+          "database",
+          "checks"
+        ],
+        "title": "ProjectDelivery"
+      },
       "RecoveryPlan": {
         "properties": {
           "action": {
@@ -3962,7 +4067,8 @@
             "type": "string",
             "enum": [
               "reference-notes-archive-linux-amd64-r1",
-              "static-site-archive-linux-amd64-r1"
+              "static-site-archive-linux-amd64-r1",
+              "node-pair-archive-linux-amd64-r1"
             ],
             "title": "Variant",
             "default": "reference-notes-archive-linux-amd64-r1"

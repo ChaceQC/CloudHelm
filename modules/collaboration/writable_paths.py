@@ -22,7 +22,7 @@ def project_writable_paths(
         relative = path.removeprefix(prefix)
         if (not path.startswith(prefix) or name in seen or restricted_path(path)
                 or {".git", ".gitmodules", ".lfsconfig", "acceptance"}.intersection(name.split("/"))
-                or relative.casefold() == "scripts/static_site/check.py"
+                or relative.casefold() in {"scripts/static_site/check.py", "scripts/node_pair/check.py"}
                 or descriptor is not None and not is_path_mutable(relative, descriptor)):
             raise ValueError("project_writable_path_not_allowed")
         seen.add(name)

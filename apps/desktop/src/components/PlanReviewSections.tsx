@@ -72,7 +72,8 @@ export function PlanBaselineSection({ deployment }: { deployment: Deployment }) 
 
       {hasDbMigration && (
         <Callout tone="warn" title={`数据库迁移 · ${dbRev ?? "空库"} → ${String(step_inputs.database_migrate.target_database_revision)}`}>
-          迁移按 Alembic 修订链执行。结果未知时需核对原操作，不会自动回滚或重试。
+          用 {step_inputs.health_verify.migration_service} 的镜像对 {step_inputs.health_verify.database_service} 执行 Alembic 迁移。
+          结果未知时需核对原操作，不会自动回滚或重试。
         </Callout>
       )}
 
@@ -289,12 +290,18 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                     {STEP_REASON[progress.reason_code]} <span className="ch-code-tag">{progress.reason_code}</span>
                   </div>
                 )}
+                {step.step_id === "service_update" && (
+                  <div>
+                    <div>依赖顺序　{stepInputs.service_update.order.join(" → ")}</div>
+                    <div>本步启动或替换　{stepInputs.service_update.downtime_services.join("、") || "无"}</div>
+                  </div>
+                )}
                 {step.kind === "health_verify" && (
                   <div>
                     <strong>HTTP 探针 · 持续检查 {deployment.plan.value.health_window_seconds} 秒</strong>
                     {stepInputs.health_verify.http_probes.map(probe => (
                       <div key={probe.service + probe.path} className="ch-mono">
-                        {probe.service} · GET {probe.path} → 预期 HTTP {probe.expected_status}
+                        {probe.service}:{probe.port} · GET {probe.path} → 预期 HTTP {probe.expected_status}
                       </div>
                     ))}
                   </div>

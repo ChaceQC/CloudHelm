@@ -22,7 +22,8 @@ STEP = "artifact_prepare"
 
 def check(ledger):
     binding = Obj(binding_id="environment", installation_id="node", target_id="target", namespace="demo")
-    spec = Obj(ports=(), environment={}, restart="always")
+    spec = Obj(ports=(), environment={}, restart="always", volumes=())
+    database = Obj(**(vars(spec) | {"volumes": (Obj(source="database", target="/var/lib/postgresql/data", read_only=False),)}))
     roles = ("postgres", "backend", "frontend")
     resources = ResourceVector(disk_bytes=4096)
     config = {"docker_socket": "isolated", "secret_files": {}, "resources": {
@@ -33,10 +34,11 @@ def check(ledger):
         plan = Obj(binding=binding, expected_state=baseline, expected_state_digest=delivery_digest(baseline),
             executor_instance="executor", generation=1, release_id="release-" + name,
             configuration=Obj(resources=resources, configuration=Obj(config_revision_id="config-" + name)),
-            normalized_spec=Obj(services=dict.fromkeys(roles, spec)), docker_identity_kind="oci_config",
+            normalized_spec=Obj(services=dict.fromkeys(roles, spec) | {"postgres": database}), docker_identity_kind="oci_config",
             steps=[Obj(kind=STEP, step_id=STEP, input_digest=DIGEST)],
             step_inputs={STEP: {"delivery_mode": "archive", "total_writable_disk_limit_bytes": 4096},
-                "service_update": {"expected_loaded_image_ids": dict.fromkeys(roles, DIGEST)},
+                "service_update": {"expected_loaded_image_ids": dict.fromkeys(roles, DIGEST),
+                                   "downtime_services": ["backend", "frontend"]},
                 "health_verify": {"database_revision": "0002"}})
         artifacts = [Obj(role=role, manifest_digest=DIGEST, config_digest=DIGEST) for role in roles]
         ledger.db.execute("INSERT INTO operations VALUES (?, 'environment', ?, ?, ?)",

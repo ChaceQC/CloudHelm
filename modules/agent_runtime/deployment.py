@@ -171,7 +171,10 @@ class DeploymentMaterials:
             return {"path": query.path, "issues": diagnose_project_descriptor_bytes(raw)}
         if not _COMPOSE.fullmatch(PurePosixPath(query.path).name.casefold()):
             return {"status": "rejected", "code": "deployment_spec_path_invalid"}
-        services, issues = inspect_compose(query.path, raw, set(self._files))
+        services, issues = inspect_compose(
+            query.path, raw, set(self._files), delivery=self._project.delivery if self._project else None,
+            application_dir=self.application_dir,
+        )
         return {"path": query.path, "services": [s.model_dump(mode="json") for s in services],
                 "issues": [i.model_dump(mode="json") for i in issues]}
 

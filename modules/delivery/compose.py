@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from graphlib import CycleError, TopologicalSorter
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -88,9 +89,9 @@ _PARAMETER_SLOT_FIELDS = {
 class ComposeParseError(ValueError):
     """Stable refusal without echoing input values or secret material."""
 
-    def __init__(self, path: str, code: str):
-        self.path, self.code = path, code
-        super().__init__(f"{path}: {code}")
+    def __init__(self, path: str, code: str, detail: str | None = None):
+        self.path, self.code, self.detail = path, code, detail
+        super().__init__(f"{path}: {code}" + (f" ({detail})" if detail else ""))
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -276,7 +277,10 @@ def _parse_port(raw: Any, path: str) -> ComposePort:
 def _validate_healthcheck(raw: Any, path: str) -> ComposeHealthcheck:
     health = _mapping(raw, path)
     _reject_unknown(health, {"test", "interval", "timeout", "retries", "start_period", "disable"}, path)
-    test = tuple(_string(item, f"{path}.test[{index}]") for index, item in enumerate(_list(health.get("test"), f"{path}.test")))
+    items = _list(health.get("test", ["NONE"] if health.get("disable") else None), f"{path}.test")
+    if not 1 <= len(items) <= 32:
+        _fail(f"{path}.test", "healthcheck_test_invalid")
+    test = tuple(_string(item, f"{path}.test[{index}]") for index, item in enumerate(items))
     values: dict[str, Any] = {"test": test}
     for key in ("interval", "timeout", "start_period"):
         value = health.get(key)
@@ -529,11 +533,35 @@ def _validate_services(
             image=image, environment=environment, networks=network_names, volumes=mounts,
             ports=ports, command=command, restart=restart, healthcheck=healthcheck, **extras,
         )
-    for name, service in result.items():
-        for dep in (service.depends_on or {}):
-            if dep == name or dep not in result:
-                _fail(f"$.services.{name}.depends_on.{dep}", "undeclared_depends_on_service")
+    service_start_order(result)
     return result, uses_r2
+
+
+def service_start_order(services: dict[str, ComposeService]) -> tuple[str, ...]:
+    """逐层启动服务，同一层按服务名排序。报错时按声明方向列出依赖环。"""
+    graph = TopologicalSorter({name: service.depends_on or {} for name, service in services.items()})
+    try:
+        graph.prepare()
+    except CycleError as error:
+        cycle = error.args[1][::-1]
+        raise ComposeParseError(f"$.services.{cycle[0]}.depends_on.{cycle[1]}",
+                                "dependency_cycle", " → ".join(cycle)) from None
+    for name, service in services.items():
+        for dep, rule in (service.depends_on or {}).items():
+            path = f"$.services.{name}.depends_on.{dep}"
+            if dep not in services:
+                _fail(path, "undeclared_depends_on_service")
+            if rule.condition == "service_healthy":
+                check = services[dep].healthcheck
+                if (not check or check.disable or len(check.test) < 2 or not check.test[1].strip()
+                        or check.test[0] not in {"CMD", "CMD-SHELL"}):
+                    _fail(f"{path}.condition", "dependency_healthcheck_missing")
+    order = []
+    while graph.is_active():
+        layer = sorted(graph.get_ready())
+        order.extend(layer)
+        graph.done(*layer)
+    return tuple(order)
 
 
 def parse_release_source(source_text: str) -> ComposeReleaseSpec:

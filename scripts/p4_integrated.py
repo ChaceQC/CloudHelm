@@ -112,7 +112,8 @@ class TargetBackend(local._LocalBackend):
     def _services(self, deployment, step):
         if not self.fault:
             return super()._services(deployment, step)
-        tag = deployment.plan.step_inputs["service_update"]["local_tags"]["frontend"]
+        role = deployment.plan.step_inputs["health_verify"]["entry_service"]
+        tag = deployment.plan.step_inputs["service_update"]["local_tags"][role]
         self.docker.command("image", "tag", tag, tag + "-held")
         self.docker.command("image", "rm", tag)
         try:

@@ -64,7 +64,9 @@ def recipe(binding, artifacts, state, *, recovery_of=None):
     files = dict(REFERENCE_MIGRATION_FILES)
     if chain != REFERENCE_CHAIN:
         files[TITLE_REVISION.path] = TITLE_REVISION.digest
-    definition = Obj(database_mode="postgres_alembic", migration_chain=chain, deployment_migrations=lambda: chain,
+    definition = Obj(database_mode="postgres_alembic", delivery=None, output_roles=("frontend", "backend", "postgres"),
+        matches_services=lambda items: {item.role for item in items} == {"frontend", "backend", "postgres"},
+        migration_chain=chain, deployment_migrations=lambda: chain,
         migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in files.items()))
     manifest = Obj(artifacts=artifacts, definition=definition, runtime=runtime, release_id=runtime.release_id)
     plan = Obj(binding=binding, configuration=config, normalized_spec=normalized, expected_state=state,

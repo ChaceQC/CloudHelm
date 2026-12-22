@@ -41,12 +41,14 @@ def postchecks(connection, baseline, *, verify_unchanged_data, target_head: str,
         if {item["name"] for item in columns} != expected or any(item["nullable"] for item in columns):
             raise ValueError("migration_schema_columns_invalid")
         types = {item["name"]: item["type"] for item in columns}
+        indexes = {item["name"]: item["column_names"] for item in schema.get_indexes("notes", schema="public")
+                   if not item["unique"]}
         if (str(types["id"]) != "INTEGER" or getattr(types["title"], "length", None) != 120
                 or getattr(types["body"], "length", None) != 4000
                 or not all(getattr(types[key], "timezone", False) for key in ("created_at", "updated_at"))
                 or schema.get_pk_constraint("notes", schema="public")["constrained_columns"] != ["id"]
-                or not any(item["name"] == "ix_notes_updated_at" and item["column_names"] == ["updated_at"]
-                           and not item["unique"] for item in schema.get_indexes("notes", schema="public"))):
+                or indexes.get("ix_notes_updated_at") != ["updated_at"]
+                or (target_head == "0003_notes_title" and indexes.get("ix_notes_title") not in (["title"], ["title", "id"]))):
             raise ValueError("migration_schema_constraints_invalid")
     else:
         tables = set(schema.get_table_names(schema="public"))
@@ -103,7 +105,8 @@ def _existing(connection, request):
     present = connection.scalar(text("SELECT to_regclass('cloudhelm_delivery.operations')"))
     if present is None:
         return None
-    installation = connection.scalar(text("SELECT installation_id FROM cloudhelm_delivery.installation"))
+    installation = connection.scalar(text("SELECT installation_id FROM cloudhelm_delivery.installation "
+        "WHERE database_instance_id=:database_instance_id AND database_name=current_database()"), request)
     if installation != request["installation_id"]:
         raise ValueError("migration_database_lineage_invalid")
     row = connection.execute(text("SELECT operation_id,input_digest,target_revision,baseline_count,baseline_digest "
@@ -144,8 +147,10 @@ def _initialize(connection, request):
         raise ValueError("migration_existing_data_restore_evidence_required")
     connection.execute(text("CREATE SCHEMA cloudhelm_delivery"))
     connection.execute(text("REVOKE ALL ON SCHEMA cloudhelm_delivery FROM PUBLIC"))
-    connection.execute(text("CREATE TABLE cloudhelm_delivery.installation(installation_id TEXT PRIMARY KEY)"))
-    connection.execute(text("INSERT INTO cloudhelm_delivery.installation VALUES (:installation_id)"), request)
+    connection.execute(text("CREATE TABLE cloudhelm_delivery.installation(installation_id TEXT PRIMARY KEY, "
+        "database_instance_id TEXT NOT NULL, database_name TEXT NOT NULL)"))
+    connection.execute(text("INSERT INTO cloudhelm_delivery.installation VALUES "
+        "(:installation_id, :database_instance_id, current_database())"), request)
     connection.execute(text("CREATE TABLE cloudhelm_delivery.operations(operation_id TEXT PRIMARY KEY, "
         "input_digest TEXT NOT NULL,target_revision TEXT NOT NULL,baseline_count BIGINT NOT NULL,baseline_digest TEXT NOT NULL)"))
     connection.execute(text("CREATE TABLE public.alembic_version(version_num VARCHAR(32) PRIMARY KEY)"))

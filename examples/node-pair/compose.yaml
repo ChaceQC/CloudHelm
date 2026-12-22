@@ -1,0 +1,26 @@
+name: node-pair
+services:
+  web:
+    build: ./web
+    ports:
+      - "127.0.0.1:58130:8080"
+    environment:
+      API_HOST: api
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [application]
+  api:
+    build: ./api
+    healthcheck:
+      test: ["CMD", "node", "health.mjs"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+    restart: unless-stopped
+    networks: [application]
+networks:
+  application:
+    driver: bridge
+    internal: true

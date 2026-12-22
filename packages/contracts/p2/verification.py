@@ -8,11 +8,13 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, UtcTimestamp, expect_kind
 
 VERIFICATION_SCHEMA = "p2-verification-r1"
-Phase = Literal["baseline", "seed", "verify-persisted", "not-ready", "site"]
+Phase = Literal["baseline", "seed", "verify-persisted", "not-ready", "site", "node-pair"]
 HANDBOOK_PROFILES = {f"handbook-{version}-checks": f"handbook-{version}" for version in ("v1", "v2")}
 HANDBOOK_CHECK_IDS = ("site.home", "site.entry_asset", "site.help_route")
+NODE_PROFILES = {f"node-pair-{version}-checks": f"node-pair-{version}" for version in ("v1", "v2")}
+NODE_CHECK_IDS = ("web.home", "api.status")
 FailureDetail = Annotated[str, Field(max_length=384,
-    pattern=r"^site\.(home|entry_asset|help_route) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$")]
+    pattern=r"^(site\.(home|entry_asset|help_route)|web\.home|api\.status) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$")]
 
 
 class VerificationPhaseRequest(Contract):

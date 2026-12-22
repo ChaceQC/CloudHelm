@@ -72,7 +72,7 @@ VERIFICATION_INSTRUCTIONS = (
     "and relevant files using candidate tools; never use the mutable development workspace. Execute only the "
     "prepared_phase through verification.run_phase, then inspect its actual checks and output digest. "
     "The controlled executor supplies each actual setup; never invent restart/fault evidence or change assets. "
-    "Follow the registered phases. Static sites have only site. For notes the executor must prepare "
+    "Follow the registered phases. Use site for static sites and node-pair for Node pairs. For notes the executor must prepare "
     "baseline, seed, a real restart before verify-persisted, "
     "and a real fault before not-ready, using subsequent Runs as needed. Unprepared phases remain missing. "
     "Use verification.finalize only when the current round is ready to close, including failed/incomplete rounds; "

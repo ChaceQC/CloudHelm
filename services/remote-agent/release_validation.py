@@ -15,7 +15,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.node_runtime import runtime_recipe
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 
-from . import archives
+from . import archives, containers
 from .backend import Backend
 from .docker_io import Docker
 from .ledger import RemoteError
@@ -74,13 +74,13 @@ class _WorkArea:
 
 
 class _LocalBackend(Backend):
-    def __init__(self, ledger, docker, resources, store):
+    def __init__(self, ledger, docker, resources, store, database_service="postgres"):
         super().__init__(ledger, docker, resources, store, secret_files={})
         # 同名槽位在本次临时数据库中独立解析。随机值不写入配置、回执或事件。
         self._values = {
             REFERENCE_DATABASE_REFS["POSTGRES_PASSWORD"]: secrets.token_urlsafe(32),
             REFERENCE_DATABASE_REFS["DATABASE_URL"]:
-                f"postgresql+psycopg://reference_app:{secrets.token_urlsafe(32)}@postgres:5432/reference_notes",
+                f"postgresql+psycopg://reference_app:{secrets.token_urlsafe(32)}@{database_service}:5432/reference_notes",
         }
 
     def _environment(self, deployment, role):
@@ -209,7 +209,7 @@ def run(resources, storage, group, operation_id, build, configuration, progress)
             return site.run(deployment, group, store, budget, Path(work), progress)
         area = _WorkArea(Path(work), operation_id)
         docker = _RunnerDocker(area.directory / "docker", group)
-        backend = _LocalBackend(area, docker, budget, store)
+        backend = _LocalBackend(area, docker, budget, store, containers.database_service(deployment.plan))
         try:
             facts = _steps(backend, deployment, progress)
             progress("cleanup")

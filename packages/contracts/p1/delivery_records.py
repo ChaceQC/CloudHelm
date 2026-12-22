@@ -17,6 +17,7 @@ from packages.contracts.p1.ghcr import GhcrUploadApproval
 
 ARCHIVE_VARIANT = "reference-notes-archive-linux-amd64-r1"
 SITE_VARIANT = "static-site-archive-linux-amd64-r1"
+NODE_VARIANT = "node-pair-archive-linux-amd64-r1"
 SecretVersionReference = Annotated[str, Field(pattern=r"^secret://[A-Za-z0-9._/-]+@v[0-9]+$")]
 
 
@@ -31,7 +32,8 @@ class ReleaseManifest(Contract):
     source_commit: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     input_set: InputSet
     definition: BuildDefinition
-    variant: Literal["reference-notes-archive-linux-amd64-r1", "static-site-archive-linux-amd64-r1"] = ARCHIVE_VARIANT
+    variant: Literal["reference-notes-archive-linux-amd64-r1", "static-site-archive-linux-amd64-r1",
+                     "node-pair-archive-linux-amd64-r1"] = ARCHIVE_VARIANT
     variant_digest: Digest
     node_runner_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
@@ -47,7 +49,8 @@ class ReleaseManifest(Contract):
         if len(set(roles)) != len(roles):
             raise ValueError("release_artifact_roles_duplicate")
         if (not self.definition.matches_services(self.artifacts) or set(roles) != set(self.runtime.services)
-                or (self.variant == SITE_VARIANT) != (self.definition.database_mode == "none")
+                or (self.variant == ARCHIVE_VARIANT) != (self.definition.database_mode != "none")
+                or (self.variant == NODE_VARIANT) != (len(roles) == 2)
                 or any(self.runtime.services[item.role].image != f"cloudhelm-{item.role}@{item.manifest_digest}"
                        for item in self.artifacts)):
             raise ValueError("release_artifact_roles_incomplete")

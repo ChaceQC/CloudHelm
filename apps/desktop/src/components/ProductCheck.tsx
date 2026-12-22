@@ -25,6 +25,7 @@ type Check = {
 const STAGES: Record<string, string> = {
   queued: "等待 Worker 接收", building: "构建最终集成版本", fixing: "核对制品并固定候选",
   preparing: "启动隔离实例", baseline: "1 / 4 · 基线检查", seed: "2 / 4 · 写入数据",
+  "node-pair": "检查 Node 入口、API 状态和转发结果",
   site: "在 Edge 中检查首页、入口脚本和帮助页",
   "verify-persisted": "3 / 4 · 重启后核对数据", "not-ready": "4 / 4 · 检查依赖中断时的响应",
   cleaning: "清理验收实例", reporting: "生成正式报告", checking_inputs: "核对构建和合入证据",

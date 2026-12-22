@@ -51,7 +51,9 @@ def check(ledger):
             "State": {"Status": "running", "Running": True, "StartedAt": "before"}}
 
     for role, service in state_of(current).services.items():
-        spec = actions.containers.service_payload(resources, current, role, backend._environment(current, role), 2)
+        origin = old if service.operation_id == old.operation_id else current
+        spec = actions.containers.service_payload(resources, origin, role, backend._environment(origin, role),
+                                                  origin.plan.expected_state.environment_revision + 1)
         live[namespace + "-" + role] = container(role, service.loaded_image_id, spec)
     live[namespace + "-postgres"]["Mounts"] = [{"Name": volume["Name"], "Source": volume["Mountpoint"],
         "Destination": "/var/lib/postgresql/data"}]

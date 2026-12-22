@@ -6,6 +6,8 @@
 
 观星手册的 `handbook-v1-checks` 和 `handbook-v2-checks` 只运行 `site` 阶段。平台按登记版本核对独立脚本和 Edge 执行程序，浏览器只能读取本轮站点的资源。首页、入口脚本和帮助页分别有检查编号。脚本在首个失败项退出，报告里的 `failure_detail` 给出失败资源和响应类型，未执行的项目单列为缺少结果。未登记的验收包会被拒绝。
 
+Node 的 `node-pair-v1-checks` 和 `node-pair-v2-checks` 只运行 `node-pair` 阶段。[独立脚本](../../scripts/node_pair/check.py)从隔离入口核对首页版本，直接读取 API 的 `/status`，再通过前端读取 `/api/status`。原便签和改名便签仍运行原有的四个验收阶段。
+
 在 Windows 配合 WSL 验收时，需让 Runner 能从 `PATH` 找到已安装 Playwright 的 `python.exe` 和 Windows Edge。独立 Linux 节点用本机 Edge 与 Python 的 Playwright，实测版本为 1.59.0。便签仍执行下文的四阶段检查。
 
 验证 Run 提交报告时，会自动把失败、缺项和未知结果送进[返工流程](p2-rework.md)。修完问题必须用新候选重跑完整正式验收，不能拿模型自述或开发自测关闭问题。

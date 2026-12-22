@@ -144,6 +144,8 @@ class Node:
             network = f"--setenv=P4_NODE_PORT={self.port} "
             if os.environ.get("SITE_DESKTOP") == "1":
                 network += "--setenv=SITE_DESKTOP=1 "
+            if os.environ.get("DELIVERY_SCENARIO") in ("pair", "shared", "renamed", "notes"):
+                network += "--setenv=DELIVERY_SCENARIO=" + os.environ["DELIVERY_SCENARIO"] + " "
             if subnet := os.environ.get("P4_NODE_SUBNET"):
                 network += f"--setenv=P4_NODE_SUBNET={IPv4Network(subnet)} "
             ssh(f"systemd-run --unit={self.unit} --collect --working-directory={root} {mount}"

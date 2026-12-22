@@ -9,7 +9,7 @@ from database.commands import save_result
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
-from modules.collaboration.project_inputs import create_bound_task, handbook_checks
+from modules.collaboration.project_inputs import create_bound_task, project_checks
 from modules.collaboration.tables import work_items
 from modules.collaboration.writable_paths import project_writable_paths
 from modules.integration.git_merge import MergeGitStore
@@ -70,7 +70,7 @@ def create_project_task(agents, actor, project_id, body, key):
             return ReferenceTaskResult.model_validate(previous.result)
         source, _ = registered_source(uow.connection, project_id, body.source_ref)
     _check_head(agents.engineering_registration, source, body.source_ref.revision, body.writable_paths)
-    checks = handbook_checks(body.acceptance)
+    checks = project_checks(body.acceptance)
     with UnitOfWork(agents.engine) as uow:
         auth, command, previous = project_command(uow, actor, project_id, body, key, "project-development-r1", write=True)
         if previous:
@@ -112,7 +112,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         source, _ = registered_source(uow.connection, project_id, body.expected_source_ref)
     _check_head(agents.engineering_registration, source, body.expected_source_ref.revision,
                 body.selected_paths, row.app_directory)
-    checks = handbook_checks(body.development.acceptance) if body.development else None
+    checks = project_checks(body.development.acceptance) if body.development else None
     with UnitOfWork(agents.engine) as uow:
         db = uow.connection
         auth, command, row, previous = _selection(uow, actor, project_id, scoped, key)

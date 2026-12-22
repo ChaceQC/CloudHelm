@@ -450,8 +450,8 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             preview_environments=SimpleNamespace(installation=preview_installation),
         )
         http = TestClient(app)
-        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r27"}
-        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r27"}
+        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
+        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
 
         system_engine = create_engine_from_settings(fixture.settings("worker"), purpose="dbos")
         temp_reg = TemporaryRegistry(hub.directory)

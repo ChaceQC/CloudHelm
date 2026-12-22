@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
@@ -23,8 +22,8 @@ from modules.delivery.compose import (
     ComposeParseError,
     _StrictLoader,
     _text_digest,
-    parse_release_source,
 )
+from modules.delivery.compose_delivery import DELIVERY_SUGGESTIONS, compile_runtime_spec
 from packages.contracts.p1.compose_contracts import (
     COMPOSE_CONTRACT,
     COMPOSE_CONTRACT_R2,
@@ -35,9 +34,31 @@ from packages.contracts.p1.compose_contracts import (
     ComposeDiagnostic,
     ComposeValidationReport,
 )
+from packages.contracts.p1.project_descriptor import ProjectDelivery
 
 
 _SUGGESTIONS: dict[str, tuple[str, str]] = {
+    "dependency_cycle": (
+        "服务之间存在循环依赖。",
+        "请检查列出的依赖路径，移除反向或多余的 depends_on 声明。",
+    ),
+    "dependency_healthcheck_missing": (
+        "依赖服务没有可用的健康检查。",
+        "请为依赖的服务启用 healthcheck 并提供可执行的 test 命令。",
+    ),
+    "healthcheck_test_invalid": (
+        "健康检查命令为空或参数太多。",
+        "请提供包含 1 到 32 项的 test 数组。",
+    ),
+    "image_source_conflict": (
+        "同一服务同时指定了构建目录和镜像。",
+        "请只保留 build 或 image 中的一项。",
+    ),
+    "image_source_missing": (
+        "服务缺少镜像来源。",
+        "请声明 build 构建目录或指定带摘要的 image。",
+    ),
+    **DELIVERY_SUGGESTIONS,
     "unsupported_compose_feature": (
         "该 Compose 字段超出 CloudHelm 受控安全子集，禁止进入构建或部署计划。",
         "移除特权/宿主直通/外部文件字段；如需配置文件请改用内联只读 configs，如需环境变量请改用 x-cloudhelm.parameters/secret_refs。",
@@ -103,7 +124,7 @@ _PINNED_IMAGE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 def _diagnostic(path: str, code: str, *, severity: str = "error", detail: str | None = None) -> ComposeDiagnostic:
     message, suggestion = _SUGGESTIONS.get(code, (f"Compose 校验失败：{code}。", "按 CloudHelm 受控 Compose 子集规范修正该字段。"))
     if detail:
-        message = f"{message}（{detail}）"
+        message = f"{message.removesuffix('。')}（{detail}）。"
     return ComposeDiagnostic(path=path, code=code, severity=severity, message=message, suggestion=suggestion)
 
 
@@ -256,6 +277,10 @@ def _prepare_compiled_document(
             elif key not in allowed_fields:
                 diagnostics.append(_diagnostic(f"$.services.{service_name}.{key}", "unknown_compose_field"))
 
+        if "build" in raw_service and "image" in raw_service:
+            diagnostics.append(_diagnostic(f"$.services.{service_name}.image", "image_source_conflict"))
+        elif "build" not in raw_service and "image" not in raw_service:
+            diagnostics.append(_diagnostic(f"$.services.{service_name}.image", "image_source_missing"))
         if "build" in raw_service and allow_build:
             target = _parse_build_spec(service_name, raw_service["build"], diagnostics)
             if target is not None:
@@ -300,7 +325,7 @@ def _prepare_compiled_document(
 
 def validate_compose_source(
     source_text: str, *, allow_build: bool = True, default_network: str = "application",
-    document_out: dict[str, Any] | None = None,
+    document_out: dict[str, Any] | None = None, delivery: ProjectDelivery | None = None,
 ) -> ComposeValidationReport:
     """校验 Compose。可在进程内检查原声明，原文档不得写入返回报告。"""
     source_digest = _text_digest(source_text) if isinstance(source_text, str) else _text_digest("")
@@ -320,10 +345,10 @@ def validate_compose_source(
     parser_revision = PARSER_REVISION
     if not diagnostics:
         try:
-            spec = parse_release_source(json.dumps(compiled, ensure_ascii=False, sort_keys=True))
+            spec = compile_runtime_spec(compiled, build_targets, delivery)
             contract, parser_revision = spec.contract, spec.parser_revision
         except ComposeParseError as error:
-            diagnostics.append(_diagnostic(error.path, error.code))
+            diagnostics.append(_diagnostic(error.path, error.code, detail=error.detail))
     return ComposeValidationReport(
         valid=not diagnostics,
         contract=contract,
@@ -339,6 +364,7 @@ def compile_source_compose_to_release(
     built_images: Mapping[str, str],
     *,
     default_network: str = "application",
+    delivery: ProjectDelivery | None = None,
 ) -> ComposeCompileResult:
     """Compile a controlled source Compose (with optional build blocks) into an immutable Release."""
     document, diagnostics = _load_raw_document(source_text)
@@ -354,7 +380,7 @@ def compile_source_compose_to_release(
     if prep_diags:
         first = prep_diags[0]
         raise ComposeParseError(first.path, first.code)
-    release = parse_release_source(json.dumps(compiled, ensure_ascii=False, sort_keys=True))
+    release = compile_runtime_spec(compiled, build_targets, delivery, built_images)
     return ComposeCompileResult(
         release=release,
         build_targets=tuple(build_targets),

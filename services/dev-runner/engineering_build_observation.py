@@ -23,10 +23,26 @@ SITE_BUILD_METHOD = EngineeringRef(kind="method", object_id="static-site-offline
     revision="p1-static-site-build-r1", authority="runner", digest_algorithm="sha256",
     digest=content_digest(b"p1-static-site-build-r1: candidate context, verified local node and nginx layouts, "
         b"offline npm without dependencies, runtime files, builder stop, service archive and loaded manifest"))
+MULTI_BUILD_METHOD = EngineeringRef(kind="method", object_id="multi-service-offline-build",
+    revision="p1-multi-service-build-r1", authority="runner", digest_algorithm="sha256",
+    digest=content_digest(b"p1-multi-service-build-r1: declared services and contexts, offline recipes, "
+        b"pinned dependencies, shared archives, builder stops and loaded manifests checked per service"))
+
+
+def build_method(definition: BuildDefinition) -> EngineeringRef:
+    if definition.delivery:
+        return MULTI_BUILD_METHOD
+    return SITE_BUILD_METHOD if definition.database_mode == "none" else BUILD_METHOD
 
 
 def build_steps(definition: BuildDefinition) -> tuple[tuple[str, str], ...]:
     """用内部步骤名标识容器与日志，用项目声明的服务键关联制品。"""
+    if delivery := definition.delivery:
+        if definition.database_mode == "none":
+            web, api = definition.output_roles
+            return (("node-web", web), ("node-web" if len(definition.recipes) == 1 else "node-api", api))
+        return (("backend", delivery.database.migration_service), ("frontend", delivery.entry_service),
+                ("postgres", delivery.database.service))
     if definition.database_mode == "none":
         return (("site", definition.output_roles[0]),)
     return (("backend", "backend"), ("frontend", "frontend"), ("postgres", "postgres"))
@@ -86,8 +102,7 @@ def check_previous_builds(storage, record, registered):
             _, final = read_observations(root.fd, intent)
             if intent.record.command_id != directory.name or final is None:
                 raise ProbeFailure("engineering_previous_build_requires_reconciliation")
-            if final.method_ref == (SITE_BUILD_METHOD if intent.record.fixed_inputs.definition.database_mode == "none"
-                                    else BUILD_METHOD):
+            if final.method_ref == build_method(intent.record.fixed_inputs.definition):
                 result = read_result(root.fd)
                 if result is not None and (result["closure"], result["exit_code"]) == (final.closure, final.exit_code):
                     continue
@@ -99,8 +114,13 @@ def check_previous_builds(storage, record, registered):
 
 def verify_build_artifacts(root_fd, result, store, definition: BuildDefinition):
     steps = build_steps(definition)
+    # 共享目录只启动第一个服务的构建。加载与留档仍按每一个服务检查。
+    invoked = {}
+    for step, role in steps:
+        if step != "postgres":
+            invoked.setdefault(step, role)
     if (set(result["loaded"]) != set(definition.output_roles)
-            or result["invoked"] != [role for step, role in steps if step != "postgres"]):
+            or result["invoked"] != list(invoked.values())):
         raise ProbeFailure("engineering_build_artifact_roles_mismatch")
     artifacts = []
     for step, role in steps:

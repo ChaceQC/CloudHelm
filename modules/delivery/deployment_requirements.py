@@ -13,6 +13,8 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.compose_contracts import ComposeValidationReport
 from packages.contracts.p1.deployment_requirements import DeploymentIssue, DeploymentService
 from packages.contracts.p1.development_environment import POSTGRES_REFERENCE, ROLES
+from packages.contracts.p1.project_descriptor import ProjectDelivery
+from packages.contracts.p2.verification import HANDBOOK_CHECK_IDS
 
 
 _MESSAGES = {
@@ -92,7 +94,7 @@ def site_compose(source: str, entry_service: str) -> ComposeValidationReport:
     return report
 
 
-def _check_build(name, target, path, paths, add, *, single):
+def _check_build(name, target, path, paths, add, *, single, delivery, application_dir):
     field = f"$.services.{name}.build"
     directory = PurePosixPath(path).parent / target.context
     if directory != PurePosixPath(".") and not any(file.startswith(f"{directory}/") for file in paths):
@@ -100,18 +102,22 @@ def _check_build(name, target, path, paths, add, *, single):
     elif str(directory / target.dockerfile) not in paths:
         add("compose", field + ".dockerfile", "build_dockerfile_missing", "构建目录中缺少可读取的 Dockerfile。")
     if single:
-        for file in ("package.json", "package-lock.json", "build.mjs", "nginx.conf"):
-            if str(directory / file) not in paths:
-                add("runner", field + ".context", "runner_dependency_missing", f"静态站点构建缺少 {directory / file}。")
-    elif name not in _INPUTS:
-        add("runner", field, "runner_build_unsupported", "请核对是否符合单服务静态站点或便签的离线构建要求。")
-    elif str(directory) != name:
-        add("runner", field + ".context", "runner_context_unsupported", f"Runner 只从仓库根目录下的 {name} 目录取构建输入。")
+        required = ("package.json", "package-lock.json", "build.mjs", "nginx.conf")
+    elif delivery and delivery.database.mode == "none":
+        required = ("package.json", "package-lock.json", "server.mjs", "health.mjs", "version.txt")
     else:
-        for file in _INPUTS[name]:
-            if f"{name}/{file}" not in paths:
-                add("runner", field + ".context", "runner_dependency_missing", f"便签构建所需的 {name}/{file} 不在可读文件中。")
-    if PurePosixPath(target.dockerfile) != PurePosixPath("Dockerfile"):
+        role = name
+        if delivery:
+            role = {delivery.entry_service: "frontend", delivery.database.migration_service: "backend"}.get(name)
+        required = _INPUTS.get(role, ())
+        if not required:
+            add("runner", field, "runner_build_unsupported", "请核对该服务与项目描述中的入口、迁移服务是否对应。")
+        elif directory != PurePosixPath(application_dir) / role:
+            add("runner", field + ".context", "runner_context_unsupported", f"便签的 {name} 服务需要从 {role} 目录构建。")
+    for file in required:
+        if str(directory / file) not in paths:
+            add("runner", field + ".context", "runner_dependency_missing", f"构建所需的 {directory / file} 不在可读文件中。")
+    if target.dockerfile != "Dockerfile":
         add("runner", field + ".dockerfile", "runner_dockerfile_unsupported", "当前只支持经过审核的离线 Dockerfile。")
     if target.args:
         add("runner", field + ".args", "runner_build_args_unsupported", "Runner 不会把源 Compose 的构建参数传给离线构建。")
@@ -164,7 +170,7 @@ def _check_environment(name, spec, extension, add):
             add("compose", field, "secret_value_must_be_reference", _MESSAGES["secret_value_must_be_reference"])
 
 
-def _inspect_service(name, spec, declarations, extension, add) -> DeploymentService:
+def _inspect_service(name, spec, declarations, extension, add, *, delivery) -> DeploymentService:
     field = f"$.services.{name}"
     source = "build" if "build" in spec else "image" if "image" in spec else "missing"
     if source == "missing":
@@ -173,7 +179,7 @@ def _inspect_service(name, spec, declarations, extension, add) -> DeploymentServ
         image = spec["image"]
         if not isinstance(image, str) or not _PINNED_IMAGE.fullmatch(image):
             add("compose", field + ".image", "digest_pinned_image_required", _MESSAGES["digest_pinned_image_required"])
-        if name != "postgres" or image != POSTGRES_REFERENCE:
+        if name != (delivery.database.service if delivery else "postgres") or image != POSTGRES_REFERENCE:
             add("runner", field + ".image", "runner_image_unsupported",
                 "Runner 只能导出便签指定的 PostgreSQL 镜像，不能直接使用其他镜像。")
         if isinstance(image, str) and re.search(r"(?:^|/)(?:mysql|flyway)(?=[:@]|$)", image):
@@ -196,18 +202,18 @@ def _inspect_service(name, spec, declarations, extension, add) -> DeploymentServ
     items = spec.get("ports", [])
     ports = _ports(items, field, add) if isinstance(items, list) else ()
     _check_environment(name, spec, extension, add)
-    if len(declarations) == 1 and source == "build":
+    if not delivery and len(declarations) == 1 and source == "build":
         if len(ports) != 1 or not re.fullmatch(r"127\.0\.0\.1:\d+:8080", ports[0]):
             add("remote", field + ".ports", "remote_ports_unsupported", "站点需要将容器 8080 映射到一个本机回环端口。")
         if spec.get("restart") != "unless-stopped" or spec.get("networks") != ["application"]:
             add("remote", field, "remote_site_runtime_unsupported", "站点需要 application 网络和 unless-stopped 重启策略。")
-    else:
+    elif not delivery:
         _check_runtime(name, spec, ports, add)
     return DeploymentService(name=name, image_source=source, depends_on=depends_on, ports=ports)
 
 
 def inspect_compose(
-    path: str, raw: bytes, paths: set[str],
+    path: str, raw: bytes, paths: set[str], *, delivery: ProjectDelivery | None = None, application_dir: str = ".",
 ) -> tuple[tuple[DeploymentService, ...], tuple[DeploymentIssue, ...]]:
     """仅返回服务名、镜像来源类别、依赖、端口以及字段诊断。"""
     issues = []
@@ -219,8 +225,12 @@ def inspect_compose(
 
     document = {}
     targets = {}
+    site = (delivery is not None and delivery.database.mode == "none"
+            and {check.check_id for check in delivery.checks} == set(HANDBOOK_CHECK_IDS)
+            and all(check.service == delivery.entry_service for check in delivery.checks))
+    multi_delivery = None if site else delivery
     try:
-        report = validate_compose_source(raw.decode("utf-8"), document_out=document)
+        report = validate_compose_source(raw.decode("utf-8"), document_out=document, delivery=multi_delivery)
     except UnicodeDecodeError:
         add("compose", "$", "compose_encoding", "请将 Compose 文件保存为 UTF-8 编码。")
         return (), tuple(issues)
@@ -236,14 +246,16 @@ def inspect_compose(
     if len(declarations) > 16:
         add("compose", "$.services", "service_count_out_of_bounds", _MESSAGES["service_count_out_of_bounds"])
         return (), tuple(dict.fromkeys(issues))
-    single = len(declarations) == 1 and len(targets) == 1
-    if set(declarations) != set(ROLES):
-        if not single:
-            add("runner", "$.services", "runner_services_unsupported", "当前只支持构建单服务静态站点和便签三服务组合。")
-            add("remote", "$.services", "remote_services_unsupported", "当前只支持单服务无库站点和便签三服务组合。")
-    for key in ("configs", "x-cloudhelm"):
-        if key in document:
-            add("remote", f"$.{key}", "remote_field_unsupported", "节点只接受便签发布时生成的配置，无法使用自定义声明。")
+    single = not multi_delivery and len(declarations) == 1 and len(targets) == 1
+    if site and (not single or delivery.entry_service not in declarations):
+        add("runner", "$.services", "build_site_single_service_required", "静态站点只能构建项目描述指定的入口服务。")
+    elif not delivery and not single and set(declarations) != set(ROLES):
+        add("runner", "$.services", "runner_services_unsupported", "多服务构建需要在项目描述中声明入口、数据模式和检查编号。")
+        add("remote", "$.services", "remote_services_unsupported", "缺少交付声明时仅支持单服务站点或原便签三服务。")
+    if not multi_delivery:
+        for key in ("configs", "x-cloudhelm"):
+            if key in document:
+                add("remote", f"$.{key}", "remote_field_unsupported", "该项目的运行配置无法使用自定义声明。")
     extension = document.get("x-cloudhelm")
     if not isinstance(extension, dict):
         extension = {}
@@ -255,11 +267,12 @@ def inspect_compose(
         if not isinstance(spec, dict):
             continue
         if name in targets:
-            _check_build(name, targets[name], path, paths, add, single=single)
+            _check_build(name, targets[name], path, paths, add, single=single, delivery=multi_delivery,
+                         application_dir=application_dir)
             if single and set(spec) != {"build", "ports", "restart", "networks"}:
                 add("runner", f"$.services.{name}", "runner_site_fields_unsupported",
                     "静态站点服务只支持 build、ports、restart、networks 四项，四项都需声明。")
-        services.append(_inspect_service(name, spec, declarations, extension, add))
+        services.append(_inspect_service(name, spec, declarations, extension, add, delivery=multi_delivery))
     try:
         TopologicalSorter({s.name: s.depends_on for s in services}).prepare()
     except CycleError as error:

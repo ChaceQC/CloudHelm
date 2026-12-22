@@ -1,6 +1,7 @@
 """在 Worker 启动前导入观星手册，补齐交付文件并准备合并队列的验收候选。"""
 
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from modules.agent_runtime.model_config_application import ModelConfigApplication
@@ -20,6 +21,7 @@ from packages.contracts.p2.merge_queue import EnqueueMergeRequest
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
 from scripts.p4_git_recovery import queue_for
+from scripts.p4_release_candidates import snapshot
 from scripts.p4_sessions_fixture import guard
 from scripts.p4_sessions_workspace import execute, workspace_guard
 from scripts.static_site.prepare import SOURCE, prepare
@@ -46,8 +48,17 @@ def _start_task(hub, version, *, shared=False):
     prepare(repo)
     subprocess.run(["git", "switch", "--quiet", "-C", "dev", version], cwd=repo, check=True)
     commit = subprocess.check_output(["git", "rev-parse", version], cwd=repo, encoding="utf-8").strip()
+    source = import_repository(hub, project_id, repo, commit, "观星手册 " + version)
+    body = CreateProjectTask(title="观星手册 " + version, goal="补齐静态站点的构建、路由和部署声明",
+        budget={"amount": "1", "currency": "USD"}, expected_project_revision=source.accepted_project_revision,
+        source_ref=source.registration.source_ref, writable_paths=DELIVERY_PATHS, acceptance=acceptance,
+        resource_policy="project-development", human_test="disabled")
+    return create_project_task(hub.agents, hub.actor, project_id, body, project_id + "-task")
+
+
+def import_repository(hub, project_id, repo, commit, title):
     project = ProjectApplication(hub.api.normal).create_project(
-        hub.actor, CreateProjectApiRequest(project_id=project_id, name="观星手册 " + version),
+        hub.actor, CreateProjectApiRequest(project_id=project_id, name=title),
         idempotency_key=project_id + "-project")
     assert project.status_code == 201, project.body.code
     sources = SourceImportApplication(hub.api.normal, hub.api.control)
@@ -72,15 +83,19 @@ def _start_task(hub, version, *, shared=False):
     source = sources.query(hub.actor, project_id, operation)
     assert source.registration.source_ref.revision == commit
     hub.source_ref = source.registration.source_ref
-    body = CreateProjectTask(title="观星手册 " + version, goal="补齐静态站点的构建、路由和部署声明",
-        budget={"amount": "1", "currency": "USD"}, expected_project_revision=source.accepted_project_revision,
-        source_ref=source.registration.source_ref, writable_paths=DELIVERY_PATHS, acceptance=acceptance,
-        resource_policy="project-development", human_test="disabled")
-    return create_project_task(hub.agents, hub.actor, project_id, body, project_id + "-task")
+    return source
 
 
 def prepare_candidate(hub, version, *, shared=False):
     created = _start_task(hub, version, shared=shared)
+    files = {path: (SOURCE / "delivery" / path).read_text(encoding="utf-8").encode("utf-8") for path in DELIVERY_PATHS}
+    if shared and version != "v1":
+        path = "site/src/edition.js" if version == "v2" else "site/src/index.html"
+        files[path] = subprocess.check_output(["git", "show", version + ":" + path], cwd=hub.directory / "handbook")
+    return submit_files(hub, created, files, queued=shared and version != "v1")
+
+
+def submit_files(hub, created, files, *, queued):
     actor, task_id, inputs = hub.actor, created.task.task_id, created.input_set_ref
     task = hub.tasks.query(actor, task_id)
     item, = task.work_items
@@ -102,16 +117,9 @@ def prepare_candidate(hub, version, *, shared=False):
     checkout = MaterializeWorkspaceRequest(**workspace_guard(hub, binding, inputs))
     opened = hub.spaces.materialize(actor, workspace, checkout, idempotency_key="checkout")
     digest = execute(hub, hub.eng, opened).manifest_digest
-    files = {path: (SOURCE / "delivery" / path).read_text(encoding="utf-8").encode("utf-8") for path in DELIVERY_PATHS}
-    originals = {}
-    if shared and version != "v1":
-        from types import SimpleNamespace
-        from scripts.p4_release_candidates import snapshot
-
-        path = "site/src/edition.js" if version == "v2" else "site/src/index.html"
-        files[path] = subprocess.check_output(["git", "show", version + ":" + path], cwd=hub.directory / "handbook")
-        current = snapshot(SimpleNamespace(**vars(hub), project_id=task.project_id, task_id=task_id), workspace)
-        originals[path] = next(item for item in current.files if item.path == path)
+    current = snapshot(SimpleNamespace(eng=hub.eng, actor=actor, spaces=hub.spaces,
+                                       project_id=task.project_id, task_id=task_id), workspace)
+    originals = {item.path: item for item in current.files}
     for path, data in files.items():
         replacement = WorkspaceFile(path=path, mode="100644", size_bytes=len(data),
                                     content_digest=hub.eng.stage_mutation_content(data))
@@ -129,10 +137,10 @@ def prepare_candidate(hub, version, *, shared=False):
     queue = queue_for(hub)
     request = EnqueueMergeRequest(**guard(hub.tasks.query(actor, task_id)), candidate_id=candidate.candidate_id)
     entry = queue.enqueue(actor, task_id, request, idempotency_key="enqueue")
-    if shared and version != "v1":
+    if queued:
         return task_id, queue.query(actor, entry.entry_id), created.task.command_id
     prepared = hub.eng.merge_operation("merge-prepare-" + entry.attempt_id)
     assert prepared["state"] == "awaiting_evidence", prepared["state"]
     current = queue.query(actor, entry.entry_id)
-    assert current.composition is None and current.attempt.changed_paths == DELIVERY_PATHS
+    assert current.composition is None and set(current.attempt.changed_paths) == set(files)
     return task_id, current, created.task.command_id

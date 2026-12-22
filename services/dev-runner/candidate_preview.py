@@ -1,8 +1,4 @@
-"""Fixed notes candidate preview inside an already admitted resource group.
-
-The caller owns the business authorization, storage lifetime and resource release.
-This is an internal Runner API, not a client-supplied Docker or upstream interface.
-"""
+"""在已预留的资源组内启动候选预览或独立验收环境，调用方负责授权和释放资源。"""
 
 from __future__ import annotations
 
@@ -81,22 +77,26 @@ class CandidatePreview:
                 or evidence["artifact_content"].evidence_ref.digest != build_digest(content)
                 or any(item.content_ref not in refs for item in artifacts.values())):
             raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
-        site_port = migration = None
+        services = migration = None
+        runtime_artifacts = artifacts
         if definition.database_mode == "none":
             if self.operation_prefix != "candidate-verification-":
                 raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
-            compiled = build_runtime(definition, content.artifacts)
-            service, = compiled.services.values()
-            site_port = service.ports[0].target
-            self.profile = "static-site-verification-r1"
+            services = build_runtime(definition, content.artifacts).services
+            self.profile = "node-pair-verification-r1" if definition.delivery else "static-site-verification-r1"
         else:
             migration = candidate_migration_revision(definition)
-            if (set(artifacts) != {"frontend", "backend", "postgres"}
-                    or artifacts["postgres"].manifest_digest != POSTGRES_MANIFEST
+            if definition.delivery:
+                build_runtime(definition, content.artifacts)
+                # 重启和停库步骤仍按便签职责执行。镜像和网络别名保留本次声明的服务键。
+                web, api, database = definition.output_roles
+                runtime_artifacts = {"frontend": artifacts[web], "backend": artifacts[api], "postgres": artifacts[database]}
+            elif (set(artifacts) != {"frontend", "backend", "postgres"}
                     or runtime.object_id != "reference-local-artifact-verification"
                     or runtime.revision != "p1-reference-runtime-r1" or runtime.authority != "runner"
-                    or runtime.digest != content_digest(_controlled("runtime.compose.yaml"))
-                    or migration is None):
+                    or runtime.digest != content_digest(_controlled("runtime.compose.yaml"))):
+                raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
+            if runtime_artifacts["postgres"].manifest_digest != POSTGRES_MANIFEST or migration is None:
                 raise ProbeFailure("candidate_preview_fixed_profile_or_inputs_unsupported")
         self.operation_id, self.candidate, self.build = operation_id, candidate, build
         self.store, self.admission, self.group, self.artifacts = store, admission, group, artifacts
@@ -108,9 +108,9 @@ class CandidatePreview:
                         "resource_binding": group.binding,
                         "artifacts": {role: item.model_dump(mode="json") for role, item in sorted(artifacts.items())}}
         self.binding_digest = content_digest(json.dumps(self.binding, sort_keys=True, separators=(",", ":")).encode())
-        self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, artifacts,
+        self.runtime = CandidatePreviewDocker(operation_id, self.binding_digest, group, self.directory, runtime_artifacts,
                                              include_sample=self.include_sample, migration_revision=migration,
-                                             site_port=site_port)
+                                             services=services, output_roles=definition.output_roles)
 
     def _gate(self):
         if self.group.stopped or not callable(self.start_gate):
@@ -137,14 +137,14 @@ class CandidatePreview:
         write(self.directory / "binding.json", self.binding)
         write(self.directory / "execution.json", {"binding_digest": self.binding_digest,
               "attempted_roles": [], "stop_facts": {}})
-        self._gate()
         receipts = {}
         for role, item in self.artifacts.items():
-            receipt = self.store.query(item.storage_id)
-            if build_artifact_record(role, receipt) != item:
+            if item.storage_id not in receipts:
+                self._gate()
+                receipts[item.storage_id] = self.store.query(item.storage_id)
+            if build_artifact_record(role, receipts[item.storage_id]) != item:
                 raise ProbeFailure("candidate_preview_artifact_content_changed")
-            receipts[role] = receipt
-        for role, receipt in receipts.items():
+        for receipt in receipts.values():
             self._gate()
             load(self.store, receipt)
         self.runtime.prepare(self._gate)

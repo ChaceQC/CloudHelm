@@ -45,7 +45,7 @@ export function DeployedApp({ hub, deployment }: { hub: Hub; deployment: Deploym
   }
 
   return (
-    <Callout tone={blocked || error ? "warn" : "info"} title={site ? "远端静态站点" : "远端便签应用"}
+    <Callout tone={blocked || error ? "warn" : "info"} title={site ? "远端无库应用" : "远端便签应用"}
       action={<ActionButton type="button" variant="primary" disabled={opening || !!blocked}
         disabledReason={blocked} onClick={open}>{opening ? "正在连接…" : "打开已部署应用"}</ActionButton>}>
       {blocked ?? (error || (site ? "通过 SSH 隧道在独立窗口中打开当前站点。"

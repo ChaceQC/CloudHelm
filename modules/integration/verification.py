@@ -14,6 +14,7 @@ from modules.collaboration.guards import check_task_revisions, require_ordinary_
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key, register_reference
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
+from modules.integration.node_acceptance import NodeAssets, load_node_assets
 from modules.integration.reference_acceptance import _PHASE_CHECKS, CollectedPhase, collect_candidate_phase
 from modules.integration.site_acceptance import SiteAssets, load_handbook_assets
 from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
@@ -27,7 +28,7 @@ from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandInt
 from packages.contracts.p1.runner_checks import NodePhase
 from packages.contracts.p1.task_facts import EvidenceMetadata, RegisteredReference, SourceMetadata
 from packages.contracts.p2.verification import (
-    HANDBOOK_PROFILES, VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
+    HANDBOOK_PROFILES, NODE_PROFILES, VERIFICATION_SCHEMA, FinalizeVerificationRequest, VerificationListView, VerificationPhase,
     VerificationPhaseRequest, VerificationReport, VerificationSelection, VerificationSummaryItem,
 )
 
@@ -71,6 +72,8 @@ def verification_assets(repository, acceptance_ref):
     name = acceptance_ref.object_id
     if name in HANDBOOK_PROFILES:
         return load_handbook_assets(HANDBOOK_PROFILES[name], repository)
+    if name in NODE_PROFILES:
+        return load_node_assets(NODE_PROFILES[name], repository)
     if name == "reference-acceptance-r1":
         return load_reference_assets(repository)
     if name.startswith("p3-") and name.endswith("-acceptance"):
@@ -83,10 +86,14 @@ def verification_assets(repository, acceptance_ref):
 
 
 def verification_phases(assets):
+    if isinstance(assets, NodeAssets):
+        return ("node-pair",)
     return ("site",) if isinstance(assets, SiteAssets) else ("baseline", *_PHASE_CHECKS)
 
 
 def verification_scope(assets):
+    if isinstance(assets, NodeAssets):
+        return ("node_pair_http",)
     if isinstance(assets, SiteAssets):
         return ("site_edge",)
     if not isinstance(assets, RevisionAssets):
@@ -99,7 +106,7 @@ def verification_scope(assets):
 
 
 def check_verification_asset_records(assets, acceptance, method):
-    if isinstance(assets, SiteAssets) and (method.reference.object_id != assets.profile + "-method"
+    if isinstance(assets, (SiteAssets, NodeAssets)) and (method.reference.object_id != assets.profile + "-method"
             or method.reference.revision != acceptance.reference.revision):
         raise TaskBoundaryError("verification_asset_revision_unsupported")
     if acceptance.metadata != assets.acceptance(method.reference) or method.metadata != assets.method:
@@ -124,8 +131,8 @@ def _node_phase(assets, phase, result: NodePhase) -> CollectedPhase:
         raise TaskBoundaryError("runner_check_phase_mismatch")
     required = set(assets.required_check_ids)
     checks = result.passed_check_ids + result.failed_check_ids
-    if phase == "site":
-        # 站点脚本在第一条失败断言处退出，后续检查在报告中列为缺少结果。
+    if phase in ("site", "node-pair"):
+        # 独立脚本在第一条失败断言处退出，后续检查在报告中列为缺少结果。
         if result.failed_check_ids:
             if (len(result.failed_check_ids) != 1 or checks != assets.required_check_ids[:len(checks)]
                     or not (result.failure_detail or "").startswith(result.failed_check_ids[0] + " ")):

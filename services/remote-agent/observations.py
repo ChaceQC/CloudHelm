@@ -31,7 +31,7 @@ def _service(ledger, deployment, role, actual, environment, unknown, published_p
     plan = deployment.plan
     identity = dict(loaded_image_id=actual["Image"], docker_identity_kind=plan.docker_identity_kind,
         state="running" if actual["State"]["Running"] else "stopped")
-    database = role == "postgres" and plan.step_inputs["health_verify"]["database_revision"] is not None
+    database = role == containers.database_service(plan)
     origin = _origin(ledger, deployment, actual["Config"].get("Labels") or {}, role, database)
     if origin is None:
         unknown.append("unregistered-" + role)
@@ -48,9 +48,13 @@ def _service(ledger, deployment, role, actual, environment, unknown, published_p
     config = origin.plan.configuration.configuration.config_revision_id
     ports = containers.port_bindings(spec)
     published = {key: value for key, value in (actual["NetworkSettings"].get("Ports") or {}).items() if value}
+    health = actual["Config"].get("Healthcheck") or {}
     if ((actual["HostConfig"].get("PortBindings") or {}) != ports or (published and published != ports)
             or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
             or actual["HostConfig"]["RestartPolicy"]["Name"] != spec.restart
+            or (getattr(spec, "command", None) and actual["Config"].get("Cmd") != list(spec.command))
+            or (getattr(spec, "healthcheck", None)
+                and not containers.healthcheck(spec.healthcheck).items() <= health.items())
             or any(values.get(key) != value for key, value in environment(origin, role).items())):
         unknown.append("configuration-drift-" + role)
         config = None
@@ -60,11 +64,13 @@ def _service(ledger, deployment, role, actual, environment, unknown, published_p
         config_revision_id=config, manifest_digest=artifact.manifest_digest, config_digest=artifact.config_digest)
 
     update = plan.step_inputs["service_update"]
-    # 恢复只重建批准的服务，其余必须与审批前核对的现场一致。
-    if getattr(plan, "recovery_of", None) and role not in update["downtime_services"]:
-        updated = service == plan.expected_state.services.get(role)
+    # 保留服务沿用原操作，归属、镜像和运行规格均须与审批时一致。
+    if role not in update["downtime_services"] and role in plan.expected_state.services:
+        updated = (service == plan.expected_state.services[role] and spec == plan.normalized_spec.services[role])
+        if not updated:
+            unknown.append("retained-service-drift-" + role)
     else:
-        updated = database or origin is deployment
+        updated = origin is deployment
     matches = (updated and actual["Image"] == update["expected_loaded_image_ids"][role]
         and all(values.get(key) == value for key, value in environment(deployment, role).items()))
     return service, matches
@@ -88,8 +94,10 @@ def observe(docker, ledger, deployment, environment, registered, published_ports
 
     target = plan.step_inputs["health_verify"]["database_revision"]
     revision = None
-    if target is not None and "postgres" in services:
-        revision = containers.database_revision(docker, plan.binding.namespace + "-postgres")
+    database = containers.database_service(plan)
+    if database and database in services:
+        revision = containers.database_revision(docker, plan.binding.namespace + "-" + database,
+            installation_id=plan.binding.installation_id)
     if revision is not None and not re.fullmatch(r"[A-Za-z0-9_]{1,32}", revision):
         revision = None
         unknown.append("database-revision-invalid")

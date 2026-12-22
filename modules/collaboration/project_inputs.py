@@ -11,6 +11,8 @@ from modules.collaboration.reference_inputs import _archive, _ref, REQUIRED_CAPA
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.site_acceptance import load_handbook_assets
+from modules.integration.node_acceptance import load_node_assets
+from modules.projects.reference_assets import load_reference_assets
 from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
 from packages.contracts.p1.reference_requests import ReferenceTaskResult
 from packages.contracts.p1.task_facts import (
@@ -33,8 +35,13 @@ ANALYSIS_CHECKS = ProjectChecks("deployment-analysis", MethodMetadata(descriptio
 )), ("deployment.structure", "deployment.sources", "deployment.missing", "deployment.changes"))
 
 
-def handbook_checks(profile: str) -> ProjectChecks:
-    assets = load_handbook_assets(profile, Path(__file__).resolve().parents[2])
+def project_checks(profile: str) -> ProjectChecks:
+    root = Path(__file__).resolve().parents[2]
+    if profile == "reference-notes":
+        assets = load_reference_assets(root)
+    else:
+        load = load_node_assets if profile.startswith("node-pair-") else load_handbook_assets
+        assets = load(profile, root)
     return ProjectChecks(profile, assets.method, assets.required_check_ids)
 
 
@@ -57,7 +64,8 @@ def register_project_inputs(uow, actor, project_id, revision, source_ref, checks
         writable_paths=paths)
     human = HumanPolicyMetadata(is_completion_gate=human_test == "required", skip_allowed=False)
     requirement_ref = _ref("requirement", name + "-goal", revision, "projects", requirement)
-    acceptance_ref = _ref("acceptance_assets", name + "-checks", revision, "integration", assets)
+    acceptance_id = "reference-acceptance-r1" if name == "reference-notes" else name + "-checks"
+    acceptance_ref = _ref("acceptance_assets", acceptance_id, revision, "integration", assets)
     scope_ref = _ref("policy", name + "-resources", revision, "identity", resources)
     human_ref = _ref("policy", name + "-human", revision, "identity", human)
     refs = (requirement_ref, acceptance_ref, source_ref, scope_ref, human_ref, method)

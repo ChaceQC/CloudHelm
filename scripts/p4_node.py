@@ -74,15 +74,28 @@ def serve(root, binding, docker):
           closing(TrialChannel(f"https://127.0.0.1:{port}", root / "credential", verify=str(root / "ca.crt"))) as remote):
         remote.client.headers["Connection"] = "close"
         resources = LocalResources(root, docker, binding)
-        if os.environ.get("SITE_DESKTOP") == "1":
+        scenario = os.environ.get("DELIVERY_SCENARIO")
+        if os.environ.get("SITE_DESKTOP") == "1" or scenario in ("pair", "shared"):
             from .p4_delivery_check import local
 
             class SiteBackend(local.Backend):
                 _artifacts = TargetBackend._artifacts
 
+                def _wait_dependencies(self, deployment, role, *, replaced):
+                    if (scenario == "shared" and not deployment.plan.recovery_of and role == "web" and replaced):
+                        # 仅在共享镜像首装演练中，先停掉刚启动的 API，核对入口不会继续启动。
+                        name = deployment.plan.binding.namespace + "-api"
+                        assert docker.inspect(name)["Config"]["Labels"]["cloudhelm.operation"] == deployment.operation_id
+                        docker.api("POST", "/containers/" + name + "/stop?t=2", expected=(204,))
+                    return super()._wait_dependencies(deployment, role, replaced=replaced)
+
             backend = SiteBackend(book, docker, resources, remote, secret_files={})
         else:
-            backend = TargetBackend(book, docker, resources, remote)
+            if scenario == "renamed":
+                from scripts.multi_service.faults import UpgradeBackend
+                backend = UpgradeBackend(book, docker, resources, remote, "store")
+            else:
+                backend = TargetBackend(book, docker, resources, remote)
             secrets = directory / "application.json"
             if initialize:
                 write_private_file(secrets, json.dumps(backend._values))
@@ -267,7 +280,7 @@ def read_operations(root, binding, *, cleaning):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup",
+    parser.add_argument("mode", choices=("serve", "check", "snapshot", "restore", "clean", "idle", "startup", "multi-check",
                                          "p5-seed", "p5-check", "p5-stop-backend", "p5-verify-restart",
                                          "p5-search-seed", "p5-search-check"))
     parser.add_argument("--note-id", type=int, help="p5-check 要读取的专用测试便签 ID")
@@ -309,6 +322,9 @@ def main():
     if mode == "clean":
         return clean(docker, binding, records, labels)
     assert containers_by_role.keys() == records[-1].plan.normalized_spec.services.keys()
+    if mode == "multi-check":
+        from scripts.multi_service.observe import inspect_services
+        return report("checked", **inspect_services(docker, records[-1], containers_by_role))
     if mode in ("p5-stop-backend", "p5-verify-restart"):
         return restart_trial(docker, records[-1], containers_by_role, restarts, stop=mode == "p5-stop-backend")
     if mode in ("p5-search-seed", "p5-search-check"):

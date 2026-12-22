@@ -1,6 +1,6 @@
 # CloudHelm 部署 Agent 与跨项目交付设计及执行方案
 
-> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的起点。[第一批](../decisions/2026-12-22-deployment-import.md)、[第二批](../decisions/2026-12-22-deployment-planning.md)、[第三批](../decisions/2026-12-22-deployment-release.md)与[第四批](../decisions/2026-12-22-deployment-site.md)的实际范围见[项目进度](../../PROJECT_PROGRESS.md)。第五批仍为拟议方案。现行设计见[设计索引](../design/README.md)。
+> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的起点。[第一批](../decisions/2026-12-22-deployment-import.md)、[第二批](../decisions/2026-12-22-deployment-planning.md)、[第三批](../decisions/2026-12-22-deployment-release.md)与[第四批](../decisions/2026-12-22-deployment-site.md)的实际范围见[项目进度](../../PROJECT_PROGRESS.md)。第五批的实施范围见[设计决定](../decisions/2026-12-22-deployment-multi.md)和[多服务实测](../acceptance/multi-service-deployment.md)。现行设计见[设计索引](../design/README.md)。
 
 **交付目标**　用户导入自己的 Git 仓库，能看到项目需要哪些服务、平台识别的依据、缺少的输入和无法支持的要求。对支持的项目，用户确认必要选择后，系统在隔离环境构建、试跑和验收，生成可核对的部署计划。审批后，目标机使用同一批制品上线，用户能看到每个服务实际运行的版本和业务检查结果。
 
@@ -35,8 +35,8 @@
 | 顺序 | 代表项目 | 必须证明的能力 |
 | --- | --- | --- |
 | A | 纯静态站点，单服务 `site` | 能补齐缺失的部署文件，按项目端口访问，无数据库步骤，无后端依赖 |
-| B | `web` 与 `api` 两个服务，API 用 Node.js，无数据库 | 服务名可变，API 使用 3000 端口和 `/status`，前端等待 API 就绪，目标镜像无需自带 Python |
-| C | 现有便签项目及一套改名的 PostgreSQL 应用 | 同一条交付流程支持带状态的服务、线性 Alembic 迁移、已有数据升级及失败核对。便签保留原有独立验收 |
+| B | [`web` 与 `api` 两个服务](../../examples/node-pair/README.md)，API 用 Node.js，无数据库 | 服务名可变，API 使用 3000 端口和 `/status`，前端等待 API 就绪，目标镜像无需自带 Python |
+| C | 现有便签项目及一套[改名的 PostgreSQL 应用](../../examples/renamed-notes/README.md) | 同一条交付流程支持带状态的服务、线性 Alembic 迁移、已有数据升级及失败核对。便签保留原有独立验收 |
 | D | API、队列和后台 Worker | 在 A～C 通过后扩展。先定义队列持久化、停机时在途任务处理、非 HTTP 就绪与业务检查，再允许上线 |
 
 首批保留[现有解析器](../../modules/delivery/compose.py)的 1～16 个服务上限。这是文件接受范围，实际支持还取决于构建器、执行器、资源和验收方式。碰到 Java 构建链、MySQL/Flyway、外部托管数据库、GPU、ARM、多主机或 Kubernetes 时，先报告具体缺失能力。新增支持要补齐构建、执行、升级与恢复样例，不能靠修改服务名或执行一段模型生成的宿主脚本解决。
@@ -354,6 +354,8 @@ T12～T18 已完成，见[设计决定](../decisions/2026-12-22-deployment-relea
 | T24 | T23 | 接入目标与结果只读工具，按原返工策略交回开发；独立验收执行 A 场景 | 真实模型完成分析和一次失败诊断。通过桌面审批完成首装与升级，错误候选不影响线上 |
 
 ### 第五批　验证多服务、存量数据和故障恢复
+
+[设计决定](../decisions/2026-12-22-deployment-multi.md)涵盖 T25～T29。按[实测记录](../acceptance/multi-service-deployment.md)分别核对 [Node 双服务](../../examples/node-pair/README.md)、[改名便签](../../examples/renamed-notes/README.md)与原服务名的便签。A 保留第四批的实机记录。T30 的持久队列及停机规则单独排期。
 
 | 编号 | 前置 | 负责范围与工作 | 完成标准 |
 | --- | --- | --- | --- |

@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.deployment_requirements import DeploymentInventory, DeploymentIssue
-from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor
+from packages.contracts.p1.project_descriptor import (
+    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDelivery, ProjectDescriptor,
+)
 from packages.contracts.p1.workspace_git import GitFile
 
 
@@ -107,7 +109,7 @@ def _discover(files: dict[str, GitFile]) -> tuple[set[str], set[str], set[str], 
 
 def inspect_inventory(
     files: dict[str, GitFile], read_file: Callable[[GitFile], bytes], compose_path: str | None, *, draft: bool,
-) -> DeploymentInventory:
+) -> tuple[DeploymentInventory, ProjectDelivery | None]:
     issues: list[DeploymentIssue] = []
     status, descriptor = _read_descriptor(files.get(DESCRIPTOR_FILENAME), read_file, issues)
     apps, deployments, dependencies, candidates = _discover(files)
@@ -158,8 +160,9 @@ def inspect_inventory(
     elif compose_path is not None:
         issues.append(DeploymentIssue(source="project", path=compose_path, field="$", code="compose_missing",
                                       message="这份草稿尚未写入当前提交。" if draft else "当前提交中找不到指定的 Compose 文件。"))
-    return DeploymentInventory(
+    inventory = DeploymentInventory(
         application_dirs=tuple(sorted(apps)), deployment_files=tuple(sorted(deployments)),
         dependency_files=tuple(sorted(dependencies)), descriptor_status=status,
         compose_path=compose_path, selection=selection, issues=tuple(issues),
     )
+    return inventory, descriptor.delivery if descriptor else None

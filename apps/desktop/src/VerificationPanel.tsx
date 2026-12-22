@@ -14,6 +14,7 @@ import type { Hub } from "./useHub";
 
 const PHASE_LABELS: Record<string, string> = {
   site: "静态站点页面检查",
+  "node-pair": "Node 双服务检查",
   baseline: "基线校验 (baseline)",
   seed: "数据写入 (seed)",
   "verify-persisted": "重启持久校验 (verify-persisted)",

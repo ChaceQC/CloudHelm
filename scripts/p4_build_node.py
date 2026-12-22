@@ -144,7 +144,7 @@ def cleanup(runners, hub):
     storage_id = owner.registration.storage.storage_id
     archive = STATE / "development-storage" / storage_id / "data/archive"
     for result in (archive / "build-operations").glob("*/*.json"):
-        if result.stem not in {"result", "backend", "frontend", "site"}:
+        if result.stem not in {"result", "backend", "frontend", "site", "node-api", "node-web"}:
             continue
         report = json.loads(result.read_bytes())
         # 准备依赖或加载制品时失败，原因只保存在本次构建的 result.json 中。

@@ -1,0 +1,58 @@
+name: renamed-notes
+services:
+  web:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NGINX_WORKER_PROCESSES: "${NGINX_WORKER_PROCESSES}"
+    ports:
+      - "127.0.0.1:58140:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+    restart: unless-stopped
+    networks: [application]
+  api:
+    build: ./backend
+    depends_on:
+      store:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "${DATABASE_URL}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"]
+    restart: unless-stopped
+    networks: [application]
+  store:
+    image: postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
+    environment:
+      POSTGRES_DB: reference_notes
+      POSTGRES_USER: reference_owner
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "reference_owner", "-d", "reference_notes"]
+    restart: unless-stopped
+    networks: [application]
+networks:
+  application:
+    internal: true
+volumes:
+  database: {}
+x-cloudhelm:
+  contract: cloudhelm.p1.compose-r2
+  parameters:
+    NGINX_WORKER_PROCESSES:
+      service: web
+      target: environment.NGINX_WORKER_PROCESSES
+      kind: enum
+      allowed_values: ["1", "2"]
+  secret_refs:
+    POSTGRES_PASSWORD:
+      service: store
+      target: environment.POSTGRES_PASSWORD
+    DATABASE_URL:
+      service: api
+      target: environment.DATABASE_URL

@@ -127,7 +127,7 @@ def closeout(ledger, registration, operation_id, config):
                 docker = Docker(ledger.directory / "docker-public", config["docker_socket"])
                 resources = Resources(docker, **resource_config)
                 backend = Backend(ledger, docker, resources, None, secret_files=config["secret_files"])
-                physical = closeout_facts.collect_upgrade(backend, docker_root, disk_bytes, binding)
+                physical = closeout_facts.collect_upgrade(backend, docker_root, disk_bytes, plan)
                 previous, original = backend.observe_retained(binding, plan.expected_state)
                 if original != plan.expected_state:
                     raise RemoteError("remote_actual_state_drift")

@@ -31,7 +31,7 @@ class _Forward(BaseHTTPRequestHandler):
         if not 0 <= size <= 65536 or not self.path.startswith("/"):
             self.send_error(400)
             return
-        target = self.server.frontend
+        target = self.server.api if self.server.api and self.path == "/status" else self.server.frontend
         headers = {key: self.headers[key] for key in ("Accept", "Content-Type") if key in self.headers}
         with closing(HTTPConnection(target["ipv4"], target["port"], timeout=self.timeout)) as upstream:
             upstream.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
@@ -56,9 +56,8 @@ class CandidateVerification(CandidatePreview):
 
     @property
     def include_sample(self):
-        # 这三类任务自己准备验收数据。普通预览仍保留示例。
-        acceptance = self.build.record.fixed_inputs.definition.acceptance_assets_ref
-        return not acceptance.object_id.startswith(("handbook-", "p3-search-", "p3-copy-", "p3-migration-"))
+        # 只有便签基础检查依赖预置样本。
+        return self.build.record.fixed_inputs.definition.acceptance_assets_ref.object_id == "reference-acceptance-r1"
 
     def check_migration(self, stage, sql, seed, orm, upgrade, *, deadline):
         """主库从空库升级。第二个库使用同一份镜像，先在 0002 写样本并检查就绪响应。"""
@@ -114,7 +113,8 @@ class CandidateVerification(CandidatePreview):
                 raise ProbeFailure("verification_container_port_published")
             with _LocalHTTP(("127.0.0.1", 0), _Forward) as server:
                 targets = self.ready["targets"]
-                server.frontend = next(iter(targets.values())) if self.runtime.site_port else targets["frontend"]
+                server.frontend = targets[self.runtime.entry]
+                server.api = targets.get(self.runtime.api)
                 thread = Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -137,9 +137,10 @@ class CandidateVerification(CandidatePreview):
 
     def prepare_phase(self, phase):
         self._gate()
-        if (phase == "site") != bool(self.runtime.site_port):
+        expected = "node-pair" if self.runtime.api else "site" if self.runtime.services else None
+        if (expected and phase != expected) or (not expected and phase in {"site", "node-pair"}):
             raise ProbeFailure("verification_phase_invalid")
-        if phase in ("baseline", "seed", "site"):
+        if phase in ("baseline", "seed", "site", "node-pair"):
             ready = self.observe()
             if ready["state"] != "ready" or ready["network_id"] != self.ready["network_id"]:
                 raise ProbeFailure("verification_healthy_instance_unconfirmed")

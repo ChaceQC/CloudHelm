@@ -5,8 +5,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request
 from starlette.responses import JSONResponse, Response
 
+from modules.agent_runtime.deployment import safe_deployment_text
 from modules.agent_runtime.task_files import read_returned_diff
-from modules.delivery.deployment_requirements import site_compose
+from modules.delivery.deployment_requirements import inspect_compose, site_compose
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
@@ -250,10 +251,22 @@ def candidate_status(request: Request, workspace_id: Identifier, candidate_id: I
              responses=_command_errors(BuildCommandResult))
 def request_build(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                   body: RequestBuildRequest = Depends(strict_body(RequestBuildRequest))):
-    source = body.definition.compose_source
-    if source is not None:
+    definition = body.definition
+    source = definition.compose_source
+    if source is not None and definition.delivery:
+        # 与 Runner 一样，脱敏检查识别两种密码引用写法，Compose 解析仍使用原文。
+        public_source = source.replace("__CH_SECRET_REF:POSTGRES_PASSWORD__", "${POSTGRES_PASSWORD}")
+        if safe_deployment_text(public_source) != public_source:
+            raise ApiRequestError("build_candidate_compose_sensitive_value")
+        _, issues = inspect_compose(
+            definition.compose.path, source.encode("utf-8"), {item.path for item in definition.context_files},
+            delivery=definition.delivery,
+        )
+        if issues:
+            raise ApiRequestError(issues[0].code)
+    elif source is not None:
         try:
-            site_compose(source, body.definition.output_roles[0])
+            site_compose(source, definition.output_roles[0])
         except WorkspaceFileError as error:
             raise ApiRequestError(error.code, 422) from None
     return _response(get_runtime(request).builds.request(actor, task_id, body, idempotency_key=idempotency_key))

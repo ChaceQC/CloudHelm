@@ -123,7 +123,7 @@ export interface TaskCompletionReport {
 }
 export interface VerificationPhase {
   phase_id: string; project_id: string; task_id: string; candidate_id: string; round_id: string;
-  phase: "baseline" | "seed" | "verify-persisted" | "not-ready" | "site";
+  phase: "baseline" | "seed" | "verify-persisted" | "not-ready" | "site" | "node-pair";
   failure_detail?: string | null;
   setup_evidence_ref: EngineeringRef; asset_bundle_digest: string;
   passed_check_ids: string[]; failed_check_ids: string[]; integrity_errors: string[];
@@ -321,8 +321,11 @@ export interface Deployment extends Json {
     configuration: Json & { configuration: DeploymentConfiguration };
     normalized_spec: Json; steps: DeploymentStep[];
     step_inputs: Record<string, Json> & {
-      service_update: { expected_loaded_image_ids: Record<string, string>; downtime_services: string[] };
-      health_verify: { database_revision: string | null; http_probes: { service: string; path: string; expected_status: number }[] };
+      service_update: { expected_loaded_image_ids: Record<string, string>; order: string[]; downtime_services: string[] };
+      health_verify: {
+        database_revision: string | null; entry_service: string; database_service?: string; migration_service?: string;
+        http_probes: { service: string; port: number; path: string; expected_status: number }[];
+      };
     };
   } };
   approval: {

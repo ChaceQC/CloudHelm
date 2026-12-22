@@ -15,6 +15,7 @@ from modules.projects.reference_assets import (
 )
 from modules.workspaces.reference_seed import _seed_root
 from modules.collaboration.revision_inputs import RevisionAssets, load_revision_assets
+from .node_acceptance import NodeAssets, collect_node_phase
 from .site_acceptance import SiteAssets, collect_site_phase
 
 
@@ -41,7 +42,7 @@ _PHASE_CHECKS = {
 @dataclass(frozen=True, slots=True)
 class CollectedPhase:
     phase: str
-    assets: ReferenceAssets | RevisionAssets | SiteAssets
+    assets: ReferenceAssets | RevisionAssets | SiteAssets | NodeAssets
     passed_check_ids: tuple[str, ...]
     failed_check_ids: tuple[str, ...]
     integrity_errors: tuple[str, ...]
@@ -55,6 +56,10 @@ def collect_candidate_phase(repository, assets, *, base_url, phase, timeout_seco
     """迁移检查在首次写入前运行。文案和搜索则等基础检查清空便签后运行。"""
     from .notes_acceptance import collect_notes_checks
 
+    if isinstance(assets, NodeAssets):
+        if phase != "node-pair":
+            raise ValueError("reference_phase_invalid")
+        return collect_node_phase(repository, assets, origin=_local_origin(base_url), timeout_seconds=timeout_seconds)
     if isinstance(assets, SiteAssets):
         if phase != "site":
             raise ValueError("reference_phase_invalid")

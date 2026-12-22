@@ -6,12 +6,13 @@
 
 ## 1. 当前支持范围
 
-导入项目后先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。目前 Linux amd64 归档交付支持下列两种项目。单服务站点的[第三批实测记录](../acceptance/static-site-release.md)只覆盖隔离验收和创建 Release。目标机首装和升级的操作见[观星手册](../../examples/static-site/README.md#首装检查错误候选和升级)。
+导入项目后先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。目前 Linux amd64 归档交付支持下列三类项目。单服务站点的[第三批实测记录](../acceptance/static-site-release.md)只覆盖隔离验收和创建 Release。目标机首装和升级的操作见[观星手册](../../examples/static-site/README.md#首装检查错误候选和升级)。
 
 - `static-site-archive-linux-amd64-r1` 用于单服务静态站点。项目描述声明 `delivery.database.mode = none`。正式验收、发布前试跑和 Release 都按构建时的源 Compose 把唯一的 `build` 换成本次归档的镜像摘要。试跑持续检查首页至少 30 秒，结束后停止实例并确认资源回收。
-- `reference-notes-archive-linux-amd64-r1` 用于内置便签项目。交付使用三个归档文件，沿用原 `BuildDefinition`、工具链、Compose、项目描述、迁移脚本和配置 schema。
+- `node-pair-archive-linux-amd64-r1` 用于[Node 双服务](../../examples/node-pair/README.md)。两份源码可以分别构建，也可以让两个服务引用同一目录。共享归档只计一次空间，仍需按服务核对镜像和检查结果。
+- `reference-notes-archive-linux-amd64-r1` 用于内置便签和[改名便签](../../examples/renamed-notes/README.md)。后者通过 `delivery` 指定入口、数据库和迁移服务。应用目录仍为 `frontend/`、`backend/`，数据库镜像来自已批准的 PostgreSQL 16.13。
 
-两者都分别记录归档 SHA-256、OCI manifest digest 和 config digest / image ID。部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁止现场 `build`。一台执行器同一时间只支持一个应用入口。认证通道、目标账本和逐步许可见 [Remote Agent 说明](p1-remote-agent.md)。
+每个服务都记录归档 SHA-256、OCI manifest digest 和 config digest / image ID。部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁止现场 `build`。一台执行器同一时间只支持一个应用入口。认证通道、目标账本和逐步许可见 [Remote Agent 说明](p1-remote-agent.md)。
 
 远端交付按[独立 Runner 说明](p1-independent-runner.md)配置目标机构建。Release 带有 `node_runner_id` 时，审批前检查显示原构建节点和已登记的归档大小。Hub 不读取节点文件。获批后 Remote Agent 核对同机归档和实际加载的镜像。若原镜像丢失，先按[备份说明](p4-backup.md)找回同一摘要的副本。新构建需要重新验收并创建新的 Release。
 
@@ -71,6 +72,8 @@
 站点首装和升级依次执行 `artifact_prepare`、`runtime_input_check`、`service_update`、`health_verify`。只更新 `site`，数据库版本为 `null`。通过目标机回环入口连续检查首页、入口脚本 `/app.js`、版本脚本 `/edition.js` 和帮助页至少 30 秒。
 
 升级要在原绑定上选择新 Release，核对起始版本后重新审批。更新单个容器时站点可能短暂中断。操作中断时先查原操作，确认已停止且运行输入检查成功后，再核对可选恢复版本。站点恢复计划只处理服务更新和健康验证。
+
+为**Node 双服务**准备部署时同样不需要参数和数据库凭据。首装先等 API 的容器健康检查和 `/status` 通过，再启动入口。升级时核对 `service_update.order` 和 `downtime_services`。前者列出依赖顺序，后者只列需替换的服务。只改入口且 API 镜像和配置未变时，API 继续使用原容器。持续检查还会读取入口转发的 `/api/status`。
 
 为**便签项目**手动建立配置时，`configuration` 使用以下 `ComposeEnvironmentConfig`。
 

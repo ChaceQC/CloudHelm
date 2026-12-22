@@ -43,7 +43,11 @@ def _requires_reconciliation(item):
         return False
 
     site = labels.pop("site", None)
-    if site is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", site):
+    service = labels.pop("service", None)
+    database = labels.pop("database", None)
+    role = service or site
+    if ((service and site) or (database and database != service)
+            or (role is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", role))):
         return True
     # Remote Agent 升级时可能沿用原部署的数据库，逐个核对服务归属。
     if (labels.keys() != {"namespace", "installation", "operation", "plan", "release", "configuration",
@@ -53,14 +57,14 @@ def _requires_reconciliation(item):
             or not re.fullmatch(r"[1-9][0-9]*", labels["environment_revision"])):
         return True
     namespace = labels["namespace"]
-    roles = (site,) if site else ("frontend", "backend", "postgres")
+    roles = (role,) if role else ("frontend", "backend", "postgres")
     role = next((role for role in roles
                  if item["Names"] == [f"/{namespace}-{role}"]), None)
     if (not role or item["HostConfig"]["NetworkMode"] != namespace + "-application"
             or not re.fullmatch(rf"cloudhelm/{namespace}/{role}:[0-9a-f]{{64}}", item["Image"])
             and item["Image"] != item["ImageID"]):
         return True
-    if not site and role == "postgres":
+    if database or (not site and not service and role == "postgres"):
         if (len(mounts) != 1 or mounts[0].get("Type") != "volume"
                 or mounts[0].get("Name") != namespace + "-database"
                 or mounts[0].get("Destination") != "/var/lib/postgresql/data"):

@@ -90,6 +90,8 @@ def live_source(db, row, binding, *, requested=None):
     release = read_object(db, project_id, "release", row["release_id"]).value
     if release.definition.database_mode == "none":
         raise TaskBoundaryError("repair_static_site_unsupported", status_code=422)
+    if release.definition.delivery:
+        raise TaskBoundaryError("repair_renamed_notes_unsupported", status_code=422)
     if state.database_revision != release.definition.deployment_migrations()[-1].revision:
         raise TaskBoundaryError("repair_database_mismatch")
     _check_services(db, binding, release, state, row["config_revision_id"], target.docker_identity_kind)

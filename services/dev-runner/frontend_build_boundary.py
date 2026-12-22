@@ -20,10 +20,11 @@ WALL_SECONDS = 360
 
 class FrontendBuildBoundary(ProductBuildBoundary):
     scope, method, error_prefix, wall_seconds = SCOPE, METHOD, "frontend", WALL_SECONDS
+    base_names = ("node", "nginx")
 
     def _sources(self) -> dict[str, Path]:
-        sources = {"/probe/context": self.directory / "context",
-                   "/probe/node": frontend_layout_path("node"), "/probe/nginx": frontend_layout_path("nginx")}
+        sources = {"/probe/context": self.directory / "context"}
+        sources.update({f"/probe/{name}": frontend_layout_path(name) for name in self.base_names})
         if self.seed is not None:
             sources["/probe/npm-seed"] = self.seed
         return sources

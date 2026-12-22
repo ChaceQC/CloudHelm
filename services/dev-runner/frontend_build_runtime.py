@@ -1,9 +1,10 @@
-"""离线构建便签前端或无外部 npm 依赖的站点，核对导出的 OCI 归档。"""
+"""离线构建便签前端、静态站点和 Node 服务，核对导出的 OCI 归档。"""
 
 from __future__ import annotations
 
 import json
 import re
+import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,7 +13,7 @@ from modules.artifacts.errors import ArtifactContentError
 from packages.contracts.p1.npm_cache import NPM_VERSION, NpmDownloadSpec
 
 from .frontend_build_boundary import FrontendBuildBoundary, OUTPUT_BYTES
-from .frontend_build_inputs import VerifiedFrontendSource, prepare_context
+from .frontend_build_inputs import NODE_RECIPE_VARIANT, VerifiedFrontendSource, prepare_context
 from .frontend_images import verify_frontend_image
 from .npm_downloads import NpmDownloadError, NpmDownloadStore
 from .buildkit_container import SOCKET
@@ -35,14 +36,19 @@ def _sentinel(output: str, prefix: str):
 
 class FrontendBuildRuntime(FrontendBuildBoundary):
     def build(self, bases: dict) -> dict:
+        output = "type=oci,dest=/probe/output/image.oci.tar,oci-mediatypes=true,compression=gzip,force-compression=true"
         arguments = ["buildctl", "--addr", SOCKET, "build", "--frontend=dockerfile.v0",
             "--local=context=/probe/context", "--local=dockerfile=/probe/context",
             "--opt=platform=linux/amd64", "--opt=target=runtime", "--no-cache", "--progress=plain",
-            "--output=type=oci,dest=/probe/output/image.oci.tar,oci-mediatypes=true,compression=gzip,force-compression=true",
             "--metadata-file=/probe/output/build-metadata.json"]
+        if self.base_names == ("node",):
+            # 配置、构建历史和复制进镜像的文件时间都不随本次构建时间变化。
+            arguments.append("--opt=build-arg:SOURCE_DATE_EPOCH=0")
+            output += ",rewrite-timestamp=true"
+        arguments.append("--output=" + output)
         if self.seed is not None:
             arguments += ["--local=npmseed=/probe/npm-seed", "--opt=context:npmseed=local:npmseed"]
-        for name in ("node", "nginx"):
+        for name in self.base_names:
             arguments += [f"--oci-layout={name}=/probe/{name}",
                 f"--opt=context:{name}base=oci-layout://{name}@" + bases[name]["manifest"]["digest"]]
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -66,24 +72,7 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
                 or versions["node"] != "v22.23.2" or versions["npm"] != NPM_VERSION
                 or any(versions[name] is not True for name in checks)):
             raise ProbeFailure("frontend_actual_toolchain_or_boundary_mismatch")
-        dist = _sentinel(output, "CLOUDHELM_FRONTEND_DIST=")
-        # 站点入口脚本是否可访问由正式验收检查。便签仍要求至少三个文件。
-        minimum_files = 3 if self.seed is not None else 1
-        if not isinstance(dist, list) or not minimum_files <= len(dist) <= 64:
-            raise ProbeFailure("frontend_dist_manifest_invalid")
-        allowed_path = (r"(?:assets/[A-Za-z0-9_.-]+|index\.html)" if self.seed is not None
-                        else r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
-        for entry in dist:
-            if (not isinstance(entry, dict) or set(entry) != {"path", "bytes", "sha256"}
-                    or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
-                    or not re.fullmatch(allowed_path, entry["path"])
-                    or type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= 2 * 1024**2
-                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", entry["sha256"])):
-                raise ProbeFailure("frontend_dist_file_unsupported")
-        paths = [entry["path"] for entry in dist]
-        if (paths != sorted(set(paths)) or "index.html" not in paths
-                or sum(entry["bytes"] for entry in dist) > 8 * 1024**2):
-            raise ProbeFailure("frontend_dist_manifest_not_unique_or_bounded")
+        dist = self._dist(output) if "nginx" in self.base_names else None
         metadata = json.loads(self.execute("cat", "/probe/output/build-metadata.json").stdout)
         digest = self.execute("sha256sum", "/probe/output/image.oci.tar").stdout.split()[0]
         size = int(self.execute("stat", "-c", "%s", "/probe/output/image.oci.tar").stdout)
@@ -102,12 +91,63 @@ class FrontendBuildRuntime(FrontendBuildBoundary):
             "lifecycle_scripts": "ignored",
             "runtime_loaded": False, "http_checked": False}
 
+    def _dist(self, output):
+        dist = _sentinel(output, "CLOUDHELM_FRONTEND_DIST=")
+        # 站点入口脚本是否可访问由正式验收检查。便签仍要求至少三个文件。
+        minimum_files = 3 if self.seed is not None else 1
+        if not isinstance(dist, list) or not minimum_files <= len(dist) <= 64:
+            raise ProbeFailure("frontend_dist_manifest_invalid")
+        allowed_path = (r"(?:assets/[A-Za-z0-9_.-]+|index\.html)" if self.seed is not None
+                        else r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+        for entry in dist:
+            if (not isinstance(entry, dict) or set(entry) != {"path", "bytes", "sha256"}
+                    or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
+                    or not re.fullmatch(allowed_path, entry["path"])
+                    or type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= 2 * 1024**2
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", entry["sha256"])):
+                raise ProbeFailure("frontend_dist_file_unsupported")
+        paths = [entry["path"] for entry in dist]
+        if (paths != sorted(set(paths)) or "index.html" not in paths
+                or sum(entry["bytes"] for entry in dist) > 8 * 1024**2):
+            raise ProbeFailure("frontend_dist_manifest_not_unique_or_bounded")
+        return dist
+
     def stopped_resources(self) -> dict:
         stopped = self.stop_and_remove()
         return {"confirmation": stopped.model_dump(mode="json"),
             "process_resources_released": stopped.status == "verified",
             "memory_peak_bytes": getattr(self, "memory_peak", None),
             "private_builder_and_npm_cache_removed": stopped.status == "verified"}
+
+
+def _verify_node_image(store, receipt, source, base):
+    """只允许在已核对的 Node 镜像上增加配方中列出的三个运行文件。"""
+    base_layers = [layer["digest"] for layer in base["layers"]]
+    if [layer.digest for layer in receipt.layers[:len(base_layers)]] != base_layers:
+        raise ProbeFailure("node_base_layers_mismatch")
+    expected = {"app/" + name: source.inputs[name] for name in ("version.txt", "server.mjs", "health.mjs")}
+    with store.open_archive(receipt.storage_id) as stream, tarfile.open(fileobj=stream, mode="r:") as archive:
+        settings = json.load(archive.extractfile("blobs/sha256/" + receipt.config.digest[7:]))["config"]
+        if (settings.get("Cmd") != ["node", "server.mjs"] or settings.get("WorkingDir") != "/app"
+                or settings.get("User") != "1000:1000" or settings.get("Entrypoint") != ["docker-entrypoint.sh"]):
+            raise ProbeFailure("node_runtime_configuration_mismatch")
+        for layer in receipt.layers[len(base_layers):]:
+            with archive.extractfile("blobs/sha256/" + layer.digest[7:]) as blob, tarfile.open(
+                    fileobj=blob, mode="r|gz") as members:
+                for item in members:
+                    if item.isdir() and item.name == "app":
+                        if not item.mode & (0o100 if item.uid == 1000 else 0o001):
+                            raise ProbeFailure("node_runtime_directory_inaccessible")
+                        continue
+                    raw = expected.pop(item.name, None)
+                    if (not item.isfile() or not item.mode & (0o400 if item.uid == 1000 else 0o004)
+                            or raw is None or item.size != len(raw)
+                            or members.extractfile(item).read() != raw):
+                        raise ProbeFailure("node_runtime_file_mismatch")
+    if expected:
+        raise ProbeFailure("node_runtime_file_missing")
+    return {"node_base_layers": base_layers, "verified_runtime_files": {
+        name: source.receipt["files"][name] for name in ("version.txt", "server.mjs", "health.mjs")}}
 
 
 def build_frontend(client, operation_id: str, directory: Path, seed_root: Path | None = None,
@@ -137,9 +177,12 @@ def build_frontend(client, operation_id: str, directory: Path, seed_root: Path |
             result["seed"] = seed.model_dump(mode="json")
             seed_path = seed_root / seed.manifest.cache_id
         result["toolchain"] = ensure_toolchain(client)
-        result["bases"] = bases
+        node_service = source.recipe_variant == NODE_RECIPE_VARIANT
+        result["bases"] = {"node": bases["node"]} if node_service else bases
         probe = FrontendBuildRuntime(client, operation_id, directory,
             result["toolchain"]["reference"], time.monotonic(), seed_path)
+        if node_service:
+            probe.base_names = ("node",)
         probe.create()
         result["limits"] = probe.observe_boundary()
         result["output"] = probe.build(result["bases"])
@@ -150,8 +193,9 @@ def build_frontend(client, operation_id: str, directory: Path, seed_root: Path |
                 or receipt.config.digest != result["output"]["exporter_config_digest"]
                 or content_store.query(receipt.storage_id) != receipt):
             raise ProbeFailure("frontend_exporter_and_artifact_identity_mismatch")
-        result["runtime_image_contents"] = verify_frontend_image(
-            content_store, receipt, result["output"]["dist"], candidate["nginx.conf"])
+        result["runtime_image_contents"] = (
+            _verify_node_image(content_store, receipt, source, bases["node"]) if node_service else
+            verify_frontend_image(content_store, receipt, result["output"]["dist"], candidate["nginx.conf"]))
         result["artifact"] = receipt.model_dump(mode="json")
         if seed_root is not None:
             with NpmDownloadStore(seed_root) as seeds:

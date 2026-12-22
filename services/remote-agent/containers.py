@@ -4,6 +4,8 @@ import json
 import time
 from urllib.parse import quote
 
+from psycopg import sql
+
 from .ledger import RemoteError
 
 
@@ -25,6 +27,11 @@ def inventory(docker, deployment):
     return docker.api("GET", "/containers/json?all=1&filters=" + filters)
 
 
+def database_service(plan):
+    health = plan.step_inputs["health_verify"]
+    return health.get("database_service", "postgres" if health.get("database_revision") is not None else None)
+
+
 def prepare_storage(docker, deployment, revision, authorize_network):
     namespace = deployment.plan.binding.namespace
     known = labels(deployment, revision)
@@ -39,11 +46,32 @@ def prepare_storage(docker, deployment, revision, authorize_network):
     if not deployment.plan.normalized_spec.volumes:
         return
     volumes = docker.api("GET", "/volumes").get("Volumes") or []
-    volume = next((item for item in volumes if item["Name"] == namespace + "-database"), None)
-    if volume is None:
-        docker.api("POST", "/volumes/create", {"Name": namespace + "-database", "Driver": "local", "Labels": known})
-    elif volume.get("Labels", {}).get("cloudhelm.installation") != known["cloudhelm.installation"]:
+    for source in deployment.plan.normalized_spec.volumes:
+        name = namespace + "-" + source
+        volume = next((item for item in volumes if item["Name"] == name), None)
+        if volume is None:
+            docker.api("POST", "/volumes/create", {"Name": name, "Driver": "local", "Labels": known})
+        else:
+            _check_volume(volume, deployment.plan.binding)
+
+
+def _check_volume(volume, binding):
+    owner = volume.get("Labels") or {}
+    if (owner.get("cloudhelm.installation") != binding.installation_id
+            or owner.get("cloudhelm.namespace") != binding.namespace):
         raise RemoteError("remote_volume_ownership_conflict")
+
+
+def check_database_mount(docker, plan, actual):
+    mount, = plan.normalized_spec.services[database_service(plan)].volumes
+    name = plan.binding.namespace + "-" + mount.source
+    volume = docker.api("GET", "/volumes/" + name)
+    _check_volume(volume, plan.binding)
+    if volume["Name"] != name or not any(item.get("Name") == name and item.get("Source") == volume["Mountpoint"]
+               and item.get("Destination") == mount.target and item.get("RW", True) == (not mount.read_only)
+               for item in actual["Mounts"]):
+        raise RemoteError("remote_volume_ownership_conflict")
+    return name
 
 
 def runtime_image(plan, role):
@@ -63,10 +91,26 @@ def verify_images(docker, update, roles):
             raise RemoteError("remote_loaded_image_identity_mismatch")
 
 
+def _nanoseconds(duration):
+    unit = duration.lstrip("0123456789")
+    factor = {"ns": 1, "us": 1000, "ms": 10**6, "s": 10**9, "m": 60 * 10**9, "h": 3600 * 10**9}
+    return int(duration.removesuffix(unit)) * factor[unit]
+
+
+def healthcheck(check):
+    return {"Test": ["NONE"] if check.disable else list(check.test),
+        "Interval": _nanoseconds(check.interval or "5s"), "Timeout": _nanoseconds(check.timeout or "3s"),
+        "Retries": check.retries if check.retries is not None else 3, "StartPeriod": _nanoseconds(check.start_period or "5s")}
+
+
 def service_payload(resources, deployment, role, environment, revision):
     plan, namespace = deployment.plan, deployment.plan.binding.namespace
     spec = plan.normalized_spec.services[role]
     ports = port_bindings(spec)
+    aliases = [role]
+    # 便签前端镜像仍用 backend 作为反向代理的上游地址。
+    if role == plan.step_inputs["health_verify"].get("migration_service") and role != "backend":
+        aliases.append("backend")
     payload = {"Image": runtime_image(plan, role),
         "Env": [key + "=" + value for key, value in environment.items()],
         "Labels": labels(deployment, revision), "ExposedPorts": {key: {} for key in ports},
@@ -77,14 +121,17 @@ def service_payload(resources, deployment, role, environment, revision):
             "LogConfig": {"Type": "json-file", "Config": {"max-size": "1m", "max-file": "2"}},
             "Mounts": [{"Type": "volume", "Source": namespace + "-" + mount.source,
                 "Target": mount.target, "ReadOnly": mount.read_only} for mount in spec.volumes]},
-        "NetworkingConfig": {"EndpointsConfig": {namespace + "-application": {"Aliases": [role]}}}}
-    if plan.step_inputs["health_verify"]["database_revision"] is None:
+        "NetworkingConfig": {"EndpointsConfig": {namespace + "-application": {"Aliases": aliases}}}}
+    if getattr(deployment.manifest.definition, "delivery", None):
+        payload["Labels"]["cloudhelm.service"] = role
+        if role == database_service(plan):
+            payload["Labels"]["cloudhelm.database"] = role
+    elif ports and database_service(plan) is None:
         payload["Labels"]["cloudhelm.site"] = role
     if spec.command is not None:
         payload["Cmd"] = list(spec.command)
-    if spec.healthcheck is not None:
-        payload["Healthcheck"] = {"Test": list(spec.healthcheck.test), "Interval": 5_000_000_000,
-            "Timeout": 3_000_000_000, "Retries": 3, "StartPeriod": 5_000_000_000}
+    if check := spec.healthcheck:
+        payload["Healthcheck"] = healthcheck(check)
     return payload
 
 
@@ -98,19 +145,24 @@ def create_service(docker, resources, deployment, role, environment, revision):
     docker.api("POST", "/containers/" + container + "/start")
 
 
-def wait_postgres(docker, name, *, deadline):
+def wait_ready(docker, name, *, condition, deadline, failure="remote_health_failed"):
     while time.monotonic() < deadline:
-        value = docker.inspect(name)
-        if value["State"].get("Health", {}).get("Status") == "healthy":
-            return
+        actual = docker.inspect(name)
+        state = actual["State"]
+        if state["Running"] and (condition == "service_started" or state.get("Health", {}).get("Status") == "healthy"):
+            return actual
         time.sleep(1)
-    raise RemoteError("remote_database_readiness_unresolved")
+    raise RemoteError(failure)
 
 
-def database_revision(docker, name):
-    sql = "SELECT version_num FROM public.alembic_version"
+def database_revision(docker, name, *, installation_id=None):
+    query = "SELECT version_num FROM public.alembic_version"
+    if installation_id is not None:
+        query += sql.SQL(" WHERE EXISTS (SELECT FROM cloudhelm_delivery.installation "
+            "WHERE installation_id={} AND database_instance_id={} AND database_name=current_database())").format(
+                sql.Literal(installation_id), sql.Literal(name)).as_string()
     try:
-        return docker.command("exec", name, "psql", "-U", "reference_owner", "-d", "reference_notes",
-            "-At", "-c", sql).decode("utf-8").strip()
+        return docker.command("exec", name, "psql", "-X", "-U", "reference_owner", "-d", "reference_notes",
+            "-At", "-c", query).decode("utf-8").strip() or None
     except RemoteError:
         return None

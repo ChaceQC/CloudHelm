@@ -105,9 +105,9 @@ def _archive(uow, project_actor, operation_id, row, build, view, manage, archive
     digest = runtime_verification_digest(build.record, build.content.artifacts, configuration)
     observed_at = datetime.now(UTC)
     event_id = "artifact-runtime-" + operation_id
-    site = build.record.fixed_inputs.definition.database_mode == "none"
+    scope = _runtime_scope(build.record.fixed_inputs.definition)
     method = MethodMetadata(description=(
-        "在开发 Runner 中加载本站点的 OCI 归档并按源 Compose 启动服务。" if site else
+        "在开发 Runner 中加载无库项目的归档，按源 Compose 启动并逐服务检查。" if scope != "reference_http" else
         "在开发 Runner 中加载便签的三份 OCI 归档，执行迁移和后置检查并启动三个服务。"
     ) + f"连续检查健康状态并核对资源回收结果。运行记录为 {event_id}。")
     method_ref = _ref("method", "runtime-method-" + operation_id, SCHEMA, "integration", method)
@@ -120,7 +120,7 @@ def _archive(uow, project_actor, operation_id, row, build, view, manage, archive
         acceptance_assets_ref=report.acceptance_assets_ref, evidence=EvidenceRecord(
             evidence_id=event_id, subject_ref=basis.subject_ref, input_set_ref=basis.input_set_ref,
             environment_ref=basis.environment_ref, method_ref=method_ref, observed_at=observed_at,
-            support_scope=("site_edge" if site else "reference_http",), result="passed"))
+            support_scope=(scope,), result="passed"))
     evidence_ref = _ref("evidence", event_id, SCHEMA, "integration", proof)
     for ref, metadata in ((method_ref, method), (evidence_ref, proof)):
         archive_reference(uow, report.project_id, source.source_id, ref, metadata, ref.digest, archive)
@@ -134,6 +134,12 @@ def _archive(uow, project_actor, operation_id, row, build, view, manage, archive
         event_id=event_id, aggregate_kind="artifact_runtime", aggregate_id=operation_id, aggregate_version=1,
         event_type="release.runtime_verified", schema_version=SCHEMA, payload=observation)
     return request
+
+
+def _runtime_scope(definition):
+    if definition.database_mode != "none":
+        return "reference_http"
+    return "node_pair_http" if definition.delivery else "site_edge"
 
 
 def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: RecordedCommandActor,
@@ -152,7 +158,7 @@ def validate_release(runtime, *, actor: RecordedCommandActor, project_actor: Rec
         if (view.report.acceptance_assets_ref != build.record.fixed_inputs.definition.acceptance_assets_ref
                 or view.report.source_input_set_ref != build.record.fixed_inputs.source_input_set_ref
                 or task["input_validity_revision"] != build.record.input_validity_revision
-                or ("site_edge" if site else "reference_http") not in view.report.evidence.support_scope):
+                or _runtime_scope(build.record.fixed_inputs.definition) not in view.report.evidence.support_scope):
             raise TaskBoundaryError("release_evidence_not_applicable")
         check_release_human(uow.connection, task, read_declaration(uow.connection, task), view.report.evidence.subject_ref)
         process = node_runner(uow.connection, build)

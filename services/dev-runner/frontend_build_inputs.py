@@ -20,6 +20,7 @@ from .toolchain import ProbeFailure
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "examples/standalone-project/frontend"
+NODE_RECIPE_VARIANT = "node-service-npm-offline-r1"
 SOURCE_DIGESTS = {
     "package.json": PACKAGE_DIGEST[7:], "package-lock.json": LOCK_DIGEST[7:],
     "index.html": "c271448b2dabaaf6629267df4ee9bc3ae09f152eba1a66cbbce38562e02b7fd6",

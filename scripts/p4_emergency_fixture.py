@@ -91,6 +91,9 @@ def state_of(remote_plan):
         docker_identity_kind=plan.docker_identity_kind, state="running",
         release_id=plan.release_id, config_revision_id=remote_plan.approval.config_revision_id,
         operation_id=remote_plan.operation_id) for item in remote_plan.manifest.artifacts}
+    for role, previous in plan.expected_state.services.items():
+        if role not in plan.step_inputs["service_update"]["downtime_services"]:
+            services[role] = previous
     return EnvironmentState(environment_revision=plan.expected_state.environment_revision + 1, release_id=plan.release_id,
         config_revision_id=remote_plan.approval.config_revision_id, services=services,
         database_revision=plan.step_inputs["health_verify"]["database_revision"])

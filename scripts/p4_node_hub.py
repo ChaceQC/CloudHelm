@@ -47,6 +47,9 @@ def wait_deployment(delivery, actor, binding, operation, *, until="succeeded"):
             return view
         if until == "stopped" and view.cancellation_status == "stopped" and view.recovery_release_ids:
             return view
+        if until == "stopped" and view.status == "partially_applied" and view.cancellation_status:
+            time.sleep(1)
+            continue
         if until == "succeeded" and view.status == "succeeded":
             return view
         assert view.status in ("awaiting_remote_agent", "execution_registered"), view.status
