@@ -2352,3 +2352,50 @@ CREATE TABLE cloudhelm.autopilot_jobs (
 );
 
 CREATE INDEX ix_autopilot_jobs_project_subject ON cloudhelm.autopilot_jobs (project_id, subject_id);
+
+CREATE TABLE cloudhelm.deployment_analyses (
+    analysis_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    source_ref_json JSONB NOT NULL,
+    app_directory TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    work_item_id VARCHAR(160) NOT NULL,
+    run_id VARCHAR(160) NOT NULL,
+    created_by VARCHAR(160) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    handoff_json JSONB,
+    evidence_json JSONB,
+    output_ref_json JSONB,
+    lock_revision INTEGER DEFAULT 0 NOT NULL,
+    CONSTRAINT pk_deployment_analyses PRIMARY KEY (analysis_id),
+    CONSTRAINT fk_deployment_analyses_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT uq_deployment_analyses_task_id UNIQUE (task_id),
+    CONSTRAINT fk_deployment_analyses_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_deployment_analyses_work_item_id_work_items FOREIGN KEY(work_item_id) REFERENCES cloudhelm.work_items (work_item_id),
+    CONSTRAINT uq_deployment_analyses_run_id UNIQUE (run_id),
+    CONSTRAINT fk_deployment_analyses_run_id_agent_runs FOREIGN KEY(run_id) REFERENCES cloudhelm.agent_runs (run_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE cloudhelm.deployment_adoptions (
+    adoption_id VARCHAR(160) NOT NULL,
+    analysis_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    expected_source_ref_json JSONB NOT NULL,
+    selected_paths_json JSONB NOT NULL,
+    decision VARCHAR(24) NOT NULL,
+    task_id VARCHAR(160),
+    work_item_id VARCHAR(160),
+    created_by VARCHAR(160) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_deployment_adoptions PRIMARY KEY (adoption_id),
+    CONSTRAINT ck_deployment_adoptions_decision CHECK (
+        (decision = 'record_source' AND task_id IS NULL AND work_item_id IS NULL) OR
+        (decision = 'create_work_item' AND task_id IS NOT NULL AND work_item_id IS NOT NULL)
+    ),
+    CONSTRAINT uq_deployment_adoptions_analysis_id UNIQUE (analysis_id),
+    CONSTRAINT fk_deployment_adoptions_analysis_id_deployment_analyses FOREIGN KEY(analysis_id) REFERENCES cloudhelm.deployment_analyses (analysis_id),
+    CONSTRAINT fk_deployment_adoptions_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_deployment_adoptions_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_deployment_adoptions_work_item_id_work_items FOREIGN KEY(work_item_id) REFERENCES cloudhelm.work_items (work_item_id)
+);

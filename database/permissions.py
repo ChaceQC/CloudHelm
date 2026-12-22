@@ -71,6 +71,11 @@ def apply_runtime_permissions(connection: Connection) -> None:
             f"GRANT UPDATE (status, finished_at, value_json) ON cloudhelm.incident_restarts TO {name}"
         )
         if role == "api":
+            # PostgreSQL 只需一列 UPDATE 权限即可在采纳时锁定分析记录。
+            connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (lock_revision) ON cloudhelm.deployment_analyses TO {name}"
+            )
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.deployment_adoptions TO {name}")
             connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE (active_target, record_json) ON cloudhelm.github_actions_operations TO {name}"
             )
@@ -89,6 +94,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"ON cloudhelm.emergency_budgets TO {name}"
             )
         else:
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (handoff_json, evidence_json, output_ref_json) ON cloudhelm.deployment_analyses TO {name}"
+            )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.probe_samples, cloudhelm.drift_records TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT, DELETE ON cloudhelm.evidence_logs TO {name}")
             connection.exec_driver_sql(
