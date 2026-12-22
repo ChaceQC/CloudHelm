@@ -48,7 +48,7 @@ COMMON_INSTRUCTIONS = (
 NAMED_FULL_INSTRUCTIONS = (
     "The platform has already prepared this workspace. Do not resubmit its materialization. "
     "Follow the current assignment and its interface contract. Create, edit or delete only the exact files in "
-    "writable_paths ('.' means the workspace root). You may read related files outside this list. "
+    "writable_paths. You may read related files outside this list. "
     "Use task_read to check the assignment and writable_paths when needed. "
     "Use the native named tools on the current work item's workspace. Start with workspace_repo_map, "
     "workspace_list_directory, workspace_status, workspace_search (supports case_sensitive, regex and glob) and "
@@ -121,6 +121,8 @@ class ContextReadSpec:
     rework: list[dict] | None
     work_plan: dict | None
     contacts: dict | None
+    app_directory: str | None = None
+    deployment_changes: tuple[dict, ...] = ()
 
 
 def _workspace_binding(connection, task_id, work_item_id):
@@ -208,10 +210,29 @@ def read_context_spec_in_uow(uow, task, run, request):
             "title", "reason", "severity", "path", "line", "check_ids", "previous_issue_ids", "state")}
             for issue in issues]
     task_goal = work_plan["goal"] if work_plan is not None else read_declaration(connection, task).goal
+    directory, changes = None, ()
+    if request.policy.role == "deployment_planner":
+        from modules.projects.deployment_tables import deployment_analyses
+
+        analysis = deployment_analyses.c
+        directory = connection.execute(select(analysis.app_directory).where(
+            analysis.task_id == task_id, analysis.run_id == context.run_id,
+            analysis.source_ref_json == context.source_ref.model_dump(mode="json"))).scalar_one()
+    if request.policy.role == "developer":
+        from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
+
+        adoption = connection.execute(select(deployment_adoptions.c.selected_paths_json,
+            deployment_analyses.c.handoff_json).select_from(deployment_adoptions.join(deployment_analyses)).where(
+            deployment_adoptions.c.task_id == task_id,
+            deployment_adoptions.c.expected_source_ref_json == context.source_ref.model_dump(mode="json"))).first()
+        if adoption:
+            changes = tuple({k: v for k, v in change.items() if k != "diff"}
+                for change in adoption.handoff_json["proposed_changes"]
+                if change["path"] in adoption.selected_paths_json and change["path"] in work_item.writable_paths)
     return ContextReadSpec(request, task_goal,
         work_item.goal if work_item is not None else item["goal"], item["state"], requirement, acceptance,
         method, documents, workspace, handoff, source, candidate, build_inputs, verification, review, rework, work_plan,
-        contacts)
+        contacts, directory, changes)
 
 
 def check_context_binding_in_uow(uow, task, run, spec: ContextReadSpec):
@@ -231,10 +252,18 @@ def check_context_binding_in_uow(uow, task, run, spec: ContextReadSpec):
             raise TaskBoundaryError("agent_work_item_spec_not_current")
 
 
-def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candidate_reader):
+def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candidate_reader, *, materials=None):
     """Read pinned content and assemble the prompt outside business transactions."""
     request = spec.request
     context, incoming = request.context, request.runtime_input
+    if request.policy.role == "deployment_planner":
+        from .deployment import DEPLOYMENT_INSTRUCTIONS
+
+        payload = {"task_id": incoming.task_id, "task_goal": spec.task_goal,
+            "work_item": {"id": context.work_item_id, "state": spec.work_item_state},
+            "work_item_goal": spec.work_item_goal, "assignment": None, "writable_paths": (),
+            "dependency_candidates": {}, "source": materials.prompt()}
+        return payload, json.dumps(payload, ensure_ascii=False), DEPLOYMENT_INSTRUCTIONS
     if request.policy.role == "operator":
         # 调查任务沿用任务输入和费用记录，但不向模型发送源码、验收资料或工作区内容。
         payload = {"task_id": incoming.task_id, "task_goal": spec.task_goal,
@@ -318,6 +347,8 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
         payload["human_changes"] = handoff_loader(spec.handoff, spec.source)
     if spec.rework is not None:
         payload["rework"] = spec.rework
+    if spec.deployment_changes:
+        payload["selected_deployment_changes"] = spec.deployment_changes
     if context.human_message:
         payload["human_guidance"] = {
             "note": (
@@ -329,6 +360,9 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
     role_instructions = (VERIFICATION_INSTRUCTIONS if verifier else
                          REVIEW_INSTRUCTIONS if reviewer else
                          COORDINATOR_INSTRUCTIONS if spec.work_plan is not None else NAMED_FULL_INSTRUCTIONS)
+    if spec.deployment_changes:
+        role_instructions += (" selected_deployment_changes 是用户选定的文件建议。先核对工作区差异和原文件摘要，"
+                              "存在未合并修改时请用户确认，禁止覆盖。只在本工作项范围内修改，提交前检查部署文件。")
     if spec.contacts is not None:
         payload["collaboration"] = spec.contacts
         role_instructions += (

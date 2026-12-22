@@ -73,6 +73,7 @@ export interface CompositionView {
     candidate_id: string; candidate_commit: string; plan_revision: number; contract_revision: number;
   }[];
   candidate_id: string | null; candidate_commit: string | null;
+  file_owners: Record<string, string>;
   conflict_path: string | null; conflict_owners: string[];
 }
 export type TaskStage =
@@ -182,7 +183,7 @@ export interface MergeQueueEntry {
 export interface IntegrationAttempt {
   attempt_id: string; entry_id: string; project_id: string; task_id: string;
   base_commit: string; candidate_commit: string; state: "prepared" | "conflict";
-  snapshot: CandidateSnapshot | null; conflict_paths: string[];
+  snapshot: CandidateSnapshot | null; changed_paths: string[]; conflict_paths: string[];
   conflict_paths_truncated: boolean; reason_code: string | null;
 }
 export interface IntegrationReview {
@@ -654,6 +655,7 @@ export interface RoleBindingPage {
 }
 
 export interface SourceImportView {
+  source_kind: "reference" | "git_url";
   operation_id: string;
   command_id: string;
   state: "accepted" | "registered" | "failed";

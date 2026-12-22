@@ -8,6 +8,8 @@
 
 在队列详情里看 `composition`，可以查回入队时使用的开发候选和提交，即使后来已经改过分工。若某一方重新提交，请先核对旧条目，撤回尚未合入的尝试，再从新组合开始验收。
 
+在「相对目标分支改动的文件」核对 `attempt.changed_paths`，其中包括删除的文件。多人任务按 `composition.file_owners` 找到对应工作项，再从 `composition.sources` 查原始提交和工作区。合并后的路径必须仍在授权范围内，超出时返回 `candidate_path_not_allowed`，保留目标分支不动。
+
 所有写请求都要带当前 Task 的 `expected_version`、`expected_control_revision`、`expected_input_validity_revision` 和 `Idempotency-Key`（同键重发返回上次响应；HTTP `202` 只表示已受理）。
 
 1. **入队**：冻结工作区候选后，调 `POST /api/tasks/{task_id}/merge-queue` 传 `candidate_id`（需 `candidate.submit`）。

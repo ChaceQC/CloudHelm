@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { bodyOf, codeOf, objectPath, sessionChanged } from "./api";
+import type { AnalysisList } from "./components/deploymentAnalysis";
+import { BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection } from "./components/DeploymentFields";
 import { IconCheck, IconChevronDown, IconClose, IconCode, IconPlay } from "./components/Icons";
-import { ActionButton, Callout, ErrorNotice, SegmentedControl } from "./components/Primitives";
+import { ActionButton, ErrorNotice, SegmentedControl } from "./components/Primitives";
 import { SourceImportSelector } from "./components/SourceImportSelector";
-import type { CollaborationMode, SourceImportListView } from "./types";
+import type { CollaborationMode, EngineeringRef, SourceImportView } from "./types";
 import type { Hub } from "./useHub";
 
 const DECLARATION_TEMPLATE = JSON.stringify({
@@ -25,7 +27,6 @@ const EXPECTED_REF_KINDS: Record<string, string> = {
   human_test_policy_ref: "policy",
 };
 const COMMIT_SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const BUDGET_AMOUNT_RE = /^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$/;
 const BUDGET_PRESETS = ["5", "10", "20", "50"];
 
 export function CreateTaskModal({
@@ -46,19 +47,24 @@ export function CreateTaskModal({
     defaults?.default_collaboration_mode ?? "single",
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [mode, setMode] = useState<"reference" | "declaration">("reference");
+  const [mode, setMode] = useState<"auto" | "declaration">("auto");
   const [sourceId, setSourceId] = useState("");
-  const [sourceTouched, setSourceTouched] = useState(false);
-  const [budget, setBudget] = useState(defaults?.default_budget_amount ?? "10");
-  const [currency, setCurrency] = useState<"USD" | "CNY">(defaults?.default_budget_currency ?? "USD");
-  const [budgetTouched, setBudgetTouched] = useState(false);
+  const [source, setSource] = useState<SourceImportView>();
+  const [commits, setCommits] = useState<EngineeringRef[]>();
+  const [commit, setCommit] = useState("");
+  const [commitError, setCommitError] = useState("");
+  const [paths, setPaths] = useState("");
+  const [policies, setPolicies] = useState<PolicySelection>({ acceptance: "", human_test: "" });
+  const [budget, setBudget] = useState<DeploymentBudget>({
+    amount: defaults?.default_budget_amount ?? "10", currency: defaults?.default_budget_currency ?? "USD",
+  });
   const [declaration, setDeclaration] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  // Quietly detect if the project has no registered source yet so first-time users get a one-click helper.
-  const [hasRegisteredSource, setHasRegisteredSource] = useState<boolean | null>(null);
-  const [importingRef, setImportingRef] = useState(false);
+  const external = source?.source_kind === "git_url";
+  const sourceRef = commits?.find(ref => ref.revision === commit);
+  const writablePaths = paths.split("\n").map(path => path.trim()).filter(Boolean);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -69,23 +75,26 @@ export function CreateTaskModal({
   }, [submitting, close]);
 
   useEffect(() => {
-    if (!project || !hub.generation) return;
+    if (!project || !external || !source.registration) return;
+    const { object_id } = source.registration.source_ref;
     let active = true;
-    void hub.query<SourceImportListView>(
-      `/api/projects/${encodeURIComponent(project.project_id)}/source-imports`,
+    setCommitError("");
+    setCommits(undefined);
+    void hub.query<AnalysisList>(
+      objectPath(project.project_id, "deployment-analyses", "").slice(0, -1),
       () => active,
     ).then(
       data => {
-        if (!active) return;
-        const registered = data.items.filter(item => item.state === "registered");
-        setHasRegisteredSource(registered.length > 0);
+        const refs = data.sources.filter(ref => ref.object_id === object_id);
+        setCommits(refs);
+        setCommit(previous => refs.some(ref => ref.revision === previous) ? previous : refs[0]?.revision ?? "");
       },
       reason => {
-        if (!sessionChanged(reason) && active) setHasRegisteredSource(null);
+        if (!sessionChanged(reason)) setCommitError(codeOf(reason));
       },
     );
     return () => { active = false; };
-  }, [project?.project_id, hub.generation]);
+  }, [project?.project_id, hub.generation, source]);
 
   const jsonValidation = useMemo(() => {
     if (mode !== "declaration" || !declaration.trim()) return null;
@@ -113,10 +122,10 @@ export function CreateTaskModal({
         return { ok: false, message: "source_ref.revision 须为 40 或 64 位小写十六进制完整 commit SHA" };
       }
       const b = parsed.budget as Record<string, unknown> | null | undefined;
-      if (!b || typeof b !== "object" || !BUDGET_AMOUNT_RE.test(String(b.amount ?? "")) || !["USD", "CNY"].includes(String(b.currency))) {
+      if (!b || typeof b !== "object" || !validAmount(String(b.amount ?? "")) || !["USD", "CNY"].includes(String(b.currency))) {
         return { ok: false, message: "budget 须包含合法十进制 amount 与 USD/CNY currency" };
       }
-      return { ok: true, message: "JSON 格式校验通过" };
+      return { ok: true, message: "JSON 格式校验通过", declaration: parsed };
     } catch (reason) {
       return { ok: false, message: codeOf(reason) };
     }
@@ -124,52 +133,39 @@ export function CreateTaskModal({
 
   if (!project) return null;
 
-  const quickImportReference = async () => {
-    setError("");
-    setImportingRef(true);
-    const outcome = await hub.command(
-      `/api/projects/${encodeURIComponent(project.project_id)}/source-imports`,
-      { expected_project_revision: project.revision, reference_revision: "p0-reference-input-set-r1" },
-    );
-    setImportingRef(false);
-    if (outcome.ok) {
-      setAdvancedOpen(true);
-    } else if (outcome.error) {
-      setError(outcome.error);
+  let disabledReason = hub.whyCannot("task.command");
+  if (mode === "declaration") {
+    if (!jsonValidation?.ok) disabledReason ??= jsonValidation?.message ?? "请填写任务声明";
+  } else {
+    disabledReason ??= hub.whyCannot("project.manage") ?? hub.whyCannot("fact.archive");
+    if (!source) disabledReason ??= "请先选择已登记的源码";
+    if (!validAmount(budget.amount)) disabledReason ??= "请填写有效的任务预算";
+    if (external) {
+      disabledReason ??= hub.whyCannot("operation.query") ?? hub.whyCannot("workspace.write");
+      if (!sourceRef) disabledReason ??= "请选择已登记的开发提交";
+      if (!policies.acceptance || !policies.human_test) disabledReason ??= "请选择独立验收包和人工测试要求";
+      if (!writablePaths.length || writablePaths.length > 64) disabledReason ??= "请填写 1 至 64 个允许修改的文件路径";
     }
-  };
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disabledReason) return;
     setError("");
-    let body: Record<string, unknown>;
-    try {
-      if (mode === "reference") {
-        body = {
-          expected_project_revision: project.revision,
-          title: title.trim(),
-          goal: goal.trim(),
-          collaboration_mode: collaborationMode,
-        };
-        if (sourceTouched && sourceId.trim()) {
-          body.source_operation_id = sourceId.trim();
-        }
-        if (budgetTouched && budget.trim()) {
-          body.budget = { amount: budget.trim(), currency };
-        }
-      } else {
-        body = {
-          expected_project_revision: project.revision,
-          declaration: bodyOf(JSON.parse(declaration)),
-        };
-      }
-    } catch (reason) {
-      setError(codeOf(reason));
-      return;
-    }
+    const endpoint = mode === "declaration" ? "tasks"
+      : source?.source_kind === "reference" ? "reference-tasks" : "project-tasks";
+    const body = mode === "declaration" ? {
+      expected_project_revision: project.revision, declaration: jsonValidation?.declaration,
+    } : {
+      expected_project_revision: project.revision, title: title.trim(), goal: goal.trim(),
+      collaboration_mode: collaborationMode, budget,
+      ...(endpoint === "project-tasks" ? {
+        source_ref: sourceRef, ...policies, resource_policy: "project-development", writable_paths: writablePaths,
+      } : { source_operation_id: source?.operation_id }),
+    };
 
     setSubmitting(true);
-    const route = objectPath(project.project_id, mode === "reference" ? "reference-tasks" : "tasks", "").replace(/\/$/, "");
+    const route = objectPath(project.project_id, endpoint, "").slice(0, -1);
     const outcome = await hub.command(route, body);
     setSubmitting(false);
     if (outcome.ok) {
@@ -198,7 +194,7 @@ export function CreateTaskModal({
           <div>
             <h2 id="ch-create-task-title" className="ch-modal-title">新建需求</h2>
             <span className="ch-field-hint">
-              项目：{project.name} · 默认预算 {defaultBudgetText}，提交后自动开始开发与验收
+              项目 · {project.name}　默认预算 {defaultBudgetText}
             </span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
@@ -207,7 +203,7 @@ export function CreateTaskModal({
         </div>
 
         <div className="ch-modal-body">
-          {mode === "reference" && (
+          {mode === "auto" && (
             <>
               <label className="ch-field">
                 <span className="ch-field-label">需求标题</span>
@@ -218,7 +214,7 @@ export function CreateTaskModal({
                   required
                   autoFocus
                   maxLength={160}
-                  placeholder="例如：为便签列表新增按标题和正文搜索"
+                  placeholder="例如，为帮助页增加搜索功能"
                 />
               </label>
 
@@ -255,32 +251,11 @@ export function CreateTaskModal({
                   >
                     <strong>多 Agent 自动协作</strong>
                     <span className="ch-muted" style={{ fontSize: 11 }}>
-                      先由协调 Agent 自动拆前后端分工，再并行开发与自动组合
+                      协调 Agent 按允许修改的文件分工，再并行开发与组合
                     </span>
                   </button>
                 </div>
               </div>
-
-              {hasRegisteredSource === false && !sourceId && (
-                <Callout
-                  tone="warn"
-                  title="当前项目还没有导入代码仓库"
-                  action={
-                    <ActionButton
-                      type="button"
-                      size="sm"
-                      variant="primary"
-                      disabled={importingRef || !hub.can("operation.request") || !hub.can("workspace.write")}
-                      disabledReason={hub.whyCannot("operation.request") ?? hub.whyCannot("workspace.write")}
-                      onClick={() => { void quickImportReference(); }}
-                    >
-                      {importingRef ? "导入中…" : "导入内置示例源码"}
-                    </ActionButton>
-                  }
-                >
-                  请先导入源码（也可以展开下方「高级选项」导入自己的 Git 仓库），登记完成后即可开始开发。
-                </Callout>
-              )}
             </>
           )}
 
@@ -290,7 +265,7 @@ export function CreateTaskModal({
             onToggle={e => setAdvancedOpen(e.currentTarget.open)}
           >
             <summary>
-              <span>高级选项（指定源码、调整预算、JSON 声明）</span>
+              <span>高级选项（源码、开发范围、预算、JSON 声明）</span>
               <IconChevronDown size={14} />
             </summary>
             <div className="ch-disclosure-body ch-form-stack">
@@ -299,69 +274,67 @@ export function CreateTaskModal({
                 <div>
                   <SegmentedControl
                     value={mode}
-                    onChange={next => { setMode(next); setError(""); }}
+                    onChange={next => {
+                      setMode(next);
+                      if (next === "declaration") setSource(undefined);
+                      setError("");
+                    }}
                     ariaLabel="提交方式"
                     options={[
-                      { value: "reference", label: "自动模式（默认）" },
+                      { value: "auto", label: "自动模式（默认）" },
                       { value: "declaration", label: "手动 JSON 声明" },
                     ]}
                   />
                 </div>
               </div>
 
-              {mode === "reference" ? (
+              {mode === "auto" ? (
                 <>
                   <SourceImportSelector
                     hub={hub}
                     projectId={project.project_id}
                     projectRevision={project.revision}
                     sourceId={sourceId}
-                    onChangeSourceId={val => {
-                      setSourceId(val);
-                      setSourceTouched(true);
-                      if (val) setHasRegisteredSource(true);
+                    onChangeSourceId={(id, selected) => {
+                      setSourceId(id);
+                      setSource(selected);
+                      if (selected?.source_kind !== "reference") setAdvancedOpen(true);
                     }}
                   />
-                  <span className="ch-field-hint">
-                    不手动指定时，后台会自动选取项目最新已登记的有效源码。
-                  </span>
-
-                  <div className="ch-form-row">
-                    <div className="ch-field">
-                      <span className="ch-field-label">
-                        <span>任务预算上限</span>
-                        <span className="ch-preset-row">
-                          {BUDGET_PRESETS.map(val => (
-                            <button
-                              key={val}
-                              type="button"
-                              className={`ch-preset-btn ${budget === val ? "active" : ""}`}
-                              onClick={() => { setBudget(val); setBudgetTouched(true); }}
-                            >
-                              {val}
-                            </button>
+                  {external && (
+                    <>
+                      <label className="ch-field">
+                        <span className="ch-field-label">开发提交</span>
+                        <select className="ch-select ch-input-mono" value={commit}
+                          onChange={e => setCommit(e.target.value)} disabled={!commits?.length}>
+                          {!commits?.length && (
+                            <option value="">{commits || commitError ? "暂无可选提交，请刷新源码列表" : "正在读取已登记的提交…"}</option>
+                          )}
+                          {commits?.map(ref => (
+                            <option key={ref.revision} value={ref.revision}>{ref.revision}</option>
                           ))}
-                        </span>
-                      </span>
-                      <input
-                        className="ch-input ch-input-mono"
-                        value={budget}
-                        onChange={e => { setBudget(e.target.value); setBudgetTouched(true); }}
-                        inputMode="decimal"
-                        pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
-                      />
-                    </div>
-                    <label className="ch-field">
-                      <span className="ch-field-label">币种</span>
-                      <select
-                        className="ch-select"
-                        value={currency}
-                        onChange={e => { setCurrency(e.target.value as "USD" | "CNY"); setBudgetTouched(true); }}
-                      >
-                        <option value="USD">USD（美元）</option>
-                        <option value="CNY">CNY（人民币）</option>
-                      </select>
-                    </label>
+                        </select>
+                        <span className="ch-field-hint">默认选择最近登记的提交。部署分析中选择的提交只用于分析，开发以这里为准。</span>
+                      </label>
+                      {commitError && <ErrorNotice code={commitError} prefix="读取开发提交失败" />}
+                      <DevelopmentPolicies value={policies} onChange={setPolicies} />
+                      <label className="ch-field">
+                        <span className="ch-field-label">允许开发 Agent 修改的文件</span>
+                        <textarea className="ch-textarea ch-input-mono" value={paths} rows={3} spellCheck={false}
+                          onChange={e => setPaths(e.target.value)} placeholder={"Dockerfile\ncompose.yaml\ncloudhelm.project.json"} />
+                        <span className="ch-field-hint">每行填写一个相对仓库根目录的文件路径，最多 64 个。请勿填写目录或受保护的文件。</span>
+                      </label>
+                    </>
+                  )}
+                  <BudgetFields label="任务预算上限" value={budget} onChange={setBudget} />
+                  <div className="ch-preset-row">
+                    {BUDGET_PRESETS.map(amount => (
+                      <button key={amount} type="button"
+                        className={`ch-preset-btn ${budget.amount === amount ? "active" : ""}`}
+                        onClick={() => setBudget({ ...budget, amount })}>
+                        {amount} {budget.currency}
+                      </button>
+                    ))}
                   </div>
                 </>
               ) : (
@@ -402,19 +375,20 @@ export function CreateTaskModal({
 
         <div className="ch-modal-foot">
           <span className="ch-field-hint" style={{ marginRight: "auto" }}>
-            {mode === "reference"
-              ? "提交后立即开始后台自动开发与验收，关闭桌面端不会中断。"
-              : "JSON 声明创建的任务为草稿状态。"}
+            {mode === "declaration" ? "JSON 声明创建的任务为草稿状态。"
+              : !source ? "先在高级选项中选择或导入源码。"
+              : external ? "提交后开始开发。外部项目暂不支持自动构建和正式验收。"
+              : "提交后立即开始后台自动开发与验收，关闭桌面端不会中断。"}
           </span>
           <button type="button" className="ch-btn" onClick={close} disabled={submitting}>取消</button>
           <ActionButton
             type="submit"
             variant="primary"
-            disabled={submitting || !hub.can("task.command") || (mode === "declaration" && jsonValidation !== null && !jsonValidation.ok)}
-            disabledReason={hub.whyCannot("task.command") ?? (jsonValidation && !jsonValidation.ok ? jsonValidation.message : undefined)}
+            disabled={submitting || !!disabledReason}
+            disabledReason={disabledReason}
           >
             <IconPlay size={12} />
-            <span>{submitting ? "正在提交并启动…" : mode === "reference" ? "提交并开始开发" : "提交 JSON 声明"}</span>
+            <span>{submitting ? "正在提交…" : mode === "auto" ? "提交并开始开发" : "提交 JSON 声明"}</span>
           </ActionButton>
         </div>
       </form>

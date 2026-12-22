@@ -12,6 +12,7 @@ from packages.contracts.p0.engineering_contracts import (
     EngineeringRef, EvidenceRecord, InputSet, UtcTimestamp, expect_kind,
 )
 from packages.contracts.p0.identity_contracts import Principal
+from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 
 
 class TaskFactSource(Contract):
@@ -70,6 +71,12 @@ class ResourcePolicyMetadata(Contract):
     record_kind: Literal["resource_policy"] = "resource_policy"
     resource_scope_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
     allowed_capabilities: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
+    writable_paths: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def project_paths(self) -> tuple[str, ...]:
+        """便签输入沿用原文件清单。分析任务登记空清单，禁止写入。"""
+        return REFERENCE_BUILD_MUTABLE_PATHS if self.writable_paths is None else self.writable_paths
 
 
 class HumanPolicyMetadata(Contract):

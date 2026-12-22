@@ -18,9 +18,9 @@ export function SourceImportSelector({
   projectId: string;
   projectRevision: number;
   sourceId: string;
-  onChangeSourceId: (value: string) => void;
+  onChangeSourceId: (value: string, selected?: SourceImportView) => void;
 }) {
-  const [imports, setImports] = useState<SourceImportView[]>([]);
+  const [imports, setImports] = useState<SourceImportView[]>();
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [manualInput, setManualInput] = useState(false);
@@ -45,7 +45,10 @@ export function SourceImportSelector({
       },
       reason => {
         setLoading(false);
-        if (!sessionChanged(reason)) setListError(codeOf(reason));
+        if (!sessionChanged(reason)) {
+          setListError(codeOf(reason));
+          setImports([]);
+        }
       },
     );
   };
@@ -54,29 +57,32 @@ export function SourceImportSelector({
     loadImports();
   }, [projectId, hub.generation]);
 
-  const hasPendingImport = imports.some(item => item.state === "accepted");
+  const pendingItems = imports?.filter(item => item.state === "accepted") ?? [];
+  const hasPendingImport = pendingItems.length > 0;
   useEffect(() => {
     if (!hasPendingImport) return;
     const id = setInterval(() => loadImports(true), 3000);
     return () => clearInterval(id);
   }, [hasPendingImport, projectId, hub.generation]);
 
-  const registeredItems = imports.filter(item => item.state === "registered");
-  const pendingItems = imports.filter(item => item.state === "accepted");
-  const failedItems = imports.filter(item => item.state === "failed");
-  const selected = registeredItems.find(item => item.operation_id === sourceId.trim());
+  const registeredItems = imports?.filter(item => item.state === "registered") ?? [];
+  const failedItems = imports?.filter(item => item.state === "failed") ?? [];
+  const lookup = (id: string) => registeredItems.find(item => item.operation_id === id.trim());
+  const selected = lookup(sourceId);
 
   useEffect(() => {
-    if (!sourceId && registeredItems.length) onChangeSourceId(registeredItems[0].operation_id);
+    if (!imports) return;
+    const item = sourceId ? selected : registeredItems[0];
+    onChangeSourceId(sourceId || item?.operation_id || "", item);
   }, [imports]);
 
-  const handleImport = async () => {
+  const handleImport = async (kind = importKind) => {
     setImportError("");
     setImporting(true);
-    const route = importKind === "reference"
+    const route = kind === "reference"
       ? `/api/projects/${encodeURIComponent(projectId)}/source-imports`
       : `/api/projects/${encodeURIComponent(projectId)}/git-source-imports`;
-    const body = importKind === "reference"
+    const body = kind === "reference"
       ? {
           expected_project_revision: projectRevision,
           reference_revision: "p0-reference-input-set-r1",
@@ -123,7 +129,7 @@ export function SourceImportSelector({
           <select
             className="ch-select ch-input-mono"
             value={sourceId}
-            onChange={e => onChangeSourceId(e.target.value)}
+            onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
             required
           >
             <option value="">请选择已登记的源码导入…</option>
@@ -131,7 +137,8 @@ export function SourceImportSelector({
               const sha = item.registration?.source_ref.revision;
               return (
                 <option key={item.operation_id} value={item.operation_id}>
-                  {shortenId(item.operation_id, 18, 6)} · {item.source.source_id} (r{item.source.source_revision}
+                  {item.source_kind === "git_url" ? "外部 Git" : "内置便签"} · {shortenId(item.operation_id, 18, 6)} ·{" "}
+                  {item.source.source_id} (r{item.source.source_revision}
                   {sha ? ` · ${sha.slice(0, 8)}` : ""})
                 </option>
               );
@@ -141,7 +148,7 @@ export function SourceImportSelector({
           <input
             className="ch-input ch-input-mono"
             value={sourceId}
-            onChange={e => onChangeSourceId(e.target.value)}
+            onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
             required
             maxLength={160}
             placeholder={registeredItems.length === 0 ? "当前尚无已登记源码，请点击右上方「一键导入源码」" : "例如 source-import-..."}
@@ -150,16 +157,30 @@ export function SourceImportSelector({
       </div>
 
       {listError && <ErrorNotice code={listError} prefix="查询源码导入列表失败" />}
+      {imports && !listError && !registeredItems.length && !hasPendingImport && !importOpen && (
+        <Callout tone="warn" title="当前项目还没有导入代码仓库" action={
+          <ActionButton type="button" size="sm" variant="primary"
+            disabled={importing || !!importDisabledReason} disabledReason={importDisabledReason}
+            onClick={() => void handleImport("reference")}>
+            {importing ? "导入中…" : "导入内置示例源码"}
+          </ActionButton>
+        }>
+          也可以点击「一键导入源码」添加自己的 Git 仓库。登记完成后即可开始开发。
+        </Callout>
+      )}
+      {manualInput && sourceId && !selected && (
+        <span className="ch-field-hint">未找到匹配的已登记源码，请核对导入 ID 或刷新列表。</span>
+      )}
 
       <DeploymentRequirementsPanel
         key={JSON.stringify([hub.generation, projectId])}
         hub={hub}
         projectId={projectId}
         sourceId={sourceId.trim()}
-        importCommit={selected?.registration?.source_ref.revision}
+        importRef={selected?.registration?.source_ref}
       />
 
-      {pendingItems.length > 0 && (
+      {hasPendingImport && (
         <Callout tone="info" title={`有 ${pendingItems.length} 项源码导入正在等待后台 Worker 完成登记（自动轮询中）`}>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
             {pendingItems.map(item => (
@@ -222,8 +243,6 @@ export function SourceImportSelector({
             </div>
           )}
 
-          {importError && <ErrorNotice code={importError} prefix="提交源码导入失败" />}
-
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => setImportOpen(false)} disabled={importing}>
               收起
@@ -241,6 +260,7 @@ export function SourceImportSelector({
           </div>
         </div>
       )}
+      {importError && <ErrorNotice code={importError} prefix="提交源码导入失败" />}
     </div>
   );
 }

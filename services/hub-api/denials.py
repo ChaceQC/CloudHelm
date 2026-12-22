@@ -38,6 +38,8 @@ _ACTIONS = {
     "identity.current": "auth.authenticate",
     "projects.list": "resource.read", "projects.get": "resource.read",
     "projects.deployment_requirements": "project.manage",
+    "analyze_deployment": "project.manage", "list_analyses": "project.manage", "get_analysis": "project.manage",
+    "adopt_deployment": "project.manage", "project_task": "task.command",
     "projects.roles": "project.manage", "projects.rename": "project.manage",
     "projects.grant_role": "project.manage", "projects.revoke_role": "project.manage",
     "tasks.create": "task.command", "tasks.start": "task.command",

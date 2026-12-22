@@ -28,6 +28,7 @@ from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
+    DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, OPERATOR_TOOL_PROTOCOL_REVISION,
 )
@@ -350,7 +351,9 @@ def _session_for_run(context, request, item):
         reasoning_effort=request.reasoning_effort,
         service_tier=request.service_tier,
     )
-    if request.role == "coordinator":
+    if request.role == "deployment_planner":
+        epoch_id, protocol = "agent-deployment-r1", DEPLOYMENT_TOOL_PROTOCOL_REVISION
+    elif request.role == "coordinator":
         epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
     elif request.role == "operator":
         epoch_id, protocol = "agent-operator-r1", OPERATOR_TOOL_PROTOCOL_REVISION

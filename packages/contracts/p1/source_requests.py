@@ -71,6 +71,7 @@ class SourceImportHttpResult(Contract):
 
 
 class SourceImportView(Contract):
+    source_kind: Literal["reference", "git_url"] = "reference"
     operation_id: Identifier
     command_id: Identifier
     state: Literal["accepted", "registered", "failed"] = "accepted"

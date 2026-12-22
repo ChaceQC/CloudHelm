@@ -5,6 +5,7 @@ from typing import Literal
 
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.investigation import EvidenceRead, InvestigationRead
+from packages.contracts.p2.deployment import DeploymentCheckSpec, DeploymentReadSource
 from packages.contracts.p2.messages import AwaitAnswer, InboxQuery, ProcessMessage, SendMessage
 from packages.contracts.p2.review_agent import CandidateDiff, ReviewEvidence
 from packages.contracts.p2.verification_agent import (
@@ -46,10 +47,12 @@ NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
 NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r1"
 OPERATOR_TOOL_PROTOCOL_REVISION = "p5-operations-tools-r1"
+DEPLOYMENT_TOOL_PROTOCOL_REVISION = "deployment-tools-r1"
 
-AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator"]
+AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator", "deployment_planner"]
 AgentToolProtocolRevision = Literal[
     "named-r4", "named-review-r1", "named-verify-r1", "named-coordinator-r1", "p5-operations-tools-r1",
+    "deployment-tools-r1",
 ]
 
 
@@ -191,6 +194,12 @@ NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration
     NAMED_REVIEW_TOOL_PROTOCOL_REVISION: NAMED_REVIEW_TOOLS,
     NAMED_VERIFY_TOOL_PROTOCOL_REVISION: NAMED_VERIFY_TOOLS,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION: NAMED_COORDINATOR_TOOLS,
+    DEPLOYMENT_TOOL_PROTOCOL_REVISION: (
+        NamedToolDeclaration("deployment.read_source", "deployment_read_source", DeploymentReadSource,
+                             role="deployment_planner", read_only=True, description=DeploymentReadSource.__doc__),
+        NamedToolDeclaration("deployment.check_spec", "deployment_check_spec", DeploymentCheckSpec,
+                             role="deployment_planner", read_only=True, description=DeploymentCheckSpec.__doc__),
+    ),
     OPERATOR_TOOL_PROTOCOL_REVISION: (
         NamedToolDeclaration("incident.read", "incident_read", InvestigationRead, role="operator", read_only=True,
                              description="查看当前故障、预设诊断和最新探测结果。"),

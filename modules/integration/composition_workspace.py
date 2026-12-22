@@ -10,7 +10,6 @@ from modules.workspaces.operations import WorkspaceError
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import FileObservation, observe
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, content_digest
 from packages.contracts.p1.workspace_requests import (
     MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
@@ -45,7 +44,8 @@ def apply_files(
     existing = {item.path: item for item in current.manifest.files}
     target = {item.path: item for item in combined.files}
     changed = {path for path in existing.keys() | target.keys() if existing.get(path) != target.get(path)}
-    if changed.difference(REFERENCE_BUILD_MUTABLE_PATHS):
+    writable = {path for item in plan.sources for path in item.writable_paths}
+    if changed.difference(writable):
         raise WorkspaceFileError("workspace_path_not_assigned")
 
     # 复用集成工作区时，上次改过、本次已撤销的文件要从共同起点取回原文。

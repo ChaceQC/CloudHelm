@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r24";
+pub const API_SCHEMA: &str = "p1-hub-api-r25";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -155,7 +155,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
             "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
             | "role-bindings" | "source-imports" | "targets" | "releases" | "environments"
-            | "deployment-plans" | "verification-environments" | "emergency-maintenance" | "incidents"),
+            | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance" | "incidents"),
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
@@ -167,7 +167,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
-            | "incidents"),
+            | "incidents" | "deployment-analyses"),
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _, "probes" | "notification-policy"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
@@ -184,10 +184,11 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "tasks" | "reference-tasks" | "automation-settings" | "releases" | "environments"
+            "tasks" | "reference-tasks" | "project-tasks" | "deployment-analyses" | "automation-settings" | "releases" | "environments"
             | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports"
             | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
+        ("POST", ["", "api", "projects", _, "deployment-analyses", _, "adoptions"]) => true,
         ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"]) => true,
         ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
             | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
@@ -242,6 +243,20 @@ mod tests {
         assert!(!route_allowed("GET", route));
         assert!(!route_allowed("POST", &format!("{route}/apply")));
         assert!(!is_readonly_post("POST", "/api/projects/p1/source-imports"));
+    }
+
+    #[test]
+    fn deployment_analysis_commands_and_queries() {
+        let analyses = "/api/projects/p1/deployment-analyses";
+        let detail = "/api/projects/p1/deployment-analyses/a1";
+        let adopt = "/api/projects/p1/deployment-analyses/a1/adoptions";
+        assert!(route_allowed("GET", analyses) && route_allowed("GET", detail));
+        for route in [analyses, adopt, "/api/projects/p1/project-tasks"] {
+            assert!(route_allowed("POST", route) && !is_readonly_post("POST", route));
+        }
+        assert!(!route_allowed("POST", detail));
+        assert!(!route_allowed("GET", adopt));
+        assert!(!route_allowed("POST", "/api/projects/p1/deployment-analyses/a1/approve"));
     }
 
     #[test]

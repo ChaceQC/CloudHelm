@@ -30,6 +30,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
+    DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
@@ -79,11 +80,12 @@ class AgentRuntimeApplication:
                  workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
                  development_application=None, environment_log_reader=None,
                  build_definition_loader=None, build_result_reader=None, workspace_check_runner=None,
-                 workspace_sandbox_runner=None, candidate_reader=None,
+                 workspace_sandbox_runner=None, candidate_reader=None, deployment_loader=None,
                  engineering_registration=None, preview_installation=None):
         self.engine, self.client = engine, client
         self.control_engine = control_engine or engine
         self.source_loader = source_loader
+        self.deployment_loader = deployment_loader
         self.handoff_loader = handoff_loader
         self.workspace_reader = workspace_reader
         self.workspace_editor, self.stage_workspace_content = workspace_editor, stage_workspace_content
@@ -112,6 +114,10 @@ class AgentRuntimeApplication:
             raise TaskBoundaryError("agent_model_output_limit_exceeded")
 
     def _require_named_tools(self, protocol):
+        if protocol == DEPLOYMENT_TOOL_PROTOCOL_REVISION:
+            if self.deployment_loader is None:
+                raise TaskBoundaryError("deployment_materials_unavailable")
+            return
         if protocol in {NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION}:
             return
         if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
@@ -225,8 +231,11 @@ class AgentRuntimeApplication:
                 recovered = load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returned_ids)
                 if recovered is not None:
                     deferred_results = recovered
+        materials = None
+        if request.policy.role == "deployment_planner":
+            materials = self.deployment_loader(spec.source, request.context.baseline_commit, spec.app_directory)
         context, prompt, instructions = assemble_context(
-            spec, self.source_loader, self.handoff_loader, self.candidate_reader)
+            spec, self.source_loader, self.handoff_loader, self.candidate_reader, materials=materials)
         work_item = {key: context[key] for key in (
             "work_item", "work_item_goal", "assignment", "writable_paths", "dependency_candidates")}
         if spec.contacts is not None:
@@ -364,6 +373,13 @@ class AgentRuntimeApplication:
                         return safe_context_value(read_investigation_tool(uow.connection, task, route, arguments, now))
 
                 routes[name] = investigate
+        if materials is not None:
+            routes = {}
+            for name in request.context.tool_names:
+                async def analyze(arguments, tool_call_id, route=name):
+                    return materials.query(route, arguments)
+
+                routes[name] = analyze
         developer = request.policy.role == "developer"
         verifier = request.context.verification is not None
         reviewer = request.context.review is not None
@@ -433,7 +449,7 @@ class AgentRuntimeApplication:
                 stop_reason=combined_stop_reason,
                 cancel_event=cancel_event,
                 deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
-                on_stream_event=stream_writer.emit)
+                on_stream_event=stream_writer.emit if materials is None else None)
         except RuntimeFailure as error:
             failure = error.code
             output = TurnOutput(error.messages, None, stop_reason=error.code)
@@ -458,7 +474,17 @@ class AgentRuntimeApplication:
                 )
         if len(raw) > HISTORY_HARD_LIMIT_BYTES:
             return self._finish(run_id, None, "agent_history_limit")
-        if request.policy.role == "operator":
+        checked = None
+        if materials is not None:
+            handoff = None
+            if output.deployment is not None and not failure:
+                verified = materials.verify(output.deployment)
+                checked = (verified, materials.evidence())
+                handoff = {"reason": "deployment_analysis_ready", "summary": verified.summary,
+                           "next_action": "核对文件依据和建议差异，选择交给开发的文件。"}
+            else:
+                failure = failure or output.stop_reason or "deployment_output_missing"
+        elif request.policy.role == "operator":
             handoff = None
             diagnosis = output.investigation
             if diagnosis is not None:
@@ -483,9 +509,10 @@ class AgentRuntimeApplication:
         deferred = output.deferred
         pending = tuple((call.tool_call_id, deferred.metadata[call.tool_call_id]["operation_id"])
                         for call in deferred.calls) if deferred else ()
-        return self._finish(run_id, raw, failure, pending, handoff, epoch_id=effective_epoch)
+        return self._finish(run_id, raw, failure, pending, handoff, epoch_id=effective_epoch, checked=checked)
 
-    def _finish(self, run_id, history, failure, pending=(), handoff=None, *, epoch_id=None, preparation_uow=None):
+    def _finish(self, run_id, history, failure, pending=(), handoff=None, *, epoch_id=None, preparation_uow=None,
+                checked=None):
         # Initial preparation, its DBOS command and the waiting Run must commit together.
         with (nullcontext(preparation_uow) if preparation_uow is not None else UnitOfWork(self.engine)) as uow:
             stored = uow.connection.execute(select(agent_runs).where(
@@ -506,6 +533,7 @@ class AgentRuntimeApplication:
                 return run["result_json"]
             run_cancelled = (
                 run.get("cancel_requested_at") is not None
+                or (request.policy.role == "deployment_planner" and task["cancel_requested_at"] is not None)
                 or failure == "agent_run_cancelled"
                 or (handoff is not None and handoff.get("reason") == "agent_run_cancelled")
             )
@@ -535,7 +563,7 @@ class AgentRuntimeApplication:
                 .order_by(agent_model_requests.c.request_sequence.desc()).limit(12)))
             reference = EngineeringRef(kind="history", object_id=session["session_id"], revision=str(session["version"] + 1),
                 digest=key, digest_algorithm="sha256")
-            if request.policy.role == "operator" and (not current or failure):
+            if request.policy.role in {"operator", "deployment_planner"} and (not current or failure):
                 handoff = None
             if run_cancelled:
                 cancel_note = run.get("cancel_reason") or "Cancelled by authorized operator."
@@ -549,7 +577,7 @@ class AgentRuntimeApplication:
                 }
             elif not current and handoff is not None:
                 handoff = {**handoff, "reason": "agent_result_requires_review"}
-            if current and handoff is not None and request.policy.role not in {"coordinator", "operator"}:
+            if current and handoff is not None and request.policy.role not in {"coordinator", "operator", "deployment_planner"}:
                 try:
                     with uow.connection.begin_nested():
                         resolve_candidate_handoff_in_uow(uow, run, request, handoff)
@@ -560,7 +588,12 @@ class AgentRuntimeApplication:
                                **({"report_id": None} if request.context.verification else
                                   {"review": None} if request.context.review else {"candidate_operation_id": None})}
             delivery_refs = ()
-            if current and handoff is not None and handoff["reason"] in {
+            if current and checked is not None:
+                from modules.collaboration.records import contract_digest
+
+                delivery_refs = (EngineeringRef(kind="delivery", object_id=run_id, revision="deployment-analysis-r1",
+                    authority="agent-runtime", digest=contract_digest(checked[0]), digest_algorithm="sha256"),)
+            elif current and handoff is not None and handoff["reason"] in {
                     "agent_candidate_ready", "agent_verification_report_ready", "agent_review_feedback_ready"}:
                 from .operations import _digest
 
@@ -572,7 +605,7 @@ class AgentRuntimeApplication:
             paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
-                "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready",
+                "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready", "deployment_analysis_ready",
                 "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded"}
             state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
@@ -613,6 +646,10 @@ class AgentRuntimeApplication:
             if handoff is not None:
                 result["handoff"] = handoff
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
+            if current and checked is not None:
+                from modules.collaboration.analysis_completion import complete_analysis
+
+                complete_analysis(uow, actor, task, request, *checked)
             append_event(uow.connection, command_id=stored["source_command_id"], project_id=task["project_id"],
                 aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=run["request_count"] + 2,
                 event_id="agent-run-finished-" + run_id, event_type="agent_run.finished",

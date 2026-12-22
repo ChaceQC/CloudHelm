@@ -105,9 +105,10 @@ def _guard(context, request, workspace):
         from modules.integration.composition import require_composition_workspace
 
         grant = context.actor.command_id if context.actor.authentication_source == "recorded_command" else None
-        require_composition_workspace(context.uow.connection, context.task, binding, grant)
+        require_composition_workspace(context.uow.connection, context.task, binding, grant,
+                                      path=request.path if request.kind == "mutate" else None)
     elif request.kind == "mutate":
-        require_assigned_path(item["run_requirements_json"], request.path)
+        require_assigned_path(registration.writable_paths, item["run_requirements_json"], request.path)
     if item["state"] not in {"ready", "running", "submitted"}:
         raise WorkspaceError("workspace_work_item_closed")
     if max(item["revision"], binding.workspace_revision, binding.write_generation) == MAX_REVISION:
@@ -218,6 +219,8 @@ def _accept_workspace_command(
             result, status = (_create(context, request, target) if workspace is None else
                               _accept(context, request, workspace, target, runtime_scope_for, enqueue_operation is not None))
     except TaskBoundaryError as error:
+        if error.status_code == 403:
+            raise
         context.task = read_task(uow.connection, task_id, for_update=True)
         result = _result(context, request, "rejected", error.code, workspace_id=workspace_id)
         status = 422 if error.status_code == 422 else 409

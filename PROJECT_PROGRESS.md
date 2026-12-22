@@ -7,7 +7,38 @@
 - **设计评审**　按[第二批决定](docs/decisions/2026-12-22-deployment-planning.md)区分分析和开发的完成条件。总体设计升至 v4.9，各专题与索引对齐 v4.9.0，同步了仓库入口和 CI 文件清单。
 - **验证**　改动前在 WSL Ubuntu 24.04 执行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，三份 OpenAPI 均匹配，Hub r24 有 161 条路径、181 个操作。
 - **T06 初装**　新增 `deployment_analyses` 和 `deployment_adoptions`，同事务可先登记分析再写 Run。更新 `database/` 的初装 SQL、模型与权限，工作流版本升至 `cloudhelm-hub/0.12.0`。WSL Ubuntu 24.04 改动前运行 `uv run --locked --offline --no-sync python -B -m scripts.p1.check_database` 通过。改动后在临时 PostgreSQL 55451 上调用该脚本的维护和运行角色检查，核对新增表、外键、唯一约束、事务回滚与权限，94 张业务表通过，临时库已清理。
-- **进行中**　T06 接口及 T07～T11。阻塞与风险暂无。下一步核对专项任务与工作区授权。本步未测试模型或部署。
+
+### 第二批实现与验证
+
+- **T06～T08 已完成**　[项目分析](modules/projects/deployment_analysis.py)和[采纳](modules/projects/deployment_adoption.py)接入命令去重和事务。协作模块登记六项输入与独立分析证据，沿用任务完成命令生成只读报告。Worker 的 `deployment_planner` 使用 `deployment-tools-r1`，只能在选定提交中读取过滤后的材料、检查草稿。Hub 根据读取记录核对引用并生成文件差异。
+- **T09～T10 已完成**　Hub 和 Desktop 同步到 `p1-hub-api-r25`。源码选择器可以发起、查阅、取消分析，查看费用并选择采纳方式。[新建需求](apps/desktop/src/CreateTaskModal.tsx)区分内置便签、外部 Git 和手写声明。外部开发先接入观星手册 v1、v2 的独立验收输入。采纳时只传所选文件，开发任务另算预算。
+- **T11 已完成**　[项目文件范围](modules/collaboration/writable_paths.py)用于工作项能力、分工、编辑、新增文件、接管交还、候选组合和合并检查。队列详情列出相对目标分支改动的文件，并关联原工作项和候选。已修复新登记的提交可以建任务却无法打开工作区的问题。
+- **文档**　更新[执行方案](docs/implementation/ai-deployment-plan.md)、项目计划、[支持矩阵](docs/acceptance/support-matrix.md)、[工程入口](docs/development/p1-engineering.md#分析部署要求与采纳文件建议)、[桌面操作](docs/development/p1-desktop.md#查看-ai-建议并交给开发)、Hub、运行时、合并队列与[检查入口](docs/development/checks.md)。同步了 OpenAPI、Desktop 生成类型、Tauri 路由和 P6 脚本请求头。
+
+**WSL Ubuntu 24.04 · Python 3.12.13**
+
+在仓库根目录使用 `.venv/bin/python -B -m` 运行下列模块。分析联验使用临时 PostgreSQL、DBOS 入队、托管 Git 和离线模型响应，源码来自独立样例的 `dev`。原提交为 `f8a076f22593f7676637de491aa0f5770b27470f`，切换分支时使用 `e2eb3f6ea0d3e6dec8025ac852897fb09de80123`。
+
+| 检查 | 结果 |
+| --- | --- |
+| `scripts.p1.check_deployment_materials` | 通过。包含诱导读取凭据的文档、敏感内容过滤、跨目录读取、越权工具、草稿诊断、未读行引用和新增、修改文件的差异。 |
+| `scripts.p1.check_deployment_analysis` | 通过。一次完整分析有四笔离线模型请求，查到计算费用和独立完成报告。零预算回滚，撤销发起账户后没有第二次请求。排队时取消得到 `interrupted` 和 `cancelled`。验证同键重试、同键改内容、实际分支变化、只登记来源、重复采纳、六项输入及所选建议进入开发上下文。外部仓库误用便签入口被拒。 |
+| `scripts.p1.check_project_writable_paths` | 通过。用户接管时 Agent 续接被拒，交还的 Compose 保留原工作项归属。开发工具在新目录创建 Dockerfile，保护路径、跨项编辑和越权分工被拒。单人和多人合并候选都能核对来源。 |
+| `scripts.p4_sessions_workspace` | 便签回归通过。核对 4 个文件的组合结果、接管中断后的归属和用户继续修改。未执行便签发布。 |
+| `scripts.p1.check_public_contracts` | 初次发现 OpenAPI 漏了 `file_owners` 和 `changed_paths`。补齐后 Hub 165 条路径、186 个操作、397 个模型，Remote 15 条路径、Runner 13 条路径均一致。 |
+
+**Windows Desktop · 0.34.0**
+
+- `node apps/desktop/scripts/generate-agent-contract.mjs --check` 初次提示类型过期，补入角色和工具协议后通过。`npm.cmd --prefix apps/desktop run build` 通过，Vite 构建 145 个模块。使用 `--manifest-path apps/desktop/src-tauri/Cargo.toml` 运行 `cargo test --locked --offline` 的 `deployment_` 和 `extracts_registered_command_ids_strictly` 两个筛选，共 3 项通过。`cargo build --locked --offline --features custom-protocol` 通过。
+- **Edge 组件验证**　Edge 159.0.4402.72、Python 3.12.10、Playwright 1.59.0 离线重放组件输入。检查提交选择、预算格式、历史、费用、差异、采纳与取消请求。分析面板按回车及点击操作均未提交外层表单。
+- **原生窗口受托操作**　用 Playwright 驱动 Windows Tauri 的 Edge WebView2，通过系统文件选择器导入临时会话，连接 WSL 回环 Hub。使用真实 HTTP 和数据库，临时程序调用 Worker 分析与取消处理器，使用离线模型响应，没有启动常驻 Worker。首次联调发现原生层不能确认分析命令，且提交和同步会关闭弹窗。修正后用原键取回同一记录，再验证历史、静态检查、文件差异和费用。每次成功分析有两笔请求，各计算 0.0015 USD，账单待核对。
+- **原生结果**　3 次分析完成，1 次在排队时取消，取消项模型请求为零。分别采纳 `compose.yaml`、仅登记来源、采纳 `site/Dockerfile`，另从新建需求直接创建 1 个开发任务。清理前查到 3 份完成报告对应的任务、1 个取消任务和 3 个开发任务。初次取消时运行显示失败，修正后原生窗口复查旧记录显示“分析已取消”，新运行的中断状态另由 WSL 联验确认。已删除临时会话凭据并清理临时库、Git 仓库、测试程序与 WebView2 目录。
+
+**交付检查**　`git diff --cached --check` 通过。WSL 用 Python 检查 88 个改动文件的 UTF-8、57 个 Python 文件的语法和文档新增行中的 44 个本地路径。首次把目录链接误按文件判断，改为核对路径存在后通过。
+
+**进行中与阻塞**　第二批无进行中项，无开发阻塞。未执行真实模型效果与账单核对、外部项目正式构建验收、目标分支写入、生产部署或独立人工验收。按[第二批决定](docs/decisions/2026-12-22-deployment-planning.md)保留旧实例和目标机，未修改线上服务。
+
+**下一步**　第三批从 T12 开始，评审按服务键核对制品和无数据库项目的规则。T18 前不登记静态站点可发布，实机首装、升级与真实模型诊断留给 T24。
 
 ## 2026-12-22 跨项目交付第一批
 

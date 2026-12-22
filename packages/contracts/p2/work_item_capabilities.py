@@ -29,7 +29,7 @@ class WorkItemCapabilities(Contract):
     managed_source: WorkItemCapability
     build: WorkItemCapability
     build_candidate_mutable_paths: tuple[str, ...] = Field(
-        default=(), description="Existing source files whose contents may change; candidate admission still requires preflight.",
+        default=(), description="当前工作项可新增、修改或删除的仓库相对文件。构建前另行检查候选内容。",
     )
     project_descriptor_kind: Identifier | None = None
     declared_test_suites: tuple[Identifier, ...] = Field(default=(), max_length=16)

@@ -31,7 +31,10 @@
 | 导入示例便签项目、查询来源 | `POST /api/projects/{project_id}/source-imports`；`GET /api/projects/{project_id}/source-imports/{operation_id}` |
 | 导入免认证 HTTPS Git 仓库 | `POST /api/projects/{project_id}/git-source-imports` |
 | 检查部署要求 | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements` |
-| 绑定源码与独立资产创建 Task | `POST /api/projects/{project_id}/reference-tasks` |
+| 发起分析、查询分析列表及可选源码 | `POST /api/projects/{project_id}/deployment-analyses`、`GET /api/projects/{project_id}/deployment-analyses` |
+| 查看建议、采纳或取消 | `GET /api/projects/{project_id}/deployment-analyses/{analysis_id}`、在该路径下 `POST /adoptions`、`POST /api/tasks/{task_id}/cancel` |
+| 为外部 Git 创建开发任务 | `POST /api/projects/{project_id}/project-tasks` |
+| 为内置便签创建开发任务 | `POST /api/projects/{project_id}/reference-tasks` |
 | 创建、查看独立工作区 | `POST /api/tasks/{task_id}/workspaces`；`GET /api/workspaces/{workspace_id}` |
 | 检出工作区、改文件、提交候选 | `POST /api/workspaces/{workspace_id}/materialize`、`/files`、`/candidates` |
 | 查工作区操作与候选内容 | `GET /api/workspaces/{workspace_id}/operations/{operation_id}`、`/candidates/{candidate_id}` |
@@ -61,6 +64,22 @@
 | `compose_draft` | 用不含凭据的 YAML 文本试查。可用 `compose_path` 指定草稿位置，否则按项目描述或根目录的 `compose.yaml` 解析。不会写回文件，响应也不包含草稿正文。 |
 
 HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部署文件、服务和问题列表。按 `issues[].source` 区分项目资料、Compose 语法与字段、Runner 构建和 Remote Agent 执行限制，再按 `path`、`field` 定位。项目描述上限为 32 KiB，仓库内的 Compose 文件和整条 HTTP 请求各限 64 KiB。无权查看项目返回 403，未登记的提交返回 404，导入未完成或无法核对提交返回 409，源码存储不可用返回 503。
+
+### 分析部署要求与采纳文件建议
+
+使用 [r25 的请求类型](../../packages/contracts/p2/deployment_analysis.py)。项目负责人需要 `project.manage`、`resource.read` 和 `operation.query`。发起分析另查 `task.command` 和登记输入所需的 `fact.archive`。写命令带 `Idempotency-Key`，重试时保持请求内容和键不变。
+
+1. 调用分析列表，选用 `sources` 中完整的 `source_ref`。列表按登记时间倒序返回最近 128 个源码引用和 50 条分析。这里的源码来自项目托管仓库，远端 Git 分支移动不会自动更新本机登记。
+2. 发起分析时填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name`。Hub 在同一事务内登记输入、专项任务、分析、运行并入队。收到 202 后按 `analysis_id` 查询，`run.requests` 列出每次请求的预留、计算费用和账单金额。取消按详情中的 `task_id`、`version`、`control_revision` 提交，随后查询任务状态。
+3. 只有 `task_state=completed` 且已有 `handoff` 的分析可以采纳。填写原 `expected_source_ref`，选择 `record_source` 只记录来源。选择 `create_work_item` 则把建议中的文件路径放入 `selected_paths`，并在 `development` 中填写下述开发输入。两种决定都要核对当前托管分支的提交，每份分析只能采纳一次。提交变化返回 `deployment_source_changed`，请用当前提交重新分析。
+
+### 为外部项目登记开发输入
+
+直接新建与采纳变更都需要工作区写入权限。填写标题、目标、预算、协作方式、独立验收包 `acceptance`、资源策略 `resource_policy=project-development` 和人工测试要求 `human_test`（`required` 或 `disabled`）。直接新建还需填写 `expected_project_revision`、完整 `source_ref` 和 1～64 条 `writable_paths`。采纳时由已勾选的建议决定可写文件。路径相对仓库根目录，按文件逐个授权，包括准备新增的文件。
+
+Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1` 和 `handbook-v2`，检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。外部项目目前可开发和组合候选，正式构建与验收待第三批接入。误用便签入口返回 `project_task_inputs_required`。
+
+工作项只能进一步缩小开发范围。项目描述禁止修改的路径、敏感文件和独立验收目录不可写。组合结果的 `file_owners` 记录每个改动文件来自哪个工作项，合并尝试的 `changed_paths` 列出相对目标分支的实际改动，包含删除的文件。范围外的改动会使合并停止。
 
 ### 4.1 离线依赖种子准备
 

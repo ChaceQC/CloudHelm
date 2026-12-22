@@ -9,16 +9,18 @@ from sqlalchemy.engine import Engine
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, task_resource
 from modules.collaboration.input_commands import advance_reviewed_handoff_input
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import refresh_work_dependencies
+from modules.collaboration.writable_paths import read_writable_paths
 from modules.identity.actors import Actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_gates import read_handoff
-from modules.workspaces.operations import WorkspaceError
+from modules.workspaces.operations import WorkspaceError, require_assigned_path
 from modules.workspaces.queries import lock_workspace_read
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -115,6 +117,13 @@ def confirm_handoff_input(
         if record.human_user_id != actor.principal.subject_id:
             raise WorkspaceError("workspace_handoff_owner_required", status_code=403)
         snapshot_digest = _verify_current_return(connection, task, workspace, record, request.returned_snapshot)
+        if record.changes:
+            paths = read_writable_paths(connection, task["project_id"], read_declaration(connection, task))
+            requirements = connection.execute(select(work_items.c.run_requirements_json).where(
+                work_items.c.work_item_id == workspace["work_item_id"],
+            )).scalar_one()
+            for change in record.changes:
+                require_assigned_path(paths, requirements, change.path)
         context = TaskCommandContext(uow, actor, task, authorization, command)
         advance_reviewed_handoff_input(context)
         _continue_submissions(connection, context.task)

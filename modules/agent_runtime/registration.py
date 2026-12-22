@@ -17,6 +17,7 @@ from modules.collaboration.work_item_run import build_work_item_run_spec, read_w
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.operations.investigation_tables import incident_investigations
+from modules.projects.deployment_tables import deployment_analyses
 from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
@@ -45,6 +46,10 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
     if starting:
+        analysis = connection.scalar(select(deployment_analyses.c.work_item_id).where(
+            deployment_analyses.c.task_id == task_id))
+        if (role == "deployment_planner") != (analysis is not None) or (analysis and analysis != work_item_id):
+            raise TaskBoundaryError("deployment_analysis_role_mismatch", status_code=403)
         investigation_id = connection.scalar(select(incident_investigations.c.incident_id).where(
             incident_investigations.c.task_id == task_id))
         if (role == "operator") != (investigation_id is not None):
@@ -128,7 +133,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         authorize_current(uow, actor, task_resource(task), "operation.query")
     if request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
-    if policy.role not in {"coordinator", "operator"}:
+    if policy.role not in {"coordinator", "operator", "deployment_planner"}:
         require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                       preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, inputs.declaration.budget, policy,

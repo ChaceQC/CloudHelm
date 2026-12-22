@@ -183,8 +183,10 @@ export default function App() {
   }, [page, taskId, taskDiffIntent]);
 
   useEffect(() => {
-    if (!hub.writable) { setCreating(false); setDeliveryModal(null); setPlanModal(null); }
-  }, [hub.writable]);
+    // 在新建需求中导入源码、分析或采纳后，Hub 会短暂进入 syncing 并刷新项目。
+    if (hub.connection !== "live" && hub.connection !== "syncing") setCreating(false);
+    if (!hub.writable) { setDeliveryModal(null); setPlanModal(null); }
+  }, [hub.connection, hub.writable]);
 
   useEffect(() => {
     if (hub.receipt && hub.receipt.idempotency_key !== lastReceiptKey.current) {

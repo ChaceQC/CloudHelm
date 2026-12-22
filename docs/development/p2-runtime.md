@@ -2,12 +2,20 @@
 
 对应源码在 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，开发环境按 [Hub 说明](p1-hub.md) 从空库初始化。
 
-运行时支持开发、只读审查、独立验证和返工交接。隔离协作任务还可以让协调 Agent 建议分工。开发、审查、验证和协调分别使用 `named-r4`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。
+开发、审查、验证和协调分别使用 `named-r4`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。运维调查使用 `p5-operations-tools-r1`，只读部署分析使用 `deployment-tools-r1`。
 
 - 早期单 Agent 端到端记录（便签项目）：[A11 记录](../acceptance/p2/p2-1-a11.md)
 - 早期单 Agent 费用与耗时数据（非 P3.4 正式对照）：[P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)
 - 验证、审查与返工：[正式验收](p2-verification.md)、[代码审查](p2-review.md)、[反馈返工](p2-rework.md)
 - 工作区接管与交还：[写入权说明](p2-handoffs.md)（人工接管期间暂停本工作项，交还后新 Run 会拿到人工修改差异，旧 Run 不能再写）
+
+## 只读部署分析
+
+从[项目源码入口](p1-engineering.md#分析部署要求与采纳文件建议)启动 `deployment_planner`。Hub 绑定本次分析的六项输入，只排入一个分析 Run。每次模型请求和工具调用都检查当前授权、任务取消和输入版本，请求另按模型定价检查并预留预算。已停止的分析保留请求与费用记录。
+
+- `deployment_read_source` 从本次提交和目录中读取过滤后的文档、清单与部署文件。默认读取 120 行，一次最多 160 行、8 KiB。模型不能指定其他提交、凭据路径或工作区。
+- `deployment_check_spec` 检查 Compose 和项目描述草稿，返回问题位置和原因。工具不执行仓库脚本，也不连接目标机。
+- Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用是否落在本轮读过的行内，补充缺失文件、原文件摘要和差异。只有通过独立检查的建议才有完成报告。采纳后，新开发任务只收到所选文件中的本工作项部分，仍按工作区权限写入。
 
 ## 启动与上下文
 

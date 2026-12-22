@@ -68,6 +68,8 @@ def read_verification_asset_records(connection, project_id, candidate):
 
 def verification_assets(repository, acceptance_ref):
     name = acceptance_ref.object_id
+    if name.startswith(("handbook-", "deployment-analysis-")):
+        raise TaskBoundaryError("project_verification_runner_unavailable")
     if name.startswith("p3-") and name.endswith("-acceptance"):
         profile = name.removeprefix("p3-").removesuffix("-acceptance").removeprefix("search-")
         return load_revision_assets(profile, repository)

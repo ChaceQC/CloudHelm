@@ -36,6 +36,7 @@ class CompletionInputs:
     current: bool
     verification: VerificationView | None = None
     merge: MergeQueueEntry | None = None
+    analysis: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,21 @@ def read_completion_inputs(
     from modules.integration.validity import selected_verification
     from modules.collaboration.records import reference_key
 
+    if task["is_internal"] and declaration.acceptance_assets_ref.object_id == "deployment-analysis-checks":
+        from modules.projects.deployment_tables import deployment_analyses
+
+        output = reader.connection.scalar(select(deployment_analyses.c.output_ref_json).where(
+            deployment_analyses.c.task_id == task["task_id"]))
+        inputs = reader.read(row["input_set_key"] if row else None, "input_set")
+        source = reader.read(row["source_key"] if row else None, "source")
+        candidate = reader.read(EngineeringRef.model_validate(output), "candidate") if output else None
+        current = bool(inputs and source and candidate and source.reference == declaration.source_ref
+            and candidate.metadata.input_set_ref == inputs.reference and candidate.metadata.source_ref == source.reference
+            and all(record and record.reference in inputs.metadata.input_set.references
+                    for record in (requirement, acceptance, policy, resources, source)))
+        if not current:
+            reader.block("input_not_current")
+        return CompletionInputs(row, inputs, source, candidate, requirement, acceptance, policy, current, analysis=True)
     selected = selected_verification(reader.connection, task)
     if selected is not None:
         from modules.integration.merge_validity import require_merged_report
@@ -148,6 +164,10 @@ def read_acceptance_facts(
     from modules.collaboration.rework_records import unresolved_rework
     from modules.integration.merge_validity import current_merge_candidates
 
+    if inputs.analysis:
+        from modules.collaboration.analysis_completion import analysis_acceptance
+
+        return analysis_acceptance(reader, task, inputs)
     evidence, current = _applicable_evidence(reader, task, inputs)
     rework = [issue for issue in unresolved_rework(reader.connection, task) if issue["severity"] == "blocking"]
     for issue in rework:

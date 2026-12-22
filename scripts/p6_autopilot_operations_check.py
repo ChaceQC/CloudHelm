@@ -412,7 +412,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
 
         def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r24"}
+            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r25"}
             if key:
                 out["Idempotency-Key"] = key
             return out

@@ -17,6 +17,7 @@ type Props = {
 
 const activities = {
   developer: "正在开发", coordinator: "正在协调", reviewer: "正在审查", verifier: "正在验证", operator: "正在运维",
+  deployment_planner: "正在分析部署要求",
 };
 const workspaceActions = {
   handoff_pending: "查看接手进度", human_owned: "继续编辑", return_pending: "查看交还进度", agent_owned: "查看交还",

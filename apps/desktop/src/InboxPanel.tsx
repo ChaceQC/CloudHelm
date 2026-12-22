@@ -47,8 +47,8 @@ export function InboxPanel({
             {actionCount > 0
               ? `当前有 ${actionCount} 项需要你拍板${pipelines.length > 0 ? `，另有 ${pipelines.length} 个需求正在后台自动推进` : ""}。`
               : pipelines.length > 0
-                ? `有 ${pipelines.length} 个需求正在后台自动开发、验收和打包，完成后会自动出现在这里等你批准上线。`
-                : "提交需求后，开发、验收、合入与发布准备会自动在后台完成；需要你拍板的事项会汇总到这里。"}
+                ? `有 ${pipelines.length} 个需求正在处理。可在下方查看各项进度和需要你确认的事项。`
+                : "提交需求后，可在这里查看任务进度和需要你确认的事项。"}
             {inbox?.captured_at && (
               <span style={{ marginLeft: 8 }}>更新于 <TimeText value={inbox.captured_at} /></span>
             )}
@@ -107,8 +107,8 @@ export function InboxPanel({
               title="当前没有需要你处理的事项"
               description={
                 pipelines.length > 0
-                  ? "上方任务正在后台自动推进。完成后会自动准备好待批准部署计划并在这里提醒你。"
-                  : "点击「新建需求」输入标题和目标，后台会自动走完开发、验收、合入并备好待发布版本。"
+                  ? "需要补充信息、人工测试或批准部署时，这里会显示提醒。"
+                  : "点击「新建需求」选择项目源码、查看部署要求或启动开发。"
               }
               action={
                 <div className="ch-btn-group">

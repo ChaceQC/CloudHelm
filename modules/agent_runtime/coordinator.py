@@ -8,8 +8,8 @@ from modules.collaboration.messages import task_messages
 from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
+from modules.collaboration.writable_paths import read_writable_paths
 from modules.workspaces.tables import workspaces
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p2.runtime import ContextSourceRead
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 
@@ -22,10 +22,11 @@ COORDINATOR_INSTRUCTIONS = (
     "尚未分工且目标明确时用 plan_ready，提供完整的 plan。contract 要写清接口、输入输出和关键行为。"
     "如已有一人开工，第一项由原开发者继续，必须包含 written_paths 的全部文件。按剩余预算给尚未修改的文件增派同事。"
     "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_paths。"
-    "每项至少分到一个 buildable_paths 里的文件，同一文件只交给一人。平台另建 integration，不要分配该名称。"
+    "每项至少分到一个文件，路径必须逐字取自 work_plan.buildable_paths，其中可以包含待新增的文件。"
+    "同一文件只交给一人。平台另建 integration，不要分配该名称。"
     "只有确实需要对方先交代码才填 depends_on，不能循环依赖。可选的 budget_limit 合计不得超过任务预算。"
     "已有分工时用 rework_suggested，说明相关工作项、证据和下一步。没有返工依据时如实说明，不要重排分工。"
-    "只有产品含义不明确时才用 human_decision_required，列出需要用户选择的方案及影响。"
+    "产品含义不明确或可写文件不足以分工时用 human_decision_required，列出需要用户选择的方案及影响。"
     "后两种情况的 plan 均为空。"
 )
 
@@ -67,7 +68,7 @@ def read_work_plan(connection, task):
         "written_paths": written_paths(connection, solo) if solo else (),
         "contract": shared.contract if shared else None,
         "contract_revision": shared.contract_revision if shared else None,
-        "buildable_paths": REFERENCE_BUILD_MUTABLE_PATHS,
+        "buildable_paths": read_writable_paths(connection, task["project_id"], declaration),
         "work_items": progress, "current_submissions": submitted,
         "rework": [{key: issue[key] for key in (
             "issue_id", "work_item_id", "candidate_id", "state", "severity", "title", "path", "line", "previous_issue_ids",

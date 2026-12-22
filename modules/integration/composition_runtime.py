@@ -116,7 +116,8 @@ def _combine(engineering, plan):
         _execute_operation(engineering, op)
     with engineering.registry.admit(0) as storage, engineering._git_for_source(storage, source) as git:
         combined = combine_files(git, source, selections)
-    return apply_files(engineering, plan, source, combined, partial(_submit, engineering, plan))
+    candidate = apply_files(engineering, plan, source, combined, partial(_submit, engineering, plan))
+    return candidate, combined.owners
 
 
 def execute_composition(engineering, operation_id: str) -> dict:
@@ -127,9 +128,9 @@ def execute_composition(engineering, operation_id: str) -> dict:
         if result:
             return {"operation_id": operation_id, "state": result["state"], "code": result["code"]}
     try:
-        candidate = _combine(engineering, plan)
+        candidate, owners = _combine(engineering, plan)
         outcome = dict(state="ready", code="composition_ready", candidate_id=candidate.candidate_id,
-                       candidate_commit=candidate.candidate_commit)
+                       candidate_commit=candidate.candidate_commit, file_owners=owners)
     except CombineFilesError as error:
         outcome = dict(state="blocked", code=error.code, conflict_path=error.path, conflict_owners=error.owners)
     except (TaskBoundaryError, WorkspaceFileError, IdentityError) as error:

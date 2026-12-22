@@ -71,15 +71,6 @@ def project_rework_limit(connection, project_id: str) -> int:
     return int(limit) if limit is not None else 0
 
 
-def _path_matches_writable(path: str, writable_paths: Sequence[str]) -> bool:
-    normalized = path.lstrip("./")
-    for pattern in writable_paths:
-        target = pattern.lstrip("./").rstrip("/")
-        if target in {"", "."} or normalized == target or normalized.startswith(target + "/"):
-            return True
-    return False
-
-
 def composition_conflict_targets(composition: CompositionView) -> tuple[str, ...]:
     by_key = {src.key: src for src in composition.sources}
     owners = [by_key[key] for key in composition.conflict_owners if key in by_key]
@@ -88,7 +79,7 @@ def composition_conflict_targets(composition: CompositionView) -> tuple[str, ...
     if composition.conflict_path:
         out_of_bounds = [
             src for src in owners
-            if not _path_matches_writable(composition.conflict_path, src.writable_paths)
+            if composition.conflict_path not in src.writable_paths
         ]
         if out_of_bounds:
             owners = out_of_bounds
@@ -105,7 +96,7 @@ def merge_conflict_targets(
     if conflict_paths:
         matched = [
             src.work_item_id for src in composition.sources
-            if any(_path_matches_writable(path, src.writable_paths) for path in conflict_paths)
+            if any(path in src.writable_paths for path in conflict_paths)
         ]
         if matched:
             return tuple(dict.fromkeys(matched))
@@ -113,7 +104,7 @@ def merge_conflict_targets(
 
 
 def _owner_for_path(sources: Sequence[CompositionSource], path: str) -> tuple[str, ...]:
-    owners = [src.work_item_id for src in sources if _path_matches_writable(path, src.writable_paths)]
+    owners = [src.work_item_id for src in sources if path in src.writable_paths]
     return tuple(owners) if len(owners) == 1 else ()
 
 

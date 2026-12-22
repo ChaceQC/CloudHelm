@@ -10,6 +10,11 @@ from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
 from modules.projects.deployment_requirements import read_deployment_requirements
+from modules.projects.deployment_analysis import analyses, analysis_detail, start_analysis
+from modules.projects.deployment_adoption import adopt_analysis, create_project_task
+from packages.contracts.p2.deployment_analysis import (
+    AdoptDeployment, AnalysisDetail, AnalysisList, AnalysisStarted, AnalyzeDeployment, CreateProjectTask, DeploymentAdoption,
+)
 from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
 from modules.workspaces.handoff_editor import read_workspace_editor
 from modules.workspaces.queries import WorkspaceOperationView
@@ -98,6 +103,35 @@ def deployment_requirements(
     runtime = get_runtime(request)
     return read_deployment_requirements(runtime.pools.control, runtime.agents.engineering_registration,
                                         actor, project_id, operation_id, body)
+
+
+@router.post("/projects/{project_id}/deployment-analyses", response_model=AnalysisStarted, status_code=202)
+def analyze_deployment(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                       body: AnalyzeDeployment = Depends(strict_body(AnalyzeDeployment))):
+    return start_analysis(get_runtime(request).agents, actor, project_id, body, idempotency_key)
+
+
+@router.get("/projects/{project_id}/deployment-analyses", response_model=AnalysisList)
+def list_analyses(request: Request, project_id: Identifier, actor: ControlActor):
+    return analyses(get_runtime(request).pools.control, actor, project_id)
+
+
+@router.get("/projects/{project_id}/deployment-analyses/{analysis_id}", response_model=AnalysisDetail)
+def get_analysis(request: Request, project_id: Identifier, analysis_id: Identifier, actor: ControlActor):
+    return analysis_detail(get_runtime(request).pools.control, actor, project_id, analysis_id)
+
+
+@router.post("/projects/{project_id}/deployment-analyses/{analysis_id}/adoptions",
+             response_model=DeploymentAdoption, status_code=201)
+def adopt_deployment(request: Request, project_id: Identifier, analysis_id: Identifier, actor: NormalActor,
+                     idempotency_key: IdempotencyKey, body: AdoptDeployment = Depends(strict_body(AdoptDeployment))):
+    return adopt_analysis(get_runtime(request).agents, actor, project_id, analysis_id, body, idempotency_key)
+
+
+@router.post("/projects/{project_id}/project-tasks", response_model=ReferenceTaskResult, status_code=201)
+def project_task(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                 body: CreateProjectTask = Depends(strict_body(CreateProjectTask))):
+    return create_project_task(get_runtime(request).agents, actor, project_id, body, idempotency_key)
 
 
 @router.get("/projects/{project_id}/verification-environments", response_model=VerificationEnvironmentListView)

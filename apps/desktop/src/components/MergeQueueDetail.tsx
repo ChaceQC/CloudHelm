@@ -351,6 +351,18 @@ export function MergeQueueDetail({
                   { label: "最终集成提交 SHA", value: <IdChip value={attempt.snapshot?.candidate_commit} /> },
                 ]}
               />
+              <details className="ch-disclosure">
+                <summary>相对目标分支改动的文件 · {attempt.changed_paths.length}</summary>
+                <div className="ch-disclosure-body ch-field">
+                  {attempt.changed_paths.map(path => (
+                    <div className="ch-btn-group" key={path}>
+                      <code style={{ overflowWrap: "anywhere" }}>{path}</code>
+                      {composition ? <span className="ch-muted">{mergeItemName(composition.file_owners[path])}</span>
+                        : <IdChip label="工作项" value={entry.candidate.binding.work_item_id} />}
+                    </div>
+                  ))}
+                </div>
+              </details>
               <span className="ch-muted" style={{ fontSize: 12 }}>
                 正式构建、正式验收与人工审查必须绑定上述「最终集成候选」及其报告，原开发候选报告不能复用。
               </span>

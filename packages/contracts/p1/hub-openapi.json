@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.11.0"
+    "version": "0.12.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -9721,6 +9721,784 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeploymentRequirements"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/deployment-analyses": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Analyze Deployment",
+        "operationId": "analyze_deployment_api_projects__project_id__deployment_analyses_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyzeDeployment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "List Analyses",
+        "operationId": "list_analyses_api_projects__project_id__deployment_analyses_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/deployment-analyses/{analysis_id}": {
+      "get": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Get Analysis",
+        "operationId": "get_analysis_api_projects__project_id__deployment_analyses__analysis_id__get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Analysis Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/deployment-analyses/{analysis_id}/adoptions": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Adopt Deployment",
+        "operationId": "adopt_deployment_api_projects__project_id__deployment_analyses__analysis_id__adoptions_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Analysis Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptDeployment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentAdoption"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/project-tasks": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Project Task",
+        "operationId": "project_task_api_projects__project_id__project_tasks_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectTask"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceTaskResult"
                 }
               }
             }
@@ -29909,6 +30687,47 @@
         ],
         "title": "ActionsTarget"
       },
+      "AdoptDeployment": {
+        "properties": {
+          "expected_source_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "record_source",
+              "create_work_item"
+            ],
+            "title": "Decision"
+          },
+          "selected_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Selected Paths",
+            "default": []
+          },
+          "development": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectDevelopment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_source_ref",
+          "decision"
+        ],
+        "title": "AdoptDeployment"
+      },
       "AdvanceMergeRequest": {
         "properties": {
           "expected_version": {
@@ -30051,6 +30870,298 @@
           "cpu_period_us"
         ],
         "title": "AllocationIdentity"
+      },
+      "AnalysisDetail": {
+        "properties": {
+          "analysis_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Analysis Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "app_directory": {
+            "type": "string",
+            "title": "App Directory"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "run": {
+            "$ref": "#/components/schemas/TaskAgentRunDetail"
+          },
+          "task_state": {
+            "type": "string",
+            "title": "Task State"
+          },
+          "version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Version"
+          },
+          "control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Control Revision"
+          },
+          "input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Input Validity Revision"
+          },
+          "completion_report_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Report Id"
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerifiedDeploymentHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "adoption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentAdoption"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskBudget"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_id",
+          "task_id",
+          "run_id",
+          "source_ref",
+          "app_directory",
+          "reason",
+          "created_at",
+          "state",
+          "run",
+          "task_state",
+          "version",
+          "control_revision",
+          "input_validity_revision",
+          "completion_report_id",
+          "handoff",
+          "adoption",
+          "budget"
+        ],
+        "title": "AnalysisDetail"
+      },
+      "AnalysisList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisSummary"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/EngineeringRef"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "sources"
+        ],
+        "title": "AnalysisList"
+      },
+      "AnalysisStarted": {
+        "properties": {
+          "analysis_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Analysis Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_id",
+          "task_id",
+          "run_id"
+        ],
+        "title": "AnalysisStarted"
+      },
+      "AnalysisSummary": {
+        "properties": {
+          "analysis_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Analysis Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "app_directory": {
+            "type": "string",
+            "title": "App Directory"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_id",
+          "task_id",
+          "run_id",
+          "source_ref",
+          "app_directory",
+          "reason",
+          "created_at",
+          "state"
+        ],
+        "title": "AnalysisSummary"
+      },
+      "AnalyzeDeployment": {
+        "properties": {
+          "source_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "app_directory": {
+            "type": "string",
+            "title": "App Directory",
+            "default": "."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Reason"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskBudget"
+          },
+          "model_config_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Config Id"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ref",
+          "reason",
+          "budget"
+        ],
+        "title": "AnalyzeDeployment"
       },
       "ApiErrorResponse": {
         "properties": {
@@ -32931,6 +34042,15 @@
             ],
             "title": "Candidate Commit"
           },
+          "file_owners": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "type": "object",
+            "title": "File Owners",
+            "description": "组合候选相对共同起点实际改动的文件及对应的来源工作项 key，包含删除的文件。"
+          },
           "conflict_path": {
             "anyOf": [
               {
@@ -33205,6 +34325,87 @@
           "name"
         ],
         "title": "CreateProjectApiRequest"
+      },
+      "CreateProjectTask": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskBudget"
+          },
+          "acceptance": {
+            "type": "string",
+            "enum": [
+              "handbook-v1",
+              "handbook-v2"
+            ],
+            "title": "Acceptance"
+          },
+          "resource_policy": {
+            "type": "string",
+            "const": "project-development",
+            "title": "Resource Policy"
+          },
+          "human_test": {
+            "type": "string",
+            "enum": [
+              "required",
+              "disabled"
+            ],
+            "title": "Human Test"
+          },
+          "collaboration_mode": {
+            "type": "string",
+            "enum": [
+              "single",
+              "multi"
+            ],
+            "title": "Collaboration Mode",
+            "default": "single"
+          },
+          "expected_project_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Project Revision"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "writable_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Writable Paths"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "goal",
+          "budget",
+          "acceptance",
+          "resource_policy",
+          "human_test",
+          "expected_project_revision",
+          "source_ref",
+          "writable_paths"
+        ],
+        "title": "CreateProjectTask"
       },
       "CreateReferenceTaskRequest": {
         "properties": {
@@ -34057,6 +35258,74 @@
         ],
         "title": "DeployedAppResponse"
       },
+      "DeploymentAdoption": {
+        "properties": {
+          "adoption_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Adoption Id"
+          },
+          "analysis_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Analysis Id"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "record_source",
+              "create_work_item"
+            ],
+            "title": "Decision"
+          },
+          "selected_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Paths"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Item Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adoption_id",
+          "analysis_id",
+          "decision",
+          "selected_paths",
+          "task_id",
+          "work_item_id"
+        ],
+        "title": "DeploymentAdoption"
+      },
       "DeploymentApproval": {
         "properties": {
           "approval_id": {
@@ -34335,6 +35604,59 @@
         ],
         "title": "DeploymentCloseout"
       },
+      "DeploymentEvidence": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Start Line"
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "End Line"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "start_line",
+          "end_line"
+        ],
+        "title": "DeploymentEvidence",
+        "description": "引用本轮读过的文件片段，包含首尾两行。"
+      },
+      "DeploymentFinding": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Description"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentEvidence"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "description",
+          "evidence"
+        ],
+        "title": "DeploymentFinding"
+      },
       "DeploymentIssue": {
         "properties": {
           "source": {
@@ -34390,6 +35712,29 @@
         "additionalProperties": false,
         "type": "object",
         "title": "DeploymentListView"
+      },
+      "DeploymentOption": {
+        "properties": {
+          "choice": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Choice"
+          },
+          "impact": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Impact"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "choice",
+          "impact"
+        ],
+        "title": "DeploymentOption"
       },
       "DeploymentPlan": {
         "properties": {
@@ -34641,6 +35986,31 @@
         ],
         "title": "DeploymentPreflight"
       },
+      "DeploymentQuestion": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Question"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentOption"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Options"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "options"
+        ],
+        "title": "DeploymentQuestion"
+      },
       "DeploymentReadiness": {
         "properties": {
           "plan_id": {
@@ -34683,6 +36053,47 @@
           "checks"
         ],
         "title": "DeploymentReadiness"
+      },
+      "DeploymentRequiredInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$",
+            "title": "Name"
+          },
+          "purpose": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Purpose"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Provider"
+          },
+          "sensitive": {
+            "type": "boolean",
+            "title": "Sensitive"
+          },
+          "impact": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Impact"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "purpose",
+          "provider",
+          "sensitive",
+          "impact"
+        ],
+        "title": "DeploymentRequiredInput"
       },
       "DeploymentRequirements": {
         "properties": {
@@ -39792,6 +41203,15 @@
               }
             ]
           },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Paths",
+            "description": "通过路径检查的合并提交相对目标分支 base_commit 实际改动的文件，包含删除的文件。",
+            "default": []
+          },
           "conflict_paths": {
             "items": {
               "type": "string"
@@ -44118,6 +45538,66 @@
         ],
         "title": "ProjectCommandResult"
       },
+      "ProjectDevelopment": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskBudget"
+          },
+          "acceptance": {
+            "type": "string",
+            "enum": [
+              "handbook-v1",
+              "handbook-v2"
+            ],
+            "title": "Acceptance"
+          },
+          "resource_policy": {
+            "type": "string",
+            "const": "project-development",
+            "title": "Resource Policy"
+          },
+          "human_test": {
+            "type": "string",
+            "enum": [
+              "required",
+              "disabled"
+            ],
+            "title": "Human Test"
+          },
+          "collaboration_mode": {
+            "type": "string",
+            "enum": [
+              "single",
+              "multi"
+            ],
+            "title": "Collaboration Mode",
+            "default": "single"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "goal",
+          "budget",
+          "acceptance",
+          "resource_policy",
+          "human_test"
+        ],
+        "title": "ProjectDevelopment"
+      },
       "ProjectInbox": {
         "properties": {
           "schema_revision": {
@@ -47831,6 +49311,15 @@
       },
       "SourceImportView": {
         "properties": {
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "git_url"
+            ],
+            "title": "Source Kind",
+            "default": "reference"
+          },
           "operation_id": {
             "type": "string",
             "maxLength": 160,
@@ -50113,11 +51602,12 @@
           "role": {
             "type": "string",
             "enum": [
-              "coordinator",
               "developer",
               "verifier",
               "reviewer",
-              "operator"
+              "coordinator",
+              "operator",
+              "deployment_planner"
             ],
             "title": "Role"
           },
@@ -50426,7 +51916,8 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r1",
-              "p5-operations-tools-r1"
+              "p5-operations-tools-r1",
+              "deployment-tools-r1"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -50679,7 +52170,8 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r1",
-              "p5-operations-tools-r1"
+              "p5-operations-tools-r1",
+              "deployment-tools-r1"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -52769,6 +54261,133 @@
         ],
         "title": "VerificationView"
       },
+      "VerifiedDeploymentChange": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "\\S",
+            "title": "Reason"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 65536,
+            "pattern": "\\S",
+            "title": "Content"
+          },
+          "base_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Digest"
+          },
+          "diff": {
+            "type": "string",
+            "title": "Diff"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "reason",
+          "content",
+          "base_digest",
+          "diff"
+        ],
+        "title": "VerifiedDeploymentChange"
+      },
+      "VerifiedDeploymentHandoff": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "\\S",
+            "title": "Summary"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentFinding"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Findings"
+          },
+          "proposed_changes": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedDeploymentChange"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Proposed Changes"
+          },
+          "required_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentRequiredInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Required Inputs"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentQuestion"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Questions"
+          },
+          "unsupported": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentFinding"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Unsupported"
+          },
+          "checks_to_repeat": {
+            "items": {
+              "type": "string",
+              "maxLength": 1024,
+              "pattern": "\\S"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Checks To Repeat"
+          },
+          "missing_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "findings",
+          "proposed_changes",
+          "required_inputs",
+          "questions",
+          "unsupported",
+          "checks_to_repeat",
+          "missing_files"
+        ],
+        "title": "VerifiedDeploymentHandoff",
+        "description": "缺失文件以分析时的原提交为准，建议内容尚未写入。"
+      },
       "WorkItemCapabilities": {
         "properties": {
           "task_id": {
@@ -52815,7 +54434,7 @@
             },
             "type": "array",
             "title": "Build Candidate Mutable Paths",
-            "description": "Existing source files whose contents may change; candidate admission still requires preflight.",
+            "description": "当前工作项可新增、修改或删除的仓库相对文件。构建前另行检查候选内容。",
             "default": []
           },
           "project_descriptor_kind": {
@@ -54862,5 +56481,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r24"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r25"
 }

@@ -1,6 +1,6 @@
 # CloudHelm 部署 Agent 与跨项目交付设计及执行方案
 
-> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的现状。第一批按[设计决定](../decisions/2026-12-22-deployment-import.md)实施，实际结果见[项目进度](../../PROJECT_PROGRESS.md)。其余批次仍为拟议方案。现行设计见[设计索引](../design/README.md)。
+> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的现状。[第一批](../decisions/2026-12-22-deployment-import.md)与[第二批](../decisions/2026-12-22-deployment-planning.md)已完成，范围和验证结果见[项目进度](../../PROJECT_PROGRESS.md)。第三批起仍为拟议方案。现行设计见[设计索引](../design/README.md)。
 
 **交付目标**　用户导入自己的 Git 仓库，能看到项目需要哪些服务、平台识别的依据、缺少的输入和无法支持的要求。对支持的项目，用户确认必要选择后，系统在隔离环境构建、试跑和验收，生成可核对的部署计划。审批后，目标机使用同一批制品上线，用户能看到每个服务实际运行的版本和业务检查结果。
 
@@ -63,7 +63,7 @@
 
 ### 4.1 什么时候调用模型
 
-建议新增角色 `deployment_planner`，使用 Hub Worker 的 [PydanticAI 运行入口](../../modules/agent_runtime/sdk.py)、[请求与预算检查](../../modules/agent_runtime/admission.py)和 [Tool Gateway](../../modules/tool_gateway/gateway.py)。沿用 `Task → AgentSession → AgentRun`，不增加常驻服务。每次运行只处理一个项目、一版输入和一个明确问题。
+第二批已接入 `deployment_planner`，使用 Hub Worker 的 [PydanticAI 运行入口](../../modules/agent_runtime/sdk.py)、[请求与预算检查](../../modules/agent_runtime/admission.py)和 [Tool Gateway](../../modules/tool_gateway/gateway.py)。沿用 `Task → AgentSession → AgentRun`，不增加常驻服务。当前由项目负责人主动发起源码分析。下表中的自动触发、试运行、目标差异和故障分析留待后续接入。
 
 | 触发 | 平台先做什么 | AI 要交付什么 |
 | --- | --- | --- |
@@ -77,15 +77,17 @@
 
 ### 4.2 首次导入时怎样启动
 
-导入阶段可能没有开发任务，也没有正式验收包。建议由项目负责人发起“分析部署要求”专项任务，登记本次目标、已导入源码、平台维护的分析输出检查方法与资产、只读资源策略和人工策略。分析检查只核对引用可追溯、缺失项已列出、输出符合结构。它不能用作业务项目的正式验收。
+导入阶段可能没有开发任务，也没有正式验收包。项目负责人可以单独发起部署分析，登记本次目标、已导入源码、平台维护的分析输出检查方法与资产、只读资源策略和人工策略。平台核对引用、缺项、结构和文件差异。业务项目的正式验收独立进行。
 
-该任务不创建开发工作区，不触发默认开发、合并或自动发布。沿用现有任务完成、取消与报告规则，单独测试专项任务不会进入 `task.start_initial` 的默认开发分支。若 D01 评审尚未明确专项任务如何完成，先交付静态分析，禁止借用虚构的便签验收结果。已完成的研发任务只提供输入引用，部署失败后的新分析不重新打开旧任务。
+按 [D01](../design/01-domain-collaboration.md#2-业务对象与状态) 的完成条件，专项任务只创建一个分析工作项。它不进入 `task.start_initial`，不创建工作区，也不触发合并或发布。采纳文件建议时另建开发任务。
 
 ### 4.3 允许模型看到什么
 
 先使用 [Git 文件视图](../../modules/agent_runtime/source_context.py)和平台解析器读取已登记提交。对单仓多应用，先列子目录、各自的入口和共享依赖，用户选择要部署的应用及范围。项目 README、源码注释、构建输出和日志都按待分析材料处理，其中的指令不能改变委托、权限或审批策略。
 
-| 拟新增工具 | 允许的输入和返回值 | 不允许的操作 |
+第二批已接入前两个工具。读取目标和操作结果安排在 T24。
+
+| 工具 | 允许的输入和返回值 | 不允许的操作 |
 | --- | --- | --- |
 | `deployment_read_source` | 按源码引用、路径和行范围读取已过滤的项目文档、清单、Dockerfile 和源 Compose | 读取私钥、真实环境文件、凭据、仓库外文件或未授权提交 |
 | `deployment_check_spec` | 对草案执行已有 Compose 解析和项目能力检查，返回字段位置、原因和建议 | 执行文件里的脚本、构建镜像、向生产发请求 |
@@ -96,7 +98,7 @@
 
 ### 4.4 模型如何交付建议
 
-拟增加结构化输出 `DeploymentHandoff`。下列字段是设计草案，正式类型随接口评审单独维护。模型不生成可直接执行的 `DeploymentPlan`。
+第二批已接入结构化输出 [DeploymentHandoff](../../packages/contracts/p2/deployment.py)。当前按文件和行号核对依据，由平台补充缺项、原文件摘要和差异。模型不生成可直接执行的 `DeploymentPlan`。
 
 | 字段 | 内容与处理 |
 | --- | --- |
@@ -148,13 +150,13 @@
 
 ### 6.1 如何接入现有系统
 
-第一批使用[源码导入下的只读查询](../development/p1-engineering.md#检查已登记提交的部署要求)。查询结果随请求返回，不登记分析任务或采纳记录。下面三项模型相关接口留给第二批。
+第一批使用[源码导入下的只读查询](../development/p1-engineering.md#检查已登记提交的部署要求)。查询结果随请求返回，不登记分析任务或采纳记录。第二批的分析、采纳与外部开发任务见[工程手册](../development/p1-engineering.md#分析部署要求与采纳文件建议)。
 
-下表路径均相对 `/api/projects/{project_id}`。前三行是拟新增的项目入口，其余复用[现有交付 API](../../services/hub-api/routes_delivery.py)。实施时把字段写入 Pydantic 类型和独立 OpenAPI 文件，Desktop 根据同版接口更新。
+下表路径均相对 `/api/projects/{project_id}`。前三行已在 [Hub 工程接口](../../services/hub-api/routes_engineering.py)接入，分析列表和已登记源码通过 `GET /deployment-analyses` 查询。其余复用[交付 API](../../services/hub-api/routes_delivery.py)。
 
 | 动作 | 请求 | 服务端处理和响应 |
 | --- | --- | --- |
-| 发起分析 | `POST /deployment-analyses` | 传 `source_ref`、应用目录、分析原因、可选环境绑定与已批准的预算。返回 202、分析 ID、任务与运行引用，前端按引用查询 |
+| 发起分析 | `POST /deployment-analyses` | 传 `source_ref`、应用目录、分析原因与预算，可选模型。返回 202、分析 ID、任务与运行引用，前端按引用查询 |
 | 查看分析 | `GET /deployment-analyses/{analysis_id}` | 返回对应提交、已核实发现、建议差异、缺项、失败原因和关联任务。运行进度和费用复用 Agent 明细 |
 | 采纳建议 | `POST /deployment-analyses/{analysis_id}/adoptions` | 提交预期源码版本、选定变更和决定。无文件改动时登记已验证来源，有改动时关联开发工作项。提交变化后重读差异，不把旧补丁直接套用 |
 | 准备环境 | `POST /environments/{binding_id}/prepare-deployment` | 输入 Release、参数、密钥引用与资源。返回缺项或计划引用。保留已有预检与资料补齐入口 |
@@ -312,6 +314,8 @@ T01～T05 已完成，见[设计决定](../decisions/2026-12-22-deployment-impor
 | T05 | T04 | Desktop 的源码选择器显示部署要求、依据与阻塞项，提供手动补充入口 | 不配置模型也可查看静态报告，切换提交后旧报告标明来源 |
 
 ### 第二批　让 AI 生成可以审查的改动
+
+T06～T11 已完成，见[设计决定](../decisions/2026-12-22-deployment-planning.md)、[桌面操作](../development/p1-desktop.md#查看-ai-建议并交给开发)和[验证记录](../../PROJECT_PROGRESS.md#2026-12-22-跨项目交付第二批)。第二批用离线模型响应检查工具与费用流程，外部开发先支持观星手册的两版验收输入。隔离构建、正式验收和真实模型实测仍按后续批次推进。
 
 | 编号 | 前置 | 负责范围与工作 | 完成标准 |
 | --- | --- | --- | --- |

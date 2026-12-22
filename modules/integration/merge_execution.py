@@ -9,8 +9,11 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import require_ordinary_progress
+from modules.collaboration.writable_paths import read_writable_paths
 from modules.identity.actors import actor_for_command
+from modules.integration.composition import latest_composition
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_queue import check_entry_task, record_event
 from modules.integration.merge_records import entry_for_attempt, queue_head, read_attempt, read_entry, read_review, save_entry
@@ -20,7 +23,7 @@ from modules.operations.repair_tables import incident_repairs
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.candidate_view import retain_candidate_manifest
-from modules.workspaces.git_objects import read_commit_files
+from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.workspace_git import CandidateSnapshot, content_digest
 from packages.contracts.p2.merge_queue import IntegrationAttempt
@@ -140,9 +143,16 @@ def execute_merge(runtime, operation_id):
                     )
                     return {"entry_id": entry.entry_id, "state": "unknown"}
                 snapshot = None
+                changed = ()
                 if fixed.state == "prepared":
                     with git.integration_repository(source) as directory:
-                        _, files = read_commit_files(directory, fixed.integrated_commit, "", time.monotonic() + 60)
+                        # 目标分支可能已经重命名文件。只核对本次合并相对目标分支新增的差异。
+                        deadline = time.monotonic() + 60
+                        before = read_commit_entries(directory, fixed.base_commit, "", deadline)
+                        _, files = read_commit_files(directory, fixed.integrated_commit, "", deadline)
+                        after = {item.path: GitTreeEntry(item.path, item.mode, item.blob_id) for item in files}
+                        changed = tuple(sorted(path for path in before.keys() | after.keys()
+                                               if before.get(path) != after.get(path)))
                         manifest_digest = retain_candidate_manifest(directory, files)
                     suffix = content_digest(attempt_id.encode("utf-8"))[7:]
                     snapshot = CandidateSnapshot(binding=entry.candidate.binding,
@@ -151,7 +161,7 @@ def execute_merge(runtime, operation_id):
                         storage_id="candidate-" + suffix, manifest_digest=manifest_digest)
                 attempt = IntegrationAttempt(attempt_id=attempt_id, entry_id=entry.entry_id,
                     project_id=entry.project_id, task_id=entry.task_id, base_commit=fixed.base_commit,
-                    candidate_commit=fixed.candidate_commit, state=fixed.state, snapshot=snapshot,
+                    candidate_commit=fixed.candidate_commit, state=fixed.state, snapshot=snapshot, changed_paths=changed,
                     conflict_paths=fixed.conflict_paths, conflict_paths_truncated=fixed.conflict_paths_truncated,
                     reason_code=fixed.reason_code)
                 return _finish_prepare(application, entry, attempt, reconcile_command_id or entry.command_id)
@@ -203,7 +213,21 @@ def _finish_prepare(application, original, attempt, command_id):
         entry = read_entry(uow.connection, original.entry_id, for_update=True)
         if entry.attempt_id != attempt.attempt_id:
             raise TaskBoundaryError("integration_attempt_not_current")
-        if read_attempt(uow.connection, attempt.attempt_id) is None:
+        saved = read_attempt(uow.connection, attempt.attempt_id)
+        if saved is not None:
+            attempt = saved
+        else:
+            if attempt.changed_paths:
+                paths = set(read_writable_paths(uow.connection, entry.project_id, read_declaration(uow.connection, task)))
+                composition = latest_composition(uow.connection, task, candidate_id=entry.candidate.candidate_id)
+                if composition:
+                    paths.intersection_update(composition.file_owners)
+                denied = [path for path in attempt.changed_paths if path not in paths]
+                if denied:
+                    attempt = attempt.model_copy(update={
+                        "state": "conflict", "snapshot": None, "changed_paths": (), "reason_code": "candidate_path_not_allowed",
+                        "conflict_paths": tuple(denied[:128]), "conflict_paths_truncated": len(denied) > 128,
+                    })
             record_event(uow, entry, attempt.attempt_id, "integration.prepared", attempt, original.command_id)
         if entry.state == "preparing":
             entry = save_entry(uow.connection, entry,

@@ -7,9 +7,11 @@ from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_registered_reference
 from modules.collaboration.tables import task_inputs, work_items
+from modules.collaboration.writable_paths import read_writable_paths
 from modules.identity.authorization import authorize_current
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoff_gates import active_handoff
@@ -39,7 +41,8 @@ def _editor_access(engine, actor, workspace_id, path):
             )).one()
             if item.state not in {"ready", "running", "submitted"}:
                 raise WorkspaceError("workspace_work_item_closed")
-            require_assigned_path(item.run_requirements_json, path)
+            paths = read_writable_paths(uow.connection, task["project_id"], read_declaration(uow.connection, task))
+            require_assigned_path(paths, item.run_requirements_json, path)
         key = uow.connection.scalar(select(task_inputs.c.input_set_key).where(
             task_inputs.c.task_id == task["task_id"],
             task_inputs.c.input_validity_revision == task["input_validity_revision"],

@@ -1,0 +1,237 @@
+import { useEffect, useId, useState } from "react";
+import { codeOf, objectPath, sessionChanged, taskPath } from "../api";
+import { formatLocalTime, shortenId } from "../lib/format";
+import { serviceTierLabel } from "../lib/modelOptions";
+import { statusInfo } from "../lib/status";
+import type { EngineeringRef } from "../types";
+import type { Hub } from "../useHub";
+import type { AnalysisDetail, AnalysisList, AnalysisStarted } from "./deploymentAnalysis";
+import { BudgetFields, validAmount, type DeploymentBudget } from "./DeploymentFields";
+import { DeploymentReview } from "./DeploymentReview";
+import { IconChevronDown, IconRefresh } from "./Icons";
+import { ActionButton, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
+
+export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit, directories }: {
+  hub: Hub;
+  projectId: string;
+  sourceObjectId: string;
+  commit: string;
+  directories: string[];
+}) {
+  const route = objectPath(projectId, "deployment-analyses", "").slice(0, -1);
+  const [open, setOpen] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [list, setList] = useState<AnalysisList>();
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState("");
+  const refresh = () => setRevision(n => n + 1);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setError("");
+    void hub.query<AnalysisList>(route, () => active).then(setList, reason => {
+      if (!sessionChanged(reason)) setError(codeOf(reason));
+    });
+    return () => { active = false; };
+  }, [open, route, revision]);
+
+  const source = list?.sources.find(ref => ref.object_id === sourceObjectId && ref.revision === commit);
+  const history = list?.items.filter(item => item.source_ref.object_id === sourceObjectId) ?? [];
+  return (
+    <details className="ch-disclosure" onToggle={e => setOpen(e.currentTarget.open)}
+      onKeyDown={e => {
+        if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
+      }}>
+      <summary>AI 部署分析与历史记录<IconChevronDown size={14} /></summary>
+      <div className="ch-disclosure-body ch-section" style={{ fontSize: "var(--text-sm)" }}>
+        <div className="ch-section-head">
+          <IdChip label="所选提交" value={commit} />
+          <button type="button" className="ch-preset-btn" onClick={refresh}>
+            <IconRefresh size={11} /> 刷新记录
+          </button>
+        </div>
+        {error && <ErrorNotice code={error} prefix="读取分析记录失败" />}
+        {!list && !error && <span className="ch-muted">正在查询已登记的提交和分析记录…</span>}
+        {(history.length > 0 || selected) && (
+          <select aria-label="查看部署分析" className="ch-select ch-select-sm" value={selected}
+            disabled={hub.busy} onChange={e => setSelected(e.target.value)}>
+            <option value="">发起新分析 · 另有 {history.length} 条记录可查看</option>
+            {selected && !history.some(item => item.analysis_id === selected) && (
+              <option value={selected}>已受理 · {shortenId(selected)}</option>
+            )}
+            {history.map(item => (
+              <option key={item.analysis_id} value={item.analysis_id}>
+                {formatLocalTime(item.created_at)} · {item.source_ref.revision.slice(0, 8)} · {item.app_directory} · {item.reason.slice(0, 24)}
+              </option>
+            ))}
+          </select>
+        )}
+        {selected ? (
+          <AnalysisRecord key={selected} hub={hub} route={route + "/" + encodeURIComponent(selected)}
+            open={open} revision={revision} source={source} refresh={refresh} />
+        ) : source ? (
+          <StartAnalysis hub={hub} route={route} source={source} directories={directories}
+            onStarted={id => { setSelected(id); refresh(); }} />
+        ) : list && <span className="ch-muted">未找到该提交的源码登记，请刷新或重新选择。</span>}
+      </div>
+    </details>
+  );
+}
+
+function StartAnalysis({ hub, route, source, directories, onStarted }: {
+  hub: Hub;
+  route: string;
+  source: EngineeringRef;
+  directories: string[];
+  onStarted: (id: string) => void;
+}) {
+  const directoryId = useId();
+  const [directory, setDirectory] = useState(".");
+  const [reason, setReason] = useState("");
+  const [budget, setBudget] = useState<DeploymentBudget>({
+    amount: "", currency: hub.snapshot?.project.automation?.default_budget_currency ?? "USD",
+  });
+  const [error, setError] = useState("");
+  const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
+    ?? (!directory.trim() || !reason.trim() || !validAmount(budget.amount) ? "请填写应用目录、分析原因和预算" : undefined);
+
+  async function start() {
+    setError("");
+    const result = await hub.command(route, {
+      source_ref: source, app_directory: directory.trim(), reason: reason.trim(), budget,
+      model_config_id: null, model_name: null,
+    });
+    if (result.ok && result.receipt) onStarted((result.receipt.result as AnalysisStarted).analysis_id);
+    else if (result.error) setError(result.error);
+  }
+
+  return (
+    <>
+      <label className="ch-field">
+        <span className="ch-field-label">应用目录（. 表示仓库根目录）</span>
+        <input className="ch-input ch-input-sm ch-input-mono" list={directoryId} value={directory}
+          onChange={e => setDirectory(e.target.value)} />
+        <datalist id={directoryId}>
+          {directories.map(dir => <option key={dir} value={dir} />)}
+        </datalist>
+      </label>
+      <label className="ch-field">
+        <span className="ch-field-label">分析原因</span>
+        <textarea className="ch-textarea" rows={2} value={reason} maxLength={1024}
+          placeholder="希望确认哪些部署要求或缺失文件？请勿填写凭据。" onChange={e => setReason(e.target.value)} />
+      </label>
+      <BudgetFields label="分析预算上限" value={budget} onChange={setBudget} />
+      <span className="ch-field-hint">使用默认模型，只读分析所选提交。不会改动仓库或开始部署，无需业务验收包。</span>
+      {error && <ErrorNotice code={error} prefix="发起分析失败" />}
+      <div>
+        <ActionButton type="button" variant="primary" size="sm" disabled={!!disabled} disabledReason={disabled}
+          onClick={() => void start()}>开始 AI 分析</ActionButton>
+      </div>
+    </>
+  );
+}
+
+function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
+  hub: Hub;
+  route: string;
+  open: boolean;
+  revision: number;
+  source?: EngineeringRef;
+  refresh: () => void;
+}) {
+  const [detail, setDetail] = useState<AnalysisDetail>();
+  const [error, setError] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    let timer: number;
+    setError("");
+    function query() {
+      void hub.query<AnalysisDetail>(route, () => active).then(data => {
+        setDetail(data);
+        if (data.state === "running" || data.state === "queued" || (cancelling && data.task_state === "active")) {
+          timer = window.setTimeout(query, 3000);
+        }
+      }, reason => {
+        if (!sessionChanged(reason)) setError(codeOf(reason));
+      });
+    }
+    query();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [open, route, revision, cancelling]);
+
+  async function cancel(record: AnalysisDetail) {
+    const result = await hub.command(taskPath(record.task_id) + "/cancel", {
+      expected_version: record.version, expected_control_revision: record.control_revision,
+      cancel_reason: "用户取消部署分析",
+    });
+    if (result.ok) {
+      setCancelling(true);
+      refresh();
+    } else if (result.error) setError(result.error);
+  }
+
+  if (!detail) return error ? <ErrorNotice code={error} prefix="读取分析详情失败" /> : <span>正在查询分析进度…</span>;
+  const { run, task_state, state } = detail;
+  return (
+    <>
+      <div className="ch-btn-group" aria-live="polite">
+        {task_state === "cancelled" ? <StatusBadge value="cancelled" label="分析已取消" /> : (
+          <>
+            <StatusBadge value={state} label={state === "succeeded" ? "分析成功" : undefined} />
+            <span>任务 · {statusInfo(task_state).label}</span>
+          </>
+        )}
+        <IdChip label="分析提交" value={detail.source_ref.revision} />
+        {task_state === "active" && (
+          <ActionButton type="button" size="sm" variant="danger" disabled={cancelling || !hub.can("task.cancel")}
+            disabledReason={hub.whyCannot("task.cancel")} onClick={() => void cancel(detail)}>
+            {cancelling ? "等待停止确认" : "取消分析"}
+          </ActionButton>
+        )}
+      </div>
+      {error && <ErrorNotice code={error} prefix="请刷新记录核对状态" />}
+      {run.reason_code && state !== "succeeded" && task_state !== "cancelled"
+        && <ErrorNotice code={run.reason_code} prefix="运行说明" tone="warn" />}
+      <div><code>{detail.app_directory}</code> · {detail.reason}</div>
+      <AnalysisCosts detail={detail} />
+      {detail.handoff && (
+        <DeploymentReview hub={hub} route={route + "/adoptions"} source={source} detail={detail}
+          handoff={detail.handoff} refresh={refresh} />
+      )}
+    </>
+  );
+}
+
+function AnalysisCosts({ detail }: { detail: AnalysisDetail }) {
+  const { run, budget } = detail;
+  return (
+    <details className="ch-disclosure">
+      <summary>模型请求与费用 · {run.request_count} 次 · 预算 {budget.amount} {budget.currency}<IconChevronDown size={14} /></summary>
+      <div className="ch-disclosure-body ch-field">
+        <div className="ch-btn-group">
+          <IdChip label="分析" value={detail.analysis_id} />
+          <IdChip label="任务" value={detail.task_id} />
+          <IdChip label="运行" value={detail.run_id} />
+          {detail.completion_report_id && <IdChip label="完成报告" value={detail.completion_report_id} />}
+        </div>
+        {!run.requests.length && <span className="ch-muted">暂无模型请求记录</span>}
+        {run.requests.map(req => (
+          <div className="ch-card-subtle ch-field" key={req.request_record_id}>
+            <div className="ch-btn-group">
+              <IdChip label="请求" value={req.request_record_id} />
+              <StatusBadge value={req.state} />
+              {req.service_tier && <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>}
+            </div>
+            <div>预留 {req.reserved_cost} {budget.currency} · 计算费用 {req.calculated_cost === null ? "待核对" : req.calculated_cost + " " + budget.currency}</div>
+            <div>账单金额 {req.billed_amount === null ? "待核对" : req.billed_amount + " " + (req.billed_currency ?? "（币种待核对）")}</div>
+            {req.reconciliation_evidence_ref && <div><IdChip label="核对依据" value={req.reconciliation_evidence_ref} /></div>}
+          </div>
+        ))}
+        {run.truncated && <span className="ch-field-hint">这里只显示部分运行记录。</span>}
+      </div>
+    </details>
+  );
+}

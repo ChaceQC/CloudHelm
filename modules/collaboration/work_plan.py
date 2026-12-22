@@ -14,16 +14,17 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress
 from modules.collaboration.path_transfer import _require_idle_items
 from modules.collaboration.tables import work_items
+from modules.collaboration.writable_paths import read_writable_paths
 from modules.sync.tables import event_log
+from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.receipts import RECEIPT_SCHEMA
 from modules.workspaces.tables import workspaces
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.task_results import TaskBlocker
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 from packages.contracts.p2.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
 
 
-def _plan_conflict(plan: WorkPlan, budget: str | Decimal) -> tuple[str, ...] | None:
+def _plan_conflict(plan: WorkPlan, budget: str | Decimal, project_paths: tuple[str, ...]) -> tuple[str, ...] | None:
     dependencies, owners = {}, {}
     allocated = Decimal(0)
     for developer in plan.developers:
@@ -42,7 +43,7 @@ def _plan_conflict(plan: WorkPlan, budget: str | Decimal) -> tuple[str, ...] | N
             allocated += Decimal(developer.budget_limit)
     dependencies["integration"] = tuple(dependencies)
     for developer in plan.developers:
-        if any(path not in REFERENCE_BUILD_MUTABLE_PATHS for path in developer.writable_paths):
+        if not set(developer.writable_paths).issubset(project_paths):
             return "work_plan_path_not_allowed", developer.key
         for dependency in developer.depends_on:
             if dependency not in dependencies:
@@ -76,10 +77,16 @@ def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
     """曾经写入又撤回的文件也留给原开发者，只统计实际写入过的可分工文件。"""
     receipt = event_log.c.payload["receipt"]
     path = receipt["path"].astext
-    return tuple(connection.scalars(select(path).where(
+    paths = set(connection.scalars(select(path).where(
         event_log.c.aggregate_id == workspace_id, event_log.c.schema_version == RECEIPT_SCHEMA,
-        receipt["outcome"].astext == "applied", path.in_(REFERENCE_BUILD_MUTABLE_PATHS),
-    ).distinct().order_by(path)))
+        receipt["outcome"].astext == "applied", path.is_not(None),
+    ).distinct()))
+    # 用户交还的差异也属于原工作区，不能在增派开发者时交给其他工作项。
+    returned = connection.scalars(select(workspace_handoffs.c.record_json["changes"]).where(
+        workspace_handoffs.c.workspace_id == workspace_id, workspace_handoffs.c.state == "agent_owned",
+    ))
+    paths.update(change["path"] for changes in returned for change in changes)
+    return tuple(sorted(paths))
 
 
 def _check_expansion(connection, item, workspace, declaration, plan):
@@ -135,14 +142,17 @@ def _save_plan(context, request, *, expanding):
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision,
     )
-    initial, requirements, workspace = _initial_item(connection, task)
     declaration = read_declaration(connection, task)
+    project_paths = read_writable_paths(connection, task["project_id"], declaration)
+    if not project_paths:
+        raise TaskBoundaryError("deployment_analysis_read_only", status_code=403)
+    initial, requirements, workspace = _initial_item(connection, task)
     budget = declaration.budget.amount
     if expanding:
         budget = _check_expansion(connection, initial, workspace, declaration, plan)
     elif initial["state"] not in {"pending", "ready"} or initial["owner_session_id"] or workspace is not None:
         raise TaskBoundaryError("work_plan_already_started")
-    conflict = _plan_conflict(plan, budget)
+    conflict = _plan_conflict(plan, budget, project_paths)
     if conflict:
         code, *keys = conflict
         blockers = tuple(TaskBlocker(code=code, object_kind="assignment", object_id=key)

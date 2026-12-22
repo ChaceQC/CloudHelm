@@ -112,6 +112,8 @@ def register_reference_inputs_in_uow(
         raise TaskBoundaryError("registered_reference_source_required")
     registration = SourceImportRegistration.model_validate(registration.model_dump(mode="python"))
     intent, _ = read_import_intent(uow.connection, registration.operation_id)
+    if intent["spec_json"].get("kind") == "git_url":
+        raise TaskBoundaryError("project_task_inputs_required", status_code=422)
     if intent["project_id"] != project_id or read_source_registration(uow.connection, intent) != registration:
         raise TaskBoundaryError("registered_reference_source_mismatch")
     method_ref = _ref("method", "reference-http-r1", assets.method_revision + "-" + assets.bundle_digest[7:],

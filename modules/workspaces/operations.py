@@ -26,6 +26,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import ResourceScope
 from packages.contracts.p0.task_control_contracts import OperationClosureFact
+from packages.contracts.p1.task_facts import ResourcePolicyMetadata
 from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding, WorkspaceMutationSpec, content_digest
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceRequest
@@ -189,6 +190,7 @@ def read_workspace_row(connection, workspace_id, *, for_update=False):
 class EngineeringSource(NamedTuple):
     source: RegisteredGitSource
     source_ref: EngineeringRef
+    writable_paths: tuple[str, ...]
 
 
 def current_engineering_input(connection, task, input_set_ref):
@@ -204,6 +206,11 @@ def current_engineering_input(connection, task, input_set_ref):
     for record in records:
         if read_fact_source(connection, task["project_id"], record.source_id).purpose != "product":
             raise WorkspaceError("workspace_product_input_required")
+    policy = next(record.metadata for record in records if isinstance(record.metadata, ResourcePolicyMetadata))
+    if policy.writable_paths == ():
+        raise WorkspaceError("deployment_analysis_read_only", status_code=403)
+    if "workspace.write" not in policy.allowed_capabilities:
+        raise WorkspaceError("workspace_write_not_authorized", status_code=403)
     if row["source_key"] != reference_key(task["project_id"], source.reference):
         raise WorkspaceError("workspace_source_input_mismatch")
     imported = connection.execute(select(project_source_imports).where(
@@ -212,12 +219,13 @@ def current_engineering_input(connection, task, input_set_ref):
     registration = read_source_registration(connection, imported) if imported is not None else None
     if registration is None or not matches_task_source(connection, task["task_id"], registration, source.reference):
         raise WorkspaceError("workspace_registered_source_required")
-    return EngineeringSource(task_source(connection, task["task_id"], registration.source_record.source), source.reference)
+    return EngineeringSource(task_source(connection, task["task_id"], registration.source_record.source),
+                             source.reference, policy.project_paths)
 
 
-def require_assigned_path(requirements, path: str) -> None:
+def require_assigned_path(project_paths: tuple[str, ...], requirements, path: str) -> None:
     assignment = requirements.get("assignment")
-    if assignment is not None and path not in (assignment.get("writable_paths") or ()):
+    if path not in project_paths or assignment is not None and path not in assignment["writable_paths"]:
         raise WorkspaceError("workspace_path_not_assigned")
 
 
@@ -240,18 +248,19 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
             expected_input_validity_revision=intent.request.expected_input_validity_revision,
             allowed_states=("draft", "active"),
         )
-        current_engineering_input(uow.connection, task, intent.request.input_set_ref)
+        registration = current_engineering_input(uow.connection, task, intent.request.input_set_ref)
         if WorkspaceBinding.model_validate(workspace["binding_json"]) != intent.result.binding:
             raise WorkspaceError("workspace_operation_binding_stale")
         if intent.composition_command_id:
             from modules.integration.composition import require_composition_workspace
 
-            require_composition_workspace(uow.connection, task, intent.result.binding, intent.composition_command_id)
+            require_composition_workspace(uow.connection, task, intent.result.binding, intent.composition_command_id,
+                                          path=intent.request.path if intent.request.kind == "mutate" else None)
         elif intent.request.kind == "mutate":
             requirements = uow.connection.execute(select(work_items.c.run_requirements_json).where(
                 work_items.c.task_id == task["task_id"], work_items.c.work_item_id == workspace["work_item_id"],
             )).scalar_one()
-            require_assigned_path(requirements, intent.request.path)
+            require_assigned_path(registration.writable_paths, requirements, intent.request.path)
         from modules.workspaces.receipts import read_workspace_registration
 
         if read_workspace_registration(uow.connection, intent) is not None:

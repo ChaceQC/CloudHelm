@@ -252,6 +252,11 @@ pub fn registered_command_id(reply: &Reply) -> Option<&str> {
     }
     reply.body.get("command_id").and_then(Value::as_str)
         .or_else(|| reply.body.pointer("/task/command_id").and_then(Value::as_str))
+        .or_else(|| match reply.status {
+            202 if reply.body["run_id"].is_string() => reply.body["analysis_id"].as_str()?.strip_prefix("analysis-"),
+            201 if reply.body["analysis_id"].is_string() => reply.body["adoption_id"].as_str()?.strip_prefix("adoption-"),
+            _ => None,
+        })
         .or_else(|| {
             // 交还审批把登记的命令编号放在 Hub 确认记录中。
             if reply.status == 200 && reply.body.get("maintenance_id")?.is_string()
@@ -298,7 +303,8 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
     let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
         120
-    } else if request.route.ends_with("/deployment-requirements") {
+    } else if request.route.ends_with("/deployment-requirements") || request.route.ends_with("/adoptions")
+        || request.route.ends_with("/project-tasks") {
         // 托管 Git 读取提交和核对文件清单最多用 60 秒。
         75
     } else if request.route.ends_with("/github-actions/dispatch") {
@@ -506,6 +512,11 @@ mod tests {
 
     #[test]
     fn extracts_registered_command_ids_strictly() {
+        let analysis = json!({ "analysis_id": "analysis-start", "task_id": "t", "run_id": "r" });
+        let adoption = json!({ "analysis_id": "analysis-start", "adoption_id": "adoption-accept" });
+        assert_eq!(registered_command_id(&Reply { status: 202, body: analysis }), Some("start"));
+        assert_eq!(registered_command_id(&Reply { status: 201, body: adoption.clone() }), Some("accept"));
+        assert_eq!(registered_command_id(&Reply { status: 409, body: adoption }), None);
         assert_eq!(registered_command_id(&Reply { status: 200, body: json!({ "command_id": "cmd1" }) }), Some("cmd1"));
         assert_eq!(registered_command_id(&Reply { status: 201, body: json!({ "task": { "command_id": "cmd2" } }) }), Some("cmd2"));
         assert_eq!(registered_command_id(&Reply { status: 201, body: json!({ "review_id": "merge-review-cmd3" }) }), Some("cmd3"));

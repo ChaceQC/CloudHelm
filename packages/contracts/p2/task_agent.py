@@ -13,7 +13,7 @@ from packages.contracts.p1.task_results import WorkItemState
 from .messages import MessageView
 from .model_configs import ApiProtocol, BudgetCurrency, PricingBasis, ReasoningEffort, ServiceTier
 from .model_usage import SafeIdentifier
-from .tool_protocol import AgentToolProtocolRevision
+from .tool_protocol import AgentRunRole, AgentToolProtocolRevision
 from .verification_agent import VerificationSetup
 from .work_item_capabilities import WorkItemCapabilities
 from .work_plan import WorkPlan
@@ -199,7 +199,7 @@ class TaskAgentWorkItemSummary(Contract):
 class TaskAgentPolicySummary(Contract):
     """Public limits and non-secret model binding from the latest Run policy."""
 
-    role: Literal["coordinator", "developer", "verifier", "reviewer", "operator"]
+    role: AgentRunRole
     model_config_id: Identifier
     model_config_revision: Identifier
     model_name: SafeIdentifier

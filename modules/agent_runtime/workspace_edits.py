@@ -66,7 +66,7 @@ class WorkspaceEditGateway:
                 if previous is not None:
                     return previous
                 item = request.context.work_item_spec
-                if item is None or (item.writable_paths != (".",) and query.path not in item.writable_paths):
+                if item is None or query.path not in item.writable_paths:
                     raise TaskBoundaryError("workspace_path_not_assigned")
                 spec = workspace_read_spec_in_uow(uow, actor, query.workspace_id)
                 if self.prepare_edit is None or (not is_delete and self.stage_content is None):

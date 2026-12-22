@@ -34,7 +34,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r1";
+  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r1" | "deployment-tools-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "task_id": string;
@@ -326,7 +326,7 @@ type WorkItemCapabilities = {
 };
 
 type TaskAgentPolicySummary = {
-  "role": "coordinator" | "developer" | "verifier" | "reviewer" | "operator";
+  "role": "developer" | "verifier" | "reviewer" | "coordinator" | "operator" | "deployment_planner";
   "model_config_id": string;
   "model_config_revision": string;
   "model_name": string;
@@ -348,7 +348,7 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r1";
+  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r1" | "deployment-tools-r1";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
 };

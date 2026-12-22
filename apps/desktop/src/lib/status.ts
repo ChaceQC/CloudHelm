@@ -156,6 +156,7 @@ export const ROLE_LABELS: Record<string, string> = {
   verifier: "验证者",
   reviewer: "审查者",
   operator: "运维操作者",
+  deployment_planner: "部署分析",
   tester: "测试者",
   deployment_approver: "部署批准人",
 };
@@ -274,7 +275,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r24，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r25，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -735,6 +736,23 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "所选提交尚未在这个项目登记",
     hint: "请刷新源码列表，重新选择已登记的提交。",
   },
+  deployment_source_changed: {
+    title: "项目当前提交已变化",
+    hint: "请刷新源码，选择当前提交重新分析。旧建议仍可查阅。",
+  },
+  deployment_analysis_already_adopted: { title: "这份分析已采纳，请刷新查看采纳记录" },
+  deployment_analysis_not_completed: { title: "分析尚未完成，暂不能采纳" },
+  deployment_analysis_read_only: { title: "部署分析只读，采纳文件建议后会另建开发工作项" },
+  deployment_application_unavailable: { title: "所选目录没有可供分析的文件，请核对目录和提交" },
+  deployment_sensitive_content: { title: "分析材料含敏感内容，请移除凭据并改用参数名" },
+  deployment_evidence_invalid: { title: "建议引用的文件或行号超出了本次实际读取范围" },
+  deployment_evidence_required: { title: "模型没有提供可核对的文件依据" },
+  deployment_change_path_denied: { title: "建议包含超出应用范围或受保护的文件" },
+  deployment_original_unavailable: { title: "原文件无法安全读取，不能生成差异" },
+  project_descriptor_unavailable: { title: "无法核对项目的可写范围，请先检查项目描述" },
+  project_writable_path_not_allowed: { title: "可写文件重复、受保护或超出项目允许的范围" },
+  project_task_inputs_required: { title: "外部 Git 仓库需选择项目验收包、可写文件和人工测试要求" },
+  project_acceptance_unavailable: { title: "无法读取独立验收包，请检查 Hub 安装" },
   source_registration_fact_invalid: {
     title: "源码登记记录与导入结果不一致",
     hint: "请让管理员核对导入记录和托管仓库中的文件清单。",

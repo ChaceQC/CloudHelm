@@ -44,6 +44,9 @@ def current_run(uow, run_id, *, receiving_reply=False):
     try:
         actor = actor_for_command(uow, source)
         task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
+        if request.policy.role == "deployment_planner":
+            authorize_current(uow, actor, task_resource(task), "project.manage")
+            authorize_current(uow, actor, task_resource(task), "operation.query")
         if request.policy.role == "operator":
             authorize_current(uow, actor, task_resource(task), "incident.respond")
             authorize_current(uow, actor, task_resource(task), "operation.query")
@@ -120,7 +123,7 @@ def _request_budget(connection, task, budget, policy, item_id, assignment, *, co
     incident_id = connection.scalar(select(incident_repairs.c.incident_id).where(
         incident_repairs.c.task_id == task["task_id"]))
     reserved = Decimal(0)
-    if incident_id or assignment is not None or policy.role in {"coordinator", "operator"}:
+    if incident_id or assignment is not None or policy.role in {"coordinator", "operator", "deployment_planner"}:
         reserved = minimum_reservation(resolved.model, body_bytes, policy.max_output_tokens,
             service_tier=effective_request_options(resolved, policy).service_tier)
         if reserved is None:

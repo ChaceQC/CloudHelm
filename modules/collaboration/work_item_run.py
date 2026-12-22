@@ -13,6 +13,7 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs
 from modules.collaboration.work_dependencies import require_current_dependencies
+from modules.collaboration.writable_paths import assigned_paths, read_writable_paths
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.preview_environments import work_item_environment_ready
 from packages.contracts.p0.engineering_contracts import EngineeringRef
@@ -90,7 +91,8 @@ def build_work_item_run_spec(
             raise TaskBoundaryError("agent_work_item_not_development")
         if assignment is not None and assignment.base_commit != workspace.base_commit:
             raise TaskBoundaryError("agent_input_not_current")
-        writable_paths = assignment.writable_paths if assignment is not None else (".",)
+        project_paths = read_writable_paths(connection, workspace.project_id, inputs.declaration)
+        writable_paths = assigned_paths(project_paths, assignment)
     return WorkItemRunSpec(
         goal=item["goal"], acceptance_method_ref=inputs.acceptance.method_ref,
         required_check_ids=inputs.acceptance.required_check_ids, prerequisites=inputs.requirements.prerequisites,

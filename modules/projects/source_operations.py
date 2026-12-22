@@ -87,6 +87,7 @@ def import_view(row, spec: ReferenceImportSpec | ExternalGitImportSpec,
     else:
         state, code = "accepted", "source_import_awaiting_executor"
     return SourceImportView(
+        source_kind="git_url" if isinstance(spec, ExternalGitImportSpec) else "reference",
         operation_id=row["operation_id"], command_id=row["command_id"], source=spec.source,
         request_digest=row["request_digest"], accepted_project_revision=row["accepted_project_revision"],
         accepted_at=row["accepted_at"], state=state, code=code, registration=registration,

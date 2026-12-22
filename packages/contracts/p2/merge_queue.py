@@ -65,6 +65,9 @@ class IntegrationAttempt(Contract):
     candidate_commit: GitObjectId
     state: Literal["prepared", "conflict"]
     snapshot: CandidateSnapshot | None = None
+    changed_paths: tuple[str, ...] = Field(
+        default=(), description="通过路径检查的合并提交相对目标分支 base_commit 实际改动的文件，包含删除的文件。",
+    )
     conflict_paths: tuple[str, ...] = Field(default=(), max_length=128)
     conflict_paths_truncated: bool = False
     reason_code: Identifier | None = None

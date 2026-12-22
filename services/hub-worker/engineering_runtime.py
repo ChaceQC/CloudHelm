@@ -100,6 +100,12 @@ class EngineeringRuntime:
         with self.registry.admit(0) as storage, self._git_for_source(storage, source) as git:
             return read_source_context(git, source, commit, reads)
 
+    def load_deployment_materials(self, source: RegisteredGitSource, commit: str, application_dir: str):
+        from modules.agent_runtime.deployment import DeploymentMaterials
+
+        with self.registry.admit(0) as storage, self._git_for_source(storage, source) as git:
+            return DeploymentMaterials(git, source, commit, application_dir)
+
     def load_handoff_context(self, handoff: WorkItemRunHandoff, source: RegisteredGitSource) -> dict:
         from .engineering_context import read_handoff_context
 

@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p1.workspace_git import GitObjectId, WorkspaceBinding
-from packages.contracts.p2.work_plan import Assignment
+from packages.contracts.p2.work_plan import Assignment, WritablePath
 
 
 class WorkItemPrerequisite(Contract):
@@ -61,7 +61,7 @@ class WorkItemRunSpec(Contract):
     workspace: WorkspaceBinding | None = None
     assignment: Assignment | None = None
     dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
-    writable_paths: tuple[str, ...] = ()
+    writable_paths: tuple[WritablePath, ...] = ()
     handoff: WorkItemRunHandoff | None = None
 
     @model_validator(mode="after")
@@ -69,7 +69,6 @@ class WorkItemRunSpec(Contract):
         expect_kind(self.acceptance_method_ref, "method", "acceptance_assets")
         if self.workspace is None and (self.writable_paths or self.handoff is not None):
             raise ValueError("work_item_run_workspace_required")
-        allowed_paths = self.assignment.writable_paths if self.assignment else (".",)
-        if self.writable_paths and self.writable_paths != allowed_paths:
+        if self.assignment and self.writable_paths and self.writable_paths != self.assignment.writable_paths:
             raise ValueError("work_item_run_writable_paths_invalid")
         return self

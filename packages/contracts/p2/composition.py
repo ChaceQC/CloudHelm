@@ -45,5 +45,8 @@ class CompositionView(Contract):
     code: Identifier
     candidate_id: Identifier | None = None
     candidate_commit: GitObjectId | None = None
+    file_owners: dict[str, AssignmentKey] = Field(
+        default_factory=dict, description="组合候选相对共同起点实际改动的文件及对应的来源工作项 key，包含删除的文件。",
+    )
     conflict_path: str | None = None
     conflict_owners: tuple[AssignmentKey, ...] = ()

@@ -11,6 +11,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_fact_source, read_registered_reference
+from modules.collaboration.writable_paths import assigned_paths
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -26,7 +27,6 @@ from packages.contracts.p0.preview_contracts import check_client_route
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
 from packages.contracts.p1.project_descriptor import ProjectDescriptor, REFERENCE_NOTES_DESCRIPTOR
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
 )
@@ -161,17 +161,14 @@ def _product_policy(connection, project_id: str, reference: EngineeringRef, meta
     return None
 
 
-def _build_support(uow, actor, resource, declaration, source_reason, registration, runner) -> WorkItemCapability:
+def _build_support(uow, actor, resource, declaration, source_reason, registration, runner, policy) -> WorkItemCapability:
     if not _current_permission(uow, actor, resource, "operation.request"):
         return WorkItemCapability(available=False, reason="operation_request_not_authorized")
     if source_reason != "managed_source_registered":
         return WorkItemCapability(available=False, reason=source_reason)
     if registration is None:
         return WorkItemCapability(available=False, reason="reference_build_recipe_not_registered")
-    # The Projects registration vouches for the fixed reference source; the validated
-    # installation registration is restricted to that reference's controlled build seeds.
     policy_ref = declaration.resource_scope_ref
-    policy = _product_policy(uow.connection, resource.project_id, policy_ref, ResourcePolicyMetadata)
     if (policy is None or registration.scope not in policy.resource_scope_ids
             or "operation.request" not in policy.allowed_capabilities):
         return WorkItemCapability(available=False, reason="reference_build_resource_scope_unavailable",
@@ -210,14 +207,18 @@ def project_work_items_capabilities_in_uow(
     item_requirements = [(item, WorkItemRequirements.model_validate(item["run_requirements_json"])) for item in items]
     source_reason = _registered_source_reason(uow.connection, task, declaration.source_ref)
     resource = task_resource(task)
-    if not _current_permission(uow, actor, resource, "workspace.write"):
+    policy = _product_policy(uow.connection, project_id, declaration.resource_scope_ref, ResourcePolicyMetadata)
+    if policy is not None and policy.writable_paths == ():
+        managed_source = WorkItemCapability(available=False, reason="deployment_analysis_read_only")
+    elif (policy is None or "workspace.write" not in policy.allowed_capabilities
+            or not _current_permission(uow, actor, resource, "workspace.write")):
         managed_source = WorkItemCapability(available=False, reason="workspace_write_not_authorized")
     elif source_reason != "managed_source_registered":
         managed_source = WorkItemCapability(available=False, reason=source_reason)
     else:
         managed_source = WorkItemCapability(available=True, reason=source_reason, evidence_refs=(declaration.source_ref,))
     runner = _registered_runner(uow, engineering_registration)
-    build = _build_support(uow, actor, resource, declaration, source_reason, engineering_registration, runner)
+    build = _build_support(uow, actor, resource, declaration, source_reason, engineering_registration, runner, policy)
     preview = _formal_preview_support(preview_installation, runner)
     human_ref = declaration.human_test_policy_ref
     human_policy = _product_policy(uow.connection, project_id, human_ref, HumanPolicyMetadata)
@@ -231,12 +232,11 @@ def project_work_items_capabilities_in_uow(
         gate_phase="completion" if human_policy is None or human_required else "none", policy_ref=human_ref,
     )
     projections = []
+    default_descriptor = REFERENCE_NOTES_DESCRIPTOR if policy and policy.writable_paths is None else None
     for item, requirements in item_requirements:
-        descriptor = (descriptors or {}).get(item["work_item_id"]) or REFERENCE_NOTES_DESCRIPTOR
-        mutable_paths = (
-            descriptor.mutable_path_globs or REFERENCE_BUILD_MUTABLE_PATHS
-            if build.available else ()
-        )
+        # 工作区描述可说明自测工具。编辑权限始终取自任务登记时选定的文件。
+        descriptor = (descriptors or {}).get(item["work_item_id"]) or default_descriptor
+        mutable_paths = assigned_paths(policy.project_paths, requirements.assignment) if managed_source.available else ()
         preview_phase = ("start" if requirements.formal_preview_required else
                          "completion" if human_required and not skip_allowed else "none")
         item_preview = preview.model_copy(update={"gate_phase": preview_phase,
@@ -245,8 +245,8 @@ def project_work_items_capabilities_in_uow(
             work_item_revision=item["revision"], authorization_revision=authorization_revision,
             prerequisites=requirements.prerequisites, managed_source=managed_source,
             build=build, build_candidate_mutable_paths=mutable_paths,
-            project_descriptor_kind=descriptor.project_kind,
-            declared_test_suites=tuple(s.suite_id for s in descriptor.test_suites),
-            declared_lint_targets=tuple(t.target_id for t in descriptor.lint_targets),
+            project_descriptor_kind=descriptor.project_kind if descriptor else None,
+            declared_test_suites=tuple(s.suite_id for s in descriptor.test_suites) if descriptor else (),
+            declared_lint_targets=tuple(t.target_id for t in descriptor.lint_targets) if descriptor else (),
             formal_preview=item_preview, human_test=human_test, human_test_skip_allowed=skip_allowed))
     return tuple(projections)

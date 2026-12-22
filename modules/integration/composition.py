@@ -4,10 +4,12 @@ from sqlalchemy import select, update
 
 from modules.collaboration.command_support import TaskCommandContext, command_result, update_task
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_ordinary_progress, task_resource
 from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions
+from modules.collaboration.writable_paths import assigned_paths, read_writable_paths
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
@@ -62,10 +64,12 @@ def current_selection(connection, task, candidate_ids):
         raise TaskBoundaryError("composition_sources_missing", object_ids=missing)
     if set(candidate_ids) != set(needed) or any(submitted[key] != candidate_ids[key] for key in needed):
         raise TaskBoundaryError("composition_inputs_changed")
+    project_paths = read_writable_paths(connection, task["project_id"], read_declaration(connection, task))
     sources, selections = [], {}
     for key in needed:
         row, spec = items[key]
         data = spec.assignment
+        writable = assigned_paths(project_paths, data)
         snapshot, source, input_ref = read_developer_candidate(connection, task, candidate_ids[key])
         if (snapshot.binding.work_item_id != row["work_item_id"] or row["state"] not in ("submitted", "accepted")
                 or snapshot.parent_commit != plan.assignment.base_commit or data.base_commit != snapshot.parent_commit
@@ -75,8 +79,8 @@ def current_selection(connection, task, candidate_ids):
         sources.append(CompositionSource(key=key, work_item_id=row["work_item_id"],
             workspace_id=snapshot.binding.workspace_id, owner_session_id=row["owner_session_id"],
             candidate_id=snapshot.candidate_id, candidate_commit=snapshot.candidate_commit,
-            plan_revision=data.plan_revision, contract_revision=data.contract_revision, writable_paths=data.writable_paths))
-        selections[key] = snapshot, data.writable_paths
+            plan_revision=data.plan_revision, contract_revision=data.contract_revision, writable_paths=writable))
+        selections[key] = snapshot, writable
     return integration, plan, tuple(sources), selections, source, input_ref
 
 
@@ -132,7 +136,7 @@ def select_composition(context, request, client):
     return command_result(context, "planned", selection.code, workflow_id=workflow_id), 202
 
 
-def require_composition_workspace(connection, task, binding, command_id):
+def require_composition_workspace(connection, task, binding, command_id, *, path=None):
     plan = latest_composition(connection, task)
     if (plan is None or plan.state != "queued" or command_id != plan.command_id
             or binding.workspace_id != plan.workspace_id or binding.work_item_id != plan.work_item_id
@@ -141,3 +145,5 @@ def require_composition_workspace(connection, task, binding, command_id):
     inputs = {item.key: item.candidate_id for item in plan.sources}
     if current_selection(connection, task, inputs)[2] != plan.sources:
         raise TaskBoundaryError("composition_inputs_changed")
+    if path is not None and not any(path in source.writable_paths for source in plan.sources):
+        raise TaskBoundaryError("workspace_path_not_assigned")

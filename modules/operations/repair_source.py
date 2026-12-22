@@ -39,7 +39,14 @@ def matches_task_source(db, task_id, registration, source_ref):
         return source_ref.revision == commit
     if source_ref == imported:
         return True
-    # 回合并任务以创建时的主线提交为起点，其他任务仍要求原导入记录。
+    # 项目开发可从导入后登记的提交开始。核对原仓库的登记来源和创建任务时绑定的提交。
+    initial = db.scalar(select(task_reference_records.c.source_id).join(
+        task_inputs, task_inputs.c.source_key == task_reference_records.c.reference_key,
+    ).where(task_inputs.c.task_id == task_id, task_inputs.c.input_validity_revision == 1,
+            task_inputs.c.source_key == reference_key(project_id, source_ref)))
+    if initial and initial == read_registered_reference(db, project_id, imported).source_id:
+        return True
+    # 回合并任务还可以按创建事件核对当时的主线。
     events = event_log.c
     return source_ref.revision == db.scalar(select(events.payload["main_commit"].astext).where(
         events.project_id == project_id, events.event_id == "backmerge-" + task_id,

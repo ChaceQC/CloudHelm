@@ -1,6 +1,6 @@
 # 从演示环境到桌面自动交付
 
-本流程使用同版 Windows Desktop、Hub API、Worker 和执行器，Hub 接口版本为 `p1-hub-api-r24`。当前自动构建、四阶段正式验收和发布运行验证支持内置便签项目的三镜像配方。
+本流程使用同版 Windows Desktop、Hub API、Worker 和执行器，Hub 接口版本为 `p1-hub-api-r25`。当前自动构建、四阶段正式验收和发布运行验证支持内置便签项目的三镜像配方。
 
 ## 1. 恢复或启动演示环境
 

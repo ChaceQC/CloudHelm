@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "../api";
 import { shortenId } from "../lib/format";
-import type { DeploymentRequirements } from "../types";
+import type { DeploymentRequirements, EngineeringRef } from "../types";
 import type { Hub } from "../useHub";
+import { DeploymentAnalysisPanel } from "./DeploymentAnalysisPanel";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip } from "./Primitives";
 
@@ -11,12 +12,13 @@ const selection = { descriptor: "项目描述", candidate: "唯一候选文件",
 const imageSource = { build: "从源码构建", image: "使用镜像", missing: "未声明" };
 const issueSource = { project: "项目文件", compose: "Compose", runner: "构建端 Runner", remote: "目标机" };
 
-export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importCommit }: {
+export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importRef }: {
   hub: Hub;
   projectId: string;
   sourceId: string;
-  importCommit?: string;
+  importRef?: EngineeringRef;
 }) {
+  const importCommit = importRef?.revision;
   const pathsId = useId();
   const request = useRef(0);
   const [commit, setCommit] = useState("");
@@ -101,7 +103,7 @@ export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importCo
               </datalist>
             </label>
           </div>
-          <span className="ch-field-hint">提交和路径仅用于本次检查，不会修改仓库或任务输入。路径从仓库根目录算起。</span>
+          <span className="ch-field-hint">静态检查和 AI 分析使用同一提交。手填的路径和草稿只用于静态检查，路径从仓库根目录算起。</span>
           <details className="ch-disclosure">
             <summary>手写 Compose 草稿{draft.trim() && " · 本次将检查草稿"}<IconChevronDown size={14} /></summary>
             <div className="ch-disclosure-body ch-field">
@@ -137,6 +139,11 @@ export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importCo
             </details>
           )}
         </div>
+      )}
+      {importRef && !disabledReason && (
+        <DeploymentAnalysisPanel key={JSON.stringify([sourceId, commit])}
+          hub={hub} projectId={projectId} sourceObjectId={importRef.object_id}
+          commit={commit || importRef.revision} directories={sameCommit ? report.application_dirs : []} />
       )}
     </section>
   );

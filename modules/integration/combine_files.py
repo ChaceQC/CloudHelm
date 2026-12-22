@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from modules.workspaces.candidate_view import open_candidate_view
 from modules.workspaces.git_objects import GitObjectStore, GitTreeEntry
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.workspace_git import (
     CandidateSnapshot, GitFile, RegisteredGitSource, WorkspaceFile, WorkspaceManifest,
 )
@@ -55,7 +54,7 @@ def combine_files(
                     files[path] = after
                     continue
                 variants.setdefault(path, {})[key] = after
-                if path not in writable or path not in REFERENCE_BUILD_MUTABLE_PATHS:
+                if path not in writable:
                     denied.add(path)
                 elif path not in changes:
                     changes[path] = view.read_file(path, after.size_bytes) if after else None
