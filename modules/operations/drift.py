@@ -38,9 +38,10 @@ def _desired(connection, row, release_id, identity):
         services[item.role] = ObservedService(loaded_image_id=image, docker_identity_kind=identity,
             manifest_digest=item.manifest_digest, config_digest=item.config_digest, state="running",
             release_id=release_id, config_revision_id=row["config_revision_id"])
+    migrations = release.definition.deployment_migrations()
     return EnvironmentState(environment_revision=revision, release_id=release_id,
         config_revision_id=row["config_revision_id"], services=services,
-        database_revision=release.definition.deployment_migrations()[-1].revision)
+        database_revision=migrations[-1].revision if migrations else None)
 
 
 def _differences(expected: EnvironmentState, actual: EnvironmentState) -> tuple[DriftDifference, ...]:

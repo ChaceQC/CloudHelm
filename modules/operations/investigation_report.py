@@ -29,11 +29,14 @@ def diagnose(incident, release_id, observation, probes):
             observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)):
         services = observation.state.services
         evidence.append(f"目标机在 {observation.observed_at.isoformat()} 上报了现场状态。")
-    backend = services.get("backend")
+    backend = services.get("backend") if "postgres" in services else None
     if backend:
         evidence.append("后端容器已停止。" if backend.state == "stopped" else "后端容器正在运行。")
+    elif services:
+        evidence.extend(f"{role} 服务" + ("正在运行。" if live.state == "running" else "已停止。")
+                        for role, live in services.items())
     else:
-        unknowns.append("近 60 秒没有核实后端容器状态。")
+        unknowns.append("近 60 秒没有核实服务状态。")
     internal, external = results.get("internal_http"), results.get("external_http")
     recommendation = "inspect"
     if incident.source == "drift":
@@ -48,7 +51,7 @@ def diagnose(incident, release_id, observation, probes):
         recommendation = "inspect_entry"
         inference = "机内请求成功，优先排查机外入口到服务之间的路径。"
         unknowns.append("还需区分入口转发、网络和探测端自身的问题。")
-        suggestion = "对照两侧探测路径，检查入口转发、域名解析和网络连通性，先保留后端现场。"
+        suggestion = "对照两侧探测路径，检查入口转发、域名解析和网络连通性，先保留服务现场。"
     elif backend and internal and internal.reason == "assertion_failed":
         recommendation = "request_repair"
         inference = "后端在运行，但机内收到的业务内容不符合预期。"

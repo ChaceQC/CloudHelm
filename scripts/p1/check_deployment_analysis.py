@@ -69,10 +69,13 @@ def exercise(hub, worker, maintenance):
     def reply(request):
         payload = json.loads(request.content)
         tools = {tool["function"]["name"] for tool in payload["tools"]}
-        assert tools == {"deployment_read_source", "deployment_check_spec", "final_result"}, tools
+        assert tools == {"deployment_read_source", "deployment_check_spec", "deployment_read_target",
+                         "deployment_read_result", "final_result"}, tools
         model_calls.append(len(model_calls) + 1)
         calls = (
             ("deployment_read_source", {"path": ".env"}),
+            ("deployment_read_target", {"binding_id": "unassigned"}),
+            ("deployment_read_result", {"result_id": "verification-unassigned"}),
             ("deployment_read_source", {"path": path}),
             ("deployment_check_spec", {"path": "compose.yaml", "content": "services:\n  site:\n    build: site\n"}),
             ("final_result", {"summary": "仅有站点，缺少 Compose 和项目描述。", "findings": [
@@ -83,6 +86,8 @@ def exercise(hub, worker, maintenance):
         )
         if len(model_calls) == 2:
             assert "deployment_source_unavailable" in str(payload["messages"])
+        if len(model_calls) in (3, 4):
+            assert "deployment_reference_unavailable" in str(payload["messages"])
         return _sse_tool_call("offline", f"call-{len(model_calls)}", *calls[len(model_calls) - 1])
 
     agent = runtime.AgentRuntimeApplication(hub.worker.normal, hub.client, control_engine=hub.worker.control,
@@ -122,7 +127,7 @@ def exercise(hub, worker, maintenance):
         assert view["run"]["outcome"] == "submitted" and len(view["run"]["evidence_refs"]) == 1
         assert hub.tasks.report(hub.actor, started["task_id"]).basis.required_check_ids[0] == "deployment.structure"
         assert view["handoff"]["proposed_changes"][0]["diff"].startswith("--- /dev/null")
-        assert len(view["run"]["requests"]) == 4 and all(r["calculated_cost"] for r in view["run"]["requests"])
+        assert len(view["run"]["requests"]) == 6 and all(r["calculated_cost"] for r in view["run"]["requests"])
         with UnitOfWork(hub.api.normal) as uow:
             db = uow.connection
             assert not db.scalar(select(func.count()).select_from(workspaces))
@@ -164,7 +169,7 @@ def exercise(hub, worker, maintenance):
              "expected_control_revision": waiting["control_revision"], "cancel_reason": "停止分析"}, "stop", 202)
         result = agent.advance_session(cancel["run_id"])
         assert result["state"] == "interrupted" and result["turn"]["reason_code"] == "agent_run_cancelled"
-        assert len(model_calls) == 4
+        assert len(model_calls) == 6
         control = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
         assert control.run_control(stop["command_id"]).state == "cancelled"
 

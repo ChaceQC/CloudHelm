@@ -225,7 +225,7 @@ write_0600(token_file, cfg["remote_token"])
 secret_files_map = {{}}
 secrets_root = etc_dir / "app-secrets"
 secrets_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-if not cfg["application_secrets"]:
+if not cfg["application_secrets"] and not cfg["site_port"]:
     refs = cfg["secret_refs"]
     cfg["application_secrets"] = {{
         refs["POSTGRES_PASSWORD"]: secrets.token_urlsafe(32),
@@ -283,7 +283,8 @@ if cfg.get("tunnel_authorized_key"):
     check = opt_dir / "check-tunnel.py"
     check.write_text(cfg["tunnel_probe"], encoding="utf-8")
     os.chmod(check, 0o644)
-    entry = (f'restrict,port-forwarding,permitlisten="127.0.0.1:{{rport}}",permitopen="127.0.0.1:58080",'
+    app_port = cfg["site_port"] or 58080
+    entry = (f'restrict,port-forwarding,permitlisten="127.0.0.1:{{rport}}",permitopen="127.0.0.1:{{app_port}}",'
              f'command="{{sys.executable}} -I -B {{check}}" {{cfg["tunnel_authorized_key"]}}')
     filtered.append(entry)
     auth_keys.write_text("\\n".join(filtered) + "\\n", encoding="utf-8")
@@ -462,7 +463,7 @@ class RemoteBootstrapApplication:
         installation_id = "inst-" + uuid4().hex[:24]
         raw_token = "chra1_" + secrets.token_urlsafe(32)[:43]
         token_secret = SecretStr(raw_token)
-        secret_refs = {slot: ref for slot, ref in REFERENCE_DATABASE_REFS.items()
+        secret_refs = {} if request.site_port else {slot: ref for slot, ref in REFERENCE_DATABASE_REFS.items()
                        if not request.application_secrets or ref in request.application_secrets}
 
         remote_bundle_tmp = f"/tmp/cloudhelm-remote-bundle-{uuid4().hex[:10]}.tar.gz"
@@ -503,6 +504,7 @@ class RemoteBootstrapApplication:
                 "resources": request.resources.model_dump(mode="json"),
                 "supported_steps": list(SUPPORTED_STEPS),
                 "application_secrets": {k: v.get_secret_value() for k, v in request.application_secrets.items()},
+                "site_port": request.site_port,
                 "secret_refs": secret_refs,
                 "ssh_username": request.username,
                 "tunnel_authorized_key": tunnel_pub,

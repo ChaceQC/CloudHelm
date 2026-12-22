@@ -4,7 +4,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator, Field, model_validator
 
-from packages.contracts.p0.decision_common import Contract, Digest
+from packages.contracts.p0.decision_common import Contract, Digest, Identifier
+from packages.contracts.p1.project_descriptor import ServiceKey
 from packages.contracts.p1.workspace_git import workspace_path
 
 
@@ -26,6 +27,20 @@ class DeploymentCheckSpec(Contract):
 
     path: Path
     content: str = Field(max_length=65536, pattern=r"\S", repr=False)
+
+
+class DeploymentReadTarget(Contract):
+    """读取本轮指定环境最近一次上报的时间、平台、资源额度、能力和服务状态。"""
+
+    binding_id: Identifier
+
+
+class DeploymentReadResult(Contract):
+    """读取本轮指定的构建、验收、部署计划或部署操作，可按服务和检查编号筛选。"""
+
+    result_id: Identifier
+    service: ServiceKey | None = None
+    check_id: Identifier | None = None
 
 
 class DeploymentEvidence(Contract):
@@ -92,4 +107,5 @@ class VerifiedDeploymentHandoff(DeploymentHandoff):
     """缺失文件以分析时的原提交为准，建议内容尚未写入。"""
 
     missing_files: tuple[Path, ...]
+    observed_refs: tuple[Identifier, ...] = ()
     proposed_changes: tuple[VerifiedDeploymentChange, ...] = Field(max_length=16)

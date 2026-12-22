@@ -8,8 +8,9 @@ from pydantic import Field, StrictBool
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.probes import ProbeSource
+from packages.contracts.p1.project_descriptor import ServiceKey
 
-Service = Literal["frontend", "backend", "postgres"]
+Service = ServiceKey
 LOG_INTERVAL = timedelta(seconds=30)
 
 

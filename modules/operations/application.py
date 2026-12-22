@@ -12,6 +12,7 @@ from modules.delivery.deployment_store import lock_binding
 from modules.operations.http_probe import run_probe
 from modules.operations.incident_store import persist_incident
 from modules.operations.incidents import recovery_progress
+from modules.operations.sampling import site_plans
 from modules.operations.tables import incidents, notification_outbox, notification_policies, probe_policies, probe_trials
 from modules.operations.targets import external_binding_id
 from modules.sync.events import append_event
@@ -54,6 +55,8 @@ def save_policy(engine, actor, project_id, binding_id, body, key, *, trial=False
                 return ProbeTrial.model_validate({**replay.result, "result": result})
             return model.model_validate(replay.result)
         lock_binding(db, project_id, binding_id)
+        if not notify and (body.check == "site") != bool(site_plans(db, [binding_id])):
+            raise TaskBoundaryError("probe_service_not_deployed", status_code=409)
         if not notify and body.source == "external_http" and binding_id != external_binding_id():
             raise TaskBoundaryError("external_probe_not_registered", status_code=409)
         now = db.scalar(select(func.clock_timestamp()))

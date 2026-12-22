@@ -94,7 +94,7 @@ export function GlobalBanners({
           <div className="ch-banner-body">
             <IconAlert size={14} />
             <strong>协议版本不兼容</strong>
-            <span>当前桌面端要求配对 p1-hub-api-r26 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
+            <span>当前桌面端要求配对 p1-hub-api-r27 / p1-sync-r1，请检查 Hub 与客户端版本。</span>
           </div>
         </div>
       )}

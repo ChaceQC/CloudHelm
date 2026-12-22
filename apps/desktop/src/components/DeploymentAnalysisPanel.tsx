@@ -89,17 +89,23 @@ function StartAnalysis({ hub, route, source, directories, onStarted }: {
   const directoryId = useId();
   const [directory, setDirectory] = useState(".");
   const [reason, setReason] = useState("");
+  const [binding, setBinding] = useState("");
+  const [resultId, setResultId] = useState("");
+  const [maxTokens, setMaxTokens] = useState("4096");
   const [budget, setBudget] = useState<DeploymentBudget>({
     amount: "", currency: hub.snapshot?.project.automation?.default_budget_currency ?? "USD",
   });
   const [error, setError] = useState("");
   const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
+    ?? (!Number.isInteger(+maxTokens) || +maxTokens < 1 || +maxTokens > 1000000 ? "请填写有效的输出上限" : undefined)
     ?? (!directory.trim() || !reason.trim() || !validAmount(budget.amount) ? "请填写应用目录、分析原因和预算" : undefined);
 
   async function start() {
     setError("");
     const result = await hub.command(route, {
       source_ref: source, app_directory: directory.trim(), reason: reason.trim(), budget,
+      binding_id: binding.trim() || null, result_id: resultId.trim() || null,
+      max_output_tokens: Number(maxTokens),
       model_config_id: null, model_name: null,
     });
     if (result.ok && result.receipt) onStarted((result.receipt.result as AnalysisStarted).analysis_id);
@@ -121,8 +127,23 @@ function StartAnalysis({ hub, route, source, directories, onStarted }: {
         <textarea className="ch-textarea" rows={2} value={reason} maxLength={1024}
           placeholder="希望确认哪些部署要求或缺失文件？请勿填写凭据。" onChange={e => setReason(e.target.value)} />
       </label>
+      <label className="ch-field">
+        <span className="ch-field-label">环境绑定编号（可选）</span>
+        <input className="ch-input ch-input-sm" value={binding} onChange={e => setBinding(e.target.value.trim())}
+          placeholder="仅在需要核对目标机时填写" />
+      </label>
+      <label className="ch-field">
+        <span className="ch-field-label">构建操作、验收报告、部署计划或部署操作编号（可选）</span>
+        <input className="ch-input ch-input-sm" value={resultId} onChange={e => setResultId(e.target.value.trim())}
+          placeholder="诊断失败时粘贴本项目的编号" />
+      </label>
       <BudgetFields label="分析预算上限" value={budget} onChange={setBudget} />
-      <span className="ch-field-hint">使用默认模型，只读分析所选提交。不会改动仓库或开始部署，无需业务验收包。</span>
+      <label className="ch-field">
+        <span className="ch-field-label">本轮输出上限（含推理和多次工具调用，单位为 token）</span>
+        <input className="ch-input ch-input-sm" type="number" min={1} max={1000000} value={maxTokens}
+          onChange={e => setMaxTokens(e.target.value)} />
+      </label>
+      <span className="ch-field-hint">默认模型可以读取选定的提交和上述记录。分析不会改动仓库或开始部署。</span>
       {error && <ErrorNotice code={error} prefix="发起分析失败" />}
       <div>
         <ActionButton type="button" variant="primary" size="sm" disabled={!!disabled} disabledReason={disabled}

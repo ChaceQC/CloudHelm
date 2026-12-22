@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.drift import DriftRecord
 from packages.contracts.p1.probe_records import ObservedState, ProbeEntry, ProbePolicyRevision
+from packages.contracts.p1.project_descriptor import ServiceKey
 
 
 class Incident(Contract):
@@ -87,6 +88,7 @@ class IncidentList(Contract):
 
 class IncidentDetail(Contract):
     incident: Incident
+    services: tuple[ServiceKey, ...]
     probes: tuple[ProbeEntry, ...]
     policy: ProbePolicyRevision
     samples: tuple[ObservedState, ...]

@@ -22,7 +22,7 @@ def runtime_recipe(operation_id, build, configuration, resources):
         installation_id=operation_id, namespace="ch-" + operation_id)
     config = EnvironmentConfigRevision(binding_id=operation_id, revision=1, configuration=configuration,
         parameter_contract_digest=parameter_contract_digest(runtime), resources=resources.hard_limits)
-    manifest = SimpleNamespace(artifacts=artifacts, definition=definition)
+    manifest = SimpleNamespace(artifacts=artifacts, definition=definition, runtime=runtime)
     plan = SimpleNamespace(binding=binding, normalized_spec=normalized, configuration=config,
         expected_state=EnvironmentState(environment_revision=0), docker_identity_kind="oci_manifest",
         release_id=runtime.release_id)

@@ -6,13 +6,12 @@
 
 ## 1. 当前支持范围
 
-导入其他项目后可先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。报告分别指出构建端和目标机的限制。第三批增加[观星手册](../../examples/static-site/README.md#构建验收和发布)的单服务发布，已在 WSL 和独立节点核对。详见[实测记录](../acceptance/static-site-release.md)。
+导入项目后先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。目前 Linux amd64 归档交付支持下列两种项目。单服务站点的[第三批实测记录](../acceptance/static-site-release.md)只覆盖隔离验收和创建 Release。目标机首装和升级的操作见[观星手册](../../examples/static-site/README.md#首装检查错误候选和升级)。
 
-`static-site-archive-linux-amd64-r1` 使用构建记录中锁定的源 Compose，把唯一的 `build` 替换成本次归档的镜像摘要。正式验收、发布前试跑和 Release 使用相同的编译规则。试跑从归档重新启动服务，持续检查首页至少 30 秒，再停止实例并确认资源回收。环境准备或计划生成返回 `static_site_deployment_unsupported` 时，表示这个版本尚不支持站点上线。
+- `static-site-archive-linux-amd64-r1` 用于单服务静态站点。项目描述声明 `delivery.database.mode = none`。正式验收、发布前试跑和 Release 都按构建时的源 Compose 把唯一的 `build` 换成本次归档的镜像摘要。试跑持续检查首页至少 30 秒，结束后停止实例并确认资源回收。
+- `reference-notes-archive-linux-amd64-r1` 用于内置便签项目。交付使用三个归档文件，沿用原 `BuildDefinition`、工具链、Compose、项目描述、迁移脚本和配置 schema。
 
-目前支持便签示例项目的 Linux amd64 归档交付，包括创建只读 `Release`、环境绑定与配置版本管理、分步骤部署计划、人工核对摘要审批、事务入队、状态查询和启动前预检。系统分别记录归档 SHA-256、OCI manifest digest 和 config digest / image ID；部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁现场 `build`。
-
-`reference-notes-archive-linux-amd64-r1` 是内置交付配方，直接用现有构建产出的三个归档文件，沿用原 `BuildDefinition`、工具链、Compose/Descriptor、迁移脚本和配置 schema。远端认证通道、目标账本、逐步骤许可和适配器见 [Remote Agent 说明](p1-remote-agent.md)。常规步骤用在线许可和 Linux 单调时钟，不要求硬件时钟证明。
+两者都分别记录归档 SHA-256、OCI manifest digest 和 config digest / image ID。部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁止现场 `build`。一台执行器同一时间只支持一个应用入口。认证通道、目标账本和逐步许可见 [Remote Agent 说明](p1-remote-agent.md)。
 
 远端交付按[独立 Runner 说明](p1-independent-runner.md)配置目标机构建。Release 带有 `node_runner_id` 时，审批前检查显示原构建节点和已登记的归档大小。Hub 不读取节点文件。获批后 Remote Agent 核对同机归档和实际加载的镜像。若原镜像丢失，先按[备份说明](p4-backup.md)找回同一摘要的副本。新构建需要重新验收并创建新的 Release。
 
@@ -31,7 +30,7 @@
 
 校验时会核对输入集、候选 commit、验收资产和关联关系；策略要求人工测试时按策略核对，Agent 不能代填人工结论。公开 API 不开放直接把验证结果改成 `passed` 的开关。
 
-新构建会锁定每个 Alembic 迁移脚本的路径、摘要、`revision` 和 `down_revision`：生成计划和审批时校验目标已应用链是 Release 迁移链的前缀，再推导唯一目标版本；远端执行时读目标库实际 `alembic_version` 增量升级，拒绝多头、断链和分支。没锁迁移链声明的旧 Release 需要重构建。
+便签项目的构建会锁定每个 Alembic 迁移脚本的路径、摘要、`revision` 和 `down_revision`。生成计划和审批时校验目标已应用链是 Release 迁移链的前缀，再推导唯一目标版本。远端执行时读目标库实际 `alembic_version` 增量升级，拒绝多头、断链和分支。缺少迁移链声明的旧便签 Release 需要重新构建。
 
 ## 3. 环境、配置与计划
 
@@ -43,6 +42,7 @@
 | `GET /environments/{binding_id}` | 查环境绑定、命名空间、期望与配置修订号、当前 active Operation、最近节点观测和起始状态摘要 |
 | `POST /environments/{binding_id}/configurations` | 建新配置版本，验 `expected_config_revision`，不覆写旧版本 |
 | `GET /environment-configurations/{config_id}` | 查单条配置版本 |
+| `POST /environments/{binding_id}/prepare-deployment` | 根据 Release 和节点上报准备配置、生成或复用计划，返回审批前检查结果 |
 | `POST /environments/{binding_id}/deployment-plans` | 绑定 Release、配置与目标起始状态，建只读部署计划 |
 | `GET /deployment-plans/{plan_id}` | 查完整计划、批准记录、Operation 和等待状态 |
 | `GET /deployment-operations/{operation_id}` | 按原操作 ID 查每个步骤的结果、停止进度、最近现场和可选恢复版本 |
@@ -66,7 +66,13 @@
 
 成功后返回 `closed / deployment_closed_retained`，解除环境绑定锁、保留磁盘配额，原 `unknown` 步骤保持不变。升级中断时保留原 Release 与配置。同一 `Idempotency-Key` 重发返回上次结果，新键提交返回同一记录。已执行迁移或更新服务时，按[部署故障处理](p4-recovery.md)核对原操作。申请恢复时在创建计划的请求中传入 `recovery_of`，使用当前观测和可选的恢复版本，重新预检和审批。
 
-环境配置的 `configuration` 使用 `ComposeEnvironmentConfig`：
+为**观星手册**绑定环境并收到节点上报后，向 `prepare-deployment` 提交 `{"release_id":"<站点 Release ID>"}` 即可。站点的 `parameters` 和 `secret_refs` 都为空对象，无需数据库凭据。检查返回的 `outcome`、`plan_id` 和 `readiness`，即使已生成计划也要确认每项检查通过。
+
+站点首装和升级依次执行 `artifact_prepare`、`runtime_input_check`、`service_update`、`health_verify`。只更新 `site`，数据库版本为 `null`。通过目标机回环入口连续检查首页、入口脚本 `/app.js`、版本脚本 `/edition.js` 和帮助页至少 30 秒。
+
+升级要在原绑定上选择新 Release，核对起始版本后重新审批。更新单个容器时站点可能短暂中断。操作中断时先查原操作，确认已停止且运行输入检查成功后，再核对可选恢复版本。站点恢复计划只处理服务更新和健康验证。
+
+为**便签项目**手动建立配置时，`configuration` 使用以下 `ComposeEnvironmentConfig`。
 
 ```json
 {
@@ -79,15 +85,17 @@
 }
 ```
 
-当前运行参数只允许 `NGINX_WORKER_PROCESSES` 取 `1` 或 `2`，参数键和 secret 键必须和 schema 完全对上。资源通过 `ResourceVector` 单独申报，不能超目标上限。参数不能改镜像、命令、端口、卷或网络；Hub 只存 `secret://...@vN` 引用，不读明文。
+便签的运行参数只允许 `NGINX_WORKER_PROCESSES` 取 `1` 或 `2`。Hub 只存 `secret://...@vN` 引用。便签计划在运行输入检查与服务更新之间增加 `database_migrate`，共五步。迁移只跑制品内置脚本，结果不明先按原 `operation_id` 查，不自动回滚。
 
-建部署计划要传配置 ID、`expected_environment_revision`、`expected_state_digest` 和 `start_before`（未来 24 小时内）。目标登记时要标清 `oci_config` 或 `oci_manifest` 镜像模式，避免和 Docker 29 containerd ID 混掉。计划含五个顺序步骤：归档准备、运行输入检查、数据库迁移、服务更新、健康验证（30 秒观察窗口）。迁移只跑制品内置脚本，结果不明先按原 `operation_id` 查，不自动回滚。
+两种项目的配置都要符合 Release 声明。通过 `ResourceVector` 单独申报资源，不能超目标上限。运行参数不能改镜像、命令、端口、卷或网络。直接建计划时要传 Release ID、最新配置 ID、`expected_environment_revision`、`expected_state_digest` 和 `start_before`（未来 24 小时内）。登记目标时要标清 `oci_config` 或 `oci_manifest` 镜像模式。
 
 ## 4. 状态采集、批准与启动检查
 
 维护角色通过 `collect_target_registration` / `register_target` 登记目标节点；节点状态由内部采集器或经过认证的 Remote Agent 账本上报，API 角色和公开请求都不能自带“目标为空”或能力声明。
 
-编计划、审批和预检都要求节点有距今不超过 60 秒的核对观测。首次安装要确认目标没有残留服务、迁移记录和未登记资源。节点可用 secret 集合必须盖住配置里的全部引用，执行器也要支持计划里的全部步骤。服务、数据库、配置或环境修订只要有安全相关变化，就得重编重批计划。
+编计划、审批和预检都要求节点有距今不超过 60 秒的核对观测。首次安装要确认目标没有残留服务、迁移记录和未登记资源。执行器须支持计划全部步骤，节点须有所需的密钥引用。更换目标、执行器、配置修订或起始版本后，原批准不能继续使用。遇到 `replan_required` 时核对原操作和现场，重新生成并审批计划。
+
+预检不启停业务服务。若看到 `deployment_entry_port_conflict`，先按提示的端口核对占用者，等冲突解除且节点重新上报后再检查。需要更换站点端口时，修改源 Compose，重新构建、验收和发布，同时核对 [SSH 隧道允许的端口](p1-remote-agent.md#2-维护ssh-自动引导与重启后重新登记)。
 
 批准记录锁定审批人、计划、目标、配置、secret 引用、策略和有效期，连同事件、Outbox、`WorkflowBinding` 和 DBOS 入队在同一事务里提交（同幂等键重发返回上次结果，摘要不同拒绝）。预检 `preflight` 重新查原审批人权限、原设备会话、策略、节点状态和截止时间，返回值 `grants_start_permission` 永远为 `false`。
 

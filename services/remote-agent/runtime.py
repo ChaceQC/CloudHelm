@@ -1,5 +1,6 @@
 """Exactly one finite local progression; durable intent is never an automatic retry."""
 
+from time import monotonic
 from typing import get_args
 from uuid import uuid4
 
@@ -13,7 +14,7 @@ from packages.contracts.p1.probes import ProbeResult
 from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
 from .channel import RemoteChannelError
 from .ledger import RemoteError
-from .loopback import FrontendLoopback
+from .loopback import FrontendLoopback, ProbeFailure
 from . import restart
 
 
@@ -49,17 +50,14 @@ class Agent:
             state = self.backend.observe_binding(binding)
             probe = None
             if job := jobs.get(binding.binding_id):
-                # 同一节点的环境共用回环端口，只能探测刚核对过归属的前端。
-                if self.backend.loopback.binding == binding:
-                    outcome = run_probe(job.settings)
-                else:
-                    outcome = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
+                outcome = self._probe(binding, job, state)
                 probe = ProbeReport(job=job, observed_at=self.backend.utc_now(), result=outcome)
             observation = TargetObservation(observation_id="remote-observation-" + uuid4().hex,
                 binding_id=binding.binding_id, target_id=target.target_id, installation_id=target.installation_id,
                 executor_instance=target.executor_instance, generation=target.generation,
                 reconciled=not bool(state.unregistered_resources), state=state,
                 available_secret_refs=self.backend.available_secret_refs(),
+                conflicting_loopback_ports=self.backend.loopback.conflicting_ports(binding),
                 observed_at=probe.observed_at if probe else self.backend.utc_now())
             evidence = self.backend.evidence.collect(self.backend.docker, observation)
             self.channel.observe(observation, probe=probe, evidence=evidence)
@@ -74,6 +72,27 @@ class Agent:
             return self.reconcile(result.deployment.operation_id, expected=result.deployment)
         return self.advance(result.deployment, result.issued_grant_ids)
 
+    def _probe(self, binding, job, state):
+        deployment = self.backend.observed_deployment
+        unavailable = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
+        if self.backend.loopback.binding != binding or not deployment:
+            return unavailable
+        if job.settings.check != "site":
+            return run_probe(job.settings) if state.database_revision is not None else unavailable
+        plan = deployment.plan
+        if job.plan_id != plan.plan_id or deployment.manifest.definition.database_mode != "none":
+            return unavailable
+        started = monotonic()
+        try:
+            self.backend._probe(deployment, deadline=started + job.settings.timeout_seconds)
+            status, reason = 200, "ok"
+        except ProbeFailure as error:
+            status, reason = error.status, error.reason
+        except RemoteError:
+            status, reason = None, "unreachable"
+        return ProbeResult(status_code=status, duration_ms=int((monotonic() - started) * 1000),
+            passed=reason == "ok", reason=reason)
+
     def observe(self, deployment):
         plan, target = deployment.plan, self.registration
         state = self.backend.observe(deployment)
@@ -81,6 +100,7 @@ class Agent:
             binding_id=plan.binding.binding_id, target_id=target.target_id, installation_id=target.installation_id,
             executor_instance=target.executor_instance, generation=target.generation,
             reconciled=not bool(state.unregistered_resources), state=state,
+            conflicting_loopback_ports=self.backend.loopback.conflicting_ports(plan.binding),
             available_secret_refs=self.backend.available_secret_refs(), observed_at=self.backend.utc_now())
 
     def advance(self, deployment, issued_grant_ids):

@@ -52,7 +52,7 @@ _HUB_ERROR_ACTIONS = {
             "controlled_verification_required", "verification_not_applicable", "project_integration_required",
             "project_integration_not_accepted",
             "remote_observation_stale", "target_observation_stale", "target_observation_missing", "target_state_unknown",
-            "replan_required", "target_executor_reconciliation_pending",
+            "replan_required", "target_executor_reconciliation_pending", "deployment_entry_port_conflict",
         ),
         "reconnect": ("remote_channel_unavailable", "remote_artifact_store_unavailable"),
         "check_protocol": ("remote_tls_required",),

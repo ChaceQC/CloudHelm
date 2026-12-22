@@ -105,6 +105,7 @@ class TargetObservation(Contract):
     reconciled: StrictBool
     state: EnvironmentState
     available_secret_refs: tuple[SecretVersionReference, ...] = Field(default=(), max_length=64)
+    conflicting_loopback_ports: tuple[Annotated[int, Field(strict=True, ge=1, le=65535)], ...] = ()
     observed_at: UtcTimestamp
 
 
@@ -204,7 +205,7 @@ ObservationStatus = Literal["missing", "current", "stale", "unknown"]
 class ProbeCoverage(Contract):
     containers: ObservationStatus
     internal_http: Literal["missing", "current", "stale"]
-    external_http: Literal["missing", "current", "stale"]
+    external_http: Literal["missing", "current", "stale"] = "missing"
 
 
 class EnvironmentView(Contract):

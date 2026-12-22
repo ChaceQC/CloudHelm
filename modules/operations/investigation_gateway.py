@@ -30,15 +30,17 @@ def read_investigation_tool(db, task, route, arguments, now):
     incident = Incident.model_validate(row.incident)
     report = DiagnosisReport.model_validate(row.report_json)
     binding = EnvironmentBinding.model_validate(row.binding)
+    if route in ("incident.read", "incident.version"):
+        release = read_object(db, project_id, "release", report.release_id).value if report.release_id else None
     if route == "incident.read":
         return {"incident": incident.model_dump(mode="json", include={
                     "incident_id", "source", "reason", "impact", "status", "first_failed_at", "opened_at"}),
                 "report": row.report_json, "now": now.isoformat(),
+                "services": list(release.runtime.services) if release else [],
                 "probes": [entry.model_dump(mode="json", include={"source", "coverage", "latest"})
                            for entry in probe_entries(db, binding, now)]}
     if route == "incident.version":
         observation = latest_observation(db, binding, current_only=True)
-        release = read_object(db, project_id, "release", report.release_id).value if report.release_id else None
         return {"release_id_at_diagnosis": report.release_id, "source_commit": release.source_commit if release else None,
                 "current_expected_release_id": row.release_id, "now": now.isoformat(),
                 "observation": observation.model_dump(mode="json", include={

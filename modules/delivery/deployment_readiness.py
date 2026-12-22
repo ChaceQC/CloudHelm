@@ -109,7 +109,7 @@ def _current_checks(context, plan):
             "target_observation_binding_mismatch": "最近的回报来自旧执行器，请等待当前进程重新上报。",
             "target_executor_reconciliation_pending": "节点正在重新登记，请完成登记后重试。",
             "target_state_unknown": "节点仍有未核对的资源或操作，请先核对原操作。",
-            "replan_required": "节点登记或执行器已变化，请重新生成计划。",
+            "replan_required": "节点登记、执行器或环境配置已变化，请重新生成计划。",
         }.get(error.code, "无法确认当前执行器的回连，请核对节点登记。")
         yield DeploymentCheck(kind="callback", passed=False, code=error.code, detail=detail)
         for kind in ("resources", "configuration", "plan"):
@@ -138,7 +138,7 @@ def _current_checks(context, plan):
             detail="请核对节点上报的可用引用，并分别选择数据库口令和应用连接串。")
     else:
         yield DeploymentCheck(kind="configuration", passed=True, code="deployment_references_ready",
-            detail="节点已确认所需的数据库口令和应用连接串引用可用。")
+            detail="节点已确认所需的密钥引用可用。" if plan.configuration.configuration.secret_refs else "当前版本无需密钥。")
     try:
         check_target_installation(plan.binding.installation_id)
         check_plan_inputs(context, plan, row, target, observed, now)
@@ -151,6 +151,7 @@ def _current_checks(context, plan):
             "deployment_plan_expired": "计划已过期，请重新生成计划。",
             "deployment_policy_changed": "审批权限或策略已变更，请重新生成计划。",
             "deployment_ghcr_not_authorized": "Hub 未批准此 GHCR 镜像，或原授权已撤销。请核对项目和镜像批准记录。",
+            "deployment_entry_port_conflict": f"目标机的入口端口 {', '.join(error.object_ids)} 已被其他进程占用，请释放端口后重新检查。",
             "environment_execution_pending": "此环境已有进行中的操作，请先核对原操作。",
             "replan_required": "环境与计划起点不一致，请重新生成计划。",
         }.get(error.code, "请复核发布版本、验收记录、环境配置和部署步骤。")

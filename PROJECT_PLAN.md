@@ -1,9 +1,9 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：164
+> 计划修订：165
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-22（Asia/Shanghai）
-> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.10 和[详细设计索引](docs/design/README.md#2-版本规则)。
+> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.11 和[详细设计索引](docs/design/README.md#2-版本规则)。
 > 第 1 节列当前要做的事，后文保留原工作包和各轮安排供追溯。实际进展、验证结果与限制见[项目进度](PROJECT_PROGRESS.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 1. 当前入口与计划范围
@@ -43,7 +43,7 @@ P07 受托操作和 P08 模拟审查均未验收独立人工审批。按项目�
 
 ### 桌面演示与全自动交付
 
-按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)和[桌面交付流程](docs/development/demo-workflow.md)推进，Hub 与 Desktop 同版配对 `p1-hub-api-r26`。阶段一至三已完成任务自动启动、协作与返工、验收合入、发布准备、待办聚合和故障处置。阶段四已完成后端自动验证、旧演练脚本适配、使用手册更新和 Windows 原生桌面跨机联验。
+按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)和[桌面交付流程](docs/development/demo-workflow.md)推进，Hub 与 Desktop 同版配对 `p1-hub-api-r27`。阶段一至三已完成任务自动启动、协作与返工、验收合入、发布准备、待办聚合和故障处置。阶段四已完成后端自动验证、旧演练脚本适配、使用手册更新和 Windows 原生桌面跨机联验。
 
 按[桌面端全自动流程缺陷修复计划](docs/implementation/desktop-automation-fix-plan.md)推进联调前修复。第一、二批已完成并通过定向检查，第二批补齐了故障操作权限、人工测试返工与阶段判断、资源复用、审批差异查看、环境定位和部署告警。
 
@@ -53,11 +53,11 @@ P07 受托操作和 P08 模拟审查均未验收独立人工审批。按项目�
 
 ### 部署 Agent 与跨项目交付
 
-[设计及执行方案](docs/implementation/ai-deployment-plan.md)已完成 T01～T18。前两批接入[只读分析、审查与采纳](docs/development/p1-desktop.md#查看-ai-建议并交给开发)。[观星手册](examples/static-site/README.md)可按提交绑定六项开发输入，按授权文件分工并核对组合候选来源。模型响应使用离线样例，实测范围见[支持矩阵](docs/acceptance/support-matrix.md)。
+[设计及执行方案](docs/implementation/ai-deployment-plan.md)前两批接入[只读分析、审查与采纳](docs/development/p1-desktop.md#查看-ai-建议并交给开发)。[观星手册](examples/static-site/README.md)可按提交绑定六项开发输入，按授权文件分工并核对组合候选来源。实测范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
 按[第三批决定](docs/decisions/2026-12-22-deployment-release.md)完成 T12～T18。单站点按源 Compose 构建一个归档，按独立检查包验收，合入后执行发布前试跑。WSL 本机和独立 Runner 都已验证两版正常页面可以创建 Release，错误页面被拦在发布前。见[验收记录](docs/acceptance/static-site-release.md)。
 
-下一项 T19，按无库声明检查目标能力、参数、端口和资源。T20～T24 再接入站点部署、线上巡检、真实模型和桌面审批，验证首装与升级。现有实机部署范围仍限便签。
+第四批按[设计决定](docs/decisions/2026-12-22-deployment-site.md)接通 T19～T24。站点在同一环境按四步计划首装和升级，核对执行器重启、持续采样、桌面访问及失败候选，见[实机记录](docs/acceptance/static-site-deployment.md)。下一项为 T25，核对多服务构建目录、共享镜像和第三方镜像的来源。
 
 ### 当前开发版安装清理
 
@@ -985,7 +985,7 @@ T-SIM-07 本轮仅承接 07a、07b，顺序为：核对同一 UoW 的锁与调�
 |简称|现有输入|用于本计划的范围|
 |---|---|---|
 |规范|[AGENTS.md](AGENTS.md)|UTF-8、文件修改、协作、Git、验证和交付约束|
-|总体|[云舵 CloudHelm 毕设设计书 v4.10](云舵%20CloudHelm%20毕设设计书%20v4.10.md)|完整产品目标、模块化单体、三端边界与核心决策|
+|总体|[云舵 CloudHelm 毕设设计书 v4.11](云舵%20CloudHelm%20毕设设计书%20v4.11.md)|完整产品目标、模块化单体、三端边界与核心决策|
 |索引|[详细设计索引](docs/design/README.md)|规则的唯一归属、设计版本和冲突处理|
 |D01|[领域模型与 Agent 协作](docs/design/01-domain-collaboration.md)|状态、命令事务、Task 完成/取消、Runtime 与证据适用性|
 |D02|[可靠执行与恢复协议](docs/design/02-execution-recovery.md)|DBOS、身份/摘要、实时门禁、停止核对及兼容|
@@ -1872,3 +1872,4 @@ D06 §16 为专项清单权威来源。执行时按具体入口和变更选择�
 |162|2026-12-22|第二批设计升至 v4.9，初装增加分析及采纳表，工作流应用升至 0.12.0。|
 |163|2026-12-22|完成 T06～T11，Hub 与 Desktop 配对 r25。记录专项任务、外部项目输入、文件来源及原生窗口验证，下一项为 T12。|
 |164|2026-12-22|完成 T12～T18，总体设计 v4.10，Hub 与 Desktop 配对 r26。观星手册已通过单服务构建、Edge 验收和隔离发布验证，下一项为 T19。|
+|165|2026-12-22|第四批 T19～T24，总体设计 v4.11，Hub 与 Desktop 配对 r27。单服务站点进入实机部署，支持按委托读取目标和结果。|

@@ -261,7 +261,7 @@ def _configurable_final_verification(
 
 
 def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r26"}
+    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r27"}
     if key:
         out["Idempotency-Key"] = key
     return out

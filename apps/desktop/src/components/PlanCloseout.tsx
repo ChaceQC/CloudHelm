@@ -11,9 +11,10 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
   const { status, plan, closeout_receipt: receipt, closeout_receipt_digest: digest } = deployment;
   const baseline = plan.value.expected_state;
   const firstInstall = baseline.environment_revision === 0;
+  const retained = baseline.database_revision === null ? "原镜像和配置" : "原镜像、配置和数据库版本";
   if (status === "closed_retained") {
     return <Callout tone="neutral" title="已确认归档清理">
-      本次部署未成功，已解除原操作对环境的占用。{!firstInstall && "原服务、配置和数据库版本均已保留。"}保留的磁盘空间仍计入配额。
+      本次部署未成功，已解除原操作对环境的占用。{!firstInstall && `${retained}均已保留。`}保留的磁盘空间仍计入配额。
     </Callout>;
   }
   if (status !== "closeout_pending") {
@@ -31,7 +32,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
     if (archiveOnly) {
       guidance = firstInstall
         ? "请节点维护人员核对专用进程、挂载、Docker 引擎和残留文件。确认没有运行中的进程、容器和业务卷后，再由部署审批人确认清理。"
-        : "请保留运行中的服务和 Docker 引擎。节点维护人员需按原操作核对旧服务、配置和数据库版本，再由部署审批人确认清理。";
+        : `请保留运行中的服务和 Docker 引擎。节点维护人员需按原操作核对${retained}，再由部署审批人确认清理。`;
     }
     return (
       <Callout tone={status === "execution_registered" ? "info" : "warn"}
@@ -64,7 +65,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
       <h3 className="ch-section-title">确认{upgrade ? "升级" : "首次安装"}的归档清理</h3>
       <Callout tone="warn" title="Hub 已收到节点回执">
         {upgrade
-          ? "节点已核对原服务仍在运行，镜像、配置和数据库版本与升级前一致。确认后保留原版本和运行资源。"
+          ? `节点已确认原服务仍在运行，${retained}与升级前一致。确认后保留原版本和运行资源。`
           : "节点已确认专用进程停止，容器和业务卷为空。"}
         原操作已永久作废。确认后解除环境占用并保留磁盘配额，本次部署仍未成功。
       </Callout>
@@ -75,7 +76,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
         ...(upgrade ? [
           { label: "保留的 Release", value: <IdChip value={baseline.release_id} /> },
           { label: "保留的配置", value: <IdChip value={baseline.config_revision_id} /> },
-          { label: "数据库版本", value: baseline.database_revision },
+          ...(baseline.database_revision ? [{ label: "数据库版本", value: baseline.database_revision }] : []),
         ] : []),
         { label: "保留磁盘配额", value: formatBytes(receipt.retained_resources.disk_bytes) },
         { label: "已关闭许可", value: `${receipt.closed_grant_ids.length} 份` },

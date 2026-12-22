@@ -249,7 +249,9 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   build_site_server_unsupported: { title: "请使用观星手册随附的 nginx.conf" },
   build_site_port_unsupported: { title: "站点需声明一个端口映射，容器端口为 8080" },
   build_site_offline_dependencies_unsupported: { title: "站点暂不支持外部 npm 依赖" },
-  static_site_deployment_unsupported: { title: "静态站点目前支持创建 Release，暂未开放目标机部署" },
+  deployment_result_not_found: { title: "此项目或所选环境下找不到该记录，请核对编号" },
+  probe_service_not_deployed: { title: "探测方式与当前部署不符，请刷新环境后重选" },
+  repair_static_site_unsupported: { title: "站点暂不支持自动修复，请从当前部署的提交创建开发任务" },
   validation_interrupted: { title: "验证中断，尚未找到完整结果", hint: "请按原操作核对执行器与资源，避免重复启动。" },
   verification_round_interrupted: { title: "验收中断，已确认没有在用的验收资源", hint: "请重新发起构建并验收。" },
   verification_resource_stop_unconfirmed: { title: "验收资源回收尚未确认", hint: "请核对原资源服务的停止回执。" },
@@ -282,7 +284,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r26，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r27，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -786,6 +788,10 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   deployment_resources_out_of_bounds: {
     title: "资源配额超出目标执行器容量或含非正数",
     hint: "请核对内存、CPU、磁盘字节数和 PIDs 均大于 0 且不超过目标容量。",
+  },
+  deployment_entry_port_conflict: {
+    title: "目标机的入口端口已被其他进程占用",
+    hint: "请核对计划中的回环地址和端口，释放端口后重新预检。",
   },
   replan_required: {
     title: "目标环境状态已变化，需要重新生成部署计划",

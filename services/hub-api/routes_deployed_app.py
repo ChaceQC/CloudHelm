@@ -1,4 +1,4 @@
-"""Desktop access to the currently running reference notes deployment."""
+"""只向桌面转发当前成功部署的应用资源。"""
 
 import json
 import re
@@ -19,7 +19,6 @@ from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.ssh_tunnel import start_application_forward
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.compose_contracts import ComposePort
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import NormalActor
@@ -33,7 +32,11 @@ class DeployedAppRequest(Contract):
     path: str = Field(max_length=200)
     payload: dict[Literal["title", "body"], str] | None = None
 
-    def response_type(self):
+    def response_type(self, *, site=False):
+        if site:
+            if self.method == "GET" and self.payload is None and self.path in {"/", "/help", "/app.js", "/edition.js"}:
+                return "text/javascript" if self.path.endswith(".js") else "text/html"
+            raise TaskBoundaryError("deployed_app_route_denied", status_code=403)
         if (self.method in {"POST", "PATCH"}) != (self.payload is not None):
             raise TaskBoundaryError("deployed_app_payload_invalid", status_code=422)
         if self.method == "GET":
@@ -65,8 +68,10 @@ def _current_binding(engine, actor, project_id, plan_id):
                 or row["release_id"] != plan.release_id or row["config_revision_id"] != plan.normalized_spec.config_revision_id
                 or project_deployment_status(connection, project_id, plan, row, approval) != "succeeded"):
             raise TaskBoundaryError("deployed_app_not_current")
-        frontend = plan.normalized_spec.services.get("frontend")
-        if not frontend or frontend.ports != (ComposePort(host_ip="127.0.0.1", published=58080, target=80),):
+        services = plan.normalized_spec.services
+        health = plan.step_inputs["health_verify"]
+        entry = next((p["service"] for p in health["http_probes"] if p["path"] == "/"), None)
+        if entry not in services or len(services[entry].ports) != 1:
             raise TaskBoundaryError("deployed_app_route_unavailable")
         if target_reconciliation_pending(connection, binding.installation_id):
             raise TaskBoundaryError("target_executor_reconciliation_pending")
@@ -74,15 +79,15 @@ def _current_binding(engine, actor, project_id, plan_id):
         check_baseline(connection, project_id, row, observation)
         if any(service.state != "running" for service in observation.state.services.values()):
             raise TaskBoundaryError("deployed_app_not_running")
-        return binding
+        return binding, services[entry].ports[0].published, health["database_revision"] is None
 
 
-def _forward(binding, body, media_type):
+def _forward(binding, application_port, body, media_type):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     process = start_application_forward(project_id=binding.project_id, target_id=binding.target_id,
-        installation_id=binding.installation_id, local_port=port)
+        installation_id=binding.installation_id, local_port=port, application_port=application_port)
     connection = HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         deadline = time.monotonic() + 10
@@ -95,7 +100,7 @@ def _forward(binding, body, media_type):
                 time.sleep(0.05)
         else:
             raise TaskBoundaryError("deployed_app_tunnel_unavailable", status_code=503)
-        headers = {"Host": "127.0.0.1:58080", "Connection": "close"}
+        headers = {"Host": f"127.0.0.1:{application_port}", "Connection": "close"}
         payload = None
         if body.payload is not None:
             payload = json.dumps(body.payload, ensure_ascii=False).encode("utf-8")
@@ -128,10 +133,10 @@ def application(request: Request, project_id: Identifier, plan_id: Identifier, a
                 body: DeployedAppRequest = Depends(strict_body(DeployedAppRequest))):
     if actor.principal.kind != "human" or "origin" in request.headers or request.query_params:
         raise TaskBoundaryError("deployed_app_access_denied", status_code=403)
-    media_type = body.response_type()
-    binding = _current_binding(get_runtime(request).pools.normal, actor, project_id, plan_id)
+    binding, port, site = _current_binding(get_runtime(request).pools.normal, actor, project_id, plan_id)
+    media_type = body.response_type(site=site)
     # The authorization transaction is complete before we wait for SSH or the application.
     try:
-        return _forward(binding, body, media_type)
+        return _forward(binding, port, body, media_type)
     except (HTTPException, OSError, UnicodeError):
         raise TaskBoundaryError("deployed_app_unreachable", status_code=503) from None

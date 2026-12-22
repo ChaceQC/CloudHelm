@@ -184,9 +184,11 @@ export function PlanApproval({ hub, deployment }: { hub: Hub; deployment: Deploy
 
         <label className="ch-check">
           <input type="checkbox" checked={confirmed} disabled={!readiness?.ready} onChange={e => setConfirmed(e.target.checked)} />
-          <span>{plan.value.recovery_of
-            ? "我已核对原操作、恢复版本和预检结果，确认保留数据库修订并接受服务短暂中断。"
-            : "我已核对预检结果、改动摘要、目标环境、服务影响和数据库迁移计划。"}</span>
+          <span>{plan.value.step_inputs.health_verify.database_revision === null
+            ? "我已核对预检结果、目标环境、站点入口端口和 HTTP 探针，确认本次部署不涉及数据库迁移。"
+            : plan.value.recovery_of
+              ? "我已核对原操作、恢复版本和预检结果，确认保留数据库修订并接受服务短暂中断。"
+              : "我已核对预检结果、改动摘要、目标环境、服务影响和数据库迁移计划。"}</span>
         </label>
 
         <div className="ch-section-head">

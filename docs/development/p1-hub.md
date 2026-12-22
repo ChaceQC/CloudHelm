@@ -57,11 +57,13 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r26`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
+Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r27`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
 
-业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.13.0` 和[软件版本](../../pyproject.toml)分开管理。新装包含 `deployment_analyses` 和 `deployment_adoptions`，记录部署分析和采纳决定。Hub、Worker、Desktop 配套使用，新版本从独立空库安装，旧实例保留原版本和操作记录。
+业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。DBOS 工作流应用版本为 `cloudhelm-hub/0.14.0`，与 DBOS SDK `3.2.0` 和[软件版本](../../pyproject.toml)分别管理。新装包含 `deployment_analyses` 和 `deployment_adoptions`，记录部署分析和采纳决定。
 
-Worker 在独立 `autopilot` 队列执行 `workflow.autopilot.v1`，每分钟检查机外入口和到期通知。只读部署分析复用 `models` 队列，查询和采纳方式见[工程手册](p1-engineering.md#分析部署要求与采纳文件建议)。
+Hub、Worker、Desktop、Runner 和 Remote Agent 使用同版代码。新环境从独立空库安装，另接执行器。切换前先停止旧环境派发并核对原操作，保留原库、账本与归档。不要用新版本继续执行旧计划。
+
+Worker 在独立 `autopilot` 队列执行 `workflow.autopilot.v1`，每分钟检查机外入口和到期通知。只读部署分析复用 `models` 队列，使用 [`deployment-tools-r2`](p2-runtime.md#只读部署分析) 查询获准的目标和结果。
 
 如果需要在线加密存自定义模型 API Key，要在 API 和 worker 里同时配同一个 `CLOUDHELM_MODEL_SECRET_KEY_FILE`（服务用户私有的 `0600` 文件，32～4096 字节）。`cloudhelm_api` 只能写密文和读非敏感元数据，解密只在 `cloudhelm_worker` 发真实模型请求时进行。
 
@@ -114,7 +116,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 
 管理接口调用规则：
 - **认证**：`Authorization: Bearer` 传令牌；客户端直接读受保护凭据文件，不放进 URL、命令行参数或日志。
-- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r26`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
+- 写请求带**幂等键** `Idempotency-Key`（重试保持原请求体，改参数换新键）。JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r27`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
 - **客户端配对**：Desktop 与 Hub 同版配对；Agent 统计真实请求数并通过短窗口 SSE 推脱敏展示流；人测选项只列可测候选和测试者。
 
 | 用途 | 入口 |
@@ -123,6 +125,8 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 | 项目名称、角色与自动配置 | `PATCH /api/projects/{project_id}`；`GET/POST /api/projects/{project_id}/automation-settings`；`GET/POST /api/projects/{project_id}/role-bindings`；`POST /api/projects/{project_id}/role-bindings/revoke` |
 | 项目源码导入 | `POST /api/projects/{project_id}/source-imports`（内置便签项目）或 `POST /api/projects/{project_id}/git-source-imports`（无凭据 HTTPS）；`GET /api/projects/{project_id}/source-imports` |
 | [检查部署要求](p1-engineering.md#检查已登记提交的部署要求) | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements`，只读，需 `project.manage` 和 `resource.read` |
+| [AI 部署分析](p2-runtime.md#只读部署分析) | `POST /api/projects/{project_id}/deployment-analyses` 可指定 `binding_id` 和 `result_id`，用 `GET` 查列表，在同一路径追加 `/{analysis_id}` 查详情 |
+| [远端部署](p1-delivery.md#3-环境配置与计划) | `POST /api/projects/{project_id}/environments/{binding_id}/prepare-deployment` 准备计划。用 `GET /api/projects/{project_id}/deployment-operations/{operation_id}` 查实际进度 |
 | Task 创建与状态 | `POST /api/projects/{project_id}/tasks`；`GET /api/tasks/{task_id}` |
 | Task 控制 | `POST /api/tasks/{task_id}/start`、`/complete`、`/cancel`、`/reconcile`、`/delete` |
 | 工作项接受 | `POST /api/tasks/{task_id}/work-items/accept`，见[正式验收与工作项接受](p2-verification.md#报告查询与采用) |
@@ -132,6 +136,8 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 | 进程存活 | `GET /health/live` |
 
 环境列表和详情的 `reported_recently` 表示当前执行器的采样时间是否在最近 60 秒内。即使节点已上报，容器也可能还需核对。分别读取 `probe_coverage.containers`、`internal_http` 和 `external_http` 查看覆盖情况。HTTP 的 `current` 表示近期有样本，检查是否成功要看 `latest.result.passed`。配置、故障与确认接口见[持续运维](p5-operations.md)。
+
+无库站点只使用 `internal_http`，检查项为 `site`。通过 `GET /api/projects/{project_id}/environments/{binding_id}/probes` 查看策略、试跑和最近样本。Remote Agent 按当前生效计划探测目标机回环入口，Hub 不为该站点派发机外 HTTP 检查。
 
 完整字段见 [Hub OpenAPI](../../packages/contracts/p1/hub-openapi.json) 和 [接口说明](../../packages/contracts/p1/README.md)。项目修改和 Task 状态流转都要校验预期版本号，Task 完成还要校验 `control_revision` 和输入有效性版本。`202` 只表示请求已受理，最新状态看查询接口。
 

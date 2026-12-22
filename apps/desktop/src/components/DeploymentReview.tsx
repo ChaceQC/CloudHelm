@@ -11,6 +11,7 @@ function Findings({ handoff }: { handoff: VerifiedDeploymentHandoff }) {
   return (
     <div className="ch-section">
       <strong>{handoff.summary}</strong>
+      {handoff.observed_refs.length > 0 && <div>已核对的记录　{handoff.observed_refs.join("、")}</div>}
       {(["findings", "unsupported"] as const).map(kind => handoff[kind].length > 0 && (
         <div className="ch-field" key={kind}>
           <strong>{kind === "findings" ? "分析发现与已核对的引用" : "暂不支持"}</strong>

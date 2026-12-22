@@ -4,7 +4,7 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 
 ## 1. 通道和状态归属
 
-单服务站点的[第三批验证](../acceptance/static-site-release.md)在目标机的开发 Runner 内进行。Runner 使用独立 Docker 引擎、内部网络与工作盘。Remote Agent 没有收到站点部署许可，现有服务、业务卷和端口保持原状。切换同版组件前先核对旧操作和原归档去向。
+单服务站点的[第三批验证](../acceptance/static-site-release.md)在开发 Runner 内进行。线上部署使用 Remote Agent 的专属 Docker 引擎和工作盘。切换到同版 Hub 与执行器前，先核对旧操作和原归档去向，保留旧环境与账本。新安装使用独立的控制库和执行器。
 
 导入时的[部署要求检查](p1-engineering.md#检查已登记提交的部署要求)在 Hub 本地完成。报告中的目标机问题来自当前版本的执行规则，不连接目标机。端口是否占用、制品是否可用和业务是否健康，仍需在相应环境预检和验证。
 
@@ -54,6 +54,15 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 有 `project.manage` 权限的用户可以在 Windows Desktop「远端节点」页或调 `POST /api/projects/{id}/targets/ssh-probe`、`/bootstrap-ssh` 引导新节点。Hub 会打包 `remote-agent`、核对主机 SHA-256 指纹，通过 `ssh`/`scp` 配好限额存储、systemd slice、专属 `dockerd` 和 `0600` 配置文件，支持直连 HTTPS 和 SSH 反向隧道。装完以后，日常全走 `/remote/v1`。
 
+一台执行器同一时间只支持一个应用入口。即使端口不同，要同时运行两个环境也请分别使用独立执行器。安装时按应用选择引导参数。
+
+| 应用 | `bootstrap-ssh` 请求 | 目标机入口 |
+|---|---|---|
+| 单服务静态站点 | `site_port` 填 Compose 中的宿主端口，取 1～65535 的整数。省略 `application_secrets`，安装时不生成数据库凭据 | 观星手册用 `127.0.0.1:58120`，容器内为 `8080` |
+| 便签 | 省略 `site_port` 或传 `null`，按便签配置数据库凭据 | `127.0.0.1:58080`，容器内为 `80` |
+
+目标机回环地址只能在本机直接访问。要在 Desktop「打开已部署应用」，安装时选 SSH 反向隧道。引导程序把应用的回环地址和宿主端口写入 SSH 的 `permitopen`。`site_port` 与 Agent 回连 Hub 用的隧道端口分开设置，也不会改写 Release 里的端口。
+
 Remote Agent 每次启动都会生成新的 `executor_instance`。如果启动后看到 `remote_executor_stale`，先核实原安装、账本、部署进度和维护记录。所有组件须使用同版代码。请按以下顺序处理。
 
 1. **核对原操作。** 有在途部署时，按[恢复手册](p4-recovery.md#1-核对原操作)补报已执行的步骤。若还有未执行的步骤，旧计划无法交给新进程继续启动。请审批人在「部署批准」申请取消，再用下方的 `--reconcile-operation` 命令核对停止。已有 `cancel_requested` 时直接核对。迁移前归档中断按第 2.1 节处理。
@@ -96,7 +105,7 @@ uv run --locked --offline --no-sync uvicorn modules.delivery.remote_http:create_
 }
 ```
 
-Agent、执行命令、专属 `dockerd` 和业务容器都在同一个限额 cgroup 里，本地账本、暂存、Docker root、业务卷和日志都在同一个限额挂载点里；启动前会实测核对内核硬限和归属，超限直接拒绝。
+上例的 `secret_files` 用于便签。手动安装观星手册时改为 `{}`，保留执行器认证用的 `token_file`。Agent、执行命令、专属 `dockerd` 和业务容器都在同一个限额 cgroup 里。本地账本、暂存、Docker root、业务卷和日志都在同一个限额挂载点里，启动前会实测核对内核硬限和归属。
 
 首次安装加 `--initialize-ledger` 建本地账本，之后正常启动不再带这个参数：
 
@@ -175,11 +184,11 @@ Hub 已签发许可但节点没有收到响应时，同一进程会比对本次�
 
 ## 4. 部署适配器与执行限制
 
-执行器按 Release Manifest 和环境配置本地重建步骤输入，把精简 Compose 映射成确定的 Docker Engine API 调用，不跑宿主 shell：
+执行器用获批 Release 的运行规格和环境配置重建步骤，逐项核对计划及输入。执行时直接调用 Docker Engine API。
 
 - **准备归档和加载镜像时**，按第 2.3 节取得归档，核对 SHA-256、manifest、config、平台和各层内容，检查磁盘余量和解包上限。复用归档或从同机交接时，如果专属 `dockerd` 已有镜像且 ID、平台和 RootFS `diff_ids` 全部匹配，就直接打本地标签。需要加载时先检查文件并存所需的空间，加载后再核对镜像身份，禁用 `pull` 和 `build`。
-- **配置与迁移链推导**：只解析声明的参数和 secret 引用；按 Release 推导服务顺序和线性 Alembic 链（支持 PostgreSQL 16.13+ 及自定义 `0003_*` 修订），密钥只在执行层私下注入。
-- **数据库迁移**：PostgreSQL 16.13 + Alembic 1.20.0，拿绑定原 `operation_id` 的 session advisory lock，单事务提交 DDL、版本和成功账本记录（锁等待 5 秒、单语句 300 秒、整步 600 秒），跑完做 schema/data/application 三组后置检查。
-- **服务更新与健康检查**：只动当前 namespace 里的服务、网络和卷，设硬限、日志上限和 `unless-stopped`，就绪后连续跑满 30 秒健康窗口；任一步进 `unknown` 立刻停后续步骤。
+- **检查运行输入时**，复核入口归属与加载后的镜像 ID。镜像与批准记录不符时返回 `remote_loaded_image_identity_mismatch`。若端口被其他进程占用或入口属于另一绑定，先排查 `remote_network_ownership_conflict`，保留原服务并核对原操作。
+- **部署观星手册时**，再核对一次镜像 ID 后才替换 `site`，只建内部 `application` 网络，不建数据库卷、不执行迁移。若内部网桥没有发布端口，由 Agent 核对容器和网络归属后在获批的回环地址转发。健康检查持续至少 30 秒，核对首页 `/`、脚本和帮助页 `/help` 的 HTTP 状态与内容类型。首页必须引用 `/app.js`，脚本请求返回 HTML 时即使状态为 200 也会失败。
+- **部署便签时**，按 Release 推导线性 Alembic 链，支持自定义 `0003_*` 修订。PostgreSQL 16.13 + Alembic 1.20.0 使用绑定原 `operation_id` 的 session advisory lock，单事务提交 DDL、版本和成功账本记录（锁等待 5 秒、单语句 300 秒、整步 600 秒）。跑完做 schema/data/application 三组后置检查，再更新服务并执行健康检查。
 
-迁移丢了响应时，先按原 `operation_id` 和摘要查数据库成功账本、实际 Alembic head 和后置检查；查不清保持 `unknown`，不重跑也不 downgrade。部署完后业务容器靠目标机 Docker 自启维持运行，容器重启不重跑迁移。
+任一步进入 `unknown` 就暂停后续步骤。按原 `operation_id` 查询本机账本和实际运行的容器，重启后按第 2 节核对并补报。便签迁移还要查数据库成功账本、实际 Alembic head 和后置检查。查不清时不重跑或降级。部署完后业务容器依靠 Docker 的 `unless-stopped` 策略自启，容器重启不重跑迁移。

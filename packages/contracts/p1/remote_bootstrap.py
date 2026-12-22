@@ -162,6 +162,7 @@ class SshProbeResult(Contract):
 
 
 class RemoteBootstrapRequest(SshConnectionSecretInput, SshInstallOptions):
+    site_port: int | None = Field(default=None, strict=True, ge=1, le=65535)
     target_id: Identifier
     expected_host_key_sha256: str = Field(pattern=r"^SHA256:[A-Za-z0-9+/=]{43,44}$")
     connection_mode: RemoteConnectionMode = "direct_https"

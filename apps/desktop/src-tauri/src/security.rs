@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r26";
+pub const API_SCHEMA: &str = "p1-hub-api-r27";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -171,9 +171,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _, "probes" | "notification-policy"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
-        ("GET", ["", "api", "projects", _, "environments", _, "evidence",
-            "backend" | "frontend" | "postgres", minutes, end]) =>
-            matches!(minutes.parse::<u8>(), Ok(1..=120))
+        ("GET", ["", "api", "projects", _, "environments", _, "evidence", service, minutes, end]) =>
+            service.len() <= 63 && !service.starts_with(['_', '-'])
+            && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+            && matches!(minutes.parse::<u8>(), Ok(1..=120))
             && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
         ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
             "investigation" | "restarts" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
@@ -299,12 +300,13 @@ mod tests {
         }
         assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/restarts/r1/execute"));
         assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/budgets/b1/approve"));
-        for scope in ["backend/15/0", "frontend/1/123", "postgres/120/123"] {
+        for scope in ["backend/15/0", "frontend/1/123", "postgres/120/123", "docs-site_2/15/0"] {
             let route = format!("/api/projects/p1/environments/b1/evidence/{scope}");
             assert!(route_allowed("GET", &route));
             assert!(!route_allowed("POST", &route));
         }
-        for scope in ["other/1/0", "backend/0/0", "backend/121/0", "backend/15/-1", "backend/15/253402300800"] {
+        for scope in ["Site/1/0", "-site/1/0", "site.js/1/0", "backend/0/0", "backend/121/0",
+            "backend/15/-1", "backend/15/253402300800"] {
             assert!(!route_allowed("GET", &format!("/api/projects/p1/environments/b1/evidence/{scope}")));
         }
     }

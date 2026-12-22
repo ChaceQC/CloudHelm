@@ -1,4 +1,4 @@
-"""Real fixed-recipe execution; dependencies and resources are injected by maintenance."""
+"""按批准的发布规格和步骤执行，并按原操作查询结果。"""
 
 import json
 import time
@@ -10,9 +10,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import bind_environment_config
+from modules.delivery.compose import ComposeParseError, bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import archive_runtime, delivery_digest
+from modules.delivery.release_recipe import delivery_digest
 from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN
 from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
@@ -22,6 +22,7 @@ from .channel import read_private
 from .deadline import GHCR_REJECTIONS
 from .evidence import Collector
 from .ledger import RemoteError, private_directory
+from .loopback import entry
 
 
 def _application_url(value):
@@ -43,6 +44,7 @@ class Backend:
             raise RemoteError("remote_state_outside_admitted_filesystem")
         self.directory = private_directory(ledger.directory / "execution")
         self.current = None
+        self.observed_deployment = None
         self.revision = None
         self.last_state = None
         self.evidence = Collector()
@@ -64,19 +66,21 @@ class Backend:
 
     def validate(self, deployment):
         plan = deployment.plan
-        expected = bind_environment_config(archive_runtime(deployment.manifest.artifacts), plan.configuration.configuration)
-        if expected != plan.normalized_spec:
-            raise RemoteError("remote_recipe_unsupported")
         try:
+            expected = bind_environment_config(deployment.manifest.runtime, plan.configuration.configuration)
+            if expected != plan.normalized_spec:
+                raise RemoteError("remote_recipe_unsupported")
             steps, inputs = plan_steps(deployment.manifest, plan.binding, plan.configuration,
                 expected, plan.expected_state, plan, recovery_of=getattr(plan, "recovery_of", None),
                 ghcr_approval=getattr(plan, "ghcr_approval", None))
+        except ComposeParseError:
+            raise RemoteError("remote_recipe_unsupported") from None
         except TaskBoundaryError as error:
             raise RemoteError(error.code) from None
         if steps != plan.steps or inputs != plan.step_inputs:
             raise RemoteError("remote_step_recipe_mismatch")
         if self.loopback:
-            self.loopback.require_owner(plan.binding)
+            self.loopback.require_available(plan)
         if self.current is None or self.current.operation_id != deployment.operation_id:
             self.last_state = None
         self.current = deployment
@@ -96,7 +100,8 @@ class Backend:
         self.check_local_gate()
         if self.utc_now() >= min(deployment.plan.start_before, deployment.approval.expires_at):
             raise RemoteError("remote_plan_expired")
-        if not set(deployment.plan.configuration.configuration.secret_refs.values()) <= set(self.available_secret_refs()):
+        refs = deployment.plan.configuration.configuration.secret_refs
+        if refs and not set(refs.values()) <= set(self.available_secret_refs()):
             raise RemoteError("remote_secret_reference_unavailable")
         if self.last_state is not None and self.observe(deployment) != self.last_state:
             raise RemoteError("remote_actual_state_drift")
@@ -137,11 +142,14 @@ class Backend:
 
     def observe_binding(self, binding):
         self.evidence.containers.clear()
+        self.observed_deployment = None
+        if self.loopback:
+            self.loopback.published.pop(binding.binding_id, None)
         row = self.ledger.db.execute("SELECT id,status,payload FROM operations WHERE binding=? "
             "AND id NOT LIKE 'restart-%' ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
         if self.loopback and self.loopback.binding == binding and (
-                row is None or row["status"] == "active" and self.ledger.step(row["id"], "runtime_input_check")):
+                row is None or row["status"] == "active" and self.ledger.step(row["id"], "service_update")):
             self.loopback.close()
         if row is not None:
             deployment = RemotePlan.model_validate_json(row["payload"])
@@ -171,10 +179,12 @@ class Backend:
                     try:
                         if self.loopback.binding is None:
                             self.resources.verify(deployment.plan.configuration.resources)
-                        self.loopback.verify(self.docker, self._frontend_origin(deployment, state))
+                        self.loopback.verify(self.docker, self._entry_origin(deployment, state))
+                        # 恢复计划可以沿用旧入口容器。持续采样仍应匹配这次生效的计划。
+                        self.observed_deployment = deployment
                         return state
                     except RemoteError:
-                        state = state.model_copy(update={"unregistered_resources": ("frontend-unreachable",)})
+                        state = state.model_copy(update={"unregistered_resources": ("entry-unreachable",)})
                 if self.loopback.binding == binding:
                     self.loopback.close()
             if unresolved:
@@ -190,14 +200,15 @@ class Backend:
         return EnvironmentState(environment_revision=0,
             unregistered_resources=("unregistered-runtime",) if unknown else ())
 
-    def _frontend_origin(self, deployment, state):
-        frontend = state.services.get("frontend")
-        if not frontend or not frontend.operation_id:
+    def _entry_origin(self, deployment, state):
+        role, _ = entry(deployment.plan)
+        service = state.services.get(role)
+        if not service or not service.operation_id:
             raise RemoteError("remote_actual_state_drift")
-        if frontend.operation_id == deployment.operation_id:
+        if service.operation_id == deployment.operation_id:
             return deployment
         # 只修后端或切回本地旧前端时，转发仍须验证正在运行的容器所属计划。
-        source, _ = emergency_ledger.original(self.ledger, frontend.operation_id)
+        source, _ = emergency_ledger.original(self.ledger, service.operation_id)
         if source.plan.binding != deployment.plan.binding:
             raise RemoteError("remote_actual_state_drift")
         return source
@@ -210,7 +221,12 @@ class Backend:
         return result
 
     def observe(self, deployment):
-        return observations.observe(self.docker, self.ledger, deployment, self._environment, self.evidence.containers)
+        published = set()
+        state = observations.observe(self.docker, self.ledger, deployment, self._environment,
+            self.evidence.containers, published)
+        if self.loopback:
+            self.loopback.published[deployment.plan.binding.binding_id] = published
+        return state
 
     def execute(self, deployment, step, revision, *, grant_id=None):
         self.revision = revision
@@ -311,6 +327,8 @@ class Backend:
         return {"status": "succeeded", "archives": facts}
 
     def _check_database_inputs(self, deployment):
+        if deployment.plan.step_inputs["health_verify"]["database_revision"] is None:
+            return
         refs = deployment.plan.configuration.configuration.secret_refs
         if refs["POSTGRES_PASSWORD"] == refs["DATABASE_URL"]:
             raise RemoteError("remote_database_secret_scope_invalid")
@@ -325,6 +343,10 @@ class Backend:
                 raise RemoteError("remote_database_secret_rotation_requires_plan")
 
     def _inputs(self, deployment, step):
+        if self.loopback:
+            self.loopback.require_available(deployment.plan)
+        update = deployment.plan.step_inputs["service_update"]
+        containers.verify_images(self.docker, update, update["order"])
         self._check_database_inputs(deployment)
         return {"status": "succeeded", "configuration_digest": delivery_digest(deployment.plan.configuration)}
 
@@ -376,15 +398,16 @@ class Backend:
             "database_input_digest": fact["input_digest"], "database_postchecks": fact["postchecks"]}
 
     def _services(self, deployment, step):
-        update = deployment.plan.step_inputs["service_update"]
-        if step.kind == "approved_compensation":
-            from urllib.parse import quote
-
-            for role in update["downtime_services"]:
-                reference = quote(update["local_tags"][role], safe="")
-                image = self.docker.api("GET", "/images/" + reference + "/json")
-                if image["Id"] != update["expected_loaded_image_ids"][role]:
-                    raise RemoteError("remote_loaded_image_identity_mismatch")
+        plan = deployment.plan
+        update = plan.step_inputs["service_update"]
+        if self.loopback:
+            self.loopback.require_available(plan)
+        site = plan.step_inputs["health_verify"]["database_revision"] is None
+        if site or step.kind == "approved_compensation":
+            containers.verify_images(self.docker, update, update["downtime_services"])
+        if site:
+            self.check_local_gate()
+            containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
         if self.loopback:
             self.loopback.close()
         for role in update["downtime_services"]:
@@ -408,7 +431,8 @@ class Backend:
                         or time.monotonic() >= startup_deadline):
                     raise
                 time.sleep(1)
-        started, deadline, samples = self.utc_now(), time.monotonic() + 30, 0
+        window = deployment.plan.step_inputs["health_verify"]["window_seconds"]
+        started, deadline, samples = self.utc_now(), time.monotonic() + window, 0
         while True:
             self._probe(deployment)
             samples += 1
@@ -418,23 +442,29 @@ class Backend:
         return {"status": "succeeded", "health_started_at": started.isoformat(),
             "health_finished_at": self.utc_now().isoformat(), "health_samples": samples}
 
-    def _probe(self, deployment):
+    def _probe(self, deployment, *, deadline=None):
         namespace = deployment.plan.binding.namespace
-        for role in ("postgres", "backend", "frontend"):
-            actual = self.docker.inspect(namespace + "-" + role)
+        health = deployment.plan.step_inputs["health_verify"]
+        role, port = entry(deployment.plan)
+        for service in health["required_services"]:
+            if service == role and self.loopback:
+                continue  # 下面会同时核对入口容器、网桥和本机响应。
+            actual = self.docker.inspect(namespace + "-" + service)
             if not actual["State"]["Running"]:
                 raise RemoteError("remote_health_failed")
-        probes = deployment.plan.step_inputs["health_verify"]["http_probes"]
+        if health["database_revision"] is None and not self.loopback:
+            raise RemoteError("remote_health_failed")
+        probes = health["http_probes"]
         for probe in probes:
-            if probe["service"] == "backend":
+            if probe["service"] != role:
                 code = "import sys, urllib.request; assert urllib.request.urlopen(sys.argv[1], timeout=2).status == int(sys.argv[2])"
-                self.docker.command("exec", namespace + "-backend", "python", "-c", code,
+                self.docker.command("exec", namespace + "-" + probe["service"], "python", "-c", code,
                     "http://127.0.0.1:8000" + probe["path"], str(probe["expected_status"]))
             elif not self.loopback:
-                self.docker.command("exec", namespace + "-frontend", "wget", "-q", "-O", "/dev/null",
-                    "http://127.0.0.1" + probe["path"])
+                self.docker.command("exec", namespace + "-" + role, "wget", "-q", "-O", "/dev/null",
+                    f"http://127.0.0.1:{port.target}" + probe["path"])
         if self.loopback:
             source = deployment
-            if "frontend" not in deployment.plan.step_inputs["service_update"]["downtime_services"]:
-                source = self._frontend_origin(deployment, deployment.plan.expected_state)
-            self.loopback.verify(self.docker, source, probes=probes)
+            if role not in deployment.plan.step_inputs["service_update"]["downtime_services"]:
+                source = self._entry_origin(deployment, deployment.plan.expected_state)
+            self.loopback.verify(self.docker, source, probes=probes, deadline=deadline)

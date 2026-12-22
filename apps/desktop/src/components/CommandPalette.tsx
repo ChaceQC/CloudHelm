@@ -19,7 +19,7 @@ const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
   { page: "inbox", title: "待办总览", subtitle: "需要拍板的事项与正在自动运行的任务进度" },
   { page: "tasks", title: "研发任务", subtitle: "查看需求自动开发、验收、合入进度与执行明细" },
   { page: "deploy", title: "发布与环境", subtitle: "按环境查看线上版本、自动预检结果与一键批准部署" },
-  { page: "incidents", title: "运维与故障", subtitle: "线上故障自动诊断、重启后端与发起自动修复" },
+  { page: "incidents", title: "运维与故障", subtitle: "查看线上故障诊断、探测结果、服务日志和指标" },
   { page: "settings", title: "项目自动化设置", subtitle: "设置默认预算、协作方式、续跑与返工上限及默认环境" },
   { page: "models", title: "模型配置", subtitle: "管理全局与项目级 AI 模型地址、密钥、协议与价格" },
   { page: "members", title: "成员权限", subtitle: "查看并管理项目成员角色与权限" },

@@ -1,26 +1,26 @@
 import { useState } from "react";
 import { objectPath } from "../api";
 import { formatBytes, formatCpu, formatLocalTime } from "../lib/format";
-import { type IncidentProps, probeSources, serviceNames, useIncidentQuery } from "../lib/incidents";
+import { type IncidentProps, probeSources, useIncidentQuery } from "../lib/incidents";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
 
-type Service = keyof typeof serviceNames;
 interface EvidenceWindow {
-  service: Service; since: string; until: string; truncated: boolean; log_gap: boolean;
+  service: string; since: string; until: string; truncated: boolean; log_gap: boolean;
   logs: { at: string; stream: "stdout" | "stderr"; message: string }[];
   events: { at: string; event_id: string; event_type: string }[];
   metrics: {
-    at: string; period_seconds: 60 | 300; source: Service | "internal_http" | "external_http";
+    at: string; period_seconds: 60 | 300; source: string;
     samples: number; state: "running" | "stopped" | null; cpu_millicores: number | null;
     memory_bytes: number | null; duration_ms: number | null; failures: number; gap: boolean;
   }[];
 }
 
-export function IncidentEvidenceWindow({ hub, incident, reload }: IncidentProps) {
+export function IncidentEvidenceWindow({ hub, incident, reload, services }: IncidentProps & { services: string[] }) {
   const base = objectPath(incident.project_id, "environments", incident.binding_id) + "/evidence/";
-  const [query, setQuery] = useState({ path: "backend/15/0", index: 0 });
+  const [query, setQuery] = useState({ path: `${services[0]}/15/0`, index: 0 });
   const [until, setUntil] = useState("");
+  if (!services.length) return <p className="ch-muted">故障发生时没有关联部署记录，暂无可查询的服务。</p>;
   return (
     <section className="ch-card">
       <h3 className="ch-section-title">查看故障前后的运行情况</h3>
@@ -34,7 +34,7 @@ export function IncidentEvidenceWindow({ hub, incident, reload }: IncidentProps)
           <label className="ch-field">
             <span className="ch-field-label">服务</span>
             <select className="ch-select" name="service">
-              {Object.entries(serviceNames).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+              {services.map(name => <option value={name} key={name}>{name}</option>)}
             </select>
           </label>
           <label className="ch-field">
@@ -63,13 +63,13 @@ function EvidenceResults({ hub, route, reload }: Pick<IncidentProps, "hub" | "ro
   if (!data) return <p className="ch-muted">正在查询运行记录…</p>;
   const { service, since, until, logs, events, metrics } = data;
   return <>
-    <strong>{serviceNames[service]} · {formatLocalTime(since)} 至 {formatLocalTime(until)}</strong>
+    <strong>{service} · {formatLocalTime(since)} 至 {formatLocalTime(until)}</strong>
     {(data.log_gap || data.truncated) && <Callout tone="warn">
       {data.log_gap && "部分时段缺少日志。"}{data.truncated && "日志或事件已截断，可缩短查询时段。"}
     </Callout>}
     <p className="ch-muted">日志仅保留近 2 小时的脱敏分类，最多显示 500 行、1 MiB。环境事件最多显示 100 条。</p>
     <details className="ch-disclosure">
-      <summary>{serviceNames[service]}容器日志 · {logs.length} 行<IconChevronDown size={14} /></summary>
+      <summary>{service} 容器日志 · {logs.length} 行<IconChevronDown size={14} /></summary>
       <pre className="ch-pre">{logs.map(line =>
         [formatLocalTime(line.at), line.stream, line.message].join("  ")).join("\n") || "此时段没有日志记录"}</pre>
     </details>
@@ -92,7 +92,7 @@ function EvidenceResults({ hub, route, reload }: Pick<IncidentProps, "hub" | "ro
           <tr key={row.at + row.source}>
             <td>{formatLocalTime(row.at)} · {row.period_seconds / 60} 分钟</td>
             <td>{row.source === "internal_http" || row.source === "external_http"
-              ? probeSources[row.source] : serviceNames[row.source]}</td>
+              ? probeSources[row.source] : row.source}</td>
             <td>{row.samples} {row.gap && <StatusBadge value="stale" label="有缺口" />}</td>
             <td>{row.state ? row.state === "running" ? "运行中" : "已停止" : "—"}</td>
             <td>{formatCpu(row.cpu_millicores)}</td><td>{formatBytes(row.memory_bytes)}</td>

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.11.0"
+    "version": "0.12.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -3581,6 +3581,19 @@
             "minLength": 1,
             "title": "Binding Id"
           },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
           "policy_id": {
             "anyOf": [
               {
@@ -3713,7 +3726,8 @@
               "note_id",
               "search_ids",
               "health",
-              "ready"
+              "ready",
+              "site"
             ],
             "title": "Check"
           },
@@ -5246,11 +5260,7 @@
         "properties": {
           "service": {
             "type": "string",
-            "enum": [
-              "frontend",
-              "backend",
-              "postgres"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Service"
           },
           "cpu_millicores": {
@@ -5435,6 +5445,16 @@
             "type": "array",
             "maxItems": 64,
             "title": "Available Secret Refs",
+            "default": []
+          },
+          "conflicting_loopback_ports": {
+            "items": {
+              "type": "integer",
+              "maximum": 65535.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "title": "Conflicting Loopback Ports",
             "default": []
           },
           "observed_at": {

@@ -57,7 +57,7 @@ def query_completed(directory, deployment, step, grant_id, *, now):
             return outcome
         window = _HealthWindow.model_validate(outcome)
         duration = window.health_finished_at - window.health_started_at
-        if (duration.total_seconds() >= deployment.plan.health_window_seconds
+        if (duration.total_seconds() >= deployment.plan.step_inputs[step.step_id]["window_seconds"]
                 and window.health_finished_at <= now):
             return outcome
     except (OSError, ArtifactContentError, RemoteError, ValueError, KeyError, TypeError):

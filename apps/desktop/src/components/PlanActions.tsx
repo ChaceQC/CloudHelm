@@ -65,12 +65,12 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
       </label>
       <Callout tone="warn" title="生成计划后还需预检和批准">
         目标 <IdChip value={releaseId} />，沿用原计划配置 <IdChip value={configId} />，
-        保留数据库修订 {deployment.observed_state?.database_revision}，不执行迁移或降级。
+        {deployment.observed_state?.database_revision && `保留数据库修订 ${deployment.observed_state.database_revision}，不执行迁移或降级。`}
         需要重建的应用服务会短暂中断，请在批准前核对新计划列出的服务。
       </Callout>
       <label className="ch-check">
         <input type="checkbox" checked={confirmed} disabled={!!unavailable} onChange={event => setConfirmed(event.target.checked)} />
-        <span>我已核对目标版本、原配置和环境 r{deployment.environment_revision} 的服务及数据库状态。</span>
+        <span>我已核对目标版本、原配置和环境 r{deployment.environment_revision} 的服务{deployment.observed_state?.database_revision && "及数据库"}状态。</span>
       </label>
       <div className="ch-section-head">
         <span className="ch-muted">{unavailable}</span>
@@ -95,7 +95,9 @@ export function PlanActions({ hub, deployment, nav, refresh }: PlanActionProps) 
       || step.status === "not_started" || step.status === "permit_issued")) return null;
     if (!deployment.recovery_release_ids.length || !deployment.observed_state_digest) {
       return <Callout tone="info" title="当前没有可用的恢复版本">
-        请核对原操作的迁移结果，等待节点上报最新状态后刷新。只有数据库修订、应用版本和停止记录相符时才能恢复服务。
+        {plan.value.step_inputs.health_verify.database_revision === null
+          ? "请核对站点版本和原操作的停止记录，等待节点上报最新状态后刷新。"
+          : "请核对原操作的迁移结果，等待节点上报最新状态后刷新。只有数据库修订、应用版本和停止记录相符时才能恢复服务。"}
       </Callout>;
     }
     return <RecoveryForm key={deployment.observed_state_digest} hub={hub} deployment={deployment} nav={nav} />;

@@ -28,6 +28,7 @@ from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_producer import source_import_producer_id
 from modules.projects.source_receipts import read_source_registration
 from modules.sync.events import append_event
+from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p2.deployment_analysis import (
     AnalysisDetail, AnalysisList, AnalysisStarted, AnalysisSummary, DeploymentAdoption,
@@ -77,6 +78,9 @@ def start_analysis(agents, actor, project_id, body, key):
             return AnalysisStarted.model_validate(previous.result)
         assert_runtime_ready(db, role=agents.runtime_role)
         registered_source(db, project_id, body.source_ref)
+        from modules.agent_runtime.deployment_results import check_selection
+
+        check_selection(db, project_id, body.binding_id, body.result_id)
         goal = f"分析 {body.app_directory} 的部署要求。{body.reason}"
         bound = create_bound_task(uow, actor, project_id, auth.resource_revision, command.command_id,
             body.source_ref, ANALYSIS_CHECKS, title="分析部署要求", goal=goal, budget=body.budget)
@@ -94,14 +98,15 @@ def start_analysis(agents, actor, project_id, body, key):
         db.execute(insert(work_items).values(work_item_id=item_id, task_id=task_id,
             declaration_id=task["declaration_id"], state="ready", goal=goal))
         result = AnalysisStarted(analysis_id="analysis-" + command.command_id, task_id=task_id,
-                                 run_id="agent-run-" + run_command.command_id)
-        db.execute(insert(deployment_analyses).values(**result.model_dump(), work_item_id=item_id,
+                                 run_id="agent-run-" + run_command.command_id,
+                                 binding_id=body.binding_id, result_id=body.result_id)
+        db.execute(insert(deployment_analyses).values(**result.model_dump(exclude={"binding_id", "result_id"}), work_item_id=item_id,
             source_ref_json=body.source_ref.model_dump(mode="json"), project_id=project_id,
             app_directory=body.app_directory, reason=body.reason, created_by=actor.principal.subject_id))
         record_event(context, command_result(context, "started", "task_started"), "task.started")
         agents.queue_run_in_uow(context, _PlannerRun(work_item_id=item_id, expected_version=context.task["version"],
             expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"],
-            model_config_id=body.model_config_id, model_name=body.model_name))
+            model_config_id=body.model_config_id, model_name=body.model_name, max_output_tokens=body.max_output_tokens))
         save_result(db, command, result, status_code=202, authorization=auth)
         append_event(db, command_id=command.command_id, project_id=project_id, aggregate_kind="deployment_analysis",
             aggregate_id=result.analysis_id, aggregate_version=1, event_type="project.deployment_analysis_requested",
@@ -111,8 +116,12 @@ def start_analysis(agents, actor, project_id, body, key):
 
 def _summaries(project_id):
     a = deployment_analyses.c
+    e = event_log.c
     return select(a.analysis_id, a.task_id, a.run_id, a.source_ref_json.label("source_ref"), a.app_directory,
-        a.reason, a.created_at, agent_runs.c.state).join(agent_runs).where(a.project_id == project_id)
+        a.reason, a.created_at, agent_runs.c.state, e.payload["binding_id"].astext.label("binding_id"),
+        e.payload["result_id"].astext.label("result_id")).select_from(deployment_analyses.join(agent_runs).join(
+            event_log, (e.project_id == a.project_id) & (e.aggregate_id == a.analysis_id)
+            & (e.event_type == "project.deployment_analysis_requested"))).where(a.project_id == project_id)
 
 
 def analyses(engine, actor, project_id):

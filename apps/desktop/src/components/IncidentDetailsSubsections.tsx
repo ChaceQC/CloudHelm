@@ -16,6 +16,7 @@ export interface NotificationView {
 
 export interface IncidentDetail {
   incident: Incident;
+  services: string[];
   probes: ProbeEntry[];
   policy: NonNullable<ProbeEntry["policy"]>;
   samples: NonNullable<ProbeEntry["latest"]>[];

@@ -169,7 +169,9 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
   if (error) return <div className="ch-single-pane"><ErrorNotice code={error} prefix="读取故障详情失败" /></div>;
   if (!data) return <div className="ch-single-pane"><EmptyState title="正在读取故障与自动诊断结论…" /></div>;
 
-  const { incident, recovery, notifications } = data;
+  const { incident, recovery, notifications, services } = data;
+  const notesActions = services.includes("backend") && services.includes("postgres")
+    && !data.probes.some(probe => probe.site);
   const scope = { incident, hub, nav, route, reload };
   const respondDisabledReason = list.can_respond ? hub.whyCannot() : "缺少故障处理权限";
   const isOpen = incident.status === "investigating" || incident.status === "observing";
@@ -334,24 +336,24 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
           <p className="ch-muted" style={{ margin: 0 }}>正在读取预设诊断与运维 Agent 调查结论…</p>
         )}
 
-        {isOpen && (
+        {isOpen && (notesActions || !incident.owner_id) && (
           <div className="ch-incident-actions-bar">
-            <ActionButton
+            {notesActions && <ActionButton
               variant={canQuickRestart && suggested === "request_restart" ? "danger" : "default"}
               disabled={!canQuickRestart || busyAction !== null}
               disabledReason={quickRestartDisabled}
               onClick={() => setRestartOpen(true)}
             >
               {busyAction === "restart" ? "正在提交重启…" : "批准重启后端"}
-            </ActionButton>
-            <ActionButton
+            </ActionButton>}
+            {notesActions && <ActionButton
               variant={suggested === "request_repair" ? "primary" : "default"}
               disabled={!canQuickRepair || busyAction !== null}
               disabledReason={quickRepairDisabled}
               onClick={() => setRepairOpen(true)}
             >
               {busyAction === "repair" ? "正在启动修复…" : "发起自动修复"}
-            </ActionButton>
+            </ActionButton>}
             {!incident.owner_id && (
               <ActionButton
                 size="sm"
@@ -401,7 +403,7 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
         onToggle={e => setDetailsOpen(e.currentTarget.open)}
       >
         <summary>
-          <span>排查详情与历史记录（通知时间线、日志指标、历史重启、修复与预算）</span>
+          <span>排查详情与历史记录（通知、探测、诊断与运行日志）</span>
           <IconChevronDown size={14} />
         </summary>
         <div className="ch-disclosure-body ch-form-stack">
@@ -414,8 +416,10 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
               { value: "timeline", label: "通知与探测" },
               { value: "diagnosis", label: "完整诊断与调查" },
               { value: "evidence", label: "日志与指标" },
-              { value: "restarts", label: "重启记录" },
-              { value: "repair", label: "修复详情" },
+              ...(notesActions ? [
+                { value: "restarts", label: "重启记录" },
+                { value: "repair", label: "修复详情" },
+              ] : []),
               { value: "resources", label: "排队与预算" },
             ]}
           />
@@ -430,14 +434,15 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
           {tab === "diagnosis" && (
             <IncidentInvestigation
               {...scope}
+              notesActions={notesActions}
               canRequest={list.can_request}
               progress={progress.data}
               onReview={next => { setTab(next); setDetailsOpen(true); }}
             />
           )}
-          {tab === "evidence" && <IncidentEvidenceWindow {...scope} />}
-          {tab === "restarts" && <IncidentRestarts {...scope} />}
-          {tab === "repair" && <IncidentRepair {...scope} canRequest={list.can_request} />}
+          {tab === "evidence" && <IncidentEvidenceWindow {...scope} services={services} />}
+          {notesActions && tab === "restarts" && <IncidentRestarts {...scope} />}
+          {notesActions && tab === "repair" && <IncidentRepair {...scope} canRequest={list.can_request} />}
           {tab === "resources" && progress.data && (
             <IncidentResources {...scope} taskId={progress.data.repair_task_id} canApprove={list.can_approve} />
           )}
@@ -445,7 +450,7 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
       </details>
 
       <ConfirmDialog
-        open={restartOpen}
+        open={notesActions && restartOpen}
         title={`确认批准重启「${incident.environment_id}」后端？`}
         confirmLabel="确认批准重启"
         busy={busyAction === "restart"}
@@ -464,7 +469,7 @@ function IncidentPane({ hub, nav, list, onSelect, onRefresh, route, reload }: {
       />
 
       <ConfirmDialog
-        open={repairOpen}
+        open={notesActions && repairOpen}
         title={`基于线上版本为「${incident.environment_id}」发起自动修复？`}
         confirmLabel="确认发起自动修复"
         danger={false}

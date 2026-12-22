@@ -30,6 +30,13 @@ def verify(hub, task_id, entry, version, previous):
 
     actor, pools = hub.actor, hub.api
     project = entry.project_id
+    for _ in range(60):
+        current = queue_for(hub).query(actor, entry.entry_id)
+        if current.entry.state == "awaiting_evidence":
+            break
+        assert current.entry.state in {"queued", "preparing"}, current.entry.state
+        sleep(1)
+    assert current.entry.state == "awaiting_evidence"
     request = FinalCheckRequest(expected_version=hub.tasks.query(actor, task_id).version,
                                 entry_id=entry.entry_id, attempt_id=entry.attempt_id)
     check = wait(hub, actor, task_id, start_check(hub, actor, task_id, request, "final-" + version))
@@ -53,6 +60,7 @@ def verify(hub, task_id, entry, version, previous):
           report.passed_check_ids, phase.failure_detail)
     if version == "broken":
         assert not view.usable and check.state == "failed" and report.failed_check_ids == ("site.entry_asset",)
+        hub.failed_report = report
         assert phase.failure_detail == "site.entry_asset /missing.js HTTP 200 text/html"
         assert report.missing_check_ids == ("site.help_route",)
         return publish_checked(hub, version, view, artifact, previous)
@@ -105,7 +113,8 @@ def publish_checked(hub, version, view, artifact, previous):
         with TestCase().assertRaises(TaskBoundaryError) as failed:
             start_check(hub, actor, task_id, request, "runtime-broken")
         assert failed.exception.code == "verification_not_applicable"
-        assert not delivery.list_releases(actor, project).items
+        assert all(item.value.build_operation_id != report.build_operation_id
+                   for item in delivery.list_releases(actor, project).items)
         print("错误候选无法进入发布验证", failed.exception.code)
         return previous
     result = wait(hub, actor, task_id, start_check(hub, actor, task_id, request, "runtime-" + version))
@@ -141,12 +150,13 @@ def publish_checked(hub, version, view, artifact, previous):
     assert manifest.runtime.release_id == facts.state.release_id and not manifest.runtime.volumes
     if os.environ.get("P4_NODE_TOOLS"):
         assert manifest.node_runner_id == "p4-node-builder"
-    assert len(delivery.list_releases(actor, project).items) == 1
+    assert len(delivery.list_releases(actor, project).items) == (2 if project == "handbook" and version == "v2" else 1)
+    hub.current_release = manifest
     print("发布成功", manifest.release_id, manifest.runtime.release_digest, "重复提交返回原结果")
     return view
 
 
-def exercise(db, registration, connection):
+def exercise(db, registration, connection, *, credential=None):
     from dbos import DBOS
     from database.connection import create_engine_from_settings
     from modules.agent_runtime.task_entry import TaskAgentApplication
@@ -179,7 +189,9 @@ def exercise(db, registration, connection):
         hub.agents = TaskAgentApplication(hub.api.normal, hub.api.control, hub.client, engineering_registration=registration)
         hub.spaces = WorkspaceApplication(hub.api.normal, hub.api.control, runtime_scope_for=workspace_runtime_scope_id,
                                          enqueue_operation=engineering_enqueuer(hub.client, "workspace"))
-        cases = {version: prepare_candidate(hub, version) for version in ("v1", "broken", "v2")}
+        live = os.environ.get("SITE_DESKTOP") == "1"
+        cases = {version: prepare_candidate(hub, version, shared=live)
+                 for version in (("v1", "v2", "broken") if live else ("v1", "broken", "v2"))}
         task_id, _, command = cases["v1"]
         if os.environ.get("P4_NODE_TOOLS"):
             from modules.execution.runner_application import RunnerChannelApplication
@@ -196,7 +208,7 @@ def exercise(db, registration, connection):
             app = create_app(RunnerChannelApplication(hub.worker.control, spool=spool))
             address, ca = stack.enter_context(serve_https(hub.directory / "runner-tls", app))
             stack.enter_context(tunnel(address, 58088))
-            stack.enter_context(independent(hub, db, tools, ca, site=True))
+            archives = stack.enter_context(independent(hub, db, tools, ca, site=True))
         else:
             with registry.admit(0) as storage:
                 group = hub.eng.resources.binding(key="site-warm", task_id=task_id, command_id=command,
@@ -207,6 +219,10 @@ def exercise(db, registration, connection):
                 finally:
                     group.stop()
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=45)
+        if live:
+            from scripts.static_site.desktop import exercise_site
+
+            return exercise_site(hub, db, system, client, cases, tools, archives, verify, credential)
         start_worker(hub, system, client, db.baseline.installation_id)
         previous = None
         for version, (task_id, queued, _) in cases.items():
@@ -216,7 +232,7 @@ def exercise(db, registration, connection):
                 assert not list(storage.archive_root.rglob("archive.oci.tar"))
 
 
-def worker(connection, directory, account, integrate):
+def worker(connection, directory, account, integrate, *, credential=None):
     os.setpgrp()
     os.initgroups(account.pw_name, account.pw_gid)
     os.setgid(account.pw_gid)
@@ -238,11 +254,14 @@ def worker(connection, directory, account, integrate):
             if registration == "host_stopped":
                 return
             try:
-                exercise(db, registration, connection)
+                exercise(db, registration, connection, credential=credential)
             finally:
                 connection.send("finished")
                 assert connection.recv() == "host_stopped"
     except Exception as error:
+        if hasattr(error, "errors"):
+            for issue in error.errors(include_input=False, include_context=False):
+                print("校验失败", issue["loc"], issue["type"])
         failure(error)
         sys.exit(1)
 
@@ -258,7 +277,9 @@ def main():
     os.environ.update(CLOUDHELM_STATE_ROOT=str(directory), CLOUDHELM_RESOURCE_CONTROL_SOCKET=str(directory / "host.sock"),
                       CLOUDHELM_RUNTIME_UID=str(account.pw_uid), CLOUDHELM_RUNTIME_GID=str(account.pw_gid))
     print("临时目录", directory)
-    return run(directory, account, False, worker=worker)
+    from functools import partial
+    credential = os.environ.pop("DS_API_KEY", None) if os.environ.get("SITE_DESKTOP") == "1" else None
+    return run(directory, account, False, worker=partial(worker, credential=credential))
 
 
 if __name__ == "__main__":

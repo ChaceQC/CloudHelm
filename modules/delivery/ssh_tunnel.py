@@ -72,7 +72,7 @@ class TunnelLogin(Contract):
 
 
 def start_application_forward(*, project_id: str, target_id: str, installation_id: str,
-                              local_port: int) -> subprocess.Popen[bytes]:
+                              local_port: int, application_port: int) -> subprocess.Popen[bytes]:
     """The authorised caller owns this process and verifies the application response."""
     directory = _directory(project_id, target_id, installation_id)
     profile = directory / "login.json"
@@ -80,7 +80,7 @@ def start_application_forward(*, project_id: str, target_id: str, installation_i
         raise TaskBoundaryError("ssh_tunnel_not_configured", status_code=409)
     login = TunnelLogin.model_validate_json(profile.read_text(encoding="utf-8"))
     return subprocess.Popen(
-        login.ssh("-N", "-L", f"127.0.0.1:{local_port}:127.0.0.1:58080"),
+        login.ssh("-N", "-L", f"127.0.0.1:{local_port}:127.0.0.1:{application_port}"),
         cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )

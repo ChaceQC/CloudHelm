@@ -142,6 +142,8 @@ class Node:
             mount = (f"-p BindReadOnlyPaths={quote(artifacts)} --setenv=CLOUDHELM_NODE_ARTIFACT_ROOT={quote(artifacts)} "
                      if artifacts else "")
             network = f"--setenv=P4_NODE_PORT={self.port} "
+            if os.environ.get("SITE_DESKTOP") == "1":
+                network += "--setenv=SITE_DESKTOP=1 "
             if subnet := os.environ.get("P4_NODE_SUBNET"):
                 network += f"--setenv=P4_NODE_SUBNET={IPv4Network(subnet)} "
             ssh(f"systemd-run --unit={self.unit} --collect --working-directory={root} {mount}"

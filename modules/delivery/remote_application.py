@@ -344,8 +344,11 @@ def validate_result(plan, result, grant):
         return
     if result.state.unregistered_resources:
         raise TaskBoundaryError("remote_result_unreconciled_resources")
-    expected_db_revision = plan.value.step_inputs["health_verify"]["database_revision"]
-    expected_services = set(plan.value.step_inputs.get("health_verify", {}).get("required_services", ()))
+    health = plan.value.step_inputs["health_verify"]
+    expected_db_revision = health["database_revision"]
+    if expected_db_revision is None and (result.state.database_revision is not None
+            or result.database_operation_id or result.database_input_digest or result.database_postchecks):
+        raise TaskBoundaryError("remote_database_evidence_incomplete")
     if step.kind == "database_migrate" and (
         result.database_operation_id != result.operation_id or result.database_input_digest != step.input_digest
         or set(result.database_postchecks) != {"schema_integrity", "data_integrity", "application_probe"}
@@ -360,15 +363,16 @@ def validate_result(plan, result, grant):
                 or result.state.release_id != plan.value.release_id
                 or result.state.config_revision_id != plan.value.configuration.configuration.config_revision_id
                 or result.state.database_revision != expected_db_revision
-                or set(result.state.services) != expected_services
+                or set(result.state.services) != set(health["required_services"])
                 or any(service.state != "running" for service in result.state.services.values())):
             raise TaskBoundaryError("remote_health_window_incomplete")
         inputs = plan.value.step_inputs["service_update"]
-        ghcr = plan.value.ghcr_approval
         for role, service in result.state.services.items():
             if (service.loaded_image_id != inputs["expected_loaded_image_ids"][role]
                     or service.config_digest != inputs["expected_config_digests"][role]
-                    or (ghcr is not None and role == ghcr.image.role
-                        and service.manifest_digest != ghcr.image.artifact.manifest_digest)
+                    or service.manifest_digest != plan.value.normalized_spec.services[role].image.partition("@")[2]
+                    or (role in inputs["downtime_services"] and (
+                        service.operation_id != result.operation_id or service.release_id != result.state.release_id
+                        or service.config_revision_id != result.state.config_revision_id))
                     or service.docker_identity_kind != plan.value.docker_identity_kind):
                 raise TaskBoundaryError("remote_service_identity_mismatch")

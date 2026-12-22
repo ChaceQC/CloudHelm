@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
-from modules.delivery.deployment_tables import environment_revisions
+from modules.delivery.deployment_tables import deployment_plans, environment_revisions
 from modules.identity.tables import role_bindings
 from modules.operations.application import read_incident
 from modules.operations.drift import latest_drift
@@ -69,11 +69,15 @@ def incident_detail(engine, actor, project_id, incident_id):
         notices = db.execute(select(notification_outbox).where(notification_outbox.c.incident_id == incident_id)
                              .order_by(notification_outbox.c.created_at)).mappings()
         revisions = environment_revisions.c
-        deployment_id = db.scalar(select(revisions.operation_id).where(revisions.binding_id == item.binding_id,
-            revisions.created_at <= item.opened_at).order_by(revisions.environment_revision.desc()).limit(1))
+        services = deployment_plans.c.value_json["step_inputs"]["health_verify"]["required_services"]
+        deployment = db.execute(select(revisions.operation_id, services.label("services"))
+            .select_from(environment_revisions.join(deployment_plans))
+            .where(revisions.binding_id == item.binding_id, revisions.created_at <= item.opened_at)
+            .order_by(revisions.environment_revision.desc()).limit(1)).one_or_none()
         return IncidentDetail(incident=item, policy=settings, samples=samples, drift=drift,
+            services=tuple(deployment.services) if deployment else (),
             probes=probe_entries(db, binding, db.scalar(select(func.clock_timestamp()))),
             recovery=recovery_progress(db, item.binding_id) if item.status != "closed" else (),
             notifications=tuple(NotificationView(**{key: n[key] for key in NotificationView.model_fields})
-                                for n in notices), deployment_id=deployment_id,
+                                for n in notices), deployment_id=deployment.operation_id if deployment else None,
             active_operation_id=row["active_operation_id"])

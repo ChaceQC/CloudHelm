@@ -1,4 +1,4 @@
-"""Translate only the validated fixed recipe to bounded Docker Engine requests."""
+"""只把已批准的运行规格转成 Docker Engine 请求。"""
 
 import json
 import time
@@ -36,6 +36,8 @@ def prepare_storage(docker, deployment, revision, authorize_network):
     elif network.get("Labels", {}).get("cloudhelm.installation") != known["cloudhelm.installation"] or not network["Internal"]:
         raise RemoteError("remote_network_ownership_conflict")
     authorize_network(network["Id"], namespace)
+    if not deployment.plan.normalized_spec.volumes:
+        return
     volumes = docker.api("GET", "/volumes").get("Volumes") or []
     volume = next((item for item in volumes if item["Name"] == namespace + "-database"), None)
     if volume is None:
@@ -47,9 +49,18 @@ def prepare_storage(docker, deployment, revision, authorize_network):
 def runtime_image(plan, role):
     update = plan.step_inputs["service_update"]
     approval = getattr(plan, "ghcr_approval", None)
-    if getattr(plan, "recovery_of", None) or (approval and approval.image.role == role):
+    if (plan.step_inputs["health_verify"]["database_revision"] is None
+            or getattr(plan, "recovery_of", None) or (approval and approval.image.role == role)):
         return update["expected_loaded_image_ids"][role]
     return update["local_tags"][role]
+
+
+def verify_images(docker, update, roles):
+    for role in roles:
+        reference = quote(update["local_tags"][role], safe="")
+        image = docker.api("GET", "/images/" + reference + "/json")
+        if image["Id"] != update["expected_loaded_image_ids"][role]:
+            raise RemoteError("remote_loaded_image_identity_mismatch")
 
 
 def service_payload(resources, deployment, role, environment, revision):
@@ -67,6 +78,8 @@ def service_payload(resources, deployment, role, environment, revision):
             "Mounts": [{"Type": "volume", "Source": namespace + "-" + mount.source,
                 "Target": mount.target, "ReadOnly": mount.read_only} for mount in spec.volumes]},
         "NetworkingConfig": {"EndpointsConfig": {namespace + "-application": {"Aliases": [role]}}}}
+    if plan.step_inputs["health_verify"]["database_revision"] is None:
+        payload["Labels"]["cloudhelm.site"] = role
     if spec.command is not None:
         payload["Cmd"] = list(spec.command)
     if spec.healthcheck is not None:
@@ -78,13 +91,11 @@ def service_payload(resources, deployment, role, environment, revision):
 def create_service(docker, resources, deployment, role, environment, revision):
     payload = service_payload(resources, deployment, role, environment, revision)
     name = deployment.plan.binding.namespace + "-" + role
-    created = docker.api("POST", "/containers/create?name=" + name, payload)
-    approval = getattr(deployment.plan, "ghcr_approval", None)
-    if approval and approval.image.role == role:
-        name = created["Id"]
-        if docker.inspect(name)["Image"] != payload["Image"]:
-            raise RemoteError("remote_loaded_image_identity_mismatch")
-    docker.api("POST", "/containers/" + name + "/start")
+    container = docker.api("POST", "/containers/create?name=" + name, payload)["Id"]
+    expected = deployment.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role]
+    if docker.inspect(container)["Image"] != expected:
+        raise RemoteError("remote_loaded_image_identity_mismatch")
+    docker.api("POST", "/containers/" + container + "/start")
 
 
 def wait_postgres(docker, name, *, deadline):

@@ -12,7 +12,7 @@ function ServiceTable({ deployment, state }: { deployment: Deployment; state: De
   const rows = [...names].map(name => {
     const service = state.services[name];
     // 升级时保留 PostgreSQL 容器，单独比较镜像和数据库修订。
-    const database = name === "postgres";
+    const database = name === "postgres" && plan.step_inputs.health_verify.database_revision !== null;
     if (!database && service?.release_id && service.state === "running") versions.add(service.release_id);
     let difference;
     if (!images[name]) difference = "计划外服务";
@@ -68,7 +68,8 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
           原操作 <IdChip value={original} jumpTitle="核对原部署结果"
             onClick={() => nav.openOperation({ kind: "deployment", operationId: original, autoQuery: true })} />。
           {downtime.length ? `仅重建 ${downtime.join("、")}，切换期间这些服务会短暂中断。` : "无需重建服务。"}
-          保留数据库修订 {plan.expected_state.database_revision}，跳过数据库迁移，恢复后执行健康检查。
+          {plan.expected_state.database_revision && `保留数据库修订 ${plan.expected_state.database_revision}，跳过数据库迁移。`}
+          恢复后执行健康检查。
         </Callout>
       )}
       {cancellation === "cancel_requested" && (
@@ -79,7 +80,7 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       )}
       {cancellation === "stopped" && (
         <Callout tone="neutral" title="已确认部署停止">
-          {deployment.execution_revision == null ? "节点未启动本次部署。" : "已执行的变更会保留。请核对服务、数据库和各步骤结果。"}
+          {deployment.execution_revision == null ? "节点未启动本次部署。" : "已执行的变更会保留。请核对服务状态和各步骤结果。"}
         </Callout>
       )}
       <div className="ch-section-head">
@@ -94,8 +95,12 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       <KeyValueGrid items={[
         { label: "计划 Release", value: <IdChip value={plan.release_id} /> },
         { label: "环境整体版本", value: state?.release_id ? <IdChip value={state.release_id} /> : "尚未确认完整版本" },
-        { label: "数据库目标修订", value: plan.step_inputs.health_verify.database_revision },
-        { label: "数据库实际修订", value: state?.database_revision ?? "暂无修订记录" },
+        ...(plan.step_inputs.health_verify.database_revision === null ? [
+          { label: "数据库", value: "静态站点不使用数据库，无需迁移" },
+        ] : [
+          { label: "数据库目标修订", value: plan.step_inputs.health_verify.database_revision },
+          { label: "数据库实际修订", value: state?.database_revision ?? "暂无修订记录" },
+        ]),
         { label: "节点上报时间", value: <TimeText value={deployment.observed_at} /> },
         { label: "节点 / Hub 环境修订", value: `${state ? "r" + state.environment_revision : "—"} / r${deployment.environment_revision}` },
       ]} />

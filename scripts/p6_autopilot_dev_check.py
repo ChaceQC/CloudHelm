@@ -316,7 +316,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
         headers = {
             "Authorization": f"Bearer {owner_token}",
-            "X-CloudHelm-Api-Schema": "p1-hub-api-r26",
+            "X-CloudHelm-Api-Schema": "p1-hub-api-r27",
         }
 
         # Wire in-process real DBOS worker sharing the isolated PostgreSQL & TemporaryRegistry.

@@ -374,9 +374,16 @@ class AgentRuntimeApplication:
 
                 routes[name] = investigate
         if materials is not None:
+            from .deployment_results import read_selected
+
             routes = {}
             for name in request.context.tool_names:
                 async def analyze(arguments, tool_call_id, route=name):
+                    if route in {"deployment.read_target", "deployment.read_result"}:
+                        with UnitOfWork(self.engine) as uow:
+                            task, _, _, _, _ = current_run(uow, run_id)
+                            return read_selected(uow.connection, task["project_id"], spec.deployment_selection,
+                                                 arguments, materials.observed_refs)
                     return materials.query(route, arguments)
 
                 routes[name] = analyze

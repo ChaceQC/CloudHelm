@@ -23,12 +23,9 @@ SUPPORTED_STEPS = (*STEP_KINDS, "approved_compensation")
 
 def _release_migrations(manifest):
     try:
-        chain = manifest.definition.deployment_migrations()
+        return manifest.definition.deployment_migrations()
     except ValueError:
         raise TaskBoundaryError("deployment_migration_chain_required", status_code=422) from None
-    if not chain:
-        raise TaskBoundaryError("static_site_deployment_unsupported", status_code=422)
-    return chain
 
 
 def derive_service_order(roles: set[str]) -> list[str]:
@@ -36,7 +33,11 @@ def derive_service_order(roles: set[str]) -> list[str]:
     return sorted(roles, key=lambda name: (priority.get(name, 5), name))
 
 
-def _derive_http_probes(order: list[str], target_revision: str) -> list[dict]:
+def _derive_http_probes(order: list[str], target_revision: str | None) -> list[dict]:
+    if target_revision is None:
+        service, = order
+        return [{"service": service, "path": path, "expected_status": 200}
+                for path in ("/", "/app.js", "/edition.js", "/help")]
     probes: list[dict] = []
     if "backend" in order:
         probes += [{"service": "backend", "path": path, "expected_status": 200} for path in ("/health", "/ready")]
@@ -82,8 +83,9 @@ def check_baseline(connection, project_id, row, observation):
             raise TaskBoundaryError("replan_required")
         current = read_object(connection, project_id, "release", row["release_id"]).value
         applied_migrations = _release_migrations(current)
+        revision = applied_migrations[-1].revision if applied_migrations else None
         if (set(state.services) != {item.role for item in current.artifacts}
-                or state.database_revision != applied_migrations[-1].revision):
+                or state.database_revision != revision):
             raise TaskBoundaryError("replan_required")
         for item in current.artifacts:
             service = state.services[item.role]
@@ -109,10 +111,12 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
     if (chain[:len(applied_migrations)] != applied_migrations
             or (state.database_revision is not None and all(item.revision != state.database_revision for item in chain))):
         raise TaskBoundaryError("deployment_migration_baseline_incompatible")
-    target_revision = chain[-1].revision
+    if state.release_id is not None and not recovery_of and set(state.services) != set(artifacts):
+        raise TaskBoundaryError("replan_required")
+    target_revision = chain[-1].revision if chain else None
     local_tags = {role: f"cloudhelm/{binding.namespace}/{role}:{item.config_digest[7:]}"
                   for role, item in artifacts.items()}
-    downtime_services = [role for role in order if role not in {"postgres", "database", "db"}]
+    downtime_services = [role for role in order if not chain or role != "postgres"]
     inputs = {
         "artifact_prepare": {"delivery_mode": "archive", "artifacts": [item.model_dump(mode="json") for item in manifest.artifacts],
             "local_tags": local_tags, "verify": ["archive_sha256", "config_digest", "platform", "loaded_image_id"],
@@ -124,14 +128,20 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
             "local_tags": local_tags, "resources": config.resources.model_dump(mode="json"),
             "resource_scope": "all_processes_and_writable_storage", "secret_refs": config.configuration.secret_refs,
             "networks": list(normalized.networks), "volumes": list(normalized.volumes)},
-        "database_migrate": {"backend_artifact": artifacts["backend"].model_dump(mode="json") if "backend" in artifacts else None,
-            "postgres_artifact": artifacts["postgres"].model_dump(mode="json") if "postgres" in artifacts else None,
+    }
+    if chain:
+        inputs["database_migrate"] = {
+            "backend_artifact": artifacts["backend"].model_dump(mode="json"),
+            "postgres_artifact": artifacts["postgres"].model_dump(mode="json"),
             "migration_files": [item.model_dump(mode="json") for item in manifest.definition.migrations],
             "expected_database_revision": state.database_revision, "target_database_revision": target_revision,
             "command": ["alembic", "upgrade", target_revision],
             "database_identity": "reference_owner",
             "application_identity": "reference_app", "on_unknown": "query_original_operation",
-            "automatic_rollback": False},
+            "automatic_rollback": False}
+        if manifest.definition.migration_chain is not None:
+            inputs["database_migrate"]["migration_chain"] = [item.model_dump(mode="json") for item in chain]
+    inputs.update({
         "service_update": {"namespace": binding.namespace, "spec_digest": normalized.plan_digest,
             "local_tags": local_tags, "docker_identity_kind": target.docker_identity_kind,
             "expected_loaded_image_ids": {role: item.manifest_digest if target.docker_identity_kind == "oci_manifest"
@@ -143,9 +153,7 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
             "database_revision": target_revision,
             "http_probes": _derive_http_probes(order, target_revision),
             "on_failure": "stop_and_reconcile"},
-    }
-    if manifest.definition.migration_chain is not None:
-        inputs["database_migrate"]["migration_chain"] = [item.model_dump(mode="json") for item in chain]
+    })
     if ghcr_approval is not None:
         image = ghcr_approval.image
         if (recovery_of or manifest.node_runner_id is not None or image.project_id != binding.project_id
@@ -154,16 +162,16 @@ def plan_steps(manifest, binding, config, normalized, state, target, *, applied_
             raise TaskBoundaryError("deployment_ghcr_binding_invalid", status_code=422)
         # 升级沿用现有数据库容器，不能把新下载的镜像当成正在运行的数据库。
         database = state.services.get("postgres")
-        if image.role == "postgres" and database and (database.manifest_digest != image.artifact.manifest_digest
+        if chain and image.role == "postgres" and database and (database.manifest_digest != image.artifact.manifest_digest
                 or database.config_digest != image.artifact.config_digest):
             raise TaskBoundaryError("deployment_ghcr_postgres_change_unsupported", status_code=422)
         inputs["artifact_prepare"].update(delivery_mode="ghcr", ghcr_operation_id=ghcr_approval.operation_id)
     if recovery_of:
         update = inputs["service_update"]
         database = state.services.get("postgres")
-        if (not database or database.state != "running" or state.database_revision != target_revision
-                or database.loaded_image_id != update["expected_loaded_image_ids"]["postgres"]
-                or state.unregistered_resources):
+        if (state.unregistered_resources or state.database_revision != target_revision
+                or (chain and (not database or database.state != "running"
+                    or database.loaded_image_id != update["expected_loaded_image_ids"]["postgres"]))):
             raise TaskBoundaryError("deployment_recovery_incompatible")
         update["recovery_of"] = recovery_of
         update["downtime_services"] = [role for role in downtime_services
@@ -196,6 +204,8 @@ def create_plan(context, binding_id, request):
     release = read_object(connection, context.project_id, "release", request.release_id)
     config = read_object(connection, context.project_id, "configuration", request.config_revision_id).value
     row, binding = lock_binding(connection, context.project_id, binding_id)
+    if config.revision != row["config_revision"]:
+        raise TaskBoundaryError("replan_required")
     if config.binding_id != binding_id or config.parameter_contract_digest != parameter_contract_digest(release.value.runtime):
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
     if request.recovery_of and target_reconciliation_pending(connection, binding.installation_id):
@@ -261,15 +271,22 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
             or not (same_executor or replacement) or original.configuration != config
             or manifest.release_id not in (original.release_id, original.expected_state.release_id)):
         raise TaskBoundaryError("deployment_recovery_unconfirmed")
-    results = step_results(connection, recovery_of)
-    if not original.recovery_of and ("database_migrate" not in results or results["database_migrate"].status != "succeeded"):
-        raise TaskBoundaryError("deployment_recovery_migration_unconfirmed")
+    if not original.recovery_of:
+        required = "database_migrate" if "database_migrate" in original.step_inputs else "runtime_input_check"
+        result = step_results(connection, recovery_of).get(required)
+        if result is None or result.status != "succeeded":
+            raise TaskBoundaryError("deployment_recovery_migration_unconfirmed" if required == "database_migrate"
+                else "deployment_recovery_unconfirmed")
     current = read_object(connection, project_id, "release", original.release_id).value
     chain = _release_migrations(current)
+    if chain != _release_migrations(manifest):
+        raise TaskBoundaryError("deployment_recovery_incompatible")
+    if not chain:
+        return ()
     database = observed.state.services.get("postgres")
     postgres = next(item for item in manifest.artifacts if item.role == "postgres")
     if (not database or database.state != "running" or database.config_digest != postgres.config_digest
             or database.manifest_digest != postgres.manifest_digest
-            or chain != _release_migrations(manifest) or observed.state.database_revision != chain[-1].revision):
+            or observed.state.database_revision != chain[-1].revision):
         raise TaskBoundaryError("deployment_recovery_incompatible")
     return chain

@@ -62,7 +62,8 @@ def check_services(directory):
         return Obj(operation_id="operation-" + version, plan_digest=digest, plan=plan, manifest=Obj(artifacts=artifacts))
 
     def container(source, role):
-        return {"Image": source.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role],
+        return {"Id": source.operation_id + "-" + role,
+            "Image": source.plan.step_inputs["service_update"]["expected_loaded_image_ids"][role],
             "Config": {"Labels": backend.containers.labels(source, source.plan.expected_state.environment_revision + 1)},
             "HostConfig": {"RestartPolicy": {"Name": spec.restart}}, "State": {"Running": True},
             "NetworkSettings": {"Networks": {"test-application": {}}}}

@@ -2,6 +2,17 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-22 跨项目交付第四批
+
+- **已完成**　按[第四批决定](docs/decisions/2026-12-22-deployment-site.md)和[执行计划](docs/implementation/ai-deployment-plan.md#第四批让静态站点在真实目标机首装和升级)完成 T19～T24。总体设计 v4.11，D01～D06a 与索引 v4.11.0。同步 [Desktop](docs/development/p1-desktop.md)、[交付](docs/development/p1-delivery.md)、[Remote Agent](docs/development/p1-remote-agent.md)、[模型](docs/development/p2-runtime.md)、[观星手册](examples/static-site/README.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
+- **T19～T22**　[准备和预检](modules/delivery/deployment_prepare.py)按服务检查凭据与端口。[计划](modules/delivery/deployment_planning.py)和[许可](modules/delivery/remote_permits.py)核对配置修订、目标与起点。站点不需要数据库，执行四步。[远端执行器](services/remote-agent/backend.py)按 Release 规格核实镜像、服务、网络及回环入口，保留原操作查询。Runner 核实已运行站点的归属后，可继续为该环境构建升级版本。
+- **T23～T24**　[持续采样](modules/operations/sampling.py)、故障证据、桌面审批和[应用转发](services/hub-api/routes_deployed_app.py)使用实际服务和入口。部署工具与运维工具各升到 r2。[查询工具](modules/agent_runtime/deployment_results.py)仅返回委托选定的目标和记录，失败检查详情随原返工流程送回开发。Hub/客户端 r27、Remote 通道 0.12.0、工作流应用 0.14.0。空库 SQL 与模型把证据表的服务名长度对齐到 63，未升级旧库。
+- **实机联验**　见[详细证据](docs/acceptance/static-site-deployment.md)。WSL Ubuntu 临时空库在 `SITE_DESKTOP=1` 下运行 `.venv/bin/python -X utf8 -B -u -m scripts.static_site.validate`。Windows 原生 Tauri 两次受托审批，独立 Linux 节点同项目、同绑定、同配置，第一版 30.118602 秒、第二版 30.118696 秒，各 16 次采样。重启执行器后重新登记并按原部署恢复。两版均在桌面和 Edge 核对页面。错误候选的 `/missing.js` 返回 HTTP 200 和 HTML，被拦在发布前。再次访问仍为第二版。最后一轮退出码 0，10 项节点预留、9 GiB 工作盘及本轮其他临时资源已回收。
+- **模型**　`scripts.static_site.model` 和联验脚本使用 DeepSeek 完成实际分析与一次失败诊断。含调试共 12 次请求，计算费用 0.015209100 USD，账单未核实。模型正确定位错误资源，但错误比较了不同类别的摘要。已补充线上提交字段和说明，在实机数据上核对查询结果，未再次调用模型验证修订后的回答。
+- **定向检查**　改动前在 `dev / 33090d6` 运行 `scripts.p1.check_public_contracts`，三份接口一致。改动后 WSL 运行该项、`scripts.p1.check_deployment_analysis`、`scripts.p1.check_deployment_requirements`、`scripts.p4_observation_check`、`scripts.p4_archive_check`、`scripts.p4_emergency_actions_check` 通过。Hub 165 条路径、186 个操作，Remote 15 条、Runner 13 条。旧观测夹具缺少 Docker 容器 ID，补齐输入后原断言通过。另用定向断言核对端口冲突、镜像替换、旧许可与原操作恢复。Windows 的 `generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`、`cargo build --locked --offline --features custom-protocol` 和故障路由定向单测通过。
+- **交付检查**　`git diff --cached --check` 通过。用 WSL Python 核对 117 个文件的 UTF-8 编码、64 个 Python 文件的语法和新增的 88 个本地文档链接。只提交本批源码、协议、演练及文档，未提交运行数据与凭据。
+- **进行中与阻塞**　无。**限制**　重启执行器时依赖其转发的桌面请求可能暂时不可用。只验证当前样例、内网隧道和临时安装，未执行公网验证、整机重启、独立人工验收、自动修复或便签全流程回归。本批未替换既有常驻实例。**下一步**　T25 多服务构建与共享镜像核对。
+
 ## 2026-12-22 跨项目交付第三批
 
 - **设计评审**　按[第三批决定](docs/decisions/2026-12-22-deployment-release.md)更新总体设计 v4.10、D03、D04、D06、D06a，索引与各专题对齐 v4.10.0。先支持单站点隔离构建、独立验收与发布，远端首装留到第四批。

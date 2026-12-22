@@ -6,6 +6,7 @@ from pydantic import Field
 
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.p1.project_descriptor import ServiceKey
 from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p2.model_usage import SafeIdentifier
 
@@ -46,7 +47,7 @@ class InvestigationRead(Contract):
 
 
 class EvidenceRead(Contract):
-    service: Literal["backend", "frontend", "postgres"]
+    service: ServiceKey
 
 
 class OperatorHandoff(Contract):

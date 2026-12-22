@@ -2,7 +2,7 @@
 
 对应源码在 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，开发环境按 [Hub 说明](p1-hub.md) 从空库初始化。
 
-开发、审查、验证和协调分别使用 `named-r4`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。运维调查使用 `p5-operations-tools-r1`，只读部署分析使用 `deployment-tools-r1`。
+开发、审查、验证和协调分别使用 `named-r4`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。运维调查使用 `p5-operations-tools-r2`，只读部署分析使用 `deployment-tools-r2`。
 
 - 早期单 Agent 端到端记录（便签项目）：[A11 记录](../acceptance/p2/p2-1-a11.md)
 - 早期单 Agent 费用与耗时数据（非 P3.4 正式对照）：[P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)
@@ -11,11 +11,24 @@
 
 ## 只读部署分析
 
-从[项目源码入口](p1-engineering.md#分析部署要求与采纳文件建议)启动 `deployment_planner`。Hub 绑定本次分析的六项输入，只排入一个分析 Run。每次模型请求和工具调用都检查当前授权、任务取消和输入版本，请求另按模型定价检查并预留预算。已停止的分析保留请求与费用记录。
+从[项目源码入口](p1-engineering.md#分析部署要求与采纳文件建议)启动 `deployment_planner`。每次只排入一个分析 Run。`max_output_tokens` 默认 4096，可填 1～1,000,000 的整数，包含本轮推理和多次工具调用。每次模型请求和工具调用都检查当前授权、任务取消和输入版本，请求另按模型定价检查并预留预算。已停止的分析保留请求与费用记录。
 
 - `deployment_read_source` 从本次提交和目录中读取过滤后的文档、清单与部署文件。默认读取 120 行，一次最多 160 行、8 KiB。模型不能指定其他提交、凭据路径或工作区。
 - `deployment_check_spec` 检查 Compose 和项目描述草稿，返回问题位置和原因。工具不执行仓库脚本，也不连接目标机。
-- Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用是否落在本轮读过的行内，补充缺失文件、原文件摘要和差异。只有通过独立检查的建议才有完成报告。采纳后，新开发任务只收到所选文件中的本工作项部分，仍按工作区权限写入。
+- `deployment_read_target` 按本轮指定的 `binding_id` 读取目标平台、资源上限、支持的步骤、当前执行器最近一次上报的时间和服务状态。尚无上报时返回 `target_observation_missing`。
+- `deployment_read_result` 按本轮指定的 `result_id` 读取一条结构化结果。可按 `service` 缩小范围，检查编号 `check_id` 的用法见下表。
+
+| `result_id` 的来源 | 可查询的内容 |
+|---|---|
+| 构建操作 | 候选提交、构建状态、产出服务和退出码。此项不接受 `check_id` |
+| 正式验收报告 | 对应提交、构建操作、检查结果和失败详情。可查 `site.entry_asset` 等检查项 |
+| 部署计划或部署操作 | 计划编号、当前状态、服务、步骤进度和审批前检查。可按步骤编号或检查代码筛选 |
+
+两个编号都可省略。只允许查本项目本轮指定的记录，部署计划或操作还须与同时填写的环境相符。工具不接收任意地址或宿主命令，不返回连接资料或原始日志。分析详情的 `handoff.observed_refs` 列出实际读到的节点上报和结果编号。诊断时分别核对线上版本、报告对应的提交和这次选择的源码。
+
+Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用是否落在本轮读过的行内，补充缺失文件、原文件摘要和差异。采纳文件建议后，新开发任务只收到所选文件中的本工作项部分，仍按工作区权限写入。
+
+自动推进时，队首构建失败会把构建操作编号交给开发。正式验收明确失败时，返工说明带上报告编号、失败或缺失的检查项和各阶段失败详情。沿用项目的返工次数和预算限制，修复后提交新候选并重跑原检查。结果不明时先查原操作。分析工具不能发起返工或批准上线。
 
 ## 启动与上下文
 

@@ -322,7 +322,7 @@ export interface Deployment extends Json {
     normalized_spec: Json; steps: DeploymentStep[];
     step_inputs: Record<string, Json> & {
       service_update: { expected_loaded_image_ids: Record<string, string>; downtime_services: string[] };
-      health_verify: { database_revision: string };
+      health_verify: { database_revision: string | null; http_probes: { service: string; path: string; expected_status: number }[] };
     };
   } };
   approval: {

@@ -18,6 +18,9 @@ Decision = Literal["record_source", "create_work_item"]
 
 class AnalyzeDeployment(Contract):
     source_ref: EngineeringRef
+    max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=1_000_000)
+    binding_id: Identifier | None = None
+    result_id: Identifier | None = None
     app_directory: str = "."
     reason: str = Field(max_length=1024, pattern=r"\S")
     budget: TaskBudget
@@ -80,6 +83,8 @@ class AnalysisStarted(Contract):
     analysis_id: Identifier
     task_id: Identifier
     run_id: Identifier
+    binding_id: Identifier | None = None
+    result_id: Identifier | None = None
 
 
 class AnalysisSummary(AnalysisStarted):

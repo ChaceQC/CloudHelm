@@ -5,14 +5,22 @@ from datetime import datetime, timedelta
 from sqlalchemy import BigInteger, String, and_, column, func, select, true, update, values
 from sqlalchemy.dialects.postgresql import insert
 
-from modules.delivery.deployment_tables import delivery_targets, environment_bindings
+from modules.delivery.deployment_tables import delivery_targets, environment_bindings, environment_revisions, releases
 from modules.operations import targets
 from modules.operations.evidence_store import record_probe
 from modules.operations.tables import probe_policies, probe_samples, probe_trials
-from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetObservation
+from packages.contracts.p1.delivery_records import EnvironmentBinding, SITE_VARIANT, TargetObservation
 from packages.contracts.p1.probe_records import (
     TRIAL_SECONDS, ObservedState, ProbeEntry, ProbeJob, ProbePolicyRevision, ProbeReport, ProbeTrial,
 )
+
+
+def site_plans(connection, binding_ids):
+    b, r, m = environment_bindings.c, environment_revisions.c, releases.c
+    return dict(connection.execute(select(b.binding_id, r.plan_id).select_from(
+        environment_bindings.join(environment_revisions, and_(b.binding_id == r.binding_id,
+            b.environment_revision == r.environment_revision)).join(releases, m.release_id == b.release_id))
+        .where(b.binding_id.in_(binding_ids), m.value_json["variant"].astext == SITE_VARIANT)).all())
 
 
 def _rows(connection, pairs, *, overview: EnvironmentBinding | None = None):
@@ -56,13 +64,13 @@ def _trial(row, now) -> ProbeTrial | None:
             expired=row.trial_result is None and now >= row.trial_at + timedelta(seconds=TRIAL_SECONDS))
 
 
-def _trial_job(row) -> ProbeJob | None:
+def _trial_job(row, plan_id=None) -> ProbeJob | None:
     trial = _trial(row, row.now)
     if trial and trial.result is None and not trial.expired:
-        return ProbeJob(binding_id=row.binding_id, trial_id=trial.trial_id, sequence=1, settings=trial.settings)
+        return ProbeJob(binding_id=row.binding_id, plan_id=plan_id, trial_id=trial.trial_id, sequence=1, settings=trial.settings)
 
 
-def _policy_job(row, now, executor_instance=None, generation=None) -> ProbeJob | None:
+def _policy_job(row, now, executor_instance=None, generation=None, plan_id=None) -> ProbeJob | None:
     if not row.policy_id:
         return None
     # 换执行器后沿用策略序号，立即重新探测。机外按分钟调度，保留实际观测时间。
@@ -70,7 +78,7 @@ def _policy_job(row, now, executor_instance=None, generation=None) -> ProbeJob |
         start = row.received_at if executor_instance else row.observed_at.replace(second=0, microsecond=0)
         if now < start + timedelta(seconds=row.settings_json["interval_seconds"]):
             return None
-    return ProbeJob(binding_id=row.binding_id, policy_id=row.policy_id, settings=row.settings_json,
+    return ProbeJob(binding_id=row.binding_id, plan_id=plan_id, policy_id=row.policy_id, settings=row.settings_json,
         sequence=(row.sequence or 0) + 1)
 
 
@@ -79,15 +87,17 @@ def internal_jobs(connection, bindings: tuple[EnvironmentBinding, ...], executor
     if not bindings:
         return ()
     jobs = []
+    plans = site_plans(connection, [binding.binding_id for binding in bindings])
     for row in _rows(connection, [(binding.binding_id, "internal_http") for binding in bindings]):
-        job = _trial_job(row) or _policy_job(row, row.now, executor_instance, generation)
-        if job:
+        plan_id = plans.get(row.binding_id)
+        job = _trial_job(row, plan_id) or _policy_job(row, row.now, executor_instance, generation, plan_id)
+        if job and (job.settings.check == "site") == bool(plan_id):
             jobs.append(job)
     return tuple(jobs)
 
 
 def external_job(connection, binding_id: str, now: datetime) -> ProbeJob | None:
-    if binding_id != targets.external_binding_id():
+    if binding_id != targets.external_binding_id() or site_plans(connection, [binding_id]):
         return None
     row = _rows(connection, [(binding_id, "external_http")]).one()
     return _policy_job(row, now)
@@ -95,7 +105,7 @@ def external_job(connection, binding_id: str, now: datetime) -> ProbeJob | None:
 
 def _record_sample(connection, row, report, executor_instance=None, generation=None, *, client=None):
     sample_time = row.now if executor_instance else report.observed_at
-    if report.job != _policy_job(row, sample_time, executor_instance, generation):
+    if report.job != _policy_job(row, sample_time, executor_instance, generation, report.job.plan_id):
         return
     if not row.created_at <= report.observed_at <= row.now:
         return
@@ -119,10 +129,13 @@ def record_internal(connection, observation: TargetObservation, report: ProbeRep
     if job.binding_id != observation.binding_id or report.observed_at != observation.observed_at:
         return
     row = _rows(connection, [(observation.binding_id, "internal_http")]).one()
+    plan_id = site_plans(connection, [job.binding_id]).get(job.binding_id)
+    if plan_id != job.plan_id or (job.settings.check == "site") != bool(plan_id):
+        return
     if report.observed_at > row.now:
         report = report.model_copy(update={"observed_at": row.now})
     if job.trial_id:
-        if job == _trial_job(row) and report.observed_at >= row.trial_at:
+        if job == _trial_job(row, plan_id) and report.observed_at >= row.trial_at:
             connection.execute(update(probe_trials).where(probe_trials.c.trial_id == job.trial_id)
                 .values(result_json=report.result.model_dump(mode="json")))
         return
@@ -141,21 +154,24 @@ def record_external(connection, report: ProbeReport, *, client=None):
 
 def probe_entries(connection, binding: EnvironmentBinding, now: datetime) -> tuple[ProbeEntry, ...]:
     entries = []
-    pairs = [(binding.binding_id, source) for source in ("internal_http", "external_http")]
+    site = bool(site_plans(connection, [binding.binding_id]))
+    pairs = [(binding.binding_id, "internal_http")]
+    if not site:
+        pairs.append((binding.binding_id, "external_http"))
     for row in _rows(connection, pairs, overview=binding):
         internal = row.source == "internal_http"
         available = row.current_executor is not None if internal else binding.binding_id == targets.external_binding_id()
         policy = latest = None
         coverage = "missing"
-        if row.policy_id:
+        if row.policy_id and (row.settings_json["check"] == "site") == site:
             policy = ProbePolicyRevision(command_id=row.command_id, policy_id=row.policy_id, revision=row.revision,
                 settings=row.settings_json, created_at=row.created_at)
-        if row.sequence and (not internal or (row.executor_instance, row.generation) == (
+        if policy and row.sequence and (not internal or (row.executor_instance, row.generation) == (
                 row.current_executor, row.current_generation)):
             latest = ObservedState(policy_id=row.policy_id, sequence=row.sequence, executor_instance=row.executor_instance,
                 generation=row.generation, observed_at=row.observed_at, received_at=row.received_at, result=row.result_json)
             expires = row.observed_at + timedelta(seconds=2 * policy.settings.interval_seconds)
             coverage = "current" if available and row.observed_at <= now < expires else "stale"
-        entries.append(ProbeEntry(source=row.source, available=available, coverage=coverage, policy=policy,
+        entries.append(ProbeEntry(source=row.source, site=site, available=available, coverage=coverage, policy=policy,
             trial=_trial(row, now), latest=latest, last_success_at=row.last_success_at if latest else None))
     return tuple(entries)

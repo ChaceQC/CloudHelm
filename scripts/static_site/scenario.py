@@ -27,9 +27,21 @@ from scripts.static_site.prepare import SOURCE, prepare
 DELIVERY_PATHS = ("cloudhelm.project.json", "compose.yaml", "site/Dockerfile", "site/nginx.conf")
 
 
-def _start_task(hub, version):
+def _start_task(hub, version, *, shared=False):
     acceptance = {"v1": "handbook-v1", "broken": "handbook-v1", "v2": "handbook-v2"}[version]
-    project_id = "handbook-" + version
+    project_id = "handbook" if shared else "handbook-" + version
+    if shared and version != "v1":
+        from modules.projects.queries import get_project
+        from database.uow import UnitOfWork
+
+        with UnitOfWork(hub.api.normal) as uow:
+            revision = get_project(uow, hub.actor, project_id).revision
+        change = "site/src/edition.js" if version == "v2" else "site/src/index.html"
+        body = CreateProjectTask(title="观星手册 " + version, goal="更新观星手册并核对静态入口",
+            budget={"amount": "1", "currency": "USD"}, expected_project_revision=revision,
+            source_ref=hub.source_ref, writable_paths=(*DELIVERY_PATHS, change), acceptance=acceptance,
+            resource_policy="project-development", human_test="disabled")
+        return create_project_task(hub.agents, hub.actor, project_id, body, "task-" + version)
     repo = hub.directory / project_id
     prepare(repo)
     subprocess.run(["git", "switch", "--quiet", "-C", "dev", version], cwd=repo, check=True)
@@ -59,6 +71,7 @@ def _start_task(hub, version):
     assert imported["state"] == "registered", imported["code"]
     source = sources.query(hub.actor, project_id, operation)
     assert source.registration.source_ref.revision == commit
+    hub.source_ref = source.registration.source_ref
     body = CreateProjectTask(title="观星手册 " + version, goal="补齐静态站点的构建、路由和部署声明",
         budget={"amount": "1", "currency": "USD"}, expected_project_revision=source.accepted_project_revision,
         source_ref=source.registration.source_ref, writable_paths=DELIVERY_PATHS, acceptance=acceptance,
@@ -66,8 +79,8 @@ def _start_task(hub, version):
     return create_project_task(hub.agents, hub.actor, project_id, body, project_id + "-task")
 
 
-def prepare_candidate(hub, version):
-    created = _start_task(hub, version)
+def prepare_candidate(hub, version, *, shared=False):
+    created = _start_task(hub, version, shared=shared)
     actor, task_id, inputs = hub.actor, created.task.task_id, created.input_set_ref
     task = hub.tasks.query(actor, task_id)
     item, = task.work_items
@@ -89,12 +102,21 @@ def prepare_candidate(hub, version):
     checkout = MaterializeWorkspaceRequest(**workspace_guard(hub, binding, inputs))
     opened = hub.spaces.materialize(actor, workspace, checkout, idempotency_key="checkout")
     digest = execute(hub, hub.eng, opened).manifest_digest
-    for path in DELIVERY_PATHS:
-        data = (SOURCE / "delivery" / path).read_text(encoding="utf-8").encode("utf-8")
+    files = {path: (SOURCE / "delivery" / path).read_text(encoding="utf-8").encode("utf-8") for path in DELIVERY_PATHS}
+    originals = {}
+    if shared and version != "v1":
+        from types import SimpleNamespace
+        from scripts.p4_release_candidates import snapshot
+
+        path = "site/src/edition.js" if version == "v2" else "site/src/index.html"
+        files[path] = subprocess.check_output(["git", "show", version + ":" + path], cwd=hub.directory / "handbook")
+        current = snapshot(SimpleNamespace(**vars(hub), project_id=task.project_id, task_id=task_id), workspace)
+        originals[path] = next(item for item in current.files if item.path == path)
+    for path, data in files.items():
         replacement = WorkspaceFile(path=path, mode="100644", size_bytes=len(data),
                                     content_digest=hub.eng.stage_mutation_content(data))
         write = MutateWorkspaceFileRequest(**workspace_guard(hub, binding, inputs), action="write",
-            path=path, expected_manifest_digest=digest, expected_file=None, replacement=replacement)
+            path=path, expected_manifest_digest=digest, expected_file=originals.get(path), replacement=replacement)
         accepted = hub.spaces.mutate(actor, workspace, write, idempotency_key="write-" + path.replace("/", "-"))
         receipt = execute(hub, hub.eng, accepted)
         assert receipt.outcome == "applied", path
@@ -107,6 +129,8 @@ def prepare_candidate(hub, version):
     queue = queue_for(hub)
     request = EnqueueMergeRequest(**guard(hub.tasks.query(actor, task_id)), candidate_id=candidate.candidate_id)
     entry = queue.enqueue(actor, task_id, request, idempotency_key="enqueue")
+    if shared and version != "v1":
+        return task_id, queue.query(actor, entry.entry_id), created.task.command_id
     prepared = hub.eng.merge_operation("merge-prepare-" + entry.attempt_id)
     assert prepared["state"] == "awaiting_evidence", prepared["state"]
     current = queue.query(actor, entry.entry_id)

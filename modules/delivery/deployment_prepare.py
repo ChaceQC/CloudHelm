@@ -384,8 +384,6 @@ def prepare_deployment(
         if replay := _prepare_envelope(context, binding_id, request, idempotency_key):
             return replay
         manifest = read_object(uow.connection, project_id, "release", request.release_id).value
-        if manifest.definition.database_mode == "none":
-            raise TaskBoundaryError("static_site_deployment_unsupported", status_code=422)
         exists = uow.connection.scalar(select(environment_bindings.c.binding_id).where(
             environment_bindings.c.binding_id == binding_id,
             environment_bindings.c.project_id == project_id,
@@ -409,8 +407,9 @@ def prepare_deployment(
                 prev_config = latest_binding_config(
                     uow.connection, project_id, binding_id, row["config_revision_id"],
                 )
+                available_refs = observed.available_secret_refs if manifest.runtime.secret_reference_contract else ()
                 analysis = analyze_config_compatibility(
-                    manifest, prev_config, observed.available_secret_refs,
+                    manifest, prev_config, available_refs,
                     requested_parameters=request.parameters,
                     requested_secret_refs=request.secret_refs,
                 )
@@ -424,7 +423,7 @@ def prepare_deployment(
                         code="deployment_configuration_required",
                         missing_parameters=analysis.missing_parameters,
                         missing_secret_slots=analysis.missing_secret_slots,
-                        available_secret_refs=observed.available_secret_refs,
+                        available_secret_refs=available_refs,
                     )
                     _append_config_needed_event(uow, project_id, binding_id, result)
                     status = 200
@@ -490,7 +489,7 @@ def prepare_deployment(
                         plan_id=plan_obj.object_id,
                         plan_digest=plan_obj.digest,
                         readiness=readiness,
-                        available_secret_refs=observed.available_secret_refs,
+                        available_secret_refs=available_refs,
                     )
                     status = 201 if created_new else 200
         except ComposeParseError:

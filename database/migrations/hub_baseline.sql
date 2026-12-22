@@ -2181,7 +2181,7 @@ CREATE INDEX ix_environment_observations ON cloudhelm.delivery_target_observatio
 
 CREATE TABLE cloudhelm.evidence_logs (
     binding_id VARCHAR(160) NOT NULL,
-    service VARCHAR(24) NOT NULL,
+    service VARCHAR(63) NOT NULL,
     at TIMESTAMP WITH TIME ZONE NOT NULL,
     lines_json JSONB NOT NULL,
     truncated BOOLEAN NOT NULL,
@@ -2194,7 +2194,7 @@ CREATE TABLE cloudhelm.evidence_metrics (
     binding_id VARCHAR(160) NOT NULL,
     period_seconds INTEGER NOT NULL,
     at TIMESTAMP WITH TIME ZONE NOT NULL,
-    source VARCHAR(24) NOT NULL,
+    source VARCHAR(63) NOT NULL,
     last_at TIMESTAMP WITH TIME ZONE NOT NULL,
     samples INTEGER NOT NULL,
     state VARCHAR(16),

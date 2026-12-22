@@ -1,6 +1,6 @@
 # CloudHelm 部署 Agent 与跨项目交付设计及执行方案
 
-> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的起点。[第一批](../decisions/2026-12-22-deployment-import.md)、[第二批](../decisions/2026-12-22-deployment-planning.md)和[第三批](../decisions/2026-12-22-deployment-release.md)已完成，范围和验证结果见[项目进度](../../PROJECT_PROGRESS.md)。第四批起仍为拟议方案。现行设计见[设计索引](../design/README.md)。
+> 2026-12-22 · 第 1 节记录 `dev / afcbd8b` 的起点。[第一批](../decisions/2026-12-22-deployment-import.md)、[第二批](../decisions/2026-12-22-deployment-planning.md)、[第三批](../decisions/2026-12-22-deployment-release.md)与[第四批](../decisions/2026-12-22-deployment-site.md)的实际范围见[项目进度](../../PROJECT_PROGRESS.md)。第五批仍为拟议方案。现行设计见[设计索引](../design/README.md)。
 
 **交付目标**　用户导入自己的 Git 仓库，能看到项目需要哪些服务、平台识别的依据、缺少的输入和无法支持的要求。对支持的项目，用户确认必要选择后，系统在隔离环境构建、试跑和验收，生成可核对的部署计划。审批后，目标机使用同一批制品上线，用户能看到每个服务实际运行的版本和业务检查结果。
 
@@ -85,7 +85,7 @@
 
 先使用 [Git 文件视图](../../modules/agent_runtime/source_context.py)和平台解析器读取已登记提交。对单仓多应用，先列子目录、各自的入口和共享依赖，用户选择要部署的应用及范围。项目 README、源码注释、构建输出和日志都按待分析材料处理，其中的指令不能改变委托、权限或审批策略。
 
-第二批已接入前两个工具。读取目标和操作结果安排在 T24。
+第二批接入前两个工具，第四批接入读取目标和结果的工具。发起分析时用 `binding_id` 选择项目环境，用 `result_id` 选择构建操作、验收报告、计划或部署操作。工具只能查询用户选定的记录。
 
 | 工具 | 允许的输入和返回值 | 不允许的操作 |
 | --- | --- | --- |
@@ -341,6 +341,8 @@ T12～T18 已完成，见[设计决定](../decisions/2026-12-22-deployment-relea
 | T18 | T17 | 让[节点运行验证](../../services/remote-agent/release_validation.py)、[Hub 验证](../../modules/delivery/release_validation.py)与[创建 Release](../../modules/delivery/release_commands.py)共用已编译规格，隔离试跑按声明跳过不适用的数据库操作 | 一个归档可以发布，缺少独立报告或使用其他提交的结果会被拒绝 |
 
 ### 第四批　让静态站点在真实目标机首装和升级
+
+见[第四批决定](../decisions/2026-12-22-deployment-site.md)、[实机记录](../acceptance/static-site-deployment.md)和[站点操作](../../examples/static-site/README.md#首装检查错误候选和升级)。沿用第三批的隔离检查，两个正常候选先后部署到同一绑定。故障候选在第二版上线后送验，诊断对照当前已合入的提交和未通过的报告。
 
 | 编号 | 前置 | 负责范围与工作 | 完成标准 |
 | --- | --- | --- | --- |

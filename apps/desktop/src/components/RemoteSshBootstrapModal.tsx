@@ -40,6 +40,8 @@ export function RemoteSshBootstrapModal({
   const [hubCaPem, setHubCaPem] = useState("");
   const [tunnelRemotePort, setTunnelRemotePort] = useState("19443");
   const [tunnelLocalPort, setTunnelLocalPort] = useState("19443");
+  const [site, setSite] = useState(false);
+  const [sitePort, setSitePort] = useState("58120");
   const [storageMode, setStorageMode] = useState<"loopback_ext4" | "existing_mount">("loopback_ext4");
   const [existingMountRoot, setExistingMountRoot] = useState("/var/lib/cloudhelm-remote");
   const [memoryMib, setMemoryMib] = useState("2048");
@@ -66,6 +68,7 @@ export function RemoteSshBootstrapModal({
     ?? (!username.trim() || !(authMode === "private_key" ? privateKey.trim() : password) ? "请填写 SSH 登录信息" : undefined)
     ?? (connectionMode === "direct_https" && !hubRemoteUrl.trim() ? "请填写目标机可访问的 Hub HTTPS 地址" : undefined);
   const bootstrapDisabledReason = checkReason
+    ?? (site && (!Number.isInteger(+sitePort) || +sitePort < 1 || +sitePort > 65535) ? "请填写有效的站点端口" : undefined)
     ?? (!system ? "请先检查安装环境" : undefined)
     ?? (system?.checks.some(item => !item.passed) ? "请修复未通过的检查项，然后重新检查" : undefined)
     ?? (!targetId.trim() ? "请填写目标节点 ID" : undefined);
@@ -130,7 +133,8 @@ export function RemoteSshBootstrapModal({
     try {
       const res = await hub.submitSecret<RemoteBootstrapResult>(
         `/api/projects/${encodeURIComponent(projectId)}/targets/bootstrap-ssh`,
-        { ...installationInput(), target_id: targetId.trim(), credential_lifetime_days: 90 },
+        { ...installationInput(), target_id: targetId.trim(), credential_lifetime_days: 90,
+          site_port: site ? Number(sitePort) : null },
       );
       setResult(res);
       setPrivateKey("");
@@ -314,6 +318,18 @@ export function RemoteSshBootstrapModal({
                 </div>
               )}
 
+              <label className="ch-field">
+                <span className="ch-field-label">部署应用</span>
+                <select className="ch-select" value={site ? "site" : "notes"} onChange={e => setSite(e.target.value === "site")}>
+                  <option value="notes">便签项目 · PostgreSQL</option>
+                  <option value="site">单服务静态站点 · 无数据库</option>
+                </select>
+              </label>
+              {site && <label className="ch-field">
+                <span className="ch-field-label">站点在目标机的回环端口（与 Compose 的宿主端口一致）</span>
+                <input className="ch-input" type="number" min={1} max={65535} value={sitePort}
+                  onChange={e => setSitePort(e.target.value)} required />
+              </label>}
               {storageMode === "existing_mount" && (
                 <label className="ch-field">
                   <span className="ch-field-label">已有独立挂载点绝对路径 (`existing_mount_root`)</span>

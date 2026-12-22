@@ -1,4 +1,4 @@
-"""便签只读探测的输入和结果。"""
+"""已部署应用的只读探测输入和结果。"""
 
 from typing import Annotated, Literal
 
@@ -12,7 +12,7 @@ NoteId = Annotated[int, Field(strict=True, gt=0, le=9007199254740991)]
 
 class ProbeSettings(Contract):
     source: ProbeSource
-    check: Literal["note_id", "search_ids", "health", "ready"]
+    check: Literal["note_id", "search_ids", "health", "ready", "site"]
     note_id: NoteId | None = None
     expected_ids: tuple[NoteId, NoteId] | None = None
     interval_seconds: int = Field(strict=True, ge=60, le=3600, multiple_of=60)
@@ -22,6 +22,8 @@ class ProbeSettings(Contract):
 
     @model_validator(mode="after")
     def check_settings(self):
+        if self.check == "site" and self.source != "internal_http":
+            raise ValueError("site_probe_requires_internal_http")
         if (self.check == "note_id") != (self.note_id is not None):
             raise ValueError("probe_note_id_mismatch")
         if self.check == "search_ids":
@@ -37,6 +39,8 @@ class ProbeSettings(Contract):
 
     @property
     def path(self) -> str:
+        if self.check == "site":
+            return "/"
         if self.check == "note_id":
             return f"/api/notes/{self.note_id}"
         if self.check == "search_ids":

@@ -332,6 +332,8 @@ def provision(root, maintenance_engine, delivery, actor, manifest, *, identity="
         installation_id=uid), idempotency_key=uuid4().hex).body
     assert created.outcome == "created", created.code
     binding = delivery.query(actor, project, "environment", created.object_id).value
+    if manifest.definition.database_mode == "none":
+        return target, binding, None
     config = CONFIG.model_copy(update={"config_revision_id": "config-" + uid})
     configured = delivery.command(actor, project, CreateEnvironmentConfigRequest(release_id=manifest.release_id,
         expected_config_revision=0, configuration=config, resources=target.capacity),

@@ -33,14 +33,27 @@ def current_plan_target(context, plan):
     if target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observation, now = fresh_target(connection, binding)
-    if (binding != plan.binding or plan.executor_instance != target.executor_instance
+    check_target_binding(plan, row, binding, target)
+    return row, target, observation, now
+
+
+def check_target_binding(plan, row, binding, target):
+    if (binding != plan.binding or row["config_revision"] != plan.configuration.revision
+            or plan.executor_instance != target.executor_instance
             or plan.generation != target.generation or plan.docker_identity_kind != target.docker_identity_kind):
         raise TaskBoundaryError("replan_required")
-    return row, target, observation, now
+
+
+def check_entry_ports(plan, observation):
+    for service in plan.normalized_spec.services.values():
+        for port in service.ports:
+            if port.published in observation.conflicting_loopback_ports:
+                raise TaskBoundaryError("deployment_entry_port_conflict", object_ids=(str(port.published),))
 
 
 def check_plan_inputs(context, plan, row, target, observation, now):
     connection = context.uow.connection
+    check_entry_ports(plan, observation)
     if observation.state != plan.expected_state or plan.expected_state_digest != delivery_digest(observation.state):
         raise TaskBoundaryError("replan_required")
     current = context.authorization.envelope

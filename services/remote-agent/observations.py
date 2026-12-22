@@ -7,9 +7,9 @@ from packages.contracts.p1.remote_delivery import RemotePlan
 from . import containers
 
 
-def _origin(ledger, deployment, labels, role):
+def _origin(ledger, deployment, labels, role, database):
     operation = labels.get("cloudhelm.operation")
-    step = "database_migrate" if role == "postgres" else "service_update"
+    step = "database_migrate" if database else "service_update"
     if ledger.step(operation, step) is None:
         return None
     origin = deployment
@@ -22,16 +22,17 @@ def _origin(ledger, deployment, labels, role):
                 or origin.plan.binding != deployment.plan.binding):
             return None
     expected = containers.labels(origin, origin.plan.expected_state.environment_revision + 1)
-    if all(labels.get(key) == value for key, value in expected.items()):
+    if role in origin.plan.normalized_spec.services and all(labels.get(key) == value for key, value in expected.items()):
         return origin
     return None
 
 
-def _service(ledger, deployment, role, actual, environment, unknown):
+def _service(ledger, deployment, role, actual, environment, unknown, published_ports):
     plan = deployment.plan
     identity = dict(loaded_image_id=actual["Image"], docker_identity_kind=plan.docker_identity_kind,
         state="running" if actual["State"]["Running"] else "stopped")
-    origin = _origin(ledger, deployment, actual["Config"].get("Labels") or {}, role)
+    database = role == "postgres" and plan.step_inputs["health_verify"]["database_revision"] is not None
+    origin = _origin(ledger, deployment, actual["Config"].get("Labels") or {}, role, database)
     if origin is None:
         unknown.append("unregistered-" + role)
         return ObservedService(**identity, manifest_digest=None, config_digest=None), False
@@ -45,27 +46,31 @@ def _service(ledger, deployment, role, actual, environment, unknown):
     spec = origin.plan.normalized_spec.services[role]
     values = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
     config = origin.plan.configuration.configuration.config_revision_id
-    if ((actual["HostConfig"].get("PortBindings") or {}) != containers.port_bindings(spec)
+    ports = containers.port_bindings(spec)
+    published = {key: value for key, value in (actual["NetworkSettings"].get("Ports") or {}).items() if value}
+    if ((actual["HostConfig"].get("PortBindings") or {}) != ports or (published and published != ports)
             or set(actual["NetworkSettings"]["Networks"]) != {plan.binding.namespace + "-application"}
             or actual["HostConfig"]["RestartPolicy"]["Name"] != spec.restart
             or any(values.get(key) != value for key, value in environment(origin, role).items())):
         unknown.append("configuration-drift-" + role)
         config = None
+    elif published and actual["State"]["Running"]:
+        published_ports.update(port.published for port in spec.ports)
     service = ObservedService(**identity, operation_id=origin.operation_id, release_id=origin.plan.release_id,
         config_revision_id=config, manifest_digest=artifact.manifest_digest, config_digest=artifact.config_digest)
 
     update = plan.step_inputs["service_update"]
-    # 普通更新重建两个应用。恢复只重建批准的服务，其余必须与审批前核对的现场一致。
+    # 恢复只重建批准的服务，其余必须与审批前核对的现场一致。
     if getattr(plan, "recovery_of", None) and role not in update["downtime_services"]:
         updated = service == plan.expected_state.services.get(role)
     else:
-        updated = role == "postgres" or origin is deployment
+        updated = database or origin is deployment
     matches = (updated and actual["Image"] == update["expected_loaded_image_ids"][role]
         and all(values.get(key) == value for key, value in environment(deployment, role).items()))
     return service, matches
 
 
-def observe(docker, ledger, deployment, environment, registered):
+def observe(docker, ledger, deployment, environment, registered, published_ports):
     plan, services, unknown, matches = deployment.plan, {}, [], []
     baseline = plan.expected_state
     known = {plan.binding.namespace + "-" + role: role for role in plan.normalized_spec.services}
@@ -76,13 +81,14 @@ def observe(docker, ledger, deployment, environment, registered):
             continue
         role = known[names[0]]
         actual = docker.inspect(names[0])
-        services[role], desired = _service(ledger, deployment, role, actual, environment, unknown)
+        services[role], desired = _service(ledger, deployment, role, actual, environment, unknown, published_ports)
         if services[role].operation_id:
             registered[role] = actual["Id"]
         matches.append(desired)
 
+    target = plan.step_inputs["health_verify"]["database_revision"]
     revision = None
-    if "postgres" in services:
+    if target is not None and "postgres" in services:
         revision = containers.database_revision(docker, plan.binding.namespace + "-postgres")
     if revision is not None and not re.fullmatch(r"[A-Za-z0-9_]{1,32}", revision):
         revision = None
@@ -90,8 +96,7 @@ def observe(docker, ledger, deployment, environment, registered):
     elif revision is None and baseline.database_revision is not None:
         unknown.append("database-revision-unavailable")
 
-    target = plan.step_inputs["health_verify"]["database_revision"]
-    migrated = ledger.step(deployment.operation_id, "database_migrate") is not None and revision == target
+    migrated = target is not None and revision == target and ledger.step(deployment.operation_id, "database_migrate") is not None
     updating = ledger.step(deployment.operation_id, "service_update") is not None
     changed = services != baseline.services or revision != baseline.database_revision
     complete = (updating and revision == target and set(services) == set(plan.normalized_spec.services)

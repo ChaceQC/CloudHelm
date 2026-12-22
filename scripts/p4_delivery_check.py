@@ -64,9 +64,9 @@ def recipe(binding, artifacts, state, *, recovery_of=None):
     files = dict(REFERENCE_MIGRATION_FILES)
     if chain != REFERENCE_CHAIN:
         files[TITLE_REVISION.path] = TITLE_REVISION.digest
-    definition = Obj(migration_chain=chain, deployment_migrations=lambda: chain,
+    definition = Obj(database_mode="postgres_alembic", migration_chain=chain, deployment_migrations=lambda: chain,
         migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in files.items()))
-    manifest = Obj(artifacts=artifacts, definition=definition, release_id=runtime.release_id)
+    manifest = Obj(artifacts=artifacts, definition=definition, runtime=runtime, release_id=runtime.release_id)
     plan = Obj(binding=binding, configuration=config, normalized_spec=normalized, expected_state=state,
         docker_identity_kind="oci_manifest", release_id=runtime.release_id, recovery_of=recovery_of,
         health_window_seconds=30)

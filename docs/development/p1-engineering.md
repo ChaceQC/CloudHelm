@@ -76,7 +76,7 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 使用 [当前请求类型](../../packages/contracts/p2/deployment_analysis.py)。项目负责人需要 `project.manage`、`resource.read` 和 `operation.query`。发起分析另查 `task.command` 和登记输入所需的 `fact.archive`。写命令带 `Idempotency-Key`，重试时保持请求内容和键不变。
 
 1. 调用分析列表，选用 `sources` 中完整的 `source_ref`。列表按登记时间倒序返回最近 128 个源码引用和 50 条分析。这里的源码来自项目托管仓库，远端 Git 分支移动不会自动更新本机登记。
-2. 发起分析时填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name`。Hub 在同一事务内登记输入、专项任务、分析、运行并入队。收到 202 后按 `analysis_id` 查询，`run.requests` 列出每次请求的预留、计算费用和账单金额。取消按详情中的 `task_id`、`version`、`control_revision` 提交，随后查询任务状态。
+2. 发起分析时填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name` 和 `max_output_tokens`（默认 4096）。核对目标时传 `binding_id`，诊断问题时用 `result_id` 指定本项目的构建操作、正式验收报告、部署计划或部署操作。分析结果中的 `handoff.observed_refs` 列出实际读取的观测和记录。Hub 同事务登记输入、任务和运行并入队。收到 202 后按 `analysis_id` 查询，`run.requests` 列出请求预留、计算费用和账单金额。取消按详情中的 `task_id`、`version`、`control_revision` 提交，随后查询任务状态。
 3. 只有 `task_state=completed` 且已有 `handoff` 的分析可以采纳。填写原 `expected_source_ref`，选择 `record_source` 只记录来源。选择 `create_work_item` 则把建议中的文件路径放入 `selected_paths`，并在 `development` 中填写下述开发输入。两种决定都要核对当前托管分支的提交，每份分析只能采纳一次。提交变化返回 `deployment_source_changed`，请用当前提交重新分析。
 
 ### 为外部项目登记开发输入

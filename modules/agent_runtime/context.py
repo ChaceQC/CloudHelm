@@ -124,6 +124,7 @@ class ContextReadSpec:
     contacts: dict | None
     app_directory: str | None = None
     deployment_changes: tuple[dict, ...] = ()
+    deployment_selection: dict | None = None
 
 
 def _workspace_binding(connection, task_id, work_item_id):
@@ -211,14 +212,16 @@ def read_context_spec_in_uow(uow, task, run, request):
             "title", "reason", "severity", "path", "line", "check_ids", "previous_issue_ids", "state")}
             for issue in issues]
     task_goal = work_plan["goal"] if work_plan is not None else read_declaration(connection, task).goal
-    directory, changes = None, ()
+    directory, changes, selection = None, (), None
     if request.policy.role == "deployment_planner":
+        from modules.projects.deployment_analysis import _summaries
         from modules.projects.deployment_tables import deployment_analyses
 
         analysis = deployment_analyses.c
-        directory = connection.execute(select(analysis.app_directory).where(
-            analysis.task_id == task_id, analysis.run_id == context.run_id,
-            analysis.source_ref_json == context.source_ref.model_dump(mode="json"))).scalar_one()
+        row = connection.execute(_summaries(task["project_id"]).where(analysis.task_id == task_id,
+            analysis.run_id == context.run_id, analysis.source_ref_json == context.source_ref.model_dump(mode="json"))).one()
+        directory = row.app_directory
+        selection = {"binding_id": row.binding_id, "result_id": row.result_id}
     if request.policy.role == "developer":
         from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
 
@@ -233,7 +236,7 @@ def read_context_spec_in_uow(uow, task, run, request):
     return ContextReadSpec(request, task_goal,
         work_item.goal if work_item is not None else item["goal"], item["state"], requirement, acceptance,
         method, documents, workspace, handoff, source, candidate, build_inputs, verification, review, rework, work_plan,
-        contacts, directory, changes)
+        contacts, directory, changes, selection)
 
 
 def check_context_binding_in_uow(uow, task, run, spec: ContextReadSpec):
@@ -263,7 +266,7 @@ def assemble_context(spec: ContextReadSpec, source_loader, handoff_loader, candi
         payload = {"task_id": incoming.task_id, "task_goal": spec.task_goal,
             "work_item": {"id": context.work_item_id, "state": spec.work_item_state},
             "work_item_goal": spec.work_item_goal, "assignment": None, "writable_paths": (),
-            "dependency_candidates": {}, "source": materials.prompt()}
+            "dependency_candidates": {}, "source": materials.prompt(), "selection": spec.deployment_selection}
         return payload, json.dumps(payload, ensure_ascii=False), DEPLOYMENT_INSTRUCTIONS
     if request.policy.role == "operator":
         # 调查任务沿用任务输入和费用记录，但不向模型发送源码、验收资料或工作区内容。

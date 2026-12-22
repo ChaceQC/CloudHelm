@@ -196,7 +196,13 @@ def _inspect_service(name, spec, declarations, extension, add) -> DeploymentServ
     items = spec.get("ports", [])
     ports = _ports(items, field, add) if isinstance(items, list) else ()
     _check_environment(name, spec, extension, add)
-    _check_runtime(name, spec, ports, add)
+    if len(declarations) == 1 and source == "build":
+        if len(ports) != 1 or not re.fullmatch(r"127\.0\.0\.1:\d+:8080", ports[0]):
+            add("remote", field + ".ports", "remote_ports_unsupported", "站点需要将容器 8080 映射到一个本机回环端口。")
+        if spec.get("restart") != "unless-stopped" or spec.get("networks") != ["application"]:
+            add("remote", field, "remote_site_runtime_unsupported", "站点需要 application 网络和 unless-stopped 重启策略。")
+    else:
+        _check_runtime(name, spec, ports, add)
     return DeploymentService(name=name, image_source=source, depends_on=depends_on, ports=ports)
 
 
@@ -234,7 +240,7 @@ def inspect_compose(
     if set(declarations) != set(ROLES):
         if not single:
             add("runner", "$.services", "runner_services_unsupported", "当前只支持构建单服务静态站点和便签三服务组合。")
-        add("remote", "$.services", "remote_services_unsupported", "当前部署流程要求便签三服务和 PostgreSQL 的 Alembic 迁移，不能按其他组合部署。")
+            add("remote", "$.services", "remote_services_unsupported", "当前只支持单服务无库站点和便签三服务组合。")
     for key in ("configs", "x-cloudhelm"):
         if key in document:
             add("remote", f"$.{key}", "remote_field_unsupported", "节点只接受便签发布时生成的配置，无法使用自定义声明。")

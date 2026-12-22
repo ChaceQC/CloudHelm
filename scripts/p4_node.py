@@ -73,13 +73,21 @@ def serve(root, binding, docker):
     with (closing(ledger.Ledger(directory, target.installation_id, initialize=initialize)) as book,
           closing(TrialChannel(f"https://127.0.0.1:{port}", root / "credential", verify=str(root / "ca.crt"))) as remote):
         remote.client.headers["Connection"] = "close"
-        backend = TargetBackend(book, docker, LocalResources(root, docker, binding), remote)
-        # 首次启动沿用本机演练生成的两份随机凭据，重启时必须取回同一份。
-        secrets = directory / "application.json"
-        if initialize:
-            write_private_file(secrets, json.dumps(backend._values))
+        resources = LocalResources(root, docker, binding)
+        if os.environ.get("SITE_DESKTOP") == "1":
+            from .p4_delivery_check import local
+
+            class SiteBackend(local.Backend):
+                _artifacts = TargetBackend._artifacts
+
+            backend = SiteBackend(book, docker, resources, remote, secret_files={})
         else:
-            backend._values = json.loads(channel.read_private(secrets))
+            backend = TargetBackend(book, docker, resources, remote)
+            secrets = directory / "application.json"
+            if initialize:
+                write_private_file(secrets, json.dumps(backend._values))
+            else:
+                backend._values = json.loads(channel.read_private(secrets))
         agent = runtime.Agent(book, remote, ExecutorClock(), backend, target)
         report("waiting_enrollment", kind="remote_executor_started", target_id=target.target_id,
             installation_id=target.installation_id, executor_instance=target.executor_instance,

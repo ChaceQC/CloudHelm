@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
-from modules.delivery.deployment_control import begin_deployment, check_approval_current
+from modules.delivery.deployment_control import begin_deployment, check_approval_current, check_entry_ports, check_target_binding
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
@@ -63,8 +63,10 @@ def issue_permit(uow, credential, request, clock):
     predecessors = [results[s.step_id].model_dump(mode="json") for s in steps[:index]]
     target, observed, now = fresh_target(uow.connection, binding)
     check_approval_current(context, plan, approval, now)
-    if (request.mapping.executor_instance != target.executor_instance or target.executor_instance != plan.value.executor_instance
-            or target.generation != plan.value.generation or request.mapping.executor_instance != observed.executor_instance
+    check_target_binding(plan.value, row, binding, target)
+    check_entry_ports(plan.value, observed)
+    if (request.mapping.executor_instance != target.executor_instance or step.kind not in target.supported_steps
+            or request.mapping.executor_instance != observed.executor_instance
             or observed.state.unregistered_resources
             or not set(plan.value.configuration.configuration.secret_refs.values()) <= set(observed.available_secret_refs)):
         raise TaskBoundaryError("remote_execution_gate_closed")

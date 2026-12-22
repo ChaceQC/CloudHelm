@@ -122,11 +122,11 @@ def _check_project_automation(hub, owner_token: str, outsider_token: str):
     client = TestClient(app)
     owner_headers = {
         "Authorization": f"Bearer {owner_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r26",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r27",
     }
     outsider_headers = {
         "Authorization": f"Bearer {outsider_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r26",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r27",
     }
     try:
         resp = client.get(f"/api/projects/{PROJECT}/automation-settings", headers=owner_headers)

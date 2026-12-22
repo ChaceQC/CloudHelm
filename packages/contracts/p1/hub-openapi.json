@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.13.0"
+    "version": "0.14.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -21818,12 +21818,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "enum": [
-                "frontend",
-                "backend",
-                "postgres"
-              ],
               "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
               "title": "Service"
             }
           },
@@ -30891,6 +30887,32 @@
             "minLength": 1,
             "title": "Run Id"
           },
+          "binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Id"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
+          },
           "source_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
           },
@@ -31040,6 +31062,32 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Run Id"
+          },
+          "binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Id"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
           }
         },
         "additionalProperties": false,
@@ -31070,6 +31118,32 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Run Id"
+          },
+          "binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Id"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
           },
           "source_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
@@ -31110,6 +31184,39 @@
         "properties": {
           "source_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Max Output Tokens",
+            "default": 4096
+          },
+          "binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Id"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Id"
           },
           "app_directory": {
             "type": "string",
@@ -38183,11 +38290,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "frontend",
-                  "backend",
-                  "postgres"
-                ]
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
               },
               {
                 "type": "string",
@@ -38343,11 +38446,7 @@
           },
           "service": {
             "type": "string",
-            "enum": [
-              "frontend",
-              "backend",
-              "postgres"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Service"
           },
           "since": {
@@ -40760,6 +40859,14 @@
           "incident": {
             "$ref": "#/components/schemas/Incident"
           },
+          "services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "title": "Services"
+          },
           "probes": {
             "items": {
               "$ref": "#/components/schemas/ProbeEntry"
@@ -40832,6 +40939,7 @@
         "type": "object",
         "required": [
           "incident",
+          "services",
           "probes",
           "policy",
           "samples",
@@ -44892,15 +45000,15 @@
               "current",
               "stale"
             ],
-            "title": "External Http"
+            "title": "External Http",
+            "default": "missing"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "containers",
-          "internal_http",
-          "external_http"
+          "internal_http"
         ],
         "title": "ProbeCoverage"
       },
@@ -44913,6 +45021,11 @@
               "external_http"
             ],
             "title": "Source"
+          },
+          "site": {
+            "type": "boolean",
+            "title": "Site",
+            "default": false
           },
           "available": {
             "type": "boolean",
@@ -45120,7 +45233,8 @@
               "note_id",
               "search_ids",
               "health",
-              "ready"
+              "ready",
+              "site"
             ],
             "title": "Check"
           },
@@ -46557,6 +46671,19 @@
               }
             ],
             "title": "Sudo Password"
+          },
+          "site_port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Port"
           },
           "target_id": {
             "type": "string",
@@ -51079,6 +51206,16 @@
             "title": "Available Secret Refs",
             "default": []
           },
+          "conflicting_loopback_ports": {
+            "items": {
+              "type": "integer",
+              "maximum": 65535.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "title": "Conflicting Loopback Ports",
+            "default": []
+          },
           "observed_at": {
             "type": "string",
             "format": "date-time",
@@ -51943,8 +52080,8 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r1",
-              "p5-operations-tools-r1",
-              "deployment-tools-r1"
+              "p5-operations-tools-r2",
+              "deployment-tools-r2"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -52197,8 +52334,8 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r1",
-              "p5-operations-tools-r1",
-              "deployment-tools-r1"
+              "p5-operations-tools-r2",
+              "deployment-tools-r2"
             ],
             "title": "Tool Protocol Revision"
           },
@@ -54413,6 +54550,16 @@
             },
             "type": "array",
             "title": "Missing Files"
+          },
+          "observed_refs": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Observed Refs",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -56523,5 +56670,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r26"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r27"
 }

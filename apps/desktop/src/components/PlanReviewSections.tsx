@@ -10,6 +10,7 @@ const STEP_STATUS: Record<DeploymentStepProgress["status"], string> = {
 };
 
 const STEP_REASON: Record<string, string> = {
+  deployment_entry_port_conflict: "目标机入口端口已被其他进程占用",
   remote_step_execution_error: "步骤执行出错",
   remote_step_start_check_failed: "步骤启动前检查失败",
   remote_step_result_unconfirmed: "步骤结果尚未确认",
@@ -56,7 +57,7 @@ export function PlanBaselineSection({ deployment }: { deployment: Deployment }) 
       <div className="ch-section-head">
         <h3 className="ch-section-title">
           <IconDatabase size={15} />
-          <span>起始环境基线与数据库影响</span>
+          <span>部署前的环境状态</span>
         </h3>
         {hasDbMigration
           ? <StatusBadge value="waiting" label="包含数据库迁移步骤" />
@@ -90,7 +91,9 @@ export function PlanBaselineSection({ deployment }: { deployment: Deployment }) 
             {deployment.observed_environment_revision != null && `r${deployment.observed_environment_revision} `}
             <StatusBadge value={deployment.observation_status} />
           </> },
-          { label: "起始数据库修订", value: dbRev ? <span className="ch-code-inline">{dbRev}</span> : "空库 / 无记录" },
+          ...(step_inputs.health_verify.database_revision === null ? [] : [
+            { label: "起始数据库修订", value: dbRev ? <span className="ch-code-inline">{dbRev}</span> : "空库 / 无记录" },
+          ]),
           { label: "起始 Release", value: <IdChip value={expectedState.release_id as string | null} /> },
           { label: "起始配置修订", value: <IdChip value={expectedState.config_revision_id as string | null} /> },
         ]}
@@ -160,9 +163,9 @@ export function PlanSpecSection({
               <tr>
                 <th>服务名</th>
                 <th>目标镜像</th>
-                <th>端口</th>
+                <th>入口端口（目标机 → 容器）</th>
                 <th>重启策略</th>
-                <th>健康检查</th>
+                <th>容器健康检查</th>
               </tr>
             </thead>
             <tbody>
@@ -178,7 +181,7 @@ export function PlanSpecSection({
                       {ports.length === 0 ? "—" : ports.map(p => `${p.host_ip ?? ""}${p.host_ip ? ":" : ""}${p.published ?? ""}→${p.target ?? ""}`).join(", ")}
                     </td>
                     <td><span className="ch-code-inline">{String(svc.restart ?? "no")}</span></td>
-                    <td>{health ? <StatusBadge value="current" label="已配置" /> : <span className="ch-muted">无</span>}</td>
+                    <td>{health && !health.disable ? <StatusBadge value="current" label="已启用" /> : <span className="ch-muted">无</span>}</td>
                   </tr>
                 );
               })}
@@ -284,6 +287,16 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                 {progress.reason_code && (
                   <div>
                     {STEP_REASON[progress.reason_code]} <span className="ch-code-tag">{progress.reason_code}</span>
+                  </div>
+                )}
+                {step.kind === "health_verify" && (
+                  <div>
+                    <strong>HTTP 探针 · 持续检查 {deployment.plan.value.health_window_seconds} 秒</strong>
+                    {stepInputs.health_verify.http_probes.map(probe => (
+                      <div key={probe.service + probe.path} className="ch-mono">
+                        {probe.service} · GET {probe.path} → 预期 HTTP {probe.expected_status}
+                      </div>
+                    ))}
                   </div>
                 )}
                 {step.kind === "artifact_prepare" && (

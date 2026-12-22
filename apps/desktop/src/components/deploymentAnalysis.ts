@@ -8,6 +8,7 @@ interface DeploymentFinding {
 }
 
 export interface VerifiedDeploymentHandoff {
+  observed_refs: string[];
   summary: string;
   findings: DeploymentFinding[];
   unsupported: DeploymentFinding[];

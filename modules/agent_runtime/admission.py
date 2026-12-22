@@ -46,6 +46,7 @@ def current_run(uow, run_id, *, receiving_reply=False):
         task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
         if request.policy.role == "deployment_planner":
             authorize_current(uow, actor, task_resource(task), "project.manage")
+            authorize_current(uow, actor, task_resource(task), "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
         if request.policy.role == "operator":
             authorize_current(uow, actor, task_resource(task), "incident.respond")

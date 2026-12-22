@@ -31,6 +31,7 @@ class ProbeTrial(Contract):
 
 class ProbeJob(Contract):
     binding_id: Identifier
+    plan_id: Identifier | None = None
     policy_id: Identifier | None = None
     trial_id: Identifier | None = None
     sequence: Revision = Field(ge=1)
@@ -61,6 +62,7 @@ class ObservedState(Contract):
 
 class ProbeEntry(Contract):
     source: ProbeSource
+    site: bool = False
     available: bool
     policy: ProbePolicyRevision | None
     trial: ProbeTrial | None

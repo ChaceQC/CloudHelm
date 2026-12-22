@@ -150,6 +150,10 @@ mod platform {
                     responder.respond(response(Err("deployed_app_route_denied".into())));
                     return;
                 }
+                if req.method() == "GET" && uri.path() == "/favicon.ico" {
+                    responder.respond(Response::builder().status(204).body(Vec::new()).unwrap());
+                    return;
+                }
                 if req.method() == "GET" && uri.path() == "/" {
                     if let Some(page) = first.lock().ok().and_then(|mut value| value.take()) {
                         responder.respond(response(Ok(page)));
@@ -161,7 +165,7 @@ mod platform {
                     responder.respond(response(request(target, req).await));
                 });
             })
-            .with_navigation_handler(move |url| url == navigation)
+            .with_navigation_handler(move |url| url == navigation || url == format!("{navigation}help"))
             .with_document_title_changed_handler(move |title| {
                 let _ = titled.set_title(&format!("CloudHelm · 已部署应用 · {title}"));
             })

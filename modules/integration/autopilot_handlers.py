@@ -518,6 +518,7 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
         ]
         if report.missing_check_ids:
             details.append(f"缺失检查项：{', '.join(report.missing_check_ids)}")
+        details.extend(phase.failure_detail for phase in report.phases if phase.failure_detail)
         if report.integrity_errors:
             details.append(f"完整性异常：{', '.join(report.integrity_errors)}")
         return trigger_auto_rework(
@@ -532,7 +533,7 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
     if reason == "final_build_failed":
         details = [
             f"构建操作：{check.build_operation_id or check.command_id}（合并尝试 {check.request.attempt_id}）",
-            "三镜像构建失败，请检查代码语法、依赖和构建配置后修复并重新提交候选。",
+            "镜像构建失败，请检查代码语法、依赖和构建配置后修复并重新提交候选。",
         ]
         return trigger_auto_rework(
             ctx,

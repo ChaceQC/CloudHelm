@@ -9,7 +9,7 @@ import { ActionButton, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "
 
 type ProbeSettings = {
   source: "internal_http" | "external_http";
-  check: "note_id" | "search_ids" | "health" | "ready";
+  check: "note_id" | "search_ids" | "health" | "ready" | "site";
   note_id: number | null;
   expected_ids: [number, number] | null;
   interval_seconds: number;
@@ -27,6 +27,7 @@ interface ProbeResult {
 
 export interface ProbeEntry {
   source: ProbeSettings["source"];
+  site: boolean;
   available: boolean;
   coverage: ProbeCoverage;
   policy: { policy_id: string; revision: number; settings: ProbeSettings; created_at: string } | null;
@@ -42,6 +43,7 @@ export interface ProbeEntry {
 interface Probes { can_manage: boolean; entries: ProbeEntry[]; drift: DriftRecord | null }
 
 const checks = {
+  site: "按当前计划检查首页、入口脚本和帮助页",
   note_id: "GET /api/notes/{id} · 返回的便签 ID 与请求一致",
   search_ids: "GET /api/notes?q=周报 · 仅返回两条指定便签，按 ID 升序排列",
   health: "GET /health · status 为 ok",
@@ -64,7 +66,7 @@ export function settingsText(settings: ProbeSettings) {
 
 function ProbeEditor({ hub, route, entry }: { hub: Hub; route: string; entry: ProbeEntry }) {
   const initial = entry.policy?.settings ?? entry.trial?.settings;
-  const [check, setCheck] = useState<ProbeSettings["check"]>(initial?.check ?? "note_id");
+  const [check, setCheck] = useState<ProbeSettings["check"]>(entry.site ? "site" : initial?.check ?? "note_id");
   const [minutes, setMinutes] = useState(String((initial?.interval_seconds ?? 60) / 60));
   const [error, setError] = useState("");
 
@@ -98,7 +100,8 @@ function ProbeEditor({ hub, route, entry }: { hub: Hub; route: string; entry: Pr
           <span className="ch-field-label">请求路径和通过条件（均需 HTTP 200）</span>
           <select className="ch-select" value={check} onChange={e => setCheck(e.target.value as ProbeSettings["check"])}>
             {Object.entries(checks).map(([key, label]) => (
-              (key !== "search_ids" || entry.source === "internal_http") && <option key={key} value={key}>{label}</option>
+              (key === "site") === entry.site && (key !== "search_ids" || entry.source === "internal_http")
+                && <option key={key} value={key}>{label}</option>
             ))}
           </select>
         </label>

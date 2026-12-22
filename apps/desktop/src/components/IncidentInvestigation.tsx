@@ -18,6 +18,7 @@ interface Investigation {
 }
 
 interface InvestigationProps extends IncidentProps {
+  notesActions: boolean;
   canRequest: boolean;
   progress: Progress | undefined;
   onReview: (tab: "restarts" | "repair") => void;
@@ -44,12 +45,13 @@ export function IncidentInvestigation(props: InvestigationProps) {
           {lines.length ? lines.map(line => <div key={line}>{line}</div>) : <div className="ch-muted">暂无</div>}
         </div>
       ))}
-      {recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") &&
+      {props.notesActions && recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") &&
         <ActionReview {...props} action={recommendation} fromAgent={false} />}
     </section>
     <section className="ch-card">
       <h3 className="ch-section-title">运维 Agent 调查</h3>
-      <p className="ch-muted">调查单独计费。Agent 只能查看已授权的记录并提出申请。重启或修复须由有权限的用户核对后另行提交。</p>
+      <p className="ch-muted">调查单独计费。Agent 只能查看已授权的记录并提出建议。
+        {props.notesActions && "重启或修复须由有权限的用户核对后另行提交。"}</p>
       {task_id && <KeyValueGrid items={[
         { label: "调查任务", value: <IdChip value={task_id} onClick={() => nav.openTask(task_id, "agent")} /> },
         { label: "调查总预算", value: budget && budget.amount + " " + budget.currency },
@@ -57,8 +59,8 @@ export function IncidentInvestigation(props: InvestigationProps) {
         { label: "运行进度", value: run_state ? <StatusBadge value={run_state} /> : "暂无记录" },
       ]} />}
       {agent_summary && <Callout title="调查结论"><div style={{ whiteSpace: "pre-wrap" }}>{agent_summary}</div></Callout>}
-      {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
-      {agent_summary && !agent_requested_action && <p className="ch-muted">本轮调查未提出重启或修复申请。</p>}
+      {props.notesActions && agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
+      {props.notesActions && agent_summary && !agent_requested_action && <p className="ch-muted">本轮调查未提出重启或修复申请。</p>}
       {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
       {!report.release_id && <p className="ch-muted">故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
       {data.can_start && <InvestigationForm {...props} budget={budget} />}
