@@ -111,10 +111,9 @@ def _safe_relative_path(raw: str) -> str | None:
     if not isinstance(raw, str) or not raw or raw.startswith("/") or "\\" in raw:
         return None
     parts = PurePosixPath(raw).parts
-    if not parts or any(part in {"..", ""} for part in parts):
+    if ".." in parts:
         return None
-    normalized = "/".join(part for part in parts if part != ".")
-    return normalized or "."
+    return "/".join(parts) or "."
 
 
 def _parse_build_spec(service_name: str, raw_build: Any, diagnostics: list[ComposeDiagnostic]) -> ComposeBuildSpec | None:
@@ -138,7 +137,7 @@ def _parse_build_spec(service_name: str, raw_build: Any, diagnostics: list[Compo
         diagnostics.append(_diagnostic(f"{path}.context", "build_context_path_invalid"))
         return None
     dockerfile = raw_build.get("dockerfile", "Dockerfile")
-    if not isinstance(dockerfile, str) or _safe_relative_path(dockerfile) is None:
+    if _safe_relative_path(dockerfile) in (None, "."):
         diagnostics.append(_diagnostic(f"{path}.dockerfile", "build_dockerfile_path_invalid"))
         return None
     raw_args = raw_build.get("args", {})
@@ -299,8 +298,11 @@ def _prepare_compiled_document(
     return compiled, build_targets, changes, diagnostics
 
 
-def validate_compose_source(source_text: str, *, allow_build: bool = True, default_network: str = "application") -> ComposeValidationReport:
-    """Validate a source or release Compose file and return actionable diagnostics."""
+def validate_compose_source(
+    source_text: str, *, allow_build: bool = True, default_network: str = "application",
+    document_out: dict[str, Any] | None = None,
+) -> ComposeValidationReport:
+    """校验 Compose。可在进程内检查原声明，原文档不得写入返回报告。"""
     source_digest = _text_digest(source_text) if isinstance(source_text, str) else _text_digest("")
     document, diagnostics = _load_raw_document(source_text)
     if document is None:
@@ -308,6 +310,8 @@ def validate_compose_source(source_text: str, *, allow_build: bool = True, defau
             valid=False, contract=COMPOSE_CONTRACT_R2, parser_revision=PARSER_REVISION_R2,
             source_digest=source_digest, diagnostics=tuple(diagnostics),
         )
+    if document_out is not None:
+        document_out.update(document)
     compiled, build_targets, _, prep_diags = _prepare_compiled_document(
         document, allow_build=allow_build, built_images=None, default_network=default_network,
     )

@@ -130,6 +130,12 @@ def _event_id(command_id: str) -> str:
 
 def read_source_registration(connection, row) -> SourceImportRegistration | None:
     """Read an immutable registration fact; this is not a live storage health check."""
+    payload = read_source_registration_event(connection, row)
+    return payload.registration if payload else None
+
+
+def read_source_registration_event(connection, row) -> _SourceImportedEvent | None:
+    """同时核对登记引用和导入文件清单，供按提交读取源码时使用。"""
     event = connection.execute(select(event_log).where(
         event_log.c.event_id == _event_id(row["command_id"]),
     )).mappings().one_or_none()
@@ -166,7 +172,7 @@ def read_source_registration(connection, row) -> SourceImportRegistration | None
             raise ValueError
     except (ValueError, TypeError, KeyError):
         raise SourceImportError("source_registration_fact_invalid") from None
-    return registration
+    return payload
 
 
 def register_published_import(

@@ -6,6 +6,8 @@
 
 ## 1. 当前支持范围
 
+导入其他项目后可先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。报告会指出源文件中哪些设置无法按原意构建或部署。例如，解析器可以识别单服务 `site`，当前 Runner 仍要求三份归档，目标机也会按便签的服务名、端口和迁移步骤执行。静态检查不会生成 Release。
+
 目前支持便签示例项目的 Linux amd64 归档交付，包括创建只读 `Release`、环境绑定与配置版本管理、分步骤部署计划、人工核对摘要审批、事务入队、状态查询和启动前预检。系统分别记录归档 SHA-256、OCI manifest digest 和 config digest / image ID；部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁现场 `build`。
 
 `reference-notes-archive-linux-amd64-r1` 是内置交付配方，直接用现有构建产出的三个归档文件，沿用原 `BuildDefinition`、工具链、Compose/Descriptor、迁移脚本和配置 schema。远端认证通道、目标账本、逐步骤许可和适配器见 [Remote Agent 说明](p1-remote-agent.md)。常规步骤用在线许可和 Linux 单调时钟，不要求硬件时钟证明。

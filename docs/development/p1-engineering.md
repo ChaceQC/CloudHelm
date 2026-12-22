@@ -24,11 +24,13 @@
 
 ## 4. 工程入口与本机注册
 
-工程 HTTP 接口受认证和 Task 状态校验保护，API 在短事务里记意图并入队 DBOS，单 worker 执行（`engineering` 队列并发为 `1`）。Git、文件和容器操作全在事务提交后执行；查原操作和起新任务分开，结果不明时不重建。
+工程 HTTP 接口按当前身份和资源检查权限。需要后台执行的命令在短事务内登记并入队 DBOS，单 worker 执行（`engineering` 队列并发为 `1`）。Git、文件和容器操作都在事务提交后执行。查询部署要求不需要 Task。
 
 | 用途 | HTTP 入口 |
 |---|---|
 | 导入示例便签项目、查询来源 | `POST /api/projects/{project_id}/source-imports`；`GET /api/projects/{project_id}/source-imports/{operation_id}` |
+| 导入免认证 HTTPS Git 仓库 | `POST /api/projects/{project_id}/git-source-imports` |
+| 检查部署要求 | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements` |
 | 绑定源码与独立资产创建 Task | `POST /api/projects/{project_id}/reference-tasks` |
 | 创建、查看独立工作区 | `POST /api/tasks/{task_id}/workspaces`；`GET /api/workspaces/{workspace_id}` |
 | 检出工作区、改文件、提交候选 | `POST /api/workspaces/{workspace_id}/materialize`、`/files`、`/candidates` |
@@ -46,6 +48,19 @@
 开发存储用预先全分配空间的独立 loop/ext4 文件系统，Git、工作区、候选、缓存和归档共用同一配额池。普通命令互斥跑；本机构建持生命周期锁，同时允许控制队列查状态或发停止；进程退出后留在盘上的文件继续算占用。验证期间保持 WSL 发行版运行，WSL 退出后需按原实例 ID 和 backing 核对挂载，别直接覆盖重来。
 
 前后端构建在断网沙箱里跑，使用预设配方、锁文件、`linux/amd64` 工具链和离线种子。`BuildRun` 保存 `frontend`、`backend`、`postgres` 三份归档（Docker 29 containerd 环境下 image ID 为 manifest digest，OCI config digest 单记）。
+
+### 检查已登记提交的部署要求
+
+等导入状态变为 `registered` 后，使用对应项目和导入操作 ID 发送只读 POST。需要 `project.manage` 和 `resource.read`，无需幂等键。Hub 在事务内检查权限、登记事件与源码引用，再从工程存储打开指定提交。查询不访问远端 Git，不调用模型，也不执行仓库中的脚本。
+
+| 请求内容 | 如何选择输入 |
+| --- | --- |
+| `{}` | 使用登记时的提交。读取根目录的 `cloudhelm.project.json`。描述有效时采用其中的 `compose_path`，该字段省略时沿用描述规范的 `compose.yaml`。描述缺失或无效时，仅在候选文件唯一时试查，仍保留描述问题。 |
+| `commit` | 填写报告中 `registered_commits` 的完整提交 ID。只接受该项目同一源码登记来源下的提交。仓库中存在但未经登记的历史提交不可选。 |
+| `compose_path` | 从仓库根目录起算的相对路径，仅用于本次检查。构建目录相对 Compose 文件所在目录，Dockerfile 相对构建目录。 |
+| `compose_draft` | 用不含凭据的 YAML 文本试查。可用 `compose_path` 指定草稿位置，否则按项目描述或根目录的 `compose.yaml` 解析。不会写回文件，响应也不包含草稿正文。 |
+
+HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部署文件、服务和问题列表。按 `issues[].source` 区分项目资料、Compose 语法与字段、Runner 构建和 Remote Agent 执行限制，再按 `path`、`field` 定位。项目描述上限为 32 KiB，仓库内的 Compose 文件和整条 HTTP 请求各限 64 KiB。无权查看项目返回 403，未登记的提交返回 404，导入未完成或无法核对提交返回 409，源码存储不可用返回 503。
 
 ### 4.1 离线依赖种子准备
 

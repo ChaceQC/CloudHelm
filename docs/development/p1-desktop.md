@@ -2,7 +2,7 @@
 
 演示环境恢复与全自动交付走查见[桌面交付流程](demo-workflow.md)。持续运维的探测规则、权限与复跑步骤见[持续运维手册](p5-operations.md)。
 
-客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r23` 版本的 Hub（连接时自动核对接口版本）。同步快照与事件流协议为 `p1-sync-r1`，待办聚合协议为 `p1-inbox-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 Worker 控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，模型参数与权限详见 [Agent 运行时说明](p2-runtime.md)。
+客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r24` 版本的 Hub（连接时自动核对接口版本）。同步快照与事件流协议为 `p1-sync-r1`，待办聚合协议为 `p1-inbox-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 Worker 控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，模型参数与权限详见 [Agent 运行时说明](p2-runtime.md)。
 
 ## 启动与连接
 

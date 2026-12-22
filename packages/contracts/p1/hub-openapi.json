@@ -9667,6 +9667,167 @@
         }
       }
     },
+    "/api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Projects.Deployment Requirements",
+        "description": "省略 commit 时检查导入提交。临时路径或 Compose 草稿只用于本次检查。",
+        "operationId": "projects_deployment_requirements_api_projects__project_id__source_imports__operation_id__deployment_requirements_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentRequirementsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentRequirements"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/verification-environments": {
       "get": {
         "tags": [
@@ -34174,6 +34335,46 @@
         ],
         "title": "DeploymentCloseout"
       },
+      "DeploymentIssue": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "project",
+              "compose",
+              "runner",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "path",
+          "field",
+          "code",
+          "message"
+        ],
+        "title": "DeploymentIssue"
+      },
       "DeploymentListView": {
         "properties": {
           "items": {
@@ -34482,6 +34683,207 @@
           "checks"
         ],
         "title": "DeploymentReadiness"
+      },
+      "DeploymentRequirements": {
+        "properties": {
+          "application_dirs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Application Dirs"
+          },
+          "deployment_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deployment Files"
+          },
+          "dependency_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dependency Files"
+          },
+          "descriptor_status": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "invalid",
+              "restricted",
+              "valid"
+            ],
+            "title": "Descriptor Status"
+          },
+          "compose_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Path"
+          },
+          "selection": {
+            "type": "string",
+            "enum": [
+              "descriptor",
+              "candidate",
+              "manual",
+              "draft",
+              "none"
+            ],
+            "title": "Selection"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+            "title": "Commit"
+          },
+          "registered_commits": {
+            "items": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            "type": "array",
+            "title": "Registered Commits"
+          },
+          "manifest_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Digest"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentService"
+            },
+            "type": "array",
+            "title": "Services"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "application_dirs",
+          "deployment_files",
+          "dependency_files",
+          "descriptor_status",
+          "compose_path",
+          "selection",
+          "issues",
+          "project_id",
+          "operation_id",
+          "commit",
+          "registered_commits",
+          "manifest_digest",
+          "services"
+        ],
+        "title": "DeploymentRequirements"
+      },
+      "DeploymentRequirementsRequest": {
+        "properties": {
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "compose_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Path"
+          },
+          "compose_draft": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Draft"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DeploymentRequirementsRequest"
+      },
+      "DeploymentService": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "image_source": {
+            "type": "string",
+            "enum": [
+              "build",
+              "image",
+              "missing"
+            ],
+            "title": "Image Source"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Depends On"
+          },
+          "ports": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ports"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "image_source",
+          "depends_on",
+          "ports"
+        ],
+        "title": "DeploymentService"
       },
       "DeploymentStepProgress": {
         "properties": {
@@ -54460,5 +54862,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r23"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r24"
 }

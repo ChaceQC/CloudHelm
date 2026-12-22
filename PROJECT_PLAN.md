@@ -43,7 +43,7 @@ P07 受托操作和 P08 模拟审查均未验收独立人工审批。按项目�
 
 ### 桌面演示与全自动交付
 
-按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)和[桌面交付流程](docs/development/demo-workflow.md)推进，Hub 与 Desktop 同版配对 `p1-hub-api-r23`。阶段一至三已完成任务自动启动、协作与返工、验收合入、发布准备、待办聚合和故障处置。阶段四已完成后端自动验证、旧演练脚本适配、使用手册更新和 Windows 原生桌面跨机联验。
+按[桌面端与后台全自动流程改造计划](docs/implementation/desktop-automation-plan.md)和[桌面交付流程](docs/development/demo-workflow.md)推进，Hub 与 Desktop 同版配对 `p1-hub-api-r24`。阶段一至三已完成任务自动启动、协作与返工、验收合入、发布准备、待办聚合和故障处置。阶段四已完成后端自动验证、旧演练脚本适配、使用手册更新和 Windows 原生桌面跨机联验。
 
 按[桌面端全自动流程缺陷修复计划](docs/implementation/desktop-automation-fix-plan.md)推进联调前修复。第一、二批已完成并通过定向检查，第二批补齐了故障操作权限、人工测试返工与阶段判断、资源复用、审批差异查看、环境定位和部署告警。
 

@@ -9,12 +9,14 @@ from modules.agent_runtime.task_files import read_returned_diff
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
+from modules.projects.deployment_requirements import read_deployment_requirements
 from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
 from modules.workspaces.handoff_editor import read_workspace_editor
 from modules.workspaces.queries import WorkspaceOperationView
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.build_records import BuildView
 from packages.contracts.p1.build_requests import BuildCommandResult, RequestBuildRequest
+from packages.contracts.p1.deployment_requirements import DeploymentRequirements, DeploymentRequirementsRequest
 from packages.contracts.p1.reference_requests import CreateReferenceTaskRequest, ReferenceTaskResult
 from packages.contracts.p1.source_requests import (
     ImportGitSourceRequest, ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportListView,
@@ -84,6 +86,18 @@ def import_git_source(request: Request, project_id: Identifier, actor: NormalAct
 @router.get("/projects/{project_id}/source-imports/{operation_id}", response_model=SourceImportView)
 def source_status(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor):
     return get_runtime(request).sources.query(actor, project_id, operation_id)
+
+
+@router.post("/projects/{project_id}/source-imports/{operation_id}/deployment-requirements",
+             response_model=DeploymentRequirements, name="projects.deployment_requirements")
+def deployment_requirements(
+    request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor,
+    body: DeploymentRequirementsRequest = Depends(strict_body(DeploymentRequirementsRequest)),
+):
+    """省略 commit 时检查导入提交。临时路径或 Compose 草稿只用于本次检查。"""
+    runtime = get_runtime(request)
+    return read_deployment_requirements(runtime.pools.control, runtime.agents.engineering_registration,
+                                        actor, project_id, operation_id, body)
 
 
 @router.get("/projects/{project_id}/verification-environments", response_model=VerificationEnvironmentListView)

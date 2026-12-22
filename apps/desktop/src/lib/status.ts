@@ -274,7 +274,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r23，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端要求配对 p1-hub-api-r24，请检查 Hub 与客户端版本是否一致。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -730,6 +730,22 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   source_import_not_found: {
     title: "项目还没有可用的已登记源码",
     hint: "请先在「新建需求」的高级选项或「项目自动化设置」中导入源码仓库。",
+  },
+  source_commit_not_registered: {
+    title: "所选提交尚未在这个项目登记",
+    hint: "请刷新源码列表，重新选择已登记的提交。",
+  },
+  source_registration_fact_invalid: {
+    title: "源码登记记录与导入结果不一致",
+    hint: "请让管理员核对导入记录和托管仓库中的文件清单。",
+  },
+  source_commit_unavailable: {
+    title: "无法读取指定提交",
+    hint: "请检查托管仓库是否可读，以及目标分支是否仍包含这个提交。",
+  },
+  source_storage_unavailable: {
+    title: "源码存储暂时不可用",
+    hint: "请检查 Hub 的工程存储登记与挂载状态后重试。",
   },
   merge_entry_not_reconcilable: {
     title: "当前条目不处于可核对的准备或合入中状态",

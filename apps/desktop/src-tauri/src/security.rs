@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r23";
+pub const API_SCHEMA: &str = "p1-hub-api-r24";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -137,6 +137,7 @@ pub fn is_readonly_post(method: &str, route: &str) -> bool {
     matches!(
         (method, parts.as_slice()),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, "preflight"])
+            | ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"])
             | ("POST", ["", "api", "workspaces", _, "editor"])
     )
 }
@@ -187,6 +188,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports"
             | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
+        ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"]) => true,
         ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
             | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
@@ -231,6 +233,16 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
 mod tests {
     use super::{is_markdown_route, is_readonly_post, is_secret_route, route_allowed, secret_route_limits};
     use std::time::Duration;
+
+    #[test]
+    fn deployment_requirements_only_allow_readonly_post() {
+        let route = "/api/projects/p1/source-imports/s1/deployment-requirements";
+        assert!(route_allowed("POST", route));
+        assert!(is_readonly_post("POST", route));
+        assert!(!route_allowed("GET", route));
+        assert!(!route_allowed("POST", &format!("{route}/apply")));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/source-imports"));
+    }
 
     #[test]
     fn github_actions_routes_only_allow_overview_and_project_commands() {

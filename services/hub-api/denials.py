@@ -37,6 +37,7 @@ _ACTIONS = {
     "final_check": "operation.request", "release_check": "operation.query", "check_status": "operation.query",
     "identity.current": "auth.authenticate",
     "projects.list": "resource.read", "projects.get": "resource.read",
+    "projects.deployment_requirements": "project.manage",
     "projects.roles": "project.manage", "projects.rename": "project.manage",
     "projects.grant_role": "project.manage", "projects.revoke_role": "project.manage",
     "tasks.create": "task.command", "tasks.start": "task.command",

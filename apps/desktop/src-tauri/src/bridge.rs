@@ -298,6 +298,9 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
     let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
         120
+    } else if request.route.ends_with("/deployment-requirements") {
+        // 托管 Git 读取提交和核对文件清单最多用 60 秒。
+        75
     } else if request.route.ends_with("/github-actions/dispatch") {
         // Hub 触发最多等 32 秒，按原操作查询最多等 22 秒，另留 10 秒给网络和 Hub。
         42

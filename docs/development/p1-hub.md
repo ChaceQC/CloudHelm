@@ -57,7 +57,7 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r23`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
+Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r24`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
 
 业务表由唯一的[初装脚本](../../database/migrations/versions/) `0001_hub_baseline` 建立。初始化在维护锁下建表并登记安装 ID 与操作 ID，随后初始化 DBOS、分配最小权限并标 `ready`。工作流应用版本 `cloudhelm-hub/0.11.0` 和[软件版本](../../pyproject.toml)分开管。新装包含运维与自动推进表，Worker 在独立 `autopilot` 队列执行 `workflow.autopilot.v1`，每分钟检查机外入口和到期通知。
 
@@ -112,7 +112,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 
 管理接口调用规则：
 - **认证**：`Authorization: Bearer` 传令牌；客户端直接读受保护凭据文件，不放进 URL、命令行参数或日志。
-- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r23`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
+- **幂等与协议版本**：写请求带 `Idempotency-Key`（重试保持原请求体，改参数换新键）；JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r24`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
 - **客户端配对**：Desktop 与 Hub 同版配对；Agent 统计真实请求数并通过短窗口 SSE 推脱敏展示流；人测选项只列可测候选和测试者。
 
 | 用途 | 入口 |
@@ -120,6 +120,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 | 当前会话、项目读取 | `GET /api/auth/me`、`GET /api/projects`、`GET /api/projects/{project_id}` |
 | 项目名称、角色与自动配置 | `PATCH /api/projects/{project_id}`；`GET/POST /api/projects/{project_id}/automation-settings`；`GET/POST /api/projects/{project_id}/role-bindings`；`POST /api/projects/{project_id}/role-bindings/revoke` |
 | 项目源码导入 | `POST /api/projects/{project_id}/source-imports`（内置便签项目）或 `POST /api/projects/{project_id}/git-source-imports`（无凭据 HTTPS）；`GET /api/projects/{project_id}/source-imports` |
+| [检查部署要求](p1-engineering.md#检查已登记提交的部署要求) | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements`，只读，需 `project.manage` 和 `resource.read` |
 | Task 创建与状态 | `POST /api/projects/{project_id}/tasks`；`GET /api/tasks/{task_id}` |
 | Task 控制 | `POST /api/tasks/{task_id}/start`、`/complete`、`/cancel`、`/reconcile`、`/delete` |
 | 工作项接受 | `POST /api/tasks/{task_id}/work-items/accept`，见[正式验收与工作项接受](p2-verification.md#报告查询与采用) |

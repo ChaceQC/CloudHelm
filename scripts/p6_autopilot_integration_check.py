@@ -617,7 +617,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
         headers = {
             "Authorization": f"Bearer {owner_token}",
-            "X-CloudHelm-Api-Schema": "p1-hub-api-r23",
+            "X-CloudHelm-Api-Schema": "p1-hub-api-r24",
         }
 
         registry = TemporaryRegistry(hub.directory)

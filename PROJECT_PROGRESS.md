@@ -5,8 +5,12 @@
 ## 2026-12-22 跨项目交付第一批
 
 - **已完成**　T01 [设计决定](docs/decisions/2026-12-22-deployment-import.md)明确本批只开放源码静态检查与独立样例准备。D04 和索引升至 v4.8.1，仓库版本表、方案与计划已同步。
-- **已完成**　T02 的[观星手册样例](examples/static-site/README.md)由独立验收子代理准备。站点仓库只含 `site/`，重建和断言工具保留在 `scripts/static_site/`。下一步 T03～T05 按项目权限核对源码、解析文件并接入 Desktop。
+- **已完成**　T02 的[观星手册样例](examples/static-site/README.md)由独立验收子代理准备。站点仓库只含 `site/`，重建和断言工具保留在 `scripts/static_site/`。
 - **T02 验证**　Windows 使用 Node 24.13.0、npm 11.6.2、Edge 159.0.4402.72 执行 `uv run --no-project --python 3.12 --with playwright==1.59.0 python -X utf8 -u -m scripts.static_site.replay`。首版 `e2eb3f6ea0d3` 与升级版 `f8a076f22593` 的首页、入口脚本、实际渲染与帮助页通过。错误版 `e59bae32e6cf` 首页 200，断言准确报告 `site.entry_asset /missing.js HTTP 200 text/html`。WSL Ubuntu 24.04 用 `python3 -m scripts.static_site.prepare` 在新临时目录复建，三个提交 ID 与 Windows 一致。本轮只测本机站点，平台验收包登记、镜像和实机部署未执行。
+- **已完成**　T03～T04 在 `modules/projects/` 核对源码登记、提交归属与清单，区分描述缺失、无效和禁止读取。在 `modules/delivery/` 复用 Compose 编译器，修正 `build: .` 误报，按服务和字段指出构建与远端限制。新增[只读查询](docs/development/p1-engineering.md#检查已登记提交的部署要求)。Hub 和 Desktop 升至 `p1-hub-api-r24`，同步 OpenAPI、Tauri 路由、客户端版本提示及 P6 演练脚本的请求头。未改数据库、工作流和执行器协议。
+- **T03～T04 验证**　WSL Ubuntu 24.04、Python 3.12.13 运行 `.venv/bin/python -B -m scripts.p1.check_deployment_requirements`。用临时 PostgreSQL、观星手册 Git 仓库和带错误描述的新提交，通过 Hub TestClient 核对 V01、切换提交、未登记提交、项目外用户、路径越界、敏感路径、草稿不写回、宿主挂载和单服务限制。初次测试未设置管理入口，又用 Worker 连接模拟用户操作，修正临时环境和会话所属连接池后通过。使用本地 Git 传输、临时目录和测试身份，未连接真实远端仓库或开发存储池。
+- **其他检查**　WSL 定向检查有效描述、缺锁文件、循环依赖、等待就绪但缺健康检查、MySQL/Flyway 和宿主挂载。V12 只验静态提示，未实现保存分析。相同 Python 入口运行 `scripts.p1.check_workspace_git`（22 项）与 `scripts.p1.check_public_contracts`（Hub 161 路径、181 操作、381 模型，Remote 15 路径，Runner 13 路径），均通过。Windows 的 `node apps/desktop/scripts/generate-agent-contract.mjs --check` 及 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml deployment_requirements_only_allow_readonly_post` 通过。
+- **进行中**　T05 桌面源码选择器接入与验证。
 - **阻塞与风险**　无开发阻塞。模型角色和无库执行步骤仍待后续版本评审，现有交付范围不变。
 - **验证**　核对总体设计、D01～D06a、源码登记事件、Runner 构建定义与远端三服务限制。改动前在 WSL Ubuntu 24.04 运行 `.venv/bin/python -B -m scripts.p1.check_public_contracts`，三份 OpenAPI 一致，Hub 为 r23。T01 只改文档，未运行构建、模型或部署。
 

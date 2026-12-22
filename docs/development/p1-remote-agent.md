@@ -4,6 +4,8 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 
 ## 1. 通道和状态归属
 
+导入时的[部署要求检查](p1-engineering.md#检查已登记提交的部署要求)在 Hub 本地完成。报告中的目标机问题来自当前版本的执行规则，不连接目标机。端口是否占用、制品是否可用和业务是否健康，仍需在相应环境预检和验证。
+
 `modules.delivery.remote_http:create_app` 是 Hub 侧的执行器通道，复用 `worker` 的限额 `control` 连接池，不再另起 DBOS worker。Remote Agent 主动上报节点状态、拉取完整部署计划和 `Operation`，在目标机本地按步骤推进；Hub 只管审批、签许可、收账本上报和汇总业务状态，不逐步远程下发命令。
 
 路由前缀 `/remote/v1`，接口定义见 [remote-openapi.json](../../packages/contracts/p1/remote-openapi.json)：
