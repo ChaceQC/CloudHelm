@@ -102,7 +102,7 @@ CREATE TABLE cloudhelm.agent_run_stream_chunks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_agent_run_stream_chunks_kind CHECK (((kind)::text = ANY ((ARRAY['request_started'::character varying, 'thinking_delta'::character varying, 'text_delta'::character varying, 'tool_call'::character varying, 'tool_result'::character varying, 'handoff_started'::character varying, 'truncated'::character varying])::text[]))),
     CONSTRAINT ck_agent_run_stream_chunks_payload_bounded CHECK ((octet_length((payload_json)::text) <= 4096)),
-    CONSTRAINT ck_agent_run_stream_chunks_seq_bounded CHECK (((seq >= 1) AND (seq <= 512)))
+    CONSTRAINT ck_agent_run_stream_chunks_seq_bounded CHECK (((seq >= 1) AND (seq <= 4096)))
 );
 
 CREATE TABLE cloudhelm.agent_runs (

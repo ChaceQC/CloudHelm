@@ -265,7 +265,7 @@ export function AgentRunLiveStream({
       )}
 
       {reduced.truncated && (
-        <Callout tone="info">实时日志已达 512 条上限，后续内容请刷新详情查看。</Callout>
+        <Callout tone="info">实时日志已达单轮显示上限（4096 条），后续内容请刷新详情查看。</Callout>
       )}
 
       {reduced.thinkingText && (

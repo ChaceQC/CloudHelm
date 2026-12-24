@@ -16,7 +16,7 @@ import rfc8785
 from openai import AsyncOpenAI
 from pydantic import SecretStr
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, capture_run_messages
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     DeferredToolRequestsEvent,
     FunctionToolCallEvent,
@@ -305,12 +305,41 @@ def tool_call_frontier(message_history: Sequence[ModelMessage]) -> tuple[list[To
     return [], returned_ids
 
 
+def _normalize_committed_message(msg: ModelMessage) -> ModelMessage | None:
+    if not isinstance(msg, ModelResponse):
+        return msg
+    if getattr(msg, "state", "complete") != "complete":
+        return None
+    # 若模型在思考阶段达到单次输出上限，保留已生成的思考内容供续跑接力，不丢弃思考。
+    if getattr(msg, "finish_reason", None) == "length" and not msg.tool_calls:
+        has_text = any(isinstance(part, TextPart) and bool(part.content and part.content.strip()) for part in msg.parts)
+        if not has_text:
+            thinking = "\n".join(
+                part.content.strip()
+                for part in msg.parts
+                if isinstance(part, ThinkingPart) and part.content and part.content.strip()
+            ).strip()
+            if not thinking:
+                return None
+            if len(thinking) > 32_000:
+                thinking = thinking[:12_000] + "\n...[中间部分已折叠]...\n" + thinking[-19_000:]
+            return ModelResponse(
+                parts=[TextPart(content="【上轮思考内容（因达到模型单次输出上限暂停，请直接基于此思考继续执行）】\n" + thinking)],
+                usage=msg.usage,
+                model_name=msg.model_name,
+                timestamp=msg.timestamp,
+            )
+    return msg
+
+
 def _committed_messages(captured: Sequence[ModelMessage], history_length: int) -> tuple[ModelMessage, ...]:
-    """Never commit half-streamed interrupted responses into authoritative Session history."""
-    return tuple(
-        msg for msg in captured[history_length:]
-        if not (isinstance(msg, ModelResponse) and getattr(msg, "state", "complete") != "complete")
-    )
+    """Commit completed messages and preserve thinking-only truncated output for seamless continuation."""
+    committed: list[ModelMessage] = []
+    for msg in captured[history_length:]:
+        normalized = _normalize_committed_message(msg)
+        if normalized is not None:
+            committed.append(normalized)
+    return tuple(committed)
 
 
 async def _emit_safe(callback: StreamEventCallback | None, event: dict[str, Any]) -> None:
@@ -592,6 +621,12 @@ async def run_turn(
     except UsageLimitExceeded:
         reason = stop_reason() if stop_reason is not None else None
         return TurnOutput(_committed_messages(captured, history_length), None, stop_reason=reason or "turn_limit_reached")
+    except UnexpectedModelBehavior as error:
+        _log_model_failure(error, model_name=model_name, api_protocol=api_protocol, transport=admitted)
+        detail = str(error).lower()
+        if "token limit" in detail or "max_tokens" in detail or "length" in detail:
+            return TurnOutput(_committed_messages(captured, history_length), None, stop_reason="agent_output_token_limit")
+        code = "model_request_failed"
     except RuntimeFailure as error:
         code = error.code
     except Exception as error:

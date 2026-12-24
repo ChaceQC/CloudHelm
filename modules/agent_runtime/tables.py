@@ -87,7 +87,7 @@ agent_run_stream_chunks = Table(
     Column("kind", String(32), nullable=False),
     Column("payload_json", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("seq BETWEEN 1 AND 512", name="seq_bounded"),
+    CheckConstraint("seq BETWEEN 1 AND 4096", name="seq_bounded"),
     CheckConstraint(
         "kind IN ('request_started', 'thinking_delta', 'text_delta', 'tool_call', 'tool_result', 'handoff_started', 'truncated')",
         name="kind",

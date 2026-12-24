@@ -6328,7 +6328,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 512,
+              "maximum": 4096,
               "minimum": 0,
               "default": 0,
               "title": "After"
@@ -63463,7 +63463,7 @@
               "$ref": "#/components/schemas/TaskAgentToolEvent"
             },
             "type": "array",
-            "maxItems": 16,
+            "maxItems": 256,
             "title": "Tool Timeline"
           },
           "requests": {
@@ -63471,7 +63471,7 @@
               "$ref": "#/components/schemas/TaskAgentRequestSummary"
             },
             "type": "array",
-            "maxItems": 12,
+            "maxItems": 128,
             "title": "Requests"
           },
           "waits": {
@@ -63479,7 +63479,7 @@
               "$ref": "#/components/schemas/TaskAgentWait"
             },
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 64,
             "title": "Waits"
           },
           "operation_ids": {
@@ -63489,7 +63489,7 @@
               "minLength": 1
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Operation Ids"
           },
           "evidence_refs": {
@@ -63497,7 +63497,7 @@
               "$ref": "#/components/schemas/EngineeringRef"
             },
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 64,
             "title": "Evidence Refs",
             "description": "Registered delivery references from the Run's turn result."
           },

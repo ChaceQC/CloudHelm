@@ -19,14 +19,14 @@ from packages.contracts.p2.task_agent import AgentRunStreamChunk, AgentRunStream
 from .source_context import safe_context_text
 from .tables import agent_run_stream_chunks, agent_runs, agent_sessions
 
-MAX_STREAM_CHUNKS = 512
+MAX_STREAM_CHUNKS = 4096
 MAX_TEXT_CHUNK_CHARS = 2000
 # Conservative UTF-8 byte ceiling below PostgreSQL's 4096-byte JSONB::text CHECK constraint.
 MAX_PAYLOAD_BYTES = 3584
-COALESCE_CHARS = 240
-COALESCE_SECONDS = 0.15
-DELAYED_FLUSH_SECONDS = 0.20
-STREAM_READ_BATCH_LIMIT = 64
+COALESCE_CHARS = 800
+COALESCE_SECONDS = 0.20
+DELAYED_FLUSH_SECONDS = 0.25
+STREAM_READ_BATCH_LIMIT = 256
 
 
 def sanitize_display_text(value: str) -> str:

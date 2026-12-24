@@ -440,7 +440,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
         model_name=request.model_name,
     )
     resolved_max_output = (
-        min(32_768, binding.model.max_output_tokens)
+        binding.model.max_output_tokens
         if request.max_output_tokens is None
         else request.max_output_tokens
     )

@@ -346,12 +346,12 @@ class TaskAgentRunDetail(TaskAgentRunSummary):
     workspace_id: Identifier | None
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None
     input_set_ref: EngineeringRef
-    tool_timeline: tuple[TaskAgentToolEvent, ...] = Field(max_length=16)
-    requests: tuple[TaskAgentRequestSummary, ...] = Field(max_length=12)
-    waits: tuple[TaskAgentWait, ...] = Field(max_length=8)
-    operation_ids: tuple[Identifier, ...] = Field(max_length=24)
+    tool_timeline: tuple[TaskAgentToolEvent, ...] = Field(max_length=256)
+    requests: tuple[TaskAgentRequestSummary, ...] = Field(max_length=128)
+    waits: tuple[TaskAgentWait, ...] = Field(max_length=64)
+    operation_ids: tuple[Identifier, ...] = Field(max_length=128)
     evidence_refs: tuple[EngineeringRef, ...] = Field(
-        max_length=8, description="Registered delivery references from the Run's turn result.",
+        max_length=64, description="Registered delivery references from the Run's turn result.",
     )
     verification_report_id: Identifier | None
     handoff: TaskAgentHandoffSummary | None = None
@@ -387,7 +387,7 @@ class AgentRunStreamChunk(Contract):
 
     schema_revision: Literal["p2-agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
     run_id: Identifier
-    seq: int = Field(strict=True, ge=1, le=512)
+    seq: int = Field(strict=True, ge=1, le=4096)
     kind: AgentRunStreamChunkKind
     created_at: UtcTimestamp
     request_sequence: int | None = Field(default=None, strict=True, ge=1)
@@ -411,4 +411,4 @@ class AgentRunStreamStatus(Contract):
     run_id: Identifier
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
     request_count: int = Field(strict=True, ge=0)
-    cursor: int = Field(strict=True, ge=0, le=512)
+    cursor: int = Field(strict=True, ge=0, le=4096)

@@ -59,6 +59,15 @@ class DevelopmentLoop:
     def handoff(self, output, stop_reason):
         if output is None and stop_reason is None:
             return None
+        if output is None and stop_reason == "agent_output_token_limit":
+            return {
+                "reason": "agent_output_token_limit",
+                "summary": "模型单次思考与输出达到 Token 上限，已保留本轮已完成的工具调用记录，等待自动续跑继续执行。",
+                "next_action": "请直接基于已有上下文收敛思考并执行代码修改或提交候选。",
+                "candidate_operation_id": None,
+                "tool_calls": self.calls, "repeated_feedback_calls": self.repeated,
+                "max_no_progress_calls": self.limit, "recent_feedback": list(self.feedback),
+            }
         return {
             "reason": stop_reason or "agent_" + output.reason,
             "summary": safe_context_text(output.summary) if output else "Run stopped at the recorded boundary.",

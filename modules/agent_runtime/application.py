@@ -694,7 +694,8 @@ class AgentRuntimeApplication:
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
                 "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready", "deployment_analysis_ready",
-                "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded"}
+                "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
+                "agent_output_token_limit"}
             state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
@@ -762,6 +763,7 @@ class AgentRuntimeApplication:
                     or (request.policy.role == "developer" and reason == "agent_candidate_ready")
                     or (request.policy.role in {"developer", "coordinator"} and resumed_run_id is None and reason in {
                         "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
+                        "agent_output_token_limit",
                     })
                 )
                 if should_autopilot:

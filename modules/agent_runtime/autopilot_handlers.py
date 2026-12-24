@@ -32,6 +32,7 @@ _AUTO_CONTINUE_REASONS = frozenset({
     "agent_continue_required",
     "turn_limit_reached",
     "agent_run_deadline_exceeded",
+    "agent_output_token_limit",
 })
 _WAIT_TRANSITION_REASONS = frozenset({
     "agent_workspace_preparing",

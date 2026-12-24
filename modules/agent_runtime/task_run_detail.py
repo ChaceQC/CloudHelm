@@ -17,11 +17,11 @@ from .task_queries import (
 )
 
 
-_TOOL_LIMIT = 16
-_REQUEST_LIMIT = 12
-_WAIT_LIMIT = 8
-_OPERATION_LIMIT = 24
-_EVIDENCE_LIMIT = 8
+_TOOL_LIMIT = 256
+_REQUEST_LIMIT = 128
+_WAIT_LIMIT = 64
+_OPERATION_LIMIT = 128
+_EVIDENCE_LIMIT = 64
 
 _OPERATION_TOOLS = {
     "submit_operation", "query_operation", "await_operation", "workspace.create_file", "workspace.apply_patch",

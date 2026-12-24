@@ -1120,6 +1120,10 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "尚未配置远端仓库地址",
     hint: "请填写远端 Git 地址（HTTPS 或 SSH）后再拉取或推送。",
   },
+  agent_output_token_limit: {
+    title: "模型单次思考/输出达到上限，等待自动续跑",
+    hint: "本轮已完成的工具调用已保留，系统将自动续跑并收敛思路继续执行；也可适当降低模型推理强度或调高 max_output_tokens。",
+  },
   ssh_host_invalid: {
     title: "远端 SSH 主机地址格式无效",
   },

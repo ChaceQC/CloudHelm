@@ -56,7 +56,7 @@ pub fn hub_subscribe_agent_run(window: WebviewWindow, app: AppHandle, state: Sta
                                task_id: String, run_id: String, after: u64,
                                subscription_id: String, generation: String) -> Result<(), String> {
     security::trusted(&window)?;
-    if !identifier(&task_id) || !identifier(&run_id) || !identifier(&subscription_id) || after > 512 {
+    if !identifier(&task_id) || !identifier(&run_id) || !identifier(&subscription_id) || after > 4096 {
         return Err("subscription_invalid".into());
     }
     let current = bridge::selected_session(&state, &generation)?;
