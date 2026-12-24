@@ -42,17 +42,19 @@ networks:
 volumes:
   database: {}
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r2
+  contract: cloudhelm.p1.compose-r3
   parameters:
     NGINX_WORKER_PROCESSES:
-      service: web
+      services: [web]
       target: environment.NGINX_WORKER_PROCESSES
       kind: enum
       allowed_values: ["1", "2"]
   secret_refs:
     POSTGRES_PASSWORD:
-      service: store
+      services: [store]
+      kind: env
       target: environment.POSTGRES_PASSWORD
     DATABASE_URL:
-      service: api
+      services: [api]
+      kind: env
       target: environment.DATABASE_URL

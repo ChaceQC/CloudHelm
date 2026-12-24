@@ -7,8 +7,11 @@ from pydantic import Field, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.permit_contracts import ONLINE_TIME_DOMAIN, StepPermit, TimeDomain, TimeMapping
+from packages.contracts.p1.backups import RemoteBackupJob, RemoteRestoreJob
+from packages.contracts.p1.compose_contracts import SecretSlotKind
 from packages.contracts.p1.delivery_records import (
-    DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentState, ReleaseManifest, TargetObservation,
+    DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentState, ReleaseManifest,
+    SecretVersionReference, TargetObservation,
 )
 from packages.contracts.p1.evidence import LOG_INTERVAL, ServiceSample, log_end
 from packages.contracts.p1.probe_records import ProbeJob, ProbeReport
@@ -60,8 +63,9 @@ RemoteStepReason = Literal[
     "remote_connection_unavailable", "remote_archive_transfer_unknown", "remote_archive_deadline_exceeded",
     "remote_archive_supervisor_unresolved", "remote_archive_content_mismatch", "remote_archive_incomplete",
     "remote_archive_bound_exceeded", "remote_archive_space_insufficient", "remote_loaded_image_identity_mismatch",
-    "remote_ghcr_access_denied",
+    "remote_registry_access_denied",
     "remote_database_secret_scope_invalid", "remote_database_secret_rotation_requires_plan",
+    "remote_database_secret_rotation_failed", "remote_migration_command_failed",
     "remote_database_readiness_unresolved", "remote_network_ownership_conflict", "remote_volume_ownership_conflict",
     "remote_docker_request_unresolved", "remote_docker_connection_unresolved", "remote_docker_command_unresolved",
     "remote_health_failed", "remote_maintenance_active", "remote_plan_expired", "remote_secret_reference_unavailable",
@@ -86,7 +90,7 @@ class RemoteStepResult(Contract):
     observed_at: UtcTimestamp
     database_operation_id: Identifier | None = None
     database_input_digest: Digest | None = None
-    database_postchecks: tuple[Literal["schema_integrity", "data_integrity", "application_probe"], ...] = ()
+    database_postchecks: tuple[str, ...] = Field(default=(), max_length=16)
     health_started_at: UtcTimestamp | None = None
     health_finished_at: UtcTimestamp | None = None
     health_samples: int = Field(default=0, strict=True, ge=0, le=1000)
@@ -109,8 +113,8 @@ class RemotePermit(Contract):
 
 class RemoteObservationRequest(Contract):
     observation: TargetObservation
-    probe: ProbeReport | None = None
-    evidence: tuple[ServiceSample, ...] = Field(default=(), max_length=3)
+    probes: tuple[ProbeReport, ...] = Field(default=(), max_length=64)
+    evidence: tuple[ServiceSample, ...] = Field(default=(), max_length=16)
 
     @model_validator(mode="after")
     def service_samples(self):
@@ -122,6 +126,12 @@ class RemoteObservationRequest(Contract):
             registered.remove(sample.service)
             if any(not end - LOG_INTERVAL <= line.at < end for line in sample.logs):
                 raise ValueError("remote_evidence_time_invalid")
+        seen_probes: set[tuple[str, str]] = set()
+        for report in self.probes:
+            key = (report.job.binding_id, report.job.probe_key)
+            if key in seen_probes:
+                raise ValueError("remote_probe_duplicate")
+            seen_probes.add(key)
         return self
 
 
@@ -133,6 +143,8 @@ class RemotePoll(Contract):
 class RemotePollResult(Contract):
     deployment: RemotePlan | None = None
     restart: RestartJob | None = None
+    backup: RemoteBackupJob | None = None
+    restore: RemoteRestoreJob | None = None
     status: Literal["idle", "ready", "waiting_authorization"]
     code: Identifier
     control_revision: Revision | None = None
@@ -142,13 +154,58 @@ class RemotePollResult(Contract):
 class RemoteBindings(Contract):
     hub_time: UtcTimestamp
     bindings: tuple[EnvironmentBinding, ...] = Field(default=(), max_length=16)
-    probes: tuple[ProbeJob, ...] = Field(default=(), max_length=16)
+    probes: tuple[ProbeJob, ...] = Field(default=(), max_length=64)
 
     @model_validator(mode="after")
     def internal_probes(self):
-        remaining = {binding.binding_id for binding in self.bindings}
+        valid_bindings = {binding.binding_id for binding in self.bindings}
+        seen: set[tuple[str, str]] = set()
         for job in self.probes:
-            if job.settings.source != "internal_http" or job.binding_id not in remaining:
+            if (
+                job.settings.source not in {"internal_http", "internal_tcp"}
+                or job.binding_id not in valid_bindings
+            ):
                 raise ValueError("remote_probe_binding_invalid")
-            remaining.remove(job.binding_id)
+            key = (job.binding_id, job.probe_key)
+            if key in seen:
+                raise ValueError("remote_probe_binding_invalid")
+            seen.add(key)
         return self
+
+
+class RemoteBundleInputsRequest(Contract):
+    permit_id: Identifier
+    executor_instance: Identifier
+    generation: Revision = Field(ge=1)
+
+
+class RemoteSecretBundleItem(Contract):
+    slot: Identifier
+    secret_ref: SecretVersionReference
+    kind: SecretSlotKind
+    content_sha256: Digest
+    content_base64: str = Field(min_length=1, max_length=360_000)
+
+
+class RemoteConfigFileBundleItem(Contract):
+    slot: Identifier
+    file_version_id: Identifier
+    content_sha256: Digest
+    content_utf8: str = Field(max_length=65536)
+
+
+class RemoteRegistryCredentialItem(Contract):
+    credential_id: Identifier
+    registry_host: str = Field(min_length=1, max_length=255)
+    auth_kind: Literal["basic", "bearer"]
+    username: str | None = None
+    secret_sha256: Digest
+    secret_base64: str = Field(min_length=1, max_length=32_768)
+
+
+class RemoteBundleInputs(Contract):
+    operation_id: Identifier
+    plan_digest: Digest
+    secrets: tuple[RemoteSecretBundleItem, ...] = Field(default=(), max_length=64)
+    config_files: tuple[RemoteConfigFileBundleItem, ...] = Field(default=(), max_length=64)
+    registry_credentials: tuple[RemoteRegistryCredentialItem, ...] = Field(default=(), max_length=16)

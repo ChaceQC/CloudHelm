@@ -10,19 +10,20 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.collaboration.writable_paths import read_writable_paths
 from modules.workspaces.tables import workspaces
-from packages.contracts.p2.runtime import ContextSourceRead
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
 COORDINATOR_INSTRUCTIONS = (
     "你负责提出分工或返工建议。结合用户要求、基准源码、验收要求和 work_plan 里的进度做判断。"
-    "source 是起始提交，不能据此推断候选版本的内容。current_submissions 列出依赖仍然有效的候选。"
+    "source 只提供基准提交的文件概览和规则文档，不能据此推断候选版本的内容。"
+    "制定分工前，先用 code_list_files、code_repo_map、code_search 和 code_read_file 自主查看基准提交的目录结构、关键入口与模块边界（每轮最多批量调用 8 个只读工具）。"
+    "current_submissions 列出依赖仍然有效的候选。"
     "只在需要核对最新进度时调用一次 task_read。不要轮询、写代码、派发工作或代替用户批准。"
     "返回一份 CoordinatorHandoff 供审核，然后结束本轮。用简体中文写明 summary 和 next_action。"
     "尚未分工且目标明确时用 plan_ready，提供完整的 plan。contract 要写清接口、输入输出和关键行为。"
     "如已有一人开工，第一项由原开发者继续，必须包含 written_paths 的全部文件。按剩余预算给尚未修改的文件增派同事。"
-    "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_paths。"
-    "每项至少分到一个文件，路径必须逐字取自 work_plan.buildable_paths，其中可以包含待新增的文件。"
+    "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_globs。"
+    "每项至少分到一个文件或路径通配规则，必须落在 work_plan.buildable_paths 允许范围内，其中可以包含待新增的文件。"
     "同一文件只交给一人。平台另建 integration，不要分配该名称。"
     "只有确实需要对方先交代码才填 depends_on，不能循环依赖。可选的 budget_limit 合计不得超过任务预算。"
     "已有分工时用 rework_suggested，说明相关工作项、证据和下一步。没有返工依据时如实说明，不要重排分工。"
@@ -52,7 +53,7 @@ def read_work_plan(connection, task):
             "work_item_id": row["work_item_id"], "goal": row["goal"], "revision": row["revision"],
             "state": row["state"], "blocked_reason": row["blocked_reason"],
             "assignment": item.assignment.model_dump(mode="json", include={
-                "key", "deliverable", "writable_paths", "depends_on", "budget_limit", "plan_revision", "transferred_to",
+                "key", "deliverable", "writable_globs", "depends_on", "budget_limit", "plan_revision", "transferred_to",
             }) if item.assignment else None,
             "waiting_for": waiting_for(item, submitted),
             "submitted_candidate_id": item.submitted_candidate_id,
@@ -77,13 +78,5 @@ def read_work_plan(connection, task):
 
 
 def read_coordinator_source(source_loader, source, context):
-    """Use only the pinned manifest's digests for the notes API and its UI callers."""
-    overview = source_loader(source, context.baseline_commit, context.source_reads)
-    if context.source_reads:
-        return overview
-    excerpts = {"backend/app/routes.py": 120, "backend/openapi.json": 80,
-                "frontend/src/api.ts": 120, "frontend/src/App.tsx": 160}
-    reads = tuple(ContextSourceRead(path=entry["path"], digest=entry["digest"], purpose="source",
-                                    max_lines=excerpts[entry["path"]])
-                  for entry in overview["paths"] if entry["path"] in excerpts)
-    return source_loader(source, context.baseline_commit, reads) if reads else overview
+    """返回基准提交的文件列表概览和显式引用的源码片段，具体文件由协调员按需通过只读代码工具查看。"""
+    return source_loader(source, context.baseline_commit, context.source_reads)

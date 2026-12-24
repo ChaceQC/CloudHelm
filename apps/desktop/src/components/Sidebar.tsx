@@ -1,8 +1,7 @@
-import { useEffect, useState, type ComponentType } from "react";
+import type { ComponentType } from "react";
 import type { AppPage } from "../lib/navigation";
 import {
-  IconActivity, IconChevronDown, IconChevronRight, IconGitMerge, IconInbox, IconLink,
-  IconPlay, IconRocket, IconSearch, IconSettings, IconShieldAlert, IconSidebar, IconSliders, IconTasks, IconUsers,
+  IconInbox, IconRocket, IconSettings, IconShieldAlert, IconSidebar, IconTasks, IconWrench,
 } from "./Icons";
 
 interface NavItem {
@@ -13,14 +12,7 @@ interface NavItem {
   badge?: number;
   badgeTone?: "warn" | "danger";
   requiresConnection?: boolean;
-  matchPages?: AppPage[];
 }
-
-const ADVANCED_PAGES = new Set<AppPage>([
-  "settings", "models", "members", "github_actions",
-  "merge_queue", "plans", "delivery", "targets",
-  "operations", "events", "connection",
-]);
 
 export function Sidebar({
   page,
@@ -32,6 +24,7 @@ export function Sidebar({
   incidentCount,
   userName,
   onSelectPage,
+  onOpenConnection,
   onToggleCollapse,
 }: {
   page: AppPage;
@@ -43,16 +36,9 @@ export function Sidebar({
   incidentCount: number;
   userName: string | null;
   onSelectPage: (page: AppPage) => void;
+  onOpenConnection: () => void;
   onToggleCollapse: () => void;
 }) {
-  const [advancedOpen, setAdvancedOpen] = useState(() => ADVANCED_PAGES.has(page));
-
-  useEffect(() => {
-    if (ADVANCED_PAGES.has(page) && page !== "connection") {
-      setAdvancedOpen(true);
-    }
-  }, [page]);
-
   const primaryItems: NavItem[] = [
     {
       key: "inbox",
@@ -92,28 +78,48 @@ export function Sidebar({
     },
   ];
 
-  const advancedItems: NavItem[] = [
-    { key: "settings", label: "项目自动化设置", hint: "配置默认预算、协作方式、自动续跑与部署环境", icon: IconSettings, requiresConnection: true },
-    { key: "models", label: "模型配置", hint: "管理全局与项目级 AI 模型及 API 密钥", icon: IconSliders, requiresConnection: true },
-    { key: "members", label: "成员权限", hint: "管理项目成员与角色权限", icon: IconUsers, requiresConnection: true },
-    { key: "github_actions", label: "GitHub Actions", hint: "关联已有运行或触发获批工作流", icon: IconPlay, requiresConnection: true },
+  const centerItems: NavItem[] = [
     {
-      key: "merge_queue",
-      label: "合并队列与底层对象",
-      hint: "排查合并队列、Release、部署计划与远端节点底层记录",
-      icon: IconGitMerge,
-      requiresConnection: true,
-      matchPages: ["merge_queue", "delivery", "plans", "targets"],
+      key: "settings",
+      label: "设置中心",
+      hint: "项目设置、默认源码、成员权限、模型配置、集成 CI 与连接状态",
+      icon: IconSettings,
+      requiresConnection: false,
     },
-    { key: "operations", label: "操作核对", hint: "按操作 ID 查询后台异步执行状态", icon: IconSearch, requiresConnection: true },
-    { key: "events", label: "业务事件", hint: "查看项目实时同步事件流", icon: IconActivity, requiresConnection: true },
-    { key: "connection", label: "连接与会话", hint: "配置 Hub 地址、导入会话凭据与查看权限", icon: IconLink, requiresConnection: false },
+    {
+      key: "toolbox",
+      label: "排障工具箱",
+      hint: "合并队列、交付对象、历史部署计划、远端节点、操作核对与业务事件",
+      icon: IconWrench,
+      requiresConnection: true,
+    },
   ];
 
-  const isSelected = (item: NavItem) =>
-    item.matchPages ? item.matchPages.includes(page) : page === item.key;
-
   const initial = (userName?.trim()?.[0] ?? "未").toUpperCase();
+
+  const renderItem = (item: NavItem) => {
+    const Icon = item.icon;
+    const disabled = !connected && item.requiresConnection;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        className="ch-nav-item"
+        disabled={disabled}
+        aria-current={page === item.key ? "page" : undefined}
+        title={disabled ? `${item.label}（请先连接 Hub）` : collapsed ? `${item.label}：${item.hint}` : item.hint}
+        onClick={() => onSelectPage(item.key)}
+      >
+        <Icon size={15} />
+        {!collapsed && <span className="ch-nav-item-label">{item.label}</span>}
+        {!collapsed && connected && item.badge !== undefined && (
+          <span className={`ch-nav-badge ${item.badgeTone ?? ""}`} title={`${item.label}待处理 ${item.badge}`}>
+            {item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <aside className={`ch-sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -130,64 +136,16 @@ export function Sidebar({
       <nav className="ch-nav" aria-label="工作台导航">
         <div className="ch-nav-group">
           {!collapsed && <div className="ch-nav-group-label">日常工作</div>}
-          {primaryItems.map(item => {
-            const Icon = item.icon;
-            const disabled = !connected && item.requiresConnection;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="ch-nav-item"
-                disabled={disabled}
-                aria-current={isSelected(item) ? "page" : undefined}
-                title={disabled ? `${item.label}（请先连接 Hub）` : collapsed ? `${item.label}：${item.hint}` : item.hint}
-                onClick={() => onSelectPage(item.key)}
-              >
-                <Icon size={15} />
-                {!collapsed && <span className="ch-nav-item-label">{item.label}</span>}
-                {!collapsed && connected && item.badge !== undefined && (
-                  <span className={`ch-nav-badge ${item.badgeTone ?? ""}`} title={`${item.label}待处理 ${item.badge}`}>
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {primaryItems.map(renderItem)}
         </div>
 
         <div className="ch-nav-group ch-nav-group-bottom">
           {!collapsed ? (
-            <button
-              type="button"
-              className="ch-nav-collapse-toggle"
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen(v => !v)}
-            >
-              <span>设置与排障</span>
-              {advancedOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-            </button>
+            <div className="ch-nav-group-label">管理与排障</div>
           ) : (
             <div className="ch-nav-divider" aria-hidden="true" />
           )}
-
-          {(advancedOpen || collapsed) && advancedItems.map(item => {
-            const Icon = item.icon;
-            const disabled = !connected && item.requiresConnection;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="ch-nav-item"
-                disabled={disabled}
-                aria-current={isSelected(item) ? "page" : undefined}
-                title={disabled ? `${item.label}（请先连接 Hub）` : collapsed ? `${item.label}：${item.hint}` : item.hint}
-                onClick={() => onSelectPage(item.key)}
-              >
-                <Icon size={15} />
-                {!collapsed && <span className="ch-nav-item-label">{item.label}</span>}
-              </button>
-            );
-          })}
+          {centerItems.map(renderItem)}
         </div>
       </nav>
 
@@ -196,8 +154,8 @@ export function Sidebar({
           <button
             type="button"
             className="ch-user-pill"
-            onClick={() => onSelectPage("connection")}
-            title={userName ? `当前用户：${userName}` : "管理 Hub 连接"}
+            onClick={onOpenConnection}
+            title={userName ? `当前用户：${userName}（管理连接与服务状态）` : "管理 Hub 连接"}
           >
             <span className="ch-user-avatar">{initial}</span>
             <span className="ch-user-name">{userName ?? "尚未连接"}</span>

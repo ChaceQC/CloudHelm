@@ -1,56 +1,185 @@
-"""Declarative ProjectDescriptor contract for project-scoped developer tools and mutable scope."""
+"""通用项目描述符（cloudhelm.project.json）契约。"""
 
 from __future__ import annotations
 
 import fnmatch
 import json
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
 from packages.contracts.p1.workspace_git import workspace_path
 
 
-DESCRIPTOR_SCHEMA_REVISION = "p2-project-descriptor-r1"
+DESCRIPTOR_SCHEMA_REVISION = "p2-project-descriptor-r2"
 DESCRIPTOR_FILENAME = "cloudhelm.project.json"
 MAX_DESCRIPTOR_BYTES = 32 * 1024
 
-ALLOWED_TEST_RUNNERS = Literal["pytest", "python_unittest", "vitest", "npm_test"]
-ALLOWED_LINT_RUNNERS = Literal["python_syntax", "ruff", "mypy", "tsc", "eslint"]
+ServiceKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
+PreviewMode = Literal["web_http", "api_http", "none"]
+HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+
+_HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+_IMAGE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
+_EXECUTABLE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+_WINDOWS_DEVICES = {"con", "prn", "aux", "nul", *(f"{kind}{n}" for kind in ("com", "lpt") for n in range(1, 10))}
 
 
-class ProjectTestSuite(Contract):
-    suite_id: Identifier
-    runner: ALLOWED_TEST_RUNNERS
-    working_dir: str = Field(default=".", max_length=256)
-    default_target: str = Field(default=".", max_length=256)
-    allowed_path_prefix: str = Field(default="", max_length=256)
-    timeout_seconds: int = Field(default=20, strict=True, ge=1, le=30)
+def _check_glob_patterns(values: tuple[str, ...]) -> tuple[str, ...]:
+    for pattern in values:
+        if (
+            not pattern
+            or len(pattern.encode("utf-8")) > 1024
+            or pattern.startswith("/")
+            or "\\" in pattern
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in pattern)
+            or any(ch in pattern for ch in '<>"|:')
+        ):
+            raise ValueError("project_descriptor_glob_invalid")
+        parts = pattern.split("/")
+        if len(parts) > 32:
+            raise ValueError("project_descriptor_glob_invalid")
+        for part in parts:
+            if (
+                part in {"", ".", ".."}
+                or (part != "**" and "**" in part)
+                or part.endswith((".", " "))
+                or len(part.encode("utf-8")) > 255
+            ):
+                raise ValueError("project_descriptor_glob_invalid")
+            if not any(ch in part for ch in "*?["):
+                if part.split(".", 1)[0].casefold() in _WINDOWS_DEVICES:
+                    raise ValueError("project_descriptor_glob_invalid")
+    return values
 
-    @field_validator("working_dir", "default_target")
+
+def check_preview_path(value: str) -> str:
+    if (
+        not value.startswith("/")
+        or value.startswith(("//", "/__cloudhelm"))
+        or not value.isascii()
+        or not value.isprintable()
+        or any(ch in value for ch in " \\?#")
+        or {".", ".."}.intersection(value.split("/"))
+    ):
+        raise ValueError("project_preview_path_invalid")
+    return value
+
+
+def _check_rel_dir(value: str) -> str:
+    return "." if value == "." else workspace_path(value, allow_root=True)
+
+
+def _check_command_tuple(values: tuple[str, ...]) -> tuple[str, ...]:
+    if not values:
+        raise ValueError("project_command_empty")
+    for item in values:
+        if not item or len(item) > 1024 or "\x00" in item or "\n" in item or "\r" in item:
+            raise ValueError("project_command_arg_invalid")
+    return values
+
+
+class ProjectServiceBuild(Contract):
+    context: str = Field(default=".", max_length=256)
+    dockerfile: str = Field(default="Dockerfile", max_length=256)
+    target: str | None = Field(default=None, min_length=1, max_length=128)
+    args: dict[str, str] = Field(default_factory=dict, max_length=64)
+
+    @field_validator("context")
     @classmethod
-    def check_rel_path(cls, value: str) -> str:
-        return "." if value == "." else workspace_path(value, allow_root=True)
+    def check_context(cls, value: str) -> str:
+        return _check_rel_dir(value)
 
-    @field_validator("allowed_path_prefix")
+    @field_validator("dockerfile")
     @classmethod
-    def check_prefix(cls, value: str) -> str:
-        return "" if not value else workspace_path(value, allow_root=True)
+    def check_dockerfile(cls, value: str) -> str:
+        return workspace_path(value)
 
 
-class ProjectLintTarget(Contract):
-    target_id: Identifier
-    runner: ALLOWED_LINT_RUNNERS
+class ProjectServiceHealthcheck(Contract):
+    kind: Literal["http", "tcp", "exec", "none"] = "none"
+    path: str | None = Field(default=None, min_length=1, max_length=256)
+    port: int | None = Field(default=None, strict=True, ge=1, le=65535)
+    status_min: int = Field(default=200, strict=True, ge=100, le=599)
+    status_max: int = Field(default=399, strict=True, ge=100, le=599)
+    command: tuple[str, ...] = Field(default=(), max_length=32)
+    interval_seconds: int = Field(default=10, strict=True, ge=1, le=300)
+    timeout_seconds: int = Field(default=5, strict=True, ge=1, le=120)
+
+    @field_validator("path")
+    @classmethod
+    def check_path(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("/"):
+            raise ValueError("project_healthcheck_path_invalid")
+        return value
+
+    @model_validator(mode="after")
+    def check_kind(self):
+        if self.status_min > self.status_max:
+            raise ValueError("project_healthcheck_status_range_invalid")
+        if self.kind == "http" and self.path is None:
+            raise ValueError("project_healthcheck_http_path_required")
+        if self.kind == "tcp" and self.port is None:
+            raise ValueError("project_healthcheck_tcp_port_required")
+        if self.kind == "exec":
+            _check_command_tuple(self.command)
+        return self
+
+
+class ProjectServiceSpec(Contract):
+    build: ProjectServiceBuild | None = None
+    image: str | None = Field(default=None, min_length=1, max_length=255)
+    ports: tuple[int, ...] = Field(default=(), max_length=16)
+    healthcheck: ProjectServiceHealthcheck = Field(default_factory=ProjectServiceHealthcheck)
+    depends_on: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
+    volumes: tuple[str, ...] = Field(default=(), max_length=32)
+    environment: dict[str, str] = Field(default_factory=dict, max_length=128)
+    secrets: tuple[str, ...] = Field(default=(), max_length=64)
+    config_files: tuple[str, ...] = Field(default=(), max_length=64)
+
+    @field_validator("image")
+    @classmethod
+    def check_image(cls, value: str | None) -> str | None:
+        if value is not None and not _IMAGE_PATTERN.fullmatch(value):
+            raise ValueError("project_service_image_invalid")
+        return value
+
+    @field_validator("ports")
+    @classmethod
+    def check_ports(cls, values: tuple[int, ...]) -> tuple[int, ...]:
+        for port in values:
+            if not (1 <= port <= 65535):
+                raise ValueError("project_service_port_invalid")
+        if len(set(values)) != len(values):
+            raise ValueError("project_service_port_duplicate")
+        return values
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if self.build is None and self.image is None:
+            raise ValueError("project_service_build_or_image_required")
+        return self
+
+
+class ProjectCommandSpec(Contract):
+    id: Identifier
+    command: tuple[str, ...] = Field(min_length=1, max_length=64)
     working_dir: str = Field(default=".", max_length=256)
+    service: ServiceKey | None = None
     paths: tuple[str, ...] = Field(default=(), max_length=32)
-    timeout_seconds: int = Field(default=15, strict=True, ge=1, le=30)
+    timeout_seconds: int = Field(default=60, strict=True, ge=1, le=600)
+
+    @field_validator("command")
+    @classmethod
+    def check_command(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return _check_command_tuple(values)
 
     @field_validator("working_dir")
     @classmethod
     def check_dir(cls, value: str) -> str:
-        return "." if value == "." else workspace_path(value, allow_root=True)
+        return _check_rel_dir(value)
 
     @field_validator("paths")
     @classmethod
@@ -60,84 +189,359 @@ class ProjectLintTarget(Contract):
 
 class ProjectHttpService(Contract):
     service: Identifier
-    host: Literal["127.0.0.1", "localhost", "backend", "frontend"] = "127.0.0.1"
+    host: str = Field(default="127.0.0.1", min_length=1, max_length=253)
     port: int = Field(strict=True, ge=1, le=65535)
-    allowed_methods: tuple[Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"], ...] = (
-        "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD",
+    allowed_methods: tuple[HttpMethod, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
+
+    @field_validator("host")
+    @classmethod
+    def check_host(cls, value: str) -> str:
+        if not _HOST_PATTERN.fullmatch(value):
+            raise ValueError("project_http_service_host_invalid")
+        return value
+
+
+class ProjectDevEnvironment(Contract):
+    image: str | None = Field(default=None, min_length=1, max_length=255)
+    dockerfile: str | None = Field(default=None, max_length=256)
+    setup_commands: tuple[tuple[str, ...], ...] = Field(default=(), max_length=16)
+    start_services: tuple[str, ...] = Field(default=(), max_length=16)
+    test_commands: tuple[ProjectCommandSpec, ...] = Field(default=(), max_length=16)
+    lint_commands: tuple[ProjectCommandSpec, ...] = Field(default=(), max_length=16)
+    build_commands: tuple[ProjectCommandSpec, ...] = Field(default=(), max_length=16)
+    http_probe_services: tuple[ProjectHttpService, ...] = Field(default=(), max_length=16)
+    sandbox_exec_enabled: bool = True
+    allowed_executables: tuple[str, ...] = Field(default=(), max_length=32)
+
+    @field_validator("allowed_executables")
+    @classmethod
+    def check_allowed_executables(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        for name in values:
+            if not _EXECUTABLE_PATTERN.fullmatch(name) or ".." in name:
+                raise ValueError("project_dev_executable_invalid")
+        if len(set(values)) != len(values):
+            raise ValueError("project_dev_executable_duplicate")
+        return values
+
+    @field_validator("image")
+    @classmethod
+    def check_image(cls, value: str | None) -> str | None:
+        if value is not None and not _IMAGE_PATTERN.fullmatch(value):
+            raise ValueError("project_dev_image_invalid")
+        return value
+
+    @field_validator("dockerfile")
+    @classmethod
+    def check_dockerfile(cls, value: str | None) -> str | None:
+        return None if value is None else workspace_path(value)
+
+    @field_validator("setup_commands")
+    @classmethod
+    def check_setup(cls, commands: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+        return tuple(_check_command_tuple(cmd) for cmd in commands)
+
+    @model_validator(mode="after")
+    def check_unique_ids(self):
+        for group in (self.test_commands, self.lint_commands, self.build_commands):
+            if len({item.id for item in group}) != len(group):
+                raise ValueError("project_dev_command_id_duplicate")
+        if len({item.service for item in self.http_probe_services}) != len(self.http_probe_services):
+            raise ValueError("project_http_service_duplicate")
+        return self
+
+
+class ProjectHttpCheck(Contract):
+    id: Identifier
+    service: ServiceKey | None = None
+    url: str | None = Field(default=None, min_length=1, max_length=512)
+    path: str = Field(default="/", min_length=1, max_length=256)
+    method: HttpMethod = "GET"
+    headers: dict[str, str] = Field(default_factory=dict, max_length=32)
+    expected_statuses: tuple[int, ...] = Field(default=(200,), min_length=1, max_length=16)
+    body_contains: str | None = Field(default=None, max_length=512)
+    json_path: str | None = Field(
+        default=None, min_length=1, max_length=256, exclude_if=lambda value: value is None,
     )
+    json_equals: str | int | float | bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("path")
+    @classmethod
+    def check_path(cls, value: str) -> str:
+        if not value.startswith("/"):
+            raise ValueError("project_acceptance_path_invalid")
+        return value
+
+    @field_validator("expected_statuses")
+    @classmethod
+    def check_statuses(cls, values: tuple[int, ...]) -> tuple[int, ...]:
+        if any(not (100 <= code <= 599) for code in values):
+            raise ValueError("project_acceptance_status_invalid")
+        return values
+
+    @model_validator(mode="after")
+    def check_json_assertion(self):
+        if self.json_equals is not None and self.json_path is None:
+            raise ValueError("project_acceptance_json_path_required")
+        return self
+
+
+class ProjectAcceptanceConfig(Contract):
+    mode: Literal["none", "commands", "http_checks"] = "none"
+    commands: tuple[ProjectCommandSpec, ...] = Field(default=(), max_length=16)
+    http_checks: tuple[ProjectHttpCheck, ...] = Field(default=(), max_length=32)
+    protected_paths: tuple[str, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value,
+    )
+
+    @field_validator("protected_paths")
+    @classmethod
+    def check_protected_paths(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return _check_glob_patterns(values)
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        command_ids = [item.id for item in self.commands]
+        http_ids = [item.id for item in self.http_checks]
+        if len(set(command_ids)) != len(command_ids):
+            raise ValueError("project_acceptance_command_id_duplicate")
+        if len(set(http_ids)) != len(http_ids):
+            raise ValueError("project_acceptance_check_id_duplicate")
+        if set(command_ids) & set(http_ids):
+            raise ValueError("project_acceptance_check_id_duplicate")
+        if self.mode == "commands" and not self.commands:
+            raise ValueError("project_acceptance_commands_required")
+        if self.mode == "http_checks" and not self.http_checks:
+            raise ValueError("project_acceptance_http_checks_required")
+        return self
+
+    def check_ids(self) -> tuple[str, ...]:
+        if self.mode == "none":
+            return ()
+        return tuple(item.id for item in self.commands) + tuple(item.id for item in self.http_checks)
+
+
+class ProjectMigrationConfig(Contract):
+    service: ServiceKey
+    command: tuple[str, ...] = Field(min_length=1, max_length=64)
+    version_command: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=64)
+    database_service: ServiceKey | None = None
+
+    @field_validator("command")
+    @classmethod
+    def check_command(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return _check_command_tuple(values)
+
+    @field_validator("version_command")
+    @classmethod
+    def check_version_command(cls, values: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        return None if values is None else _check_command_tuple(values)
 
 
 class ProjectDependencyManifest(Contract):
-    ecosystem: Literal["python-uv", "node-npm"]
+    ecosystem: Identifier
     manifest_path: str
-    lock_path: str
+    lock_path: str | None = None
 
-    @field_validator("manifest_path", "lock_path")
+    @field_validator("manifest_path")
     @classmethod
     def check_manifest(cls, value: str) -> str:
         return workspace_path(value)
 
+    @field_validator("lock_path")
+    @classmethod
+    def check_lock(cls, value: str | None) -> str | None:
+        return None if value is None else workspace_path(value)
 
-ServiceKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
-DatabaseMode = Literal["none", "postgres_no_change", "postgres_alembic"]
 
+class ProjectPreviewEntry(Contract):
+    name: ServiceKey
+    service: ServiceKey
+    container_port: int = Field(strict=True, ge=1, le=65535)
+    mode: Literal["web_http", "api_http"] = "web_http"
+    health_path: str = Field(default="/", min_length=1, max_length=256)
+    docs_path: str | None = Field(default=None, min_length=1, max_length=256)
 
-class DeliveryDatabase(Contract):
-    mode: DatabaseMode
-    service: ServiceKey | None = None
-    migration_service: ServiceKey | None = None
+    @field_validator("health_path", "docs_path")
+    @classmethod
+    def check_paths(cls, value: str | None) -> str | None:
+        return None if value is None else check_preview_path(value)
 
     @model_validator(mode="after")
     def check_mode(self):
-        if ((self.mode == "none") != (self.service is None)
-                or (self.mode == "postgres_alembic") != (self.migration_service is not None)):
-            raise ValueError("project_database_services_mismatch")
+        if self.mode == "web_http" and self.docs_path is not None:
+            raise ValueError("project_preview_docs_path_api_only")
         return self
 
 
-class DeliveryCheck(Contract):
-    service: ServiceKey
-    check_id: Identifier
+class ProjectPreviewResourceLimit(Contract):
+    memory_mib: int = Field(default=1024, strict=True, ge=64, le=8192)
+    cpu_millicores: int = Field(default=1000, strict=True, ge=100, le=8000)
+    pids_limit: int = Field(default=256, strict=True, ge=32, le=4096)
 
 
-class ProjectDelivery(Contract):
-    entry_service: ServiceKey
-    database: DeliveryDatabase
-    checks: tuple[DeliveryCheck, ...] = Field(min_length=1, max_length=64)
+class ProjectPreviewConfig(Contract):
+    mode: PreviewMode
+    entry_service: ServiceKey | None = None
+    container_port: int | None = Field(default=None, strict=True, ge=1, le=65535)
+    health_path: str = Field(default="/", min_length=1, max_length=256)
+    docs_path: str | None = Field(default=None, min_length=1, max_length=256)
+    entries: tuple[ProjectPreviewEntry, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value,
+    )
+    resources: dict[ServiceKey, ProjectPreviewResourceLimit] = Field(
+        default_factory=dict, max_length=16, exclude_if=lambda value: not value,
+    )
+    default_resources: ProjectPreviewResourceLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    env_binding_id: Identifier | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    parameters: dict[str, str] = Field(
+        default_factory=dict, max_length=64, exclude_if=lambda value: not value,
+    )
+    seed_command: ProjectCommandSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
-    @field_validator("checks")
+    @field_validator("health_path", "docs_path")
     @classmethod
-    def unique_checks(cls, checks):
-        if len({check.check_id for check in checks}) != len(checks):
-            raise ValueError("project_delivery_check_duplicate")
-        return checks
+    def check_paths(cls, value: str | None) -> str | None:
+        return None if value is None else check_preview_path(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def fill_primary_from_entries(cls, data):
+        if isinstance(data, dict) and data.get("mode") in {"web_http", "api_http"}:
+            entries = data.get("entries")
+            if entries and data.get("entry_service") is None and data.get("container_port") is None:
+                first = entries[0]
+                if isinstance(first, dict):
+                    return {
+                        **data,
+                        "entry_service": first.get("service"),
+                        "container_port": first.get("container_port"),
+                        "health_path": first.get("health_path", "/"),
+                        "docs_path": first.get("docs_path"),
+                    }
+                if isinstance(first, ProjectPreviewEntry):
+                    return {
+                        **data,
+                        "entry_service": first.service,
+                        "container_port": first.container_port,
+                        "health_path": first.health_path,
+                        "docs_path": first.docs_path,
+                    }
+        return data
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        if self.mode == "none":
+            if (
+                self.entry_service is not None
+                or self.container_port is not None
+                or self.docs_path is not None
+                or self.entries
+            ):
+                raise ValueError("project_preview_none_forbids_target")
+        else:
+            if self.entry_service is None or self.container_port is None:
+                raise ValueError("project_preview_target_required")
+            if self.mode == "web_http" and self.docs_path is not None:
+                raise ValueError("project_preview_docs_path_api_only")
+            if len({item.name for item in self.entries}) != len(self.entries):
+                raise ValueError("project_preview_entry_duplicate")
+        return self
+
+    def all_entries(self) -> tuple[ProjectPreviewEntry, ...]:
+        if self.mode == "none" or self.entry_service is None or self.container_port is None:
+            return ()
+        primary = ProjectPreviewEntry(
+            name=self.entry_service,
+            service=self.entry_service,
+            container_port=self.container_port,
+            mode=self.mode,
+            health_path=self.health_path,
+            docs_path=self.docs_path,
+        )
+        items: list[ProjectPreviewEntry] = []
+        seen_names: set[str] = set()
+        seen_targets: set[tuple[str, int]] = set()
+        if self.entries:
+            matched_primary = any(
+                item.service == primary.service and item.container_port == primary.container_port
+                for item in self.entries
+            )
+            if not matched_primary:
+                items.append(primary)
+                seen_names.add(primary.name)
+                seen_targets.add((primary.service, primary.container_port))
+            for item in self.entries:
+                if item.name in seen_names or (item.service, item.container_port) in seen_targets:
+                    continue
+                items.append(item)
+                seen_names.add(item.name)
+                seen_targets.add((item.service, item.container_port))
+            return tuple(items)
+        return (primary,)
 
     def check_services(self, services: set[str]) -> None:
-        required = {self.entry_service, *(check.service for check in self.checks)}
-        required.update(key for key in (self.database.service, self.database.migration_service) if key)
-        if not required <= services:
-            raise ValueError("project_delivery_service_missing")
+        if self.mode != "none":
+            if self.entry_service not in services:
+                raise ValueError("project_preview_service_missing")
+            for entry in self.entries:
+                if entry.service not in services:
+                    raise ValueError("project_preview_service_missing")
+        for service in self.resources:
+            if service not in services:
+                raise ValueError("project_preview_service_missing")
+        if self.seed_command is not None and self.seed_command.service is not None:
+            if self.seed_command.service not in services:
+                raise ValueError("project_preview_service_missing")
+
+
+class ProjectBackupConfig(Contract):
+    service: ServiceKey | None = None
+    dump_command: tuple[str, ...] = Field(default=(), max_length=32)
+    restore_command: tuple[str, ...] = Field(default=(), max_length=32)
+    volumes: tuple[str, ...] = Field(default=(), max_length=32)
+    retention_count: int = Field(default=10, strict=True, ge=1, le=100)
+
+    @field_validator("dump_command", "restore_command")
+    @classmethod
+    def check_commands(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if values:
+            return _check_command_tuple(values)
+        return values
 
 
 class ProjectDescriptor(Contract):
-    """Thin project extension declaring safe developer checks, probes, dependency files and edit scope."""
+    """通用项目描述符，声明服务、开发环境、预览、验收、迁移、备份与可写范围。"""
 
-    schema_revision: Literal["p2-project-descriptor-r1"] = DESCRIPTOR_SCHEMA_REVISION
+    schema_revision: Literal["p2-project-descriptor-r2"] = DESCRIPTOR_SCHEMA_REVISION
     project_kind: Identifier = "generic-web"
     compose_path: str = "compose.yaml"
-    delivery: ProjectDelivery | None = Field(default=None, exclude_if=lambda value: value is None)
+    entry_service: ServiceKey | None = None
+    services: dict[ServiceKey, ProjectServiceSpec] = Field(default_factory=dict, max_length=16)
+    dev_environment: ProjectDevEnvironment | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    preview: ProjectPreviewConfig = Field(default_factory=lambda: ProjectPreviewConfig(mode="none"))
+    acceptance: ProjectAcceptanceConfig = Field(default_factory=lambda: ProjectAcceptanceConfig(mode="none"))
+    migrations: ProjectMigrationConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    backup: ProjectBackupConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     mutable_path_globs: tuple[str, ...] = Field(default=(), max_length=64)
     protected_path_globs: tuple[str, ...] = Field(
-        default=(
-            "**/.env", "**/.env.*", "*.pem", "*.key", ".gitmodules", ".lfsconfig",
-            "docs/acceptance/**",
-        ),
+        default=("**/.env", "**/.env.*", "*.pem", "*.key", ".gitmodules", ".lfsconfig"),
         max_length=64,
     )
-    test_suites: tuple[ProjectTestSuite, ...] = Field(default=(), max_length=16)
-    lint_targets: tuple[ProjectLintTarget, ...] = Field(default=(), max_length=16)
-    http_probe_services: tuple[ProjectHttpService, ...] = Field(default=(), max_length=8)
-    dependency_manifests: tuple[ProjectDependencyManifest, ...] = Field(default=(), max_length=8)
+    dependency_manifests: tuple[ProjectDependencyManifest, ...] = Field(default=(), max_length=16)
     sandbox_exec_enabled: bool = True
 
     @field_validator("compose_path")
@@ -153,59 +557,62 @@ class ProjectDescriptor(Contract):
                 raise ValueError("project_descriptor_glob_invalid")
         return values
 
+    @model_validator(mode="after")
+    def check_cross_refs(self):
+        if self.services:
+            names = set(self.services)
+            if self.entry_service is not None and self.entry_service not in names:
+                raise ValueError("project_entry_service_missing")
+            self.preview.check_services(names)
+            if self.migrations is not None:
+                if self.migrations.service not in names:
+                    raise ValueError("project_migration_service_missing")
+                if (
+                    self.migrations.database_service is not None
+                    and self.migrations.database_service not in names
+                ):
+                    raise ValueError("project_migration_database_service_missing")
+            for spec in self.services.values():
+                if not set(spec.depends_on) <= names:
+                    raise ValueError("project_service_depends_on_missing")
+        return self
 
-REFERENCE_NOTES_DESCRIPTOR = ProjectDescriptor(
-    project_kind="reference-notes-fastapi-react",
-    compose_path="compose.yaml",
-    mutable_path_globs=REFERENCE_BUILD_MUTABLE_PATHS,
-    test_suites=(
-        ProjectTestSuite(
-            suite_id="backend.unittest",
-            runner="python_unittest",
-            working_dir="backend",
-            default_target="tests",
-            allowed_path_prefix="backend",
-            timeout_seconds=20,
-        ),
-        ProjectTestSuite(
-            suite_id="backend.pytest",
-            runner="pytest",
-            working_dir="backend",
-            default_target="tests",
-            allowed_path_prefix="backend",
-            timeout_seconds=20,
-        ),
-    ),
-    lint_targets=(
-        ProjectLintTarget(
-            target_id="backend.syntax",
-            runner="python_syntax",
-            working_dir="backend",
-            paths=("backend/app", "backend/migrations"),
-            timeout_seconds=10,
-        ),
-    ),
-    http_probe_services=(
-        ProjectHttpService(service="backend", host="127.0.0.1", port=8000),
-    ),
-    dependency_manifests=(
-        ProjectDependencyManifest(
-            ecosystem="python-uv",
-            manifest_path="backend/pyproject.toml",
-            lock_path="backend/uv.lock",
-        ),
-        ProjectDependencyManifest(
-            ecosystem="node-npm",
-            manifest_path="frontend/package.json",
-            lock_path="frontend/package-lock.json",
-        ),
-    ),
-    sandbox_exec_enabled=True,
-)
+    def effective_entry_service(self) -> str | None:
+        return self.entry_service or self.preview.entry_service
+
+    def effective_sandbox_enabled(self) -> bool:
+        if self.dev_environment is not None:
+            return self.sandbox_exec_enabled and self.dev_environment.sandbox_exec_enabled
+        return self.sandbox_exec_enabled
+
+    def test_commands(self) -> tuple[ProjectCommandSpec, ...]:
+        return self.dev_environment.test_commands if self.dev_environment is not None else ()
+
+    def lint_commands(self) -> tuple[ProjectCommandSpec, ...]:
+        return self.dev_environment.lint_commands if self.dev_environment is not None else ()
+
+    def build_commands(self) -> tuple[ProjectCommandSpec, ...]:
+        return self.dev_environment.build_commands if self.dev_environment is not None else ()
+
+    def http_probe_services(self) -> tuple[ProjectHttpService, ...]:
+        return self.dev_environment.http_probe_services if self.dev_environment is not None else ()
+
+    def allowed_executables(self) -> tuple[str, ...]:
+        return self.dev_environment.allowed_executables if self.dev_environment is not None else ()
+
+    def all_protected_path_globs(self) -> tuple[str, ...]:
+        merged = list(self.protected_path_globs)
+        seen = {item.casefold() for item in merged}
+        for pattern in self.acceptance.protected_paths:
+            key = pattern.casefold()
+            if key not in seen:
+                seen.add(key)
+                merged.append(pattern)
+        return tuple(merged)
 
 
 def match_workspace_glob(path: str, pattern: str) -> bool:
-    """Match a portable relative path against a simple POSIX glob (supporting **/)."""
+    """按 POSIX glob（支持 **/）匹配相对路径。"""
     if pattern == path:
         return True
     if "**/" in pattern:
@@ -222,8 +629,8 @@ def match_workspace_glob(path: str, pattern: str) -> bool:
 
 
 def is_path_mutable(path: str, descriptor: ProjectDescriptor) -> bool:
-    """Protected paths always win; when mutable_path_globs is non-empty, require a match."""
-    if any(match_workspace_glob(path, pattern) for pattern in descriptor.protected_path_globs):
+    """受保护路径优先；mutable_path_globs 为空时默认全仓可写。"""
+    if any(match_workspace_glob(path, pattern) for pattern in descriptor.all_protected_path_globs()):
         return False
     if not descriptor.mutable_path_globs:
         return True
@@ -241,7 +648,7 @@ def parse_project_descriptor_bytes(raw: bytes) -> ProjectDescriptor:
 
 
 def diagnose_project_descriptor_bytes(raw: bytes) -> list[dict[str, str]]:
-    """Return bounded, value-free field diagnostics for an invalid cloudhelm.project.json."""
+    """返回脱敏后的字段诊断列表（最多 8 条）。"""
     from pydantic import ValidationError
 
     if len(raw) > MAX_DESCRIPTOR_BYTES:
@@ -266,13 +673,12 @@ def diagnose_project_descriptor_bytes(raw: bytes) -> list[dict[str, str]]:
 
 
 PROJECT_DESCRIPTOR_SCHEMA_HINT = (
-    "ProjectDescriptor (p2-project-descriptor-r1) fields: "
-    "schema_revision='p2-project-descriptor-r1', project_kind, compose_path, "
-    "mutable_path_globs, protected_path_globs, sandbox_exec_enabled; "
-    "test_suites[{suite_id, runner('pytest'|'python_unittest'|'vitest'|'npm_test'), working_dir, default_target, allowed_path_prefix, timeout_seconds}]; "
-    "lint_targets[{target_id, runner('python_syntax'|'ruff'|'mypy'|'tsc'|'eslint'), working_dir, paths, timeout_seconds}]; "
-    "http_probe_services[{service, host('127.0.0.1'|'localhost'|'backend'|'frontend'), port, allowed_methods}]; "
-    "dependency_manifests[{ecosystem('python-uv'|'node-npm'), manifest_path, lock_path}]; "
-    "delivery{entry_service,database{mode('none'|'postgres_no_change'|'postgres_alembic'),"
-    "service?,migration_service?},checks[{service,check_id}]}."
+    "ProjectDescriptor (p2-project-descriptor-r2) fields: "
+    "schema_revision='p2-project-descriptor-r2', project_kind, compose_path, entry_service?, "
+    "services{<name>:{build?{context,dockerfile,target?,args?},image?,ports[],healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?,status_min?,status_max?,command?},depends_on[],volumes[],environment{},secrets[],config_files[]}}, "
+    "dev_environment?{image?,dockerfile?,setup_commands[][],start_services[],test_commands[{id,command[],working_dir,service?,timeout_seconds}],lint_commands[],build_commands[],http_probe_services[{service,host,port,allowed_methods}],sandbox_exec_enabled,allowed_executables[]}, "
+    "preview{mode('web_http'|'api_http'|'none'),entry_service?,container_port?,health_path?,docs_path?,entries?[],resources?{},default_resources?,env_binding_id?,parameters?{},seed_command?}, "
+    "acceptance{mode('none'|'commands'|'http_checks'),commands[],http_checks[{id,service?,url?,path,method,headers?,expected_statuses[],body_contains?,json_path?,json_equals?}],protected_paths[]}, "
+    "migrations?{service,command[],version_command?,database_service?}, "
+    "mutable_path_globs[], protected_path_globs[], dependency_manifests[{ecosystem,manifest_path,lock_path?}], sandbox_exec_enabled."
 )

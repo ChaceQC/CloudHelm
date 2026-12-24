@@ -27,6 +27,13 @@ def _reservation_id(key, storage):
     return "engineering-resource-" + canonical_digest({"key": key, "storage": storage.model_dump(mode="json")})[7:47]
 
 
+def _scoped_conflict_key(prefix: str, value: str) -> str:
+    candidate = f"{prefix}-{value}"
+    if len(candidate) <= 160:
+        return candidate
+    return f"{prefix}-{canonical_digest({'value': value})[7:47]}"
+
+
 class EngineeringResources:
     def __init__(self, engine, control_engine, registry):
         self.application = ResourceApplication(engine, control_engine)
@@ -122,7 +129,7 @@ class EngineeringResources:
         if allocation.accounted_vector.disk_bytes != vector.disk_bytes or allocation.state not in {"active", "releasing"}:
             raise ValueError("engineering_backing_ownership_unconfirmed")
 
-    def binding(self, *, key, task_id, command_id, deadline, storage, start, preview=False):
+    def binding(self, *, key, task_id, command_id, deadline, storage, start, preview=False, conflict_keys=None):
         process, backing = self._configuration()
         identity = _reservation_id(key, process.storage)
         existing = self._existing(identity)
@@ -132,8 +139,14 @@ class EngineeringResources:
             self._storage_owner(self.registry.registration, backing, storage, task_id, command_id, deadline)
         profiles = import_module(runner_module + "resource_development")
         envelope = profiles.PREVIEW_ENVELOPE if preview else profiles.ENVELOPE
-        request, allocation = self._reserve(process, identity, task_id, command_id, identity, envelope, deadline,
-            ("engineering-storage-" + process.storage.storage_id,))
+        conflicts = (
+            tuple(conflict_keys)
+            if conflict_keys is not None
+            else (_scoped_conflict_key("resource-group", identity),)
+        )
+        request, allocation = self._reserve(
+            process, identity, task_id, command_id, identity, envelope, deadline, conflicts,
+        )
         if preview and (request.resources.request_vector != envelope
                         or request.resources.accounted_vector != envelope
                         or request.resources.hard_limits != envelope):
@@ -157,10 +170,14 @@ class EngineeringResources:
             return None
         environment = access.environment
         preview = access.intent.request.action == "prepare" and access.client_request.preview
+        scope = _scoped_conflict_key(
+            "workspace-preview" if preview else "workspace-dev",
+            environment["environment_id"] if preview else environment["workspace_id"],
+        )
         return self.binding(key="environment:" + environment["environment_id"],
             task_id=environment["task_id"], command_id=environment["created_by_command_id"],
             deadline=environment["created_at"] + timedelta(hours=2), storage=storage, start=start,
-            preview=preview)
+            preview=preview, conflict_keys=(scope,))
 
     def build(self, record):
         """Find the original operation's group without admission or executor I/O."""
@@ -195,7 +212,7 @@ class EngineeringResources:
         self._storage_owner(self.registry.registration, backing, storage, record.task_id, record.command_id, deadline)
         profiles = import_module(runner_module + "resource_development")
         self._reserve(process, reservation_id, record.task_id, record.command_id, record.operation_id,
-                      profiles.ENVELOPE, deadline, ("engineering-storage-" + process.storage.storage_id,))
+                      profiles.ENVELOPE, deadline, (_scoped_conflict_key("build-op", record.operation_id),))
         group = self.build(record)
         if group is None:
             raise ValueError("engineering_build_resource_binding_mismatch")
@@ -216,20 +233,21 @@ class EngineeringResources:
         if registration is None or registration.resource_runner_id is None:
             yield
             return
+        context = import_module(runner_module + "resource_context")
+        if context.current_group() is not None:
+            yield
+            return
         with UnitOfWork(self.application.control_engine) as uow:
             rows = uow.connection.execute(select(resource_reservations).where(
                 resource_reservations.c.executor_instance_id == registration.resource_runner_id,
             )).mappings().all()
         live = [row for row in rows if ResourceAllocation.model_validate(row["allocation_json"]).state
                 not in {"released", "releasing"}]
-        if len(live) > 1:
-            raise ValueError("engineering_multiple_live_resource_bindings")
-        if not live:
+        if len(live) != 1:
             yield
             return
         row = live[0]
         request = ReserveResourcesRequest.model_validate(row["request_json"])
         process, _ = self._configuration()
-        context = import_module(runner_module + "resource_context")
         with context.BoundGroup(request, process, self._dispatcher(process)).context():
             yield

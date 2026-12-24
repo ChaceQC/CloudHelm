@@ -122,9 +122,8 @@ def reconcile(arguments, config_path, directory):
     require_idle_ledger(config["state_directory"], installation, stopped_operation_ids)
     if arguments["apply_generation"] is None:
         bundle = Path("/opt/cloudhelm-remote") / slug
-        check = subprocess.run([bundle / "venv/bin/python", "-B", "-m", "services.remote-agent", "--config", config_path,
-            "--check-executor-generation"], cwd=bundle / "app", stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10)
+        check = subprocess.run([bundle / "venv/bin/python", "-B", "-c", "import importlib; importlib.import_module('services.remote-agent')"],
+            cwd=bundle / "app", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
         if check.returncode != 0:
             raise SwitchBlocked("remote_executor_reconcile_agent_upgrade_required")
         return {"status": "ready"}

@@ -1,4 +1,4 @@
-"""核对线上版本并建立关联的修复任务。"""
+"""核对线上版本（兼容有库/无库项目与故障停机现场）并建立关联的修复任务。"""
 
 from fastapi import APIRouter, Depends, Request
 

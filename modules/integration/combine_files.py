@@ -1,7 +1,9 @@
 """按共同起点组合各工作项的文件改动，不改变工作区或 Git 引用。"""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.workspaces.candidate_view import open_candidate_view
 from modules.workspaces.git_objects import GitObjectStore, GitTreeEntry
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -32,6 +34,8 @@ class CombineFilesError(WorkspaceFileError):
 def combine_files(
     git: GitObjectStore, source: RegisteredGitSource,
     selections: dict[str, tuple[CandidateSnapshot, tuple[str, ...]]],
+    *,
+    protected_globs: Sequence[str] = DEFAULT_PROTECTED_GLOBS,
 ) -> CombinedFiles:
     if not selections:
         raise CombineFilesError("candidate_selection_missing")
@@ -54,7 +58,7 @@ def combine_files(
                     files[path] = after
                     continue
                 variants.setdefault(path, {})[key] = after
-                if path not in writable:
+                if not is_path_allowed(path, writable, protected_globs):
                     denied.add(path)
                 elif path not in changes:
                     changes[path] = view.read_file(path, after.size_bytes) if after else None

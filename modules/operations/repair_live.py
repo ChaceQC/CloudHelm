@@ -1,4 +1,4 @@
-"""核对各服务的来源操作、线上版本和构建所用的 Git 提交。"""
+"""核对各服务的来源操作、线上版本和构建所用的 Git 提交。兼容无库项目与故障停机现场。"""
 
 import time
 from contextlib import closing, contextmanager
@@ -9,16 +9,27 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import original_deployment
+from modules.delivery.deployment_planning import _database_service_role
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_revisions, target_observations
 from modules.delivery.queries import read_build_intent
 from modules.delivery.target_facts import fresh_target, latest_observation, target_reconciliation_pending
 from modules.integration.git_merge import _create_ref, _reference, _target
 from modules.integration.merge_builds import read_registered_candidate_source
+from modules.operations.drift import effective_plan_id
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.repair import RepairSource
+
+
+def _current_downtime_services(db, project_id, binding_id, environment_revision):
+    plan_id = db.scalar(select(effective_plan_id(binding_id, environment_revision)))
+    if not plan_id:
+        return None, None
+    plan = read_object(db, project_id, "plan", plan_id).value
+    downtime = set(plan.step_inputs.get("service_update", {}).get("downtime_services") or ())
+    return plan, downtime
 
 
 def _check_services(db, binding, release, state, config_id, identity):
@@ -29,7 +40,12 @@ def _check_services(db, binding, release, state, config_id, identity):
     revisions = environment_revisions.c
     deployed = dict(db.execute(select(revisions.operation_id, revisions.plan_id).where(
         revisions.binding_id == binding.binding_id, revisions.environment_revision <= state.environment_revision,
-        revisions.operation_id.in_({service.operation_id for service in state.services.values()}))).tuples().all())
+        revisions.operation_id.in_({service.operation_id for service in state.services.values() if service.operation_id}),
+    )).tuples().all())
+    db_role = _database_service_role(release.definition, release.runtime.services)
+    current_plan, current_downtime = _current_downtime_services(
+        db, binding.project_id, binding.binding_id, state.environment_revision,
+    )
     origins = {}
     for role, service in state.services.items():
         item = artifacts[role]
@@ -37,13 +53,22 @@ def _check_services(db, binding, release, state, config_id, identity):
         if (service.docker_identity_kind != identity or service.loaded_image_id != image
                 or service.manifest_digest != item.manifest_digest or service.config_digest != item.config_digest):
             raise TaskBoundaryError("repair_image_mismatch", object_ids=(role,))
-        if service.state != "running" or not service.release_id:
+        if not service.release_id:
             raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
-        # 升级可沿用旧的 PostgreSQL 容器。仍要核实原部署、镜像、配置和当前数据库修订。
-        if role != "postgres" and service.release_id != release.release_id:
-            raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
-        if not service.config_revision_id or (role != "postgres" and service.config_revision_id != config_id):
+        if not service.config_revision_id:
             raise TaskBoundaryError("repair_configuration_mismatch", object_ids=(role,))
+        retained = (
+            current_plan is not None
+            and current_downtime is not None
+            and role not in current_downtime
+            and role in current_plan.expected_state.services
+        )
+        # 保留的数据库或未改动服务可沿用原发布和配置标签；其余服务必须与当前线上版本一致。
+        if role != db_role and not retained:
+            if service.release_id != release.release_id:
+                raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
+            if service.config_revision_id != config_id:
+                raise TaskBoundaryError("repair_configuration_mismatch", object_ids=(role,))
         operation = service.operation_id
         if operation not in deployed:
             raise TaskBoundaryError("repair_operation_mismatch", object_ids=(role,))
@@ -85,21 +110,26 @@ def live_source(db, row, binding, *, requested=None):
             history.value_json["reconciled"].as_boolean(), history.value_json["state"] == state.model_dump(mode="json")))
         if not same:
             raise TaskBoundaryError("repair_observation_changed")
-    if not row["release_id"] or state.environment_revision != row["environment_revision"]:
+    if not row["release_id"] or not row["config_revision_id"] or state.environment_revision != row["environment_revision"]:
         raise TaskBoundaryError("repair_release_mismatch")
     release = read_object(db, project_id, "release", row["release_id"]).value
-    if release.definition.database_mode == "none":
-        raise TaskBoundaryError("repair_static_site_unsupported", status_code=422)
-    if release.definition.delivery:
-        raise TaskBoundaryError("repair_renamed_notes_unsupported", status_code=422)
-    if state.database_revision != release.definition.deployment_migrations()[-1].revision:
+    migrations = release.definition.deployment_migrations()
+    if migrations:
+        db_role = _database_service_role(release.definition, release.runtime.services)
+        db_running = db_role is None or (db_role in state.services and state.services[db_role].state == "running")
+        if state.database_revision is not None and state.database_revision != migrations[-1].revision:
+            raise TaskBoundaryError("repair_database_mismatch")
+        if state.database_revision is None and db_running:
+            raise TaskBoundaryError("repair_database_mismatch")
+    elif not release.definition.has_migrations and state.database_revision is not None:
         raise TaskBoundaryError("repair_database_mismatch")
     _check_services(db, binding, release, state, row["config_revision_id"], target.docker_identity_kind)
     if state.unregistered_resources:
         raise TaskBoundaryError("repair_environment_drift", object_ids=state.unregistered_resources)
-    if state.release_id != release.release_id:
+    # 容器故障停机时，节点上报的汇总 release_id 和 config_revision_id 可能为空，各服务标签已在上方核对完毕。
+    if state.release_id is not None and state.release_id != release.release_id:
         raise TaskBoundaryError("repair_release_mismatch")
-    if not state.config_revision_id or state.config_revision_id != row["config_revision_id"]:
+    if state.config_revision_id is not None and state.config_revision_id != row["config_revision_id"]:
         raise TaskBoundaryError("repair_configuration_mismatch")
 
     _, build = read_build_intent(db, release.build_operation_id)
@@ -111,12 +141,21 @@ def live_source(db, row, binding, *, requested=None):
     repository = read_registered_candidate_source(db, candidate.binding)
     if repository.access_mode != "read_write":
         raise TaskBoundaryError("managed_source_read_only")
-    source = RepairSource(binding_id=binding_id, environment_id=binding.environment_id,
-        observation_id=observation.observation_id, observed_at=observation.observed_at,
-        environment_revision=state.environment_revision, release_id=state.release_id,
-        config_revision_id=state.config_revision_id, database_revision=state.database_revision,
-        services=state.services, original_task_id=release.task_id, build_operation_id=release.build_operation_id,
-        repository_id=repository.source_id, source_commit=release.source_commit)
+    source = RepairSource(
+        binding_id=binding_id,
+        environment_id=binding.environment_id,
+        observation_id=observation.observation_id,
+        observed_at=observation.observed_at,
+        environment_revision=state.environment_revision,
+        release_id=release.release_id,
+        config_revision_id=row["config_revision_id"],
+        database_revision=state.database_revision,
+        services=state.services,
+        original_task_id=release.task_id,
+        build_operation_id=release.build_operation_id,
+        repository_id=repository.source_id,
+        source_commit=release.source_commit,
+    )
     return source, repository, candidate.manifest_digest
 
 

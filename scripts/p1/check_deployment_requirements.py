@@ -54,6 +54,7 @@ def _check_reports(hub, outsider):
   site:
     build: site
     ports: ["127.0.0.1:58120:8080"]
+    privileged: true
     environment:
       LABEL: do-not-echo
 """, encoding="utf-8")
@@ -83,6 +84,7 @@ def _check_reports(hub, outsider):
                                  datetime.now(UTC), auth.envelope)
         first = client.post(route, json={"commit": original}).json()
         assert first["commit"] == original and first["descriptor_status"] == "missing"
+        assert "suggested_descriptor" in first
         assert first["application_dirs"] == ["site"] and not first["services"]
         assert first["dependency_files"] == ["site/package-lock.json", "site/package.json"]
         draft = client.post(route, json={"commit": original, "compose_path": "site/compose.yaml",
@@ -100,7 +102,7 @@ def _check_reports(hub, outsider):
         assert view["selection"] == "manual" and view["descriptor_status"] == "invalid"
         assert view["services"] == [{"name": "site", "image_source": "build",
                                      "depends_on": [], "ports": ["127.0.0.1:58120:8080"]}]
-        assert {"runner", "remote"} <= {i["source"] for i in view["issues"] if i["field"].startswith("$.services.site")}
+        assert any(i["field"].startswith("$.services.site") and i["code"] == "unsupported_compose_feature" for i in view["issues"])
         dev = client.post(route, json={"compose_path": "compose.dev.yaml"}).json()
         assert any(i["field"] == "$.services.web.volumes[0]" and i["code"] == "bind_mount_or_device_unsupported"
                    for i in dev["issues"])

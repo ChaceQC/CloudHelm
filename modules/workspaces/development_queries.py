@@ -34,8 +34,8 @@ from packages.contracts.p1.workspace_development_requests import (
     DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
     ResetWorkspaceDevelopmentDataRequest, ResumeWorkspaceDevelopmentRequest,
     SuspendWorkspaceDevelopmentRequest, WorkspaceDevelopmentCommandResult,
-    WorkspaceDevelopmentEnvironmentView, WorkspaceDevelopmentOperationView,
-    WorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentEnvironmentListView, WorkspaceDevelopmentEnvironmentView,
+    WorkspaceDevelopmentOperationView, WorkspaceDevelopmentRequest,
 )
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
@@ -139,10 +139,15 @@ def read_development_operation_record(connection: Connection, operation_id: str)
         envelope = command.envelope
         request = intent.request
         binding = request.binding
-        expected_data_revision = (request.spec.data_revision if type(request) is PrepareWorkspaceDevelopmentEnvironment
+        is_prepare = type(request) is PrepareWorkspaceDevelopmentEnvironment
+        expected_data_revision = (request.spec.data_revision if is_prepare
                                   else request.expected_data_revision)
-        expected_data_generation = (request.spec.data_generation if type(request) is PrepareWorkspaceDevelopmentEnvironment
+        expected_data_generation = (request.spec.data_generation if is_prepare
                                     else request.expected_data_generation)
+        data_revision_ok = (row["data_revision"] == expected_data_revision if is_prepare
+                            else expected_data_revision is None or row["data_revision"] == expected_data_revision)
+        data_generation_ok = (row["data_generation"] == expected_data_generation if is_prepare
+                              else expected_data_generation is None or row["data_generation"] == expected_data_generation)
         scope_ok = (
             envelope.scope.project_id == row["project_id"]
             and envelope.scope.resource_kind == "task" and envelope.scope.resource_id == row["task_id"]
@@ -163,8 +168,8 @@ def read_development_operation_record(connection: Connection, operation_id: str)
             row["request_digest"] == intent.request_digest == workspace_development_operation_digest(request),
             row["accepted_environment_revision"] == intent.accepted_environment_revision,
             row["expected_environment_revision"] + 1 == intent.accepted_environment_revision,
-            row["data_revision"] == expected_data_revision,
-            row["data_generation"] == expected_data_generation,
+            data_revision_ok,
+            data_generation_ok,
             row["command_request_digest"] == envelope.request_digest,
             row["authorization_decision_id"] == command.authorization_decision_id,
             command.status_code == 202 and result.outcome == "accepted",
@@ -192,22 +197,20 @@ def read_development_operation_record(connection: Connection, operation_id: str)
             and event["schema_version"] == DEVELOPMENT_OPERATION_SCHEMA,
             client_request.expected_workspace_revision == binding.workspace_revision,
             client_request.expected_write_generation == binding.write_generation,
-            type(request) is PrepareWorkspaceDevelopmentEnvironment
-            or client_request.expected_environment_revision == request.expected_environment_revision,
-            type(request) is PrepareWorkspaceDevelopmentEnvironment
-            or client_request.expected_data_revision == request.expected_data_revision,
-            type(request) is PrepareWorkspaceDevelopmentEnvironment
-            or client_request.expected_data_generation == request.expected_data_generation,
+            is_prepare or client_request.expected_environment_revision == request.expected_environment_revision,
+            is_prepare or client_request.expected_data_revision == request.expected_data_revision,
+            is_prepare or client_request.expected_data_generation == request.expected_data_generation,
             type(request) is not ResetWorkspaceDevelopmentData
             or client_request.target_data_revision == request.target_data_revision,
         )):
             raise ValueError
-        if type(request) is PrepareWorkspaceDevelopmentEnvironment:
+        if is_prepare:
             spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(request.spec.model_dump(mode="python"))
             environment = read_development_environment(connection, row["environment_id"])
+            toolchain_json = None if spec.toolchain is None else spec.toolchain.model_dump(mode="json")
             if (spec.environment_id != row["environment_id"] or spec.binding != binding
                     or spec.storage_ref.model_dump(mode="json") != environment["storage_ref_json"]
-                    or spec.toolchain.model_dump(mode="json") != environment["toolchain_json"]
+                    or toolchain_json != environment["toolchain_json"]
                     or spec.migration_revision != environment["migration_revision"]):
                 raise ValueError
         elif request.source_manifest_digest != row["source_manifest_digest"]:
@@ -284,31 +287,64 @@ def pending_development_operations(connection: Connection, task_id: str):
     return tuple(pending)
 
 
-def query_development_environment_in_uow(uow, actor, environment_id):
-    initial = read_development_environment(uow.connection, environment_id)
-    task, _ = lock_task_access(uow, actor, initial["task_id"], "resource.read")
-    row = read_development_environment(uow.connection, environment_id, for_update=True)
-    if row["task_id"] != task["task_id"] or row["project_id"] != task["project_id"]:
-        raise WorkspaceDevelopmentError("workspace_development_environment_not_found", status_code=404)
-    latest = uow.connection.execute(select(operation_table).where(
+def _build_environment_view(connection: Connection, row: Mapping[str, Any]) -> WorkspaceDevelopmentEnvironmentView:
+    environment_id = row["environment_id"]
+    latest = connection.execute(select(operation_table).where(
         operation_table.c.environment_id == environment_id,
         operation_table.c.observation_json.is_not(None),
     ).order_by(operation_table.c.accepted_environment_revision.desc()).limit(1)).mappings().one_or_none()
     observation = None if latest is None else WorkspaceDevelopmentEnvironmentObservation.model_validate(
         latest["observation_json"],
     )
-    pending = uow.connection.execute(select(operation_table.c.operation_id).where(
+    pending = connection.execute(select(operation_table.c.operation_id).where(
         operation_table.c.environment_id == environment_id,
         operation_table.c.operation_state.in_(("pending", "unknown")),
     ).order_by(operation_table.c.accepted_environment_revision).limit(129)).scalars().all()
     if len(pending) > 128:
         raise WorkspaceDevelopmentError("workspace_development_operation_scope_too_large")
+    services = observation.services if observation is not None and observation.services else ()
+    if not services:
+        prepare_req = connection.scalar(select(operation_table.c.request_json).where(
+            operation_table.c.environment_id == environment_id,
+            operation_table.c.action == "prepare",
+        ).limit(1))
+        if isinstance(prepare_req, Mapping):
+            raw_spec = prepare_req.get("spec")
+            if isinstance(raw_spec, Mapping) and isinstance(raw_spec.get("services"), list):
+                services = tuple(str(item) for item in raw_spec["services"] if isinstance(item, str))
     return WorkspaceDevelopmentEnvironmentView(
         environment_id=environment_id, workspace_id=row["workspace_id"],
         binding=WorkspaceBinding.model_validate(row["binding_json"]),
+        profile_revision=row["profile_revision"],
         environment_revision=row["environment_revision"], state=row["state"],
+        services=services,
+        data_revision=row["data_revision"],
+        data_generation=row["data_generation"],
         pending_operation_ids=tuple(pending), latest_observation=observation,
+        created_at=row["created_at"], updated_at=row["updated_at"],
     )
+
+
+def query_development_environment_in_uow(uow, actor, environment_id):
+    initial = read_development_environment(uow.connection, environment_id)
+    task, _ = lock_task_access(uow, actor, initial["task_id"], "resource.read")
+    row = read_development_environment(uow.connection, environment_id, for_update=True)
+    if row["task_id"] != task["task_id"] or row["project_id"] != task["project_id"]:
+        raise WorkspaceDevelopmentError("workspace_development_environment_not_found", status_code=404)
+    return _build_environment_view(uow.connection, row)
+
+
+def list_task_development_environments(uow, actor, project_id: str, task_id: str) -> WorkspaceDevelopmentEnvironmentListView:
+    require_transaction(uow.connection)
+    task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+    if task["project_id"] != project_id:
+        raise WorkspaceDevelopmentError("workspace_development_task_not_found", status_code=404)
+    rows = uow.connection.execute(select(environment_table).where(
+        environment_table.c.project_id == project_id,
+        environment_table.c.task_id == task_id,
+    ).order_by(environment_table.c.created_at.desc(), environment_table.c.environment_id.desc()).limit(128)).mappings().all()
+    items = tuple(_build_environment_view(uow.connection, row) for row in rows)
+    return WorkspaceDevelopmentEnvironmentListView(items=items)
 
 
 def query_development_operation_in_uow(uow, actor, environment_id, operation_id):

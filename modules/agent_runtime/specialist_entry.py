@@ -18,6 +18,7 @@ from modules.collaboration.work_item_run import build_work_item_run_spec, read_w
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
+from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from packages.contracts.p0.core_contracts import RuntimeInput, TurnResult
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -272,7 +273,7 @@ def start_specialist_run(
                 inputs = read_work_item_run_inputs(uow.connection, task, item)
                 input_ref, declaration = inputs.input_set_ref, inputs.declaration
                 session_id, version, history_key, policy, tools, binding = _specialist_session(
-                    uow, task, envelope.command_id, request, role=role, protocol=protocol,
+                    uow, task, envelope.command_id, request, role=role, protocol=protocol, declaration=declaration,
                 )
                 check_new_run_budget(uow.connection, task, declaration.budget, policy,
                                      item=item, assignment=inputs.requirements.assignment, binding=binding)
@@ -376,7 +377,7 @@ def start_specialist_run(
             return error.status_code, result
 
 
-def _specialist_session(uow, task, command_id: str, request, *, role: str, protocol: str):
+def _specialist_session(uow, task, command_id: str, request, *, role: str, protocol: str, declaration):
     if request.session_id is not None:
         session = uow.connection.execute(
             select(agent_sessions).where(
@@ -411,7 +412,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
             request.service_tier is not None and request.service_tier != old.policy.service_tier
         ):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_output_tokens"} & request.model_fields_set:
+        if {"max_output_tokens"} & request.model_fields_set and request.max_output_tokens is not None:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         if role == "reviewer":
             if (old.context.review is None
@@ -425,7 +426,10 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
                 raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
         policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
         binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
-        return session["session_id"], session["version"], session["history_key"], policy, old.context.tool_names, binding
+        tools = filter_protocol_tools_in_uow(
+            uow.connection, task, policy.tool_protocol_revision, declaration=declaration,
+        )
+        return session["session_id"], session["version"], session["history_key"], policy, tools, binding
 
     if request.expected_session_version != 0:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
@@ -435,7 +439,12 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
         model_config_id=request.model_config_id,
         model_name=request.model_name,
     )
-    if request.max_output_tokens > binding.model.max_output_tokens:
+    resolved_max_output = (
+        min(32_768, binding.model.max_output_tokens)
+        if request.max_output_tokens is None
+        else request.max_output_tokens
+    )
+    if resolved_max_output > binding.model.max_output_tokens:
         raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
     secret_ref = (
         EngineeringRef(
@@ -462,7 +471,7 @@ def _specialist_session(uow, task, command_id: str, request, *, role: str, proto
         epoch_id=f"agent-{role}-r2",
         role=role,
         tool_protocol_revision=protocol,
-        max_output_tokens=request.max_output_tokens,
+        max_output_tokens=resolved_max_output,
     )
-    tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol])
+    tools = filter_protocol_tools_in_uow(uow.connection, task, protocol, declaration=declaration)
     return f"agent-{role}-session-" + command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

@@ -1,4 +1,4 @@
-"""Read the task's queue history and the exact inputs available for its next command."""
+"""读取任务的合并队列历史与下一步可用输入（候选、验收报告、构建证据）。"""
 
 from sqlalchemy import select
 
@@ -7,8 +7,12 @@ from modules.collaboration.records import reference_key
 from modules.delivery.commands import _candidate
 from modules.delivery.tables import build_runs
 from modules.integration.candidates import _current_input
+from modules.integration.merge_records import read_attempt
 from modules.integration.merge_tables import merge_queue
-from modules.integration.merge_validity import current_merge_candidates, merge_composition, verified_final
+from modules.integration.merge_validity import (
+    current_merge_candidates, merge_composition, require_merged_build, task_acceptance_mode,
+    verified_final, verified_final_build,
+)
 from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
@@ -18,6 +22,14 @@ from modules.workspaces.tables import workspace_candidates, workspaces
 from packages.contracts.p1.workspace_git import RegisteredGitSource
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.merge_queue import MergeQueueEntry, TaskMergeQueueView
+
+__all__ = [
+    "eligible_build_operation_ids",
+    "eligible_report_ids",
+    "original_candidate",
+    "task_acceptance_mode",
+    "task_queue_view",
+]
 
 
 def _workspace_candidate(connection, task, candidate_id):
@@ -29,9 +41,14 @@ def _workspace_candidate(connection, task, candidate_id):
     if receipt is None or not receipt.applicable or receipt.receipt.snapshot != candidate:
         raise TaskBoundaryError("merge_candidate_not_fixed")
     source_row = connection.execute(select(project_git_sources).where(
-        project_git_sources.c.project_id == task["project_id"])).mappings().one()
+        project_git_sources.c.project_id == task["project_id"],
+        project_git_sources.c.source_id == candidate.binding.source_id,
+        project_git_sources.c.source_revision == candidate.binding.source_revision,
+    )).mappings().one_or_none()
+    if source_row is None:
+        raise TaskBoundaryError("merge_source_input_mismatch")
     source = RegisteredGitSource.model_validate(source_row["source_json"])
-    if (workspace_metadata_digest(source) != source_row["source_digest"] or source.source_prefix
+    if (workspace_metadata_digest(source) != source_row["source_digest"]
             or source.access_mode != "read_write"
             or source.source_id != candidate.binding.source_id
             or source.source_revision != candidate.binding.source_revision
@@ -52,30 +69,36 @@ def original_candidate(connection, task, candidate_id):
     return candidate, source, inputs, True
 
 
-def _task_candidates(connection, task):
+def _task_candidates_page(connection, task):
     try:
         composition = merge_composition(connection, task)
     except TaskBoundaryError as error:
         if error.code != "merge_inputs_not_current":
             raise
-        return
+        return (), False
     if composition is not None:
-        yield composition[0]
-        return
-    candidate_ids = connection.scalars(select(workspace_candidates.c.candidate_id).join(workspaces).where(
+        return (composition[0],), False
+    statement = select(workspace_candidates.c.candidate_id).join(workspaces).where(
         workspace_candidates.c.project_id == task["project_id"],
         workspace_candidates.c.task_id == task["task_id"],
         workspace_candidates.c.workspace_revision == workspaces.c.workspace_revision,
         workspace_candidates.c.write_generation == workspaces.c.write_generation,
-    ).order_by(workspace_candidates.c.created_at.desc(), workspace_candidates.c.candidate_id).limit(128))
-    for candidate_id in candidate_ids:
-        try:
-            candidate, _, _ = _workspace_candidate(connection, task, candidate_id)
-        except TaskBoundaryError as error:
-            if error.code not in {"merge_candidate_not_fixed", "merge_source_input_mismatch"}:
-                raise
-            continue
-        yield candidate
+    ).order_by(workspace_candidates.c.created_at.desc(), workspace_candidates.c.candidate_id).execution_options(yield_per=128)
+    valid = []
+    has_more = False
+    with connection.execute(statement) as rows:
+        for row in rows:
+            try:
+                candidate, _, _ = _workspace_candidate(connection, task, row.candidate_id)
+            except TaskBoundaryError as error:
+                if error.code not in {"merge_candidate_not_fixed", "merge_source_input_mismatch"}:
+                    raise
+                continue
+            if len(valid) == 128:
+                has_more = True
+                break
+            valid.append(candidate)
+    return tuple(valid), has_more
 
 
 def task_queue_view(connection, task):
@@ -83,15 +106,33 @@ def task_queue_view(connection, task):
 
     records = connection.scalars(select(merge_queue.c.record_json).where(
         merge_queue.c.project_id == task["project_id"], merge_queue.c.task_id == task["task_id"],
-    ).order_by(merge_queue.c.position.desc()).limit(128))
-    entries = tuple(MergeQueueEntry.model_validate(raw) for raw in records)
-    candidates = ()
+    ).order_by(merge_queue.c.position.desc()).limit(129)).all()
+    has_more_entries = len(records) > 128
+    entries = tuple(MergeQueueEntry.model_validate(raw) for raw in records[:128])
+    candidates, has_more_candidates = (), False
     if (task["state"] == "active" and task["input_status"] == "valid"
             and not task["ordinary_progress_closed"] and task["cancel_requested_at"] is None):
-        candidates = tuple(_task_candidates(connection, task))
-    selected = selected_verification(connection, task) if any(e.state == "merged" for e in entries) else None
-    return TaskMergeQueueView(entries=entries, candidates=candidates,
-        selected_report_id=selected.report.report_id if selected and selected.usable else None)
+        candidates, has_more_candidates = _task_candidates_page(connection, task)
+    has_merged = any(entry.state == "merged" for entry in entries)
+    selected = selected_verification(connection, task) if has_merged else None
+    selected_report_id = selected.report.report_id if selected and selected.usable else None
+    selected_build_operation_id = selected.report.build_operation_id if selected and selected.usable else None
+    if selected_build_operation_id is None and has_merged:
+        merged_entry = next((entry for entry in entries if entry.state == "merged" and entry.build_operation_id), None)
+        if merged_entry is not None:
+            try:
+                require_merged_build(connection, task, merged_entry.build_operation_id)
+                selected_build_operation_id = merged_entry.build_operation_id
+            except TaskBoundaryError:
+                selected_build_operation_id = None
+    return TaskMergeQueueView(
+        entries=entries,
+        candidates=candidates,
+        selected_report_id=selected_report_id,
+        selected_build_operation_id=selected_build_operation_id,
+        has_more_entries=has_more_entries,
+        has_more_candidates=has_more_candidates,
+    )
 
 
 def eligible_report_ids(connection, task, entry, attempt):
@@ -105,7 +146,7 @@ def eligible_report_ids(connection, task, entry, attempt):
         if error.code != "merge_inputs_not_current":
             raise
         return ()
-    # A report names the fixed candidate, not the snapshot. Match through its actual build.
+    # 报告记录的是固定候选编号而非快照编号，通过其实际构建记录关联到当前集成快照。
     ids = connection.scalars(select(event_log.c.event_id).join(build_runs,
         event_log.c.payload["build_operation_id"].astext == build_runs.c.operation_id,
     ).where(
@@ -122,4 +163,35 @@ def eligible_report_ids(connection, task, entry, attempt):
                 raise
             continue
         eligible.append(report_id)
+    return tuple(eligible)
+
+
+def eligible_build_operation_ids(connection, task, entry, attempt=None):
+    """返回适用于当前 attempt.snapshot 的已成功集成构建操作 ID 列表。"""
+    if attempt is None:
+        attempt = read_attempt(connection, entry.attempt_id)
+    if (entry.state != "awaiting_evidence" or attempt is None or attempt.snapshot is None
+            or entry.control_revision != task["control_revision"]
+            or entry.input_validity_revision != task["input_validity_revision"]):
+        return ()
+    try:
+        current_merge_candidates(connection, task, entry.candidate)
+    except TaskBoundaryError as error:
+        if error.code != "merge_inputs_not_current":
+            raise
+        return ()
+    ids = connection.scalars(select(build_runs.c.operation_id).where(
+        build_runs.c.project_id == entry.project_id,
+        build_runs.c.task_id == entry.task_id,
+        build_runs.c.candidate_id == attempt.snapshot.candidate_id,
+    ).order_by(build_runs.c.accepted_at.desc(), build_runs.c.operation_id.desc()).limit(128))
+    eligible = []
+    for operation_id in ids:
+        try:
+            verified_final_build(connection, task, entry, operation_id)
+        except TaskBoundaryError as error:
+            if error.code not in {"integration_final_evidence_required", "integration_final_candidate_required"}:
+                raise
+            continue
+        eligible.append(operation_id)
     return tuple(eligible)

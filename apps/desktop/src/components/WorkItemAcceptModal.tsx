@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
-import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
-import type { Task, VerificationView, WorkItem } from "../types";
+import { isSelectedMergeEntry, mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
+import type { BuildView, MergeQueueView, Task, VerificationView, WorkItem } from "../types";
 import type { Hub } from "../useHub";
 import { IconClose } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge } from "./Primitives";
@@ -21,15 +21,22 @@ export function WorkItemAcceptModal({
 }) {
   const { view, acceptances, error: queueError } = useTaskMergeQueue(hub, task);
   const [loadedView, setLoadedView] = useState<VerificationView | null>(null);
+  const [loadedBuild, setLoadedBuild] = useState<BuildView | null>(null);
+  const [loadedMerge, setLoadedMerge] = useState<MergeQueueView | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const options = acceptances.filter(({ item }) => item.work_item_id === workItem.work_item_id);
-  const match = options.find(({ entry }) => entry.verification_report_id === (initialReport?.report.report_id ?? view?.selected_report_id))
-    ?? (initialReport ? undefined : options[0]);
+  const match = initialReport
+    ? options.find(({ entry }) => entry.verification_report_id === initialReport.report.report_id)
+    : options.find(({ entry }) => isSelectedMergeEntry(entry, view)) ?? options[0];
   const entry = match?.entry;
-  const reportId = entry?.verification_report_id;
-  const report = loadedView?.report.report_id === reportId ? loadedView?.report : undefined;
-  const selected = !!reportId && reportId === view?.selected_report_id;
+  const reportId = entry?.verification_report_id ?? null;
+  const buildOpId = !reportId ? (entry?.build_operation_id ?? null) : null;
+  const report = reportId && loadedView?.report.report_id === reportId ? loadedView?.report : undefined;
+  const buildView = buildOpId && loadedBuild?.record.operation_id === buildOpId ? loadedBuild : undefined;
+  const mergeDetail = entry && loadedMerge?.entry.entry_id === entry.entry_id ? loadedMerge : undefined;
+  const selectedReport = !!reportId && reportId === view?.selected_report_id;
+  const isBuildOnly = Boolean(!reportId && buildOpId);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -41,14 +48,34 @@ export function WorkItemAcceptModal({
 
   useEffect(() => {
     setLoadedView(null);
-    if (!reportId) return;
+    setLoadedBuild(null);
+    setLoadedMerge(null);
+    if (!entry) return;
     let current = true;
     setError("");
-    void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(reportId)}`, () => current)
-      .then(setLoadedView)
-      .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
+    if (reportId) {
+      void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(reportId)}`, () => current)
+        .then(setLoadedView)
+        .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
+    } else if (buildOpId) {
+      void Promise.all([
+        hub.query<BuildView>(`${taskPath(task.task_id)}/builds/${encodeURIComponent(buildOpId)}`, () => current),
+        hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}`, () => current),
+      ]).then(([b, m]) => {
+        if (!current) return;
+        setLoadedBuild(b);
+        setLoadedMerge(m);
+      }).catch(reason => {
+        if (!sessionChanged(reason)) setError(codeOf(reason));
+      });
+    }
     return () => { current = false; };
-  }, [task.task_id, reportId]);
+  }, [task.task_id, entry?.entry_id, reportId, buildOpId]);
+
+  const buildInputSetRef = mergeDetail?.review?.input_set_ref
+    ?? buildView?.record.fixed_inputs.source_input_set_ref
+    ?? entry?.source_input_set_ref;
+  const buildReady = Boolean(buildView && buildView.state === "succeeded" && buildInputSetRef);
 
   const revisions = {
     expected_version: task.version,
@@ -58,11 +85,13 @@ export function WorkItemAcceptModal({
   const blocked = hub.whyCannot("task.command")
     ?? (task.state !== "active" || task.ordinary_progress_closed || task.cancellation ? "当前任务不能继续推进"
       : workItem.state !== "submitted" ? "只能接受已提交的工作项"
-        : !report || !loadedView?.usable ? "请先取得适用于本工作项的正式合入报告" : undefined);
-  const disabledReason = blocked ?? (!selected ? "请先选用这份正式报告" : undefined);
+        : isBuildOnly
+          ? (!buildReady ? "请等待已合入的构建记录核对完成" : undefined)
+          : (!report || !loadedView?.usable ? "请先取得适用于本工作项的正式合入报告" : undefined));
+  const disabledReason = blocked ?? (!isBuildOnly && !selectedReport ? "请先选用这份正式报告" : undefined);
 
   const selectReport = async () => {
-    if (blocked) return;
+    if (blocked || !reportId) return;
     setSubmitting(true);
     const outcome = await hub.command(`${taskPath(task.task_id)}/verification-selection`, { ...revisions, report_id: reportId });
     setSubmitting(false);
@@ -71,21 +100,35 @@ export function WorkItemAcceptModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!match || !report || disabledReason) return;
+    if (!match || disabledReason) return;
+    if (!isBuildOnly && !report) return;
+    if (isBuildOnly && (!buildOpId || !buildInputSetRef)) return;
     setError("");
     setSubmitting(true);
-    const outcome = await hub.command(`${taskPath(task.task_id)}/work-items/accept`, {
+    const body = isBuildOnly ? {
       ...revisions,
       work_item_id: workItem.work_item_id,
       expected_work_item_revision: workItem.revision,
       expected_candidate_id: match.source.candidate_id,
-      report_id: report.report_id,
-      input_set_ref: report.evidence.input_set_ref,
-    });
+      build_operation_id: buildOpId,
+      input_set_ref: buildInputSetRef,
+    } : {
+      ...revisions,
+      work_item_id: workItem.work_item_id,
+      expected_work_item_revision: workItem.revision,
+      expected_candidate_id: match.source.candidate_id,
+      report_id: report!.report_id,
+      input_set_ref: report!.evidence.input_set_ref,
+    };
+    const outcome = await hub.command(`${taskPath(task.task_id)}/work-items/accept`, body);
     setSubmitting(false);
     if (outcome.ok) close();
     else if (outcome.error) setError(outcome.error);
   };
+
+  const loadingEvidence = Boolean(
+    !queueError && !error && (!view || (entry && (reportId ? !report : !buildView))),
+  );
 
   return (
     <div
@@ -119,13 +162,13 @@ export function WorkItemAcceptModal({
           </div>
 
           {queueError && <ErrorNotice code={queueError} prefix="读取合入记录失败" />}
-          {!queueError && !error && (!view || (entry && !report)) && <p className="ch-muted">正在核对合入记录和正式报告…</p>}
+          {loadingEvidence && <p className="ch-muted">正在核对合入记录和验证证据…</p>}
           {view && !entry && (
             <Callout tone="warn">
               {initialReport
                 ? "这份报告未覆盖本工作项当前提交的版本，请从任务概览核对合入历史。"
                 : workItem.assignment ? "本工作项当前提交的版本尚无有效合入记录。请核对组合来源和合入进度。"
-                  : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成验收、审查和合入。"}
+                  : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成构建验收、审查和合入。"}
             </Callout>
           )}
           {match && report && loadedView && (
@@ -141,8 +184,8 @@ export function WorkItemAcceptModal({
               ]} />
               {!loadedView.usable ? (
                 <Callout tone="warn">合入时的报告已不适用，请核对当前输入并重新验收。{loadedView.reason_code}</Callout>
-              ) : selected ? (
-                <Callout tone="success">已带入任务选用的正式报告及其输入集。本次只接受这一项，完成任务仍需单独确认。</Callout>
+              ) : selectedReport ? (
+                <Callout tone="success">已匹配当前任务的正式验收报告。</Callout>
               ) : (
                 <Callout tone="info" title="请先选用这份报告"
                   action={<ActionButton type="button" size="sm" disabled={submitting || !!blocked} disabledReason={blocked}
@@ -151,6 +194,26 @@ export function WorkItemAcceptModal({
                 </Callout>
               )}
               <JsonDrawer value={report.evidence.input_set_ref} title="查看报告绑定的输入集引用" />
+            </>
+          )}
+
+          {match && isBuildOnly && buildView && buildInputSetRef && (
+            <>
+              <KeyValueGrid items={[
+                { label: "本项候选", value: <IdChip value={match.source.candidate_id} /> },
+                { label: "本项原始提交", value: <IdChip value={match.source.candidate_commit} /> },
+                { label: "合入记录", value: <IdChip value={match.entry.entry_id} /> },
+                { label: "最终提交", value: <IdChip value={mergeDetail?.attempt?.snapshot?.candidate_commit ?? buildView.record.fixed_inputs.candidate.candidate_commit} /> },
+                { label: "构建操作", value: <IdChip value={buildOpId} /> },
+                { label: "构建状态", value: <StatusBadge value={buildView.state} /> },
+                { label: "绑定输入集", value: <IdChip value={buildInputSetRef.object_id} /> },
+              ]} />
+              <Callout tone={buildReady ? "success" : "warn"}>
+                {buildReady
+                  ? "该项目未配置自动验收，本次接受将直接绑定已合入的成功构建记录。"
+                  : "构建操作尚未成功，暂无法据此接受工作项。"}
+              </Callout>
+              <JsonDrawer value={buildInputSetRef} title="查看绑定的输入集引用" />
             </>
           )}
 

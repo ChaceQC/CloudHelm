@@ -1,6 +1,7 @@
 """Fix exact producer facts for one verification round; no acceptance is performed."""
 
 from datetime import UTC, datetime
+import hashlib
 from uuid import uuid4
 
 import rfc8785
@@ -21,13 +22,10 @@ from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.operations import read_workspace_operation
-from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceApplicability, InputSet, input_set_digest
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.build_records import build_digest
 from packages.contracts.p1.task_facts import EnvironmentMetadata, MethodMetadata, RegisteredReference, TaskFactSource
-from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
 from packages.contracts.p2.candidates import (
     CANDIDATE_SCHEMA, CandidateEvidenceLink, FixCandidateCommandResult, FixCandidateHttpResult,
     FixCandidateRequest, FixedCandidateRecord, FixedCandidateView,
@@ -38,6 +36,27 @@ from packages.contracts.p2.candidates import (
 def _ref(kind, object_id, revision, authority, value):
     return EngineeringRef(kind=kind, object_id=object_id, revision=revision, authority=authority,
                           digest=build_digest(value), digest_algorithm="sha256")
+
+
+def archive_reference(uow, project_id, source_id, reference, metadata, source_record_id, authorization):
+    """Idempotently register a reference fact under the caller's UoW."""
+    key = reference_key(project_id, reference)
+    existing = uow.connection.scalar(select(task_reference_records.c.reference_key).where(
+        task_reference_records.c.reference_key == key,
+    ))
+    if existing is not None:
+        old = read_registered_reference(uow.connection, project_id, reference)
+        if old.source_id != source_id or old.source_record_id != source_record_id or old.metadata != metadata:
+            raise TaskBoundaryError("reference_identity_conflict")
+        return
+    reg_suffix = hashlib.sha256(rfc8785.dumps([project_id, key])).hexdigest()
+    record = RegisteredReference(
+        project_id=project_id, registration_id="reference-input-" + reg_suffix,
+        source_id=source_id, source_record_id=source_record_id, reference=reference, metadata=metadata,
+        observed_at_utc=datetime.now(UTC),
+    )
+    register_reference(uow.connection, record, source_bytes=rfc8785.dumps(metadata.model_dump(mode="json")),
+                       authorization=authorization.envelope)
 
 
 def _operation_access(uow, actor, task, operation_id):
@@ -72,22 +91,10 @@ def _fix(context, request):
     if (view.state != "succeeded" or not view.content.applicable or not view.execution.applicable):
         raise TaskBoundaryError("candidate_build_evidence_unavailable")
     snapshot = build.fixed_inputs.candidate
-    if snapshot.candidate_id.startswith("integration-candidate-"):
-        source, entry = verify_integration_snapshot(uow.connection, task, snapshot)
-        if entry.source_input_set_ref != build.fixed_inputs.source_input_set_ref:
-            raise TaskBoundaryError("candidate_source_evidence_unavailable")
-        source_authority = "integration"
-    else:
-        intent, _ = read_workspace_operation(uow.connection, snapshot.freeze_operation_id)
-        _operation_access(uow, context.actor, task, snapshot.freeze_operation_id)
-        source = read_workspace_registration(uow.connection, intent)
-        if (source is None or not source.applicable or type(source.receipt) is not CandidateFreezeReceipt
-                or source.receipt.snapshot != snapshot
-                or intent.result.input_set_ref != build.fixed_inputs.source_input_set_ref
-                or intent.request.expected_control_revision != task["control_revision"]
-                or intent.request.expected_input_validity_revision != task["input_validity_revision"]):
-            raise TaskBoundaryError("candidate_source_evidence_unavailable")
-        source_authority = "workspaces"
+    source, entry = verify_integration_snapshot(uow.connection, task, snapshot)
+    if entry.source_input_set_ref != build.fixed_inputs.source_input_set_ref:
+        raise TaskBoundaryError("candidate_source_evidence_unavailable")
+    source_authority = "integration"
     environment = read_registered_reference(uow.connection, task["project_id"], request.environment_ref)
     if not isinstance(environment.metadata, EnvironmentMetadata):
         raise TaskBoundaryError("candidate_registered_environment_required")

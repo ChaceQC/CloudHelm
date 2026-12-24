@@ -14,7 +14,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
   const retained = baseline.database_revision === null ? "原镜像和配置" : "原镜像、配置和数据库版本";
   if (status === "closed_retained") {
     return <Callout tone="neutral" title="已确认归档清理">
-      本次部署未成功，已解除原操作对环境的占用。{!firstInstall && `${retained}均已保留。`}保留的磁盘空间仍计入配额。
+      已解除该环境占用{!firstInstall && `，已保留${retained}`}。
     </Callout>;
   }
   if (status !== "closeout_pending") {
@@ -28,7 +28,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
     const archiveOnly = plan.value.step_inputs.artifact_prepare?.delivery_mode === "archive"
       && (stoppedBeforeMigration || interrupted);
     if (status === "execution_registered" && !archiveOnly) return null;
-    let guidance = "结果不明时请保留现场，等待节点核对并补报。不要更换操作 ID 重试或强行释放资源。";
+    let guidance = "结果尚未确认，请等待节点补报，暂勿重试。";
     if (archiveOnly) {
       guidance = firstInstall
         ? "请节点维护人员核对专用进程、挂载、Docker 引擎和残留文件。确认没有运行中的进程、容器和业务卷后，再由部署审批人确认清理。"
@@ -47,7 +47,7 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
   const upgrade = receipt.scope === "upgrade_before_runtime";
   const confirmed = confirmedDigest === digest;
   const unavailable = hub.whyCannot("deployment.approve");
-  const disabledReason = unavailable ?? (!confirmed ? "请先核对回执" : undefined);
+  const disabledReason = unavailable ?? (!confirmed ? "请先核对节点上报结果" : undefined);
 
   const close = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -63,11 +63,10 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
   return (
     <section className="ch-section">
       <h3 className="ch-section-title">确认{upgrade ? "升级" : "首次安装"}的归档清理</h3>
-      <Callout tone="warn" title="Hub 已收到节点回执">
+      <Callout tone="warn" title="节点已上报核对结果">
         {upgrade
-          ? `节点已确认原服务仍在运行，${retained}与升级前一致。确认后保留原版本和运行资源。`
-          : "节点已确认专用进程停止，容器和业务卷为空。"}
-        原操作已永久作废。确认后解除环境占用并保留磁盘配额，本次部署仍未成功。
+          ? `原服务仍在运行，${retained}未变化。确认后将解除环境占用。`
+          : "确认后将解除环境占用，现有镜像与磁盘文件会保留。"}
       </Callout>
       <KeyValueGrid items={[
         { label: "原操作 ID", value: <IdChip value={receipt.operation_id} /> },
@@ -82,13 +81,13 @@ export function PlanCloseout({ hub, deployment }: { hub: Hub; deployment: Deploy
         { label: "已关闭许可", value: `${receipt.closed_grant_ids.length} 份` },
         { label: "节点核对时间", value: <TimeText value={receipt.observed_at} /> },
       ]} />
-      <div className="ch-digest-bar">回执摘要 <span className="ch-digest-code">{digest}</span></div>
-      <JsonDrawer value={receipt} title="查看节点清理回执 JSON" />
+      <div className="ch-digest-bar">上报摘要 <span className="ch-digest-code">{digest}</span></div>
+      <JsonDrawer value={receipt} title="查看节点清理结果 JSON" />
       <form className="ch-section-head" onSubmit={close}>
         <label className="ch-check">
           <input type="checkbox" disabled={!!unavailable} checked={confirmed}
             onChange={event => setConfirmedDigest(event.target.checked ? digest : "")} />
-          <span>我已核对原操作、节点回执、{upgrade && "原服务版本和配置、"}保留的磁盘配额。</span>
+          <span>我已核对原操作、节点上报结果、{upgrade && "原服务版本和配置、"}保留的磁盘配额。</span>
         </label>
         <ActionButton type="submit" variant="danger" disabled={!!disabledReason} disabledReason={disabledReason}>
           确认清理并解除占用

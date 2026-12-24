@@ -22,7 +22,6 @@ from modules.collaboration.application import TaskApplication
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_registered_reference
-from modules.collaboration.reference_inputs import ReferenceTaskApplication
 from modules.collaboration.tables import task_inputs, tasks, work_items
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -37,7 +36,7 @@ from packages.contracts.p1.identity_requests import DisableUserRequest
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from packages.contracts.p2.task_agent import StartTaskAgentRequest
 from scripts.p1.check_deployment_requirements import _import
-from scripts.p4_sessions_fixture import ROOT, guard, isolated_hub, services
+from scripts.p4_sessions_fixture import guard, isolated_hub, services
 from scripts.p4_sessions_workspace import engineering
 from scripts.p6_autopilot_dev_check import _sse_tool_call
 from scripts.static_site.prepare import prepare
@@ -52,7 +51,6 @@ def exercise(hub, worker, maintenance):
     auth = import_module("services.hub-api.auth")
     installation = SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid")
     app.state.runtime = SimpleNamespace(pools=hub.api, agents=hub.agents, tasks=hub.tasks,
-        reference_tasks=ReferenceTaskApplication(hub.api.normal, ROOT, dbos_client=hub.client),
         preview_environments=SimpleNamespace(installation=installation))
     app.dependency_overrides[auth.normal_actor] = app.dependency_overrides[auth.control_actor] = lambda: hub.actor
     config = UpsertModelConfigRequest(config_id="analysis", display_name="部署分析离线验证", auth_mode="none",
@@ -134,7 +132,7 @@ def exercise(hub, worker, maintenance):
             assert list(db.scalars(select(workflow_bindings.c.workflow_name))) == ["agent_runtime.advance.v1"]
         adoption = {"expected_source_ref": source, "decision": "create_work_item", "selected_paths": ["site/Dockerfile"],
             "development": {"title": "补齐构建文件", "goal": "为观星手册补齐构建文件", "budget": body["budget"],
-                "acceptance": "handbook-v2", "resource_policy": "project-development", "human_test": "disabled"}}
+                "resource_policy": "project-development", "human_test": "disabled"}}
         url = detail + "/adoptions"
         post(url, dict(adoption, expected_source_ref=dict(source, revision="0" * 40)), "old", 409)
         post(url, dict(adoption, selected_paths=["site/other"]), "other", 422)
@@ -148,7 +146,7 @@ def exercise(hub, worker, maintenance):
             task = read_task(db, saved["task_id"])
             declaration = read_declaration(db, task)
             policy = read_registered_reference(db, "handbook", declaration.resource_scope_ref).metadata
-            assert policy.writable_paths == ("site/Dockerfile",)
+            assert policy.task_mode == "develop" and policy.writable_globs == ("site/Dockerfile",)
             key = db.scalar(select(task_inputs.c.input_set_key).where(task_inputs.c.task_id == saved["task_id"]))
             refs = read_registered_reference(db, "handbook", key).metadata.input_set.references
             assert len(refs) == 6 and all("reference-" not in ref.object_id for ref in refs)
@@ -195,14 +193,13 @@ def exercise(hub, worker, maintenance):
             latest = register_task_commit(uow.connection, "handbook", git.source_id, first,
                                           datetime.now(UTC), auth.envelope)
             revision = uow.connection.scalar(select(projects.c.revision).where(projects.c.project_id == "handbook"))
-        development = dict(adoption["development"], acceptance="handbook-v1", expected_project_revision=revision,
-            source_ref=latest.model_dump(mode="json"), writable_paths=["site/Dockerfile"])
+        development = dict(adoption["development"], expected_project_revision=revision,
+            source_ref=latest.model_dump(mode="json"), writable_globs=["site/Dockerfile"])
         project_tasks = "/api/projects/handbook/project-tasks"
-        wrong = post("/api/projects/handbook/reference-tasks", {
-            "expected_project_revision": revision, "title": "观星手册", "goal": "防止使用便签输入",
-        }, "wrong-project", 422)
-        assert wrong["code"] == "project_task_inputs_required"
-        post(project_tasks, dict(development, writable_paths=["acceptance/test.py"]), "protected", 422)
+        post("/api/projects/handbook/reference-tasks", {
+            "expected_project_revision": revision, "title": "观星手册", "goal": "旧入口已删除",
+        }, "removed-reference-route", 404)
+        post(project_tasks, dict(development, writable_globs=[".env"]), "protected", 422)
         created = post(project_tasks, development, "project-task", 201)
         assert post(project_tasks, development, "project-task", 201) == created
         new_task = hub.tasks.query(hub.actor, created["task"]["task_id"])

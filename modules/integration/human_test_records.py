@@ -1,4 +1,4 @@
-"""Locked persistence and current-input checks for human-test sessions."""
+"""人工测试会话的加锁读写与当前候选/构建有效性检查。"""
 
 from datetime import UTC
 
@@ -6,10 +6,14 @@ from sqlalchemy import func, insert, select, update
 
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import MAX_REVISION
-from modules.collaboration.records import reference_key
+from modules.collaboration.records import read_registered_reference, reference_key
 from modules.integration.candidates import _current_input
 from modules.integration.human_test_tables import human_test_sessions
+from modules.integration.merge_validity import (
+    build_completion_projection, require_merged_build, task_acceptance_mode, verified_final_build,
+)
 from modules.integration.validity import selected_verification
 from modules.sync.events import append_event
 from packages.contracts.p2.human_tests import HUMAN_TEST_SCHEMA, HumanTestSession
@@ -58,18 +62,43 @@ def record_session(connection, session, event_type, command_id=None):
 
 
 def current_verification(connection, task, session):
-    view = selected_verification(connection, task)
-    if (view is None or not view.usable or view.report.report_id != session.verification_report_id
-            or view.report.candidate_id != session.candidate_id
-            or view.report.evidence.input_set_ref != session.final_input_set_ref
-            or view.report.evidence.subject_ref != session.candidate_ref
+    if session.verification_report_id is not None:
+        view = selected_verification(connection, task)
+        if (view is None or not view.usable or view.report.report_id != session.verification_report_id
+                or view.evidence_ref != session.verification_report_ref
+                or view.report.candidate_id != session.candidate_id
+                or view.report.evidence.input_set_ref != session.final_input_set_ref
+                or view.report.evidence.subject_ref != session.candidate_ref
+                or task["input_status"] != "valid" or task["cancel_requested_at"] is not None
+                or task["input_validity_revision"] != session.input_validity_revision
+                or _current_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
+            raise TaskBoundaryError("human_test_candidate_not_current")
+        if task["state"] != "completed" and task["control_revision"] != session.control_revision:
+            raise TaskBoundaryError("human_test_candidate_not_current")
+        return view
+
+    if (session.build_operation_id is None or session.build_evidence_ref is None
+            or task_acceptance_mode(connection, task) != "none"):
+        raise TaskBoundaryError("human_test_candidate_not_current")
+    try:
+        entry = require_merged_build(connection, task, session.build_operation_id)
+        bview = verified_final_build(connection, task, entry, session.build_operation_id)
+    except TaskBoundaryError:
+        raise TaskBoundaryError("human_test_candidate_not_current") from None
+    declaration = read_declaration(connection, task)
+    acceptance = read_registered_reference(connection, task["project_id"], declaration.acceptance_assets_ref)
+    proj = build_completion_projection(bview, entry, acceptance)
+    if (proj.evidence_ref != session.build_evidence_ref
+            or bview.record.fixed_inputs.candidate.candidate_id != session.candidate_id
+            or proj.input_set_ref != session.final_input_set_ref
+            or proj.candidate_ref != session.candidate_ref
             or task["input_status"] != "valid" or task["cancel_requested_at"] is not None
             or task["input_validity_revision"] != session.input_validity_revision
             or _current_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
         raise TaskBoundaryError("human_test_candidate_not_current")
     if task["state"] != "completed" and task["control_revision"] != session.control_revision:
         raise TaskBoundaryError("human_test_candidate_not_current")
-    return view
+    return proj
 
 
 def require_no_active_run(connection, task_id):

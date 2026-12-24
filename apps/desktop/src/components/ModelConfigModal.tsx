@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { codeOf } from "../api";
+import { apiProtocolLabel } from "../lib/modelOptions";
 import type {
   ApiProtocol, CustomModelSpec, ModelConfigTestResult, ModelConfigView, ModelSecretReceipt, ReasoningEffort,
 } from "../types";
@@ -12,6 +13,50 @@ import { ActionButton, Callout, ErrorNotice } from "./Primitives";
 import { ReasoningEffortSelect, ServiceTierSelect } from "./ServiceTierField";
 
 const QUICK_TEMPLATES: { label: string; spec: CustomModelSpec }[] = [
+  {
+    label: "+ Claude Sonnet 4.6 (USD)",
+    spec: {
+      model_id: "claude-sonnet-4-6",
+      display_name: "Claude Sonnet 4.6",
+      context_window_tokens: 200000,
+      max_output_tokens: 64000,
+      response_model_match: "prefix",
+      default_reasoning_effort: null,
+      default_service_tier: null,
+      pricing: {
+        basis: "custom",
+        currency: "USD",
+        token_unit: 1000000,
+        short: { input_rate: "3.0", output_rate: "15.0", cached_input_rate: "0.3", cache_write_rate: "3.75" },
+        long_context_threshold_tokens: null,
+        long: null,
+        missing_cache_policy: "flat_input_rate",
+        service_tier_multipliers: {},
+      },
+    },
+  },
+  {
+    label: "+ Claude Opus 4.6 (USD)",
+    spec: {
+      model_id: "claude-opus-4-6",
+      display_name: "Claude Opus 4.6",
+      context_window_tokens: 200000,
+      max_output_tokens: 64000,
+      response_model_match: "prefix",
+      default_reasoning_effort: null,
+      default_service_tier: null,
+      pricing: {
+        basis: "custom",
+        currency: "USD",
+        token_unit: 1000000,
+        short: { input_rate: "5.0", output_rate: "25.0", cached_input_rate: "0.5", cache_write_rate: "6.25" },
+        long_context_threshold_tokens: null,
+        long: null,
+        missing_cache_policy: "flat_input_rate",
+        service_tier_multipliers: {},
+      },
+    },
+  },
   {
     label: "+ DeepSeek Chat (CNY)",
     spec: {
@@ -177,7 +222,9 @@ export function ModelConfigModal({
     const effTier = (override?.serviceTier ?? serviceTier).trim().toLowerCase() || null;
     const effEffort = (override?.reasoningEffort ?? reasoningEffort) || null;
     return {
-      send_openai_store: sendStore === "omit" ? null : sendStore === "true",
+      send_openai_store: apiProtocol === "openai_responses"
+        ? (sendStore === "omit" ? null : sendStore === "true")
+        : null,
       service_tier: effTier,
       reasoning_effort: effEffort,
       temperature: parsedTemp !== null && Number.isFinite(parsedTemp) ? parsedTemp : null,
@@ -199,7 +246,7 @@ export function ModelConfigModal({
         discovered_model_count: null,
         resolved_model: null,
         observed_service_tier: null,
-        message: "请在上方临时粘贴当前 API Key 后再点击测试连通性；已存加密密钥仅由 Worker 解密，Hub API 探针不读取已存密文，输入的 Key 不会落盘。",
+        message: "请先在上方临时填入当前 API Key 再测试连通性。",
       });
       return;
     }
@@ -417,10 +464,21 @@ export function ModelConfigModal({
               <select
                 className="ch-select"
                 value={apiProtocol}
-                onChange={e => setApiProtocol(e.target.value as ApiProtocol)}
+                onChange={e => {
+                  const next = e.target.value as ApiProtocol;
+                  setApiProtocol(next);
+                  if (!isEdit) {
+                    if ((next as string) === "anthropic_messages" && baseUrl.trim() === "https://api.openai.com/v1") {
+                      setBaseUrl("https://api.anthropic.com");
+                    } else if ((next as string) !== "anthropic_messages" && baseUrl.trim() === "https://api.anthropic.com") {
+                      setBaseUrl("https://api.openai.com/v1");
+                    }
+                  }
+                }}
               >
                 <option value="openai_chat_completions">OpenAI Chat Completions 兼容（/chat/completions，推荐）</option>
                 <option value="openai_responses">OpenAI Responses API（/responses）</option>
+                <option value="anthropic_messages">Anthropic Messages API (/v1/messages)</option>
               </select>
             </label>
             <label className="ch-field">
@@ -444,7 +502,7 @@ export function ModelConfigModal({
               onChange={e => setBaseUrl(e.target.value)}
               required
               maxLength={512}
-              placeholder="例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
+              placeholder="例如 https://api.deepseek.com/v1、https://api.anthropic.com 或 http://127.0.0.1:11434/v1"
             />
             <span className="ch-field-hint">支持 https:// 公网或自定义中转端点，也支持 http:// 本机/局域网模型服务；禁止内嵌用户名密码与查询参数。</span>
           </label>
@@ -452,7 +510,7 @@ export function ModelConfigModal({
           {authMode === "secret_store" && (
             <label className="ch-field">
               <span className="ch-field-label">
-                <span>API Key（经独立加密通道提交，不落本机 SQLite 且永不回显）</span>
+                <span>API Key（加密保存，不回显）</span>
               </span>
               <input
                 className="ch-input ch-input-mono"
@@ -474,7 +532,7 @@ export function ModelConfigModal({
               />
               {stagedSecret && stagedSecret.configId === configId.trim() && (
                 <span className="ch-field-hint">
-                  新密钥已加密暂存（{stagedSecret.keyHint}）；修正表单后直接重试保存将复用该版本，不产生多余密钥。
+                  新密钥已暂存（{stagedSecret.keyHint}），修正表单后可直接重试保存。
                 </span>
               )}
               {!secretStoreReady && (
@@ -540,17 +598,17 @@ export function ModelConfigModal({
           </div>
 
           <details className="ch-disclosure">
-            <summary><span>高级兼容选项（可选：推理强度 / temperature / service_tier / store / 自定义请求头）</span></summary>
+            <summary><span>高级兼容选项（可选：推理强度 / 采样温度 / 服务档位 / 响应存储 / 自定义请求头）</span></summary>
             <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div className="ch-form-row">
                 <ReasoningEffortSelect
-                  label="配置级默认推理强度 `reasoning_effort`（可选）"
+                  label="配置级默认推理强度（可选）"
                   value={reasoningEffort}
                   onChange={setReasoningEffort}
                   emptyLabel="不发送（使用模型默认）"
                 />
                 <label className="ch-field">
-                  <span className="ch-field-label">采样温度 `temperature`（0.0～2.0，可选）</span>
+                  <span className="ch-field-label">采样温度（0.0～2.0，可选）</span>
                   <input
                     className="ch-input ch-input-mono"
                     type="number"
@@ -565,15 +623,25 @@ export function ModelConfigModal({
               </div>
               <div className="ch-form-row">
                 <label className="ch-field">
-                  <span className="ch-field-label">Responses 协议 `store` 参数</span>
-                  <select className="ch-select" value={sendStore} onChange={e => setSendStore(e.target.value as "omit" | "false" | "true")}>
+                  <span className="ch-field-label">Responses 协议响应存储设置</span>
+                  <select
+                    className="ch-select"
+                    value={sendStore}
+                    disabled={apiProtocol !== "openai_responses"}
+                    onChange={e => setSendStore(e.target.value as "omit" | "false" | "true")}
+                  >
                     <option value="omit">不发送（最大兼容，推荐）</option>
                     <option value="false">发送 false</option>
                     <option value="true">发送 true</option>
                   </select>
+                  {apiProtocol !== "openai_responses" && (
+                    <span className="ch-field-hint">
+                      仅 OpenAI Responses API 支持 store 参数；当前为 {apiProtocolLabel(apiProtocol)}，保存时不会发送此项。
+                    </span>
+                  )}
                 </label>
                 <ServiceTierSelect
-                  label="配置级默认服务档位 `service_tier`（可选）"
+                  label="配置级默认服务档位（可选）"
                   value={serviceTier}
                   onChange={setServiceTier}
                   apiProtocol={apiProtocol}
@@ -601,7 +669,7 @@ export function ModelConfigModal({
                   checked={verifyInference}
                   onChange={e => setVerifyInference(e.target.checked)}
                 />
-                <span>同时发送最小流式推理探测（验证 SSE 流式协议、默认模型及推理强度/服务档位，否则仅 GET /models）</span>
+                <span>同时测试流式推理响应（否则仅检查模型列表）</span>
               </label>
               <ActionButton
                 type="button"
@@ -609,7 +677,7 @@ export function ModelConfigModal({
                 disabled={testing || submitting || !baseUrl.trim() || (authMode === "secret_store" && !apiKey.trim())}
                 disabledReason={
                   authMode === "secret_store" && !apiKey.trim()
-                    ? "请先在上方临时填入当前 API Key（已存密文仅由 Worker 解密，探针不读取已存密钥）"
+                    ? "测试连通性需在上方临时填入 API Key"
                     : undefined
                 }
                 onClick={() => void handleTestConnectivity()}

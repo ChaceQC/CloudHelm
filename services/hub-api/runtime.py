@@ -33,7 +33,6 @@ from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 if TYPE_CHECKING:
     from dbos import DBOSClient
     from modules.collaboration.application import TaskApplication
-    from modules.collaboration.reference_inputs import ReferenceTaskApplication
     from modules.delivery.commands import BuildApplication
     from modules.projects.source_commands import SourceImportApplication
     from modules.workspaces.application import WorkspaceApplication
@@ -62,7 +61,6 @@ class ApiRuntime:
     projects: ProjectApplication
     tasks: "TaskApplication"
     sources: "SourceImportApplication"
-    reference_tasks: "ReferenceTaskApplication"
     workspaces: "WorkspaceApplication"
     builds: "BuildApplication"
     development: "WorkspaceDevelopmentApplication"
@@ -104,7 +102,6 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
     try:
         from dbos import DBOSClient, DBOSPortableJSONSerializer
         from modules.collaboration.application import TaskApplication
-        from modules.collaboration.reference_inputs import ReferenceTaskApplication
         from modules.delivery.commands import BuildApplication
         from modules.projects.source_commands import SourceImportApplication
         from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
@@ -145,9 +142,6 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             tasks=TaskApplication(pools.normal, pools.control, client),
             sources=SourceImportApplication(pools.normal, pools.control,
                                             enqueue_operation=engineering_enqueuer(client, "project")),
-            reference_tasks=ReferenceTaskApplication(
-                pools.normal, Path(__file__).resolve().parents[2], dbos_client=client,
-            ),
             workspaces=WorkspaceApplication(pools.normal, pools.control,
                 runtime_scope_for=workspace_runtime_scope_id,
                 enqueue_operation=engineering_enqueuer(client, "workspace")),

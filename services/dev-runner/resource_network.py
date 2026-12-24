@@ -24,9 +24,13 @@ def authorize(boundary, request, network_id, *, preview_proxy_cgroup=None):
             or (network.get("Options") or {}).get("com.docker.network.bridge.name", interface) != interface):
         raise ValueError("resource_network_binding_mismatch")
     if request.hard_limits.preview_slots == 1:
-        from .preview_network import authorize as authorize_preview
+        from .preview_network import authorize as authorize_preview, decode_topology
 
-        authorize_preview(network, binding, preview_proxy_cgroup)
+        roles, entry_targets, internal_edges = decode_topology(network)
+        authorize_preview(
+            network, binding, preview_proxy_cgroup,
+            roles=roles, entry_targets=entry_targets, internal_edges=internal_edges,
+        )
         return
     index = int((Path("/sys/class/net") / interface / "ifindex").read_text(encoding="utf-8"))
     comment = f"cloudhelm:{binding}:{network_id}:{index}"

@@ -1,7 +1,7 @@
 """Project identity, ownership and default automation settings; role grants belong to identity."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Table, func, text,
+    BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Table, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -21,6 +21,8 @@ projects = Table(
     Column("max_auto_rework_attempts", Integer, nullable=False, server_default="3"),
     Column("incident_investigation_budget_amount", String(25), nullable=False, server_default="2"),
     Column("default_deployment_binding_ids", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("web_access_enabled", Boolean, nullable=False, server_default=text("false")),
+    Column("web_allowed_domains", JSONB(none_as_null=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("length(name) BETWEEN 1 AND 160", name="project_name_length"),
     CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="project_revision_positive"),
@@ -40,5 +42,11 @@ projects = Table(
         "jsonb_typeof(default_deployment_binding_ids) = 'array' "
         "AND octet_length(default_deployment_binding_ids::text) <= 8192",
         name="project_default_deployment_binding_ids",
+    ),
+    CheckConstraint(
+        "web_allowed_domains IS NULL OR ("
+        "jsonb_typeof(web_allowed_domains) = 'array' "
+        "AND octet_length(web_allowed_domains::text) <= 8192)",
+        name="project_web_allowed_domains",
     ),
 )

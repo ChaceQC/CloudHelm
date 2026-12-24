@@ -1,72 +1,18 @@
-"""Read-only, non-persisted streaming connectivity probe for OpenAI-compatible model endpoints."""
+"""Read-only, non-persisted streaming connectivity probe for OpenAI-compatible and Anthropic model endpoints."""
 
 from __future__ import annotations
 
-import ipaddress
 import json
-import socket
 import time
-from urllib.parse import urlsplit
 
 import httpx
 
-from packages.contracts.p2.model_configs import (
-    ModelConfigTestResult,
-    TestModelConfigRequest,
-    is_forbidden_endpoint_ip,
-    is_private_or_loopback_ip,
-)
+from modules.tool_gateway.url_safety import UrlSafetyError, validate_outbound_url
+from packages.contracts.p2.model_configs import ModelConfigTestResult, TestModelConfigRequest
+from .anthropic_model import DEFAULT_ANTHROPIC_VERSION, anthropic_messages_url, anthropic_v1_base_url
 from .sse_parser import MAX_SSE_EVENT_BYTES, SSEUsageAccumulator, is_sse_content_type, safe_identifier
 
 MAX_MODELS_RESPONSE_BYTES = 1024 * 1024
-
-
-def _check_probe_target(
-    base_url: str,
-    *,
-    allow_private_endpoints: bool,
-    resolve_dns: bool,
-) -> tuple[str, str] | None:
-    """Validate target host against metadata/link-local and (when disallowed) private/loopback SSRF."""
-    parts = urlsplit(base_url)
-    host = (parts.hostname or "").strip().rstrip(".")
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    if not host:
-        return "model_probe_target_forbidden", "目标模型端点主机名为空，已拒绝探测。"
-    lowered = host.casefold()
-    if lowered in {"metadata.google.internal", "metadata.goog"}:
-        return "model_probe_target_forbidden", "目标地址属于受禁止的云元数据域名，已拒绝探测。"
-    if not allow_private_endpoints and (lowered == "localhost" or lowered.endswith(".localhost")):
-        return (
-            "model_probe_target_forbidden",
-            "项目级探测默认禁止访问本机或内网地址；如需允许请在服务端启用 CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1。",
-        )
-
-    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-    try:
-        addresses.append(ipaddress.ip_address(host))
-    except ValueError:
-        if resolve_dns:
-            try:
-                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            except OSError:
-                return None
-            for info in infos:
-                addr_str = info[4][0]
-                try:
-                    addresses.append(ipaddress.ip_address(addr_str.split("%", 1)[0]))
-                except ValueError:
-                    continue
-
-    for ip in addresses:
-        if is_forbidden_endpoint_ip(ip):
-            return "model_probe_target_forbidden", "目标地址解析到受禁止的云元数据、链路本地或保留网段，已拒绝探测。"
-        if not allow_private_endpoints and is_private_or_loopback_ip(ip):
-            return (
-                "model_probe_target_forbidden",
-                "项目级探测默认禁止访问本机或内网地址；如需允许请在服务端启用 CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1。",
-            )
-    return None
 
 
 def probe_model_endpoint(
@@ -76,16 +22,20 @@ def probe_model_endpoint(
     allow_private_endpoints: bool = True,
 ) -> ModelConfigTestResult:
     """Test endpoint reachability, authentication and optional streaming inference without logging secrets."""
-    target_err = _check_probe_target(
-        request.base_url,
-        allow_private_endpoints=allow_private_endpoints,
-        resolve_dns=transport is None,
-    )
-    if target_err is not None:
-        code, message = target_err
+    try:
+        validate_outbound_url(
+            request.base_url,
+            allow_private=allow_private_endpoints,
+            resolve_dns=transport is None,
+            fail_on_dns_error=False,
+        )
+    except UrlSafetyError as exc:
+        message = exc.message
+        if exc.code == "url_private_network_forbidden":
+            message = "项目级探测默认禁止访问本机或内网地址；如需允许请在服务端启用 CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1。"
         return ModelConfigTestResult(
             ok=False,
-            code=code,
+            code="model_probe_target_forbidden",
             latency_ms=0,
             api_protocol=request.api_protocol,
             message=message,
@@ -94,6 +44,9 @@ def probe_model_endpoint(
     headers: dict[str, str] = {"Accept": "application/json"}
     if request.request_options.extra_headers:
         headers.update(request.request_options.extra_headers)
+    is_anthropic = request.api_protocol == "anthropic_messages"
+    if is_anthropic and not any(k.lower() == "anthropic-version" for k in headers):
+        headers["anthropic-version"] = DEFAULT_ANTHROPIC_VERSION
     if request.auth_mode == "secret_store":
         if not request.api_key:
             return ModelConfigTestResult(
@@ -103,7 +56,10 @@ def probe_model_endpoint(
                 api_protocol=request.api_protocol,
                 message="需要填写当前 API Key 才能执行在线连通性探测（密钥不会写入命令日志）。",
             )
-        headers["Authorization"] = f"Bearer {request.api_key}"
+        if is_anthropic:
+            headers["x-api-key"] = request.api_key
+        else:
+            headers["Authorization"] = f"Bearer {request.api_key}"
 
     started = time.perf_counter()
     try:
@@ -143,7 +99,12 @@ def _probe_models_list(
     headers: dict[str, str],
     started: float,
 ) -> ModelConfigTestResult:
-    url = request.base_url.rstrip("/") + "/models"
+    base = (
+        anthropic_v1_base_url(request.base_url)
+        if request.api_protocol == "anthropic_messages"
+        else request.base_url.rstrip("/")
+    )
+    url = base + "/models"
     with client.stream("GET", url, headers=headers) as resp:
         status_code = resp.status_code
         if status_code in (401, 403):
@@ -223,9 +184,19 @@ def _probe_inference(
 ) -> ModelConfigTestResult:
     base = request.base_url.rstrip("/")
     opts = request.request_options
-    if request.api_protocol == "openai_responses":
-        url = base + "/responses"
+    if request.api_protocol == "anthropic_messages":
+        url = anthropic_messages_url(request.base_url)
         body: dict[str, object] = {
+            "model": request.model_name,
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+            "stream": True,
+        }
+        if opts.temperature is not None:
+            body["temperature"] = opts.temperature
+    elif request.api_protocol == "openai_responses":
+        url = base + "/responses"
+        body = {
             "model": request.model_name,
             "input": "ping",
             "max_output_tokens": 16,

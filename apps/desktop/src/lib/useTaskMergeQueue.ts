@@ -1,16 +1,24 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
 import { workItemName } from "./format";
-import type { CandidateSnapshot, MergeQueueEntry, Task } from "../types";
+import type { MergeQueueEntry, Task, TaskMergeQueueView } from "../types";
 import type { Hub } from "../useHub";
 
-interface TaskMergeQueueView {
-  entries: MergeQueueEntry[];
-  candidates: CandidateSnapshot[];
-  selected_report_id: string | null;
-}
-
 export const mergeItemName = (key?: string) => key ? `${workItemName(key)}工作项` : "工作项";
+
+export function isSelectedMergeEntry(entry: MergeQueueEntry, view: TaskMergeQueueView | null): boolean {
+  if (!view || entry.state !== "merged") return false;
+  if (entry.verification_report_id && view.selected_report_id) {
+    return entry.verification_report_id === view.selected_report_id;
+  }
+  if (!entry.verification_report_id && entry.build_operation_id) {
+    if (view.selected_build_operation_id) {
+      return entry.build_operation_id === view.selected_build_operation_id;
+    }
+    return entry.acceptance_mode === "none";
+  }
+  return false;
+}
 
 export function useTaskMergeQueue(hub: Hub, task?: Task) {
   const [view, setView] = useState<TaskMergeQueueView | null>(null);
@@ -33,8 +41,11 @@ export function useTaskMergeQueue(hub: Hub, task?: Task) {
 
   const available = view?.candidates.filter(candidate => !view.entries.some(entry =>
     entry.candidate.candidate_id === candidate.candidate_id && entry.state !== "withdrawn")) ?? [];
-  const merged = view?.entries.filter(entry => entry.state === "merged" && entry.verification_report_id
-    && view.candidates.some(candidate => candidate.candidate_id === entry.candidate.candidate_id)) ?? [];
+  const merged = view?.entries.filter(entry =>
+    entry.state === "merged"
+    && Boolean(entry.verification_report_id || entry.build_operation_id)
+    && view.candidates.some(candidate => candidate.candidate_id === entry.candidate.candidate_id),
+  ) ?? [];
   const submitted = task?.work_items.filter(item => item.state === "submitted" && item.required
     && !item.assignment?.transferred_to) ?? [];
   const composition = task?.latest_composition;

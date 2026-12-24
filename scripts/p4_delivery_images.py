@@ -11,7 +11,7 @@ from packages.contracts.p1.development_environment import POSTGRES_MANIFEST
 from packages.contracts.p1.migration_chain import read_notes_title_revision
 from packages.contracts.p1.workspace_git import content_digest
 
-images = import_module("services.dev-runner.artifact_environment_images")
+images = import_module("services.dev-runner.oci_image_io")
 SOURCES = {
     "backend": ("cloudhelm-reference-backend:p0.2-r1", "sha256:dc924d57fc9c8221372326e377b59cdb78f9c606689a0cddda6dab726fbe8294"),
     "frontend": ("cloudhelm-reference-frontend:p0.2-r1", "sha256:251cbc7dffc8d8f0c842227fecde2637544208c38215e98c28f525ec68e7cafb"),

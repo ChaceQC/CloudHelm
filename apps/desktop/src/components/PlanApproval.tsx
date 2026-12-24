@@ -123,13 +123,13 @@ export function PlanApproval({ hub, deployment }: { hub: Hub; deployment: Deploy
   return (
     <section className="ch-section">
       <div className="ch-section-head">
-        <h3 className="ch-section-title">部署前预检（L3）</h3>
+        <h3 className="ch-section-title">部署前预检</h3>
         <ActionButton type="button" size="sm" disabled={!!checkDisabled} disabledReason={checkDisabled} onClick={check}>
           {checking ? "正在核对…" : readiness ? "重新预检" : "执行预检"}
         </ActionButton>
       </div>
       {readiness ? <ReadinessResults result={readiness} /> : (
-        <span className="ch-muted">检查 HTTPS、制品归档、资源配额、运行配置和节点回连，不会修改线上服务。</span>
+        <span className="ch-muted">检查证书、归档、配额、配置和节点连接。</span>
       )}
       {error && <ErrorNotice code={error} />}
 
@@ -159,7 +159,7 @@ export function PlanApproval({ hub, deployment }: { hub: Hub; deployment: Deploy
           ) : (
             <span className="ch-field-hint">
               {preset === "auto"
-                ? "由服务端自动取 30 分钟、计划截止时间和当前登录有效期三者中的较早值。"
+                ? "默认在 30 分钟有效期内自动计算。"
                 : `预计有效至本地时间 ${formatLocalTime(resolvedExpiresIso!)}`}
             </span>
           )}

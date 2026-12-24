@@ -55,8 +55,6 @@ def read_attempt_intent(root_fd: int) -> BuildAttemptIntent | None:
     if not exists_at(root_fd, "intent.json"):
         return None
     value = json.loads(read_regular(root_fd, "intent.json", MAX_JOURNAL_BYTES))
-    if "record" not in value:
-        raise ProbeFailure("engineering_build_journal_requires_original_installation")
     return BuildAttemptIntent.model_validate(value)
 
 

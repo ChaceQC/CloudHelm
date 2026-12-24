@@ -66,7 +66,7 @@ function WorkItemInfo({ task, agent, work, item }: RowProps) {
   let state = active?.state ?? work.state;
   if (!active && work.state === "running" && owner) state = waiting ? "waiting" : owner.state;
   if (handoff_state && handoff_state !== "agent_owned") state = handoff_state;
-  const paths = assignment?.writable_paths ?? item.capabilities.build_candidate_mutable_paths;
+  const paths = assignment?.writable_globs ?? item.capabilities.build_candidate_mutable_paths;
   const goal = integration ? assignment.deliverable : work.goal;
 
   return (

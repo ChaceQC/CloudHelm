@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from contextlib import nullcontext
+import time
 from typing import Callable
 
 from sqlalchemy import select
@@ -25,6 +26,9 @@ from packages.contracts.p1.workspace_git import WorkspaceBinding
 
 
 _QUERY_NOT_FOUND = "workspace_development_operation_not_found"
+_RETRYABLE_RESOURCE_CODES = frozenset({"shared_host_capacity_exceeded", "resource_conflict"})
+_RESOURCE_WAIT_MAX_SECONDS = 1800.0
+_RESOURCE_WAIT_INTERVAL_SECONDS = 5.0
 
 
 def _runner_modules():
@@ -110,13 +114,23 @@ class EngineeringDevelopmentRuntime:
         try:
             access = self._access(operation_id, reconciliation=True)
             request = access.intent.request
-            with self.resources.admitted() as storage:
-                journal_type = import_module("services.dev-runner.workspace_development_journal").WorkspaceDevelopmentJournal
-                operation = journal_type(storage).operation(operation_id)
-                start = request.action == "prepare" and operation is None
-                if start:
-                    self.gate(operation_id)
-                binding = self.resources.environment(access, storage, start=start)
+            binding = None
+            deadline = time.monotonic() + _RESOURCE_WAIT_MAX_SECONDS
+            while True:
+                with self.resources.admitted() as storage:
+                    journal_type = import_module("services.dev-runner.workspace_development_journal").WorkspaceDevelopmentJournal
+                    operation = journal_type(storage).operation(operation_id)
+                    start = request.action == "prepare" and operation is None
+                    if start:
+                        self.gate(operation_id)
+                    try:
+                        binding = self.resources.environment(access, storage, start=start)
+                        break
+                    except Exception as error:
+                        code = getattr(error, "code", None) or str(error)
+                        if not start or code not in _RETRYABLE_RESOURCE_CODES or time.monotonic() >= deadline:
+                            raise
+                time.sleep(_RESOURCE_WAIT_INTERVAL_SECONDS)
             controller = self._controller_for_access(access)
             controller.resource_binding = binding
             with binding.context() if binding is not None else nullcontext():
@@ -213,7 +227,7 @@ class EngineeringDevelopmentRuntime:
         except Exception:
             raise WorkspaceFileError("workspace_development_readers_unavailable") from None
 
-    def read_logs(self, environment_id, *, service="backend", max_lines=80, max_bytes=8192):
+    def read_logs(self, environment_id, *, service="", max_lines=80, max_bytes=8192):
         with UnitOfWork(self.control_engine) as uow:
             operation_id = uow.connection.scalar(select(development_operations.c.operation_id).where(
                 development_operations.c.environment_id == environment_id,
@@ -223,19 +237,6 @@ class EngineeringDevelopmentRuntime:
         try:
             return self.controller_for(operation_id).read_logs(environment_id, service=service,
                                                               max_lines=max_lines, max_bytes=max_bytes)
-        except self._runner_failure as error:
-            raise WorkspaceFileError(error.category) from None
-
-    def run_check(self, spec, query):
-        with UnitOfWork(self.control_engine) as uow:
-            operation_id = uow.connection.scalar(select(development_operations.c.operation_id).where(
-                development_operations.c.environment_id == query.environment_id,
-            ).order_by(development_operations.c.accepted_environment_revision.desc()).limit(1))
-        if operation_id is None:
-            raise WorkspaceDevelopmentError("workspace_development_operation_not_found", status_code=404)
-        runner = import_module("services.dev-runner.workspace_checks")
-        try:
-            return runner.run_workspace_check(self.controller_for(operation_id), spec, query)
         except self._runner_failure as error:
             raise WorkspaceFileError(error.category) from None
 

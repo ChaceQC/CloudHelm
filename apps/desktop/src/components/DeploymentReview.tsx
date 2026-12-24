@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { parseUnifiedDiff } from "../lib/format";
+import { useProjectPreview } from "../lib/preview";
 import type { CollaborationMode, EngineeringRef } from "../types";
 import type { Hub } from "../useHub";
 import type { AnalysisDetail, DeploymentAdoption, VerifiedDeploymentHandoff } from "./deploymentAnalysis";
@@ -94,7 +95,7 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
       <div className="ch-field">
         <strong>文件建议 · {handoff.proposed_changes.length} 项</strong>
         {canChoose && handoff.proposed_changes.length > 0 && (
-          <span className="ch-field-hint">勾选要交给开发的文件。建议尚未写入仓库。</span>
+          <span className="ch-field-hint">勾选需要交给开发修改的文件。</span>
         )}
         {handoff.proposed_changes.map(change => (
           <div key={change.path} className="ch-card-subtle ch-field">
@@ -123,7 +124,7 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
       ) : canChoose ? (
         <AdoptDeployment hub={hub} route={route} source={source} paths={paths}
           onAdopted={value => { setReceipt(value); refresh(); }} />
-      ) : <span className="ch-field-hint">{sameSource ? "分析任务尚未完成，暂不能采纳。" : "当前选择与分析来源不一致，仅供查阅。请针对所选提交重新分析。"}</span>}
+      ) : <span className="ch-field-hint">{sameSource ? "分析尚未完成，完成后可采纳。" : "当前提交与分析来源不一致，请重新分析。"}</span>}
     </>
   );
 }
@@ -136,17 +137,18 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
   onAdopted: (value: DeploymentAdoption) => void;
 }) {
   const defaults = hub.snapshot?.project.automation;
+  const projectPreview = useProjectPreview(hub, source);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState<CollaborationMode>(defaults?.default_collaboration_mode ?? "single");
-  const [policies, setPolicies] = useState<PolicySelection>({ acceptance: "", human_test: "" });
+  const [policies, setPolicies] = useState<PolicySelection>({ human_test: "", skip_allowed: false });
   const [budget, setBudget] = useState<DeploymentBudget>({ amount: "", currency: defaults?.default_budget_currency ?? "USD" });
   const [error, setError] = useState("");
   const develop = paths.length > 0;
-  const incomplete = !title.trim() || !goal.trim() || !validAmount(budget.amount) || !policies.acceptance || !policies.human_test;
+  const incomplete = !title.trim() || !goal.trim() || !validAmount(budget.amount) || !policies.human_test;
   const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query")
     ?? (develop ? hub.whyCannot("workspace.write") ?? hub.whyCannot("fact.archive")
-      ?? (incomplete ? "请补全开发需求、验收要求和预算" : undefined) : undefined);
+      ?? (incomplete ? "请补全开发需求、人工测试要求和预算" : undefined) : undefined);
 
   async function submit() {
     setError("");
@@ -155,8 +157,13 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
       decision: develop ? "create_work_item" : "record_source",
       selected_paths: paths,
       development: develop ? {
-        title: title.trim(), goal: goal.trim(), budget, ...policies,
-        resource_policy: "project-development", collaboration_mode: mode,
+        title: title.trim(),
+        goal: goal.trim(),
+        budget,
+        human_test: policies.human_test,
+        skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
+        resource_policy: "project-development",
+        collaboration_mode: mode,
       } : null,
     });
     if (result.ok && result.receipt) onAdopted(result.receipt.result as DeploymentAdoption);
@@ -175,9 +182,14 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
           <label className="ch-field">
             <span className="ch-field-label">开发目标</span>
             <textarea className="ch-textarea" rows={3} maxLength={4096} value={goal} onChange={e => setGoal(e.target.value)}
-              placeholder="说明如何修改选中的文件，以及要达到的效果。请勿填写凭据。" />
+              placeholder="说明如何修改选中的文件，以及要达到的效果" />
           </label>
-          <DevelopmentPolicies value={policies} onChange={setPolicies} />
+          <DevelopmentPolicies
+            value={policies}
+            onChange={setPolicies}
+            preview={projectPreview.preview}
+            acceptance={projectPreview.acceptance}
+          />
           <BudgetFields label="开发预算上限" value={budget} onChange={setBudget} />
           <label className="ch-field">
             <span className="ch-field-label">协作方式</span>
@@ -187,7 +199,7 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
             </select>
           </label>
         </>
-      ) : <span className="ch-field-hint">只登记来源不会启动开发。每份分析只能采纳一次。</span>}
+      ) : null}
       {error && <ErrorNotice code={error} prefix="采纳失败" />}
       <div>
         <ActionButton type="button" size="sm" variant={develop ? "primary" : "default"}

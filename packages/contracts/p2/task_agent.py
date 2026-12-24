@@ -37,7 +37,7 @@ class StartTaskAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=1_000_000)
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = Field(
         default=None,
         description="Optional human decision or follow-up guidance delivered to this Run as data only.",
@@ -107,7 +107,7 @@ class StartReviewAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
 
     @field_validator("human_message")
@@ -134,7 +134,7 @@ class StartVerificationAgentRequest(StartTaskRequest):
     model_name: SafeIdentifier | None = None
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
-    max_output_tokens: int = Field(default=8192, strict=True, ge=1, le=1_000_000)
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
     human_message: Annotated[str, Field(strict=True, min_length=1, max_length=4096)] | None = None
 
     @field_validator("human_message")

@@ -22,6 +22,9 @@ function render(schema) {
   if ("const" in schema) return JSON.stringify(schema.const);
   switch (schema.type) {
     case "object": {
+      if (!schema.properties && schema.additionalProperties && typeof schema.additionalProperties === "object") {
+        return `Record<string, ${render(schema.additionalProperties)}>`;
+      }
       if (schema.additionalProperties !== false) break;
       const required = new Set(schema.required);
       const fields = Object.entries(schema.properties).map(([name, field]) =>

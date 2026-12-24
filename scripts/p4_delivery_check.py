@@ -18,18 +18,22 @@ from uuid import uuid4
 from modules.artifacts.content_store import ArtifactStore
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import archive_runtime, delivery_digest, parameter_contract_digest
+from modules.delivery.release_recipe import compile_release_runtime, delivery_digest, parameter_contract_digest
+from modules.delivery.release_validation import VALIDATION_DATABASE_REFS
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.build_requests import BuildFileInput
 from packages.contracts.p1.compose_contracts import ComposeEnvironmentConfig
 from packages.contracts.p1.delivery_records import EnvironmentBinding, EnvironmentConfigRevision, EnvironmentState
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEAD, REFERENCE_MIGRATION_FILES
-from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
 from scripts.p4_delivery_images import TITLE_REVISION, prepare
+
+_BUILTIN_NOTES_COMPOSE = import_module("services.dev-runner.engineering_definition")._BUILTIN_NOTES_COMPOSE
 
 local = import_module("services.remote-agent.release_validation")
 observations = import_module("services.remote-agent.observations")
 loopback = import_module("services.remote-agent.loopback")
+_LOOPBACK = ("127.0.0.1", 58080)
 LIMITS = ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=4 * 1024**3, pids=128)
 
 
@@ -54,8 +58,8 @@ class LocalResources:
 
 
 def recipe(binding, artifacts, state, *, recovery_of=None):
-    runtime = archive_runtime(artifacts)
-    configuration = ComposeEnvironmentConfig(config_revision_id="local-notes", secret_refs=REFERENCE_DATABASE_REFS,
+    runtime = compile_release_runtime(_BUILTIN_NOTES_COMPOSE, artifacts, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery)
+    configuration = ComposeEnvironmentConfig(config_revision_id="local-notes", secret_refs=VALIDATION_DATABASE_REFS,
         parameters={"NGINX_WORKER_PROCESSES": "1"})
     config = EnvironmentConfigRevision(binding_id=binding.binding_id, revision=1, configuration=configuration,
         parameter_contract_digest=parameter_contract_digest(runtime), resources=LIMITS)
@@ -64,7 +68,8 @@ def recipe(binding, artifacts, state, *, recovery_of=None):
     files = dict(REFERENCE_MIGRATION_FILES)
     if chain != REFERENCE_CHAIN:
         files[TITLE_REVISION.path] = TITLE_REVISION.digest
-    definition = Obj(database_mode="postgres_alembic", delivery=None, output_roles=("frontend", "backend", "postgres"),
+    definition = Obj(database_mode="postgres_alembic", delivery=REFERENCE_NOTES_DESCRIPTOR.delivery,
+        preview=REFERENCE_NOTES_DESCRIPTOR.preview, output_roles=("frontend", "backend", "postgres"),
         matches_services=lambda items: {item.role for item in items} == {"frontend", "backend", "postgres"},
         migration_chain=chain, deployment_migrations=lambda: chain,
         migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in files.items()))
@@ -81,7 +86,7 @@ def recipe(binding, artifacts, state, *, recovery_of=None):
 
 
 def request(path, payload=None, status=200):
-    with closing(HTTPConnection(*loopback._LOOPBACK, timeout=5)) as conn:
+    with closing(HTTPConnection(*_LOOPBACK, timeout=5)) as conn:
         if payload is None:
             conn.request("GET", path)
         else:
@@ -225,7 +230,7 @@ if __name__ == "__main__":
         root = Path(work)
         docker = local.Docker(root / "docker")
         with socket.socket() as check:
-            check.bind(loopback._LOOPBACK)
+            check.bind(_LOOPBACK)
         with ArtifactStore(root) as store:
             versions = prepare(docker, store, root)
             for artifacts in versions:

@@ -14,6 +14,7 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.tables import tasks as tasks_table
 from modules.delivery.commands import accept_build
 from modules.delivery.queries import build_view, read_build_intent
+from modules.delivery.target_build import resolve_build_runner
 from modules.execution.node_checks import recover_node_check
 from modules.identity.actors import actor_for_command
 from modules.integration.merge_builds import read_snapshot_bytes
@@ -34,10 +35,16 @@ def _submit_build(runtime, run, actor):
         task, _ = lock_task_access(uow, actor, run.task_id, "operation.request")
         entry, snapshot = final_inputs(uow.connection, task, run.request)
         declaration = read_declaration(uow.connection, task)
+        target = resolve_build_runner(task["project_id"], connection=uow.connection)
+        platform = target.platform if target is not None else "linux/amd64"
     definitions = import_module("services.dev-runner.engineering_definition")
     with runtime.registry.admit(0) as storage:
         files = read_snapshot_bytes(runtime, storage, entry, snapshot)
-        definition = definitions.definition_for_candidate(files, declaration.acceptance_assets_ref)
+        definition = definitions.definition_for_candidate(
+            files,
+            declaration.acceptance_assets_ref,
+            platform=platform,
+        )
     request = RequestBuildRequest(expected_version=run.request.expected_version,
         expected_control_revision=entry.control_revision,
         expected_input_validity_revision=entry.input_validity_revision,
@@ -110,9 +117,9 @@ def _await_build(runtime, run):
         view = build_view(uow.connection, record)
     if view.state != "succeeded":
         if view.state == "failed":
-            return dict(state="failed", reason_code="final_build_failed")
-        return dict(state="unknown", reason_code="final_build_unconfirmed")
-    return None
+            return dict(state="failed", reason_code="final_build_failed"), record
+        return dict(state="unknown", reason_code="final_build_unconfirmed"), record
+    return None, record
 
 
 def execute_check(runtime, command_id):
@@ -165,15 +172,27 @@ def execute_check(runtime, command_id):
             result = _recover(runtime, run, actor, progress)
         elif final:
             from modules.integration.final_verification import run_final_verification
+            from modules.integration.merge_validity import task_acceptance_mode
 
             if not run.build_operation_id:
                 run = _submit_build(runtime, run, actor)
-            result = _await_build(runtime, run)
+            result, build_record = _await_build(runtime, run)
             if not result:
-                view = run_final_verification(BusinessPools(runtime.engine, runtime.control_engine), actor,
-                    run.task_id, run.build_operation_id, run.request.entry_id, command_id,
-                    project_actor=project_actor, engineering=runtime, progress=progress)
-                result = _report_result(view)
+                skip_verification = build_record.fixed_inputs.definition.acceptance.mode == "none"
+                if not skip_verification:
+                    with UnitOfWork(runtime.control_engine) as uow:
+                        task_row = uow.connection.execute(select(tasks_table).where(
+                            tasks_table.c.task_id == run.task_id,
+                        )).mappings().one()
+                        skip_verification = task_acceptance_mode(uow.connection, task_row) == "none"
+                if skip_verification:
+                    # acceptance.mode == "none" 时完成最终构建即结束检查，不启动独立验收容器也不伪造报告。
+                    result = dict(state="succeeded", report_id=None, reason_code=None, passed_count=1, failed_count=0)
+                else:
+                    view = run_final_verification(BusinessPools(runtime.engine, runtime.control_engine), actor,
+                        run.task_id, run.build_operation_id, run.request.entry_id, command_id,
+                        project_actor=project_actor, engineering=runtime, progress=progress)
+                    result = _report_result(view)
         else:
             from modules.delivery.release_validation import validate_release
 

@@ -94,12 +94,15 @@ class AcceptWorkItemResultRequest(Contract):
     work_item_id: Identifier
     expected_work_item_revision: Revision
     expected_candidate_id: Identifier
-    report_id: Identifier
+    report_id: Identifier | None = None
+    build_operation_id: Identifier | None = None
     input_set_ref: EngineeringRef
 
     @model_validator(mode="after")
     def check_input_set(self):
         expect_kind(self.input_set_ref, "input_set")
+        if self.report_id is None and self.build_operation_id is None:
+            raise ValueError("work_item_acceptance_evidence_required")
         return self
 
 

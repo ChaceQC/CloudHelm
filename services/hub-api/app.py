@@ -1,4 +1,4 @@
-"""Static API factory. Only lifespan acquires runtime resources."""
+"""静态 API 应用工厂：仅在 lifespan 阶段获取运行时资源并绑定进程内预览失效回调。"""
 
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -30,6 +30,7 @@ from .routes_evidence import router as evidence_router
 from .routes_investigation import router as investigation_router
 from .routes_restart import router as restart_router
 from .routes_repair import router as repair_router
+from .routes_backups import router as backups_router
 from .routes_priority import router as priority_router
 from .routes_budget import router as budget_router
 from .routes_backmerge import router as backmerge_router
@@ -45,14 +46,23 @@ from .runtime import ApiStartupError, start_runtime
 
 
 def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
+    shared_clock = PreviewClock()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.startup_error_code = None
         try:
-            runtime = await run_in_threadpool(start_runtime, settings, preview_clock=PreviewClock())
+            runtime = await run_in_threadpool(start_runtime, settings, preview_clock=shared_clock)
         except ApiStartupError as error:
             app.state.startup_error_code = str(error)
             raise
+        proxy = getattr(app.state, "preview_proxy", None)
+        if proxy is not None:
+            runtime.previews.register_invalidation_hook(
+                on_authorization=proxy.invalidate_authorization,
+                on_environment=proxy.invalidate_environment,
+            )
+            runtime.preview_environments.register_invalidation_hook(proxy.invalidate_environment)
         app.state.runtime = runtime
         try:
             yield
@@ -68,9 +78,16 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
         redirect_slashes=False, responses=errors,
     )
     app.state.runtime = None
+    app.state.preview_proxy = None
+
+    def _build_preview_proxy(inner_app, *, clock: PreviewClock):
+        proxy = PreviewProxy(inner_app, clock=clock)
+        app.state.preview_proxy = proxy
+        return proxy
+
     app.add_middleware(SafeHttpBoundary)
     app.add_middleware(ManagementHostBoundary)
-    app.add_middleware(PreviewProxy, clock=PreviewClock())
+    app.add_middleware(_build_preview_proxy, clock=shared_clock)
     install_error_handlers(app)
     app.include_router(identity_router)
     app.include_router(projects_router)
@@ -86,6 +103,7 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     app.include_router(investigation_router)
     app.include_router(restart_router)
     app.include_router(repair_router)
+    app.include_router(backups_router)
     app.include_router(priority_router)
     app.include_router(budget_router)
     app.include_router(backmerge_router)

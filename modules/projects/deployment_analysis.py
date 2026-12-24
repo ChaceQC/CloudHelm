@@ -24,9 +24,8 @@ from modules.identity.authorization import authorize_current
 from modules.projects.deployment_inventory import restricted_path
 from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
 from modules.projects.source_commands import current_project_access
-from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_producer import source_import_producer_id
-from modules.projects.source_receipts import read_source_registration
+from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -55,12 +54,11 @@ def project_command(uow, actor, project_id, body, key, schema, *, write=False):
 
 
 def registered_source(db, project_id, ref=None):
-    row = db.execute(select(project_source_imports).where(project_source_imports.c.project_id == project_id,
-        project_source_imports.c.failure_code.is_(None))).mappings().one_or_none()
+    row = latest_registered_import_row(db, project_id)
     registration = read_source_registration(db, row) if row else None
     if registration is None:
         raise TaskBoundaryError("source_import_not_registered")
-    producer = source_import_producer_id(row["command_id"])
+    producer = source_import_producer_id(registration.source_record.registered_by_command_id)
     if ref is not None:
         if (ref.kind != "source" or ref.object_id != registration.source_ref.object_id
                 or read_registered_reference(db, project_id, ref).source_id != producer):

@@ -1,4 +1,4 @@
-"""按环境和来源登记的探测策略、试跑与只读观测。"""
+"""按环境与探针键登记的多探针策略、试跑与只读观测契约。"""
 
 from typing import Literal
 
@@ -15,6 +15,7 @@ TRIAL_SECONDS = 120
 class ProbePolicyRevision(Contract):
     command_id: Identifier
     policy_id: Identifier
+    probe_key: Identifier = "default"
     revision: Revision
     settings: ProbeSettings
     created_at: UtcTimestamp
@@ -23,6 +24,7 @@ class ProbePolicyRevision(Contract):
 class ProbeTrial(Contract):
     command_id: Identifier
     trial_id: Identifier
+    probe_key: Identifier = "default"
     settings: ProbeSettings
     created_at: UtcTimestamp
     result: ProbeResult | None = None
@@ -31,6 +33,7 @@ class ProbeTrial(Contract):
 
 class ProbeJob(Contract):
     binding_id: Identifier
+    probe_key: Identifier = "default"
     plan_id: Identifier | None = None
     policy_id: Identifier | None = None
     trial_id: Identifier | None = None
@@ -41,6 +44,8 @@ class ProbeJob(Contract):
     def one_source(self):
         if (self.policy_id is None) == (self.trial_id is None):
             raise ValueError("probe_job_identity_invalid")
+        if self.probe_key != self.settings.probe_key:
+            raise ValueError("probe_job_key_mismatch")
         return self
 
 
@@ -61,8 +66,8 @@ class ObservedState(Contract):
 
 
 class ProbeEntry(Contract):
+    probe_key: Identifier = "default"
     source: ProbeSource
-    site: bool = False
     available: bool
     policy: ProbePolicyRevision | None
     trial: ProbeTrial | None

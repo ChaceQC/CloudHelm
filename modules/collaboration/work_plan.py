@@ -14,7 +14,9 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress
 from modules.collaboration.path_transfer import _require_idle_items
 from modules.collaboration.tables import work_items
-from modules.collaboration.writable_paths import read_writable_paths
+from modules.collaboration.writable_paths import (
+    globs_overlap, is_glob_allowed, is_path_allowed, read_writable_policy,
+)
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.receipts import RECEIPT_SCHEMA
@@ -24,8 +26,14 @@ from packages.contracts.p2.work_item_run import WorkItemRequirements
 from packages.contracts.p2.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
 
 
-def _plan_conflict(plan: WorkPlan, budget: str | Decimal, project_paths: tuple[str, ...]) -> tuple[str, ...] | None:
-    dependencies, owners = {}, {}
+def _plan_conflict(
+    plan: WorkPlan,
+    budget: str | Decimal,
+    project_globs: tuple[str, ...],
+    protected_globs: tuple[str, ...],
+) -> tuple[str, ...] | None:
+    dependencies: dict[str, tuple[str, ...]] = {}
+    assigned: list[tuple[str, str]] = []
     allocated = Decimal(0)
     for developer in plan.developers:
         key = developer.key
@@ -34,16 +42,16 @@ def _plan_conflict(plan: WorkPlan, budget: str | Decimal, project_paths: tuple[s
         if key in dependencies:
             return "work_plan_key_duplicate", key
         dependencies[key] = developer.depends_on
-        for path in developer.writable_paths:
-            name = path.casefold()
-            if name in owners:
-                return "work_plan_path_conflict", owners[name], key
-            owners[name] = key
+        for pattern in developer.writable_globs:
+            for owner_key, owner_pattern in assigned:
+                if globs_overlap(pattern, owner_pattern):
+                    return "work_plan_path_conflict", owner_key, key
+            assigned.append((key, pattern))
         if developer.budget_limit is not None:
             allocated += Decimal(developer.budget_limit)
     dependencies["integration"] = tuple(dependencies)
     for developer in plan.developers:
-        if not set(developer.writable_paths).issubset(project_paths):
+        if not all(is_glob_allowed(pattern, project_globs, protected_globs) for pattern in developer.writable_globs):
             return "work_plan_path_not_allowed", developer.key
         for dependency in developer.depends_on:
             if dependency not in dependencies:
@@ -89,7 +97,7 @@ def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
     return tuple(sorted(paths))
 
 
-def _check_expansion(connection, item, workspace, declaration, plan):
+def _check_expansion(connection, item, workspace, declaration, plan, protected_globs):
     if workspace is None:
         raise TaskBoundaryError("work_plan_not_started")
     if item["state"] not in {"ready", "running", "submitted"}:
@@ -102,7 +110,10 @@ def _check_expansion(connection, item, workspace, declaration, plan):
     _require_idle_items(connection, task_id, (item_id,))
 
     first = plan.developers[0]
-    if not set(written_paths(connection, workspace.workspace_id)).issubset(first.writable_paths):
+    if not all(
+        is_path_allowed(path, first.writable_globs, protected_globs)
+        for path in written_paths(connection, workspace.workspace_id)
+    ):
         raise TaskBoundaryError("work_plan_path_already_changed")
 
     # 单项上限包含之前的费用。只有首项设了上限时，这笔费用才已经包含在分工总额里。
@@ -143,16 +154,16 @@ def _save_plan(context, request, *, expanding):
         expected_input_validity_revision=request.expected_input_validity_revision,
     )
     declaration = read_declaration(connection, task)
-    project_paths = read_writable_paths(connection, task["project_id"], declaration)
-    if not project_paths:
+    project_globs, protected_globs = read_writable_policy(connection, task["project_id"], declaration)
+    if not project_globs:
         raise TaskBoundaryError("deployment_analysis_read_only", status_code=403)
     initial, requirements, workspace = _initial_item(connection, task)
     budget = declaration.budget.amount
     if expanding:
-        budget = _check_expansion(connection, initial, workspace, declaration, plan)
+        budget = _check_expansion(connection, initial, workspace, declaration, plan, protected_globs)
     elif initial["state"] not in {"pending", "ready"} or initial["owner_session_id"] or workspace is not None:
         raise TaskBoundaryError("work_plan_already_started")
-    conflict = _plan_conflict(plan, budget, project_paths)
+    conflict = _plan_conflict(plan, budget, project_globs, protected_globs)
     if conflict:
         code, *keys = conflict
         blockers = tuple(TaskBlocker(code=code, object_kind="assignment", object_id=key)
@@ -164,7 +175,7 @@ def _save_plan(context, request, *, expanding):
                   contract=plan.contract, contract_revision=1,
                   reply_timeout_minutes=plan.reply_timeout_minutes, rework_limit=plan.rework_limit,
                   confirmed_by=context.actor.principal.subject_id, command_id=context.envelope.command_id)
-    integration = Assignment(key="integration", writable_paths=(), **common,
+    integration = Assignment(key="integration", writable_globs=(), **common,
         deliverable="可构建的完整版本和各工作项的候选版本记录",
         depends_on=tuple(developer.key for developer in plan.developers))
     integration_item = dict(goal=initial["goal"], **_item_values(requirements, integration))

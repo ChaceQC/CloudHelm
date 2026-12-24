@@ -249,7 +249,7 @@ def revoke_during_execution(agent, maintenance, actor, delivery, operation):
     print("参数检查中撤销审批会话，仍可上报结果，拒发迁移许可，确认停止后待清理", operation)
 
     config = {"resources": {"closeout_docker_root": "fixture", "closeout_daemon_unit": "fixture"},
-        "docker_socket": "fixture", "secret_files": {}}
+        "docker_socket": "fixture"}
     with (patch.object(closeout, "Docker"), patch.object(closeout, "Resources"),
           patch.object(closeout, "Backend", return_value=agent.backend),
           patch.object(closeout.closeout_facts, "collect_upgrade", return_value={"source": "fixture"})):

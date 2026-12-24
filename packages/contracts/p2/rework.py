@@ -30,9 +30,16 @@ class ResolveReworkRequest(Contract):
     expected_control_revision: Revision
     expected_input_validity_revision: Revision
     issue_id: Identifier
-    verification_report_id: Identifier
+    verification_report_id: Identifier | None = None
+    build_operation_id: Identifier | None = None
     review_run_id: Identifier | None = None
     human_test_session_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_evidence_target(self):
+        if self.verification_report_id is None and self.build_operation_id is None:
+            raise ValueError("rework_resolution_evidence_required")
+        return self
 
 
 class ReworkIssue(Contract):

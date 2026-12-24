@@ -17,8 +17,8 @@ from modules.workspaces.development_commands import (
     prepared_development_spec, store_development_operation, validated_development_request,
 )
 from modules.workspaces.development_queries import (
-    WorkspaceDevelopmentError, pending_development_operations,
-    query_development_environment_in_uow,
+    WorkspaceDevelopmentError, list_task_development_environments,
+    pending_development_operations, query_development_environment_in_uow,
     query_development_operation_in_uow, read_development_environment, read_development_operation_record,
 )
 from modules.workspaces.development_tables import workspace_development_environments as environment_table
@@ -99,8 +99,11 @@ def _guard_environment_control(request, environment):
         raise WorkspaceDevelopmentError("workspace_development_environment_disposed")
     if request.expected_environment_revision != environment["environment_revision"]:
         raise WorkspaceDevelopmentError("workspace_development_revision_conflict")
-    if (request.expected_data_revision != environment["data_revision"]
-            or request.expected_data_generation != environment["data_generation"]):
+    if (request.expected_data_revision is not None
+            and request.expected_data_revision != environment["data_revision"]):
+        raise WorkspaceDevelopmentError("workspace_development_data_revision_conflict")
+    if (request.expected_data_generation is not None
+            and request.expected_data_generation != environment["data_generation"]):
         raise WorkspaceDevelopmentError("workspace_development_data_revision_conflict")
     allowed = {
         "suspend": {"ready", "failed", "preparing"},
@@ -268,6 +271,11 @@ class WorkspaceDevelopmentApplication:
         with UnitOfWork(self.control_engine) as uow:
             assert_schema_ready(uow.connection)
             return query_development_environment_in_uow(uow, actor, environment_id)
+
+    def list_for_task(self, actor, project_id, task_id):
+        with UnitOfWork(self.control_engine) as uow:
+            assert_schema_ready(uow.connection)
+            return list_task_development_environments(uow, actor, project_id, task_id)
 
     def query_operation(self, actor, environment_id, operation_id):
         with UnitOfWork(self.control_engine) as uow:

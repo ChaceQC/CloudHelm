@@ -15,7 +15,9 @@ from modules.identity.actors import actor_for_command
 from modules.identity.audit import record_restored_authorization
 from modules.identity.tables import audit_records
 from modules.integration.git_merge import MergeGitStore
-from modules.integration.merge_validity import require_merged_report
+from modules.integration.merge_validity import (
+    latest_merged_build_entry, require_merged_build, require_merged_report, task_acceptance_mode,
+)
 from modules.integration.validity import selected_verification
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
@@ -89,7 +91,16 @@ def restore_completion(uow, record, git_root):
             or decide_completion(command, facts, access).outcome != "completion_eligible"):
         raise DatabaseNotReady("recovery_completion_basis_mismatch")
 
-    entry = require_merged_report(db, task, selected_verification(db, task))
+    selected = selected_verification(db, task)
+    if selected is not None:
+        entry = require_merged_report(db, task, selected)
+    elif task_acceptance_mode(db, task) == "none":
+        merged_entry = latest_merged_build_entry(db, report.task_id)
+        if merged_entry is None or merged_entry.build_operation_id is None:
+            raise DatabaseNotReady("recovery_completion_git_mismatch")
+        entry = require_merged_build(db, task, merged_entry.build_operation_id)
+    else:
+        raise DatabaseNotReady("recovery_completion_git_mismatch")
     with closing(GitObjectStore(git_root)) as git:
         source = git.register_source(entry.source)
         store = MergeGitStore(git)

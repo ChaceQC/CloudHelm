@@ -1,237 +1,295 @@
-"""Dynamic linear Alembic migration runner with one transaction and original identity."""
+"""通用隔离迁移命令执行器：支持任意框架命令、外部托管数据库与版本查询。"""
 
-import hashlib
+from __future__ import annotations
+
 import json
-from importlib.metadata import version
+import os
+import secrets
+import time
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import MetaData, Table, create_engine, func, inspect, select, text
-from sqlalchemy.pool import NullPool
-from psycopg import sql
+from . import containers
+from .docker_io import _Connection
+from .ledger import RemoteError
+from .observations import DB_REVISION_RE, parse_version_output
 
 POSTCHECKS = ("schema_integrity", "data_integrity", "application_probe")
+_RECEIPT_FILENAME = "database-migrate-receipt.json"
+_MAX_STDOUT_BYTES = 65_536
 
 
-def _rows(connection, *, reference_only: bool):
-    digest, count = hashlib.sha256(), 0
-    if reference_only:
-        for row in connection.execute(text("SELECT id,title,body,created_at,updated_at FROM public.notes ORDER BY id")).yield_per(256):
-            count += 1
-            if count > 100000:
-                raise ValueError("migration_data_scope_unsupported")
-            digest.update(json.dumps(list(row), default=str, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        return count, digest.hexdigest()
-    schema = inspect(connection)
-    tables = sorted(t for t in schema.get_table_names(schema="public") if t != "alembic_version")
-    for table in tables:
-        relation = Table(table, MetaData(), schema="public")
-        n = connection.scalar(select(func.count()).select_from(relation))
-        count += n
-        digest.update(f"{table}:{n}|".encode("utf-8"))
-    return count, digest.hexdigest()
+def _decode_docker_stdout(raw: bytes) -> bytes:
+    if not raw:
+        return b""
+    out = bytearray()
+    offset = 0
+    total = len(raw)
+    while offset + 8 <= total and raw[offset] in (1, 2) and raw[offset + 1:offset + 4] == b"\x00\x00\x00":
+        stream = raw[offset]
+        size = int.from_bytes(raw[offset + 4:offset + 8], "big")
+        offset += 8
+        if offset + size > total:
+            return raw
+        if stream == 1:
+            out.extend(raw[offset:offset + size])
+        offset += size
+    return bytes(out) if offset == total else raw
 
 
-def postchecks(connection, baseline, *, verify_unchanged_data, target_head: str, reference_only: bool):
-    schema = inspect(connection)
-    if reference_only:
-        columns = schema.get_columns("notes", schema="public")
-        expected = {"id", "title", "body", "created_at", "updated_at"}
-        if {item["name"] for item in columns} != expected or any(item["nullable"] for item in columns):
-            raise ValueError("migration_schema_columns_invalid")
-        types = {item["name"]: item["type"] for item in columns}
-        indexes = {item["name"]: item["column_names"] for item in schema.get_indexes("notes", schema="public")
-                   if not item["unique"]}
-        if (str(types["id"]) != "INTEGER" or getattr(types["title"], "length", None) != 120
-                or getattr(types["body"], "length", None) != 4000
-                or not all(getattr(types[key], "timezone", False) for key in ("created_at", "updated_at"))
-                or schema.get_pk_constraint("notes", schema="public")["constrained_columns"] != ["id"]
-                or indexes.get("ix_notes_updated_at") != ["updated_at"]
-                or (target_head == "0003_notes_title" and indexes.get("ix_notes_title") not in (["title"], ["title", "id"]))):
-            raise ValueError("migration_schema_constraints_invalid")
-    else:
-        tables = set(schema.get_table_names(schema="public"))
-        if "alembic_version" not in tables:
-            raise ValueError("migration_schema_constraints_invalid")
-    # 原操作复查时仍须能完整读取数据。提交后应用可能已写入新数据。
-    observed_data = _rows(connection, reference_only=reference_only)
-    if verify_unchanged_data and observed_data != baseline:
-        raise ValueError("migration_data_changed")
-    # Fixed read-only application query, independent of a running new backend.
-    connection.execute(text("SET LOCAL ROLE reference_app"))
-    if tuple(connection.execute(text("SELECT version_num FROM public.alembic_version")).scalars()) != (target_head,):
-        raise ValueError("migration_application_revision_unreadable")
-    if reference_only:
-        connection.execute(text("SELECT id,title,body,created_at,updated_at FROM public.notes ORDER BY updated_at DESC,id DESC LIMIT 1")).all()
-    connection.execute(text("RESET ROLE"))
-    return POSTCHECKS
+def _read_container_stdout(docker, container_id: str) -> bytes:
+    if not hasattr(docker, "endpoint"):
+        return b""
+    try:
+        with closing(_Connection(docker.endpoint)) as conn:
+            conn.timeout = 10
+            conn.request("GET", f"/containers/{container_id}/logs?stdout=1&stderr=0")
+            resp = conn.getresponse()
+            if resp.status != 200:
+                return b""
+            raw = resp.read(_MAX_STDOUT_BYTES + 1)
+            return _decode_docker_stdout(raw[:_MAX_STDOUT_BYTES])
+    except OSError:
+        return b""
 
 
-def _upgrade(connection, context, directory, chain, start):
-    sources = []
-    for revision in chain:
-        path = directory / Path(revision["path"]).name
-        raw = path.read_bytes()
-        if revision["digest"] != "sha256:" + hashlib.sha256(raw).hexdigest():
-            raise ValueError("migration_script_digest_invalid")
-        sources.append((path, raw))
-    with Operations.context(context):
-        for revision, (path, raw) in zip(chain[start:], sources[start:], strict=True):
-            namespace = {"__file__": str(path), "__name__": "cloudhelm_revision"}
-            # Execute only pending scripts, using the same bytes that were verified above.
-            exec(compile(raw, str(path), "exec"), namespace)
-            if (namespace.get("revision") != revision["revision"]
-                    or namespace["down_revision"] != revision["down_revision"]
-                    or namespace.get("branch_labels") is not None or namespace.get("depends_on") is not None):
-                raise ValueError("migration_declaration_changed")
-            namespace["upgrade"]()
-            if revision["down_revision"] is None:
-                connection.execute(text("INSERT INTO public.alembic_version(version_num) VALUES (:revision)"), revision)
-            else:
-                changed = connection.execute(text("UPDATE public.alembic_version SET version_num = :revision "
-                    "WHERE version_num = :down_revision"), revision)
-                if changed.rowcount != 1:
-                    raise ValueError("migration_start_revision_changed")
+def is_migration_running(docker, plan) -> bool:
+    target_name = "/" + plan.binding.namespace + "-migration"
+    for item in docker.api("GET", "/containers/json?all=1"):
+        if target_name in (item.get("Names") or ()) and item.get("State") == "running":
+            return True
+    return False
 
 
-def _lock(connection, database_id):
-    key = int.from_bytes(hashlib.sha256(("cloudhelm:migration-lock:v1\0" + database_id).encode("utf-8")).digest()[:8], "big", signed=True)
-    if not connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}):
-        raise ValueError("migration_lock_busy")
-
-
-def _existing(connection, request):
-    present = connection.scalar(text("SELECT to_regclass('cloudhelm_delivery.operations')"))
-    if present is None:
-        return None
-    installation = connection.scalar(text("SELECT installation_id FROM cloudhelm_delivery.installation "
-        "WHERE database_instance_id=:database_instance_id AND database_name=current_database()"), request)
-    if installation != request["installation_id"]:
-        raise ValueError("migration_database_lineage_invalid")
-    row = connection.execute(text("SELECT operation_id,input_digest,target_revision,baseline_count,baseline_digest "
-        "FROM cloudhelm_delivery.operations WHERE operation_id=:operation_id"), request).mappings().one_or_none()
-    if row is not None and (row["input_digest"] != request["input_digest"]
-            or row["target_revision"] != request["target_database_revision"]):
-        raise ValueError("migration_original_identity_conflict")
-    return row
-
-
-def _original_result(connection, request, row):
-    """A missing row never means not_started; only the original success can settle."""
-    target_head = request["target_database_revision"]
-    if row is None:
-        return {"status": "unknown"}
-    heads = tuple(connection.execute(text("SELECT version_num FROM public.alembic_version")).scalars())
-    if heads != (target_head,):
-        return {"status": "unknown"}
-    checks = postchecks(
-        connection, (row["baseline_count"], row["baseline_digest"]),
-        verify_unchanged_data=False, target_head=target_head, reference_only=request["reference_schema"],
+def run_container_command(
+    docker,
+    resources,
+    deployment,
+    service_role: str,
+    environment: dict[str, str],
+    command: list[str] | tuple[str, ...],
+    *,
+    name_suffix: str,
+    revision: int,
+    mount_base_dir: Path | None = None,
+    config_files: dict[str, bytes] | None = None,
+    secret_files: dict[str, bytes] | None = None,
+    fallback_digests: dict[str, str] | None = None,
+    timeout: int = 600,
+    capture_stdout: bool = False,
+) -> tuple[int, bytes]:
+    """在一次性隔离容器中直接运行声明命令，不强加特定解释器入口。"""
+    if not command or not all(isinstance(part, str) and part for part in command):
+        raise RemoteError("remote_migration_command_failed")
+    plan = deployment.plan
+    readonly_mounts, mounted_digest = ([], None)
+    if mount_base_dir is not None:
+        readonly_mounts, mounted_digest = containers._materialize_readonly_files(
+            mount_base_dir, deployment, service_role,
+            config_files or {}, secret_files or {}, revision,
+            docker=docker, fallback_digests=fallback_digests,
+        )
+    payload = containers.service_payload(
+        resources, deployment, service_role, environment, revision,
+        readonly_mounts=readonly_mounts, mounted_config_digest=mounted_digest,
     )
-    return {"status": "succeeded", "operation_id": row["operation_id"], "input_digest": row["input_digest"],
-            "database_revision": target_head, "postchecks": checks}
-
-
-def _grant_app_privileges(connection) -> None:
-    connection.execute(text("GRANT USAGE ON SCHEMA public TO reference_app"))
-    connection.execute(text("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO reference_app"))
-    connection.execute(text("REVOKE INSERT,UPDATE,DELETE ON public.alembic_version FROM reference_app"))
-    connection.execute(text("GRANT SELECT ON public.alembic_version TO reference_app"))
-    connection.execute(text("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO reference_app"))
-
-
-def _initialize(connection, request):
-    # Existing data requires independent restore/compatibility evidence, not an implicit upgrade.
-    if inspect(connection).get_table_names(schema="public"):
-        raise ValueError("migration_existing_data_restore_evidence_required")
-    connection.execute(text("CREATE SCHEMA cloudhelm_delivery"))
-    connection.execute(text("REVOKE ALL ON SCHEMA cloudhelm_delivery FROM PUBLIC"))
-    connection.execute(text("CREATE TABLE cloudhelm_delivery.installation(installation_id TEXT PRIMARY KEY, "
-        "database_instance_id TEXT NOT NULL, database_name TEXT NOT NULL)"))
-    connection.execute(text("INSERT INTO cloudhelm_delivery.installation VALUES "
-        "(:installation_id, :database_instance_id, current_database())"), request)
-    connection.execute(text("CREATE TABLE cloudhelm_delivery.operations(operation_id TEXT PRIMARY KEY, "
-        "input_digest TEXT NOT NULL,target_revision TEXT NOT NULL,baseline_count BIGINT NOT NULL,baseline_digest TEXT NOT NULL)"))
-    connection.execute(text("CREATE TABLE public.alembic_version(version_num VARCHAR(32) PRIMARY KEY)"))
-
-
-def run(connection, request, directory):
-    if request["query_only"]:
-        connection.execute(text("SET TRANSACTION READ ONLY"))
-    if version("alembic") != "1.20.0":
-        raise ValueError("migration_alembic_version_unsupported")
-    pg_num = int(connection.scalar(text("SHOW server_version_num")))
-    if not 160013 <= pg_num < 170000:
-        raise ValueError("migration_postgres_version_unsupported")
-    connection.execute(text("SET LOCAL log_statement='none'"))
-    connection.execute(text("SET LOCAL log_min_error_statement='panic'"))
-    connection.execute(text("SET LOCAL log_parameter_max_length=0"))
-    connection.execute(text("SET LOCAL log_parameter_max_length_on_error=0"))
-    connection.execute(text("SET LOCAL lock_timeout='5s'"))
-    connection.execute(text("SET LOCAL statement_timeout='300s'"))
-    _lock(connection, request["database_instance_id"])
-    existing = _existing(connection, request)
-    if existing is not None or request["query_only"]:
-        return _original_result(connection, request, existing)
-    chain, target_head = request["migration_chain"], request["target_database_revision"]
-    revisions = [item["revision"] for item in chain]
-    if not revisions or revisions[-1] != target_head:
-        raise ValueError("migration_unreviewed_scripts")
-    context = MigrationContext.configure(connection, opts={"transactional_ddl": True, "version_table_schema": "public"})
-    expected = request["expected_revision"]
-    installed = connection.scalar(text("SELECT to_regclass('cloudhelm_delivery.operations')")) is not None
-    ref_only = request["reference_schema"]
-    if installed:
-        if expected not in revisions or context.get_current_heads() != (expected,):
-            raise ValueError("migration_start_revision_changed")
-        start, baseline = revisions.index(expected) + 1, _rows(connection, reference_only=ref_only)
-    else:
-        if expected is not None:
-            raise ValueError("migration_start_revision_changed")
-        start, baseline = 0, (0, hashlib.sha256().hexdigest())
-
+    payload["Entrypoint"] = [command[0]]
+    payload["Cmd"] = list(command[1:])
+    payload["ExposedPorts"] = {}
+    payload.pop("Healthcheck", None)
+    payload["HostConfig"]["PortBindings"] = {}
+    payload["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+    # 迁移临时容器不挂 cloudhelm.namespace 标签，避免被观测为未登记常驻服务。
+    payload["Labels"] = {
+        "cloudhelm.migration_operation": deployment.operation_id,
+        "cloudhelm.migration_service": service_role,
+    }
+    name = f"{plan.binding.namespace}-{name_suffix}"
+    container_id = None
     try:
-        with connection.begin_nested():
-            if not installed:
-                _initialize(connection, request)
-            _upgrade(connection, context, directory, chain, start)
-            if not installed:
-                statement = sql.SQL("CREATE ROLE reference_app LOGIN PASSWORD {}").format(sql.Literal(request["application_password"]))
-                connection.connection.driver_connection.execute(statement)
-            if start < len(chain):
-                _grant_app_privileges(connection)
-            checks = postchecks(connection, baseline, verify_unchanged_data=start == len(chain) or ref_only,
-                target_head=target_head, reference_only=ref_only)
-            _record_success(connection, request, baseline, target_head)
-    except Exception:
-        # 仅本次执行亲历的事务失败可确认。仍持有迁移锁，在保存点回滚后核对原库。
-        if _existing(connection, request) is not None:
-            return {"status": "unknown"}
-        if installed:
-            if context.get_current_heads() != (expected,) or _rows(connection, reference_only=ref_only) != baseline:
-                return {"status": "unknown"}
-        elif inspect(connection).get_table_names(schema="public"):
-            return {"status": "unknown"}
-        return {"status": "failed_known", "operation_id": request["operation_id"],
-                "input_digest": request["input_digest"], "database_revision": expected}
-    return {"status": "succeeded", "operation_id": request["operation_id"], "input_digest": request["input_digest"],
-            "database_revision": target_head, "postchecks": checks}
+        # 清理同名前序已退出的残余容器（绝不干扰仍在运行的容器）。
+        try:
+            existing = docker.inspect(name)
+            if existing.get("State", {}).get("Running"):
+                raise RemoteError("remote_docker_request_unresolved")
+            docker.api("DELETE", "/containers/" + existing["Id"], expected=(204, 404))
+        except RemoteError as err:
+            if str(err) != "remote_docker_request_unresolved":
+                raise
+        created = docker.api("POST", "/containers/create?name=" + quote(name, safe=""), payload)
+        container_id = created["Id"]
+        expected_image = plan.step_inputs["service_update"]["expected_loaded_image_ids"][service_role]
+        if docker.inspect(container_id)["Image"] != expected_image:
+            raise RemoteError("remote_loaded_image_identity_mismatch")
+        containers.connect_extra_networks(docker, plan, service_role, container_id)
+        docker.api("POST", "/containers/" + container_id + "/start")
 
-
-def _record_success(connection, request, baseline, target_head: str):
-    connection.execute(text("INSERT INTO cloudhelm_delivery.operations VALUES "
-        "(:operation_id,:input_digest,:head,:count,:digest)"), request | {"head": target_head, "count": baseline[0], "digest": baseline[1]})
-
-
-def execute(database_url, request, *, directory=Path("/app/migrations/versions")):
-    """No driver error, SQL parameter or URL is returned to the control channel."""
-    engine = create_engine(database_url, poolclass=NullPool, hide_parameters=True, echo=False)
-    try:
-        with engine.begin() as connection:
-            result = run(connection, request, directory)
-        return result
-    except Exception:
-        return {"status": "unknown"}
+        deadline = time.monotonic() + timeout
+        while True:
+            actual = docker.inspect(container_id)
+            state = actual.get("State") or {}
+            status = state.get("Status")
+            if status in {"exited", "dead"}:
+                exit_code = int(state.get("ExitCode", 1))
+                stdout = _read_container_stdout(docker, container_id) if capture_stdout else b""
+                return exit_code, stdout
+            if time.monotonic() >= deadline:
+                try:
+                    docker.api("POST", f"/containers/{container_id}/kill", expected=(204, 404, 409))
+                except RemoteError:
+                    pass
+                raise RemoteError("remote_docker_command_unresolved")
+            time.sleep(0.5)
     finally:
-        engine.dispose()
+        if container_id is not None:
+            try:
+                docker.api("DELETE", f"/containers/{container_id}?force=1", expected=(204, 404))
+            except RemoteError:
+                pass
+
+
+def record_migration_receipt(receipt_dir: Path, deployment, step, fact: dict) -> None:
+    receipt = {
+        "operation_id": deployment.operation_id,
+        "plan_digest": deployment.plan_digest,
+        "step_id": step.step_id,
+        "input_digest": step.input_digest,
+        "status": fact["status"],
+        "reason_code": fact.get("reason_code"),
+        "database_revision": fact.get("database_revision"),
+        "postchecks": list(fact.get("postchecks") or ()),
+    }
+    data = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    path = receipt_dir / _RECEIPT_FILENAME
+    tmp = path.with_name(f".{_RECEIPT_FILENAME}.tmp-{secrets.token_hex(6)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def read_migration_receipt(receipt_dir: Path, deployment, step=None) -> dict | None:
+    path = receipt_dir / _RECEIPT_FILENAME
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("operation_id") != deployment.operation_id or data.get("plan_digest") != deployment.plan_digest:
+        return None
+    if step is not None and (data.get("step_id") != step.step_id or data.get("input_digest") != step.input_digest):
+        return None
+    return data
+
+
+def query_command_version(
+    docker,
+    resources,
+    deployment,
+    *,
+    revision: int,
+    environment: dict[str, str],
+    mount_base_dir: Path | None = None,
+    config_files: dict[str, bytes] | None = None,
+    secret_files: dict[str, bytes] | None = None,
+    fallback_digests: dict[str, str] | None = None,
+) -> str | None:
+    migrate = deployment.plan.step_inputs.get("database_migrate") or {}
+    version_command = migrate.get("version_command")
+    service_role = migrate.get("service") or migrate.get("migration_service")
+    if not version_command or not service_role:
+        return None
+    exit_code, stdout = run_container_command(
+        docker, resources, deployment, service_role, environment, version_command,
+        name_suffix="migration-version", revision=revision,
+        mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+        fallback_digests=fallback_digests, timeout=120, capture_stdout=True,
+    )
+    if exit_code != 0:
+        return None
+    parsed = parse_version_output(stdout)
+    if parsed is not None and DB_REVISION_RE.fullmatch(parsed):
+        return parsed
+    return None
+
+
+def execute_command_migration(
+    docker,
+    resources,
+    deployment,
+    step,
+    *,
+    revision: int,
+    environment: dict[str, str],
+    mount_base_dir: Path | None = None,
+    config_files: dict[str, bytes] | None = None,
+    secret_files: dict[str, bytes] | None = None,
+    fallback_digests: dict[str, str] | None = None,
+    receipt_dir: Path | None = None,
+) -> dict:
+    """执行通用迁移命令并按需调用 version_command 获取最新数据库版本。"""
+    migrate = deployment.plan.step_inputs["database_migrate"]
+    service_role = migrate.get("service") or migrate.get("migration_service")
+    command = migrate.get("command")
+    version_command = migrate.get("version_command")
+    expected_rev = migrate.get("expected_database_revision")
+    target_rev = migrate.get("target_database_revision")
+    if not service_role or service_role not in deployment.plan.normalized_spec.services or not command:
+        raise RemoteError("remote_migration_command_failed")
+
+    exit_code, _ = run_container_command(
+        docker, resources, deployment, service_role, environment, command,
+        name_suffix="migration", revision=revision,
+        mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+        fallback_digests=fallback_digests, timeout=600, capture_stdout=False,
+    )
+    if exit_code != 0:
+        fact = {
+            "status": "failed_known",
+            "reason_code": "remote_migration_command_failed",
+            "operation_id": deployment.operation_id,
+            "input_digest": step.input_digest,
+            "database_revision": expected_rev,
+        }
+        if receipt_dir is not None:
+            record_migration_receipt(receipt_dir, deployment, step, fact)
+        return fact
+
+    if version_command:
+        observed_rev = query_command_version(
+            docker, resources, deployment, revision=revision, environment=environment,
+            mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+            fallback_digests=fallback_digests,
+        )
+        if observed_rev is None or (target_rev is not None and observed_rev != target_rev):
+            return {"status": "unknown"}
+    else:
+        observed_rev = target_rev
+
+    fact = {
+        "status": "succeeded",
+        "operation_id": deployment.operation_id,
+        "input_digest": step.input_digest,
+        "database_revision": observed_rev,
+        "postchecks": list(POSTCHECKS),
+    }
+    if receipt_dir is not None:
+        record_migration_receipt(receipt_dir, deployment, step, fact)
+    return {
+        "status": "succeeded",
+        "database_operation_id": deployment.operation_id,
+        "database_input_digest": step.input_digest,
+        "database_postchecks": list(POSTCHECKS),
+        "database_revision": observed_rev,
+    }

@@ -54,14 +54,16 @@ def _clean_env(cfg: StackConfig, extras: dict[str, str] | None = None) -> dict[s
     return env
 
 
-def _compose(cfg: StackConfig, *args: str) -> subprocess.CompletedProcess[str]:
+def _compose(cfg: StackConfig, *args: str, profiles: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
     cmd = [
         "docker", "--host", DOCKER_SOCKET, "compose",
         "--project-name", cfg.compose_project,
         "--env-file", str(cfg.instance_dir / "compose.env"),
         "--file", str(COMPOSE_FILE),
-        *args,
     ]
+    for profile in profiles:
+        cmd.extend(["--profile", profile])
+    cmd.extend(args)
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
 
 
@@ -215,10 +217,13 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         raise RuntimeError("cloudhelm_stack_requires_linux_or_wsl")
     paths = materialize_secrets(cfg)
 
-    # 1. PostgreSQL
-    res = _compose(cfg, "up", "--detach", "--wait", "--wait-timeout", "45")
+    # 1. PostgreSQL (and optional local SearXNG when enabled)
+    compose_profiles = ("web-search",) if cfg.searxng_enabled else ()
+    res = _compose(cfg, "up", "--detach", "--wait", "--wait-timeout", "45", profiles=compose_profiles)
     if res.returncode != 0:
-        raise RuntimeError(f"postgres_start_failed:{(res.stderr or res.stdout)[-240:].strip()}")
+        raise RuntimeError(f"compose_start_failed:{(res.stderr or res.stdout)[-240:].strip()}")
+    if cfg.searxng_enabled and not wait_http_health(f"http://127.0.0.1:{cfg.searxng_port}/healthz", timeout=20.0):
+        raise RuntimeError("searxng_health_timeout")
     _bootstrap_postgres_roles(cfg, paths)
 
     # 2. Initialize the current schema or check the running installation.
@@ -231,11 +236,15 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
 
 def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_state: dict[str, Any]) -> dict[str, Any]:
     tls_info = ensure_remote_tls(cfg) if cfg.profile == "L3" else None
-    # API 审批、Worker 排队前复核、远端通道发放许可都需要同一批准编号。
-    ghcr = {key: value for key, value in cfg.integration_env.items() if key == "CLOUDHELM_GHCR_APPROVAL_ID"}
     common_runtime_env = {
         **cfg.operations_env,
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": str(paths["model_secret_key"]),
+        "CLOUDHELM_DELIVERY_SECRET_KEY_FILE": str(paths["delivery_secret_key"]),
+        "CLOUDHELM_NOTIFICATION_SECRET_KEY_FILE": str(paths["notification_secret_key"]),
+        "CLOUDHELM_SEARXNG_ENABLED": "1" if cfg.searxng_enabled else "0",
+        "CLOUDHELM_SEARXNG_BASE_URL": cfg.searxng_base_url,
+        "CLOUDHELM_SEARXNG_ENGINES": cfg.searxng_engines,
+        "CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS": "1" if cfg.web_allow_fake_ip_dns else "0",
     }
     if cfg.engineering_registry_file:
         common_runtime_env["CLOUDHELM_ENGINEERING_REGISTRY_FILE"] = cfg.engineering_registry_file
@@ -243,22 +252,19 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
         common_runtime_env["CLOUDHELM_REMOTE_CA_FILE"] = str(tls_info["ca_cert"])
         common_runtime_env["CLOUDHELM_REMOTE_ARTIFACT_ROOT"] = str(cfg.artifact_dir)
         common_runtime_env["CLOUDHELM_REMOTE_PORT"] = str(cfg.remote_port)
-        common_runtime_env["CLOUDHELM_TARGET_BUILD_REQUIRED"] = "1"
-        common_runtime_env["CLOUDHELM_BUILD_ARTIFACT_DESTINATION"] = "node"
+        common_runtime_env.setdefault("CLOUDHELM_TARGET_BUILD_REQUIRED", "1")
+        common_runtime_env.setdefault("CLOUDHELM_BUILD_ARTIFACT_DESTINATION", "node")
         # 只读取当前实例登记的目标机，不能继承外层 shell 或其他项目的 Runner。
         binding_file = cfg.instance_dir / "target-build.json"
         binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
         common_runtime_env["CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"] = binding.get("runner_id", "")
-        common_runtime_env["CLOUDHELM_BUILD_TARGET_INSTALLATION_ID"] = binding.get("installation_id", "")
-        common_runtime_env["CLOUDHELM_BUILD_TARGET_PROJECT_ID"] = binding.get("project_id", "")
 
     # 3. L3 Remote HTTPS channel (start before Hub Worker so automatic readiness checks see the port immediately)
     l3_remote_channel: dict[str, Any] | None = None
     if tls_info:
         remote_env = _clean_env(cfg, {
-            **ghcr,
-            "CLOUDHELM_NOTES_PROBE_BINDING_ID": cfg.operations_env.get("CLOUDHELM_NOTES_PROBE_BINDING_ID", ""),
             "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
+            "CLOUDHELM_DELIVERY_SECRET_KEY_FILE": str(paths["delivery_secret_key"]),
             "CLOUDHELM_REMOTE_ARTIFACT_ROOT": str(cfg.artifact_dir),
         })
         if cfg.engineering_registry_file:
@@ -303,7 +309,6 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
     worker_offset = worker_log.stat().st_size if worker_log.is_file() else 0
     worker_env = _clean_env(cfg, {
         **common_runtime_env,
-        **ghcr,
         "CLOUDHELM_WORKER_DATABASE_URL_FILE": str(paths["worker_url"]),
     })
     worker_pid, _ = _spawn_daemon(
@@ -348,6 +353,10 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
         },
         "hub_worker": {"pid": worker_pid, "log": str(worker_log)},
         "hub_api": {"pid": api_pid, "url": cfg.api_base_url, "log": str(api_log)},
+        "searxng": (
+            {"enabled": True, "url": cfg.searxng_base_url, "engines": cfg.searxng_engines}
+            if cfg.searxng_enabled else {"enabled": False}
+        ),
     }
 
     # 6. L2 ResourceHost & Engineering visibility
@@ -378,9 +387,15 @@ def cmd_down(cfg: StackConfig, *, stop_db: bool = False) -> dict[str, Any]:
         "hub-worker", cfg, wait_marker="shutdown_requested", timeout=float(cfg.worker_shutdown_grace + 10)
     )
     db_state = "kept_running"
-    if stop_db and (cfg.instance_dir / "compose.env").is_file():
-        res = _compose(cfg, "stop")
-        db_state = "stopped" if res.returncode == 0 else "stop_failed"
+    searxng_state = "not_configured"
+    if (cfg.instance_dir / "compose.env").is_file():
+        if stop_db:
+            res = _compose(cfg, "stop", profiles=("web-search",))
+            db_state = "stopped" if res.returncode == 0 else "stop_failed"
+            searxng_state = db_state
+        else:
+            res = _compose(cfg, "stop", "searxng", profiles=("web-search",))
+            searxng_state = "stopped" if res.returncode == 0 else "stop_failed"
     return {
         "status": "stopped",
         "instance": cfg.instance_name,
@@ -388,6 +403,7 @@ def cmd_down(cfg: StackConfig, *, stop_db: bool = False) -> dict[str, Any]:
         "hub_api": api_state,
         "hub_worker": worker_state,
         "postgres": db_state,
+        "searxng": searxng_state,
     }
 
 
@@ -408,6 +424,12 @@ def cmd_status(cfg: StackConfig) -> dict[str, Any]:
         "hub_api": {"pid": api_pid, "running": pid_alive(api_pid), "url": cfg.api_base_url},
         "resource_host": {"socket": cfg.resource_control_socket, "reachable": socket_reachable(cfg.resource_control_socket)},
         "remote_http": {"pid": remote_pid, "running": pid_alive(remote_pid), "port": cfg.remote_port},
+        "searxng": {
+            "enabled": cfg.searxng_enabled,
+            "port": cfg.searxng_port,
+            "url": cfg.searxng_base_url,
+            "reachable": tcp_port_in_use("127.0.0.1", cfg.searxng_port),
+        },
     }
 
 

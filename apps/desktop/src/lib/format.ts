@@ -1,6 +1,5 @@
 const workItemLabels: Record<string, string> = {
   frontend: "前端", backend: "后端", integration: "集成", solo: "单人开发",
-  tab: "标签页", heading: "首页标题", model: "数据模型", migration: "迁移脚本",
 };
 export const workItemName = (key: string) => workItemLabels[key] ?? key;
 

@@ -13,7 +13,7 @@ github_actions_operations = Table(
         deferrable=True, initially="DEFERRED"), nullable=False, unique=True),
     Column("active_target", String(160), unique=True),
     Column("record_json", JSONB, nullable=False),
-    CheckConstraint("jsonb_typeof(record_json) = 'object' AND octet_length(record_json::text) <= 8192 "
+    CheckConstraint("jsonb_typeof(record_json) = 'object' AND octet_length(record_json::text) <= 16384 "
                     "AND (record_json ->> 'operation_id') IS NOT DISTINCT FROM operation_id "
                     "AND (record_json ->> 'project_id') IS NOT DISTINCT FROM project_id", name="record"),
 )

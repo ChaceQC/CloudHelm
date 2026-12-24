@@ -5,7 +5,9 @@ from sqlalchemy import select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.deployment_control import begin_deployment, check_approval_current, check_entry_ports, check_target_binding
+from modules.delivery.deployment_planning import validate_registry_credentials
 from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
 from modules.delivery.remote_capacity import reserve_target_capacity
@@ -67,9 +69,25 @@ def issue_permit(uow, credential, request, clock):
     check_entry_ports(plan.value, observed)
     if (request.mapping.executor_instance != target.executor_instance or step.kind not in target.supported_steps
             or request.mapping.executor_instance != observed.executor_instance
-            or observed.state.unregistered_resources
-            or not set(plan.value.configuration.configuration.secret_refs.values()) <= set(observed.available_secret_refs)):
+            or observed.state.unregistered_resources):
         raise TaskBoundaryError("remote_execution_gate_closed")
+    release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
+    try:
+        validate_binding_references(
+            uow.connection,
+            context.project_id,
+            binding.binding_id,
+            release.value.runtime,
+            plan.value.configuration.configuration,
+            expected_secret_digests=plan.value.configuration.secret_digests,
+        )
+        validate_registry_credentials(
+            uow.connection,
+            context.project_id,
+            plan.value.registry_sources,
+        )
+    except TaskBoundaryError:
+        raise TaskBoundaryError("remote_execution_gate_closed") from None
     expected = plan.value.expected_state if index == 0 else results[steps[index - 1].step_id].state
     if (observed.state != expected or request.actual_state_digest != delivery_digest(expected)
             or request.predecessor_results_digest != delivery_digest(predecessors)):
@@ -85,7 +103,6 @@ def issue_permit(uow, credential, request, clock):
             return RemotePermit.model_validate(old["value_json"]["permit"])
         if old["id"] not in request.closed_unstarted_grants:
             raise TaskBoundaryError("remote_old_start_path_not_closed")
-    release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
     require_release_verification(uow.connection, context.project_id, release.value)
     revision = begin_deployment(context, plan.object_id, plan.digest)
     if row["active_operation_id"] not in (plan.value.recovery_of, request.operation_id):

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { reasoningEffortLabel, serviceTierLabel } from "../lib/modelOptions";
+import { apiProtocolStreamLabel, reasoningEffortLabel, serviceTierLabel } from "../lib/modelOptions";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
 import { explainCode } from "../lib/status";
@@ -224,7 +224,7 @@ export function AgentRunLiveStream({
     return (
       <div className="ch-live-stream ch-live-stream-empty">
         <span className="ch-muted" style={{ fontSize: 12 }}>
-          该轮无实时流记录（历史 Run 或未产生增量输出）；以下方 Run 详情的最终记录为准。
+          本轮暂无实时输出记录。
         </span>
       </div>
     );
@@ -256,19 +256,16 @@ export function AgentRunLiveStream({
             <span className="ch-code-tag">正在生成结构化交接结论…</span>
           )}
         </div>
-        <span className="ch-muted" style={{ fontSize: 11 }}>
-          仅实时预览（正式结论与计费以下方最终记录为准）
-        </span>
       </div>
 
       {errorCode && (
         <Callout tone="warn">
-          实时流连接中断（{explainCode(errorCode).title}），不影响服务端 Run 执行；最终结果以同步事件与详情刷新为准。
+          实时日志已断开（{explainCode(errorCode).title}），请刷新查看最新进度。
         </Callout>
       )}
 
       {reduced.truncated && (
-        <Callout tone="info">实时流已达到单轮 512 条上限，后续输出不再推送到实时预览，服务端仍会继续执行。</Callout>
+        <Callout tone="info">实时日志已达 512 条上限，后续内容请刷新详情查看。</Callout>
       )}
 
       {reduced.thinkingText && (
@@ -290,7 +287,7 @@ export function AgentRunLiveStream({
         <pre ref={outputRef} className="ch-live-box">
           {reduced.outputText || (() => {
             if (reduced.handoffStarted) {
-              return "正在流式生成结构化交接结论（final_result），完成后将刷新下方交接摘要…";
+              return "正在流式生成结构化交接结论，完成后将刷新下方交接摘要…";
             }
             const latestStep = reduced.steps.at(-1);
             if (latestStep?.kind === "tool_call") {
@@ -318,7 +315,7 @@ export function AgentRunLiveStream({
                   {step.model_name && <span className="ch-code-inline">{step.model_name}</span>}
                   {step.api_protocol && (
                     <span className="ch-muted" style={{ fontSize: 11 }}>
-                      {step.api_protocol === "openai_chat_completions" ? "Chat SSE" : "Responses SSE"}
+                      {apiProtocolStreamLabel(step.api_protocol)}
                     </span>
                   )}
                 </>
@@ -349,7 +346,7 @@ export function AgentRunLiveStream({
                 </>
               )}
               {step.kind === "handoff_started" && (
-                <span className="ch-code-tag">开始流式输出结构化交接（final_result）</span>
+                <span className="ch-code-tag">开始流式输出结构化交接</span>
               )}
             </div>
           ))}

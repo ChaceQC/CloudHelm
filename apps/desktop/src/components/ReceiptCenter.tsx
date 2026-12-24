@@ -103,12 +103,8 @@ export function ReceiptCenter({
           )}
 
           {receipt.status === 202 && (
-            <Callout tone="info" title="请求已收到，后台正在自动处理">
-              {fields.runId
-                ? "页面会自动刷新进度，也可点击下方链接查看该轮实时输出。"
-                : fields.operationId
-                  ? "后台完成后会自动同步状态；如需核对细节可点下方操作编号查看。"
-                  : "后台完成后界面会自动同步最新状态。"}
+            <Callout tone="info" title="请求已提交，后台处理中">
+              完成后页面会自动更新状态。
             </Callout>
           )}
 
@@ -378,7 +374,7 @@ export function ReceiptToast({
             className="ch-btn ch-btn-sm"
             onClick={() => { onDismiss(); onOpenDrawer(); }}
           >
-            查看回执详情
+            查看操作结果
           </button>
         </div>
       </div>

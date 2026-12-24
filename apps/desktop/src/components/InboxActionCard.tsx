@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
@@ -6,14 +6,14 @@ import { TASK_ATTENTION_LABELS } from "../lib/status";
 import type { InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { IconAlert, IconArrowUpRight, IconPlay, IconShieldAlert } from "./Icons";
+import { IconAlert, IconArrowUpRight, IconClose, IconPlay, IconShieldAlert } from "./Icons";
 import { ActionButton, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
 
 export { ApprovalInboxCard, ConfigNeededInboxCard } from "./InboxDeliveryCards";
 export { MissingConfigForm } from "./MissingConfigForm";
 
 const SUGGESTED_LABELS: Record<InboxIncidentAction["suggested_action"], string> = {
-  request_restart: "建议重启后端",
+  request_restart: "建议重启服务",
   request_repair: "建议发起修复",
   close: "已恢复，待关闭",
   inspect: "建议排查详情",
@@ -30,7 +30,9 @@ export function IncidentInboxCard({
   item: InboxIncidentAction;
   nav: AppNavigation;
 }) {
+  const availableServices = item.services?.length ? item.services : (item.affected_services ?? []);
   const [restartOpen, setRestartOpen] = useState(false);
+  const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [repairOpen, setRepairOpen] = useState(false);
   const [criteria, setCriteria] = useState("");
   const [busyAction, setBusyAction] = useState<"restart" | "repair" | null>(null);
@@ -38,10 +40,22 @@ export function IncidentInboxCard({
 
   const baseRoute = `/api/projects/${encodeURIComponent(projectId)}/incidents/${encodeURIComponent(item.incident_id)}`;
 
+  useEffect(() => {
+    if (!restartOpen) return;
+    const affected = (item.affected_services ?? []).filter(s => availableServices.includes(s));
+    setSelectedServices(affected.length > 0 ? affected : availableServices.slice(0, 1));
+  }, [restartOpen, item.incident_id]);
+
+  const toggleService = (name: string) => {
+    setSelectedServices(prev => prev.includes(name) ? prev.filter(s => s !== name) : [...prev, name]);
+  };
+
   const runQuickRestart = async () => {
+    if (availableServices.length > 0 && selectedServices.length === 0) return;
     setError("");
     setBusyAction("restart");
-    const outcome = await hub.command(`${baseRoute}/restarts/quick-approve`, {});
+    const body: Record<string, unknown> = selectedServices.length > 0 ? { services: selectedServices } : {};
+    const outcome = await hub.command(`${baseRoute}/restarts/quick-approve`, body);
     setBusyAction(null);
     setRestartOpen(false);
     if (outcome.ok) void hub.refreshInbox();
@@ -67,7 +81,7 @@ export function IncidentInboxCard({
   };
 
   const restartDisabledReason = item.status === "observing"
-    ? "服务已恢复并进入观察期，当前无需重启后端"
+    ? "服务已恢复并进入观察期，当前无需重启服务"
     : !item.release_id
       ? "故障未关联到已部署版本，请先查看故障详情排查"
       : !item.can_quick_restart
@@ -77,7 +91,7 @@ export function IncidentInboxCard({
   const repairDisabledReason = !item.release_id
     ? "故障未关联到线上版本，无法定位代码提交"
     : !item.can_quick_repair
-      ? "需要故障响应、故障申请、任务控制、项目管理与事实归档权限"
+      ? "需要故障响应、故障申请、任务控制、项目管理与验收归档权限"
       : hub.whyCannot();
 
   return (
@@ -89,8 +103,10 @@ export function IncidentInboxCard({
             {item.severity === "critical" ? "严重故障" : "线上告警"}
           </span>
           <h3 className="ch-inbox-card-title">{item.impact}</h3>
-          <StatusBadge value={item.status === "resolved" ? "passed" : "warn"}
-            label={item.status === "observing" ? "服务已恢复，观察中" : SUGGESTED_LABELS[item.suggested_action]} />
+          <StatusBadge
+            value={item.status === "resolved" ? "passed" : "warn"}
+            label={item.status === "observing" ? "服务已恢复，观察中" : SUGGESTED_LABELS[item.suggested_action]}
+          />
         </div>
         <div className="ch-btn-group">
           <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openIncident(item.incident_id)}>
@@ -106,7 +122,7 @@ export function IncidentInboxCard({
                 disabledReason={restartDisabledReason}
                 onClick={() => setRestartOpen(true)}
               >
-                {busyAction === "restart" ? "处理中…" : "批准重启后端"}
+                {busyAction === "restart" ? "处理中…" : "批准重启服务"}
               </ActionButton>
               <ActionButton
                 size="sm"
@@ -124,6 +140,9 @@ export function IncidentInboxCard({
 
       <div className="ch-inbox-meta-row">
         <span>环境 <strong>{item.environment_id}</strong></span>
+        {item.affected_services && item.affected_services.length > 0 && (
+          <span>受影响服务 <strong className="ch-mono">{item.affected_services.join("、")}</strong></span>
+        )}
         <span>发现于 <TimeText value={item.opened_at} /></span>
         {item.release_id && <IdChip value={item.release_id} label="线上版本" onClick={() => nav.openObject(item.release_id!)} />}
         {item.investigation_state && (
@@ -143,20 +162,68 @@ export function IncidentInboxCard({
 
       {error && <ErrorNotice code={error} prefix="故障处置失败" />}
 
-      <ConfirmDialog
-        open={restartOpen}
-        title={`确认批准重启「${item.environment_id}」后端？`}
-        confirmLabel="确认批准重启"
-        busy={busyAction === "restart"}
-        description={
-          <div className="ch-form-stack">
-            <p style={{ margin: 0 }}>将按线上原有镜像原地重启后端容器，期间应用读写会短暂中断，前端和数据库保持运行。</p>
-            <p className="ch-muted" style={{ margin: 0 }}>系统会自动补齐故障认领与通知确认，并直接向节点下发重启审批。</p>
+      {restartOpen && (
+        <div
+          className="ch-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="批准重启服务"
+          onClick={e => { if (e.target === e.currentTarget && !busyAction) setRestartOpen(false); }}
+        >
+          <div className="ch-modal ch-modal-sm">
+            <div className="ch-modal-head">
+              <h2 className="ch-modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+                <span>确认批准重启「{item.environment_id}」服务？</span>
+              </h2>
+              <button
+                type="button"
+                className="ch-btn ch-btn-ghost ch-btn-icon"
+                disabled={busyAction === "restart"}
+                aria-label="关闭"
+                onClick={() => setRestartOpen(false)}
+              >
+                <IconClose size={15} />
+              </button>
+            </div>
+            <div className="ch-modal-body ch-form-stack">
+              <p style={{ margin: 0 }}>将按原镜像重启所选服务，期间对应服务会短暂中断。</p>
+              {availableServices.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {availableServices.map(name => (
+                    <label key={name} className="ch-check" style={{ fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedServices.includes(name)}
+                        disabled={busyAction === "restart"}
+                        onChange={() => toggleService(name)}
+                      />
+                      <span className="ch-mono">{name}</span>
+                      {item.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
+                    </label>
+                  ))}
+                  {selectedServices.length === 0 && (
+                    <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="ch-modal-foot">
+              <button type="button" className="ch-btn" disabled={busyAction === "restart"} onClick={() => setRestartOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="ch-btn ch-btn-danger"
+                disabled={busyAction === "restart" || (availableServices.length > 0 && selectedServices.length === 0)}
+                onClick={() => { void runQuickRestart(); }}
+              >
+                {busyAction === "restart" ? "提交中…" : "确认批准重启"}
+              </button>
+            </div>
           </div>
-        }
-        onCancel={() => { if (!busyAction) setRestartOpen(false); }}
-        onConfirm={() => { void runQuickRestart(); }}
-      />
+        </div>
+      )}
 
       <ConfirmDialog
         open={repairOpen}
@@ -166,7 +233,7 @@ export function IncidentInboxCard({
         busy={busyAction === "repair"}
         description={
           <div className="ch-form-stack">
-            <p style={{ margin: 0 }}>系统会自动认领故障、核对线上实际版本、创建维护分支并直接启动后台自动开发与验收流程。</p>
+            <p style={{ margin: 0 }}>将基于当前线上版本创建修复任务并开始处理。</p>
             <label className="ch-field">
               <span className="ch-field-label">补充验收要求（可选）</span>
               <textarea

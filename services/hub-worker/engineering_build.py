@@ -15,12 +15,11 @@ from modules.delivery.receipts import (
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
-from modules.integration.merge_builds import read_integration_bytes
+from modules.integration.merge_builds import is_integration_build, read_integration_bytes
 from modules.agent_runtime.source_context import safe_context_text
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
 from packages.contracts.p1.build_records import BuildArtifactLocator
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGHT_CODES
 from packages.contracts.p1.task_results import TaskCommandResult
 from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, content_digest
 
@@ -49,10 +48,9 @@ def _record(runtime, operation_id, *, control_command_id=None, stop=False):
 
 
 def _candidate_bytes(runtime, storage, record):
-    candidate = record.fixed_inputs.candidate
-    if candidate.candidate_id.startswith("integration-candidate-"):
+    if is_integration_build(record):
         return read_integration_bytes(runtime, storage, record)
-    return _workspace_candidate_bytes(runtime, storage, candidate)
+    return _workspace_candidate_bytes(runtime, storage, record.fixed_inputs.candidate)
 
 
 def _workspace_candidate_bytes(runtime, storage, candidate):
@@ -76,29 +74,37 @@ def _workspace_candidate_bytes(runtime, storage, candidate):
             store.close()
 
 
-def definition_for_snapshot(runtime, snapshot, acceptance_ref):
+def definition_for_snapshot(
+    runtime,
+    snapshot,
+    acceptance_ref,
+    *,
+    platform: str = "linux/amd64",
+    network_mode: str = "online_cached",
+):
     definitions = importlib.import_module("services.dev-runner.engineering_definition")
     probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
     with runtime.registry.admit(0) as storage:
         files = _workspace_candidate_bytes(runtime, storage, snapshot)
         try:
-            return definitions.definition_for_candidate(files, acceptance_ref)
+            return definitions.definition_for_candidate(
+                files,
+                acceptance_ref,
+                platform=platform,
+                network_mode=network_mode,
+            )
         except probe_failure as failure:
-            # Only fixed preflight codes may reach the model; never forward diagnostics or details.
-            if failure.category in REFERENCE_BUILD_PREFLIGHT_CODES:
-                raise WorkspaceFileError(failure.category) from None
-            raise
+            # Only fixed category codes may reach the model; never forward diagnostics or details.
+            raise WorkspaceFileError(failure.category) from None
 
 
-def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
+def read_build_result(runtime, record, *, log_role=None, log_offset=0, max_bytes=65536):
     """Read the original private journal only; querying never creates a runner."""
     runner_module = importlib.import_module("services.dev-runner.engineering_build_runner")
     definition = record.fixed_inputs.definition
-    service = log_role
-    if definition.delivery or definition.database_mode == "none":
-        index = int(log_role == "backend" and len(definition.output_roles) > 1)
-        service = definition.output_roles[index]
-        log_role = next(step for step, role in runner_module.build_steps(definition) if role == service)
+    service = log_role if log_role is not None else (definition.entry_service or definition.output_roles[0])
+    if service not in definition.output_roles:
+        raise WorkspaceFileError("build_log_role_not_found")
     with runtime.registry.pin() as storage, closing(PrivateRoot(storage.archive_root)) as archive, ExitStack() as stack:
         if not exists_at(archive.fd, "build-operations"):
             return {"available": False, "failure": None, "log": None}
@@ -112,12 +118,12 @@ def read_build_result(runtime, record, *, log_role, log_offset, max_bytes):
         if intent.record != record:
             raise WorkspaceFileError("build_result_binding_mismatch")
         result = json.loads(read_regular(root, "result.json", 1024**2)) if exists_at(root, "result.json") else {}
-        report = json.loads(read_regular(root, log_role + ".json", 1024**2)) if exists_at(root, log_role + ".json") else {}
+        report = json.loads(read_regular(root, service + ".json", 1024**2)) if exists_at(root, service + ".json") else {}
         failures = [{key: safe_context_text(item[key]) for key in ("category", "diagnostic", "detail")
                      if key in item} for item in report.get("failures", [])]
         texts, captures = [], []
-        if exists_at(root, log_role):
-            logs = stack.enter_context(directory_at(root, log_role))
+        if exists_at(root, service):
+            logs = stack.enter_context(directory_at(root, service))
             for phase, name in (("build", "build-output"), ("dependencies", "dependency-output")):
                 filename = name + ".json"
                 if not exists_at(logs, filename):
@@ -158,16 +164,18 @@ def execute_build(runtime, operation_id, *, recovery_runner_id=None):
 
         with closing(runner_module.ControlledBuildRunner(storage, record, gate)) as runner:
             group = runtime.resources.build(record)
-            prepared, frontend_bases = None, None
+            prepared = None
             if not runner.exists():
                 if group is not None:
                     raise WorkspaceFileError("engineering_build_acceptance_unconfirmed")
-                prepared, frontend_bases = _prepare_build(runtime, storage, record, gate, runner_module)
+                prepared = _prepare_build(runtime, storage, record, gate, runner_module)
                 gate()
                 group = runtime.resources.reserve_build(record, storage)
             with group.context() if group is not None else nullcontext():
-                inspection = runner.submit(prepared, frontend_bases,
-                    start_resource=lambda: runtime.resources.start_build(group, gate))
+                inspection = runner.submit(
+                    prepared,
+                    start_resource=lambda: runtime.resources.start_build(group, gate),
+                )
                 return _register_inspection(runtime, record, runner, group, inspection, finish=True)
 
 
@@ -188,12 +196,15 @@ def _prepare_build(runtime, storage, record, gate, runner_module):
     runner_module.check_previous_builds(storage, record, registered)
     definitions = importlib.import_module("services.dev-runner.engineering_definition")
     definition = record.fixed_inputs.definition
-    prepared = definitions.prepare_build(_candidate_bytes(runtime, storage, record),
-                                         definition.acceptance_assets_ref)
+    prepared = definitions.prepare_build(
+        _candidate_bytes(runtime, storage, record),
+        definition.acceptance_assets_ref,
+        platform=definition.platform,
+        network_mode=definition.network_mode,
+    )
     if prepared.definition != definition:
         raise runner_module.ProbeFailure("engineering_build_definition_mismatch")
-    images = importlib.import_module("services.dev-runner.frontend_images")
-    return prepared, images.verify_frontend_layouts()
+    return prepared
 
 
 def _register_inspection(runtime, record, runner, group, inspection, *, actor=None, finish=False):

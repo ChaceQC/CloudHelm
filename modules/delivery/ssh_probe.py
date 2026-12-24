@@ -6,9 +6,23 @@ import shlex
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.ssh_https import channel_available
 from modules.delivery.ssh_transport import SshSession
+from packages.contracts.p1.build_requests import BuildPlatform
 from packages.contracts.p1.remote_bootstrap import (
     RemoteBootstrapRequest, SshInstallCheck, SshProbeRequest, SshSystemProbe,
 )
+
+_LINUX_ARCH_TO_PLATFORM: dict[str, BuildPlatform] = {
+    "x86_64": "linux/amd64",
+    "amd64": "linux/amd64",
+    "aarch64": "linux/arm64",
+    "arm64": "linux/arm64",
+}
+
+
+def resolve_linux_platform(kernel: str, arch: str) -> BuildPlatform | None:
+    if kernel != "Linux":
+        return None
+    return _LINUX_ARCH_TO_PLATFORM.get(arch.strip())
 
 # Debian 把 dockerd 放在 /usr/sbin。uv 只查已安装的解释器，预检不下载依赖。
 INSTALL_TOOLS = r"""
@@ -32,9 +46,16 @@ systemd_ready() {
         systemctl is-system-running | grep -Eq '^(running|degraded)$'
 }
 controllers_ready() {
-    for controller in cpu memory pids; do
-        grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers || return 1
-    done
+    if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+        for controller in cpu memory pids; do
+            grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers || return 1
+        done
+        return 0
+    fi
+    [ -d /sys/fs/cgroup/cpu ] && [ -d /sys/fs/cgroup/memory ] && [ -d /sys/fs/cgroup/pids ] &&
+        [ -f /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] &&
+        [ -f /sys/fs/cgroup/memory/memory.limit_in_bytes ] &&
+        [ -f /sys/fs/cgroup/pids/pids.max ]
 }
 check systemd systemd_ready
 check cgroup controllers_ready
@@ -107,8 +128,13 @@ def _installation_checks(request, facts, privilege, ca_pem):
     check("privilege", privilege != "unprivileged",
           "已取得 root 权限" if privilege == "root" else "已验证 sudo 权限",
           "需要 root 或可执行安装脚本的 sudo 权限，请核对 sudo 密码")
-    check("platform", facts["kernel"] == "Linux" and facts["arch"] == "x86_64",
-          "Linux amd64", "需要 Linux amd64（x86_64）")
+    platform = resolve_linux_platform(facts["kernel"], facts["arch"])
+    check(
+        "platform",
+        platform is not None,
+        f"Linux {platform.split('/', 1)[1]}（{facts['arch']}）" if platform is not None else "",
+        f"需要 Linux amd64（x86_64）或 arm64（aarch64），当前为 {facts['kernel']} {facts['arch']}",
+    )
     check("systemd", facts["systemd"] == "1", "systemd 正在运行", "检查 systemd、systemd-run 和 journalctl")
     check("cgroup", facts["cgroup"] == "1", "cgroup v2 可限制 CPU、内存和进程数",
           "需要 cgroup v2 的 cpu、memory、pids 控制器")

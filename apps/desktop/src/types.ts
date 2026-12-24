@@ -1,15 +1,179 @@
 import type { ProjectInbox as GeneratedProjectInbox } from "./agent-contract.generated";
 
 export type Json = Record<string, unknown>;
-export type ProjectInbox = GeneratedProjectInbox;
+
+export type BuildPlatform = "linux/amd64" | "linux/arm64";
+
+export interface MissingParameterSlot {
+  name: string;
+  services: string[];
+  kind: "enum" | "string" | "integer" | "boolean" | "url";
+  allowed_values?: string[] | null;
+  pattern?: string | null;
+  min_length?: number | null;
+  max_length?: number | null;
+  min_value?: number | null;
+  max_value?: number | null;
+  allowed_schemes?: Array<"http" | "https"> | null;
+  reason: string;
+}
+
+export interface MissingSecretSlot {
+  name: string;
+  services: string[];
+  kind: "env" | "file";
+  target: string;
+  available_secret_refs?: string[];
+  reason: string;
+}
+
+export interface MissingConfigFileSlot {
+  name: string;
+  services: string[];
+  target: string;
+  mode?: "0400" | "0440" | "0444";
+  available_file_version_ids?: string[];
+  reason: string;
+}
+
+type GeneratedInboxConfigNeeded = NonNullable<GeneratedProjectInbox["config_needed"]>[number];
+export type InboxConfigNeeded = Omit<
+  GeneratedInboxConfigNeeded,
+  "missing_parameters" | "missing_secret_slots" | "missing_config_files"
+> & {
+  missing_parameters?: MissingParameterSlot[];
+  missing_secret_slots?: MissingSecretSlot[];
+  missing_config_files?: MissingConfigFileSlot[];
+};
+type GeneratedInboxIncidentAction = NonNullable<GeneratedProjectInbox["incident_actions"]>[number];
+export type InboxIncidentAction = Omit<
+  GeneratedInboxIncidentAction,
+  "services" | "affected_services"
+> & {
+  services?: string[];
+  affected_services?: string[];
+};
+export type ProjectInbox = Omit<GeneratedProjectInbox, "config_needed" | "incident_actions"> & {
+  config_needed?: InboxConfigNeeded[];
+  incident_actions?: InboxIncidentAction[];
+};
 export type InboxPipelineItem = NonNullable<ProjectInbox["running_pipelines"]>[number];
 export type InboxPendingApproval = NonNullable<ProjectInbox["pending_approvals"]>[number];
-export type InboxConfigNeeded = NonNullable<ProjectInbox["config_needed"]>[number];
-export type InboxIncidentAction = NonNullable<ProjectInbox["incident_actions"]>[number];
 export type InboxTaskAttention = NonNullable<ProjectInbox["task_attentions"]>[number];
 export type InboxHumanTest = NonNullable<ProjectInbox["human_tests"]>[number];
-export type MissingParameterSlot = NonNullable<InboxConfigNeeded["missing_parameters"]>[number];
-export type MissingSecretSlot = NonNullable<InboxConfigNeeded["missing_secret_slots"]>[number];
+
+export interface RegistryImageSource {
+  role: string;
+  registry_host: string;
+  repository: string;
+  manifest_digest: string;
+  config_digest: string;
+  platform?: BuildPlatform;
+  credential_id?: string | null;
+  max_bytes?: number;
+  archive_layout?: string | null;
+}
+
+export interface RegistryCredentialView {
+  credential_id: string;
+  project_id: string;
+  name: string;
+  registry_host: string;
+  auth_kind: "basic" | "bearer";
+  username: string | null;
+  secret_sha256: string;
+  status: "active" | "revoked";
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface RegistryCredentialListView {
+  items: RegistryCredentialView[];
+}
+
+export interface ComposeSecretFileMount {
+  slot: string;
+  secret_ref: string;
+  target: string;
+  mode?: "0400" | "0440";
+}
+
+export interface ComposeEnvConfigFileMount {
+  slot: string;
+  file_version_id: string;
+  content_sha256: string;
+  target: string;
+  mode?: "0400" | "0440" | "0444";
+}
+
+export interface ComposeNetworkSpec {
+  driver?: "bridge";
+  egress?: "restricted" | "allowed";
+  internal?: boolean;
+}
+
+export interface DeployedAppEndpoint {
+  service: string;
+  published_port: number;
+  target_port?: number;
+  host_ip?: string;
+}
+
+export interface DeploymentHealthProbe {
+  service: string;
+  kind?: "http" | "tcp" | "exec" | "process" | "none";
+  port?: number | null;
+  path?: string | null;
+  expected_status?: number | null;
+  expected_statuses?: number[];
+  status_min?: number | null;
+  status_max?: number | null;
+  command?: string[] | null;
+  timeout_seconds?: number;
+}
+
+export interface EnvironmentConfigFileRef {
+  file_version_id: string;
+  content_sha256: string;
+}
+
+export interface EnvironmentSecretView {
+  secret_version_id: string;
+  project_id: string;
+  binding_id: string;
+  name: string;
+  version: number;
+  secret_ref: string;
+  kind: "env" | "file";
+  content_sha256: string;
+  size_bytes: number;
+  filename: string | null;
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface EnvironmentSecretListView {
+  items: EnvironmentSecretView[];
+}
+
+export interface EnvironmentConfigFileView {
+  file_version_id: string;
+  project_id: string;
+  binding_id: string;
+  slot_name: string;
+  version: number;
+  content_sha256: string;
+  size_bytes: number;
+  content_utf8: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface EnvironmentConfigFileListView {
+  items: EnvironmentConfigFileView[];
+}
 
 export interface ProjectAutomationSettingsView {
   project_id: string;
@@ -30,7 +194,7 @@ export interface PrepareDeploymentResult {
   readiness: DeploymentReadiness | null;
   missing_parameters: MissingParameterSlot[];
   missing_secret_slots: MissingSecretSlot[];
-  available_secret_refs: string[];
+  missing_config_files: MissingConfigFileSlot[];
 }
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
 export type CollaborationMode = "single" | "multi";
@@ -42,21 +206,27 @@ export interface ProjectAutomationSettings {
   max_auto_rework_attempts: number;
   incident_investigation_budget_amount: string;
   default_deployment_binding_ids: string[];
+  web_access_enabled: boolean;
+  web_allowed_domains: string[];
 }
 export interface Project {
-  project_id: string; name: string; revision: number; permission_revision: number; policy_revision: number;
+  schema_revision: "p1-identity-r1";
+  project_id: string; name: string; owner_user_id: string;
+  revision: number; permission_revision: number; policy_revision: number;
   automation?: ProjectAutomationSettings;
 }
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
 export interface WorkAssignment {
-  key: string; deliverable: string; writable_paths: string[]; depends_on: string[];
+  key: string; deliverable: string; writable_globs: string[]; depends_on: string[];
   budget_limit: string | null; base_commit: string; plan_revision: number; contract: string; contract_revision: number;
   confirmed_by: string; command_id: string; transferred_to: string | null;
   reply_timeout_minutes: number; rework_limit: number;
 }
 export interface RequirementChange {
-  profile: "title" | "body" | "keyword" | "copy-initial" | "copy-revised" | "migration-initial" | "migration-revised";
-  goal: string; contract: string;
+  goal: string;
+  contract: string;
+  summary?: string | null;
+  affected_paths?: string[];
   changes: { key: string; action: "modify" | "recheck" | "unchanged"; goal: string }[];
 }
 export interface WorkItem {
@@ -66,12 +236,16 @@ export interface WorkItem {
   submitted_candidate_id: string | null; dependency_candidates: Record<string, string>;
 }
 export interface CompositionView {
-  operation_id: string; state: "queued" | "ready" | "blocked"; code: string; workspace_id: string;
-  input_validity_revision: number; contract_revision: number; base_commit: string;
+  operation_id: string; command_id: string; project_id: string; task_id: string;
+  version: number; control_revision: number; input_validity_revision: number;
+  input_set_ref: EngineeringRef; contract_revision: number; base_commit: string;
+  work_item_id: string; workspace_id: string;
   sources: {
     key: string; work_item_id: string; workspace_id: string; owner_session_id: string | null;
     candidate_id: string; candidate_commit: string; plan_revision: number; contract_revision: number;
+    writable_globs: string[];
   }[];
+  state: "queued" | "ready" | "blocked"; code: string;
   candidate_id: string | null; candidate_commit: string | null;
   file_owners: Record<string, string>;
   conflict_path: string | null; conflict_owners: string[];
@@ -94,7 +268,10 @@ export interface Task {
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
   is_internal?: boolean; collaboration_mode?: CollaborationMode;
   stage?: TaskStage; attention?: TaskAttention | null;
-  declaration: { title: string; goal: string; budget: { amount: string; currency: string }; acceptance_assets_ref: EngineeringRef };
+  declaration: {
+    title: string; goal: string; budget: { amount: string; currency: string };
+    acceptance_assets_ref: EngineeringRef; source_ref: EngineeringRef;
+  };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
   latest_requirement_change: (RequirementChange & {
     input_revision: number; previous_goal: string; confirmed_at: string; confirmed_by: string;
@@ -121,13 +298,27 @@ export interface TaskCompletionReport {
     human_test: HumanTestCompletionFact;
   };
 }
+export interface VerificationCheckResult {
+  check_id: string;
+  kind: "command" | "http" | "custom";
+  status: "passed" | "failed" | "skipped" | "error";
+  summary: string;
+  exit_code: number | null;
+  http_status: number | null;
+  duration_ms: number | null;
+  stdout_tail: string | null;
+  stderr_tail: string | null;
+}
 export interface VerificationPhase {
   phase_id: string; project_id: string; task_id: string; candidate_id: string; round_id: string;
-  phase: "baseline" | "seed" | "verify-persisted" | "not-ready" | "site" | "node-pair";
+  phase: string;
+  checks?: VerificationCheckResult[];
   failure_detail?: string | null;
   setup_evidence_ref: EngineeringRef; asset_bundle_digest: string;
   passed_check_ids: string[]; failed_check_ids: string[]; integrity_errors: string[];
-  exit_code: number | null; output_digest: string | null; observed_at: string;
+  exit_code: number | null; output_digest: string | null;
+  stdout_tail?: string | null; stderr_tail?: string | null;
+  observed_at: string;
 }
 export interface VerificationReport {
   schema_revision: string; report_id: string; project_id: string; task_id: string;
@@ -173,12 +364,15 @@ export interface CandidateSnapshot {
   };
   [key: string]: unknown;
 }
+export type AcceptanceMode = "none" | "commands" | "http_checks";
 export interface MergeQueueEntry {
   entry_id: string; command_id: string; project_id: string; task_id: string;
   version: number; control_revision: number; input_validity_revision: number;
-  source_input_set_ref: EngineeringRef; source: Json; candidate: CandidateSnapshot;
+  source_input_set_ref: EngineeringRef; source: RegisteredGitSourceView; candidate: CandidateSnapshot;
   state: "queued" | "preparing" | "awaiting_evidence" | "applying" | "merged" | "conflict" | "withdrawn";
-  attempt_id: string; review_id: string | null; verification_report_id: string | null;
+  attempt_id: string; acceptance_mode?: AcceptanceMode;
+  review_id: string | null; verification_report_id: string | null;
+  build_operation_id?: string | null;
   apply_command_id: string | null; created_at: string;
 }
 export interface IntegrationAttempt {
@@ -189,13 +383,55 @@ export interface IntegrationAttempt {
 }
 export interface IntegrationReview {
   review_id: string; entry_id: string; attempt_id: string; integrated_commit: string;
-  input_set_ref: EngineeringRef; verification_report_id: string;
+  input_set_ref: EngineeringRef;
+  verification_report_id: string | null;
+  build_operation_id?: string | null;
   conclusion: "approved" | "changes_requested"; reason: string;
   reviewed_by: PrincipalRef; authorization_decision_id: string; reviewed_at: string;
 }
 export interface MergeQueueView {
   entry: MergeQueueEntry; attempt: IntegrationAttempt | null; review: IntegrationReview | null;
-  composition: CompositionView | null; eligible_report_ids: string[];
+  composition: CompositionView | null;
+  acceptance_mode?: AcceptanceMode;
+  eligible_report_ids: string[];
+  eligible_build_operation_ids?: string[];
+  queue_rank?: number | null;
+  is_head?: boolean;
+}
+export interface MergeQueuePage {
+  items: MergeQueueEntry[];
+  next_cursor: number | null;
+  has_more: boolean;
+  total: number;
+}
+export interface TaskMergeQueueView {
+  entries: MergeQueueEntry[];
+  candidates: CandidateSnapshot[];
+  selected_report_id: string | null;
+  selected_build_operation_id?: string | null;
+  has_more_entries?: boolean;
+  has_more_candidates?: boolean;
+}
+export interface BuildView {
+  record: {
+    build_run_id: string;
+    operation_id: string;
+    command_id: string;
+    project_id: string;
+    task_id: string;
+    accepted_task_version: number;
+    control_revision: number;
+    input_validity_revision: number;
+    fixed_inputs: {
+      source_input_set_ref: EngineeringRef;
+      candidate: CandidateSnapshot;
+      input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+    };
+    build_input_digest: string;
+    accepted_at: string;
+  };
+  state: "accepted" | "running" | "failed" | "succeeded" | "unknown";
+  content_verified: boolean;
 }
 export interface AgentDiff {
   workspace_id: string | null; work_item_id: string; truncated: boolean;
@@ -205,8 +441,162 @@ export interface EngineeringRef {
   kind: string; object_id: string; revision: string; authority: string | null;
   digest: string | null; digest_algorithm: string | null;
 }
+export type PreviewMode = "web_http" | "api_http" | "none";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+export type HumanTestVerificationMode = "live_preview" | "artifact_review";
+export interface ProjectServiceBuild {
+  context: string;
+  dockerfile: string;
+  target?: string | null;
+  args?: Record<string, string>;
+}
+export interface ProjectServiceHealthcheck {
+  kind: "http" | "tcp" | "exec" | "none";
+  path?: string | null;
+  port?: number | null;
+  status_min?: number;
+  status_max?: number;
+  command?: string[];
+  interval_seconds?: number;
+  timeout_seconds?: number;
+}
+export interface ProjectServiceSpec {
+  build?: ProjectServiceBuild | null;
+  image?: string | null;
+  ports?: number[];
+  healthcheck?: ProjectServiceHealthcheck;
+  depends_on?: string[];
+  volumes?: string[];
+  environment?: Record<string, string>;
+  secrets?: string[];
+  config_files?: string[];
+}
+export interface ProjectCommandSpec {
+  id: string;
+  command: string[];
+  working_dir?: string;
+  service?: string | null;
+  paths?: string[];
+  timeout_seconds?: number;
+}
+export interface ProjectHttpService {
+  service: string;
+  host?: string;
+  port: number;
+  allowed_methods?: HttpMethod[];
+}
+export interface ProjectDevEnvironment {
+  image?: string | null;
+  dockerfile?: string | null;
+  setup_commands?: string[][];
+  start_services?: string[];
+  test_commands?: ProjectCommandSpec[];
+  lint_commands?: ProjectCommandSpec[];
+  build_commands?: ProjectCommandSpec[];
+  http_probe_services?: ProjectHttpService[];
+  sandbox_exec_enabled?: boolean;
+  allowed_executables?: string[];
+}
+export interface ProjectHttpCheck {
+  id: string;
+  service?: string | null;
+  url?: string | null;
+  path?: string;
+  method?: HttpMethod;
+  headers?: Record<string, string>;
+  expected_statuses?: number[];
+  body_contains?: string | null;
+  json_path?: string | null;
+  json_equals?: string | number | boolean | null;
+}
+export interface ProjectAcceptanceConfig {
+  mode: AcceptanceMode;
+  commands?: ProjectCommandSpec[];
+  http_checks?: ProjectHttpCheck[];
+  protected_paths?: string[];
+}
+export interface ProjectMigrationConfig {
+  service: string;
+  command: string[];
+  version_command?: string[] | null;
+  database_service?: string | null;
+}
+export interface ProjectDependencyManifest {
+  ecosystem: string;
+  manifest_path: string;
+  lock_path?: string | null;
+}
+export interface ProjectPreviewEntry {
+  name: string;
+  service: string;
+  container_port: number;
+  mode: "web_http" | "api_http";
+  health_path: string;
+  docs_path?: string | null;
+}
+export interface ProjectPreviewResourceLimit {
+  memory_mib: number;
+  cpu_millicores: number;
+  pids_limit: number;
+}
+export interface ProjectPreviewConfig {
+  mode: PreviewMode;
+  entry_service: string | null;
+  container_port: number | null;
+  health_path: string;
+  docs_path: string | null;
+  entries?: ProjectPreviewEntry[];
+  resources?: Record<string, ProjectPreviewResourceLimit>;
+  default_resources?: ProjectPreviewResourceLimit | null;
+  env_binding_id?: string | null;
+  parameters?: Record<string, string>;
+  seed_command?: ProjectCommandSpec | null;
+}
+export interface ProjectDescriptor {
+  schema_revision: "p2-project-descriptor-r2";
+  project_kind: string;
+  compose_path: string;
+  entry_service?: string | null;
+  services?: Record<string, ProjectServiceSpec>;
+  dev_environment?: ProjectDevEnvironment | null;
+  preview: ProjectPreviewConfig;
+  acceptance: ProjectAcceptanceConfig;
+  migrations?: ProjectMigrationConfig | null;
+  mutable_path_globs?: string[];
+  protected_path_globs?: string[];
+  dependency_manifests?: ProjectDependencyManifest[];
+  sandbox_exec_enabled?: boolean;
+}
+export type ClientRouteName =
+  | "browser_windows_edge" | "browser_linux_chromium" | "external_windows_edge"
+  | "external_linux_chromium" | "tauri_windows_webview2" | "tauri_linux_webkitgtk"
+  | "local_dev_browser";
+export interface PreviewEntryEndpoint {
+  name: string;
+  service: string;
+  port: number;
+  mode: "web_http" | "api_http";
+  entry_origin: string;
+  health_path: string;
+  docs_path?: string | null;
+}
+export interface HumanTestOptionItem {
+  candidate_id: string;
+  label: string;
+  test_config_ref: EngineeringRef;
+  dataset_ref: EngineeringRef;
+  verification_mode: HumanTestVerificationMode;
+  preview_mode: PreviewMode;
+  entry_service: string | null;
+  health_path: string;
+  docs_path: string | null;
+  entries?: ProjectPreviewEntry[];
+  verification_report_ref?: EngineeringRef | null;
+  build_operation_id?: string | null;
+  artifact_refs: EngineeringRef[];
+}
 export interface HumanTestOptions {
-  candidates: { candidate_id: string; label: string; test_config_ref: EngineeringRef; dataset_ref: EngineeringRef }[];
+  candidates: HumanTestOptionItem[];
   tester_id: string | null;
   unavailable_reason: string | null;
   skip_allowed: boolean;
@@ -214,6 +604,13 @@ export interface HumanTestOptions {
 export interface HumanTestSession {
   session_id: string; round_id: string; revision: number; task_version: number; control_revision: number;
   input_validity_revision: number; candidate_id: string; candidate_ref: EngineeringRef;
+  verification_report_id: string | null;
+  verification_report_ref: EngineeringRef | null;
+  build_operation_id?: string | null;
+  build_evidence_ref?: EngineeringRef | null;
+  verification_mode: HumanTestVerificationMode;
+  artifact_refs: EngineeringRef[];
+  passed_check_ids: string[];
   final_input_set_ref: EngineeringRef; policy_ref: EngineeringRef; test_config_ref: EngineeringRef;
   dataset_ref: EngineeringRef; policy: { is_completion_gate: boolean; skip_allowed: boolean };
   tester: { kind: "human"; subject_id: string }; environment_id: string | null;
@@ -232,10 +629,25 @@ export interface HumanTestEnvironment {
   my_access: "pending_redemption" | "redeemed" | "expired" | "revoking" | null;
   management_start_url?: string | null;
   entry_origin?: string | null;
-  client_route?: "browser_windows_edge" | "browser_linux_chromium" | "external_windows_edge" |
-    "external_linux_chromium" | "tauri_windows_webview2" | "tauri_linux_webkitgtk" | null;
+  entries?: PreviewEntryEndpoint[];
+  preview_mode: "web_http" | "api_http";
+  entry_service: string;
+  health_path: string;
+  docs_path: string | null;
+  client_route?: ClientRouteName | null;
 }
-export interface DeliveryObject {
+export interface PreviewAccessParameters {
+  expected_version: number;
+  expected_control_revision: number;
+  expected_input_validity_revision: number;
+  expected_environment_revision: number;
+  expires_at: string;
+}
+export interface PreviewEnvironmentCommandResult {
+  command_id: string;
+  environment: HumanTestEnvironment;
+}
+export interface DeliverySummaryItem {
   kind: "release" | "configuration" | "environment" | "plan"; object_id: string; digest: string;
   revision: number; binding_id?: string | null; release_id: string | null; config_revision_id: string | null;
   target_id: string | null; operation_id: string | null; approved: boolean; status?: string | null;
@@ -256,10 +668,10 @@ export interface ReleaseListView {
 }
 export interface Snapshot {
   schema_revision: "p1-sync-r1"; stream_id: string; cursor: number; captured_at: string;
-  project: Project; tasks: Task[]; objects: DeliveryObject[]; tombstones: string[];
+  project: Project; tasks: Task[]; objects: DeliverySummaryItem[]; tombstones: string[];
   available_actions: string[];
 }
-export interface DomainObject { object_id: string; digest: string; value: Json }
+export interface DeliveryObject { object_id: string; digest: string; value: Json }
 export interface DeploymentStep {
   step_id: string; kind: string; max_runtime_seconds: number; stop_mode: string; on_failure: string;
   result_query_ref: string; input_ref: string; input_digest: string;
@@ -288,13 +700,15 @@ export interface DeploymentReadiness {
 }
 export interface DeploymentConfiguration {
   config_revision_id: string;
-  parameters: Record<string, string>; secret_refs: Record<string, string>;
+  parameters: Record<string, string>;
+  secret_refs: Record<string, string>;
+  config_files?: Record<string, EnvironmentConfigFileRef>;
 }
 export interface DeploymentState extends Json {
   environment_revision: number; release_id: string | null; config_revision_id: string | null;
   database_revision: string | null; unregistered_resources: string[];
   services: Record<string, {
-    state: "running" | "stopped"; loaded_image_id: string; manifest_digest: string | null;
+    state: "running" | "stopped" | "completed"; loaded_image_id: string; manifest_digest: string | null;
     config_digest: string | null; release_id?: string; config_revision_id?: string; operation_id?: string;
   }>;
 }
@@ -304,17 +718,23 @@ export interface EnvironmentView extends Json {
   environment_revision: number; config_revision: number; active_operation_id: string | null;
   observation: {
     observed_at: string; executor_instance: string; generation: number; reconciled: boolean;
-    state: DeploymentState; available_secret_refs: string[];
+    state: DeploymentState;
   } | null;
   observation_state_digest: string | null; observation_status: Deployment["observation_status"];
   reported_recently: boolean;
   probe_coverage: { containers: Deployment["observation_status"]; internal_http: ProbeCoverage; external_http: ProbeCoverage };
 }
+export interface EnvironmentListView {
+  items: EnvironmentView[];
+}
 export interface Deployment extends Json {
   node_runner_id: string | null;
-  plan: DomainObject & { value: {
+  plan: DeliveryObject & { value: {
     project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;
     health_window_seconds: number; on_disconnect: string; compensation: string;
+    platform?: BuildPlatform;
+    registry_sources?: RegistryImageSource[];
+    allow_database_restart?: boolean;
     binding: { binding_id: string; environment_id: string; target_id: string; installation_id: string; namespace: string };
     expected_state: DeploymentState; expected_state_digest: string;
     recovery_of?: string;
@@ -323,8 +743,15 @@ export interface Deployment extends Json {
     step_inputs: Record<string, Json> & {
       service_update: { expected_loaded_image_ids: Record<string, string>; order: string[]; downtime_services: string[] };
       health_verify: {
-        database_revision: string | null; entry_service: string; database_service?: string; migration_service?: string;
-        http_probes: { service: string; port: number; path: string; expected_status: number }[];
+        database_revision: string | null;
+        entry_service?: string | null;
+        database_service?: string | null;
+        migration_service?: string | null;
+        required_services?: string[];
+        init_services?: string[];
+        entry_endpoints?: DeployedAppEndpoint[];
+        probes?: DeploymentHealthProbe[];
+        http_probes?: { service: string; port: number; path: string; expected_status: number }[];
       };
     };
   } };
@@ -343,7 +770,7 @@ export interface Deployment extends Json {
   closeout_receipt_digest: string | null; closeout_receipt: RemoteCloseoutReceipt | null;
   latest_readiness?: DeploymentReadiness | null;
 }
-export interface HubRequest { method: "GET" | "POST"; route: string; body?: Json; idempotency_key?: string }
+export interface HubRequest { method: "GET" | "POST" | "PATCH"; route: string; body?: Json; idempotency_key?: string }
 export interface PendingCommand extends HubRequest { generation: string }
 export interface Connected { identity: Identity; generation: string }
 export interface CommandReceipt { command_id: string; idempotency_key: string; status: number; result: Json }
@@ -358,7 +785,7 @@ export interface Batch { schema_revision: string; stream_id: string; cursor: num
 export interface SyncNotice { subscription_id: string; kind: string; data: Batch | null }
 export type Connection = "disconnected" | "connecting" | "syncing" | "live" | "offline" | "revoked" | "incompatible";
 
-export type ApiProtocol = "openai_responses" | "openai_chat_completions";
+export type ApiProtocol = "openai_responses" | "openai_chat_completions" | "anthropic_messages";
 export type ModelAuthMode = "secret_store" | "none";
 export type PricingBasis = "custom" | "official_snapshot" | "free" | "unpriced";
 export type BudgetCurrency = "USD" | "CNY";
@@ -535,6 +962,14 @@ export interface WorkspaceView {
   pending_operation_ids: string[];
 }
 
+export interface CandidateFreezeSpec {
+  binding: WorkspaceBindingView;
+  materialization_operation_id: string;
+  candidate_id: string;
+  expected_manifest_digest: string;
+  runtime_scope_id: string;
+}
+
 export interface WorkspaceHandoffRecord {
   handoff_id: string;
   workspace_id: string;
@@ -542,33 +977,51 @@ export interface WorkspaceHandoffRecord {
   human_user_id: string;
   reason: string;
   state: "handoff_pending" | "human_owned" | "return_pending" | "agent_owned";
+  takeover_spec: CandidateFreezeSpec;
+  return_spec: CandidateFreezeSpec | null;
   baseline?: { snapshot?: Json } | null;
   returned?: { snapshot?: Json } | null;
   changes: Array<{ path: string; kind: "added" | "modified" | "deleted" }>;
   created_at: string;
 }
 
+export type WorkspaceDevelopmentProfile = "compose-dev-r1" | "container-dev-r1";
+
 export interface DevelopmentEnvironmentView {
   environment_id: string;
   workspace_id: string;
   binding: WorkspaceBindingView;
+  profile_revision: WorkspaceDevelopmentProfile;
   environment_revision: number;
   state: "preparing" | "ready" | "suspended" | "failed" | "disposed";
+  services: string[];
+  data_revision: string | null;
+  data_generation: number;
   pending_operation_ids: string[];
   latest_observation: {
     environment_id: string;
     operation_id: string;
+    profile_revision: WorkspaceDevelopmentProfile;
     state: "preparing" | "ready" | "suspended" | "failed" | "disposed";
     source_manifest_digest: string;
-    migration_revision: string;
-    data_revision: string;
+    services: string[];
+    dev_image: string | null;
+    setup_commands: string[][];
+    migration_revision: string | null;
+    data_revision: string | null;
     data_generation: number;
     failure_code: string | null;
     runtime_fact?: { status: string; process_id: string | null } | null;
-    health_probe?: { outcome: string; path: string } | null;
-    ready_probe?: { outcome: string; path: string; observed_migration_revision: string | null } | null;
+    health_probe?: { outcome: string; path: string; service?: string | null } | null;
+    ready_probe?: { outcome: string; path: string; service?: string | null; observed_migration_revision: string | null } | null;
     stop_fact?: { outcome: string } | null;
   } | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface DevelopmentEnvironmentListView {
+  items: DevelopmentEnvironmentView[];
 }
 
 export type AgentRunStreamChunkKind =
@@ -658,17 +1111,48 @@ export interface RoleBindingPage {
   next_cursor: string | null;
 }
 
+export type SourceOperationKind = "git_url" | "empty_repo" | "git_fetch";
+export type GitCredentialKind = "https_basic" | "ssh_key";
+export type GitCredentialStatus = "active" | "revoked";
+
+export interface GitCredentialView {
+  credential_id: string;
+  project_id: string;
+  kind: GitCredentialKind;
+  label: string;
+  key_hint: string;
+  status: GitCredentialStatus;
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface GitCredentialListView {
+  items: GitCredentialView[];
+}
+
+export interface RegisteredGitSourceView {
+  schema_revision?: "p1-workspace-git-r1";
+  project_id: string;
+  source_id: string;
+  source_revision: number;
+  kind?: "managed_bare" | "external";
+  target_branch?: string;
+  source_prefix?: string;
+  object_format?: "sha1" | "sha256";
+  access_mode?: "read_only" | "read_write";
+}
+
 export interface SourceImportView {
-  source_kind: "reference" | "git_url";
+  source_kind: SourceOperationKind;
   operation_id: string;
   command_id: string;
   state: "accepted" | "registered" | "failed";
   code: "source_import_awaiting_executor" | "source_import_registered" | "git_import_fetch_failed";
-  source: {
-    project_id: string;
-    source_id: string;
-    source_revision: number;
-  };
+  source: RegisteredGitSourceView;
+  repository_url?: string | null;
+  git_ref?: string | null;
+  credential_id?: string | null;
   request_digest: string;
   accepted_project_revision: number;
   accepted_at: string;
@@ -682,24 +1166,50 @@ export interface SourceImportListView {
   items: SourceImportView[];
 }
 
-export interface DeploymentRequirements {
-  project_id: string;
+export interface SourcePushView {
   operation_id: string;
-  commit: string;
-  registered_commits: string[];
-  manifest_digest: string;
+  command_id: string;
+  project_id: string;
+  source_id: string;
+  trigger: "manual" | "auto_merge";
+  source_branch: string;
+  remote_branch: string;
+  repository_url: string;
+  credential_id?: string | null;
+  force_with_lease: boolean;
+  state: "accepted" | "pushed" | "failed";
+  code: string;
+  pushed_commit?: string | null;
+  detail?: string | null;
+  accepted_at: string;
+  finished_at?: string | null;
+}
+
+export interface SourcePushListView {
+  items: SourcePushView[];
+}
+
+export interface GitPushConfigView {
+  command_id?: string | null;
+  project_id: string;
+  project_revision: number;
+  auto_push_on_merge: boolean;
+  repository_url?: string | null;
+  remote_branch?: string | null;
+  credential_id?: string | null;
+  updated_at?: string | null;
+}
+
+export interface DeploymentInventory {
   application_dirs: string[];
   deployment_files: string[];
   dependency_files: string[];
   descriptor_status: "missing" | "invalid" | "restricted" | "valid";
   compose_path: string | null;
   selection: "descriptor" | "candidate" | "manual" | "draft" | "none";
-  services: {
-    name: string;
-    image_source: "build" | "image" | "missing";
-    depends_on: string[];
-    ports: string[];
-  }[];
+  preview?: ProjectPreviewConfig | null;
+  acceptance?: ProjectAcceptanceConfig | null;
+  suggested_descriptor?: Record<string, unknown> | null;
   issues: {
     source: "project" | "compose" | "runner" | "remote";
     path: string;
@@ -707,6 +1217,76 @@ export interface DeploymentRequirements {
     code: string;
     message: string;
   }[];
+}
+
+export interface DeploymentRequirements extends DeploymentInventory {
+  project_id: string;
+  operation_id: string;
+  commit: string;
+  registered_commits: string[];
+  manifest_digest: string;
+  services: {
+    name: string;
+    image_source: "build" | "image" | "missing";
+    depends_on: string[];
+    ports: string[];
+  }[];
+}
+
+export interface ActionsTarget {
+  repository: string;
+  workflow_id: number;
+  commit: string;
+  api_base_url?: string;
+  ref?: string | null;
+  correlation_input?: string | null;
+  title_prefix?: string | null;
+  inputs?: Record<string, string>;
+}
+
+export type ActionsResultReason =
+  | "matched" | "read_credential" | "dispatch_credential" | "tag_unavailable"
+  | "tag_mismatch" | "ref_unavailable" | "ref_mismatch" | "dispatch_refused"
+  | "lookup_failed" | "lookup_limit" | "multiple_runs" | "missing_run"
+  | "run_unavailable" | "run_mismatch";
+
+export type ActionsRunStatus =
+  | "queued" | "in_progress" | "completed" | "waiting" | "requested" | "pending";
+
+export type ActionsRunConclusion =
+  | "action_required" | "cancelled" | "failure" | "neutral" | "skipped"
+  | "stale" | "success" | "timed_out" | "startup_failure";
+
+export interface ActionsResult {
+  state: "matched" | "unverified" | "rejected" | "manual_review";
+  reason: ActionsResultReason;
+  run_id: number | null;
+  status: ActionsRunStatus | null;
+  conclusion: ActionsRunConclusion | null;
+}
+
+export interface ActionsOperation {
+  operation_id: string;
+  project_id: string;
+  action: "link" | "dispatch";
+  target: ActionsTarget;
+  correlation_id: string | null;
+  run_id: number | null;
+  result?: ActionsResult | null;
+  created_at: string;
+  updated_at: string;
+  revision?: number;
+  api_version?: string;
+  dispatch_limit?: number;
+  dispatch_timeout_seconds?: number;
+  lookup_timeout_seconds?: number;
+}
+
+export interface ProjectActionsView {
+  target: ActionsTarget | null;
+  reason: "ready" | "not_configured" | "invalid_configuration" | "source_mismatch";
+  can_dispatch: boolean;
+  operations: ActionsOperation[];
 }
 
 export interface VerificationEnvironmentView {
@@ -744,6 +1324,8 @@ export interface ResourceVector {
   cpu_millicores: number;
   disk_bytes: number;
   pids: number;
+  heavy_slots: number;
+  preview_slots: number;
 }
 
 export interface TargetListItemView {
@@ -751,7 +1333,7 @@ export interface TargetListItemView {
   installation_id: string;
   executor_instance: string;
   generation: number;
-  platform: "linux/amd64";
+  platform: "linux/amd64" | "linux/arm64";
   docker_identity_kind: "oci_config" | "oci_manifest";
   supported_steps: string[];
   capacity: ResourceVector;
@@ -779,7 +1361,7 @@ export interface EmergencyMaintenanceView {
     original_status: "stopped" | "succeeded";
     plan: {
       binding_id: string; recovery_operation_id: string; source_operation_id: string | null;
-      action: "controlled_restart" | "restore_compatible_artifact"; service: "backend" | "frontend";
+      action: "controlled_restart" | "restore_compatible_artifact"; service: string;
       before: DeploymentState;
     };
     outcome: "succeeded" | "failed_known" | "unknown";
@@ -825,7 +1407,6 @@ export interface RemoteBootstrapStepStatus {
 }
 
 export interface RemoteBootstrapResult {
-  secret_refs: Record<string, string>;
   target_id: string;
   installation_id: string;
   executor_instance: string;
@@ -849,11 +1430,434 @@ export interface RemoteReconcileExecutorResult {
   reconciled_at: string;
 }
 
-export interface DeploymentPreflight {
-  plan_id: string;
+// Phase 4: 通用多探针、可配置通知渠道、实时日志、多服务重启、在线备份与常规回滚契约
+
+export type ProbeSource = "internal_http" | "external_http" | "internal_tcp" | "external_tcp";
+export type ProbeKind = "http" | "tcp";
+export type ProbeHttpMethod = "GET" | "HEAD";
+export type ProbeReason =
+  | "ok" | "http_status" | "assertion_failed" | "timeout"
+  | "unreachable" | "too_large" | "invalid_response" | "tcp_refused";
+
+export interface ProbeSettings {
+  probe_key: string;
+  source: ProbeSource;
+  kind: ProbeKind;
+  service: string;
+  port: number;
+  path: string | null;
+  method: ProbeHttpMethod;
+  headers: Record<string, string>;
+  expected_statuses: number[];
+  body_contains: string | null;
+  json_assertions: Record<string, string | number | boolean | null> | null;
+  external_url: string | null;
+  interval_seconds: number;
+  timeout_seconds: number;
+  failure_threshold: number;
+  recovery_seconds: number;
+  enabled: boolean;
+}
+
+export interface ProbeResult {
+  status_code: number | null;
+  duration_ms: number;
+  passed: boolean;
+  reason: ProbeReason;
+}
+
+export interface ProbePolicyRevision {
+  command_id?: string;
+  policy_id: string;
+  probe_key: string;
+  revision: number;
+  settings: ProbeSettings;
+  created_at: string;
+}
+
+export interface ProbeTrial {
+  command_id?: string;
+  trial_id: string;
+  probe_key: string;
+  settings: ProbeSettings;
+  created_at: string;
+  result: ProbeResult | null;
+  expired: boolean;
+}
+
+export interface ObservedState {
+  policy_id: string;
+  sequence: number;
+  executor_instance?: string | null;
+  generation?: number | null;
+  observed_at: string;
+  received_at: string;
+  result: ProbeResult;
+}
+
+export interface DriftDifference {
+  service: string;
+  field: string;
+  expected: string | null;
+  actual: string | null;
+}
+
+export interface DriftRecordView {
+  kind: "planned" | "partial" | "unexpected" | "matched";
+  observed_at: string;
+  differences: DriftDifference[];
+}
+
+export interface ProbeEntryView {
+  probe_key: string;
+  source: ProbeSource;
+  available: boolean;
+  policy: ProbePolicyRevision | null;
+  trial: ProbeTrial | null;
+  latest: ObservedState | null;
+  last_success_at: string | null;
+  coverage: ProbeCoverage;
+}
+
+export interface ProbeOverviewView {
+  can_manage: boolean;
+  entries: ProbeEntryView[];
+  drift: DriftRecordView | null;
+}
+
+export type NotificationChannelType = "webhook" | "slack" | "feishu" | "dingtalk" | "wecom" | "email_smtp";
+export type NotificationSigningMode = "none" | "hmac_sha256" | "feishu_v2" | "dingtalk_v2";
+
+export interface NotificationChannelView {
+  channel_id: string;
+  project_id: string;
+  binding_id: string | null;
+  name: string;
+  channel_type: NotificationChannelType;
+  target_url_display: string | null;
+  allow_private_network: boolean;
+  auth_header_name: string | null;
+  signing_mode: NotificationSigningMode;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  smtp_from: string | null;
+  smtp_to: string[];
+  smtp_use_tls: boolean;
+  has_secret: boolean;
+  secret_sha256: string | null;
+  timeout_seconds: number;
+  max_retries: number;
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationChannelListView {
+  items: NotificationChannelView[];
+}
+
+export interface NotificationTestResult {
+  channel_id: string;
+  channel_type: NotificationChannelType;
+  delivered: boolean;
+  status_code: number | null;
+  detail: string;
+  tested_at: string;
+}
+
+export interface NotificationSettings {
+  recipient_id: string;
+  backup_id: string;
+  delivery_seconds: number;
+  ack_seconds: number;
+  retry_seconds: number;
+  cooldown_seconds: number;
+  silence_until: string | null;
+  channel_ids: string[];
+}
+
+export interface NotificationPolicyRevision {
+  policy_id: string;
+  command_id?: string;
+  settings: NotificationSettings;
+  revision: number;
+  created_at: string;
+}
+
+export interface NotificationDeliveryView {
+  notification_id: string;
+  channel_id?: string;
+  recipient_id: string;
+  change: "opened" | "escalated" | "resolved" | "closed";
+  status: "pending" | "unknown" | "delivered" | "failed" | "suppressed";
+  created_at: string;
+  delivered_at: string | null;
+  acknowledged_at: string | null;
+  acknowledged_by: string | null;
+  attempts: number;
+}
+
+export interface NotificationOverviewView {
+  policy: NotificationPolicyRevision | null;
+  channels?: NotificationChannelView[];
+  channels_configured?: boolean;
+  webhook_configured?: boolean;
+  can_manage: boolean;
+}
+
+export type IncidentSource = "internal_http" | "external_http" | "internal_tcp" | "external_tcp" | "drift" | "container";
+export type IncidentStatus = "investigating" | "observing" | "resolved" | "closed";
+
+export interface IncidentView {
+  incident_id: string;
+  project_id: string;
+  binding_id: string;
+  environment_id: string;
+  group_key?: string;
+  source: IncidentSource;
+  reason?: string;
+  severity: "critical" | "warning";
+  impact: string;
+  policy_id?: string | null;
+  command_id?: string | null;
+  affected_services?: string[];
+  status: IncidentStatus;
+  opened_at: string;
+  updated_at?: string;
+  first_failed_at: string;
+  owner_id: string | null;
+  previous_id: string | null;
+  revision: number;
+  resolved_at: string | null;
+  closed_at: string | null;
+  drift_id?: string | null;
+}
+
+export interface IncidentDetailView {
+  incident: IncidentView;
+  services: string[];
+  probes: ProbeEntryView[];
+  policy: ProbePolicyRevision | null;
+  samples: ObservedState[];
+  drift: DriftRecordView | null;
+  recovery: string[];
+  notifications: NotificationDeliveryView[];
+  deployment_id: string | null;
+  active_operation_id: string | null;
+}
+
+export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL" | "OTHER";
+export type LogStream = "stdout" | "stderr" | "tty";
+
+export interface EvidenceLine {
+  at: string;
+  stream: LogStream;
+  level?: LogLevel;
+  message: string;
+}
+
+export interface EvidenceEvent {
+  at: string;
+  event_id: string;
+  event_type: string;
+}
+
+export interface EvidenceMetric {
+  at: string;
+  period_seconds: 60 | 300;
+  source: string;
+  samples: number;
+  state: "running" | "stopped" | "completed" | null;
+  cpu_millicores: number | null;
+  memory_bytes: number | null;
+  duration_ms: number | null;
+  failures: number;
+  gap: boolean;
+}
+
+export interface EvidenceWindowView {
+  binding_id?: string;
+  service: string;
+  since: string;
+  until: string;
+  truncated: boolean;
+  log_gap: boolean;
+  logs: EvidenceLine[];
+  events: EvidenceEvent[];
+  metrics: EvidenceMetric[];
+}
+
+export interface ServiceLogTailResponse {
+  binding_id: string;
+  service: string;
+  lines: EvidenceLine[];
+  truncated: boolean;
+  log_gap: boolean;
+  source: "live_node" | "stored_evidence";
+}
+
+export interface ServiceLogsStreamNotice {
+  subscription_id: string;
+  kind: "log" | "heartbeat" | "closed" | "error";
+  data: unknown;
+}
+
+export type RestartStatus =
+  | "pending" | "approved" | "expired" | "invalidated"
+  | "issued" | "unknown" | "succeeded" | "not_started";
+
+export interface RestartPlanView {
+  incident_id?: string;
+  incident_revision: number;
+  binding: { binding_id?: string; environment_id: string; target_id: string; installation_id?: string; namespace?: string };
+  deployment_id: string;
+  environment_revision: number;
+  release_id: string;
+  config_revision_id: string;
+  database_revision: string | null;
+  services: string[];
+  loaded_image_ids: Record<string, string>;
+  service_states: Record<string, "running" | "stopped" | "completed">;
+  observation_id: string;
+  state_digest?: string;
+  expires_at: string;
+  impact: string;
+}
+
+export interface RestartResultView {
+  operation_id?: string;
+  status?: "succeeded" | "unknown" | "not_started";
+  observed_at: string;
+  container_digest?: string | null;
+  before_digest: string | null;
+  after_digest: string | null;
+  loaded_image_ids?: Record<string, string>;
+}
+
+export interface RestartOperationView {
   operation_id: string;
+  status: RestartStatus;
   plan_digest: string;
-  checked_at: string;
-  status: "ready_for_remote_handoff";
-  grants_start_permission: false;
+  requested_by: string;
+  created_at: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  plan: RestartPlanView;
+  result: RestartResultView | null;
+}
+
+export interface RestartListView {
+  items: RestartOperationView[];
+  can_request: boolean;
+  can_approve: boolean;
+}
+
+export interface RepairSourceView {
+  binding_id?: string;
+  environment_id: string;
+  environment_revision: number;
+  observation_id: string;
+  observed_at: string;
+  release_id: string;
+  config_revision_id: string;
+  database_revision: string | null;
+  original_task_id: string;
+  build_operation_id: string;
+  repository_id: string;
+  source_commit: string;
+  services: Record<string, {
+    state: "running" | "stopped" | "completed";
+    loaded_image_id: string;
+    release_id: string;
+    config_revision_id: string;
+    operation_id: string;
+  }>;
+}
+
+export interface IncidentRepairView {
+  command_id?: string;
+  incident_id?: string;
+  project_id?: string;
+  task_id: string;
+  source: RepairSourceView;
+  maintenance_branch: string;
+  acceptance_criteria: string;
+  created_at: string;
+}
+
+export type BackupStatus = "pending" | "approved" | "running" | "succeeded" | "failed" | "unknown" | "deleted";
+export type RestoreStatus = "pending" | "approved" | "running" | "succeeded" | "failed" | "unknown";
+
+export interface BackupArtifactEntry {
+  kind: "database_dump" | "volume_archive";
+  name: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface BackupOperationView {
+  backup_id: string;
+  project_id: string;
+  binding_id: string;
+  environment_id: string;
+  operation_id: string;
+  release_id: string | null;
+  config_revision_id: string | null;
+  database_revision: string | null;
+  status: BackupStatus;
+  note: string | null;
+  size_bytes: number | null;
+  sha256_digest: string | null;
+  encrypted: boolean;
+  entries: BackupArtifactEntry[];
+  reason_code: string | null;
+  created_by: string;
+  approved_by: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface BackupListView {
+  items: BackupOperationView[];
+  can_manage: boolean;
+  can_approve: boolean;
+}
+
+export interface RestoreOperationView {
+  restore_id: string;
+  backup_id: string;
+  project_id: string;
+  binding_id: string;
+  environment_id: string;
+  operation_id: string;
+  expected_sha256: string;
+  expected_environment_revision: number;
+  target_release_id: string | null;
+  target_database_revision: string | null;
+  status: RestoreStatus;
+  reason_code: string | null;
+  created_by: string;
+  approved_by: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface RestoreListView {
+  items: RestoreOperationView[];
+}
+
+export interface RollbackPlanResult {
+  command_id: string;
+  project_id: string;
+  binding_id: string;
+  outcome: "planned" | "migration_risk_confirmation_required" | "rejected";
+  code: string;
+  target_release_id: string | null;
+  config_revision_id: string | null;
+  plan_id: string | null;
+  plan_digest: string | null;
+  current_database_revision: string | null;
+  target_database_revision: string | null;
+  risk_summary: string | null;
 }

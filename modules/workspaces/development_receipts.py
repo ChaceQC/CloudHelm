@@ -90,7 +90,7 @@ def _check_observation(intent, verified):
         verified.operation_id == request.operation_id == observation.operation_id,
         observation.environment_id == request.environment_id,
         observation.request_digest == intent.request_digest,
-        observation.profile_revision == "notes-backend-dev-r1",
+        observation.profile_revision in {"compose-dev-r1", "container-dev-r1"},
         binding_matches,
         observation.storage_ref.purpose == "workspace",
     )):
@@ -99,21 +99,27 @@ def _check_observation(intent, verified):
         raise WorkspaceDevelopmentError("workspace_development_observation_source_mismatch")
     if request.action == "prepare":
         spec = request.spec
-        if (observation.storage_ref != spec.storage_ref or observation.migration_revision != spec.migration_revision
+        if (observation.profile_revision != spec.profile_revision
+                or observation.storage_ref != spec.storage_ref
+                or observation.migration_revision != spec.migration_revision
                 or observation.data_revision != spec.data_revision):
             raise WorkspaceDevelopmentError("workspace_development_observation_input_mismatch")
     elif request.action == "resume":
         spec = request.spec
-        if (observation.storage_ref != spec.storage_ref or observation.migration_revision != spec.migration_revision
+        if (observation.profile_revision != spec.profile_revision
+                or observation.storage_ref != spec.storage_ref
+                or observation.migration_revision != spec.migration_revision
                 or observation.data_revision != spec.data_revision
-                or observation.data_generation != request.expected_data_generation):
+                or (request.expected_data_generation is not None
+                    and observation.data_generation != request.expected_data_generation)):
             raise WorkspaceDevelopmentError("workspace_development_observation_input_mismatch")
     elif request.action in {"suspend", "dispose"}:
         if observation.storage_ref.purpose != "workspace":
             raise WorkspaceDevelopmentError("workspace_development_observation_input_mismatch")
     elif request.action == "reset_data":
         if observation.state == "ready":
-            if observation.data_generation <= request.expected_data_generation:
+            if (request.expected_data_generation is not None
+                    and observation.data_generation <= request.expected_data_generation):
                 raise WorkspaceDevelopmentError("workspace_development_observation_generation_not_advanced")
             if observation.data_revision != request.target_data_revision:
                 raise WorkspaceDevelopmentError("workspace_development_observation_data_revision_mismatch")
@@ -205,7 +211,8 @@ def register_verified_observation_in_uow(uow, operation_id, verified):
         spec = intent.request.spec
         values.update(
             original_lock_digest=spec.original_lock_digest, dependency_cache_key=spec.dependency_cache_key,
-            toolchain_json=spec.toolchain.model_dump(mode="json"), toolchain_digest=spec.toolchain.artifact_digest,
+            toolchain_json=(None if spec.toolchain is None else spec.toolchain.model_dump(mode="json")),
+            toolchain_digest=(None if spec.toolchain is None else spec.toolchain.artifact_digest),
         )
     environment_result = uow.connection.execute(update(environment_table).where(
         environment_table.c.environment_id == operation["environment_id"],

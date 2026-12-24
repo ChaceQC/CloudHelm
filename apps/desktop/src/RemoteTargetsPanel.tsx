@@ -72,7 +72,7 @@ export function RemoteTargetsPanel({
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>远端目标节点管理</h1>
           <p className="ch-muted">
-            初装后先绑定逻辑环境，再等节点上报心跳。隧道断开时可单独重连。节点维护期间请先核对控制权交还进度。
+            管理已接入的目标服务器、隧道连接和维护交还状态。
           </p>
         </div>
         <div className="ch-btn-group">
@@ -125,7 +125,7 @@ export function RemoteTargetsPanel({
         <EmptyState
           icon={<IconServer size={20} />}
           title="尚未登记任何远端目标节点"
-          description="点击右上角「SSH 自动引导新节点」，输入目标 Linux 服务器 SSH 信息并核对主机指纹，Hub 将自动打包分发 Remote Agent、配置存储配额与专属 dockerd 并自动登记。"
+          description="点击「SSH 自动引导新节点」，输入服务器 SSH 信息并核对指纹即可完成安装和接入。"
           action={
             <ActionButton
               variant="primary"
@@ -182,13 +182,15 @@ export function RemoteTargetsPanel({
 
               <KeyValueGrid
                 items={[
-                  { label: "安装标识 (installation_id)", value: <IdChip value={target.installation_id} /> },
+                  { label: "安装标识", value: <IdChip value={target.installation_id} /> },
                   { label: "当前执行器实例", value: <IdChip value={target.executor_instance} /> },
                   {
                     label: "物理容量配额",
                     value: (
                       <span className="ch-mono">
                         {target.capacity.memory_mib} MiB · {(target.capacity.cpu_millicores / 1000).toFixed(2)} vCPU · {formatGib(target.capacity.disk_bytes)} · {target.capacity.pids} PIDs
+                        {target.capacity.heavy_slots > 0 ? ` · ${target.capacity.heavy_slots} 重执行槽` : ""}
+                        {target.capacity.preview_slots > 0 ? ` · ${target.capacity.preview_slots} 预览槽` : ""}
                       </span>
                     ),
                   },

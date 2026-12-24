@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.p1.projects import CollaborationMode
+from packages.contracts.p1.task_facts import WritableGlob
 from packages.contracts.p1.task_requests import PublicGoal, PublicTitle, TaskBudget
 from packages.contracts.p1.workspace_git import workspace_path
 from packages.contracts.p2.deployment import Path, VerifiedDeploymentHandoff
@@ -18,7 +19,7 @@ Decision = Literal["record_source", "create_work_item"]
 
 class AnalyzeDeployment(Contract):
     source_ref: EngineeringRef
-    max_output_tokens: int = Field(default=4096, strict=True, ge=1, le=1_000_000)
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
     binding_id: Identifier | None = None
     result_id: Identifier | None = None
     app_directory: str = "."
@@ -43,16 +44,17 @@ class ProjectDevelopment(Contract):
     title: PublicTitle
     goal: PublicGoal
     budget: TaskBudget
-    acceptance: Literal["handbook-v1", "handbook-v2", "node-pair-v1", "node-pair-v2", "reference-notes"]
     resource_policy: Literal["project-development"]
     human_test: Literal["required", "disabled"]
+    skip_allowed: bool = False
     collaboration_mode: CollaborationMode = "single"
 
 
 class CreateProjectTask(ProjectDevelopment):
     expected_project_revision: Revision
     source_ref: EngineeringRef
-    writable_paths: tuple[Path, ...] = Field(min_length=1, max_length=64)
+    writable_globs: tuple[WritableGlob, ...] = Field(default=("**/*",), min_length=1, max_length=128)
+    target_branch: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class AdoptDeployment(Contract):

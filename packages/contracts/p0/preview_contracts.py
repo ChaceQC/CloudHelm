@@ -19,6 +19,7 @@ EVIDENCE_GROUPS = frozenset({"management", "cross_origin", "native", "revocation
 ClientRouteName = Literal[
     "browser_windows_edge", "browser_linux_chromium", "external_windows_edge",
     "external_linux_chromium", "tauri_windows_webview2", "tauri_linux_webkitgtk",
+    "local_dev_browser",
 ]
 
 
@@ -79,7 +80,7 @@ class PreviewClientRoute(Contract):
     ticket_location: Literal["protected_post_body"] = "protected_post_body"
     redemption_method: Literal["POST"] = "POST"
     redemption_path: Literal["/__cloudhelm/redeem"] = "/__cloudhelm/redeem"
-    cookie_same_site: Literal["Strict"] = "Strict"
+    cookie_same_site: Literal["Strict", "Lax"] = "Strict"
     dns_tls_verified: Flag = False
     isolation_evidence: tuple[PreviewEvidence, ...] = Field(default=(), max_length=6)
 
@@ -93,11 +94,11 @@ def check_client_route(route: PreviewClientRoute) -> None:
 
 
 class PreviewRawPortAccess(Contract):
-    service: Literal["frontend", "backend", "hmr", "database"]
+    service: Identifier
     port: Annotated[int, Field(strict=True, ge=1, le=65535)]
     transport: Literal["tcp"] = "tcp"
     address_family: Literal["ipv4"] = "ipv4"
-    caller: Literal["preview_proxy", "same_instance_frontend", "same_instance_backend"]
+    caller: Literal["preview_proxy", "same_instance_frontend", "same_instance_backend", "same_instance_service"]
     source_instance_id: Identifier
     target_instance_id: Identifier
     approved_mapping_ref: EngineeringRef
@@ -105,15 +106,8 @@ class PreviewRawPortAccess(Contract):
 
     @model_validator(mode="after")
     def check_allowlist(self):
-        allowed = {
-            ("frontend", 80, "preview_proxy"), ("backend", 8000, "preview_proxy"),
-            ("backend", 8000, "same_instance_frontend"), ("hmr", 5173, "preview_proxy"),
-            ("database", 5432, "same_instance_backend"),
-        }
         expect_kind(self.approved_mapping_ref, "descriptor")
-        if self.source_instance_id != self.target_instance_id or (
-            self.service, self.port, self.caller
-        ) not in allowed or (self.service == "hmr" and self.purpose != "development"):
+        if self.source_instance_id != self.target_instance_id:
             raise ValueError("RAW_PORT_ACCESS_DENIED")
         return self
 

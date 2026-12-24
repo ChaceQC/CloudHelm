@@ -1,10 +1,13 @@
 """Durable archive completion and read-only original-operation reconciliation."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import tarfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -17,6 +20,31 @@ from .ledger import RemoteError
 
 _RECEIPT = "artifact-prepare-completed.json"
 _MAX_RECEIPT = 65536
+_PLATFORM_OS_ARCH = {
+    "linux/amd64": ("linux", "amd64"),
+    "linux/arm64": ("linux", "arm64"),
+}
+
+
+@dataclass(frozen=True)
+class LayerDescriptor:
+    media_type: str
+    digest: str
+    size_bytes: int
+
+
+def local_tags(deployment) -> dict[str, str]:
+    plan = deployment.plan
+    prepare = plan.step_inputs.get("artifact_prepare") or {}
+    update = plan.step_inputs.get("service_update") or {}
+    declared = prepare.get("local_tags") or update.get("local_tags")
+    if isinstance(declared, dict) and set(declared) == {item.role for item in deployment.manifest.artifacts}:
+        return dict(declared)
+    namespace = plan.binding.namespace
+    return {
+        item.role: f"cloudhelm/{namespace}/{item.role}:{item.config_digest[7:]}"
+        for item in deployment.manifest.artifacts
+    }
 
 
 @contextmanager
@@ -94,13 +122,74 @@ def record_completed(deployment, directory, facts):
 
 def verify_archive(stream, artifact):
     limits = ArtifactLimits()
-    content = inspect_oci_archive(stream, limits)
+    content = inspect_oci_archive(stream, limits, expected_platform=artifact.platform)
     if (content.storage_id != artifact.storage_id or content.archive_digest != artifact.archive_digest
             or content.archive_bytes != artifact.archive_bytes or content.platform != artifact.platform
             or content.manifest.digest != artifact.manifest_digest or content.config.digest != artifact.config_digest
             or content.image_id != artifact.image_id or artifact_content_ref(content) != artifact.content_ref):
         raise RemoteError("remote_archive_content_mismatch")
     return content.layers, image_layers(stream, content)
+
+
+def verify_registry_archive(stream, artifact, source):
+    """校验无原始 archive_layout 时从容器 Registry 直接拉取组装的 OCI 归档。"""
+    if source.archive_layout is not None:
+        return verify_archive(stream, artifact)
+    limits = ArtifactLimits()
+    expected_os, expected_arch = _PLATFORM_OS_ARCH.get(source.platform, (None, None))
+    if expected_os is None:
+        raise RemoteError("remote_archive_content_mismatch")
+    stream.seek(0)
+    with tarfile.open(fileobj=stream, mode="r:") as archive:
+        def _read_blob(digest: str, max_bytes: int) -> bytes:
+            member = archive.extractfile("blobs/sha256/" + digest.removeprefix("sha256:"))
+            if member is None:
+                raise RemoteError("remote_archive_content_mismatch")
+            raw = member.read(max_bytes + 1)
+            if len(raw) > max_bytes or "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
+                raise RemoteError("remote_archive_content_mismatch")
+            return raw
+
+        manifest_raw = _read_blob(source.manifest_digest, limits.max_json_bytes)
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("config", {}).get("digest") != source.config_digest
+            or source.manifest_digest != artifact.manifest_digest
+            or source.config_digest != artifact.config_digest
+            or source.platform != artifact.platform
+        ):
+            raise RemoteError("remote_archive_content_mismatch")
+        config_raw = _read_blob(source.config_digest, limits.max_json_bytes)
+        config = json.loads(config_raw.decode("utf-8"))
+        if (
+            not isinstance(config, dict)
+            or config.get("os") != expected_os
+            or config.get("architecture") != expected_arch
+        ):
+            raise RemoteError("remote_archive_content_mismatch")
+        diff_ids = (config.get("rootfs") or {}).get("diff_ids")
+        raw_layers = manifest.get("layers")
+        if not isinstance(diff_ids, list) or not isinstance(raw_layers, list) or len(diff_ids) != len(raw_layers):
+            raise RemoteError("remote_archive_content_mismatch")
+        descriptors = []
+        for layer in raw_layers:
+            digest = layer["digest"]
+            size = layer["size"]
+            member = archive.extractfile("blobs/sha256/" + digest.removeprefix("sha256:"))
+            if member is None:
+                raise RemoteError("remote_archive_content_mismatch")
+            hasher, total = hashlib.sha256(), 0
+            while block := member.read(65536):
+                total += len(block)
+                if total > size:
+                    raise RemoteError("remote_archive_content_mismatch")
+                hasher.update(block)
+            if total != size or "sha256:" + hasher.hexdigest() != digest:
+                raise RemoteError("remote_archive_content_mismatch")
+            descriptors.append(LayerDescriptor(media_type=layer["mediaType"], digest=digest, size_bytes=size))
+    stream.seek(0)
+    return tuple(descriptors), diff_ids
 
 
 def image_layers(stream, content):
@@ -114,27 +203,42 @@ def image_layers(stream, content):
     return json.loads(raw)["rootfs"]["diff_ids"]
 
 
-def matches_image(docker, reference, expected, layers):
+def matches_image(docker, reference, expected, layers, *, platform="linux/amd64"):
+    expected_os, expected_arch = _PLATFORM_OS_ARCH.get(platform, (None, None))
+    if expected_os is None:
+        return False
     actual = docker.api("GET", "/images/" + quote(reference, safe="") + "/json")
-    return (isinstance(actual, dict) and actual.get("Id") == expected and actual.get("Os") == "linux"
-        and actual.get("Architecture") == "amd64" and (actual.get("RootFS") or {}).get("Layers") == layers)
+    return (
+        isinstance(actual, dict)
+        and actual.get("Id") == expected
+        and actual.get("Os") == expected_os
+        and actual.get("Architecture") == expected_arch
+        and (actual.get("RootFS") or {}).get("Layers") == layers
+    )
 
 
 def query_completed(docker, deployment, directory):
     """Only observe the original operation; absence or ambiguity always remains unknown."""
     try:
         completion = completion_record(deployment)
+        sources = {src.role: src for src in getattr(deployment.plan, "registry_sources", ())}
+        platform = getattr(deployment.plan, "platform", "linux/amd64")
         with operation_directory(deployment.operation_id, directory) as directory_fd:
             verify_receipt(directory_fd, completion)
-            tags = deployment.plan.step_inputs["artifact_prepare"]["local_tags"]
+            tags = local_tags(deployment)
             if set(tags) != set(completion["archives"]):
                 return {"status": "unknown"}
             for artifact in deployment.manifest.artifacts:
-                with private_file(directory_fd, artifact.storage_id + ".tar", artifact.archive_bytes) as stream:
-                    _, layers = verify_archive(stream, artifact)
+                source = sources.get(artifact.role)
+                limit = max(artifact.archive_bytes, source.max_bytes) if source is not None else artifact.archive_bytes
+                with private_file(directory_fd, artifact.storage_id + ".tar", limit) as stream:
+                    if source is not None and source.archive_layout is None:
+                        _, layers = verify_registry_archive(stream, artifact, source)
+                    else:
+                        _, layers = verify_archive(stream, artifact)
                 expected = (artifact.manifest_digest if deployment.plan.docker_identity_kind == "oci_manifest"
                             else artifact.config_digest)
-                if not matches_image(docker, tags[artifact.role], expected, layers):
+                if not matches_image(docker, tags[artifact.role], expected, layers, platform=platform):
                     return {"status": "unknown"}
             return {"status": "succeeded", "archives": completion["archives"]}
     except Exception:

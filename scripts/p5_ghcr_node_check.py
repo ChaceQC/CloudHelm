@@ -18,13 +18,14 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import ghcr_authorized, plan_steps
 from modules.delivery.ghcr import GhcrError, ghcr_image_from_archive
-from modules.delivery.release_recipe import archive_runtime, delivery_digest
+from modules.delivery.release_recipe import compile_release_runtime, delivery_digest
 from packages.contracts.p1.build_artifacts import ArtifactLimits
 from packages.contracts.p1.build_records import build_artifact_record
 from packages.contracts.p1.ghcr import GhcrUploadApproval
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
 from packages.contracts.p1.remote_delivery import RemotePlan
 from scripts.p1.check_artifact_content import archive, digest, image
-from scripts.p4_emergency_fixture import deployment
+from scripts.p4_emergency_fixture import _BUILTIN_NOTES_COMPOSE, deployment
 from scripts.p5_ghcr_check import Response
 
 node = import_module("services.remote-agent.backend")
@@ -37,7 +38,7 @@ def recipe(artifacts, approval, *, identity="oci_config", namespace=None):
     if namespace:
         binding = binding.model_copy(update={"namespace": namespace})
     target = base.plan.model_copy(update=dict(binding=binding, docker_identity_kind=identity))
-    runtime = archive_runtime(artifacts)
+    runtime = compile_release_runtime(_BUILTIN_NOTES_COMPOSE, artifacts, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery)
     manifest = base.manifest.model_copy(update=dict(artifacts=artifacts, runtime=runtime))
     config = base.plan.configuration
     spec = bind_environment_config(runtime, config.configuration)
@@ -109,7 +110,7 @@ def main():
         credential = root / "credential"
         credential.touch(mode=0o600)
         ledger = Mock(directory=root)
-        executor = node.Backend(ledger, docker, Mock(mount=root), hub, secret_files={})
+        executor = node.Backend(ledger, docker, Mock(mount=root), hub)
         executor.observe = Mock(return_value=approved.plan.expected_state)
         agent = Agent(ledger, hub, None, executor, None)
         step = approved.plan.steps[0]

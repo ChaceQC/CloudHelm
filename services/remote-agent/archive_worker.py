@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from .deadline import GHCR_REJECTIONS, parent_death_signal
+from .deadline import parent_death_signal
 
 
 def main():
@@ -23,12 +23,19 @@ def main():
     channel = Channel(**request["channel"])
     try:
         docker = Docker(**request["docker"])
-        resources = Resources(docker, **request["resources"])
+        resources = Resources.from_config(docker, request["resources"])
         directory = private_directory(request["directory"])
-        facts = archives.prepare(channel, docker, deployment, directory,
+        facts = archives.prepare(
+            channel,
+            docker,
+            deployment,
+            directory,
             check_resources=lambda: resources.verify(deployment.plan.configuration.resources),
             node_root=os.environ.get("CLOUDHELM_NODE_ARTIFACT_ROOT"),
-            work_deadline=work_deadline, previous_completion=request["previous_completion"])
+            work_deadline=work_deadline,
+            previous_completion=request["previous_completion"],
+            registry_credentials=request.get("registry_credentials") or {},
+        )
         if time.monotonic() >= work_deadline:
             raise RemoteError("remote_archive_deadline_exceeded")
         archive_receipts.record_completed(deployment, directory, facts)
@@ -36,7 +43,7 @@ def main():
     except RemoteChannelError as error:
         result = {"ok": False, "code": error.code}
     except RemoteError as error:
-        if deployment.plan.ghcr_approval is None or str(error) not in GHCR_REJECTIONS:
+        if not deployment.plan.registry_sources or str(error) not in archives.REGISTRY_REJECTIONS:
             raise
         result = {"ok": False, "code": str(error)}
     finally:

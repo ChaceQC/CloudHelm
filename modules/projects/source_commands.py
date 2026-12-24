@@ -1,4 +1,4 @@
-"""Authenticated source intents; physical Git runs after the accepting transaction."""
+"""Authenticated source import, fetch, and credential commands; physical Git runs after acceptance."""
 
 from uuid import uuid4
 
@@ -10,26 +10,36 @@ from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.projects.source_credentials import (
+    DecryptedGitCredential, check_git_credential_in_uow, create_git_credential,
+    list_git_credentials, load_decrypted_git_credential, revoke_git_credential,
+)
+from modules.projects.source_push import (
+    accept_git_source_push, get_git_push_config, list_git_source_pushes, update_git_push_config,
+)
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import (
-    GIT_SOURCE_IMPORT_SCHEMA, SOURCE_IMPORT_SCHEMA, SourceImportError, import_view, read_import_intent,
-    resolve_import_operation_in_uow,
+    GIT_SOURCE_FETCH_SCHEMA, GIT_SOURCE_IMPORT_SCHEMA, SourceImportError,
+    import_view, read_import_intent, resolve_import_operation_in_uow,
+)
+from modules.projects.source_receipts import (
+    read_source_registration, record_failed_git_import, register_published_import,
+    source_binding_in_use, verify_failed_git_import, verify_published_import,
 )
 from modules.projects.source_tables import project_git_sources
-from modules.projects.source_receipts import (
-    read_source_registration, record_failed_git_import, register_published_import, verify_failed_git_import,
-    verify_published_import,
-)
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from modules.workspaces.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter, external_git_import_digest
-from modules.workspaces.source_import import ReferenceImportSpec, ReferenceSourceImporter, reference_import_digest
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.source_requests import (
-    ImportGitSourceRequest, ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportHttpResult,
-    SourceImportListView, SourceImportView,
+from modules.workspaces.git_url_import import (
+    ExternalGitImportSpec, ExternalGitSourceImporter, external_git_import_digest,
 )
+from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.source_records import SourceImportRegistration
+from packages.contracts.p1.source_requests import (
+    CreateGitCredentialRequest, FetchGitSourceRequest, GitCredentialListView, GitCredentialView,
+    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceImportCommandResult,
+    SourceImportHttpResult, SourceImportListView, SourceImportView, SourcePushHttpResult,
+    SourcePushListView, UpdateGitPushConfigRequest,
+)
 from packages.contracts.p1.workspace_git import RegisteredGitSource
 
 MAX_REVISION = 9007199254740991
@@ -45,78 +55,42 @@ def current_project_access(uow, actor, project_id):
     return resource, decision
 
 
-def accept_reference_import(
-    uow, actor, project_id, request: ImportReferenceSourceRequest, *, idempotency_key, enqueue_operation=None,
-):
-    """Participate in the caller's UoW; current permission precedes durable replay."""
-    if type(request) is not ImportReferenceSourceRequest:
-        raise SourceImportError("source_import_request_invalid")
-    resource, authorization = current_project_access(uow, actor, project_id)
-    project = uow.connection.execute(select(projects).where(
-        projects.c.project_id == project_id,
-    ).with_for_update()).mappings().one()
-    intent = CommandIntent(
-        request_schema_revision=SOURCE_IMPORT_SCHEMA, caller=actor.principal,
-        scope=resource.scope, target=resource.target_scope, action="project.manage",
-        expected_resource_revision=request.expected_project_revision,
+def _has_inflight_import(connection, project_id: str) -> bool:
+    return connection.scalar(select(project_source_imports.c.operation_id).where(
+        project_source_imports.c.project_id == project_id,
+        project_source_imports.c.failure_code.is_(None),
+        project_source_imports.c.registered_at.is_(None),
+    )) is not None
+
+
+def _persist_source_intent(
+    uow, envelope: CommandEnvelope, authorization, project, request, spec: ExternalGitImportSpec,
+) -> SourceImportCommandResult:
+    assert_schema_ready(uow.connection)
+    digest, revision = external_git_import_digest(spec), project["revision"] + 1
+    operation_id = "source-import-" + envelope.command_id
+    project_id = project["project_id"]
+    uow.connection.execute(insert(project_source_imports).values(
+        operation_id=operation_id, project_id=project_id, source_id=spec.source.source_id,
+        command_id=envelope.command_id, authorization_decision_id=authorization.envelope.decision_id,
+        expected_project_revision=request.expected_project_revision, accepted_project_revision=revision,
+        request_json=request.model_dump(mode="json"), command_request_digest=envelope.request_digest,
+        spec_json=spec.model_dump(mode="json"), request_digest=digest,
+    ))
+    uow.connection.execute(update(projects).where(
+        projects.c.project_id == project_id, projects.c.revision == project["revision"],
+    ).values(revision=revision))
+    result = SourceImportCommandResult(
+        command_id=envelope.command_id, project_id=project_id, project_revision=revision,
+        outcome="accepted", code="source_import_awaiting_executor", operation_id=operation_id,
+        source=spec.source, request_digest=digest,
     )
-    envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
-                               idempotency_key=idempotency_key, request_digest=request_digest(intent, request))
-    existing = lock_and_get(uow.connection, envelope)
-    if existing is not None:
-        return SourceImportHttpResult(status_code=existing.status_code,
-                                      body=SourceImportCommandResult.model_validate(existing.result))
-    code = None
-    if project["revision"] != request.expected_project_revision:
-        code = "resource_revision_conflict"
-    elif project["revision"] >= MAX_REVISION:
-        code = "revision_limit_reached"
-    elif uow.connection.scalar(select(project_git_sources.c.project_id).where(
-        project_git_sources.c.project_id == project_id,
-    )) is not None:
-        code = "project_source_already_registered"
-    elif uow.connection.scalar(select(project_source_imports.c.operation_id).where(
-        project_source_imports.c.project_id == project_id, project_source_imports.c.failure_code.is_(None),
-    )) is not None:
-        code = "project_source_import_already_requested"
-    if code is not None:
-        result = SourceImportCommandResult(command_id=envelope.command_id, project_id=project_id,
-                                           project_revision=project["revision"], outcome="rejected", code=code)
-        status = 409
-    else:
-        assert_schema_ready(uow.connection)
-        source = RegisteredGitSource(
-            project_id=project_id, source_id="source-" + envelope.command_id, source_revision=1,
-            kind="managed_bare", target_branch="refs/heads/main", source_prefix="",
-            object_format="sha1", access_mode="read_write",
-        )
-        spec = ReferenceImportSpec(source=source, reference_revision=request.reference_revision)
-        digest, revision = reference_import_digest(spec), project["revision"] + 1
-        operation_id = "source-import-" + envelope.command_id
-        uow.connection.execute(insert(project_source_imports).values(
-            operation_id=operation_id, project_id=project_id, source_id=source.source_id,
-            command_id=envelope.command_id, authorization_decision_id=authorization.envelope.decision_id,
-            expected_project_revision=request.expected_project_revision, accepted_project_revision=revision,
-            request_json=request.model_dump(mode="json"), command_request_digest=envelope.request_digest,
-            spec_json=spec.model_dump(mode="json"), request_digest=digest,
-        ))
-        uow.connection.execute(update(projects).where(
-            projects.c.project_id == project_id, projects.c.revision == project["revision"],
-        ).values(revision=revision))
-        result = SourceImportCommandResult(
-            command_id=envelope.command_id, project_id=project_id, project_revision=revision,
-            outcome="accepted", code="source_import_awaiting_executor", operation_id=operation_id,
-            source=source, request_digest=digest,
-        )
-        append_event(uow.connection, command_id=envelope.command_id, project_id=project_id,
-                     aggregate_kind="project", aggregate_id=project_id, aggregate_version=revision,
-                     event_type="project.source_import_accepted", schema_version="p1-source-import-event-r1", payload=result)
-        status = 202
-    save_result(uow.connection, envelope, result, status_code=status, authorization=authorization.envelope)
-    if status == 202 and enqueue_operation is not None:
-        enqueue_operation(uow, result.operation_id, envelope.command_id, project_id,
-                          result.project_revision, envelope.request_digest)
-    return SourceImportHttpResult(status_code=status, body=result)
+    append_event(
+        uow.connection, command_id=envelope.command_id, project_id=project_id,
+        aggregate_kind="project", aggregate_id=project_id, aggregate_version=revision,
+        event_type="project.source_import_accepted", schema_version="p1-source-import-event-r1", payload=result,
+    )
+    return result
 
 
 def accept_git_source_import(
@@ -133,12 +107,16 @@ def accept_git_source_import(
         scope=resource.scope, target=resource.target_scope, action="project.manage",
         expected_resource_revision=request.expected_project_revision,
     )
-    envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
-                               idempotency_key=idempotency_key, request_digest=request_digest(intent, request))
+    envelope = CommandEnvelope(
+        **intent.model_dump(), command_id=uuid4().hex,
+        idempotency_key=idempotency_key, request_digest=request_digest(intent, request),
+    )
     existing = lock_and_get(uow.connection, envelope)
     if existing is not None:
-        return SourceImportHttpResult(status_code=existing.status_code,
-                                      body=SourceImportCommandResult.model_validate(existing.result))
+        return SourceImportHttpResult(
+            status_code=existing.status_code,
+            body=SourceImportCommandResult.model_validate(existing.result),
+        )
     code = None
     if project["revision"] != request.expected_project_revision:
         code = "resource_revision_conflict"
@@ -148,49 +126,129 @@ def accept_git_source_import(
         project_git_sources.c.project_id == project_id,
     )) is not None:
         code = "project_source_already_registered"
-    elif uow.connection.scalar(select(project_source_imports.c.operation_id).where(
-        project_source_imports.c.project_id == project_id, project_source_imports.c.failure_code.is_(None),
-    )) is not None:
+    elif _has_inflight_import(uow.connection, project_id):
         code = "project_source_import_already_requested"
+    elif request.credential_id is not None:
+        code = check_git_credential_in_uow(
+            uow.connection, project_id, request.credential_id, repository_url=request.repository_url,
+        )
+
     if code is not None:
-        result = SourceImportCommandResult(command_id=envelope.command_id, project_id=project_id,
-                                           project_revision=project["revision"], outcome="rejected", code=code)
+        result = SourceImportCommandResult(
+            command_id=envelope.command_id, project_id=project_id,
+            project_revision=project["revision"], outcome="rejected", code=code,
+        )
         status = 409
     else:
-        assert_schema_ready(uow.connection)
         source = RegisteredGitSource(
             project_id=project_id, source_id="source-" + envelope.command_id, source_revision=1,
-            kind="managed_bare", target_branch="refs/heads/main", source_prefix="",
+            kind="managed_bare", target_branch=request.target_branch, source_prefix=request.source_prefix,
             object_format="sha1", access_mode="read_write",
         )
         spec = ExternalGitImportSpec(
-            source=source, repository_url=request.repository_url, git_ref=request.git_ref,
+            kind=request.source_kind, source=source, repository_url=request.repository_url,
+            git_ref=request.git_ref, credential_id=request.credential_id,
         )
-        digest, revision = external_git_import_digest(spec), project["revision"] + 1
-        operation_id = "source-import-" + envelope.command_id
-        uow.connection.execute(insert(project_source_imports).values(
-            operation_id=operation_id, project_id=project_id, source_id=source.source_id,
-            command_id=envelope.command_id, authorization_decision_id=authorization.envelope.decision_id,
-            expected_project_revision=request.expected_project_revision, accepted_project_revision=revision,
-            request_json=request.model_dump(mode="json"), command_request_digest=envelope.request_digest,
-            spec_json=spec.model_dump(mode="json"), request_digest=digest,
-        ))
-        uow.connection.execute(update(projects).where(
-            projects.c.project_id == project_id, projects.c.revision == project["revision"],
-        ).values(revision=revision))
-        result = SourceImportCommandResult(
-            command_id=envelope.command_id, project_id=project_id, project_revision=revision,
-            outcome="accepted", code="source_import_awaiting_executor", operation_id=operation_id,
-            source=source, request_digest=digest,
-        )
-        append_event(uow.connection, command_id=envelope.command_id, project_id=project_id,
-                     aggregate_kind="project", aggregate_id=project_id, aggregate_version=revision,
-                     event_type="project.source_import_accepted", schema_version="p1-source-import-event-r1", payload=result)
+        result = _persist_source_intent(uow, envelope, authorization, project, request, spec)
         status = 202
     save_result(uow.connection, envelope, result, status_code=status, authorization=authorization.envelope)
     if status == 202 and enqueue_operation is not None:
-        enqueue_operation(uow, result.operation_id, envelope.command_id, project_id,
-                          result.project_revision, envelope.request_digest)
+        enqueue_operation(
+            uow, result.operation_id, envelope.command_id, project_id,
+            result.project_revision, envelope.request_digest,
+        )
+    return SourceImportHttpResult(status_code=status, body=result)
+
+
+def accept_git_source_fetch(
+    uow, actor, project_id, request: FetchGitSourceRequest, *, idempotency_key, enqueue_operation=None,
+):
+    if type(request) is not FetchGitSourceRequest:
+        raise SourceImportError("source_import_request_invalid")
+    resource, authorization = current_project_access(uow, actor, project_id)
+    project = uow.connection.execute(select(projects).where(
+        projects.c.project_id == project_id,
+    ).with_for_update()).mappings().one()
+    intent = CommandIntent(
+        request_schema_revision=GIT_SOURCE_FETCH_SCHEMA, caller=actor.principal,
+        scope=resource.scope, target=resource.target_scope, action="project.manage",
+        expected_resource_revision=request.expected_project_revision,
+    )
+    envelope = CommandEnvelope(
+        **intent.model_dump(), command_id=uuid4().hex,
+        idempotency_key=idempotency_key, request_digest=request_digest(intent, request),
+    )
+    existing = lock_and_get(uow.connection, envelope)
+    if existing is not None:
+        return SourceImportHttpResult(
+            status_code=existing.status_code,
+            body=SourceImportCommandResult.model_validate(existing.result),
+        )
+    stored = uow.connection.execute(select(project_git_sources).where(
+        project_git_sources.c.project_id == project_id,
+    )).mappings().one_or_none()
+
+    repository_url = request.repository_url if request.repository_url is not None else (
+        stored["repository_url"] if stored is not None else None
+    )
+    credential_id = request.credential_id if request.credential_id is not None else (
+        stored["credential_id"] if stored is not None else None
+    )
+
+    existing_source = (
+        RegisteredGitSource.model_validate(stored["source_json"])
+        if stored is not None else None
+    )
+    target_branch = (
+        request.target_branch or existing_source.target_branch
+        if existing_source is not None else None
+    )
+    branch_changed = (
+        existing_source is not None
+        and target_branch is not None
+        and target_branch != existing_source.target_branch
+    )
+
+    code = None
+    if project["revision"] != request.expected_project_revision:
+        code = "resource_revision_conflict"
+    elif project["revision"] >= MAX_REVISION:
+        code = "revision_limit_reached"
+    elif stored is None or existing_source is None:
+        code = "project_source_not_registered"
+    elif _has_inflight_import(uow.connection, project_id):
+        code = "project_source_import_already_requested"
+    elif not repository_url:
+        code = "project_source_remote_unconfigured"
+    elif branch_changed and source_binding_in_use(
+        uow.connection, project_id, existing_source.source_id, existing_source.source_revision,
+    ):
+        code = "project_source_target_branch_in_use"
+    elif credential_id is not None:
+        code = check_git_credential_in_uow(
+            uow.connection, project_id, credential_id, repository_url=repository_url,
+        )
+
+    if code is not None:
+        result = SourceImportCommandResult(
+            command_id=envelope.command_id, project_id=project_id,
+            project_revision=project["revision"], outcome="rejected", code=code,
+        )
+        status = 409
+    else:
+        source = existing_source.model_copy(update={"target_branch": target_branch})
+        spec = ExternalGitImportSpec(
+            kind="git_fetch", source=source, repository_url=repository_url,
+            git_ref=request.git_ref, credential_id=credential_id,
+        )
+        result = _persist_source_intent(uow, envelope, authorization, project, request, spec)
+        status = 202
+    save_result(uow.connection, envelope, result, status_code=status, authorization=authorization.envelope)
+    if status == 202 and enqueue_operation is not None:
+        enqueue_operation(
+            uow, result.operation_id, envelope.command_id, project_id,
+            result.project_revision, envelope.request_digest,
+        )
     return SourceImportHttpResult(status_code=status, body=result)
 
 
@@ -199,15 +257,57 @@ class SourceImportApplication:
         self.engine, self.control_engine = engine, control_engine
         self.enqueue_operation = enqueue_operation
 
-    def import_reference(self, actor, project_id, request: ImportReferenceSourceRequest, *, idempotency_key) -> SourceImportHttpResult:
+    def import_git_repository(
+        self, actor, project_id, request: ImportGitSourceRequest, *, idempotency_key,
+    ) -> SourceImportHttpResult:
         with UnitOfWork(self.engine) as uow:
-            return accept_reference_import(uow, actor, project_id, request, idempotency_key=idempotency_key,
-                                           enqueue_operation=self.enqueue_operation)
+            return accept_git_source_import(
+                uow, actor, project_id, request, idempotency_key=idempotency_key,
+                enqueue_operation=self.enqueue_operation,
+            )
 
-    def import_git_repository(self, actor, project_id, request: ImportGitSourceRequest, *, idempotency_key) -> SourceImportHttpResult:
+    def fetch_git_repository(
+        self, actor, project_id, request: FetchGitSourceRequest, *, idempotency_key,
+    ) -> SourceImportHttpResult:
         with UnitOfWork(self.engine) as uow:
-            return accept_git_source_import(uow, actor, project_id, request, idempotency_key=idempotency_key,
-                                            enqueue_operation=self.enqueue_operation)
+            return accept_git_source_fetch(
+                uow, actor, project_id, request, idempotency_key=idempotency_key,
+                enqueue_operation=self.enqueue_operation,
+            )
+
+    def push_git_repository(
+        self, actor, project_id: str, request: PushGitSourceRequest, *, idempotency_key: str,
+    ) -> SourcePushHttpResult:
+        with UnitOfWork(self.engine) as uow:
+            return accept_git_source_push(
+                uow, actor, project_id, request, idempotency_key=idempotency_key,
+                enqueue_operation=self.enqueue_operation,
+            )
+
+    def list_pushes(self, actor, project_id: str, *, limit: int = 30) -> SourcePushListView:
+        return list_git_source_pushes(self.control_engine, actor, project_id, limit=limit)
+
+    def get_push_config(self, actor, project_id: str) -> GitPushConfigView:
+        return get_git_push_config(self.control_engine, actor, project_id)
+
+    def update_push_config(
+        self, actor, project_id: str, request: UpdateGitPushConfigRequest, *, idempotency_key: str,
+    ) -> GitPushConfigView:
+        return update_git_push_config(self.engine, actor, project_id, request, idempotency_key=idempotency_key)
+
+    def create_git_credential(
+        self, actor, project_id: str, request: CreateGitCredentialRequest,
+    ) -> GitCredentialView:
+        return create_git_credential(self.engine, actor, project_id, request)
+
+    def list_git_credentials(self, actor, project_id: str) -> GitCredentialListView:
+        return list_git_credentials(self.control_engine, actor, project_id)
+
+    def revoke_git_credential(self, actor, project_id: str, credential_id: str) -> GitCredentialView:
+        return revoke_git_credential(self.engine, actor, project_id, credential_id)
+
+    def resolve_git_credential(self, project_id: str, credential_id: str) -> DecryptedGitCredential:
+        return load_decrypted_git_credential(self.control_engine, project_id, credential_id)
 
     def list_imports(self, actor, project_id: str, *, limit: int = 50) -> SourceImportListView:
         with UnitOfWork(self.control_engine) as uow:
@@ -221,9 +321,7 @@ class SourceImportApplication:
             ).mappings().all()
             items: list[SourceImportView] = []
             for row in rows:
-                is_git = isinstance(row["spec_json"], dict) and row["spec_json"].get("kind") == "git_url"
-                spec = (ExternalGitImportSpec.model_validate(row["spec_json"]) if is_git
-                        else ReferenceImportSpec.model_validate(row["spec_json"]))
+                spec = ExternalGitImportSpec.model_validate(row["spec_json"])
                 items.append(import_view(row, spec, read_source_registration(uow.connection, row)))
             return SourceImportListView(items=tuple(items))
 
@@ -259,12 +357,12 @@ class SourceImportApplication:
             return record_failed_git_import(uow, operation_id, verified)
 
     def finish_import(
-        self, operation_id: str, importer: ReferenceSourceImporter | ExternalGitSourceImporter,
+        self, operation_id: str, importer: ExternalGitSourceImporter,
     ) -> SourceImportRegistration:
         verified = verify_published_import(operation_id, importer)
         with UnitOfWork(self.engine) as uow:
             return register_published_import(uow, operation_id, verified)
 
-    def resolve_import_operation(self, operation_id: str) -> ReferenceImportSpec | ExternalGitImportSpec:
+    def resolve_import_operation(self, operation_id: str) -> ExternalGitImportSpec:
         with UnitOfWork(self.control_engine) as uow:
             return resolve_import_operation_in_uow(uow, operation_id)

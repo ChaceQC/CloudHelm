@@ -101,7 +101,6 @@ from packages.contracts.p1.identity_requests import CreateProjectApiRequest
 from packages.contracts.p1.migration_chain import REFERENCE_HEAD
 from packages.contracts.p1.probe_records import ProbeReport, ProbeResult
 from packages.contracts.p1.projects import ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.remote_delivery import RemoteObservationRequest, RemotePoll
 from packages.contracts.p1.restart import RestartPermitRequest
 from packages.contracts.p1.source_requests import ImportReferenceSourceRequest
@@ -351,7 +350,6 @@ def _mark_plan_deployed_live(
                 services=services_map,
                 database_revision=REFERENCE_HEAD,
             ),
-            available_secret_refs=tuple(REFERENCE_DATABASE_REFS.values()),
             observed_at=datetime.now(UTC),
         )
         remote.observe(SecretStr(remote_token), RemoteObservationRequest(observation=obs))
@@ -473,6 +471,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             hub.worker.normal, hub.client, control_engine=hub.worker.control,
             source_loader=engineering.load_source_context,
             handoff_loader=engineering.load_handoff_context,
+            code_reader=engineering.read_source_code,
             workspace_reader=engineering.read_workspace_code,
             workspace_editor=engineering.read_workspace_code,
             stage_workspace_content=engineering.stage_mutation_content,
@@ -480,7 +479,6 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             environment_log_reader=engineering._development.read_logs,
             build_definition_loader=engineering.build_definition,
             build_result_reader=engineering.read_build_result,
-            workspace_check_runner=engineering._development.run_check,
             workspace_sandbox_runner=engineering._development.run_sandbox_tool,
             candidate_reader=engineering.read_candidate_code,
             engineering_registration=temp_reg.registration,

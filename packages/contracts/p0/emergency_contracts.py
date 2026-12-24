@@ -11,7 +11,7 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimes
 class EmergencyAccessProfile(Contract):
     profile_id: Identifier
     revision: Revision
-    enabled: Literal[False] = False
+    enabled: bool = False
     installation_id: Identifier
     executor_instance: Identifier
     owner_user_id: Identifier

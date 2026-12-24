@@ -16,10 +16,10 @@ from modules.collaboration.guards import require_ordinary_progress
 from modules.collaboration.initial_inputs import validate_initial_input_set
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs, work_items
+from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.operations.repair_source import matches_task_source, task_source
-from modules.projects.source_import_tables import project_source_imports
-from modules.projects.source_receipts import read_source_registration
+from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.tables import event_log
 from modules.workspaces.tables import workspaces
 from packages.contracts.p0.decision_common import Contract, Identifier
@@ -190,7 +190,8 @@ def read_workspace_row(connection, workspace_id, *, for_update=False):
 class EngineeringSource(NamedTuple):
     source: RegisteredGitSource
     source_ref: EngineeringRef
-    writable_paths: tuple[str, ...]
+    writable_globs: tuple[str, ...]
+    protected_globs: tuple[str, ...] = DEFAULT_PROTECTED_GLOBS
 
 
 def current_engineering_input(connection, task, input_set_ref):
@@ -207,26 +208,44 @@ def current_engineering_input(connection, task, input_set_ref):
         if read_fact_source(connection, task["project_id"], record.source_id).purpose != "product":
             raise WorkspaceError("workspace_product_input_required")
     policy = next(record.metadata for record in records if isinstance(record.metadata, ResourcePolicyMetadata))
-    if policy.writable_paths == ():
+    if policy.task_mode == "read_only":
         raise WorkspaceError("deployment_analysis_read_only", status_code=403)
     if "workspace.write" not in policy.allowed_capabilities:
         raise WorkspaceError("workspace_write_not_authorized", status_code=403)
     if row["source_key"] != reference_key(task["project_id"], source.reference):
         raise WorkspaceError("workspace_source_input_mismatch")
-    imported = connection.execute(select(project_source_imports).where(
-        project_source_imports.c.project_id == task["project_id"],
-    )).mappings().one_or_none()
+    imported = latest_registered_import_row(connection, task["project_id"])
     registration = read_source_registration(connection, imported) if imported is not None else None
     if registration is None or not matches_task_source(connection, task["task_id"], registration, source.reference):
         raise WorkspaceError("workspace_registered_source_required")
     return EngineeringSource(task_source(connection, task["task_id"], registration.source_record.source),
-                             source.reference, policy.project_paths)
+                             source.reference, policy.writable_globs, policy.protected_globs)
 
 
-def require_assigned_path(project_paths: tuple[str, ...], requirements, path: str) -> None:
-    assignment = requirements.get("assignment")
-    if path not in project_paths or assignment is not None and path not in assignment["writable_paths"]:
+def require_assigned_path(
+    policy: ResourcePolicyMetadata | tuple[str, ...] | tuple[tuple[str, ...], tuple[str, ...]],
+    requirements,
+    path: str,
+    *,
+    protected_globs: tuple[str, ...] | None = None,
+) -> None:
+    if isinstance(policy, ResourcePolicyMetadata):
+        project_globs = policy.writable_globs
+        effective_protected = policy.protected_globs if protected_globs is None else protected_globs
+    elif (isinstance(policy, tuple) and len(policy) == 2
+          and isinstance(policy[0], tuple) and isinstance(policy[1], tuple)):
+        project_globs, default_protected = policy
+        effective_protected = default_protected if protected_globs is None else protected_globs
+    else:
+        project_globs = tuple(policy)
+        effective_protected = DEFAULT_PROTECTED_GLOBS if protected_globs is None else protected_globs
+    if not is_path_allowed(path, project_globs, effective_protected):
         raise WorkspaceError("workspace_path_not_assigned")
+    assignment = requirements.get("assignment")
+    if assignment is not None:
+        assigned_globs = assignment.get("writable_globs") or ()
+        if not is_path_allowed(path, assigned_globs, effective_protected):
+            raise WorkspaceError("workspace_path_not_assigned")
 
 
 def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=False):
@@ -260,7 +279,9 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
             requirements = uow.connection.execute(select(work_items.c.run_requirements_json).where(
                 work_items.c.task_id == task["task_id"], work_items.c.work_item_id == workspace["work_item_id"],
             )).scalar_one()
-            require_assigned_path(registration.writable_paths, requirements, intent.request.path)
+            require_assigned_path(
+                (registration.writable_globs, registration.protected_globs), requirements, intent.request.path,
+            )
         from modules.workspaces.receipts import read_workspace_registration
 
         if read_workspace_registration(uow.connection, intent) is not None:

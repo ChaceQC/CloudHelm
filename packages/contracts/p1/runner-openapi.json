@@ -920,7 +920,10 @@
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
           },
@@ -1001,14 +1004,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "enum": [
-              "p1-build-definition-r1",
-              "p1-build-definition-r2",
-              "p1-build-definition-r3",
-              "p1-build-definition-r4"
-            ],
+            "const": "p1-build-definition-r6",
             "title": "Schema Revision",
-            "default": "p1-build-definition-r1"
+            "default": "p1-build-definition-r6"
           },
           "recipes": {
             "items": {
@@ -1016,8 +1014,8 @@
             },
             "type": "array",
             "maxItems": 16,
-            "minItems": 1,
-            "title": "Recipes"
+            "title": "Recipes",
+            "default": []
           },
           "locks": {
             "items": {
@@ -1025,8 +1023,8 @@
             },
             "type": "array",
             "maxItems": 32,
-            "minItems": 1,
-            "title": "Locks"
+            "title": "Locks",
+            "default": []
           },
           "toolchain_refs": {
             "items": {
@@ -1034,8 +1032,8 @@
             },
             "type": "array",
             "maxItems": 8,
-            "minItems": 1,
-            "title": "Toolchain Refs"
+            "title": "Toolchain Refs",
+            "default": []
           },
           "base_image_refs": {
             "items": {
@@ -1043,14 +1041,26 @@
             },
             "type": "array",
             "maxItems": 16,
-            "minItems": 1,
-            "title": "Base Image Refs"
+            "title": "Base Image Refs",
+            "default": []
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
+          },
+          "network_mode": {
+            "type": "string",
+            "enum": [
+              "online_cached",
+              "strict_offline"
+            ],
+            "title": "Network Mode",
+            "default": "online_cached"
           },
           "descriptor": {
             "$ref": "#/components/schemas/BuildFileInput"
@@ -1077,17 +1087,28 @@
             },
             "type": "array",
             "maxItems": 128,
-            "title": "Migrations"
+            "title": "Migrations",
+            "default": []
           },
-          "database_mode": {
-            "type": "string",
-            "enum": [
-              "none",
-              "postgres_no_change",
-              "postgres_alembic"
-            ],
-            "title": "Database Mode",
-            "default": "postgres_alembic"
+          "migration_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectMigrationConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectBackupConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context_files": {
             "items": {
@@ -1099,26 +1120,38 @@
             "default": []
           },
           "compose_source": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Compose Source"
+          },
+          "entry_service": {
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 32768
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Compose Source"
+            "title": "Entry Service"
           },
-          "delivery": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProjectDelivery"
-              },
-              {
-                "type": "null"
+          "services": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/ProjectServiceSpec"
               }
-            ]
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Services"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ProjectPreviewConfig"
+          },
+          "acceptance": {
+            "$ref": "#/components/schemas/ProjectAcceptanceConfig"
           },
           "migration_chain": {
             "anyOf": [
@@ -1157,27 +1190,18 @@
             "type": "array",
             "maxItems": 16,
             "minItems": 1,
-            "title": "Output Roles",
-            "default": [
-              "frontend",
-              "backend",
-              "postgres"
-            ]
+            "title": "Output Roles"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "recipes",
-          "locks",
-          "toolchain_refs",
-          "base_image_refs",
           "descriptor",
           "compose",
           "runtime_contract_ref",
-          "config_schema",
-          "migrations",
-          "acceptance_assets_ref"
+          "compose_source",
+          "acceptance_assets_ref",
+          "output_roles"
         ],
         "title": "BuildDefinition"
       },
@@ -1219,7 +1243,10 @@
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
           }
@@ -1371,7 +1398,7 @@
           "digest"
         ],
         "title": "BuildFileInput",
-        "description": "A relative file in the candidate or the controlled recipe bundle."
+        "description": "候选提交或内置构建配方中的相对文件引用。"
       },
       "BuildFixedInputs": {
         "properties": {
@@ -1658,6 +1685,14 @@
             "type": "object",
             "maxProperties": 64,
             "title": "Secret Refs"
+          },
+          "config_files": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EnvironmentConfigFileRef"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Config Files"
           }
         },
         "additionalProperties": false,
@@ -1666,71 +1701,6 @@
           "config_revision_id"
         ],
         "title": "ComposeEnvironmentConfig"
-      },
-      "DeliveryCheck": {
-        "properties": {
-          "service": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
-            "title": "Service"
-          },
-          "check_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Check Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "service",
-          "check_id"
-        ],
-        "title": "DeliveryCheck"
-      },
-      "DeliveryDatabase": {
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "none",
-              "postgres_no_change",
-              "postgres_alembic"
-            ],
-            "title": "Mode"
-          },
-          "service": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service"
-          },
-          "migration_service": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Migration Service"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "mode"
-        ],
-        "title": "DeliveryDatabase"
       },
       "DevelopmentStorageRef": {
         "properties": {
@@ -1878,6 +1848,28 @@
         ],
         "title": "EngineeringRef"
       },
+      "EnvironmentConfigFileRef": {
+        "properties": {
+          "file_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "File Version Id"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_version_id",
+          "content_sha256"
+        ],
+        "title": "EnvironmentConfigFileRef"
+      },
       "EnvironmentState": {
         "properties": {
           "environment_revision": {
@@ -1924,8 +1916,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 160,
-                "minLength": 1
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
               },
               {
                 "type": "null"
@@ -2329,14 +2320,14 @@
           },
           "revision": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_]{1,32}$",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
             "title": "Revision"
           },
           "down_revision": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_]{1,32}$"
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
               },
               {
                 "type": "null"
@@ -2494,14 +2485,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "baseline",
-                  "seed",
-                  "verify-persisted",
-                  "not-ready",
-                  "site",
-                  "node-pair"
-                ]
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
               },
               {
                 "type": "null"
@@ -2595,14 +2579,7 @@
         "properties": {
           "phase": {
             "type": "string",
-            "enum": [
-              "baseline",
-              "seed",
-              "verify-persisted",
-              "not-ready",
-              "site",
-              "node-pair"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
             "title": "Phase"
           },
           "asset_bundle_digest": {
@@ -2630,12 +2607,21 @@
             "maxItems": 64,
             "title": "Failed Check Ids"
           },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationCheckResult"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Checks",
+            "default": []
+          },
           "failure_detail": {
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 384,
-                "pattern": "^(site\\.(home|entry_asset|help_route)|web\\.home|api\\.status) [a-zA-Z0-9./_+% ~，。「」一-鿿-]+$"
+                "maxLength": 1024,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -2675,6 +2661,30 @@
               }
             ],
             "title": "Output Digest"
+          },
+          "stdout_tail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stdout Tail"
+          },
+          "stderr_tail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stderr Tail"
           },
           "observed_at": {
             "type": "string",
@@ -2835,7 +2845,8 @@
             "type": "string",
             "enum": [
               "running",
-              "stopped"
+              "stopped",
+              "completed"
             ],
             "title": "State"
           },
@@ -2923,34 +2934,758 @@
         ],
         "title": "PoolRegistration"
       },
-      "ProjectDelivery": {
+      "ProjectAcceptanceConfig": {
         "properties": {
-          "entry_service": {
+          "mode": {
             "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
-            "title": "Entry Service"
+            "enum": [
+              "none",
+              "commands",
+              "http_checks"
+            ],
+            "title": "Mode",
+            "default": "none"
           },
-          "database": {
-            "$ref": "#/components/schemas/DeliveryDatabase"
-          },
-          "checks": {
+          "commands": {
             "items": {
-              "$ref": "#/components/schemas/DeliveryCheck"
+              "$ref": "#/components/schemas/ProjectCommandSpec"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Commands",
+            "default": []
+          },
+          "http_checks": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectHttpCheck"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Http Checks",
+            "default": []
+          },
+          "protected_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Protected Paths",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectAcceptanceConfig"
+      },
+      "ProjectBackupConfig": {
+        "properties": {
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "dump_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Dump Command",
+            "default": []
+          },
+          "restore_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Restore Command",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "retention_count": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Retention Count",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectBackupConfig"
+      },
+      "ProjectCommandSpec": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "command": {
+            "items": {
+              "type": "string"
             },
             "type": "array",
             "maxItems": 64,
             "minItems": 1,
-            "title": "Checks"
+            "title": "Command"
+          },
+          "working_dir": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Working Dir",
+            "default": "."
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Paths",
+            "default": []
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 60
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "entry_service",
-          "database",
-          "checks"
+          "id",
+          "command"
         ],
-        "title": "ProjectDelivery"
+        "title": "ProjectCommandSpec"
+      },
+      "ProjectHttpCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Path",
+            "default": "/"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "HEAD"
+            ],
+            "title": "Method",
+            "default": "GET"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Headers"
+          },
+          "expected_statuses": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Expected Statuses",
+            "default": [
+              200
+            ]
+          },
+          "body_contains": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Contains"
+          },
+          "json_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Path"
+          },
+          "json_equals": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Equals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "ProjectHttpCheck"
+      },
+      "ProjectMigrationConfig": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Command"
+          },
+          "version_command": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 64,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Command"
+          },
+          "database_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Service"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "command"
+        ],
+        "title": "ProjectMigrationConfig"
+      },
+      "ProjectPreviewConfig": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "web_http",
+              "api_http",
+              "none"
+            ],
+            "title": "Mode"
+          },
+          "entry_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Service"
+          },
+          "container_port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Port"
+          },
+          "health_path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Health Path",
+            "default": "/"
+          },
+          "docs_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docs Path"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectPreviewEntry"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Entries",
+            "default": []
+          },
+          "resources": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/ProjectPreviewResourceLimit"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Resources"
+          },
+          "default_resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectPreviewResourceLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "env_binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env Binding Id"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Parameters"
+          },
+          "seed_command": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectCommandSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "ProjectPreviewConfig"
+      },
+      "ProjectPreviewEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Name"
+          },
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "container_port": {
+            "type": "integer",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Container Port"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "web_http",
+              "api_http"
+            ],
+            "title": "Mode",
+            "default": "web_http"
+          },
+          "health_path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Health Path",
+            "default": "/"
+          },
+          "docs_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docs Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "service",
+          "container_port"
+        ],
+        "title": "ProjectPreviewEntry"
+      },
+      "ProjectPreviewResourceLimit": {
+        "properties": {
+          "memory_mib": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 64.0,
+            "title": "Memory Mib",
+            "default": 1024
+          },
+          "cpu_millicores": {
+            "type": "integer",
+            "maximum": 8000.0,
+            "minimum": 100.0,
+            "title": "Cpu Millicores",
+            "default": 1000
+          },
+          "pids_limit": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 32.0,
+            "title": "Pids Limit",
+            "default": 256
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectPreviewResourceLimit"
+      },
+      "ProjectServiceBuild": {
+        "properties": {
+          "context": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Context",
+            "default": "."
+          },
+          "dockerfile": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Dockerfile",
+            "default": "Dockerfile"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Args"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceBuild"
+      },
+      "ProjectServiceHealthcheck": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "tcp",
+              "exec",
+              "none"
+            ],
+            "title": "Kind",
+            "default": "none"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "status_min": {
+            "type": "integer",
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status Min",
+            "default": 200
+          },
+          "status_max": {
+            "type": "integer",
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status Max",
+            "default": 399
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Command",
+            "default": []
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Interval Seconds",
+            "default": 10
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceHealthcheck"
+      },
+      "ProjectServiceSpec": {
+        "properties": {
+          "build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectServiceBuild"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          },
+          "ports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Ports",
+            "default": []
+          },
+          "healthcheck": {
+            "$ref": "#/components/schemas/ProjectServiceHealthcheck"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Depends On",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 128,
+            "title": "Environment"
+          },
+          "secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Secrets",
+            "default": []
+          },
+          "config_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Config Files",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceSpec"
       },
       "ReserveResourcesRequest": {
         "properties": {
@@ -3710,7 +4445,10 @@
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
           },
@@ -3854,6 +4592,110 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerificationCheckResult": {
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Check Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "command",
+              "http",
+              "custom"
+            ],
+            "title": "Kind",
+            "default": "custom"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "skipped",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Summary"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 599.0,
+                "minimum": 100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "stdout_tail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stdout Tail"
+          },
+          "stderr_tail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stderr Tail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "check_id",
+          "status",
+          "summary"
+        ],
+        "title": "VerificationCheckResult"
       },
       "WorkspaceBinding": {
         "properties": {

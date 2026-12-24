@@ -330,11 +330,15 @@ _INTERRUPTED_WRITE_ACTIONS = frozenset({
 _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "task.read", "query_operation", "workspace.list_directory", "workspace.read_file",
     "workspace.search", "workspace.status", "workspace.diff", "workspace.repo_map",
+    "code.list_files", "code.read_file", "code.search", "code.repo_map",
     "workspace.environment_status", "workspace.environment_logs", "build.result",
-    "workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
+    "workspace.run_test", "workspace.run_lint", "workspace.http_probe",
     "sandbox.exec", "compose.validate", "workspace.dependency_plan",
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
     "review.evidence", "verification.result", "message.inbox", "peer.diff",
+    "web.search", "web.fetch",
+    "deployment.read_source", "deployment.check_spec", "deployment.read_target", "deployment.read_result",
+    "incident.read", "incident.version", "incident.evidence",
 })
 
 

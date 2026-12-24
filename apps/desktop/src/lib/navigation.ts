@@ -1,21 +1,32 @@
+import type { AgentDiff } from "../types";
+
 export type AppPage =
   | "inbox"
   | "tasks"
   | "deploy"
   | "incidents"
   | "settings"
-  | "models"
+  | "toolbox";
+
+export type SettingsTab =
+  | "general"
+  | "source"
   | "members"
+  | "models"
   | "github_actions"
-  | "merge_queue"
-  | "plans"
-  | "delivery"
-  | "targets"
-  | "operations"
-  | "events"
   | "connection";
 
-export type TaskTab = "overview" | "agent" | "verification" | "human_test";
+export type ToolboxTab =
+  | "merge_queue"
+  | "delivery"
+  | "plans"
+  | "targets"
+  | "operations"
+  | "events";
+
+export type TaskTab = "overview" | "agent" | "verification" | "human_test" | "merge_resources";
+
+export type EnvDetailTab = "status" | "secrets" | "plans" | "logs" | "probes" | "backups";
 
 export type OperationKind = "build" | "workspace" | "development" | "source" | "deployment";
 
@@ -54,8 +65,17 @@ export interface TaskDiffIntent {
   nonce: number;
 }
 
+export type DrawerRequest =
+  | { kind: "operation"; target: Omit<OperationJumpTarget, "nonce"> }
+  | { kind: "events" }
+  | { kind: "diff"; title?: string; diff?: AgentDiff; taskId?: string; workItemId?: string }
+  | { kind: "releases" }
+  | { kind: "permissions" };
+
 export interface AppNavigation {
   goPage: (page: AppPage) => void;
+  openSettings: (tab?: SettingsTab) => void;
+  openToolbox: (tab?: ToolboxTab) => void;
   openTask: (taskId: string, tab?: TaskTab, options?: { openDiff?: boolean }) => void;
   openVerification: (taskId: string, reportId?: string) => void;
   openMergeQueue: (entryId?: string, taskId?: string) => void;
@@ -64,7 +84,8 @@ export interface AppNavigation {
   openIncident: (incidentId?: string) => void;
   openPlan: (planId: string) => void;
   openObject: (objectId: string) => void;
-  openOperation: (target: Omit<OperationJumpTarget, "nonce">) => void;
+  openOperation: (target: Omit<OperationJumpTarget, "nonce">, options?: { fullPage?: boolean }) => void;
+  openDrawer: (drawer: DrawerRequest) => void;
 }
 
 export function inferOperationKind(operationId: string, fallback: OperationKind = "build"): OperationKind {

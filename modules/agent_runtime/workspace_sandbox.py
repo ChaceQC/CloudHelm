@@ -13,14 +13,60 @@ from modules.workspaces.development_tables import workspace_development_environm
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
+from packages.contracts.p1.project_descriptor import (
+    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, parse_project_descriptor_bytes,
+)
+from packages.contracts.p2.workspace_sandbox import validate_sandbox_argv
+from packages.contracts.p2.workspace_tools import WorkspaceReadFile
 from .admission import RunDisqualified, current_run
+
+
+def _read_workspace_descriptor(
+    workspace_reader, spec, expected_manifest_digest: str,
+) -> ProjectDescriptor | None:
+    """在数据库事务外读取并解析当前工作区中的 cloudhelm.project.json。"""
+    chunks: list[str] = []
+    total_bytes = 0
+    start_line = 1
+    start_column = 1
+    for page_index in range(16):
+        try:
+            part = workspace_reader(
+                spec,
+                "workspace.read_file",
+                WorkspaceReadFile(
+                    workspace_id=spec.binding.workspace_id,
+                    expected_manifest_digest=expected_manifest_digest,
+                    path=DESCRIPTOR_FILENAME,
+                    start_line=start_line,
+                    start_column=start_column,
+                    max_lines=160,
+                ),
+            )
+        except WorkspaceFileError as error:
+            if page_index == 0 and error.code == "workspace_code_file_not_found":
+                return None
+            raise
+        content = part.get("content", "") if isinstance(part, dict) else ""
+        chunks.append(content)
+        total_bytes += len(content.encode("utf-8"))
+        if total_bytes > MAX_DESCRIPTOR_BYTES:
+            raise TaskBoundaryError("workspace_project_descriptor_invalid")
+        if not part.get("truncated") or not part.get("next_start_line"):
+            break
+        start_line = part["next_start_line"]
+        start_column = part.get("next_start_column") or 1
+    try:
+        return parse_project_descriptor_bytes("".join(chunks).encode("utf-8"))
+    except ValueError:
+        raise TaskBoundaryError("workspace_project_descriptor_invalid") from None
 
 
 class WorkspaceSandboxGateway:
     """Enforces current Run/task/workspace/environment authorization around isolated sandbox execution."""
 
-    def __init__(self, engine, runner):
-        self.engine, self.runner = engine, runner
+    def __init__(self, engine, runner, *, workspace_reader=None):
+        self.engine, self.runner, self.workspace_reader = engine, runner, workspace_reader
 
     def execute(self, run_id, name, query):
         try:
@@ -71,6 +117,20 @@ class WorkspaceSandboxGateway:
                     elif spec != initial_spec or environment["environment_revision"] != initial_environment_revision:
                         raise TaskBoundaryError("agent_workspace_check_environment_changed")
                 if stage == 0:
+                    if name == "sandbox.exec":
+                        extra_executables: tuple[str, ...] = ()
+                        if self.workspace_reader is not None:
+                            descriptor = _read_workspace_descriptor(
+                                self.workspace_reader, spec, query.expected_manifest_digest,
+                            )
+                            if descriptor is not None:
+                                if not descriptor.effective_sandbox_enabled():
+                                    raise TaskBoundaryError("sandbox_exec_disabled_by_project_descriptor")
+                                extra_executables = descriptor.allowed_executables()
+                        try:
+                            validate_sandbox_argv(query.argv, extra_executables=extra_executables)
+                        except ValueError as error:
+                            raise TaskBoundaryError(str(error)) from None
                     if self.runner is None:
                         raise TaskBoundaryError("agent_workspace_sandbox_unavailable")
                     try:

@@ -14,6 +14,7 @@ from packages.contracts.p1.build_artifacts import (
     ArtifactContent, ArtifactLimits, OciDescriptor,
     OCI_CONFIG, OCI_LAYER, OCI_LAYER_GZIP, OCI_MANIFEST,
 )
+from packages.contracts.p1.build_requests import BuildPlatform
 
 _BLOB = re.compile(r"blobs/sha256/([0-9a-f]{64})\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
@@ -140,11 +141,18 @@ def _annotations(value) -> None:
         _reject("artifact_annotations_invalid")
 
 
-def _platform(value) -> None:
-    if (not isinstance(value, dict) or set(value) - {"os", "architecture", "variant"}
-            or value.get("os") != "linux" or value.get("architecture") != "amd64"
-            or value.get("variant", "") != ""):
+def _platform(value) -> BuildPlatform:
+    if not isinstance(value, dict) or set(value) - {"os", "architecture", "variant"} or value.get("os") != "linux":
         _reject("artifact_platform_unsupported")
+    arch = value.get("architecture")
+    variant = value.get("variant", "")
+    if not isinstance(variant, str):
+        _reject("artifact_platform_unsupported")
+    if arch == "amd64" and variant == "":
+        return "linux/amd64"
+    if arch == "arm64" and variant in {"", "v8"}:
+        return "linux/arm64"
+    _reject("artifact_platform_unsupported")
 
 
 def _descriptor(value, allowed: set[str], *, platform: bool = False) -> OciDescriptor:
@@ -188,7 +196,9 @@ def _image(stream, entries, manifest, limits):
     for layer in layers:
         _described(entries, layer)
     config_json = _json(stream, _described(entries, config), limits)
-    _platform({key: config_json[key] for key in ("os", "architecture", "variant") if key in config_json})
+    detected_platform = _platform(
+        {key: config_json[key] for key in ("os", "architecture", "variant") if key in config_json}
+    )
     rootfs = config_json.get("rootfs")
     if (not isinstance(rootfs, dict) or set(rootfs) != {"type", "diff_ids"}
             or rootfs.get("type") != "layers" or not isinstance(rootfs.get("diff_ids"), list)
@@ -198,10 +208,15 @@ def _image(stream, entries, manifest, limits):
     for layer, diff_id in zip(layers, rootfs["diff_ids"], strict=True):
         if layer.media_type == OCI_LAYER and layer.digest != diff_id:
             _reject("artifact_uncompressed_layer_identity_mismatch")
-    return config, layers
+    return config, layers, detected_platform
 
 
-def inspect_oci_archive(stream: BinaryIO, limits: ArtifactLimits) -> ArtifactContent:
+def inspect_oci_archive(
+    stream: BinaryIO,
+    limits: ArtifactLimits,
+    *,
+    expected_platform: BuildPlatform | None = None,
+) -> ArtifactContent:
     """Hash all stored bytes and descriptors; compressed-layer decoding is downstream."""
     entries, digest, size = _members(stream, limits)
     if not {"oci-layout", "index.json"}.issubset(entries):
@@ -216,8 +231,14 @@ def inspect_oci_archive(stream: BinaryIO, limits: ArtifactLimits) -> ArtifactCon
         _reject("artifact_single_image_required")
     if "annotations" in index:
         _annotations(index["annotations"])
-    manifest = _descriptor(index["manifests"][0], {OCI_MANIFEST}, platform=True)
-    config, layers = _image(stream, entries, manifest, limits)
+    manifest_entry = index["manifests"][0]
+    manifest = _descriptor(manifest_entry, {OCI_MANIFEST}, platform=True)
+    index_platform = _platform(manifest_entry["platform"]) if "platform" in manifest_entry else None
+    config, layers, detected_platform = _image(stream, entries, manifest, limits)
+    if index_platform is not None and index_platform != detected_platform:
+        _reject("artifact_platform_mismatch")
+    if expected_platform is not None and detected_platform != expected_platform:
+        _reject("artifact_platform_mismatch")
     expected = {"oci-layout", "index.json"} | {
         "blobs/sha256/" + item.digest.removeprefix("sha256:") for item in (manifest, config, *layers)
     }
@@ -226,7 +247,8 @@ def inspect_oci_archive(stream: BinaryIO, limits: ArtifactLimits) -> ArtifactCon
     try:
         receipt = ArtifactContent(
             storage_id="oci-" + digest.removeprefix("sha256:"), archive_digest=digest,
-            archive_bytes=size, manifest=manifest, config=config, image_id=config.digest, layers=layers,
+            archive_bytes=size, platform=detected_platform,
+            manifest=manifest, config=config, image_id=config.digest, layers=layers,
         )
     except ValueError:
         _reject("artifact_descriptor_identity_conflict")

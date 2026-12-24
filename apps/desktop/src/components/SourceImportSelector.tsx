@@ -1,11 +1,243 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { IconPlus, IconRefresh } from "./Icons";
-import { ActionButton, Callout, ErrorNotice, StatusBadge } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, SegmentedControl, StatusBadge } from "./Primitives";
 import { DeploymentRequirementsPanel } from "./DeploymentRequirementsPanel";
 import { shortenId } from "../lib/format";
-import type { SourceImportListView, SourceImportView } from "../types";
+import type {
+  GitCredentialListView,
+  GitCredentialView,
+  GitPushConfigView,
+  SourceImportListView,
+  SourceImportView,
+  SourcePushListView,
+  SourcePushView,
+} from "../types";
 import type { Hub } from "../useHub";
+
+function cleanPrefix(raw: string): string {
+  return raw.trim().replace(/^\/+|\/+$/g, "");
+}
+
+function shortBranch(ref?: string): string {
+  return ref ? ref.replace(/^refs\/heads\//, "") : "main";
+}
+
+function kindLabel(kind: string): string {
+  if (kind === "empty_repo") return "空白仓库";
+  if (kind === "git_fetch") return "拉取更新";
+  return "Git 导入";
+}
+
+function CredentialPicker({
+  hub,
+  projectId,
+  credentials,
+  selectedId,
+  onSelect,
+  onReload,
+  disabledReason,
+}: {
+  hub: Hub;
+  projectId: string;
+  credentials: GitCredentialView[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+  onReload: () => void;
+  disabledReason?: string;
+}) {
+  const [creating, setCreating] = useState(false);
+  const [kind, setKind] = useState<"https_basic" | "ssh_key">("https_basic");
+  const [label, setLabel] = useState("");
+  const [username, setUsername] = useState("");
+  const [token, setToken] = useState("");
+  const [privateKey, setPrivateKey] = useState("");
+  const [knownHosts, setKnownHosts] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [revokingId, setRevokingId] = useState("");
+  const [credError, setCredError] = useState("");
+
+  const activeCreds = credentials.filter(c => c.status === "active");
+
+  const handleSave = async () => {
+    setCredError("");
+    setSaving(true);
+    try {
+      const body: Record<string, unknown> = kind === "https_basic"
+        ? { kind, label: label.trim(), username: username.trim(), token }
+        : {
+            kind,
+            label: label.trim(),
+            private_key_pem: privateKey,
+            ...(knownHosts.trim() ? { known_hosts: knownHosts.trim() } : {}),
+          };
+      const created = await hub.submitSecret<GitCredentialView>(
+        `/api/projects/${encodeURIComponent(projectId)}/git-credentials`,
+        body,
+      );
+      setLabel("");
+      setUsername("");
+      setToken("");
+      setPrivateKey("");
+      setKnownHosts("");
+      setCreating(false);
+      onSelect(created.credential_id);
+      onReload();
+    } catch (reason) {
+      if (!sessionChanged(reason)) setCredError(codeOf(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRevoke = async (credentialId: string) => {
+    setCredError("");
+    setRevokingId(credentialId);
+    try {
+      await hub.submitSecret<GitCredentialView>(
+        `/api/projects/${encodeURIComponent(projectId)}/git-credentials/${encodeURIComponent(credentialId)}/revoke`,
+        {},
+      );
+      if (selectedId === credentialId) onSelect("");
+      onReload();
+    } catch (reason) {
+      if (!sessionChanged(reason)) setCredError(codeOf(reason));
+    } finally {
+      setRevokingId("");
+    }
+  };
+
+  const canSave = kind === "https_basic"
+    ? !!(label.trim() && username.trim() && token)
+    : !!(label.trim() && privateKey.trim());
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div className="ch-field">
+        <div className="ch-field-label">
+          <span>访问凭据（私有仓库可选）</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            {selectedId && (
+              <button
+                type="button"
+                className="ch-preset-btn"
+                disabled={!!revokingId || !!disabledReason}
+                onClick={() => void handleRevoke(selectedId)}
+              >
+                {revokingId === selectedId ? "撤销中…" : "撤销所选凭据"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="ch-preset-btn"
+              onClick={() => { setCreating(v => !v); setCredError(""); }}
+            >
+              <IconPlus size={11} />
+              <span>{creating ? "取消新增" : "新增凭据"}</span>
+            </button>
+          </div>
+        </div>
+        <select
+          className="ch-select"
+          value={selectedId}
+          onChange={e => onSelect(e.target.value)}
+        >
+          <option value="">公开仓库（不使用凭据）</option>
+          {activeCreds.map(cred => (
+            <option key={cred.credential_id} value={cred.credential_id}>
+              [{cred.kind === "ssh_key" ? "SSH" : "HTTPS"}] {cred.label} · {cred.key_hint}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {creating && (
+        <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <SegmentedControl
+            ariaLabel="凭据类型"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "https_basic", label: "HTTPS 账号 / Token" },
+              { value: "ssh_key", label: "SSH 私钥" },
+            ]}
+          />
+          <label className="ch-field">
+            <span className="ch-field-label">凭据名称</span>
+            <input
+              className="ch-input"
+              value={label}
+              onChange={e => setLabel(e.target.value)}
+              placeholder="例如 GitHub 只读 Token"
+            />
+          </label>
+          {kind === "https_basic" ? (
+            <div className="ch-form-row">
+              <label className="ch-field">
+                <span className="ch-field-label">用户名</span>
+                <input
+                  className="ch-input ch-input-mono"
+                  value={username}
+                  onChange={e => setUsername(e.target.value)}
+                  placeholder="git 或账号名"
+                />
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">访问令牌（Token）</span>
+                <input
+                  type="password"
+                  className="ch-input ch-input-mono"
+                  value={token}
+                  onChange={e => setToken(e.target.value)}
+                  placeholder="加密存储，提交后不再回显"
+                />
+              </label>
+            </div>
+          ) : (
+            <>
+              <label className="ch-field">
+                <span className="ch-field-label">SSH 私钥（PEM）</span>
+                <textarea
+                  className="ch-textarea ch-input-mono"
+                  rows={4}
+                  value={privateKey}
+                  onChange={e => setPrivateKey(e.target.value)}
+                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                />
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">known_hosts（可选，填写后强制校验主机指纹）</span>
+                <textarea
+                  className="ch-textarea ch-input-mono"
+                  rows={2}
+                  value={knownHosts}
+                  onChange={e => setKnownHosts(e.target.value)}
+                  placeholder="github.com ssh-ed25519 AAAAC3..."
+                />
+              </label>
+            </>
+          )}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setCreating(false)} disabled={saving}>
+              取消
+            </button>
+            <ActionButton
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={saving || !!disabledReason || !canSave}
+              disabledReason={disabledReason ?? (!canSave ? "请填写完整凭据信息" : undefined)}
+              onClick={() => void handleSave()}
+            >
+              {saving ? "保存中…" : "加密保存凭据"}
+            </ActionButton>
+          </div>
+        </div>
+      )}
+      {credError && <ErrorNotice code={credError} prefix="保存或撤销凭据失败" />}
+    </div>
+  );
+}
 
 export function SourceImportSelector({
   hub,
@@ -21,16 +253,42 @@ export function SourceImportSelector({
   onChangeSourceId: (value: string, selected?: SourceImportView) => void;
 }) {
   const [imports, setImports] = useState<SourceImportView[]>();
+  const [credentials, setCredentials] = useState<GitCredentialView[]>([]);
+  const [pushes, setPushes] = useState<SourcePushView[]>([]);
+  const [pushConfig, setPushConfig] = useState<GitPushConfigView | null>(null);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [manualInput, setManualInput] = useState(false);
 
-  const [importOpen, setImportOpen] = useState(false);
-  const [importKind, setImportKind] = useState<"reference" | "git">("reference");
+  const [panelMode, setPanelMode] = useState<"closed" | "import" | "fetch" | "push">("closed");
+  const [sourceKind, setSourceKind] = useState<"git_url" | "empty_repo">("git_url");
   const [repoUrl, setRepoUrl] = useState("");
   const [gitRef, setGitRef] = useState("main");
-  const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState("");
+  const [targetBranch, setTargetBranch] = useState("");
+  const [remoteBranch, setRemoteBranch] = useState("main");
+  const [forceWithLease, setForceWithLease] = useState(false);
+  const [autoPushOnMerge, setAutoPushOnMerge] = useState(false);
+  const [sourcePrefix, setSourcePrefix] = useState("");
+  const [credentialId, setCredentialId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [savingPushConfig, setSavingPushConfig] = useState(false);
+  const [pushNotice, setPushNotice] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [dismissedFailedId, setDismissedFailedId] = useState<string>(() => {
+    try { return localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""; }
+    catch { return ""; }
+  });
+
+  useEffect(() => {
+    try { setDismissedFailedId(localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""); }
+    catch { setDismissedFailedId(""); }
+  }, [projectId]);
+
+  const dismissFailure = (operationId: string) => {
+    setDismissedFailedId(operationId);
+    try { localStorage.setItem(`cloudhelm:dismissed-source-fail:${projectId}`, operationId); }
+    catch { /* ignore storage errors */ }
+  };
 
   const loadImports = (silent = false) => {
     if (!hub.generation || !projectId) return;
@@ -53,8 +311,44 @@ export function SourceImportSelector({
     );
   };
 
+  const loadCredentials = () => {
+    if (!hub.generation || !projectId) return;
+    void hub.query<GitCredentialListView>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-credentials`,
+    ).then(
+      data => setCredentials(data.items),
+      () => {},
+    );
+  };
+
+  const loadPushes = () => {
+    if (!hub.generation || !projectId) return;
+    void hub.query<SourcePushListView>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-source-pushes`,
+    ).then(
+      data => setPushes(data.items),
+      () => {},
+    );
+  };
+
+  const loadPushConfig = () => {
+    if (!hub.generation || !projectId) return;
+    void hub.query<GitPushConfigView>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-push-config`,
+    ).then(
+      data => {
+        setPushConfig(data);
+        setAutoPushOnMerge(Boolean(data.auto_push_on_merge));
+      },
+      () => {},
+    );
+  };
+
   useEffect(() => {
     loadImports();
+    loadCredentials();
+    loadPushes();
+    loadPushConfig();
   }, [projectId, hub.generation]);
 
   const pendingItems = imports?.filter(item => item.state === "accepted") ?? [];
@@ -65,10 +359,25 @@ export function SourceImportSelector({
     return () => clearInterval(id);
   }, [hasPendingImport, projectId, hub.generation]);
 
+  const hasPendingPush = pushes.some(item => item.state === "accepted");
+  useEffect(() => {
+    if (!hasPendingPush) return;
+    const id = setInterval(() => loadPushes(), 2500);
+    return () => clearInterval(id);
+  }, [hasPendingPush, projectId, hub.generation]);
+
   const registeredItems = imports?.filter(item => item.state === "registered") ?? [];
-  const failedItems = imports?.filter(item => item.state === "failed") ?? [];
   const lookup = (id: string) => registeredItems.find(item => item.operation_id === id.trim());
   const selected = lookup(sourceId);
+  const latestRegistered = registeredItems[0];
+  const latestRegisteredIndex = imports?.findIndex(item => item.state === "registered") ?? -1;
+  // 只展示比最近一次成功记录更新的失败记录，且最多折叠为最新一条，支持手动关闭。
+  const recentFailures = (imports ?? [])
+    .slice(0, latestRegisteredIndex === -1 ? undefined : latestRegisteredIndex)
+    .filter(item => item.state === "failed");
+  const visibleFailure = recentFailures[0] && recentFailures[0].operation_id !== dismissedFailedId
+    ? recentFailures[0]
+    : undefined;
 
   useEffect(() => {
     if (!imports) return;
@@ -76,34 +385,131 @@ export function SourceImportSelector({
     onChangeSourceId(sourceId || item?.operation_id || "", item);
   }, [imports]);
 
-  const handleImport = async (kind = importKind) => {
-    setImportError("");
-    setImporting(true);
-    const route = kind === "reference"
-      ? `/api/projects/${encodeURIComponent(projectId)}/source-imports`
-      : `/api/projects/${encodeURIComponent(projectId)}/git-source-imports`;
-    const body = kind === "reference"
-      ? {
-          expected_project_revision: projectRevision,
-          reference_revision: "p0-reference-input-set-r1",
-        }
-      : {
-          expected_project_revision: projectRevision,
-          repository_url: repoUrl.trim(),
-          git_ref: gitRef.trim() || "main",
-        };
+  const openFetchPanel = () => {
+    setActionError("");
+    setPushNotice("");
+    setGitRef(latestRegistered?.git_ref || shortBranch(latestRegistered?.source.target_branch));
+    setTargetBranch("");
+    setRepoUrl("");
+    setCredentialId(latestRegistered?.credential_id || "");
+    setPanelMode(panelMode === "fetch" ? "closed" : "fetch");
+  };
+
+  const openPushPanel = () => {
+    setActionError("");
+    setPushNotice("");
+    const defaultBranch = shortBranch(latestRegistered?.source.target_branch);
+    setTargetBranch("");
+    setRemoteBranch(pushConfig?.remote_branch || defaultBranch);
+    setRepoUrl("");
+    setForceWithLease(false);
+    setAutoPushOnMerge(Boolean(pushConfig?.auto_push_on_merge));
+    setCredentialId(pushConfig?.credential_id || latestRegistered?.credential_id || "");
+    setPanelMode(panelMode === "push" ? "closed" : "push");
+  };
+
+  const handleImport = async () => {
+    setActionError("");
+    setSubmitting(true);
+    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-imports`;
+    const body: Record<string, unknown> = {
+      expected_project_revision: projectRevision,
+      source_kind: sourceKind,
+      target_branch: targetBranch.trim() || "refs/heads/main",
+      source_prefix: cleanPrefix(sourcePrefix),
+    };
+    if (sourceKind === "git_url") {
+      body.repository_url = repoUrl.trim();
+      body.git_ref = gitRef.trim() || "main";
+      if (credentialId) body.credential_id = credentialId;
+    }
     const outcome = await hub.command(route, body);
-    setImporting(false);
+    setSubmitting(false);
     if (outcome.ok) {
-      setImportOpen(false);
+      setPanelMode("closed");
       setRepoUrl("");
       loadImports();
     } else if (outcome.error) {
-      setImportError(outcome.error);
+      setActionError(outcome.error);
+    }
+  };
+
+  const handleFetch = async () => {
+    setActionError("");
+    setSubmitting(true);
+    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-fetches`;
+    const body: Record<string, unknown> = {
+      expected_project_revision: projectRevision,
+      git_ref: gitRef.trim() || "main",
+    };
+    if (targetBranch.trim()) body.target_branch = targetBranch.trim();
+    if (repoUrl.trim()) body.repository_url = repoUrl.trim();
+    if (credentialId) body.credential_id = credentialId;
+    const outcome = await hub.command(route, body);
+    setSubmitting(false);
+    if (outcome.ok) {
+      setPanelMode("closed");
+      loadImports();
+    } else if (outcome.error) {
+      setActionError(outcome.error);
+    }
+  };
+
+  const effectiveProjectRev = Math.max(projectRevision, pushConfig?.project_revision ?? 0);
+
+  const handlePush = async () => {
+    setActionError("");
+    setPushNotice("");
+    setSubmitting(true);
+    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-pushes`;
+    const body: Record<string, unknown> = {
+      expected_project_revision: effectiveProjectRev,
+      force_with_lease: forceWithLease,
+    };
+    if (targetBranch.trim()) body.source_branch = targetBranch.trim();
+    if (remoteBranch.trim()) body.remote_branch = remoteBranch.trim();
+    if (repoUrl.trim()) body.repository_url = repoUrl.trim();
+    if (credentialId) body.credential_id = credentialId;
+    const outcome = await hub.command(route, body);
+    setSubmitting(false);
+    if (outcome.ok) {
+      setPushNotice("已提交推送任务，正在后台推送到远端仓库…");
+      loadPushes();
+      loadPushConfig();
+      void hub.refresh();
+    } else if (outcome.error) {
+      setActionError(outcome.error);
+    }
+  };
+
+  const handleSavePushConfig = async () => {
+    setActionError("");
+    setPushNotice("");
+    setSavingPushConfig(true);
+    const route = `/api/projects/${encodeURIComponent(projectId)}/git-push-config`;
+    const body: Record<string, unknown> = {
+      expected_project_revision: effectiveProjectRev,
+      auto_push_on_merge: autoPushOnMerge,
+    };
+    if (remoteBranch.trim()) body.remote_branch = remoteBranch.trim();
+    if (repoUrl.trim()) body.repository_url = repoUrl.trim();
+    if (credentialId) body.credential_id = credentialId;
+    const outcome = await hub.command(route, body);
+    setSavingPushConfig(false);
+    if (outcome.ok) {
+      setPushNotice(autoPushOnMerge ? "已开启：后续每次合入主分支都会自动推送到远端。" : "已关闭合入后自动推送。");
+      loadPushConfig();
+      void hub.refresh();
+    } else if (outcome.error) {
+      setActionError(outcome.error);
     }
   };
 
   const importDisabledReason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read");
+  const canImport = sourceKind === "empty_repo" || !!repoUrl.trim();
+  const hasRemoteConfigured = !!(pushConfig?.repository_url || registeredItems.some(item => !!item.repository_url));
+  const canFetch = !!(gitRef.trim() && (hasRemoteConfigured || repoUrl.trim()));
+  const canPush = !!(hasRemoteConfigured || repoUrl.trim());
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -114,14 +520,44 @@ export function SourceImportSelector({
             <button type="button" className="ch-preset-btn" onClick={() => setManualInput(v => !v)}>
               {manualInput ? "切回下拉选择" : "手动输入 ID"}
             </button>
-            <button type="button" className="ch-preset-btn" disabled={loading} onClick={() => loadImports()}>
+            <button type="button" className="ch-preset-btn" disabled={loading} onClick={() => { loadImports(); loadCredentials(); loadPushes(); loadPushConfig(); }}>
               <IconRefresh size={11} />
               <span>{loading ? "刷新中…" : "刷新"}</span>
             </button>
-            <button type="button" className="ch-preset-btn active" onClick={() => { setImportOpen(v => !v); setImportError(""); }}>
-              <IconPlus size={11} />
-              <span>{importOpen ? "收起导入" : "一键导入源码"}</span>
-            </button>
+            {registeredItems.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  className={`ch-preset-btn ${panelMode === "fetch" ? "active" : ""}`}
+                  onClick={openFetchPanel}
+                >
+                  <IconRefresh size={11} />
+                  <span>{panelMode === "fetch" ? "收起拉取" : "拉取更新"}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ch-preset-btn ${panelMode === "push" ? "active" : ""}`}
+                  onClick={openPushPanel}
+                >
+                  <span>
+                    {panelMode === "push"
+                      ? "收起推送"
+                      : pushConfig?.auto_push_on_merge
+                        ? "推送到远端 · 自动"
+                        : "推送到远端"}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="ch-preset-btn active"
+                onClick={() => { setPanelMode(panelMode === "import" ? "closed" : "import"); setActionError(""); }}
+              >
+                <IconPlus size={11} />
+                <span>{panelMode === "import" ? "收起接入" : "接入代码仓库"}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -132,14 +568,15 @@ export function SourceImportSelector({
             onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
             required
           >
-            <option value="">请选择已登记的源码导入…</option>
+            <option value="">请选择已登记的源码记录…</option>
             {registeredItems.map(item => {
               const sha = item.registration?.source_ref.revision;
+              const branch = shortBranch(item.source.target_branch);
+              const prefix = item.source.source_prefix ? ` · ${item.source.source_prefix}` : "";
               return (
                 <option key={item.operation_id} value={item.operation_id}>
-                  {item.source_kind === "git_url" ? "外部 Git" : "内置便签"} · {shortenId(item.operation_id, 18, 6)} ·{" "}
-                  {item.source.source_id} (r{item.source.source_revision}
-                  {sha ? ` · ${sha.slice(0, 8)}` : ""})
+                  {kindLabel(item.source_kind)} · {branch}{prefix} · {shortenId(item.operation_id, 16, 6)}
+                  {sha ? ` · ${sha.slice(0, 8)}` : ""}
                 </option>
               );
             })}
@@ -151,21 +588,21 @@ export function SourceImportSelector({
             onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
             required
             maxLength={160}
-            placeholder={registeredItems.length === 0 ? "当前尚无已登记源码，请点击右上方「一键导入源码」" : "例如 source-import-..."}
+            placeholder={registeredItems.length === 0 ? "当前尚无已登记源码，请点击右上方「接入代码仓库」" : "例如 source-import-..."}
           />
         )}
       </div>
 
-      {listError && <ErrorNotice code={listError} prefix="查询源码导入列表失败" />}
-      {imports && !listError && !registeredItems.length && !hasPendingImport && !importOpen && (
-        <Callout tone="warn" title="当前项目还没有导入代码仓库" action={
+      {listError && <ErrorNotice code={listError} prefix="查询源码记录失败" />}
+      {imports && !listError && !registeredItems.length && !hasPendingImport && panelMode === "closed" && (
+        <Callout tone="warn" title="当前项目还没有代码仓库" action={
           <ActionButton type="button" size="sm" variant="primary"
-            disabled={importing || !!importDisabledReason} disabledReason={importDisabledReason}
-            onClick={() => void handleImport("reference")}>
-            {importing ? "导入中…" : "导入内置示例源码"}
+            disabled={!!importDisabledReason} disabledReason={importDisabledReason}
+            onClick={() => { setPanelMode("import"); setActionError(""); }}>
+            接入代码仓库
           </ActionButton>
         }>
-          也可以点击「一键导入源码」添加自己的 Git 仓库。登记完成后即可开始开发。
+          可导入现有 Git 仓库（HTTPS 或 SSH），或直接初始化空白仓库开始开发。
         </Callout>
       )}
       {manualInput && sourceId && !selected && (
@@ -181,86 +618,317 @@ export function SourceImportSelector({
       />
 
       {hasPendingImport && (
-        <Callout tone="info" title={`有 ${pendingItems.length} 项源码导入正在等待后台 Worker 完成登记（自动轮询中）`}>
+        <Callout tone="info" title={`有 ${pendingItems.length} 项源码操作正在后台执行（自动轮询中）`}>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
             {pendingItems.map(item => (
               <span key={item.operation_id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <StatusBadge value="accepted" label="导入中" />
+                <StatusBadge value="accepted" label={kindLabel(item.source_kind) + "中"} />
                 <span className="ch-code-tag">{shortenId(item.operation_id, 14, 6)}</span>
               </span>
             ))}
           </div>
         </Callout>
       )}
-      {failedItems.map(item => (
-        <ErrorNotice key={item.operation_id} tone="warn" code={item.code}
-          prefix={`导入 ${shortenId(item.operation_id, 14, 6)}`} />
-      ))}
+      {visibleFailure && (
+        <ErrorNotice
+          key={visibleFailure.operation_id}
+          tone="warn"
+          code={visibleFailure.code}
+          prefix={
+            recentFailures.length > 1
+              ? `最近 ${kindLabel(visibleFailure.source_kind)} ${shortenId(visibleFailure.operation_id, 14, 6)}（另有 ${recentFailures.length - 1} 条旧失败已折叠）`
+              : `${kindLabel(visibleFailure.source_kind)} ${shortenId(visibleFailure.operation_id, 14, 6)}`
+          }
+          action={
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => dismissFailure(visibleFailure.operation_id)}
+            >
+              关闭
+            </button>
+          }
+        />
+      )}
 
-      {importOpen && (
+      {panelMode === "import" && (
         <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="ch-preset-row">
-            <button
-              type="button"
-              className={`ch-preset-btn ${importKind === "reference" ? "active" : ""}`}
-              onClick={() => setImportKind("reference")}
-            >
-              内置参照项目源码 (Notes 示例)
-            </button>
-            <button
-              type="button"
-              className={`ch-preset-btn ${importKind === "git" ? "active" : ""}`}
-              onClick={() => setImportKind("git")}
-            >
-              自定义 Git 仓库 URL
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="源码接入方式"
+            value={sourceKind}
+            onChange={next => { setSourceKind(next); setActionError(""); }}
+            options={[
+              { value: "git_url", label: "Git 仓库导入" },
+              { value: "empty_repo", label: "空白仓库初始化" },
+            ]}
+          />
 
-          {importKind === "reference" ? (
-            <span className="ch-field-hint">
-              将导入内置参照全栈脚手架（`p0-reference-input-set-r1`）至项目托管仓库；Worker 登记完成后会自动出现在上方下拉框。
-            </span>
-          ) : (
-            <div className="ch-form-row">
-              <label className="ch-field">
-                <span className="ch-field-label">Git 仓库地址 (`repository_url`)</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  value={repoUrl}
-                  onChange={e => setRepoUrl(e.target.value)}
-                  placeholder="https://github.com/org/repo.git"
-                />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">分支 / 引用 (`git_ref`)</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  value={gitRef}
-                  onChange={e => setGitRef(e.target.value)}
-                  placeholder="main"
-                />
-              </label>
-            </div>
+          {sourceKind === "git_url" && (
+            <>
+              <div className="ch-form-row">
+                <label className="ch-field">
+                  <span className="ch-field-label">Git 仓库地址（HTTPS / SSH）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={repoUrl}
+                    onChange={e => setRepoUrl(e.target.value)}
+                    placeholder="https://github.com/org/repo.git 或 git@github.com:org/repo.git"
+                  />
+                </label>
+                <label className="ch-field">
+                  <span className="ch-field-label">远端分支 / 标签</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={gitRef}
+                    onChange={e => setGitRef(e.target.value)}
+                    placeholder="main"
+                  />
+                </label>
+              </div>
+              <CredentialPicker
+                hub={hub}
+                projectId={projectId}
+                credentials={credentials}
+                selectedId={credentialId}
+                onSelect={setCredentialId}
+                onReload={loadCredentials}
+                disabledReason={importDisabledReason}
+              />
+            </>
           )}
 
+          <div className="ch-form-row">
+            <label className="ch-field">
+              <span className="ch-field-label">托管目标分支（可选）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={targetBranch}
+                onChange={e => setTargetBranch(e.target.value)}
+                placeholder="默认 main，可填 develop 等分支名"
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">子目录前缀（Monorepo 可选）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={sourcePrefix}
+                onChange={e => setSourcePrefix(e.target.value)}
+                placeholder="留空表示仓库根目录，如 apps/web"
+              />
+            </label>
+          </div>
+
+          {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
+
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setImportOpen(false)} disabled={importing}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting}>
               收起
             </button>
             <ActionButton
               type="button"
               size="sm"
               variant="primary"
-              disabled={importing || !!importDisabledReason || (importKind === "git" && !repoUrl.trim())}
-              disabledReason={importDisabledReason ?? (importKind === "git" && !repoUrl.trim() ? "请填写 Git 仓库地址" : undefined)}
+              disabled={submitting || !!importDisabledReason || !canImport}
+              disabledReason={importDisabledReason ?? (!canImport ? "请填写 Git 仓库地址" : undefined)}
               onClick={() => void handleImport()}
             >
-              {importing ? "正在受理导入…" : importKind === "reference" ? "一键导入参照源码" : "导入该 Git 仓库"}
+              {submitting ? "正在提交…" : sourceKind === "empty_repo" ? "初始化空白仓库" : "导入该 Git 仓库"}
             </ActionButton>
           </div>
         </div>
       )}
-      {importError && <ErrorNotice code={importError} prefix="提交源码导入失败" />}
+
+      {panelMode === "fetch" && (
+        <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="ch-form-row">
+            <label className="ch-field">
+              <span className="ch-field-label">拉取远端分支 / 引用</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={gitRef}
+                onChange={e => setGitRef(e.target.value)}
+                placeholder="main"
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">更新目标分支（可选）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={targetBranch}
+                onChange={e => setTargetBranch(e.target.value)}
+                placeholder={`留空沿用当前分支（${shortBranch(latestRegistered?.source.target_branch)}）`}
+              />
+            </label>
+          </div>
+
+          <label className="ch-field">
+            <span className="ch-field-label">
+              {hasRemoteConfigured ? "远端地址（可选，留空沿用当前地址）" : "远端 Git 地址（首次从空白仓库拉取需填写）"}
+            </span>
+            <input
+              className="ch-input ch-input-mono"
+              value={repoUrl}
+              onChange={e => setRepoUrl(e.target.value)}
+              placeholder={latestRegistered?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
+            />
+          </label>
+
+          <CredentialPicker
+            hub={hub}
+            projectId={projectId}
+            credentials={credentials}
+            selectedId={credentialId}
+            onSelect={setCredentialId}
+            onReload={loadCredentials}
+            disabledReason={importDisabledReason}
+          />
+
+          {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting}>
+              收起
+            </button>
+            <ActionButton
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={submitting || !!importDisabledReason || !canFetch}
+              disabledReason={importDisabledReason ?? (!canFetch ? "请填写远端分支和仓库地址" : undefined)}
+              onClick={() => void handleFetch()}
+            >
+              {submitting ? "正在提交拉取…" : "拉取远端最新提交"}
+            </ActionButton>
+          </div>
+        </div>
+      )}
+
+      {panelMode === "push" && (
+        <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="ch-form-row">
+            <label className="ch-field">
+              <span className="ch-field-label">本地托管分支（可选）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={targetBranch}
+                onChange={e => setTargetBranch(e.target.value)}
+                placeholder={`留空推送当前主分支（${shortBranch(latestRegistered?.source.target_branch)}）`}
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">远端目标分支</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={remoteBranch}
+                onChange={e => setRemoteBranch(e.target.value)}
+                placeholder="main"
+              />
+            </label>
+          </div>
+
+          <label className="ch-field">
+            <span className="ch-field-label">
+              {hasRemoteConfigured ? "远端地址（留空沿用当前地址）" : "远端 Git 地址（HTTPS / SSH）"}
+            </span>
+            <input
+              className="ch-input ch-input-mono"
+              value={repoUrl}
+              onChange={e => setRepoUrl(e.target.value)}
+              placeholder={pushConfig?.repository_url || latestRegistered?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
+            />
+          </label>
+
+          <CredentialPicker
+            hub={hub}
+            projectId={projectId}
+            credentials={credentials}
+            selectedId={credentialId}
+            onSelect={setCredentialId}
+            onReload={loadCredentials}
+            disabledReason={importDisabledReason}
+          />
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={autoPushOnMerge}
+                onChange={e => setAutoPushOnMerge(e.target.checked)}
+              />
+              <span>合并到主分支后自动推送到远端（后续 Agent 完成合入自动同步）</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={forceWithLease}
+                onChange={e => setForceWithLease(e.target.checked)}
+              />
+              <span>使用 <code className="ch-code-inline">--force-with-lease</code> 安全覆盖（仅在远端历史分叉且确认安全时勾选）</span>
+            </label>
+          </div>
+
+          {pushNotice && <Callout tone="info">{pushNotice}</Callout>}
+          {actionError && <ErrorNotice code={actionError} prefix="远端推送失败" />}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting || savingPushConfig}>
+              收起
+            </button>
+            <ActionButton
+              type="button"
+              size="sm"
+              disabled={savingPushConfig || submitting || !!importDisabledReason || (autoPushOnMerge && !canPush)}
+              disabledReason={importDisabledReason ?? (autoPushOnMerge && !canPush ? "请先填写远端 Git 地址" : undefined)}
+              onClick={() => void handleSavePushConfig()}
+            >
+              {savingPushConfig ? "保存中…" : "保存自动推送设置"}
+            </ActionButton>
+            <ActionButton
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={submitting || savingPushConfig || !!importDisabledReason || !canPush}
+              disabledReason={importDisabledReason ?? (!canPush ? "请先填写远端 Git 地址" : undefined)}
+              onClick={() => void handlePush()}
+            >
+              {submitting ? "正在提交推送…" : "立即推送到远端"}
+            </ActionButton>
+          </div>
+
+          {pushes.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+              <span className="ch-field-label">最近推送记录</span>
+              {pushes.slice(0, 5).map(item => (
+                <div
+                  key={item.operation_id}
+                  style={{
+                    display: "flex", flexDirection: "column", gap: 4,
+                    padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <StatusBadge
+                      value={item.state === "pushed" ? "completed" : item.state === "failed" ? "failed" : "accepted"}
+                      label={item.state === "pushed" ? "已推送" : item.state === "failed" ? "失败" : "推送中"}
+                    />
+                    <span className="ch-muted">{item.trigger === "auto_merge" ? "合入自动" : "手动"}</span>
+                    <span className="ch-code-tag">{shortBranch(item.source_branch)} → {item.remote_branch}</span>
+                    {item.pushed_commit && <span className="ch-code-tag">{item.pushed_commit.slice(0, 8)}</span>}
+                  </div>
+                  {item.state === "failed" && (
+                    <span style={{ color: "var(--danger-fg)", wordBreak: "break-word" }}>
+                      {item.code}{item.detail ? `：${item.detail}` : ""}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {panelMode === "closed" && actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
     </div>
   );
 }

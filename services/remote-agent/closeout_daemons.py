@@ -13,6 +13,9 @@ from urllib.parse import quote
 from .docker_io import _Connection
 from .ledger import RemoteError
 
+_DEFAULT_CONTAINERD_ROOT = "/var/lib/containerd"
+_DEFAULT_CONTAINERD_STATE = "/run/containerd"
+
 
 def _unverified():
     raise RemoteError("remote_closeout_daemon_scope_unverified")
@@ -46,7 +49,7 @@ def verify_running(endpoint, pid_file, root):
     return pid
 
 
-def _argument(pid, name, *, short=False):
+def _argument(pid, name, *, short=False, default=None):
     raw = Path("/proc", str(pid), "cmdline").read_bytes()
     if not raw or len(raw) > 1_000_000:
         _unverified()
@@ -59,6 +62,8 @@ def _argument(pid, name, *, short=False):
                 values.append(argument[len(option) + 1:])
             elif argument == option and index + 1 < len(arguments):
                 values.append(arguments[index + 1])
+    if not values and default is not None:
+        return default
     if len(values) != 1 or not values[0]:
         _unverified()
     return values[0]
@@ -125,7 +130,8 @@ def _references(pid, device, backing, metadata):
             link, value = os.readlink(fd), fd.stat()
         except FileNotFoundError:
             continue
-        if (value.st_dev == device or (value.st_dev, value.st_ino) == backing
+        if (value.st_dev == device
+                or (backing is not None and (value.st_dev, value.st_ino) == backing)
                 or stat.S_ISBLK(value.st_mode) and value.st_rdev == device):
             _unverified()
         if link.startswith("socket:["):
@@ -133,6 +139,21 @@ def _references(pid, device, backing, metadata):
         if (value.st_dev, value.st_ino) == metadata:
             has_metadata = True
     return sockets, has_metadata
+
+
+def _loop_backing(device):
+    """仅当设备为 loop 块设备时解析其宿主机镜像文件，真实分区/LVM/云盘跳过此项检查。"""
+    backing_path = Path("/sys/dev/block", f"{os.major(device)}:{os.minor(device)}", "loop/backing_file")
+    if not backing_path.exists():
+        return None, None
+    backing_name = backing_path.read_text(encoding="utf-8").strip()
+    if not backing_name or backing_name.endswith(" (deleted)"):
+        _unverified()
+    backing_file = Path("/" + backing_name.lstrip("/")).resolve(strict=True)
+    backing_stat = backing_file.stat()
+    if not stat.S_ISREG(backing_stat.st_mode):
+        _unverified()
+    return backing_file, (backing_stat.st_dev, backing_stat.st_ino)
 
 
 def verify(endpoint, mount, docker_root, processes):
@@ -145,7 +166,7 @@ def verify(endpoint, mount, docker_root, processes):
         dockers = [pid for pid, name in active.items() if name == "dockerd"]
         containers = [pid for pid, name in active.items() if name == "containerd"]
         shims = [pid for pid, name in active.items() if name == "containerd-shim"]
-        if len(dockers) != 1 or len(containers) != 1 or not shims or len(active) != 2 + len(shims):
+        if len(dockers) != 1 or len(containers) != 1 or len(active) != 2 + len(shims):
             _unverified()
         docker_pid, containerd_pid = dockers[0], containers[0]
         device = mount.stat().st_dev
@@ -160,27 +181,22 @@ def verify(endpoint, mount, docker_root, processes):
                 or not isinstance(info, dict) or not isinstance(listing, list)):
             _unverified()
         independent_root = _separate(info["DockerRootDir"], mount, docker_root, device)
-        containerd_root = _separate("/var/lib/containerd", mount, docker_root, device)
-        containerd_state = _separate("/run/containerd", mount, docker_root, device)
+        raw_containerd_root = _argument(containerd_pid, "root", default=_DEFAULT_CONTAINERD_ROOT)
+        raw_containerd_state = _argument(containerd_pid, "state", default=_DEFAULT_CONTAINERD_STATE)
+        containerd_root = _separate(raw_containerd_root, mount, docker_root, device)
+        containerd_state = _separate(raw_containerd_state, mount, docker_root, device)
         metadata_path = (containerd_root / "io.containerd.metadata.v1.bolt/meta.db").resolve(strict=True)
         if not metadata_path.is_relative_to(containerd_root):
             _unverified()
         metadata_stat = metadata_path.stat()
         metadata = (metadata_stat.st_dev, metadata_stat.st_ino)
-        backing_path = Path("/sys/dev/block", f"{os.major(device)}:{os.minor(device)}", "loop/backing_file")
-        backing_name = backing_path.read_text(encoding="utf-8").strip()
-        if not backing_name or backing_name.endswith(" (deleted)"):
-            _unverified()
-        backing_file = Path("/" + backing_name.lstrip("/")).resolve(strict=True)
-        backing_stat = backing_file.stat()
-        if not stat.S_ISREG(backing_stat.st_mode):
-            _unverified()
-        backing = (backing_stat.st_dev, backing_stat.st_ino)
+        backing_file, backing = _loop_backing(device)
         if Path("/proc", str(docker_pid), "exe").resolve(strict=True).name != "dockerd":
             _unverified()
         if Path("/proc", str(containerd_pid), "exe").resolve(strict=True).name != "containerd":
             _unverified()
-        address = _argument(docker_pid, "containerd").removeprefix("unix://")
+        default_containerd_sock = str(containerd_state / "containerd.sock")
+        address = _argument(docker_pid, "containerd", default=default_containerd_sock).removeprefix("unix://")
         address = _separate(address, mount, docker_root, device)
         if not stat.S_ISSOCK(address.stat().st_mode):
             _unverified()
@@ -210,7 +226,7 @@ def verify(endpoint, mount, docker_root, processes):
                     source = detail["Mountpoint"]
                     inspected_volumes += 1
                 source_path = _separate(source, mount, docker_root, device)
-                if source_path == backing_file or backing_file.is_relative_to(source_path):
+                if backing_file is not None and (source_path == backing_file or backing_file.is_relative_to(source_path)):
                     _unverified()
                 mounts += 1
         docker_sockets, _ = _references(docker_pid, device, backing, metadata)

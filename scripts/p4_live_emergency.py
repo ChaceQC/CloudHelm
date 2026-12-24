@@ -32,9 +32,6 @@ class LocalBackend(local._LocalBackend):
     # 沿用开发 Runner 的临时数据库凭据及本机归档解包，走真实的远端通道和逐步许可。
     check_current = local.Backend.check_current
 
-    def available_secret_refs(self):
-        return tuple(self._values)
-
     def download(self, *args, **kwargs):
         self.channel.download(*args, **kwargs)
 

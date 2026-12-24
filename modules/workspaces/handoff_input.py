@@ -14,7 +14,7 @@ from modules.collaboration.guards import check_task_revisions, task_resource
 from modules.collaboration.input_commands import advance_reviewed_handoff_input
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import refresh_work_dependencies
-from modules.collaboration.writable_paths import read_writable_paths
+from modules.collaboration.writable_paths import read_writable_policy
 from modules.identity.actors import Actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
@@ -118,12 +118,12 @@ def confirm_handoff_input(
             raise WorkspaceError("workspace_handoff_owner_required", status_code=403)
         snapshot_digest = _verify_current_return(connection, task, workspace, record, request.returned_snapshot)
         if record.changes:
-            paths = read_writable_paths(connection, task["project_id"], read_declaration(connection, task))
+            policy = read_writable_policy(connection, task["project_id"], read_declaration(connection, task))
             requirements = connection.execute(select(work_items.c.run_requirements_json).where(
                 work_items.c.work_item_id == workspace["work_item_id"],
             )).scalar_one()
             for change in record.changes:
-                require_assigned_path(paths, requirements, change.path)
+                require_assigned_path(policy, requirements, change.path)
         context = TaskCommandContext(uow, actor, task, authorization, command)
         advance_reviewed_handoff_input(context)
         _continue_submissions(connection, context.task)

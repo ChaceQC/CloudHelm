@@ -22,7 +22,9 @@ from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_store import write_object
 from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
-from modules.delivery.release_recipe import archive_runtime, delivery_digest
+from modules.delivery.release_recipe import compile_release_runtime, delivery_digest
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
+from scripts.p4_emergency_fixture import _BUILTIN_NOTES_COMPOSE, _release
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_http import create_app
@@ -119,12 +121,14 @@ class DrillHub:
             definition = manifest.definition
             if artifacts != versions[0]:
                 extra = BuildFileInput(path=TITLE_REVISION.path, digest=TITLE_REVISION.digest)
-                definition = definition.model_copy(update={"schema_revision": "p1-build-definition-r2",
+                definition = definition.model_copy(update={
                     "migration_chain": (*REFERENCE_CHAIN, TITLE_REVISION), "migrations": (*definition.migrations, extra)})
             manifest = manifest.model_copy(update={"build_operation_id": request.build_operation_id,
                 "variant_digest": request.variant_digest, "verification_refs": request.verification_refs,
                 "project_id": inputs.PROJECT,
-                "artifacts": artifacts, "runtime": archive_runtime(artifacts), "definition": definition,
+                "artifacts": artifacts,
+                "runtime": compile_release_runtime(_BUILTIN_NOTES_COMPOSE, artifacts, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery),
+                "definition": definition,
                 "build_input_digest": delivery_digest(definition), "verification_configuration": inputs.CONFIG})
             return write_object(context, "release", manifest.release_id, manifest)
 

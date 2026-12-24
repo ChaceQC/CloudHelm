@@ -168,14 +168,14 @@ class IntegrationScenarioRouter:
                             "key": "backend",
                             "goal": f"{goal} 后端实现",
                             "deliverable": "后端接口",
-                            "writable_paths": ["backend/app/routes.py"],
+                            "writable_globs": ["backend/app/routes.py"],
                             "depends_on": [],
                         },
                         {
                             "key": "frontend",
                             "goal": f"{goal} 前端实现",
                             "deliverable": "前端页面",
-                            "writable_paths": ["frontend/src/App.tsx"],
+                            "writable_globs": ["frontend/src/App.tsx"],
                             "depends_on": [],
                         },
                     ],
@@ -214,7 +214,7 @@ class IntegrationScenarioRouter:
         # so every rework produces a genuinely new workspace_revision, candidate_id, and Git commit.
         needs_patch = "[MERGE_CONFLICT]" in goal or guidance is not None
         if needs_patch:
-            writable = ctx.get("writable_paths") or ()
+            writable = ctx.get("writable_globs") or ()
             if "[MERGE_CONFLICT]" in goal:
                 target_path = "backend/app/main.py"
             elif writable and writable[0] not in {".", ""}:
@@ -631,6 +631,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             hub.worker.normal, hub.client, control_engine=hub.worker.control,
             source_loader=worker_eng.load_source_context,
             handoff_loader=worker_eng.load_handoff_context,
+            code_reader=worker_eng.read_source_code,
             workspace_reader=worker_eng.read_workspace_code,
             workspace_editor=worker_eng.read_workspace_code,
             stage_workspace_content=worker_eng.stage_mutation_content,

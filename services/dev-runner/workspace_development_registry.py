@@ -1,55 +1,56 @@
-"""Read-only trusted metadata resolution before a development intent is accepted."""
+"""在开发环境意图受理前进行只读元数据与计划解析。"""
 
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.development_environment import (
-    WorkspaceDevelopmentEnvironmentSpec, WorkspaceDevelopmentToolchain,
-)
+from __future__ import annotations
+
+from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentSpec
 
 from .engineering_registry import EngineeringRegistry, EngineeringRegistryError, load_registration
-from .python_dependencies import CACHE_ROOT, PythonDependencyInput, reference_inputs, verify_seed
 from .toolchain import ProbeFailure
-from .workspace_development_inputs import (
-    read_workspace_backend_inputs, validate_workspace_dependency_inputs,
-)
-from .workspace_development_recipe import DATA_REVISION, DATASET_REVISIONS
+from .workspace_development_inputs import resolve_workspace_development_plan
 from .workspace_development_source import observe_workspace_source
 
 
 def registered_development_spec(*, binding, request, command_id, environment_id, current_environment):
-    """Do no installation, container creation, network acquisition or business write."""
+    """只做只读观测和规格推导，不创建容器、不拉镜像、不写业务库。"""
     registration = load_registration()
     if registration is None:
         raise EngineeringRegistryError("engineering_execution_not_configured")
     registry = EngineeringRegistry(registration)
     with registry.admit(16 * 1024**2) as storage:
-        source = observe_workspace_source(storage, binding, resolve_migration=True,
-            existing_environment_id=environment_id if current_environment is not None else None)
-        controls = read_workspace_backend_inputs(storage, binding)
-        dependency_input = PythonDependencyInput()
-        seed = verify_seed(CACHE_ROOT / dependency_input.cache_key, dependency_input,
-                           source_files=reference_inputs())
-        inputs = validate_workspace_dependency_inputs(
-            binding, controls, dependency_input=dependency_input, seed_receipt=seed,
+        source = observe_workspace_source(
+            storage,
+            binding,
+            resolve_migration=True,
+            existing_environment_id=environment_id if current_environment is not None else None,
         )
+        plan = resolve_workspace_development_plan(storage, binding)
         after = observe_workspace_source(storage, binding)
         if source.manifest_digest != after.manifest_digest:
             raise ProbeFailure("workspace_development_source_changed_during_resolution")
-        toolchain = WorkspaceDevelopmentToolchain(
-            artifact_ref=EngineeringRef(
-                kind="artifact", object_id="notes-backend-python-toolchain",
-                revision="python-3.12.13-uv-0.11.29-linux-amd64", digest=inputs.toolchain.digest,
-                digest_algorithm="sha256",
-            ), artifact_digest=inputs.toolchain.digest,
-        )
-        data_revision = DATA_REVISION if current_environment is None else current_environment["data_revision"]
+
+        data_revision = plan.data_revision if current_environment is None else current_environment["data_revision"]
         if request.action == "reset_data":
             data_revision = request.target_data_revision
-        if data_revision not in DATASET_REVISIONS:
-            raise ProbeFailure("workspace_development_data_revision_unsupported")
+        data_generation = 0 if current_environment is None else current_environment["data_generation"]
+        migration_revision = (
+            source.migration.revision
+            if source.migration is not None
+            else (None if current_environment is None else current_environment["migration_revision"])
+        )
+
         return WorkspaceDevelopmentEnvironmentSpec(
-            environment_id=environment_id, binding=binding, storage_ref=registration.storage,
-            toolchain=toolchain, source_manifest_digest=source.manifest_digest,
-            original_lock_digest=inputs.lock_digest, dependency_cache_key="sha256:" + inputs.environment_key,
-            migration_revision=source.migration.revision, data_revision=data_revision,
-            data_generation=0 if current_environment is None else current_environment["data_generation"],
+            environment_id=environment_id,
+            binding=binding,
+            storage_ref=registration.storage,
+            profile_revision=plan.profile_revision,
+            toolchain=None,
+            source_manifest_digest=source.manifest_digest,
+            original_lock_digest=plan.original_lock_digest,
+            dependency_cache_key=plan.dependency_cache_key,
+            migration_revision=migration_revision,
+            data_revision=data_revision,
+            data_generation=data_generation,
+            services=tuple(svc.name for svc in plan.services),
+            dev_image=plan.dev_image,
+            setup_commands=plan.setup_commands,
         )

@@ -1,306 +1,557 @@
-"""Shared observation and cleanup for the fixed rootless BuildKit containers."""
+"""Generic Docker Buildx image build engine with process-group stop and OCI export."""
 
 from __future__ import annotations
 
-import json
+import hashlib
 import os
-import resource
+import posixpath
+import re
 import shutil
+import signal
 import stat
 import subprocess
+import threading
 import time
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from collections import deque
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
 
-from modules.execution.docker_endpoint import socket_path
+from modules.artifacts.errors import ArtifactContentError
+from modules.execution.docker_endpoint import socket_path, use_socket
 from packages.contracts.p1.runner_contracts import CapabilityEvidence
 
-from .toolchain import DOCKER, DockerClient, ProbeFailure, classify_diagnostic, safe_diagnostic
+from .artifact_environment_docker import engine
+from .build_logs import retain_build_output
+from .oci_image_io import MAX_EXPORT_BYTES, normalize_oci_archive, platform_arch
+from .resource_context import current_group
+from .toolchain import DOCKER, ProbeFailure, classify_diagnostic, private_directory, safe_diagnostic
 
-SOCKET = "unix:///run/user/1000/buildkit/buildkitd.sock"
-CPU_QUOTA, CPU_PERIOD = 300000, 100000
-MEMORY_BYTES, PIDS_LIMIT = 4 * 1024**3, 256
-STATE_BYTES, OUTPUT_BYTES = 2560 * 1024**2, 256 * 1024**2
-TEMP_BYTES, SHM_BYTES = 16 * 1024**2, 1024**2
-INSTALL_CACHE_BYTES, INSTALL_TEMP_BYTES = 256 * 1024**2, 64 * 1024**2
+POLL_INTERVAL_SECONDS = 0.25
+TERMINATE_GRACE_SECONDS = 5.0
+DEFAULT_BUILD_TIMEOUT_SECONDS = 900.0
+_STREAM_MEMORY_LIMIT = 512 * 1024
+
+_OPERATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_ROLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_BUILD_ARG_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_PROXY_ENV_MAP = (
+    ("CLOUDHELM_BUILD_HTTP_PROXY", ("HTTP_PROXY", "http_proxy")),
+    ("CLOUDHELM_BUILD_HTTPS_PROXY", ("HTTPS_PROXY", "https_proxy")),
+    ("CLOUDHELM_BUILD_NO_PROXY", ("NO_PROXY", "no_proxy")),
+)
+_MIRROR_ENV = "CLOUDHELM_REGISTRY_MIRROR"
 
 
-def process_identity(pid: int) -> str | None:
+def _build_timeout_seconds() -> float:
+    raw = os.environ.get("CLOUDHELM_BUILD_TIMEOUT_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_BUILD_TIMEOUT_SECONDS
     try:
-        value = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        return value.rsplit(")", 1)[1].split()[19]
-    except FileNotFoundError:
-        return None
+        value = float(raw.strip())
+    except ValueError:
+        return DEFAULT_BUILD_TIMEOUT_SECONDS
+    return max(30.0, min(value, 3600.0))
 
 
-class BuildKitContainer:
-    def __init__(self, client: DockerClient, operation_id: str, directory: Path,
-                 image: str, started: float) -> None:
-        self.client, self.operation_id, self.directory = client, operation_id, directory
-        self.image, self.started = image, started
-        self.container_id: str | None = None
-        self.cgroup: Path | None = None
-        self.processes: dict[int, str | None] = {}
-
-    def execute(self, *arguments: str, ceiling: int = 20, required: bool = True):
-        return self.client.run("exec", "--user=1000:1000", self.container_id, *arguments,
-                               timeout=self.remaining(ceiling), required=required)
-
-    def _wait_for_worker(self) -> None:
-        for _ in range(25):
-            result = self.execute("buildctl", "--addr", SOCKET, "debug", "workers", "--verbose", required=False)
-            if result.returncode == 0:
-                labels = {}
-                for line in result.stdout.splitlines():
-                    key, separator, value = line.partition(":")
-                    if separator:
-                        labels[key.strip()] = value.strip()
-                native = labels.get("org.mobyproject.buildkit.worker.snapshotter") == "native"
-                sandbox = labels.get("org.mobyproject.buildkit.worker.oci.process-mode") == "sandbox"
-                if not native or not sandbox:
-                    raise ProbeFailure("probe_worker_snapshotter_or_process_sandbox_mismatch")
-                return
-            if not self.metadata()["State"]["Running"]:
-                logs = self.client.run("logs", "--tail=30", self.container_id, required=False)
-                raise ProbeFailure("probe_rootless_worker_start_failed",
-                                   classify_diagnostic(logs.stdout + logs.stderr),
-                                   safe_diagnostic(logs.stdout + logs.stderr))
-            time.sleep(0.2)
-        raise ProbeFailure("probe_worker_readiness_unconfirmed")
-
-    def _observe_processes(self) -> None:
-        result = self.client.run("top", self.container_id, "-eo", "pid", timeout=self.remaining())
-        for line in result.stdout.splitlines()[1:]:
-            fields = line.split()
-            if len(fields) != 1 or not fields[0].isdigit():
-                raise ProbeFailure("probe_process_observation_invalid")
-            pid = int(fields[0])
-            identity = process_identity(pid)
-            if identity is None:
-                continue
-            try:
-                group = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").strip()
-            except FileNotFoundError:
-                continue
-            expected = "/" + str(self.cgroup.relative_to("/sys/fs/cgroup"))
-            if not any(line == f"0::{expected}" or line.startswith(f"0::{expected}/")
-                       for line in group.splitlines()):
-                raise ProbeFailure("probe_child_outside_parent_cgroup")
-            self.processes[pid] = identity
-
-    def stop_and_remove(self) -> CapabilityEvidence:
-        if self.cgroup is not None and self.cgroup.exists():
-            self.memory_peak = int((self.cgroup / "memory.peak").read_text(encoding="utf-8"))
-        if self.container_id is None:
-            return CapabilityEvidence(capability="stop_confirmation", status="unverified", reason="not_started")
-        metadata = self.metadata()
-        if metadata["State"]["Running"]:
-            self.client.run("stop", "--time=3", self.container_id, timeout=15)
-        stopped = self.metadata()
-        remaining = [pid for pid, identity in self.processes.items() if process_identity(pid) == identity]
-        populated = False
-        if self.cgroup is not None and self.cgroup.exists():
-            populated = "populated 1" in (self.cgroup / "cgroup.events").read_text(encoding="utf-8")
-        verified = not stopped["State"]["Running"] and stopped["State"]["Pid"] == 0 and not remaining and not populated
-        if not verified:
-            raise ProbeFailure("probe_stop_unconfirmed_reconciliation_required")
-        self.client.run("rm", "--volumes", self.container_id, timeout=15)
-        exists = self.client.run("ps", "--all", "--quiet", "--filter",
-                                 f"label=cloudhelm.operation_id={self.operation_id}")
-        if exists.stdout.strip():
-            raise ProbeFailure("probe_owned_container_cleanup_unconfirmed")
-        if self.cgroup is None:
-            return CapabilityEvidence(capability="stop_confirmation", status="unverified",
-                reason="host_process_group_not_observed", observations=(
-                    "docker_running=false", "docker_pid=0", "owned_container_removed=true"))
-        return CapabilityEvidence(capability="stop_confirmation", status="verified",
-            reason="docker_and_host_process_stop_confirmed", observations=(
-                f"tracked_processes={len(self.processes)}", "remaining_processes=0",
-                "cgroup_populated=false", "owned_container_removed=true"))
+def _resolve_docker_socket(client) -> str:
+    group = current_group()
+    if group is not None and getattr(group, "socket", None) is not None:
+        return str(group.socket)
+    endpoint = getattr(client, "endpoint", None)
+    if isinstance(endpoint, str) and endpoint:
+        return endpoint
+    return socket_path()
 
 
-class OfflineBuildKitContainer(BuildKitContainer):
-    """Shared fixed offline build envelope and bounded OCI collection."""
+def _resolve_config_dir(client, directory: Path) -> Path:
+    configured = getattr(client, "config_directory", None)
+    if configured is not None:
+        path = Path(configured)
+        private_directory(path)
+        return path
+    fallback = directory / "docker-config"
+    private_directory(fallback)
+    return fallback
 
-    def _create_builder(self, *, scope: str, method: str, binds: dict[str, str],
-                        tmpfs: dict[str, tuple[int, str]], cpu_quota: int, cpu_period: int,
-                        memory: int, pids: int, shm: int, error_prefix: str) -> None:
-        args = ["create", "--name", "cloudhelm-p1-" + self.operation_id,
-            "--label", f"cloudhelm.scope={scope}", "--label", f"cloudhelm.method={method}",
-            "--label", f"cloudhelm.operation_id={self.operation_id}", "--pull=never",
-            "--platform=linux/amd64", "--network=none", "--user=1000:1000", "--read-only",
-            "--ipc=private", f"--shm-size={shm}", "--env=TMPDIR=/tmp",
-            f"--memory={memory}", f"--memory-swap={memory}",
-            f"--cpu-period={cpu_period}", f"--cpu-quota={cpu_quota}", f"--pids-limit={pids}",
-            "--log-driver=local", "--log-opt=max-size=1m", "--log-opt=max-file=1", "--log-opt=compress=false",
-            "--security-opt=seccomp=unconfined", "--security-opt=systempaths=unconfined"]
-        if profile := os.environ.get("CLOUDHELM_BUILDKIT_APPARMOR_PROFILE"):
-            args.append("--security-opt=apparmor=" + profile)
-        for destination, source in binds.items():
-            args += ["--mount", f"type=bind,src={source},dst={destination},readonly,bind-propagation=rprivate"]
-        for path, (size, mode) in tmpfs.items():
-            args += ["--tmpfs", f"{path}:rw,nosuid,nodev,exec,uid=1000,gid=1000,mode={mode},size={size}"]
-        args += ["--entrypoint=rootlesskit", self.image, "--state-dir=/run/user/1000/rootlesskit",
-                 "buildkitd", "--rootless", "--addr=" + SOCKET,
-                 "--oci-worker-snapshotter=native", "--containerd-worker=false"]
-        self.container_id = self.client.run(*args, timeout=self.remaining()).stdout.strip()
-        if len(self.container_id) != 64:
-            raise ProbeFailure(error_prefix + "_container_identity_unavailable")
-        self.client.run("start", self.container_id, timeout=self.remaining())
-        self._wait_for_worker()
 
-    def _observe_builder(self, *, tmpfs: dict[str, tuple[int, str]], cpu_quota: int, cpu_period: int,
-                         memory: int, pids: int, shm: int, error_prefix: str) -> tuple[dict, dict]:
-        metadata = self.metadata()
-        profile = os.environ.get("CLOUDHELM_BUILDKIT_APPARMOR_PROFILE")
-        if profile and metadata.get("AppArmorProfile") != profile:
-            raise ProbeFailure("probe_buildkit_apparmor_mismatch")
-        host, mounts = metadata["HostConfig"], metadata["Mounts"]
-        binds = {item["Destination"]: item["Source"] for item in mounts if item["Type"] == "bind" and not item["RW"]}
-        expected_tmpfs = {path: size for path, (size, _) in tmpfs.items()} | {"/dev/shm": shm}
-        if (binds != self._binds() or sum(item["Type"] == "bind" for item in mounts) != len(binds)
-                or any(item["Type"] not in ("bind", "tmpfs")
-                       or item["Destination"] not in set(binds) | set(expected_tmpfs) for item in mounts)
-                or metadata["Config"]["User"] != "1000:1000"
-                or not host["ReadonlyRootfs"] or host["Privileged"] or host.get("Devices") or host.get("CapAdd")
-                or host["NetworkMode"] != "none" or host["IpcMode"] != "private"
-                or set(host["Tmpfs"]) != set(expected_tmpfs) - {"/dev/shm"}):
-            raise ProbeFailure(error_prefix + "_container_boundary_mismatch")
-        for destination, descriptor in self.input_mounts.items():
-            observed = self.execute("stat", "-c", "%d %i", destination).stdout.split()
-            pinned = os.fstat(descriptor)
-            if observed != [str(pinned.st_dev), str(pinned.st_ino)]:
-                raise ProbeFailure(error_prefix + "_input_mount_identity_mismatch")
-        groups = Path(f'/proc/{metadata["State"]["Pid"]}/cgroup').read_text(encoding="utf-8").splitlines()
-        unified = next((line[3:] for line in groups if line.startswith("0::/")), None)
-        if unified is None:
-            raise ProbeFailure(error_prefix + "_unified_cgroup_unavailable")
-        self.cgroup = Path("/sys/fs/cgroup") / unified.lstrip("/")
-        if not self.cgroup.resolve().is_relative_to(Path("/sys/fs/cgroup")):
-            raise ProbeFailure(error_prefix + "_cgroup_path_invalid")
-        expected = {"cpu.max": f"{cpu_quota} {cpu_period}", "memory.max": str(memory),
-                    "memory.swap.max": "0", "pids.max": str(pids)}
-        observed = {name: (self.cgroup / name).read_text(encoding="utf-8").strip() for name in expected}
-        if observed != expected:
-            raise ProbeFailure(error_prefix + "_cgroup_limits_mismatch")
-        storage = {}
-        for path, size in expected_tmpfs.items():
-            values = self.execute("stat", "-f", "-c", "%S %b", path).stdout.split()
-            storage[path] = int(values[0]) * int(values[1])
-            if storage[path] != size:
-                raise ProbeFailure(error_prefix + "_tmpfs_capacity_mismatch")
-        self._observe_processes()
-        return observed, storage
-
-    def _collect_archive(self, target: Path) -> None:
-        def limit_file():
-            resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_BYTES, OUTPUT_BYTES))
-
-        environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
-                       "DOCKER_CONFIG": str(self.client.config_directory)}
-        descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
+def _daemon_bridge_disabled(docker_socket: str) -> bool:
+    with use_socket(docker_socket):
         try:
-            with os.fdopen(descriptor, "wb") as stream:
-                result = subprocess.run([DOCKER, "--host", "unix://" + socket_path(),
-                    "exec", "--user=1000:1000", self.container_id, "cat", "/probe/output/image.oci.tar"],
-                    env=environment, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.PIPE,
-                    preexec_fn=limit_file, timeout=self.remaining(30), check=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-        except subprocess.TimeoutExpired:
-            raise ProbeFailure("offline_archive_collection_timeout") from None
-        if result.returncode:
-            raise ProbeFailure("offline_archive_collection_failed", detail=safe_diagnostic(
-                result.stderr.decode("utf-8", errors="replace")))
+            info = engine("GET", "/info")
+        except ProbeFailure:
+            return False
+        if isinstance(info, dict) and info.get("IPv4Forwarding") is False:
+            return True
+        try:
+            networks = engine("GET", "/networks")
+        except ProbeFailure:
+            return False
+    if isinstance(networks, list):
+        default_bridges = [
+            net for net in networks
+            if isinstance(net, dict)
+            and net.get("Driver") == "bridge"
+            and (
+                net.get("Name") == "bridge"
+                or (net.get("Options") or {}).get("com.docker.network.bridge.default_bridge") == "true"
+            )
+        ]
+        if not default_bridges:
+            return True
+        bridge_name = (default_bridges[0].get("Options") or {}).get("com.docker.network.bridge.name")
+        if isinstance(bridge_name, str) and bridge_name and not (Path("/sys/class/net") / bridge_name).exists():
+            return True
+    return False
 
 
-class ProductBuildBoundary(OfflineBuildKitContainer):
-    """The fixed product build envelope; subclasses supply source mounts and identity."""
+def _materialize_workspace(workspace_root: Path, context_files: Mapping[str, bytes]) -> Path:
+    if os.path.lexists(workspace_root):
+        raise ProbeFailure("build_workspace_already_exists")
+    os.mkdir(workspace_root, 0o755)
+    resolved_root = workspace_root.resolve()
+    for rel_path, content in context_files.items():
+        if not isinstance(rel_path, str) or not isinstance(content, bytes):
+            raise ProbeFailure("build_context_file_invalid")
+        if not rel_path or rel_path.startswith("/") or "\\" in rel_path or "\x00" in rel_path:
+            raise ProbeFailure("build_context_path_invalid")
+        parts = PurePosixPath(rel_path).parts
+        if not parts or any(part in {"", ".", ".."} for part in parts):
+            raise ProbeFailure("build_context_path_invalid")
+        target = workspace_root.joinpath(*parts)
+        current = workspace_root
+        for segment in parts[:-1]:
+            current = current / segment
+            if os.path.lexists(current):
+                info = current.lstat()
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ProbeFailure("build_context_path_conflict")
+            else:
+                os.mkdir(current, 0o755)
+        if not target.parent.resolve().is_relative_to(resolved_root):
+            raise ProbeFailure("build_context_path_escape")
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+    return resolved_root
 
-    def __init__(self, client, operation_id, directory, image, started, seed: Path) -> None:
-        super().__init__(client, operation_id, directory, image, started)
-        self.seed = seed
-        self.input_mounts: dict[str, int] | None = None
-        self.build_inputs = None
 
-    def remaining(self, ceiling: int = 20) -> float:
-        remaining = self.wall_seconds - (time.monotonic() - self.started)
-        if remaining <= 0:
-            raise ProbeFailure(self.error_prefix + "_execution_deadline_exceeded")
-        return min(ceiling, remaining)
+def _resolve_build_paths(
+    workspace_root: Path,
+    compose_dir: PurePosixPath,
+    build_spec,
+) -> tuple[Path, Path]:
+    base_posix = PurePosixPath(compose_dir)
+    if base_posix.is_absolute() or ".." in base_posix.parts:
+        raise ProbeFailure("build_compose_dir_invalid")
+    raw_context = getattr(build_spec, "context", ".")
+    raw_dockerfile = getattr(build_spec, "dockerfile", "Dockerfile") or "Dockerfile"
+    if (
+        not isinstance(raw_context, str) or not raw_context
+        or raw_context.startswith("/") or "\\" in raw_context or "\x00" in raw_context
+    ):
+        raise ProbeFailure("build_context_path_invalid")
+    if (
+        not isinstance(raw_dockerfile, str) or not raw_dockerfile
+        or raw_dockerfile.startswith("/") or "\\" in raw_dockerfile or "\x00" in raw_dockerfile
+    ):
+        raise ProbeFailure("build_dockerfile_path_invalid")
 
-    def metadata(self) -> dict:
-        metadata = json.loads(self.client.run("inspect", self.container_id, timeout=10).stdout)[0]
-        labels = metadata["Config"].get("Labels") or {}
-        if (labels.get("cloudhelm.scope") != self.scope or labels.get("cloudhelm.operation_id") != self.operation_id
-                or labels.get("cloudhelm.method") != self.method):
-            raise ProbeFailure(self.error_prefix + "_container_ownership_mismatch")
-        return metadata
+    base_str = "." if str(base_posix) in {"", "."} else base_posix.as_posix()
+    joined_context = posixpath.normpath(posixpath.join(base_str, raw_context))
+    if joined_context == ".." or joined_context.startswith("../") or joined_context.startswith("/"):
+        raise ProbeFailure("build_context_path_escape")
 
-    def _binds(self) -> dict[str, str]:
-        if self.input_mounts is None:
-            opened = {}
+    resolved_root = workspace_root.resolve()
+    context_dir = (resolved_root if joined_context == "." else resolved_root / joined_context).resolve(strict=False)
+    if not context_dir.is_relative_to(resolved_root) or not context_dir.is_dir() or context_dir.is_symlink():
+        raise ProbeFailure("build_context_directory_missing")
+
+    joined_dockerfile = posixpath.normpath(posixpath.join(joined_context, raw_dockerfile))
+    if joined_dockerfile == ".." or joined_dockerfile.startswith("../") or joined_dockerfile.startswith("/"):
+        raise ProbeFailure("build_dockerfile_path_escape")
+    dockerfile_path = (resolved_root / joined_dockerfile).resolve(strict=False)
+    if not dockerfile_path.is_relative_to(resolved_root) or not dockerfile_path.is_file() or dockerfile_path.is_symlink():
+        raise ProbeFailure("build_dockerfile_missing")
+    return context_dir, dockerfile_path
+
+
+def _ephemeral_tag(operation_id: str, role: str) -> str:
+    safe_role = re.sub(r"[^a-z0-9._-]", "-", role.lower()).strip(".-") or "service"
+    digest = hashlib.sha256(f"{operation_id}:{role}".encode("utf-8")).hexdigest()[:24]
+    return f"cloudhelm-build/{safe_role[:32]}:{digest}"
+
+
+def _build_env_and_args(
+    *,
+    docker_socket: str,
+    config_dir: Path,
+    network_mode: str,
+    build_spec,
+) -> tuple[dict[str, str], list[str], list[str]]:
+    docker_bin_dir = str(Path(DOCKER).parent)
+    path_parts = [docker_bin_dir, "/usr/local/bin", "/usr/bin", "/bin"]
+    env = {
+        "PATH": ":".join(dict.fromkeys(path_parts)),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "DOCKER_HOST": "unix://" + docker_socket,
+        "DOCKER_CONFIG": str(config_dir),
+        "DOCKER_BUILDKIT": "1",
+    }
+    extra_args: list[str] = []
+    sensitive_values: list[str] = []
+
+    raw_args = getattr(build_spec, "args", None) or {}
+    if not isinstance(raw_args, Mapping):
+        raise ProbeFailure("build_args_invalid")
+    declared_keys: set[str] = set()
+    for key, value in raw_args.items():
+        if (
+            not isinstance(key, str) or not _BUILD_ARG_KEY_RE.fullmatch(key)
+            or not isinstance(value, str) or "\x00" in value
+        ):
+            raise ProbeFailure("build_args_invalid")
+        extra_args.extend(("--build-arg", f"{key}={value}"))
+        declared_keys.add(key)
+
+    if network_mode == "online_cached":
+        for source_env, targets in _PROXY_ENV_MAP:
+            val = (os.environ.get(source_env) or "").strip()
+            if not val:
+                continue
+            sensitive_values.append(val)
+            for target_key in targets:
+                env[target_key] = val
+                if target_key not in declared_keys:
+                    extra_args.extend(("--build-arg", f"{target_key}={val}"))
+        mirror = (os.environ.get(_MIRROR_ENV) or "").strip()
+        if mirror:
+            sensitive_values.append(mirror)
+            env[_MIRROR_ENV] = mirror
+            if _MIRROR_ENV not in declared_keys:
+                extra_args.extend(("--build-arg", f"{_MIRROR_ENV}={mirror}"))
+    return env, extra_args, sensitive_values
+
+
+def _scrub_sensitive(text: str, sensitive_values: list[str]) -> str:
+    scrubbed = text
+    for secret in sorted(set(sensitive_values), key=len, reverse=True):
+        if secret:
+            scrubbed = scrubbed.replace(secret, "[REDACTED]")
+    return scrubbed
+
+
+def _drain_stream(stream, chunks: deque[bytes], limit: int) -> None:
+    kept = 0
+    try:
+        while data := stream.read(16384):
+            chunks.append(data)
+            kept += len(data)
+            while kept > limit and len(chunks) > 1:
+                kept -= len(chunks.popleft())
+    finally:
+        stream.close()
+
+
+def _terminate_process_group(proc: subprocess.Popen[bytes], pgid: int | None) -> bool:
+    if proc.poll() is not None:
+        return True
+    target = pgid if pgid is not None else proc.pid
+    try:
+        os.killpg(target, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=TERMINATE_GRACE_SECONDS)
+        return True
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(target, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=TERMINATE_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+    return proc.poll() is not None
+
+
+def _cleanup_operation_containers(client, operation_id: str) -> bool:
+    label_filter = f"label=cloudhelm.operation_id={operation_id}"
+    listed = client.run("ps", "--all", "--quiet", "--filter", label_filter, timeout=20, required=False)
+    if listed.returncode != 0:
+        return False
+    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    for cid in ids:
+        client.run("rm", "--force", "--volumes", cid, timeout=30, required=False)
+    remaining = client.run("ps", "--all", "--quiet", "--filter", label_filter, timeout=20, required=False)
+    return remaining.returncode == 0 and not remaining.stdout.strip()
+
+
+def _extract_error_detail(output: str) -> str:
+    lines = [line for line in output.splitlines() if line.strip()]
+    error_lines = [
+        line for line in lines
+        if len(line) < 1200 and re.search(r"ERROR:|failed to solve|exit code:|error:", line, re.IGNORECASE)
+    ]
+    selected = error_lines[-12:] if error_lines else lines[-15:]
+    return safe_diagnostic("\n".join(selected))
+
+
+def _check_control(gate, stop_check) -> None:
+    if callable(gate):
+        gate()
+    if callable(stop_check) and stop_check():
+        raise ProbeFailure("build_stop_requested")
+
+
+def _cleanup_workspace(directory: Path, workspace_root: Path) -> None:
+    if not os.path.lexists(workspace_root):
+        return
+    info = workspace_root.lstat()
+    parent_dev = directory.stat().st_dev
+    if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_dev != parent_dev:
+        raise ProbeFailure("build_workspace_cleanup_rejected")
+    shutil.rmtree(workspace_root)
+
+
+def build_service_image(
+    client,
+    operation_id: str,
+    role: str,
+    directory: Path,
+    *,
+    context_files: Mapping[str, bytes],
+    build_spec,
+    compose_dir: PurePosixPath,
+    platform: str = "linux/amd64",
+    network_mode: str = "online_cached",
+    content_store,
+    gate,
+    stop_check,
+) -> dict[str, Any]:
+    """Build one service image via Docker Buildx, export normalized OCI tar, and publish it."""
+    result: dict[str, Any] = {
+        "kind": "build",
+        "role": role,
+        "operation_id": operation_id,
+        "platform": platform,
+        "network_mode": network_mode,
+        "all_required_verified": False,
+        "failures": [],
+    }
+    workspace_root = directory / "workspace"
+    token = uuid4().hex[:12]
+    raw_tar = directory / f"build-{token}-raw.tar"
+    oci_tar = directory / f"build-{token}-oci.tar"
+    ephemeral_tag: str | None = None
+    proc: subprocess.Popen[bytes] | None = None
+    pgid: int | None = None
+    stdout_chunks: deque[bytes] = deque()
+    stderr_chunks: deque[bytes] = deque()
+    stdout_thread: threading.Thread | None = None
+    stderr_thread: threading.Thread | None = None
+    sensitive_values: list[str] = []
+    output_retained = False
+    build_started = False
+
+    def flush_build_output(exit_code: int) -> str:
+        nonlocal output_retained
+        for thread in (stdout_thread, stderr_thread):
+            if thread is not None:
+                thread.join(timeout=2.0)
+        stdout_text = _scrub_sensitive(b"".join(stdout_chunks).decode("utf-8", errors="replace"), sensitive_values)
+        stderr_text = _scrub_sensitive(b"".join(stderr_chunks).decode("utf-8", errors="replace"), sensitive_values)
+        if not output_retained:
+            retain_build_output(
+                directory,
+                SimpleNamespace(stdout=stdout_text, stderr=stderr_text, returncode=exit_code),
+                name="build-output",
+            )
+            output_retained = True
+        return stdout_text + stderr_text
+
+    try:
+        if not isinstance(operation_id, str) or not _OPERATION_ID_RE.fullmatch(operation_id):
+            raise ProbeFailure("build_operation_identity_invalid")
+        if not isinstance(role, str) or not _ROLE_RE.fullmatch(role):
+            raise ProbeFailure("build_service_role_invalid")
+        if network_mode not in {"online_cached", "strict_offline"}:
+            raise ProbeFailure("build_network_mode_unsupported")
+        platform_arch(platform)
+        private_directory(directory)
+        _check_control(gate, stop_check)
+
+        _materialize_workspace(workspace_root, context_files)
+        context_dir, dockerfile_path = _resolve_build_paths(workspace_root, compose_dir, build_spec)
+        docker_socket = _resolve_docker_socket(client)
+        config_dir = _resolve_config_dir(client, directory)
+        ephemeral_tag = _ephemeral_tag(operation_id, role)
+        env, build_arg_flags, sensitive_values = _build_env_and_args(
+            docker_socket=docker_socket,
+            config_dir=config_dir,
+            network_mode=network_mode,
+            build_spec=build_spec,
+        )
+
+        command = [
+            DOCKER,
+            "--host", "unix://" + docker_socket,
+            "--config", str(config_dir),
+            "buildx", "build",
+            "--provenance=false",
+            "--sbom=false",
+            "--progress=plain",
+            "--platform", platform,
+            "--label", f"cloudhelm.operation_id={operation_id}",
+            "--label", f"cloudhelm.service={role}",
+            "--load",
+            "-t", ephemeral_tag,
+        ]
+        if network_mode == "strict_offline":
+            command.extend(["--network=none", "--no-cache", "--pull=false"])
+        elif _daemon_bridge_disabled(docker_socket):
+            command.append("--network=host")
+        else:
+            command.append("--network=default")
+
+        target = getattr(build_spec, "target", None)
+        if target is not None:
+            if not isinstance(target, str) or not _TARGET_RE.fullmatch(target):
+                raise ProbeFailure("build_target_invalid")
+            command.extend(["--target", target])
+        command.extend(build_arg_flags)
+        command.extend(["-f", str(dockerfile_path), str(context_dir)])
+
+        _check_control(gate, stop_check)
+        build_started = True
+        proc = subprocess.Popen(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            pgid = os.getpgid(proc.pid)
+        except ProcessLookupError:
+            pgid = proc.pid
+        stdout_thread = threading.Thread(
+            target=_drain_stream, args=(proc.stdout, stdout_chunks, _STREAM_MEMORY_LIMIT), daemon=True,
+        )
+        stderr_thread = threading.Thread(
+            target=_drain_stream, args=(proc.stderr, stderr_chunks, _STREAM_MEMORY_LIMIT), daemon=True,
+        )
+        stdout_thread.start()
+        stderr_thread.start()
+
+        deadline = time.monotonic() + _build_timeout_seconds()
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                _terminate_process_group(proc, pgid)
+                flush_build_output(proc.returncode if proc.returncode is not None else -15)
+                raise ProbeFailure("buildx_build_timeout")
             try:
-                # 镜像中的 rootlesskit 使用 UID 1000。其他运行账号只给它读本次副本的权限，
-                # 原始候选和公共依赖缓存始终保留各自的属主、权限与内容。
-                if os.getuid() != 1000:
-                    self.build_inputs = TemporaryDirectory(dir=self.directory)
-                for destination, path in self._sources().items():
-                    if self.build_inputs:
-                        path = shutil.copytree(path, Path(self.build_inputs.name) / Path(destination).name)
-                        subprocess.run(["/usr/bin/setfacl", "-RP", "-m", "u:1000:rX", path],
-                                       check=True, stderr=subprocess.DEVNULL)
-                    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                    opened[destination] = descriptor
-                    state = os.fstat(descriptor)
-                    if (not stat.S_ISDIR(state.st_mode) or state.st_uid != os.getuid()
-                            or state.st_mode & 0o222):
-                        raise ProbeFailure(self.error_prefix + "_input_mount_not_readonly_owned")
+                _check_control(gate, stop_check)
             except BaseException:
-                for descriptor in opened.values():
-                    os.close(descriptor)
+                _terminate_process_group(proc, pgid)
+                flush_build_output(proc.returncode if proc.returncode is not None else -15)
                 raise
-            self.input_mounts = opened
-        paths = {}
-        for destination, descriptor in self.input_mounts.items():
-            path = os.readlink(f"/proc/self/fd/{descriptor}")
-            pinned, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
-            if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino):
-                raise ProbeFailure(self.error_prefix + "_input_mount_identity_changed")
-            paths[destination] = path
-        return paths
+            time.sleep(POLL_INTERVAL_SECONDS)
 
-    def stop_and_remove(self):
-        stopped = super().stop_and_remove()
-        if stopped.status == "verified":
-            for descriptor in (self.input_mounts or {}).values():
-                os.close(descriptor)
-            self.input_mounts = {}
-            if self.build_inputs:
-                self.build_inputs.cleanup()
-        return stopped
+        exit_code = proc.returncode if proc.returncode is not None else 1
+        combined_output = flush_build_output(exit_code)
+        if exit_code != 0:
+            raise ProbeFailure(
+                "buildx_build_failed",
+                classify_diagnostic(combined_output),
+                _extract_error_detail(combined_output),
+            )
 
-    @staticmethod
-    def _tmpfs() -> dict[str, tuple[int, str]]:
-        return {"/home/user/.local/share/buildkit": (STATE_BYTES, "0700"),
-                "/run/user/1000": (TEMP_BYTES, "0700"), "/tmp": (TEMP_BYTES, "1777"),
-                "/probe/output": (OUTPUT_BYTES, "0700")}
+        _check_control(gate, stop_check)
+        client.run("image", "save", f"--platform={platform}", "-o", str(raw_tar), ephemeral_tag, timeout=180)
+        if not raw_tar.exists() or not 0 < raw_tar.stat().st_size <= MAX_EXPORT_BYTES:
+            raise ProbeFailure("build_output_archive_size_invalid")
+        normalize_oci_archive(raw_tar, oci_tar, expected_platform=platform)
+        _check_control(gate, stop_check)
+        receipt = content_store.publish(oci_tar)
+        if receipt.platform != platform or content_store.query(receipt.storage_id) != receipt:
+            raise ProbeFailure("build_artifact_identity_mismatch")
 
-    def create(self) -> None:
-        existing = self.client.run("ps", "--quiet", "--filter", "label=cloudhelm.method")
-        if existing.stdout.strip():
-            raise ProbeFailure(self.error_prefix + "_previous_execution_requires_reconciliation")
-        self._create_builder(scope=self.scope, method=self.method, binds=self._binds(), tmpfs=self._tmpfs(),
-            cpu_quota=CPU_QUOTA, cpu_period=CPU_PERIOD, memory=MEMORY_BYTES, pids=PIDS_LIMIT,
-            shm=SHM_BYTES, error_prefix=self.error_prefix)
+        result["artifact"] = receipt.model_dump(mode="json")
+        result["output"] = {
+            "exporter_manifest_digest": receipt.manifest.digest,
+            "exporter_config_digest": receipt.config.digest,
+            "archive_digest": receipt.archive_digest,
+            "archive_bytes": receipt.archive_bytes,
+        }
+    except ProbeFailure as failure:
+        result["failures"].append({
+            "category": failure.category,
+            "diagnostic": failure.diagnostic,
+            "detail": failure.detail,
+        })
+    except ArtifactContentError as failure:
+        result["failures"].append({"category": str(failure)})
+    except Exception as failure:
+        result["failures"].append({"category": "build_exception_" + type(failure).__name__})
+    finally:
+        process_exited = True
+        if proc is not None and proc.poll() is None:
+            process_exited = _terminate_process_group(proc, pgid)
+        if build_started and not output_retained:
+            try:
+                flush_build_output(proc.returncode if proc is not None and proc.returncode is not None else -1)
+            except Exception:
+                pass
+        containers_cleared = True
+        if isinstance(operation_id, str) and _OPERATION_ID_RE.fullmatch(operation_id):
+            try:
+                containers_cleared = _cleanup_operation_containers(client, operation_id)
+            except Exception:
+                containers_cleared = False
+        if build_started and ephemeral_tag is not None:
+            try:
+                client.run("image", "rm", "-f", ephemeral_tag, timeout=30, required=False)
+            except Exception:
+                pass
+        raw_tar.unlink(missing_ok=True)
+        oci_tar.unlink(missing_ok=True)
+        try:
+            _cleanup_workspace(directory, workspace_root)
+        except ProbeFailure as failure:
+            result["failures"].append({"category": failure.category, "detail": failure.detail})
+        except Exception as failure:
+            result["failures"].append({"category": "build_cleanup_exception_" + type(failure).__name__})
 
-    def observe_boundary(self) -> dict:
-        observed, storage = self._observe_builder(tmpfs=self._tmpfs(), cpu_quota=CPU_QUOTA,
-            cpu_period=CPU_PERIOD, memory=MEMORY_BYTES, pids=PIDS_LIMIT, shm=SHM_BYTES,
-            error_prefix=self.error_prefix)
-        return {"kernel_limits": observed, "outer_tmpfs_bytes": storage,
-            "outer_tmpfs_capacity_sum": sum(storage.values()),
-            "install_tmpfs_bytes": {"/private-cache": INSTALL_CACHE_BYTES, "/tmp": INSTALL_TEMP_BYTES},
-            "network": "none", "readonly_root": True, "source_binds_readonly": True,
-            "process_sandbox": True, "snapshotter": "native", "execution_wall_seconds": self.wall_seconds,
-            "security_exceptions": ["seccomp=unconfined", "systempaths=unconfined"]}
+        verified_stop = process_exited and containers_cleared
+        confirmation = CapabilityEvidence(
+            capability="stop_confirmation",
+            status="verified" if verified_stop else "unverified",
+            reason=(
+                "process_group_exited_and_containers_cleared"
+                if verified_stop
+                else "process_group_or_container_cleanup_unconfirmed"
+            ),
+            observations=(
+                f"process_group_exited={str(process_exited).lower()}",
+                f"owned_containers_cleared={str(containers_cleared).lower()}",
+            ),
+        )
+        result["stop"] = {
+            "confirmation": confirmation.model_dump(mode="json"),
+            "process_resources_released": verified_stop,
+        }
+        if not verified_stop:
+            result["failures"].append({"category": "build_stop_cleanup_unconfirmed"})
+        result["all_required_verified"] = (
+            not result["failures"] and "artifact" in result and verified_stop
+        )
+    return result

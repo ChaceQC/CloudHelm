@@ -8,10 +8,6 @@ import os
 import re
 import stat
 import subprocess
-import sys
-import time
-import urllib.parse
-from dataclasses import dataclass, field
 from pathlib import Path
 from modules.execution.docker_endpoint import socket_path
 from modules.platform_paths import state_path
@@ -21,25 +17,6 @@ TOOLCHAIN_DIGEST = "sha256:f9fad9251904053271e79f96b918e67f0750f34cd621f439b0c34
 PLATFORM = "linux/amd64"
 RUNTIME_ROOT = state_path("runner-probe")
 DOCKER = str(Path(os.environ.get("CLOUDHELM_ENGINE_BIN_DIR", "/usr/bin")) / "docker")
-
-_REGISTRY_READ = """
-import json
-import sys
-import urllib.request
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, file, code, message, headers, new_url):
-        return None
-
-try:
-    arguments = json.load(sys.stdin.buffer)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    request = urllib.request.Request(arguments["url"], headers=arguments["headers"])
-    with opener.open(request, timeout=arguments["timeout"]) as response:
-        sys.stdout.buffer.write(response.read(arguments["limit"] + 1))
-except Exception:
-    sys.exit(1)
-"""
 
 
 class ProbeFailure(RuntimeError):
@@ -60,22 +37,39 @@ def private_directory(path: Path) -> None:
         raise ProbeFailure("probe_runtime_directory_not_private")
 
 
-@dataclass(frozen=True)
+def _default_endpoint() -> str:
+    from .resource_context import current_group
+
+    group = current_group()
+    if group is not None and getattr(group, "socket", None) is not None:
+        return str(group.socket)
+    return socket_path()
+
+
 class DockerClient:
-    config_directory: Path
-    endpoint: str = field(default_factory=socket_path)
+    def __init__(self, config_directory: Path, endpoint: str | None = None) -> None:
+        self.config_directory = Path(config_directory)
+        self._endpoint = str(endpoint) if endpoint is not None else None
+
+    @property
+    def endpoint(self) -> str:
+        if self._endpoint is not None:
+            return self._endpoint
+        return _default_endpoint()
 
     @classmethod
-    def create(cls, directory: Path) -> DockerClient:
+    def create(cls, directory: Path, *, endpoint: str | None = None) -> DockerClient:
         private_directory(directory)
         config = directory / "docker-public"
-        config.mkdir(mode=0o700)
-        return cls(config)
+        private_directory(config)
+        return cls(config, endpoint=endpoint)
 
     def run(self, *arguments: str, timeout: float = 20,
             required: bool = True) -> subprocess.CompletedProcess[str]:
         from .resource_context import current_group
 
+        if not arguments:
+            raise ProbeFailure("probe_docker_command_empty")
         group = current_group()
         if arguments[0] == "create" and group is not None:
             parents = [value for value in arguments if value.startswith("--cgroup-parent=")]
@@ -83,11 +77,19 @@ class DockerClient:
                 raise ProbeFailure("probe_resource_cgroup_parent_mismatch")
             if not parents:
                 arguments = (arguments[0], "--cgroup-parent=" + group.unit, *arguments[1:])
-        environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
-                       "DOCKER_CONFIG": str(self.config_directory)}
+        host_socket = self.endpoint
+        docker_bin_dir = str(Path(DOCKER).parent)
+        path_value = ":".join(dict.fromkeys([docker_bin_dir, "/usr/local/bin", "/usr/bin", "/bin"]))
+        environment = {
+            "PATH": path_value,
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "DOCKER_HOST": "unix://" + host_socket,
+            "DOCKER_CONFIG": str(self.config_directory),
+        }
         try:
             result = subprocess.run(
-                [DOCKER, "--host", "unix://" + self.endpoint, *arguments],
+                [DOCKER, "--host", "unix://" + host_socket, "--config", str(self.config_directory), *arguments],
                 env=environment, stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
             )
@@ -102,49 +104,6 @@ class DockerClient:
             raise ProbeFailure("probe_docker_" + arguments[0] + "_failed", diagnostic,
                                safe_diagnostic(result.stdout + result.stderr))
         return result
-
-    def fetch_frontend_base_index(self, reference: str) -> bytes:
-        """Fetch the pinned frontend index bytes for trusted local maintenance."""
-        match = re.fullmatch(r"(node|nginx):[A-Za-z0-9_.-]+@sha256:([0-9a-f]{64})", reference)
-        if match is None:
-            raise ProbeFailure("frontend_base_registry_reference_invalid")
-        repository, digest = match.groups()
-        deadline = time.monotonic() + 90
-
-        def read(url, headers, limit):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ProbeFailure("frontend_base_registry_timeout")
-            arguments = {"url": url, "headers": headers, "limit": limit, "timeout": remaining}
-            try:
-                result = subprocess.run([sys.executable, "-I", "-c", _REGISTRY_READ],
-                    input=json.dumps(arguments).encode("utf-8"), stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, timeout=remaining, check=False,
-                    env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
-            except subprocess.TimeoutExpired:
-                raise ProbeFailure("frontend_base_registry_timeout") from None
-            except OSError:
-                raise ProbeFailure("frontend_base_registry_request_failed") from None
-            if result.returncode:
-                raise ProbeFailure("frontend_base_registry_request_failed")
-            if len(result.stdout) > limit:
-                raise ProbeFailure("frontend_base_registry_response_too_large")
-            return result.stdout
-
-        query = urllib.parse.urlencode({"service": "registry.docker.io",
-                                        "scope": "repository:library/" + repository + ":pull"})
-        raw_token = read("https://auth.docker.io/token?" + query, {}, 65536)
-        try:
-            token_response = json.loads(raw_token)
-            token = token_response.get("token") or token_response.get("access_token")
-        except (ValueError, AttributeError):
-            raise ProbeFailure("frontend_base_registry_token_invalid") from None
-        if not isinstance(token, str) or not token:
-            raise ProbeFailure("frontend_base_registry_token_invalid")
-        return read("https://registry-1.docker.io/v2/library/" + repository + "/manifests/sha256:" + digest,
-            {"Authorization": "Bearer " + token,
-             "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"},
-            1024 * 1024)
 
 
 def classify_diagnostic(value: str) -> str:

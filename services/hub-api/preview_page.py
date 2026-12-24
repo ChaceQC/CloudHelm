@@ -1,26 +1,71 @@
-"""A trusted management document hands a ticket directly to the platform POST endpoint."""
+"""受信任的管理后台页面通过隐藏 POST 表单向平台兑换接口提交一次性票据，绝不将票据放入 URL。"""
+
+from __future__ import annotations
 
 import html
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
 from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.p1.project_descriptor import ServiceKey
+from packages.contracts.p2.previews import _origin
 from .auth import get_runtime
 from .errors import ApiRequestError
 
 router = APIRouter()
 
 
+def api_debug_page(
+    environment, target_origin: str, probe_status: int | None, probe_content_type: str, *, entry=None,
+) -> bytes:
+    """为未配置文档路径的 api_http 预览渲染轻量说明页。"""
+    service_name = entry.service if entry is not None else environment.entry_service
+    raw_health_path = entry.health_path if entry is not None else environment.health_path
+    service = html.escape(service_name)
+    health_path = html.escape(raw_health_path, quote=True)
+    origin_text = html.escape(target_origin)
+    if probe_status is None:
+        status_text = "服务未响应"
+    elif probe_content_type:
+        status_text = f"HTTP {probe_status}（{html.escape(probe_content_type)}）"
+    else:
+        status_text = f"HTTP {probe_status}"
+    link = f'<a href="{health_path}">{health_path}</a>' if raw_health_path != "/" else "/"
+    body = (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>CloudHelm · 接口预览</title></head><body>'
+        f'<h1>{service} 接口预览</h1>'
+        f'<p>健康检查 <code>GET {link}</code> · {status_text}</p>'
+        f'<p>在当前窗口访问其他接口时，把接口路径接在 <code>{origin_text}</code> 后面。</p>'
+        '</body></html>'
+    )
+    return body.encode("utf-8")
+
+
 @router.get("/preview/start/{environment_id}", response_class=HTMLResponse, include_in_schema=False)
-def start_page(request: Request, environment_id: Identifier):
+def start_page(
+    request: Request,
+    environment_id: Identifier,
+    entry: ServiceKey | None = Query(default=None),
+):
     descriptor = get_runtime(request).preview_environments.installation
     if descriptor is None:
         raise ApiRequestError("preview_route_unavailable", 409)
-    if str(request.base_url).rstrip("/") != descriptor.management_origin:
+    try:
+        request_origin = _origin(str(request.base_url).rstrip("/"))
+        management_origin = _origin(descriptor.management_origin)
+    except ValueError:
+        raise ApiRequestError("preview_origin_invalid", 403) from None
+    if request_origin != management_origin:
         raise ApiRequestError("preview_origin_invalid", 403)
+    target_origin = descriptor.entry_origin_for(
+        environment_id, entry, is_primary=entry is None,
+    )
     identifier = html.escape(environment_id, quote=True)
+    escaped_target = html.escape(target_origin, quote=True)
     page = r"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>CloudHelm 预览访问</title>
 <style>body{font:16px system-ui;max-width:680px;margin:4rem auto;padding:1rem;color:#18202c}
@@ -32,6 +77,7 @@ pre{white-space:pre-wrap}small{color:#59677a}</style>
 <button>核验并进入预览</button></form><button id="revoke" hidden>撤销本次访问</button><pre id="status"></pre>
 <script>
 const environmentId = document.body.dataset.environment;
+const targetOrigin = document.body.dataset.targetOrigin;
 const status = document.getElementById('status'); let authorizationId = null;
 async function call(path, credential, init = {}) {
   const response = await fetch(path, {...init, cache:'no-store', redirect:'error',
@@ -50,7 +96,7 @@ document.getElementById('access').onsubmit = async event => {
     document.getElementById('revoke').hidden = false;
     if (!result.ticket) throw Error('票据已交付，请先撤销原访问并等待确认后重新申请。');
     const form = document.createElement('form'); form.method = 'POST';
-    form.action = 'https://' + environmentId + '.' + document.body.dataset.domain + '/__cloudhelm/redeem';
+    form.action = targetOrigin + '/__cloudhelm/redeem';
     const input = document.createElement('input'); input.type = 'hidden'; input.name = 'ticket'; input.value = result.ticket;
     form.append(input); document.body.append(form); result.ticket = null; form.submit(); input.value = ''; form.remove();
   } catch (error) { status.textContent = error.message + '\n响应不明时请查询或撤销原授权，不要将重试当成新授权。'; }
@@ -66,12 +112,32 @@ document.getElementById('revoke').onclick = async () => {
   finally { credential = null; document.getElementById('credential').value = ''; }
 };
 </script></html>"""
-    page = page.replace("<h1>", '<body data-environment="' + identifier + '" data-domain="' +
-                        html.escape(descriptor.preview_domain, quote=True) + '"><h1>', 1)
-    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "strict-origin",
-        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                                   "connect-src 'self'; form-action https://*." + descriptor.preview_domain +
-                                   "; base-uri 'none'; frame-ancestors 'none'"})
+    page = page.replace(
+        "<h1>",
+        f'<body data-environment="{identifier}" data-target-origin="{escaped_target}"><h1>',
+        1,
+    )
+    return HTMLResponse(
+        page,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "strict-origin",
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                f"connect-src 'self'; form-action {descriptor.form_action_csp()}; "
+                "base-uri 'none'; frame-ancestors 'none'"
+            ),
+        },
+    )
+
+
+def _allowed_management_hosts(management_origin: str) -> set[str]:
+    parsed = urlsplit(management_origin)
+    allowed = {parsed.netloc.lower()}
+    if parsed.port is None and parsed.hostname:
+        default_port = 443 if parsed.scheme == "https" else 80
+        allowed.add(f"{parsed.hostname.lower()}:{default_port}")
+    return allowed
 
 
 class ManagementHostBoundary:
@@ -82,8 +148,8 @@ class ManagementHostBoundary:
         runtime = getattr(scope.get("app", object()).state, "runtime", None) if scope.get("app") else None
         descriptor = runtime.preview_environments.installation if runtime else None
         if descriptor is not None and scope["type"] in {"http", "websocket"}:
-            hosts = [value.decode("latin-1") for key, value in scope.get("headers", ()) if key.lower() == b"host"]
-            if hosts != [urlsplit(descriptor.management_origin).netloc]:
+            hosts = [value.decode("latin-1").lower() for key, value in scope.get("headers", ()) if key.lower() == b"host"]
+            if len(hosts) != 1 or hosts[0] not in _allowed_management_hosts(descriptor.management_origin):
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:

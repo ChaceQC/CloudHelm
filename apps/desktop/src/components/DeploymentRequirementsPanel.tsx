@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "../api";
 import { shortenId } from "../lib/format";
+import { PREVIEW_MODE_LABELS } from "../lib/preview";
 import type { DeploymentRequirements, EngineeringRef } from "../types";
 import type { Hub } from "../useHub";
 import { DeploymentAnalysisPanel } from "./DeploymentAnalysisPanel";
@@ -103,11 +104,11 @@ export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importRe
               </datalist>
             </label>
           </div>
-          <span className="ch-field-hint">静态检查和 AI 分析使用同一提交。手填的路径和草稿只用于静态检查，路径从仓库根目录算起。</span>
+          <span className="ch-field-hint">路径从仓库根目录算起。</span>
           <details className="ch-disclosure">
             <summary>手写 Compose 草稿{draft.trim() && " · 本次将检查草稿"}<IconChevronDown size={14} /></summary>
             <div className="ch-disclosure-body ch-field">
-              <span className="ch-field-hint">只填写部署声明，请勿粘贴凭据。草稿按上方路径解析，未指定时用项目声明的路径或根目录的 compose.yaml。清空后恢复检查仓库文件。</span>
+              <span className="ch-field-hint">粘贴 Compose 草稿进行预检查，清空后恢复检查仓库文件。</span>
               <textarea aria-label="Compose 草稿" className="ch-textarea ch-input-mono" rows={6}
                 autoComplete="off" spellCheck={false} value={draft}
                 onChange={e => changeSelection(commit, path, e.target.value)} />
@@ -120,7 +121,6 @@ export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importRe
           disabledReason={disabledReason} onClick={check}>
           {loading ? "正在检查…" : draft.trim() ? "检查草稿" : sameImport ? "重新检查" : "分析部署要求"}
         </ActionButton>
-        <span className="ch-field-hint">只做静态检查，无需配置模型</span>
       </div>
       {error && <ErrorNotice code={error} prefix="检查部署要求失败" />}
       {report && (
@@ -150,12 +150,44 @@ export function DeploymentRequirementsPanel({ hub, projectId, sourceId, importRe
 }
 
 function ReportBody({ report }: { report: DeploymentRequirements }) {
-  const { application_dirs, deployment_files, dependency_files, compose_path, services, issues } = report;
+  const { application_dirs, deployment_files, dependency_files, compose_path, services, issues, suggested_descriptor } = report;
+  const [copied, setCopied] = useState(false);
+  const descriptorDraft = suggested_descriptor ?? {
+    schema_revision: "p2-project-descriptor-r2",
+    project_kind: "generic-web",
+    compose_path: compose_path ?? "compose.yaml",
+    preview: { mode: "none" },
+    acceptance: { mode: "none" },
+  };
+  const descriptorJson = JSON.stringify(descriptorDraft, null, 2);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [descriptorJson]);
+
+  function copyDraft() {
+    void navigator.clipboard?.writeText(descriptorJson).then(() => setCopied(true), () => {});
+  }
+
   return (
     <div className="ch-section" style={{ fontSize: "var(--text-sm)" }}>
       <div className="ch-field">
         <div>候选应用目录　{application_dirs.join("、") || "未发现"}</div>
         <div>项目描述　<code>cloudhelm.project.json</code> · {descriptor[report.descriptor_status]}</div>
+        {report.preview && (
+          <div>
+            应用预览　{PREVIEW_MODE_LABELS[report.preview.mode]}
+            {report.preview.mode !== "none" && report.preview.entry_service && report.preview.container_port && (
+              <> · <code>{report.preview.entry_service}:{report.preview.container_port}</code></>
+            )}
+            {report.preview.mode !== "none" && (
+              <> · 健康探针 <code>{report.preview.health_path}</code></>
+            )}
+            {report.preview.mode === "api_http" && report.preview.docs_path && (
+              <> · 文档 <code>{report.preview.docs_path}</code></>
+            )}
+          </div>
+        )}
         <div>Compose　{compose_path && <code>{compose_path} · </code>}{selection[report.selection]}</div>
       </div>
       <details className="ch-disclosure">
@@ -199,13 +231,25 @@ function ReportBody({ report }: { report: DeploymentRequirements }) {
             ))}
           </div>
         </Callout>
-      ) : <span className="ch-muted">静态检查未发现问题，尚未构建或试运行。</span>}
-      {(report.descriptor_status !== "valid" || report.selection === "manual" || report.selection === "draft") && (
-        <details className="ch-disclosure">
-          <summary>如何把 Compose 路径写入项目描述<IconChevronDown size={14} /></summary>
+      ) : <span className="ch-muted">静态检查通过。</span>}
+      {(report.descriptor_status !== "valid" || report.selection === "manual" || report.selection === "draft" || !!suggested_descriptor) && (
+        <details className="ch-disclosure" open={!!suggested_descriptor}>
+          <summary>
+            {suggested_descriptor ? "查看自动探测的项目描述草稿（cloudhelm.project.json）" : "查看 cloudhelm.project.json 示例模板"}
+            <IconChevronDown size={14} />
+          </summary>
           <div className="ch-disclosure-body ch-section">
-            <span>在仓库根目录新建 cloudhelm.project.json，或只更新已有文件的 compose_path。将核对过的文件随源码提交，登记新提交后再检查。</span>
-            <pre className="ch-pre" style={{ userSelect: "all" }}>{JSON.stringify({ compose_path: compose_path ?? "compose.yaml" }, null, 2)}</pre>
+            <span>
+              {suggested_descriptor
+                ? "以下内容根据当前仓库文件自动探测生成。核对服务、端口和验收配置后，保存为仓库根目录的 cloudhelm.project.json 并提交，登记新提交后再检查。"
+                : "在仓库根目录新建或更新 cloudhelm.project.json（使用 p2-project-descriptor-r2 格式），核对后随源码提交，登记新提交后再检查。"}
+            </span>
+            <div className="ch-btn-group">
+              <ActionButton type="button" size="sm" onClick={copyDraft}>
+                {copied ? "已复制 JSON" : "复制 JSON"}
+              </ActionButton>
+            </div>
+            <pre className="ch-pre" style={{ userSelect: "all" }}>{descriptorJson}</pre>
           </div>
         </details>
       )}

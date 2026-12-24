@@ -6,6 +6,7 @@ from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
@@ -66,7 +67,7 @@ class WorkspaceEditGateway:
                 if previous is not None:
                     return previous
                 item = request.context.work_item_spec
-                if item is None or query.path not in item.writable_paths:
+                if item is None or not is_path_allowed(query.path, item.writable_globs, item.protected_globs):
                     raise TaskBoundaryError("workspace_path_not_assigned")
                 spec = workspace_read_spec_in_uow(uow, actor, query.workspace_id)
                 if self.prepare_edit is None or (not is_delete and self.stage_content is None):

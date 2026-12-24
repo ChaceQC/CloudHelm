@@ -7,7 +7,7 @@ from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.identity.actors import actor_for_command
-from packages.contracts.p0.resource_contracts import ResourceAdjustment, ResourceAllocation
+from packages.contracts.p0.resource_contracts import ResourceAllocation
 from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, ResourceReservationView, match_runner
 from .commands import reserve_in_uow
 from .errors import ResourceError
@@ -28,16 +28,6 @@ def read_reservation(uow, reservation_id):
 class ResourceApplication:
     def __init__(self, engine, control_engine):
         self.engine, self.control_engine = engine, control_engine
-
-    def adjust(self, actor, reservation_id, request: ResourceAdjustment):
-        from .adjustments import adjust
-
-        try:
-            return adjust(self, actor, reservation_id, request)
-        except ValueError as error:
-            if type(error) is not ValueError:
-                raise
-            raise ResourceError(str(error)) from None
 
     def reserve(self, actor, task_id, request: ReserveResourcesRequest, *, idempotency_key):
         try:

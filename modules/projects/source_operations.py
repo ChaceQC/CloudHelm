@@ -9,15 +9,14 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.projects.source_import_tables import project_source_imports
 from modules.workspaces.git_url_import import ExternalGitImportSpec, external_git_import_digest
-from modules.workspaces.source_import import ReferenceImportSpec, reference_import_digest
 from packages.contracts.p0.identity_contracts import CommandIntent, ResourceScope, request_digest
 from packages.contracts.p1.source_records import SourceImportRegistration
 from packages.contracts.p1.source_requests import (
-    ImportGitSourceRequest, ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportView,
+    FetchGitSourceRequest, ImportGitSourceRequest, SourceImportCommandResult, SourceImportView,
 )
 
-SOURCE_IMPORT_SCHEMA = "p1-source-reference-import-r1"
 GIT_SOURCE_IMPORT_SCHEMA = "p1-source-git-url-import-r1"
+GIT_SOURCE_FETCH_SCHEMA = "p1-source-git-fetch-r1"
 
 
 class SourceImportError(ValueError):
@@ -37,19 +36,30 @@ def read_import_intent(connection, operation_id: str, *, lock: bool = False):
     if row is None:
         raise SourceImportError("source_import_not_found")
     try:
-        is_git_url = isinstance(row["spec_json"], dict) and row["spec_json"].get("kind") == "git_url"
-        if is_git_url:
-            request = ImportGitSourceRequest.model_validate(row["request_json"])
-            spec = ExternalGitImportSpec.model_validate(row["spec_json"])
-            expected_schema = GIT_SOURCE_IMPORT_SCHEMA
-            request_matches_spec = (request.repository_url, request.git_ref) == (spec.repository_url, spec.git_ref)
-            expected_spec_digest = external_git_import_digest(spec)
+        spec = ExternalGitImportSpec.model_validate(row["spec_json"])
+        if spec.kind == "git_fetch":
+            request = FetchGitSourceRequest.model_validate(row["request_json"])
+            expected_schema = GIT_SOURCE_FETCH_SCHEMA
+            request_matches_spec = all((
+                request.git_ref == spec.git_ref,
+                request.target_branch is None or request.target_branch == spec.source.target_branch,
+                request.repository_url is None or request.repository_url == spec.repository_url,
+                request.credential_id is None or request.credential_id == spec.credential_id,
+            ))
+            source_id_ok = bool(row["source_id"]) and spec.source.source_id == row["source_id"]
         else:
-            request = ImportReferenceSourceRequest.model_validate(row["request_json"])
-            spec = ReferenceImportSpec.model_validate(row["spec_json"])
-            expected_schema = SOURCE_IMPORT_SCHEMA
-            request_matches_spec = request.reference_revision == spec.reference_revision
-            expected_spec_digest = reference_import_digest(spec)
+            request = ImportGitSourceRequest.model_validate(row["request_json"])
+            expected_schema = GIT_SOURCE_IMPORT_SCHEMA
+            request_matches_spec = all((
+                request.source_kind == spec.kind,
+                request.repository_url == spec.repository_url,
+                request.git_ref == spec.git_ref,
+                request.target_branch == spec.source.target_branch,
+                request.source_prefix == spec.source.source_prefix,
+                request.credential_id == spec.credential_id,
+            ))
+            source_id_ok = spec.source.source_id == row["source_id"] == "source-" + row["command_id"]
+        expected_spec_digest = external_git_import_digest(spec)
         command = get_by_id(connection, row["command_id"])
         if command is None:
             raise ValueError
@@ -68,7 +78,7 @@ def read_import_intent(connection, operation_id: str, *, lock: bool = False):
             result.project_revision == row["accepted_project_revision"],
             result.operation_id == row["operation_id"] == "source-import-" + row["command_id"],
             result.source == spec.source, spec.source.project_id == row["project_id"],
-            spec.source.source_id == row["source_id"] == "source-" + row["command_id"],
+            source_id_ok,
             request_matches_spec,
             result.request_digest == row["request_digest"] == expected_spec_digest,
         )):
@@ -78,7 +88,7 @@ def read_import_intent(connection, operation_id: str, *, lock: bool = False):
     return row, spec
 
 
-def import_view(row, spec: ReferenceImportSpec | ExternalGitImportSpec,
+def import_view(row, spec: ExternalGitImportSpec,
                 registration: SourceImportRegistration | None) -> SourceImportView:
     if registration is not None:
         state, code = "registered", "source_import_registered"
@@ -87,14 +97,15 @@ def import_view(row, spec: ReferenceImportSpec | ExternalGitImportSpec,
     else:
         state, code = "accepted", "source_import_awaiting_executor"
     return SourceImportView(
-        source_kind="git_url" if isinstance(spec, ExternalGitImportSpec) else "reference",
+        source_kind=spec.kind,
         operation_id=row["operation_id"], command_id=row["command_id"], source=spec.source,
+        repository_url=spec.repository_url, git_ref=spec.git_ref, credential_id=spec.credential_id,
         request_digest=row["request_digest"], accepted_project_revision=row["accepted_project_revision"],
         accepted_at=row["accepted_at"], state=state, code=code, registration=registration,
     )
 
 
-def resolve_import_operation_in_uow(uow: UnitOfWork, operation_id: str) -> ReferenceImportSpec | ExternalGitImportSpec:
+def resolve_import_operation_in_uow(uow: UnitOfWork, operation_id: str) -> ExternalGitImportSpec:
     """Recheck accepted-command authority; the executor still owes real storage admission.
 
     RecordedCommandActor ignores device-session logout and rechecks current user,

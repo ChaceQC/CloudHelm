@@ -2,12 +2,7 @@
 
 from contextlib import closing, contextmanager
 from importlib import import_module
-from io import BytesIO
-from pathlib import Path
 from shutil import disk_usage
-import subprocess
-import tarfile
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -24,7 +19,6 @@ from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.candidate_view import open_candidate_view
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
-from modules.workspaces.reference_seed import REFERENCE_COMMIT, REFERENCE_PREFIX
 from modules.workspaces.safe_paths import read_regular
 from modules.workspaces.tables import workspace_candidates
 from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
@@ -36,7 +30,7 @@ from packages.contracts.p2.composition import ComposeCandidatesRequest
 from packages.contracts.p2.handoffs import WorkspaceHandoffRequest
 from packages.contracts.p2.runtime import RuntimeStartRequest
 from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
-from scripts.p4_sessions_fixture import ROOT, create_pair, guard, interrupt, isolated_hub, services
+from scripts.p4_sessions_fixture import create_pair, guard, interrupt, isolated_hub, services
 
 runtime = import_module("services.hub-worker.engineering_runtime")
 
@@ -75,16 +69,7 @@ def engineering(hub):
 
 
 def patched_files(contexts):
-    paths = [p for context in contexts.values() for p in context.work_item_spec.writable_paths]
-    tree = f"{REFERENCE_COMMIT}:{REFERENCE_PREFIX}"
-    archive = subprocess.check_output(["git", "archive", tree, *paths], cwd=ROOT)
-    with TemporaryDirectory() as directory:
-        with tarfile.open(fileobj=BytesIO(archive)) as source:
-            source.extractall(directory, filter="data")
-        for key in contexts:
-            patch = ROOT / "docs/acceptance/p3/round-1" / f"{key}.patch"
-            subprocess.run(["git", "apply", "--unidiff-zero", patch], cwd=directory, check=True)
-        return {path: (Path(directory) / path).read_bytes() for path in paths}
+    raise RuntimeError("内置参考仓库种子 REFERENCE_COMMIT/REFERENCE_PREFIX 已移除。")
 
 
 def workspace_guard(hub, binding, inputs):

@@ -18,6 +18,7 @@ HUMAN_TEST_IDLE_DURATION = timedelta(minutes=30)
 HUMAN_TEST_IDLE_GRACE = timedelta(minutes=5)
 HumanTestState = Literal["preparing", "awaiting_human", "testing", "completed", "expired", "cancelled"]
 HumanTestConclusion = Literal["passed", "changes_requested", "skipped"]
+HumanTestVerificationMode = Literal["live_preview", "artifact_review"]
 
 
 class HumanTestVersionGuard(Contract):
@@ -86,7 +87,12 @@ class HumanTestSession(Contract):
     input_validity_revision: Revision
     candidate_id: Identifier
     candidate_ref: EngineeringRef
-    verification_report_id: Identifier
+    verification_report_id: Identifier | None = None
+    verification_report_ref: EngineeringRef | None = None
+    build_operation_id: Identifier | None = None
+    build_evidence_ref: EngineeringRef | None = None
+    verification_mode: HumanTestVerificationMode
+    passed_check_ids: tuple[Identifier, ...] = Field(default=(), max_length=64)
     source_input_set_ref: EngineeringRef
     final_input_set_ref: EngineeringRef
     input_set: InputSet
@@ -127,6 +133,24 @@ class HumanTestSession(Contract):
             expect_kind(ref, kind)
         for ref in self.artifact_refs:
             expect_kind(ref, "artifact")
+        if (self.verification_report_id is None) != (self.verification_report_ref is None):
+            raise ValueError("human_test_report_mismatch")
+        if (self.build_operation_id is None) != (self.build_evidence_ref is None):
+            raise ValueError("human_test_build_evidence_mismatch")
+        if self.verification_report_ref is not None:
+            expect_kind(self.verification_report_ref, "evidence")
+            if self.verification_report_ref.object_id != self.verification_report_id:
+                raise ValueError("human_test_report_mismatch")
+        elif self.build_evidence_ref is None:
+            raise ValueError("human_test_evidence_required")
+        if self.build_evidence_ref is not None:
+            expect_kind(self.build_evidence_ref, "evidence")
+        if self.verification_mode == "artifact_review":
+            if self.environment_id is not None or self.environment_ref is not None:
+                raise ValueError("human_test_artifact_review_forbids_environment")
+            if self.artifact_refs != tuple(ref for ref in self.input_set.references
+                                           if ref.kind == "artifact" and ref.authority == "artifacts"):
+                raise ValueError("human_test_artifacts_mismatch")
         if self.tester.kind != "human":
             raise ValueError("human_test_tester_required")
         if (self.ready_at is None) != (self.expires_at is None):
@@ -142,11 +166,13 @@ class HumanTestSession(Contract):
                 self.ready_at <= self.renewed_at < self.ready_at + HUMAN_TEST_INITIAL_DURATION
             ):
                 raise ValueError("human_test_renewal_outside_initial_deadline")
-        if self.state in {"awaiting_human", "testing"} and (
-            self.ready_at is None or self.environment_id is None or self.wait_condition_id is None
-            or self.access_authorization_decision_id is None or self.environment_ref is None
-        ):
-            raise ValueError("human_test_access_not_ready")
+        if self.state in {"awaiting_human", "testing"}:
+            if self.ready_at is None or self.wait_condition_id is None:
+                raise ValueError("human_test_access_not_ready")
+            if self.verification_mode == "live_preview" and (
+                self.environment_id is None or self.environment_ref is None or self.access_authorization_decision_id is None
+            ):
+                raise ValueError("human_test_access_not_ready")
         if self.environment_ref is not None:
             expect_kind(self.environment_ref, "environment")
         if (self.conclusion is None) != (self.conclusion_ref is None):

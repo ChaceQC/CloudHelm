@@ -82,6 +82,8 @@ from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest,
     CreateEnvironmentRequest, CreateReleaseRequest,
 )
+from packages.contracts.p1.environment_secrets import CreateEnvironmentSecretRequest
+from scripts.p6_autopilot_release_check import _ensure_delivery_secret_key
 from packages.contracts.p1.identity_requests import (
     CreateProjectApiRequest, CreateUserRequest, GrantProjectRoleRequest, IssueSessionRequest,
 )
@@ -218,12 +220,26 @@ def _seed_live_environment(hub, api_merges, release_task_id: str, project_id: st
     assert env_res.status_code == 201, env_res.body.code
     binding_id = env_res.body.object_id
 
+    _ensure_delivery_secret_key()
+    pw_sec = delivery.create_secret(
+        hub.actor, project_id, binding_id,
+        CreateEnvironmentSecretRequest(name="POSTGRES_PASSWORD", kind="env", value=SecretStr("owner-secret-prod")),
+    )
+    url_sec = delivery.create_secret(
+        hub.actor, project_id, binding_id,
+        CreateEnvironmentSecretRequest(
+            name="DATABASE_URL", kind="env",
+            value=SecretStr("postgresql+psycopg://reference_app:app-secret-prod@postgres:5432/reference_notes"),
+        ),
+    )
+    hub_secret_refs = {"POSTGRES_PASSWORD": pw_sec.secret_ref, "DATABASE_URL": url_sec.secret_ref}
+
     cfg_id = "cfg-prod-" + uuid4().hex[:8]
     cfg_res = delivery.command(hub.actor, project_id, CreateEnvironmentConfigRequest(
         expected_config_revision=0,
         release_id=release_id,
         configuration=ComposeEnvironmentConfig(
-            config_revision_id=cfg_id, parameters={"NGINX_WORKER_PROCESSES": "1"}, secret_refs=SECRET_REFS,
+            config_revision_id=cfg_id, parameters={"NGINX_WORKER_PROCESSES": "1"}, secret_refs=hub_secret_refs,
         ),
         resources=target.capacity,
     ), idempotency_key="p6-15-cfg", target_id=binding_id)
@@ -244,7 +260,7 @@ def _seed_live_environment(hub, api_merges, release_task_id: str, project_id: st
         observation_id="obs-init-" + uuid4().hex[:10],
         binding_id=binding_id, target_id=target.target_id, installation_id=target.installation_id,
         executor_instance=target.executor_instance, generation=target.generation,
-        reconciled=True, state=empty_state, available_secret_refs=tuple(SECRET_REFS.values()), observed_at=now,
+        reconciled=True, state=empty_state, observed_at=now,
     )
     remote.observe(SecretStr(remote_token), RemoteObservationRequest(observation=obs0))
 
@@ -301,7 +317,7 @@ def _seed_live_environment(hub, api_merges, release_task_id: str, project_id: st
             observation_id="obs-" + uuid4().hex[:12],
             binding_id=binding_id, target_id=target.target_id, installation_id=target.installation_id,
             executor_instance=target.executor_instance, generation=target.generation,
-            reconciled=True, state=state, available_secret_refs=tuple(SECRET_REFS.values()), observed_at=obs_time,
+            reconciled=True, state=state, observed_at=obs_time,
         )
         remote.observe(SecretStr(remote_token), RemoteObservationRequest(observation=obs))
         return obs

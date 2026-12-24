@@ -102,6 +102,8 @@ def _allowed_arguments(arguments: tuple[str, ...]) -> bool:
     oid = lambda value: isinstance(value, str) and re.fullmatch(_OID, value)
     if len(arguments) == 3 and arguments[0] == "cat-file":
         return arguments[1] in {"commit", "tree", "blob"} and bool(oid(arguments[2]))
+    if len(arguments) == 3 and arguments[0] == "merge-base":
+        return bool(oid(arguments[1]) and oid(arguments[2]) and len(arguments[1]) == len(arguments[2]))
     if len(arguments) == 4 and arguments[:2] == ("merge-base", "--is-ancestor"):
         return bool(oid(arguments[2]) and oid(arguments[3]))
     if len(arguments) == 5 and arguments[:3] == ("merge-tree", "--write-tree", "-z"):

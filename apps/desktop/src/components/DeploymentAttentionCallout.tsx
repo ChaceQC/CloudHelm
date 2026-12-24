@@ -1,8 +1,8 @@
 import type { AppNavigation } from "../lib/navigation";
 import { explainCode, STEP_KIND_LABELS } from "../lib/status";
-import type { DeliveryObject, Deployment } from "../types";
+import type { DeliverySummaryItem, Deployment } from "../types";
 import { IconArrowUpRight } from "./Icons";
-import { Callout, IdChip } from "./Primitives";
+import { ActionButton, Callout, IdChip } from "./Primitives";
 
 export const ATTENTION_PLAN_META: Record<
   string,
@@ -41,10 +41,10 @@ export const ATTENTION_PLAN_META: Record<
 };
 
 export function pickAttentionPlan(
-  envPlans: DeliveryObject[],
+  envPlans: DeliverySummaryItem[],
   activeOpId: string | null | undefined,
   currentEnvRevision: number,
-): DeliveryObject | undefined {
+): DeliverySummaryItem | undefined {
   return envPlans.find(p => p.status && ATTENTION_PLAN_META[p.status]
     && (activeOpId ? p.operation_id === activeOpId : p.revision >= currentEnvRevision));
 }
@@ -53,10 +53,16 @@ export function DeploymentAttentionCallout({
   plan,
   deployment,
   nav,
+  reworking,
+  reworkDisabledReason,
+  onRework,
 }: {
-  plan: DeliveryObject;
+  plan: DeliverySummaryItem;
   deployment: Deployment | null;
   nav: AppNavigation;
+  reworking?: boolean;
+  reworkDisabledReason?: string;
+  onRework?: () => void;
 }) {
   const status = plan.status;
   const meta = status ? ATTENTION_PLAN_META[status] : undefined;
@@ -71,14 +77,27 @@ export function DeploymentAttentionCallout({
       tone={meta.tone}
       title={meta.title}
       action={
-        <button
-          type="button"
-          className="ch-btn ch-btn-sm"
-          onClick={() => nav.openPlan(plan.object_id)}
-        >
-          <span>查看失败计划并处理</span>
-          <IconArrowUpRight size={12} />
-        </button>
+        <div className="ch-btn-group">
+          {onRework && (
+            <ActionButton
+              size="sm"
+              variant="primary"
+              disabled={!!reworkDisabledReason || !!reworking}
+              disabledReason={reworkDisabledReason}
+              onClick={onRework}
+            >
+              <span>{reworking ? "正在创建修复任务…" : "交由 Agent 返工修复"}</span>
+            </ActionButton>
+          )}
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            onClick={() => nav.openPlan(plan.object_id)}
+          >
+            <span>查看失败计划并处理</span>
+            <IconArrowUpRight size={12} />
+          </button>
+        </div>
       }
     >
       <div className="ch-attention-body">

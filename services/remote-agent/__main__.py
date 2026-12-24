@@ -23,13 +23,10 @@ def main():
     parser.add_argument("--config", required=True)
     parser.add_argument("--initialize-ledger", action="store_true")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check-executor-generation", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--once", action="store_true")
     mode.add_argument("--reconcile-operation")
     mode.add_argument("--closeout-operation")
     arguments = parser.parse_args()
-    if arguments.check_executor_generation:
-        return
     if arguments.initialize_ledger and (arguments.reconcile_operation or arguments.closeout_operation):
         parser.error("maintenance requires the existing ledger")
     channel = ledger = None
@@ -55,8 +52,8 @@ def main():
         ledger = Ledger(config["state_directory"], registration.installation_id, initialize=arguments.initialize_ledger)
         channel = Channel(config["hub_url"], config["token_file"], verify=config.get("ca_file", True))
         docker = Docker(Path(config["state_directory"]) / "docker-public", config["docker_socket"])
-        resources = Resources(docker, **config["resources"])
-        backend = Backend(ledger, docker, resources, channel, secret_files=config["secret_files"])
+        resources = Resources.from_config(docker, config["resources"])
+        backend = Backend(ledger, docker, resources, channel)
         agent = Agent(ledger, channel, ExecutorClock(), backend, registration)
         print(json.dumps({"kind": "remote_executor_started", "status": "waiting_enrollment",
             "target_id": registration.target_id, "installation_id": registration.installation_id,

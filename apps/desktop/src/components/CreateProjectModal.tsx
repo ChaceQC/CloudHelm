@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { IconClose } from "./Icons";
-import { ActionButton, Callout, ErrorNotice } from "./Primitives";
+import { ActionButton, ErrorNotice } from "./Primitives";
 import type { Hub } from "../useHub";
 
 const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -75,7 +75,6 @@ export function CreateProjectModal({
         <div className="ch-modal-head">
           <div>
             <h2 id="ch-create-project-title" className="ch-modal-title">新建项目</h2>
-            <span className="ch-field-hint">创建归属当前登录用户的独立项目与隔离同步流</span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
             <IconClose size={15} />
@@ -84,7 +83,7 @@ export function CreateProjectModal({
 
         <div className="ch-modal-body">
           <label className="ch-field">
-            <span className="ch-field-label">项目 ID (`project_id`)</span>
+            <span className="ch-field-label">项目 ID</span>
             <input
               className="ch-input ch-input-mono"
               value={projectId}
@@ -111,14 +110,12 @@ export function CreateProjectModal({
           <label className="ch-check">
             <input type="checkbox" checked={grantOwnerDev} onChange={e => setGrantOwnerDev(e.target.checked)} />
             <div>
-              <div>同时为当前创建人授予 developer 角色（推荐）</div>
+              <div>同时授予开发权限（推荐）</div>
               <div className="ch-field-hint">
-                owner 默认仅有项目管理与查询权限；勾选后会同时授予 workspace.write / candidate.submit / operation.request，创建后即可直接开发与构建。
+                勾选后可直接写入代码、提交候选和发起构建。
               </div>
             </div>
           </label>
-
-          <Callout tone="info">创建成功后将自动切换到新项目，您随时可在「成员权限」页继续授予或撤销其它成员角色。</Callout>
 
           {error && <ErrorNotice code={error} prefix="创建项目失败" />}
         </div>

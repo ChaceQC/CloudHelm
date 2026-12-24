@@ -48,6 +48,44 @@ services:
         max-size: 2m
         max-file: "3"
 
+  searxng:
+    image: docker.io/searxng/searxng:2026.12.22-3d7dbb6a3@sha256:56b2e6d3c3d1ba7dc91d85404a84fadf9138e7ccb88bdd55571f2840390354e6
+    profiles:
+      - web-search
+    restart: unless-stopped
+    user: "977:977"
+    environment:
+      FORCE_OWNERSHIP: "false"
+      SEARXNG_SECRET: "${CLOUDHELM_SEARXNG_SECRET:-}"
+    ports:
+      - "${CLOUDHELM_SEARXNG_BIND_HOST:-127.0.0.1}:${CLOUDHELM_SEARXNG_PORT:-18080}:8080"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/usr/local/searxng/.venv/bin/python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)\"",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    read_only: true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16777216
+      - /var/cache/searxng:size=33554432
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    logging:
+      driver: local
+      options:
+        max-size: 2m
+        max-file: "3"
+
 secrets:
   bootstrap_password:
     file: "${CLOUDHELM_RUNTIME_SECRETS_DIR:?}/bootstrap_password"

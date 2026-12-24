@@ -13,6 +13,7 @@ from .model_configs import ReasoningEffort, ServiceTier
 from .review_agent import ReviewContext
 from .tool_protocol import AgentRunRole, AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS
 from .verification_agent import VerificationContext
+from .web_tools import WEB_TOOL_ACTIONS
 from .work_item_run import WorkItemRunSpec
 from .work_plan import WorkPlan
 
@@ -54,7 +55,7 @@ class ContextPackage(Contract):
     decision_refs: tuple[EngineeringRef, ...] = Field(default=(), max_length=32)
     unresolved_refs: tuple[EngineeringRef, ...] = Field(default=(), max_length=32)
     starting_history_ref: EngineeringRef
-    tool_names: tuple[Identifier, ...] = Field(default=(), max_length=32)
+    tool_names: tuple[Identifier, ...] = Field(default=(), max_length=64)
     permission_revision: Revision
     permission_scopes: tuple[Identifier, ...] = Field(default=(), max_length=32)
     budget_limit: Amount
@@ -111,7 +112,7 @@ class RunPolicy(Contract):
     reasoning_effort: ReasoningEffort | None = None
     service_tier: ServiceTier | None = None
     max_duration_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
-    max_no_progress_calls: int = Field(default=2, strict=True, ge=2, le=16)
+    max_no_progress_calls: int = Field(default=8, strict=True, ge=2, le=16)
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
     per_request_cost_upper_bound: Amount | None = None
 
@@ -169,8 +170,12 @@ class RuntimeStartRequest(Contract):
                 or runtime_input.committed_history != context.starting_history_ref):
             raise ValueError("runtime_context_binding_mismatch")
         declarations = NAMED_TOOL_PROTOCOLS[self.policy.tool_protocol_revision]
+        declared_actions = tuple(tool.action for tool in declarations)
+        required_actions = tuple(action for action in declared_actions if action not in WEB_TOOL_ACTIONS)
+        actual_required = tuple(action for action in context.tool_names if action not in WEB_TOOL_ACTIONS)
         if (any(self.policy.role != tool.role for tool in declarations)
-                or context.tool_names != tuple(tool.action for tool in declarations)):
+                or actual_required != required_actions
+                or any(action not in declared_actions for action in context.tool_names)):
             raise ValueError("agent_tool_protocol_binding_invalid")
         if (context.verification is not None) != (self.policy.role == "verifier"):
             raise ValueError("verification_context_binding_invalid" if context.verification is not None

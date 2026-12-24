@@ -117,10 +117,7 @@ def target_reconciliation_pending(connection, installation_id):
     target = delivery_targets.c
     pending = select(target.target_id).where(target.installation_id == installation_id,
         target.executor_reconciliation["pending"].astext.is_not(None))
-    check = pending.exists()
-    if installation_id.startswith("p4-drill-"):
-        check = or_(check, maintenance_pending(installation_id))
-    return connection.scalar(select(check))
+    return connection.scalar(select(or_(pending.exists(), maintenance_pending(installation_id))))
 
 
 def _completed_reconciliation(state, selection):

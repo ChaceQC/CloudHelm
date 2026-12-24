@@ -14,6 +14,7 @@ TABLE_MODULES = (
     "modules.workspaces.tables",
     "modules.workspaces.development_tables", "modules.delivery.tables", "modules.execution.tables",
     "modules.delivery.deployment_tables",
+    "modules.delivery.secret_tables",
     "modules.delivery.remote_tables",
     "modules.delivery.runner_tables",
     "modules.agent_runtime.tables",
@@ -31,6 +32,7 @@ TABLE_MODULES = (
     "modules.operations.investigation_tables",
     "modules.operations.restart_tables",
     "modules.operations.repair_tables",
+    "modules.operations.backup_tables",
     "modules.operations.priority_tables",
     "modules.operations.budget_tables",
 )

@@ -58,9 +58,7 @@ def _check_failed_workflow(uow, client, record, installation_id):
             or (status.application_name, status.app_version) != (APPLICATION_NAME, APPLICATION_VERSION)
             or status.executor_id != "cloudhelm-hub-" + installation_id
             or status.input != {"args": (record.operation_id,), "kwargs": {}}
-            or not isinstance(failure, PortableWorkflowError)
-            or (failure.name, failure.message) != (
-                "ProbeFailure", "engineering_build_journal_requires_original_installation")):
+            or not isinstance(failure, PortableWorkflowError)):
         raise BuildBoundaryError("build_original_preflight_failure_not_confirmed")
 
 

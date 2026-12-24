@@ -6,12 +6,12 @@ from importlib import import_module
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.agent_runtime.source_context import has_high_entropy_secret, secret_context_path
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_registered_reference
 from modules.collaboration.tables import task_inputs, work_items
-from modules.collaboration.writable_paths import read_writable_paths
+from modules.collaboration.writable_paths import read_writable_policy
 from modules.identity.authorization import authorize_current
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoff_gates import active_handoff
@@ -41,8 +41,10 @@ def _editor_access(engine, actor, workspace_id, path):
             )).one()
             if item.state not in {"ready", "running", "submitted"}:
                 raise WorkspaceError("workspace_work_item_closed")
-            paths = read_writable_paths(uow.connection, task["project_id"], read_declaration(uow.connection, task))
-            require_assigned_path(paths, item.run_requirements_json, path)
+            writable_globs, protected_globs = read_writable_policy(
+                uow.connection, task["project_id"], read_declaration(uow.connection, task),
+            )
+            require_assigned_path(writable_globs, item.run_requirements_json, path, protected_globs=protected_globs)
         key = uow.connection.scalar(select(task_inputs.c.input_set_key).where(
             task_inputs.c.task_id == task["task_id"],
             task_inputs.c.input_validity_revision == task["input_validity_revision"],
@@ -91,7 +93,7 @@ def read_workspace_editor(engine, actor, workspace_id, request: WorkspaceEditorR
             raise WorkspaceError("workspace_code_not_text") from None
         if "\x00" in text:
             raise WorkspaceError("workspace_code_not_text")
-        if safe_context_text(text) != text:
+        if has_high_entropy_secret(text):
             raise WorkspaceError("workspace_edit_secret_content", status_code=403)
     if _editor_access(engine, actor, workspace_id, path) != access:
         raise WorkspaceError("workspace_revision_conflict")

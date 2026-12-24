@@ -18,7 +18,7 @@ from packages.contracts.p2.model_usage import SafeIdentifier
 MODEL_CONFIG_SCHEMA_REVISION = "p2-model-config-r2"
 
 ScopeKind = Literal["global", "project"]
-ApiProtocol = Literal["openai_responses", "openai_chat_completions"]
+ApiProtocol = Literal["openai_responses", "openai_chat_completions", "anthropic_messages"]
 AuthMode = Literal["secret_store", "none"]
 PricingBasis = Literal["custom", "official_snapshot", "free", "unpriced"]
 BudgetCurrency = Literal["USD", "CNY"]
@@ -77,6 +77,8 @@ def is_forbidden_endpoint_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) 
     """Return True for link-local, cloud metadata, multicast, unspecified, or reserved IPs."""
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return False
     if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
         return True
     if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NETWORK:
@@ -392,7 +394,7 @@ class TestModelConfigRequest(Contract):
     model_name: SafeIdentifier | None = None
     request_options: ModelRequestOptions = Field(default_factory=ModelRequestOptions)
     verify_inference: bool = False
-    timeout_seconds: int = Field(default=10, strict=True, ge=2, le=15)
+    timeout_seconds: int = Field(default=30, strict=True, ge=2, le=60)
 
     @field_validator("base_url")
     @classmethod

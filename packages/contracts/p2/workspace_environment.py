@@ -6,6 +6,7 @@ from pydantic import Field
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p1.development_environment import DataRevision, DevelopmentEnvironmentId
+from packages.contracts.p1.project_descriptor import ServiceKey
 
 
 class WorkspacePrepareEnvironment(Contract):
@@ -22,8 +23,8 @@ class WorkspaceControlEnvironment(WorkspacePrepareEnvironment):
     environment_id: DevelopmentEnvironmentId
     action: Literal["suspend", "resume", "dispose"]
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
 
 
 class WorkspaceEnvironmentStatus(Contract):
@@ -36,7 +37,7 @@ class WorkspaceEnvironmentLogs(WorkspaceEnvironmentStatus):
     """Read bounded, filtered logs from a declared development service."""
 
     environment_id: DevelopmentEnvironmentId
-    service: Literal["backend", "postgres"]
+    service: ServiceKey
     max_lines: int = Field(default=80, strict=True, ge=1, le=160)
 
 

@@ -4,14 +4,9 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconCheck, IconPlus, IconRefresh, IconSliders, IconTrash } from "./components/Icons";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ActionButton, Callout, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
-import { reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
+import { apiProtocolLabel, reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
 import type { CustomModelSpec, ModelConfigCatalogView, ModelConfigView } from "./types";
 import type { Hub } from "./useHub";
-
-const PROTOCOL_LABELS = {
-  openai_responses: "Responses API",
-  openai_chat_completions: "Chat Completions 兼容",
-} as const;
 
 const EFFECTIVE_REASONS = {
   project_explicit_default: "项目级默认（优先于全局）",
@@ -76,7 +71,7 @@ function ConfigCard({
 
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
             <span className="ch-muted">
-              {PROTOCOL_LABELS[config.api_protocol]} · r{config.revision}
+              {apiProtocolLabel(config.api_protocol)} · r{config.revision}
               {config.request_options.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(config.request_options.reasoning_effort)}` : ""}
               {config.request_options.service_tier ? ` · 档位 ${serviceTierLabel(config.request_options.service_tier)}` : ""}
             </span>
@@ -229,7 +224,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
     : !project
       ? "请先选择一个项目"
       : !catalog?.can_manage_project
-        ? "缺少当前项目的「管理项目设置与角色」(project.manage) 权限"
+        ? "当前账号没有当前项目的「管理项目设置与角色」权限"
         : undefined;
 
   return (
@@ -241,8 +236,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
             <span>自定义模型、接口与价格配置</span>
           </h1>
           <p className="ch-muted" style={{ margin: "4px 0 0" }}>
-            支持自定义 Base URL、加密 API Key、OpenAI Responses / Chat Completions 兼容协议、推理强度、服务档位、多模型及 USD/CNY 分档位单价；
-            生效优先级始终为：<strong>项目级配置 &gt; 全局配置</strong>。
+            项目级配置优先于全局配置生效。
           </p>
         </div>
         <div className="ch-btn-group">
@@ -311,14 +305,14 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
       {project && (
         <section className="ch-section">
           <div className="ch-section-head">
-            <h2 className="ch-section-title">项目级配置 · {project.name}（优先级高于全局）</h2>
+            <h2 className="ch-section-title">项目级配置 · {project.name}</h2>
             <span className="ch-muted">{catalog?.project_configs.length ?? 0} 项</span>
           </div>
           {!catalog || catalog.project_configs.length === 0 ? (
             <EmptyState
               icon={<IconSliders size={18} />}
               title="当前项目尚未设置专属模型配置"
-              description="未设置项目级配置时自动继承下方全局配置；创建项目配置后将自动优先于全局生效。"
+              description="未设置时默认使用下方全局配置。"
             />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -340,14 +334,14 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
 
       <section className="ch-section">
         <div className="ch-section-head">
-          <h2 className="ch-section-title">全局配置（所有项目可继承或选用）</h2>
+          <h2 className="ch-section-title">全局配置</h2>
           <span className="ch-muted">{catalog?.global_configs.length ?? 0} 项</span>
         </div>
         {!catalog || catalog.global_configs.length === 0 ? (
           <EmptyState
             icon={<IconSliders size={18} />}
             title="尚无自定义全局配置"
-            description="点击「新建全局配置」录入自定义 URL、API Key、模型列表及单价，即时对 API 与 Worker 生效，无需重启。"
+            description="点击「新建全局配置」添加模型接口、密钥与单价。"
           />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -377,7 +371,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
               即将删除{deleteTarget?.scopeKind === "project" ? "项目级" : "全局"}模型配置 <strong>{deleteTarget?.config.display_name}</strong>（<span className="ch-code-inline">{deleteTarget?.config.config_id}</span>）。
             </p>
             <p className="ch-muted" style={{ margin: 0 }}>
-              删除后会从列表中移除、吊销该配置保存的加密 API Key 并清除对应的默认绑定；历史已完成的 Run 审计记录不受影响。若当前有排队或运行中的 Run 正在使用此配置，服务端会拒绝删除。
+              删除后将移除该配置及其 API Key，并清除默认绑定。
             </p>
           </div>
         )}

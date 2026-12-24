@@ -2,7 +2,7 @@
 
 import hashlib
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from uuid import uuid4
 
 import rfc8785
@@ -14,6 +14,7 @@ from modules.workspaces.safe_paths import (
 )
 from packages.contracts.p1.workspace_git import (
     WorkspaceBinding, WorkspaceFiles, WorkspaceManifest, content_digest, manifest_bytes,
+    safe_symlink_target, workspace_path,
 )
 
 
@@ -37,7 +38,7 @@ def _read_receipt(root: int, storage_id: str) -> WorkspaceFiles:
             receipt = WorkspaceFiles.model_validate_json(read_regular(stored, "receipt.json", 65536))
         except ValueError:
             raise WorkspaceFileError("workspace_receipt_invalid") from None
-        manifest = read_regular(stored, "manifest.json", 8 * 1024 * 1024)
+        manifest = read_regular(stored, "manifest.json", 32 * 1024 * 1024)
         if receipt.storage_id != storage_id or content_digest(manifest) != receipt.manifest_digest:
             raise WorkspaceFileError("workspace_receipt_mismatch")
         try:
@@ -52,6 +53,32 @@ def _read_receipt(root: int, storage_id: str) -> WorkspaceFiles:
         return receipt
 
 
+def materialize_safe_symlinks(files_fd: int, symlinks: Mapping[str, str]) -> tuple[str, ...]:
+    """按需在工作区目录内重建安全的相对路径软链，再次校验路径防止逃逸出工作区根。"""
+    created: list[str] = []
+    for raw_path, raw_target in sorted(symlinks.items()):
+        try:
+            path = workspace_path(raw_path)
+            target = safe_symlink_target(path, raw_target, root_prefix="")
+        except ValueError:
+            raise WorkspaceFileError("workspace_symlink_unsafe") from None
+        parts = path.split("/")
+        leaf = parts[-1]
+        if len(parts) > 1:
+            with directory_at(files_fd, "/".join(parts[:-1]), create=True) as parent:
+                if exists_at(parent, leaf):
+                    raise WorkspaceFileError("workspace_path_conflict")
+                os.symlink(target, leaf, dir_fd=parent)
+                os.fsync(parent)
+        else:
+            if exists_at(files_fd, leaf):
+                raise WorkspaceFileError("workspace_path_conflict")
+            os.symlink(target, leaf, dir_fd=files_fd)
+            os.fsync(files_fd)
+        created.append(path)
+    return tuple(created)
+
+
 class WorkfileStore:
     """Resolve original operations through the trusted application, never booleans.
 
@@ -61,12 +88,14 @@ class WorkfileStore:
     """
 
     def __init__(self, storage_root, git: GitObjectStore,
-                 resolve_operation: Callable[[str], WorkspaceBinding]):
+                 resolve_operation: Callable[[str], WorkspaceBinding],
+                 *, materialize_symlinks: bool = False):
         if not callable(resolve_operation):
             raise WorkspaceFileError("operation_resolver_required")
         self._root = PrivateRoot(storage_root)
         self._git = git
         self._resolve_operation = resolve_operation
+        self._materialize_symlinks = materialize_symlinks
 
     def _check_operation(self, binding: WorkspaceBinding, operation_id: str) -> None:
         if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 160:
@@ -78,9 +107,12 @@ class WorkfileStore:
         if type(current) is not WorkspaceBinding or current != binding:
             raise WorkspaceFileError("workspace_operation_binding_mismatch")
 
-    def materialize(self, binding: WorkspaceBinding, operation_id: str) -> WorkspaceFiles:
+    def materialize(
+        self, binding: WorkspaceBinding, operation_id: str, *, materialize_symlinks: bool | None = None,
+    ) -> WorkspaceFiles:
         binding = _validated_binding(binding)
         storage_id = _storage_id(binding)
+        with_symlinks = self._materialize_symlinks if materialize_symlinks is None else materialize_symlinks
         with self._root.exclusive() as root:
             self._check_operation(binding, operation_id)
             if exists_at(root, storage_id):
@@ -90,9 +122,14 @@ class WorkfileStore:
                 return receipt
             source = self._git.resolve_source(binding.project_id, binding.source_id, binding.source_revision)
             with self._git.open_commit(source, binding.base_commit) as (tree, read_file):
-                return self._publish(root, binding, operation_id, storage_id, tree, read_file)
+                return self._publish(
+                    root, binding, operation_id, storage_id, tree, read_file,
+                    materialize_symlinks=with_symlinks,
+                )
 
-    def _publish(self, root, binding, operation_id, storage_id, tree, read_file):
+    def _publish(
+        self, root, binding, operation_id, storage_id, tree, read_file, *, materialize_symlinks: bool = False,
+    ):
         self._check_operation(binding, operation_id)
         staged, published = "stage-" + uuid4().hex, False
         os.mkdir(staged, 0o700, dir_fd=root)
@@ -102,6 +139,8 @@ class WorkfileStore:
                 with directory_at(staging, "files") as files:
                     for entry in tree.files:
                         write_new_file(files, entry.path, read_file(entry), executable=entry.mode == "100755")
+                    if materialize_symlinks and tree.symlinks:
+                        materialize_safe_symlinks(files, tree.symlinks)
                     os.fsync(files)
                 receipt = WorkspaceFiles(
                     binding=binding, operation_id=operation_id, storage_id=storage_id,

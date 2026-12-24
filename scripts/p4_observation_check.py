@@ -14,6 +14,7 @@ from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEA
 from scripts.p1.database_fixture import database_fixture
 
 backend = import_module("services.remote-agent.backend")
+channel = import_module("services.remote-agent.channel")
 migration = import_module("services.remote-agent.migration")
 
 
@@ -22,11 +23,12 @@ def check_migration():
     request = dict(operation_id="original", installation_id="installation", database_instance_id="fixture",
         input_digest="sha256:" + "a" * 64, target_database_revision=REFERENCE_HEAD, expected_revision=None,
         migration_chain=[revision.model_dump() for revision in REFERENCE_CHAIN], reference_schema=True,
+        application_identity="reference_app",
         application_password=secrets.token_urlsafe(32), query_only=False)
     with database_fixture(port=55643, initialize=False) as fixture:
         url = URL.create("postgresql+psycopg", username="cloudhelm_fixture_admin", host="127.0.0.1",
             database="cloudhelm", port=fixture.port,
-            password=backend.read_private(fixture.runtime_dir / "bootstrap_password").decode("utf-8"))
+            password=channel.read_private(fixture.runtime_dir / "bootstrap_password").decode("utf-8"))
         with patch.object(migration, "_record_success", side_effect=ValueError):
             assert migration.execute(url, request, directory=directory)["status"] == "failed_known"
         # 丢弃成功响应。查询不给迁移脚本目录，必须从原操作记录和数据库恢复结果。
@@ -45,7 +47,7 @@ def check_migration():
 
 
 def check_services(directory):
-    spec = Obj(ports=(), restart="always", environment={})
+    spec = Obj(ports=(), restart="always", environment={}, configs=None)
     services = {name: spec for name in ("postgres", "backend", "frontend")}
     binding = Obj(namespace="test", installation_id="fixture")
     digest = "sha256:" + "a" * 64
@@ -55,10 +57,12 @@ def check_services(directory):
         images = {role: "sha256:" + ("0" if role == "postgres" else version) * 64 for role in services}
         artifacts = [Obj(role=role, manifest_digest=image, config_digest=image) for role, image in images.items()]
         inputs = {"service_update": {"expected_loaded_image_ids": images, "downtime_services": ["backend", "frontend"]},
-            "health_verify": {"database_revision": "0003"}}
+            "database_migrate": {"database_identity": "reference_owner", "database_name": "reference_notes"},
+            "health_verify": {"database_revision": "0003", "database_service": "postgres"}}
         plan = Obj(binding=binding, expected_state=baseline, release_id="release-" + version,
-            step_inputs=inputs, normalized_spec=Obj(services=services), docker_identity_kind="oci_config",
-            configuration=Obj(configuration=Obj(config_revision_id="config-" + version)))
+            step_inputs=inputs, normalized_spec=Obj(services=services, configs=None, secret_file_mounts={}, config_file_mounts={}),
+            docker_identity_kind="oci_config",
+            configuration=Obj(configuration=Obj(config_revision_id="config-" + version), secret_digests={}))
         return Obj(operation_id="operation-" + version, plan_digest=digest, plan=plan, manifest=Obj(artifacts=artifacts))
 
     def container(source, role):
@@ -75,7 +79,7 @@ def check_services(directory):
     ledger = Mock(directory=directory)
     ledger.step.return_value = {"digest": digest, "grant_id": "grant"}
     ledger.db.execute.return_value.fetchone.return_value = {"digest": digest, "payload": "previous"}
-    agent = backend.Backend(ledger, docker, Obj(mount=directory), None, secret_files={})
+    agent = backend.Backend(ledger, docker, Obj(mount=directory), None)
     baseline = agent.observe(old).model_copy(update={"database_revision": "0002"})
     new = deployment("2", baseline)
     live["test-backend"] = container(new, "backend")

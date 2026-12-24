@@ -434,6 +434,58 @@ def _completed_stage(
     return "done", None
 
 
+def _final_check_failure_attention(reason_code: str | None) -> TaskAttention:
+    code = reason_code or "verification_failed"
+    if code == "project_descriptor_required":
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary="仓库根目录缺少 cloudhelm.project.json，无法解析镜像构建与验收配置（project_descriptor_required）。",
+            next_action="在仓库根目录补充 cloudhelm.project.json、compose.yaml 和对应 Dockerfile（也可先在代码源运行 AI 部署分析生成），提交新候选后再重新验收。",
+        )
+    if code == "workspace_project_descriptor_invalid":
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary="cloudhelm.project.json 格式或字段校验未通过，无法继续构建（workspace_project_descriptor_invalid）。",
+            next_action="核对 cloudhelm.project.json 的 schema_revision、services、compose_path 等字段，修正后重新提交候选。",
+        )
+    if code == "build_dockerfile_missing":
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary="compose.yaml 声明的 Dockerfile 不存在，无法构建镜像（build_dockerfile_missing）。",
+            next_action="补齐缺失的 Dockerfile 或修正 compose.yaml 中的 build.context / dockerfile 路径后重新提交候选。",
+        )
+    if code in {"build_context_path_invalid", "build_dockerfile_path_invalid"}:
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary=f"compose.yaml 中的构建上下文或 Dockerfile 路径不合法（{code}）。",
+            next_action="请使用仓库内相对路径配置 build.context 和 dockerfile 后重新提交候选。",
+        )
+    if code == "final_build_failed":
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary="合并前镜像构建失败（final_build_failed），无法完成正式验收。",
+            next_action="打开对应构建操作查看失败日志，修复代码、依赖或 Dockerfile 后重新提交候选。",
+        )
+    if code.startswith("compose_") or code in {"service_count_out_of_bounds", "undeclared_controlled_variable"}:
+        return TaskAttention(
+            kind="blocked",
+            code=code,
+            summary=f"Compose 编排配置校验未通过（{code}），无法构建镜像。",
+            next_action="请核对 compose.yaml 的服务、端口、变量和 x-cloudhelm 声明，修正后重新提交候选。",
+        )
+    return TaskAttention(
+        kind="blocked",
+        code=code,
+        summary=f"正式验收未通过（{code}），等待返工修复或人工排查。",
+        next_action="查看下方报错代码或「验收与测试 / 合入与资源」明细，等待自动返工或手动接管修复。",
+    )
+
+
 def _merge_stage(
     entry: MergeQueueEntry,
     final_check: ProductCheck | None,
@@ -536,11 +588,7 @@ def _merge_stage(
             if final_check.state == "failed":
                 if pending_check_autopilot:
                     return "verifying", None
-                return "needs_attention", TaskAttention(
-                    kind="blocked", code=final_check.reason_code or "verification_failed",
-                    summary="正式验收未通过，等待返工修复或人工排查。",
-                    next_action="查看未通过的验收项，等待自动返工或手动接管修复。",
-                )
+                return "needs_attention", _final_check_failure_attention(final_check.reason_code)
         return "verifying", None
     return "merging", None
 

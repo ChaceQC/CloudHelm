@@ -19,15 +19,8 @@ const SOURCE_LABELS: Record<ReworkIssueView["source_kind"], string> = {
   human_test: "人工测试",
 };
 
-type VerificationPhaseName = "baseline" | "seed" | "verify-persisted" | "not-ready" | "site" | "node-pair";
-const VERIFICATION_PHASES: { value: VerificationPhaseName; label: string }[] = [
-  { value: "node-pair", label: "node-pair（Node 双服务检查）" },
-  { value: "site", label: "site（静态站点页面检查）" },
-  { value: "baseline", label: "baseline（基线空库）" },
-  { value: "seed", label: "seed（写入种子）" },
-  { value: "verify-persisted", label: "verify-persisted（重启后持久化核验）" },
-  { value: "not-ready", label: "not-ready（失联/未就绪探针）" },
-];
+const PHASE_PRESETS = ["commands", "http_checks", "e2e", "build", "migrate"];
+const PHASE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const LOOPBACK_URL_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]+)\/?$/i;
 const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
@@ -81,7 +74,7 @@ export function AgentSpecialistAndRework({
   const [verificationReportId, setVerificationReportId] = useState("");
   const [roundId, setRoundId] = useState("verify-round-1");
   const [includeSetup, setIncludeSetup] = useState(true);
-  const [setupPhase, setSetupPhase] = useState<VerificationPhaseName>("baseline");
+  const [setupPhase, setSetupPhase] = useState("commands");
   const [setupBaseUrl, setSetupBaseUrl] = useState("http://127.0.0.1:58080");
   const [setupEvidenceId, setSetupEvidenceId] = useState("");
   const [setupEvidenceRevision, setSetupEvidenceRevision] = useState("1");
@@ -106,6 +99,7 @@ export function AgentSpecialistAndRework({
   const [receiveError, setReceiveError] = useState("");
   const [resolvingIssueId, setResolvingIssueId] = useState<string | null>(null);
   const [resolveReportId, setResolveReportId] = useState("");
+  const [resolveBuildOpId, setResolveBuildOpId] = useState("");
   const [resolveReviewRunId, setResolveReviewRunId] = useState("");
   const [resolveHumanSessionId, setResolveHumanSessionId] = useState("");
   const [resolveError, setResolveError] = useState("");
@@ -210,6 +204,7 @@ export function AgentSpecialistAndRework({
     }
   }, [selectedModel?.model_id, selectedModel?.max_output_tokens, isContinuing]);
 
+  const setupPhaseInvalid = role === "verifier" && includeSetup && !PHASE_PATTERN.test(setupPhase.trim());
   const setupBaseUrlInvalid = role === "verifier" && includeSetup && !isValidVerificationBaseUrl(setupBaseUrl);
   const setupEvidenceMissing = role === "verifier" && includeSetup && (!setupEvidenceId.trim() || !setupEvidenceRevision.trim());
   const setupDigestInvalid = Boolean(
@@ -229,21 +224,22 @@ export function AgentSpecialistAndRework({
     && taskProgressOpen
     && (isContinuing || (Boolean(selectedConfig && selectedModel) && !serviceTierInvalid && !currencyMismatch && !maxTokensExceeded))
     && Boolean(workItemId && candidateId.trim())
-    && (role === "reviewer" || (Boolean(roundId.trim()) && !setupBaseUrlInvalid && !setupEvidenceMissing && !setupDigestInvalid));
+    && (role === "reviewer" || (Boolean(roundId.trim()) && !setupPhaseInvalid && !setupBaseUrlInvalid && !setupEvidenceMissing && !setupDigestInvalid));
 
   const launchDisabledReason = hub.whyCannot("task.command")
-    ?? (!canRead ? "缺少 resource.read 或 operation.query 权限" : undefined)
+    ?? (!canRead ? "当前账号没有读取项目资源或查询操作的权限" : undefined)
     ?? (role === "verifier" ? hub.whyCannot("fact.archive") : undefined)
     ?? (!taskProgressOpen ? "当前 Task 不处于可推进状态（需进行中、输入有效且未关闭）" : undefined)
     ?? (!isContinuing && (!selectedConfig || !selectedModel) ? "尚无已启用的项目级或全局模型配置" : undefined)
     ?? (currencyMismatch ? `所选模型计价币种 (${selectedModel?.pricing.currency}) 与 Task 预算币种 (${currency}) 不一致` : undefined)
     ?? (maxTokensExceeded ? `输出 Token 上限须在 1～${maxOutputLimit.toLocaleString()} 之间` : undefined)
     ?? (!isContinuing && serviceTierInvalid ? "自定义服务档位标识格式无效" : undefined)
-    ?? (!candidateId.trim() ? "请先填写候选版本 ID (candidate_id)" : undefined)
-    ?? (role === "verifier" && !roundId.trim() ? "请填写验证轮次 round_id" : undefined)
-    ?? (setupBaseUrlInvalid ? "验证服务 base_url 须为本机回环地址，如 http://127.0.0.1:58080" : undefined)
-    ?? (setupEvidenceMissing ? "请填写 setup_evidence_ref 的证据对象 ID 与修订号" : undefined)
-    ?? (setupDigestInvalid ? "setup_evidence_ref.digest 须为 sha256:<64位小写十六进制>" : undefined);
+    ?? (!candidateId.trim() ? "请先填写候选版本 ID" : undefined)
+    ?? (role === "verifier" && !roundId.trim() ? "请填写验证轮次" : undefined)
+    ?? (setupPhaseInvalid ? "阶段标识须以小写字母或数字开头，仅含小写字母、数字和 . _ -，长度 1～64" : undefined)
+    ?? (setupBaseUrlInvalid ? "目标服务本地地址须为本机回环地址，如 http://127.0.0.1:58080" : undefined)
+    ?? (setupEvidenceMissing ? "请填写准备证据 ID 与证据修订号" : undefined)
+    ?? (setupDigestInvalid ? "证据摘要须为 sha256:<64位小写十六进制>" : undefined);
 
   const submitSpecialist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,7 +270,7 @@ export function AgentSpecialistAndRework({
         const trimmedDigest = setupEvidenceDigest.trim();
         const trimmedAuthority = setupEvidenceAuthority.trim();
         body.setup = {
-          phase: setupPhase,
+          phase: setupPhase.trim(),
           base_url: setupBaseUrl.trim(),
           setup_evidence_ref: {
             kind: "evidence",
@@ -321,12 +317,15 @@ export function AgentSpecialistAndRework({
   };
 
   const submitResolveRework = async (issueId: string) => {
-    if (!resolveReportId.trim()) return;
+    const trimmedReport = resolveReportId.trim();
+    const trimmedBuild = resolveBuildOpId.trim();
+    if (!trimmedReport && !trimmedBuild) return;
     setResolveError("");
     const body: Record<string, unknown> = {
       ...version,
       issue_id: issueId,
-      verification_report_id: resolveReportId.trim(),
+      ...(trimmedReport ? { verification_report_id: trimmedReport } : {}),
+      ...(trimmedBuild ? { build_operation_id: trimmedBuild } : {}),
     };
     if (resolveReviewRunId.trim()) body.review_run_id = resolveReviewRunId.trim();
     if (resolveHumanSessionId.trim()) body.human_test_session_id = resolveHumanSessionId.trim();
@@ -334,6 +333,7 @@ export function AgentSpecialistAndRework({
     if (outcome.ok) {
       setResolvingIssueId(null);
       setResolveReportId("");
+      setResolveBuildOpId("");
       setResolveReviewRunId("");
       setResolveHumanSessionId("");
       loadRework();
@@ -352,9 +352,6 @@ export function AgentSpecialistAndRework({
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <strong style={{ fontSize: 13 }}>专家 Agent 独立执行（只读审查 / 独立验证）</strong>
-            <span className="ch-muted">
-              只读审查仅生成结构化问题清单，合并仍需单独审批；验证 Agent 在独立轮次内执行正式验收并登记报告。
-            </span>
           </div>
           <div className="ch-btn-group">
             <button
@@ -396,7 +393,7 @@ export function AgentSpecialistAndRework({
             </select>
             {isContinuing && (
               <span className="ch-field-hint">
-                继续执行会沿用原 Session 的模型与预算配置，需填写原绑定的 candidate_id{role === "verifier" ? " 与 round_id（可切换下一阶段的 setup）" : "（及原关联验证报告 ID）"}。
+                继续执行会沿用原会话的模型与预算，需填写原候选版本 ID{role === "verifier" ? " 与验证轮次 ID（可切换下一阶段的准备信息）" : "（及原关联验证报告 ID）"}。
               </span>
             )}
           </label>
@@ -420,7 +417,7 @@ export function AgentSpecialistAndRework({
             </select>
           </label>
           <label className="ch-field">
-            <span className="ch-field-label">候选版本 ID (`candidate_id`)</span>
+            <span className="ch-field-label">候选版本 ID</span>
             <input
               className="ch-input ch-input-mono"
               value={candidateId}
@@ -444,7 +441,7 @@ export function AgentSpecialistAndRework({
             </label>
           ) : (
             <label className="ch-field">
-              <span className="ch-field-label">验证轮次 (`round_id`)</span>
+              <span className="ch-field-label">验证轮次</span>
               <input
                 className="ch-input ch-input-mono"
                 value={roundId}
@@ -492,25 +489,36 @@ export function AgentSpecialistAndRework({
                 checked={includeSetup}
                 onChange={e => setIncludeSetup(e.target.checked)}
               />
-              <span>附加验证阶段准备信息（`setup`，执行 `verification.run_phase` 必需；仅汇总报告时可取消勾选）</span>
+              <span>附加验证阶段准备信息（运行验证阶段时必需；仅汇总报告时可取消勾选）</span>
             </label>
             {includeSetup && (
               <>
                 <div className="ch-form-row">
                   <label className="ch-field">
-                    <span className="ch-field-label">准备阶段 (`setup.phase`)</span>
-                    <select
-                      className="ch-select"
+                    <span className="ch-field-label">验证阶段标识</span>
+                    <input
+                      className="ch-input ch-input-mono"
                       value={setupPhase}
-                      onChange={e => setSetupPhase(e.target.value as VerificationPhaseName)}
-                    >
-                      {VERIFICATION_PHASES.map(p => (
-                        <option key={p.value} value={p.value}>{p.label}</option>
+                      onChange={e => setSetupPhase(e.target.value)}
+                      maxLength={64}
+                      placeholder="例如 commands、http_checks、e2e"
+                      required
+                    />
+                    <div className="ch-preset-row">
+                      {PHASE_PRESETS.map(preset => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`ch-preset-btn ch-mono ${setupPhase.trim() === preset ? "active" : ""}`}
+                          onClick={() => setSetupPhase(preset)}
+                        >
+                          {preset}
+                        </button>
                       ))}
-                    </select>
+                    </div>
                   </label>
                   <label className="ch-field">
-                    <span className="ch-field-label">目标服务本地地址 (`setup.base_url`)</span>
+                    <span className="ch-field-label">目标服务本地地址</span>
                     <input
                       className="ch-input ch-input-mono"
                       value={setupBaseUrl}
@@ -522,7 +530,7 @@ export function AgentSpecialistAndRework({
                 </div>
                 <div className="ch-form-row-3">
                   <label className="ch-field">
-                    <span className="ch-field-label">准备证据 ID (`setup_evidence_ref.object_id`)</span>
+                    <span className="ch-field-label">准备证据 ID</span>
                     <input
                       className="ch-input ch-input-mono"
                       value={setupEvidenceId}
@@ -532,7 +540,7 @@ export function AgentSpecialistAndRework({
                     />
                   </label>
                   <label className="ch-field">
-                    <span className="ch-field-label">证据修订 (`revision`)</span>
+                    <span className="ch-field-label">证据修订</span>
                     <input
                       className="ch-input ch-input-mono"
                       value={setupEvidenceRevision}
@@ -542,7 +550,7 @@ export function AgentSpecialistAndRework({
                     />
                   </label>
                   <label className="ch-field">
-                    <span className="ch-field-label">证据来源 (`authority`，可选)</span>
+                    <span className="ch-field-label">证据来源（可选）</span>
                     <input
                       className="ch-input ch-input-mono"
                       value={setupEvidenceAuthority}
@@ -552,7 +560,7 @@ export function AgentSpecialistAndRework({
                   </label>
                 </div>
                 <label className="ch-field">
-                  <span className="ch-field-label">证据摘要 (`digest`，可选 `sha256:...`)</span>
+                  <span className="ch-field-label">证据摘要（可选，格式为 sha256:...）</span>
                   <input
                     className="ch-input ch-input-mono"
                     value={setupEvidenceDigest}
@@ -730,23 +738,33 @@ export function AgentSpecialistAndRework({
                   </div>
                   {isResolving && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 6, borderTop: "1px solid var(--border-subtle)" }}>
-                      <Callout tone="info">关闭返工须绑定新的已通过验证报告（若来源为审查或人测，按需补充复审 Run 或人测 Session）。</Callout>
-                      <div className="ch-form-row-3">
+                      <Callout tone="info">
+                        关闭返工需提供新的验证报告 ID 或构建操作 ID（二选一，无自动验收时填写构建操作 ID）；若来源为审查或人测，可按需补充复审 Run 或人测 Session。
+                      </Callout>
+                      <div className="ch-form-row">
                         <input
                           className="ch-input ch-input-mono"
-                          placeholder="新验证报告 ID (必填)"
+                          placeholder="新验证报告 ID（与构建操作 ID 二选一）"
                           value={resolveReportId}
                           onChange={e => setResolveReportId(e.target.value)}
                         />
                         <input
                           className="ch-input ch-input-mono"
-                          placeholder="复审 Run ID (可选)"
+                          placeholder="构建操作 ID（无自动验收时填写）"
+                          value={resolveBuildOpId}
+                          onChange={e => setResolveBuildOpId(e.target.value)}
+                        />
+                      </div>
+                      <div className="ch-form-row">
+                        <input
+                          className="ch-input ch-input-mono"
+                          placeholder="复审 Run ID（可选）"
                           value={resolveReviewRunId}
                           onChange={e => setResolveReviewRunId(e.target.value)}
                         />
                         <input
                           className="ch-input ch-input-mono"
-                          placeholder="人测 Session ID (可选)"
+                          placeholder="人测 Session ID（可选）"
                           value={resolveHumanSessionId}
                           onChange={e => setResolveHumanSessionId(e.target.value)}
                         />
@@ -756,7 +774,7 @@ export function AgentSpecialistAndRework({
                         <ActionButton
                           size="sm"
                           variant="primary"
-                          disabled={!resolveReportId.trim()}
+                          disabled={!resolveReportId.trim() && !resolveBuildOpId.trim()}
                           onClick={() => void submitResolveRework(issue.issue_id)}
                         >
                           <span>确认关闭返工</span>

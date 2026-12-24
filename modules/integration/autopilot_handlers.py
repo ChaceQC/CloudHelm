@@ -25,8 +25,8 @@ from modules.integration.autopilot_completion import (
     handle_after_human_test, handle_after_merge_applied, trigger_auto_merge_after_final_check,
 )
 from modules.integration.autopilot_rework import (
-    composition_conflict_targets, final_check_failure_targets, merge_app, merge_conflict_targets,
-    short_hash, trigger_auto_rework,
+    composition_conflict_targets, ensure_delivery_config_target, final_check_failure_targets,
+    merge_app, merge_conflict_targets, short_hash, trigger_auto_rework,
 )
 from modules.integration.composition import latest_composition
 from modules.integration.merge_records import entry_for_attempt, queue_head, read_attempt, read_entry
@@ -51,6 +51,55 @@ from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 _UNKNOWN_SUFFIXES = ("_unknown", "_unconfirmed", "_reconciliation_required", "_requires_reconciliation")
 _REWORKABLE_COMPOSITION_CODES = frozenset({"candidate_file_conflict", "candidate_path_not_allowed"})
+_REWORKABLE_PREBUILD_CODES = frozenset({
+    "project_descriptor_required",
+    "workspace_project_descriptor_invalid",
+    "build_dockerfile_missing",
+    "build_context_path_invalid",
+    "build_dockerfile_path_invalid",
+    "build_candidate_compose_missing",
+    "build_candidate_compose_invalid",
+    "build_candidate_compose_sensitive_value",
+    "build_config_schema_missing",
+    "build_migration_service_missing",
+    "build_migration_database_service_missing",
+    "build_backup_service_missing",
+    "build_migration_chain_unsupported",
+    "project_preview_service_missing",
+    "image_source_missing",
+    "service_count_out_of_bounds",
+    "undeclared_controlled_variable",
+})
+
+
+def _is_reworkable_prebuild_failure(reason: str) -> bool:
+    if not reason or reason.endswith(_UNKNOWN_SUFFIXES):
+        return False
+    return reason in _REWORKABLE_PREBUILD_CODES or reason.startswith("compose_")
+
+
+def _prebuild_rework_details(reason: str, check, added_globs: tuple[str, ...]) -> tuple[str, list[str]]:
+    title_map = {
+        "project_descriptor_required": "正式验收前缺少项目描述文件 cloudhelm.project.json",
+        "workspace_project_descriptor_invalid": "项目描述文件 cloudhelm.project.json 校验未通过",
+        "build_dockerfile_missing": "compose.yaml 声明的 Dockerfile 缺失",
+        "build_candidate_compose_missing": "缺少 compose.yaml 编排文件",
+        "build_candidate_compose_invalid": "compose.yaml 编排文件校验未通过",
+    }
+    title = title_map.get(reason, f"正式验收前构建配置校验未通过（{reason}）")
+    details = [
+        f"失败原因码：{reason}（合并尝试 {check.request.attempt_id}）",
+    ]
+    if added_globs:
+        details.append(
+            f"平台已自动为当前工作项追加以下可写文件路径：{', '.join(added_globs)}。"
+        )
+    details.extend([
+        "CloudHelm 合并前构建要求仓库根目录具备有效的 cloudhelm.project.json（schema_revision 为 p2-project-descriptor-r2）、compose.yaml 和对应 Dockerfile。",
+        "请先调用 compose.validate（allow_build=true）获取完整 schema_hint 并校验配置；如果是多 Agent 分工任务，可先用 peer.diff 查看其他工作项产出文件，确保 Dockerfile 在集成合并后的完整源码目录中能直接构建成功（纯静态前端可用 nginx 等轻量镜像托管），不要改动其他工作项拥有的文件。",
+        "确认 compose.validate 返回 valid=true 后，重新冻结并提交候选版本。",
+    ])
+    return title, details
 
 
 def _has_active_merge_candidate(connection, task_id: str, candidate_id: str) -> bool:
@@ -342,7 +391,9 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
             return AutopilotOutcome("skipped", "task_not_current")
         if _has_active_handoff(uow.connection, ctx.subject_id):
             return AutopilotOutcome("skipped", "workspace_handoff_active")
-        head = queue_head(uow.connection, task["project_id"])
+        head = queue_head(
+            uow.connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
+        )
         if (head is None or head.entry_id != entry.entry_id
                 or head.attempt_id != entry.attempt_id or head.state != "awaiting_evidence"):
             return AutopilotOutcome("skipped", "merge_entry_not_head")
@@ -467,6 +518,21 @@ def handle_after_merge_prepared(ctx: AutopilotContext) -> AutopilotOutcome:
     return AutopilotOutcome("skipped", "merge_entry_not_actionable")
 
 
+def _task_head_awaiting_evidence(connection, task_id: str) -> MergeQueueEntry | None:
+    rows = connection.scalars(select(merge_queue.c.record_json).where(
+        merge_queue.c.task_id == task_id,
+        merge_queue.c.state == "awaiting_evidence",
+    ).order_by(merge_queue.c.position.asc())).all()
+    for raw in rows:
+        entry = MergeQueueEntry.model_validate(raw)
+        head = queue_head(
+            connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
+        )
+        if head is not None and head.entry_id == entry.entry_id:
+            return entry
+    return None
+
+
 def handle_after_dev_env_disposed(ctx: AutopilotContext) -> AutopilotOutcome:
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
@@ -474,8 +540,8 @@ def handle_after_dev_env_disposed(ctx: AutopilotContext) -> AutopilotOutcome:
         )).mappings().one_or_none()
         if not _task_is_current(task, ctx):
             return AutopilotOutcome("skipped", "task_not_current")
-        head = queue_head(uow.connection, task["project_id"])
-    if head is None or head.task_id != ctx.subject_id or head.state != "awaiting_evidence":
+        head = _task_head_awaiting_evidence(uow.connection, ctx.subject_id)
+    if head is None:
         return AutopilotOutcome("skipped", "merge_entry_not_head")
     return _dispose_or_start_final_check(ctx, head)
 
@@ -501,9 +567,13 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
     if check.state == "unknown" or reason.endswith(_UNKNOWN_SUFFIXES):
         return AutopilotOutcome("skipped", reason or "verification_result_unknown")
     if check.state == "succeeded":
-        if not check.report_id or report is None:
-            return AutopilotOutcome("skipped", "verification_report_missing")
-        return trigger_auto_merge_after_final_check(ctx, entry, check.report_id)
+        if check.report_id and report is not None:
+            return trigger_auto_merge_after_final_check(ctx, entry, check.report_id)
+        if entry.acceptance_mode == "none" and check.build_operation_id:
+            return trigger_auto_merge_after_final_check(
+                ctx, entry, None, build_operation_id=check.build_operation_id,
+            )
+        return AutopilotOutcome("skipped", "verification_report_missing")
     if check.state != "failed":
         return AutopilotOutcome("skipped", "final_check_not_finished")
 
@@ -541,6 +611,18 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
             reason_title="正式验收前镜像构建失败",
             details=details,
             target_work_item_ids=targets,
+            merge_entry=entry,
+        )
+
+    if _is_reworkable_prebuild_failure(reason):
+        delivery_targets, added_globs = ensure_delivery_config_target(ctx, entry, reason_code=reason)
+        title, details = _prebuild_rework_details(reason, check, added_globs)
+        return trigger_auto_rework(
+            ctx,
+            trigger_id=check.command_id,
+            reason_title=title,
+            details=details,
+            target_work_item_ids=delivery_targets or targets,
             merge_entry=entry,
         )
     return AutopilotOutcome("skipped", reason or "verification_failed")
@@ -583,8 +665,8 @@ def enqueue_after_dev_env_disposed_in_uow(uow: UnitOfWork, client, operation_id:
             or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None
             or task["input_status"] != "valid"):
         return None
-    head = queue_head(uow.connection, task["project_id"])
-    if head is None or head.task_id != task["task_id"] or head.state != "awaiting_evidence":
+    head = _task_head_awaiting_evidence(uow.connection, task["task_id"])
+    if head is None:
         return None
     return enqueue_autopilot(
         uow, client, "task.after_dev_env_disposed",

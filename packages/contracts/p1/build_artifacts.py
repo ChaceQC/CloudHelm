@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest
 from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p1.build_requests import BuildPlatform
 
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
@@ -48,7 +49,7 @@ class ArtifactContent(Contract):
     storage_id: ArtifactStorageId
     archive_digest: Digest
     archive_bytes: int = Field(strict=True, ge=1024, le=MAX_ARCHIVE_BYTES)
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
     manifest: OciDescriptor
     config: OciDescriptor
     image_id: Digest

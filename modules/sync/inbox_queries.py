@@ -14,6 +14,7 @@ from modules.collaboration.tables import task_declarations, tasks, work_items
 from modules.delivery.deployment_prepare import (
     analyze_config_compatibility, latest_binding_config, latest_plan_readiness,
 )
+from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_plans, environment_bindings, releases,
@@ -85,7 +86,7 @@ def _change_paths(connection, project_id: str, task_id: str, assignments: dict) 
     paths = [path for _, path in recorded]
     for item_id, assignment in assignments.items():
         if item_id not in edited_items:
-            paths.extend(assignment.get("writable_paths", ()))
+            paths.extend(assignment.get("writable_globs", ()))
     return tuple(path for path in dict.fromkeys(paths) if path and path != "." and len(path) <= 240
                  and not secret_context_path(path) and safe_context_text(path) == path)[:32]
 
@@ -353,22 +354,28 @@ def _collect_delivery_sections(
                 continue
             binding = EnvironmentBinding.model_validate(binding_row["value_json"])
             observed = latest_observation(connection, binding, current_only=True)
-            avail_refs = observed.available_secret_refs if observed is not None else ()
+            if observed is None:
+                continue
+            hub_secrets = active_binding_secrets(connection, project.project_id, binding_id)
+            hub_config_files = binding_config_files(connection, project.project_id, binding_id)
             prev_config = latest_binding_config(
                 connection, project.project_id, binding_id, binding_row["config_revision_id"],
             )
-            analysis = analyze_config_compatibility(manifest, prev_config, avail_refs)
+            analysis = analyze_config_compatibility(manifest, prev_config, hub_secrets, hub_config_files)
             missing_params = analysis.missing_parameters
-            missing_secrets = analysis.missing_secret_slots if observed is not None else ()
-            if not missing_params and not missing_secrets:
+            missing_secrets = analysis.missing_secret_slots
+            missing_configs = analysis.missing_config_files
+            if not missing_params and not missing_secrets and not missing_configs:
                 continue
             parts: list[str] = []
             if missing_params:
                 parts.append(f"{len(missing_params)} 个必填参数")
             if missing_secrets:
                 parts.append(f"{len(missing_secrets)} 个密钥槽位")
+            if missing_configs:
+                parts.append(f"{len(missing_configs)} 个环境配置文件")
             summary = _trim(
-                f"环境 {binding.environment_id} 准备新版本还缺少{'和'.join(parts)}，补充后即可自动生成部署计划。",
+                f"环境 {binding.environment_id} 准备新版本还缺少{'、'.join(parts)}，补充后即可生成部署计划。",
                 512,
             )
             config_needed.append(InboxConfigNeeded(
@@ -380,12 +387,52 @@ def _collect_delivery_sections(
                 task_title=task_title,
                 missing_parameters=missing_params,
                 missing_secret_slots=missing_secrets,
-                available_secret_refs=avail_refs,
+                missing_config_files=missing_configs,
                 summary=summary,
                 can_manage=can_manage,
             ))
 
     return pending_approvals, config_needed
+
+
+def _incident_services(
+    connection,
+    project_id: str,
+    binding_row,
+    release_id: str | None,
+    item: Incident,
+    release_cache: dict[str, ReleaseManifest],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    init_services: set[str] = set()
+    ordered_services: list[str] = []
+    if release_id is not None:
+        manifest = _read_release_cached(connection, project_id, release_id, release_cache)
+        for svc in manifest.runtime.services.values():
+            for dep_role, dep in (svc.depends_on or {}).items():
+                if dep.condition == "service_completed_successfully":
+                    init_services.add(dep_role)
+        for role in manifest.definition.output_roles:
+            if role not in init_services and role not in ordered_services:
+                ordered_services.append(role)
+
+    observation = None
+    if binding_row is not None:
+        binding = EnvironmentBinding.model_validate(binding_row["value_json"])
+        observation = latest_observation(connection, binding, current_only=True)
+        if observation is not None:
+            for role in sorted(observation.state.services):
+                if role not in init_services and role not in ordered_services:
+                    ordered_services.append(role)
+
+    affected: list[str] = [svc for svc in item.affected_services if svc not in init_services]
+    if not affected and observation is not None:
+        for role, live in sorted(observation.state.services.items()):
+            if role in init_services:
+                if live.state == "stopped":
+                    affected.append(role)
+            elif live.state != "running":
+                affected.append(role)
+    return tuple(ordered_services)[:16], tuple(dict.fromkeys(affected))[:16]
 
 
 def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) -> list[InboxIncidentAction]:
@@ -405,7 +452,13 @@ def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) ->
         .limit(64)
     ).mappings().all()
 
-    can_restart_perm = {"incident.respond", "deployment.approve"} <= actions
+    env_rows = connection.execute(select(environment_bindings).where(
+        environment_bindings.c.project_id == project_id,
+    )).mappings().all()
+    bindings_by_id = {row["binding_id"]: row for row in env_rows}
+    release_cache: dict[str, ReleaseManifest] = {}
+
+    can_restart_perm = {"incident.respond", "incident.approve"} <= actions
     can_repair_perm = {
         "incident.respond", "incident.request", "task.command", "project.manage", "fact.archive",
     } <= actions
@@ -414,7 +467,14 @@ def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) ->
     for row in rows:
         item = Incident.model_validate(row["value_json"])
         report = DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None
-        release_id = report.release_id if report else None
+        binding_row = bindings_by_id.get(item.binding_id)
+        release_id = (
+            report.release_id if (report is not None and report.release_id is not None)
+            else (binding_row["release_id"] if binding_row is not None else None)
+        )
+        services, affected_services = _incident_services(
+            connection, project_id, binding_row, release_id, item, release_cache,
+        )
         diag_summary = _trim(
             (report.inferences[0] if report and report.inferences
              else report.suggestions[0] if report and report.suggestions
@@ -480,12 +540,14 @@ def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) ->
             opened_at=item.opened_at,
             owner_id=item.owner_id,
             release_id=release_id,
+            services=services,
+            affected_services=affected_services,
             diagnosis_recommendation=report.recommendation if report else None,
             diagnosis_summary=diag_summary,
             investigation_state=inv_state,
             agent_summary=agent_summary,
             suggested_action=suggested,
-            can_quick_restart=bool(item.status == "investigating" and can_restart_perm and release_id),
+            can_quick_restart=bool(item.status == "investigating" and can_restart_perm and release_id and services),
             can_quick_repair=bool(is_open and can_repair_perm and release_id),
         ))
     return items

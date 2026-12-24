@@ -17,9 +17,9 @@ export function VerificationEnvSection({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const [envId, setEnvId] = useState("wsl-verify-env-1");
+  const [envId, setEnvId] = useState("verify-env-1");
   const [revision, setRevision] = useState("r1");
-  const [description, setDescription] = useState("WSL Ubuntu 24.04 隔离候选验收环境");
+  const [description, setDescription] = useState("隔离候选验收环境");
   const [scopeText, setScopeText] = useState("reference_http");
   const [submitting, setSubmitting] = useState(false);
   const [createError, setCreateError] = useState("");
@@ -74,7 +74,7 @@ export function VerificationEnvSection({
       <div className="ch-section-head">
         <div>
           <strong style={{ fontSize: 13 }}>项目验证环境配置（候选版本前置引用）</strong>
-          <p className="ch-muted">登记并复用验证环境配置 (`environment_ref`)，用于生成候选版本与校验正式验收结果。</p>
+          <p className="ch-muted">登记并复用验证环境配置，用于生成候选版本与校验正式验收结果。</p>
         </div>
         <button type="button" className="ch-btn ch-btn-sm" onClick={() => setOpen(v => !v)}>
           {open ? "收起" : `管理验证环境${items.length > 0 ? ` (${items.length})` : ""}`}
@@ -93,11 +93,11 @@ export function VerificationEnvSection({
             </div>
             <div className="ch-form-row-3">
               <label className="ch-field">
-                <span className="ch-field-label">环境 ID (`environment_id`)</span>
+                <span className="ch-field-label">环境 ID</span>
                 <input className="ch-input ch-input-mono" value={envId} onChange={e => setEnvId(e.target.value)} required maxLength={120} />
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">修订 (`revision`)</span>
+                <span className="ch-field-label">修订</span>
                 <input className="ch-input ch-input-mono" value={revision} onChange={e => setRevision(e.target.value)} required maxLength={64} />
               </label>
               <label className="ch-field">
@@ -106,7 +106,7 @@ export function VerificationEnvSection({
               </label>
             </div>
             <label className="ch-field">
-              <span className="ch-field-label">环境说明 (`description`)</span>
+              <span className="ch-field-label">环境说明</span>
               <input className="ch-input" value={description} onChange={e => setDescription(e.target.value)} required maxLength={400} />
             </label>
             {createError && <ErrorNotice code={createError} prefix="登记验证环境失败" />}

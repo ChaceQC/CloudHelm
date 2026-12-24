@@ -81,7 +81,7 @@ export function ServiceTierSelect({
         <option value="">{emptyLabel}</option>
         {SERVICE_TIER_OPTIONS.map(opt => (
           <option key={opt.value} value={opt.value}>
-            {opt.responsesOnly && apiProtocol === "openai_chat_completions"
+            {opt.responsesOnly && apiProtocol !== undefined && apiProtocol !== "openai_responses"
               ? `${opt.value}（极速 · 通常仅 Responses 支持）`
               : opt.label}
           </option>

@@ -24,7 +24,7 @@ class CompositionSource(Contract):
     contract_revision: Revision
     candidate_id: Identifier
     candidate_commit: GitObjectId
-    writable_paths: tuple[str, ...]
+    writable_globs: tuple[str, ...]
 
 
 class CompositionView(Contract):

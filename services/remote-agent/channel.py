@@ -10,17 +10,20 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.p1.backups import RemoteBackupResult, RemoteRestoreResult
 from packages.contracts.p1.cancel_contracts import RemoteStopQuery
 from packages.contracts.p1.emergency_contracts import EmergencyDecision
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
 from packages.contracts.p1.restart import RestartPermit
 from packages.contracts.p1.remote_delivery import (
-    RemoteBindings, RemoteObservationRequest, RemotePermit, RemotePoll, RemotePollResult, RemoteTimeSample,
+    RemoteBindings, RemoteBundleInputs, RemoteBundleInputsRequest, RemoteObservationRequest,
+    RemotePermit, RemotePoll, RemotePollResult, RemoteTimeSample,
 )
 from .ledger import RemoteError
 
 
-_JSON_LIMIT = 131072
+_JSON_LIMIT = 524_288
+_BUNDLE_JSON_LIMIT = 4 * 1024 * 1024
 _HUB_ERROR_ACTIONS = {
     code: action
     for action, codes in {
@@ -36,6 +39,9 @@ _HUB_ERROR_ACTIONS = {
             "remote_intermediate_state_drift", "remote_grant_limit", "remote_old_start_path_not_closed",
             "remote_environment_execution_conflict", "remote_artifact_not_in_plan", "remote_artifact_node_only",
             "remote_message_identity_conflict", "remote_terminal_fact_conflict", "remote_result_unbound",
+            "remote_bindings_scope_exceeded", "remote_bundle_inputs_too_large",
+            "remote_registry_access_denied", "remote_database_secret_rotation_failed",
+            "remote_database_secret_rotation_requires_plan", "remote_migration_command_failed",
             "emergency_disabled", "emergency_binding_invalid", "emergency_decision_pending",
             "emergency_maintenance_not_found", "emergency_handback_mismatch", "emergency_reconciliation_required",
             "remote_result_binding_invalid", "remote_result_unreconciled_resources",
@@ -47,12 +53,22 @@ _HUB_ERROR_ACTIONS = {
             "deployment_recovery_incompatible", "deployment_recovery_unconfirmed", "deployment_recovery_migration_unconfirmed",
             "deployment_approval_expired", "deployment_approval_credential_not_current", "deployment_policy_changed",
             "deployment_plan_expired", "deployment_plan_expired_or_changed", "deployment_plan_binding_invalid",
-            "deployment_secret_reference_unavailable", "deployment_step_unsupported", "deployment_resources_out_of_bounds",
+            "deployment_secret_reference_unavailable", "deployment_config_file_unavailable",
+            "deployment_registry_source_invalid", "deployment_registry_credential_unavailable",
+            "deployment_registry_credential_not_found", "deployment_database_restart_required",
+            "deployment_target_capacity_exceeded",
+            "delivery_secret_key_unconfigured", "delivery_secret_key_invalid", "delivery_secret_decryption_failed",
+            "remote_bundle_permit_invalid",
+            "deployment_step_unsupported", "deployment_resources_out_of_bounds",
             "remote_target_capacity_unavailable", "environment_execution_pending", "first_installation_not_empty",
             "controlled_verification_required", "verification_not_applicable", "project_integration_required",
             "project_integration_not_accepted",
             "remote_observation_stale", "target_observation_stale", "target_observation_missing", "target_state_unknown",
             "replan_required", "target_executor_reconciliation_pending", "deployment_entry_port_conflict",
+            "backup_not_found", "backup_state_conflict", "backup_digest_mismatch",
+            "restore_not_found", "restore_state_conflict",
+            "remote_backup_not_found", "remote_restore_not_found",
+            "restart_not_found", "restart_environment_busy", "restart_state_changed", "restart_plan_expired_or_changed",
         ),
         "reconnect": ("remote_channel_unavailable", "remote_artifact_store_unavailable"),
         "check_protocol": ("remote_tls_required",),
@@ -84,11 +100,11 @@ def _require_identity(response):
         raise RemoteChannelError("remote_response_invalid")
 
 
-def _response_data(response):
+def _response_data(response, *, limit: int = _JSON_LIMIT):
     _require_identity(response)
     data = bytearray()
     for chunk in response.iter_bytes():
-        if len(data) + len(chunk) > _JSON_LIMIT:
+        if len(data) + len(chunk) > limit:
             raise RemoteChannelError("remote_response_too_large")
         data.extend(chunk)
     return data
@@ -152,13 +168,13 @@ class Channel:
     def _headers(self):
         return {"Authorization": "Bearer " + self._token.get_secret_value(), "Accept-Encoding": "identity"}
 
-    def post(self, action, body, schema=None, *, expected_receipt=None):
+    def post(self, action, body, schema=None, *, expected_receipt=None, response_limit: int = _JSON_LIMIT):
         try:
             with self.client.stream("POST", "/remote/v1/" + action, headers=self._headers(),
                     json=body.model_dump(mode="json")) as response:
                 if response.status_code != 200:
                     _reject_response(response)
-                data = _response_data(response)
+                data = _response_data(response, limit=response_limit)
         except httpx.HTTPError:
             raise RemoteChannelError("remote_connection_unavailable") from None
         if schema is None:
@@ -176,16 +192,43 @@ class Channel:
     def poll(self, executor, generation):
         result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation), RemotePollResult)
         if result.restart is not None:
-            if result.status == "ready" and result.code == "restart_backend" and result.deployment is None:
+            if (
+                result.status == "ready"
+                and result.code == "restart_service"
+                and result.deployment is None
+                and result.backup is None
+                and result.restore is None
+            ):
                 return result
             raise RemoteChannelError("remote_response_invalid")
-        if result.status == "ready" and result.code in {"original_operation", "reconcile_original", "stop_requested"} and result.deployment is not None:
+        if result.backup is not None:
+            if (
+                result.status == "ready"
+                and result.code == "backup_environment"
+                and result.deployment is None
+                and result.restart is None
+                and result.restore is None
+            ):
+                return result
+            raise RemoteChannelError("remote_response_invalid")
+        if result.restore is not None:
+            if (
+                result.status == "ready"
+                and result.code == "restore_environment"
+                and result.deployment is None
+                and result.restart is None
+                and result.backup is None
+            ):
+                return result
+            raise RemoteChannelError("remote_response_invalid")
+        if result.deployment is not None:
+            if result.status == "ready" and result.code in {"original_operation", "reconcile_original", "stop_requested"}:
+                return result
+            raise RemoteChannelError("remote_response_invalid")
+        if result.status == "idle" and result.code == "no_pending_plan":
             return result
-        if result.deployment is None:
-            if result.status == "idle" and result.code == "no_pending_plan":
-                return result
-            if result.status == "waiting_authorization" and _HUB_ERROR_ACTIONS.get(result.code) == "reconcile_original":
-                return result
+        if result.status == "waiting_authorization" and _HUB_ERROR_ACTIONS.get(result.code) == "reconcile_original":
+            return result
         raise RemoteChannelError("remote_response_invalid")
 
     def bindings(self, executor, generation):
@@ -194,11 +237,31 @@ class Channel:
     def permit(self, request):
         return self.post("permits", request, RemotePermit)
 
+    def bundle_inputs(self, operation_id, permit_id, executor_instance, generation):
+        return self.post(
+            f"operations/{operation_id}/bundle-inputs",
+            RemoteBundleInputsRequest(
+                permit_id=permit_id,
+                executor_instance=executor_instance,
+                generation=generation,
+            ),
+            RemoteBundleInputs,
+            response_limit=_BUNDLE_JSON_LIMIT,
+        )
+
     def restart_permit(self, request):
         return self.post("restarts/permits", request, RestartPermit)
 
     def restart_result(self, result):
         return self.post("restarts/results", result,
+            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+
+    def report_backup(self, result: RemoteBackupResult):
+        return self.post("backups/results", result,
+            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+
+    def report_restore(self, result: RemoteRestoreResult):
+        return self.post("restores/results", result,
             expected_receipt={"digest": delivery_digest(result), "status": result.status})
 
     def report(self, result):
@@ -233,9 +296,12 @@ class Channel:
         return self.post("emergency/receipts", receipt,
             expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
 
-    def observe(self, observation, *, probe=None, evidence=()):
-        return self.post("observations", RemoteObservationRequest(observation=observation, probe=probe, evidence=evidence),
-            expected_receipt={"digest": delivery_digest(observation)})
+    def observe(self, observation, *, probes=(), evidence=()):
+        return self.post(
+            "observations",
+            RemoteObservationRequest(observation=observation, probes=tuple(probes), evidence=tuple(evidence)),
+            expected_receipt={"digest": delivery_digest(observation)},
+        )
 
     def download(self, operation, artifact, output, *, resume_offset, work_deadline):
         remaining = work_deadline - time.monotonic()

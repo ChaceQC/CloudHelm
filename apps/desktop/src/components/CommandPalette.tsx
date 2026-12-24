@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppNavigation, AppPage } from "../lib/navigation";
-import { buildOperationJump, inferOperationKind } from "../lib/navigation";
-import type { DeliveryObject, Task } from "../types";
 import { shortenId } from "../lib/format";
+import type { AppNavigation } from "../lib/navigation";
+import { buildOperationJump, inferOperationKind } from "../lib/navigation";
+import type { DeliverySummaryItem, Task } from "../types";
 import { IconSearch } from "./Icons";
 import { StatusBadge } from "./Primitives";
 
@@ -15,22 +15,31 @@ interface PaletteItem {
   run: () => void;
 }
 
-const PAGE_ENTRIES: { page: AppPage; title: string; subtitle: string }[] = [
-  { page: "inbox", title: "待办总览", subtitle: "需要拍板的事项与正在自动运行的任务进度" },
-  { page: "tasks", title: "研发任务", subtitle: "查看需求自动开发、验收、合入进度与执行明细" },
-  { page: "deploy", title: "发布与环境", subtitle: "按环境查看线上版本、自动预检结果与一键批准部署" },
-  { page: "incidents", title: "运维与故障", subtitle: "查看线上故障诊断、探测结果、服务日志和指标" },
-  { page: "settings", title: "项目自动化设置", subtitle: "设置默认预算、协作方式、续跑与返工上限及默认环境" },
-  { page: "models", title: "模型配置", subtitle: "管理全局与项目级 AI 模型地址、密钥、协议与价格" },
-  { page: "members", title: "成员权限", subtitle: "查看并管理项目成员角色与权限" },
-  { page: "github_actions", title: "GitHub Actions", subtitle: "关联已有运行、触发已批准的工作流并核对进度" },
-  { page: "merge_queue", title: "合并队列", subtitle: "排查候选代码集成、冲突与合入记录" },
-  { page: "plans", title: "部署计划（底层）", subtitle: "查看历史部署计划与逐步骤执行记录" },
-  { page: "delivery", title: "交付对象（底层）", subtitle: "查看 Release、配置修订与环境绑定对象" },
-  { page: "targets", title: "远端节点（底层）", subtitle: "SSH 引导远端节点、重连隧道与维护交还" },
-  { page: "operations", title: "操作核对", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态" },
-  { page: "events", title: "业务事件", subtitle: "查看项目实时同步事件流" },
-  { page: "connection", title: "连接与会话", subtitle: "管理 Hub 连接、凭据与已获授权限" },
+interface PageEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  keywords: string;
+  run: (nav: AppNavigation) => void;
+}
+
+const PAGE_ENTRIES: PageEntry[] = [
+  { id: "inbox", title: "待办总览", subtitle: "需要拍板的事项与正在自动运行的任务进度", keywords: "inbox home", run: nav => nav.goPage("inbox") },
+  { id: "tasks", title: "研发任务", subtitle: "查看需求自动开发、验收、合入进度与执行明细", keywords: "tasks dev", run: nav => nav.goPage("tasks") },
+  { id: "deploy", title: "发布与环境", subtitle: "按环境查看线上版本、自动预检结果与一键批准部署", keywords: "deploy release env", run: nav => nav.goPage("deploy") },
+  { id: "incidents", title: "运维与故障", subtitle: "查看线上故障诊断、探测结果、服务日志和指标", keywords: "incidents ops", run: nav => nav.goPage("incidents") },
+  { id: "settings:general", title: "设置中心 / 项目基本信息与自动化", subtitle: "项目重命名、默认预算、协作方式、续跑与返工上限及默认环境", keywords: "settings automation rename", run: nav => nav.openSettings("general") },
+  { id: "settings:source", title: "设置中心 / 默认代码来源", subtitle: "登记或切换项目默认 Git 仓库与部署要求检查", keywords: "settings source git import", run: nav => nav.openSettings("source") },
+  { id: "settings:members", title: "设置中心 / 成员与权限", subtitle: "查看并管理项目成员角色与权限", keywords: "settings members roles", run: nav => nav.openSettings("members") },
+  { id: "settings:models", title: "设置中心 / 模型配置", subtitle: "管理全局与项目级 AI 模型地址、密钥、协议与价格", keywords: "settings models ai llm", run: nav => nav.openSettings("models") },
+  { id: "settings:ci", title: "设置中心 / 集成与 CI", subtitle: "关联已有 GitHub Actions 运行、触发已批准的工作流并核对进度", keywords: "settings github actions ci", run: nav => nav.openSettings("github_actions") },
+  { id: "settings:connection", title: "设置中心 / 连接与服务状态", subtitle: "管理 Hub 连接、服务健康状态、权限范围与离线备份", keywords: "settings connection health backup", run: nav => nav.openSettings("connection") },
+  { id: "toolbox:merge", title: "排障工具箱 / 合并队列", subtitle: "排查候选代码集成、冲突与合入记录", keywords: "toolbox merge_queue", run: nav => nav.openToolbox("merge_queue") },
+  { id: "toolbox:delivery", title: "排障工具箱 / 交付对象", subtitle: "查看 Release、配置修订与环境绑定对象", keywords: "toolbox delivery release config", run: nav => nav.openToolbox("delivery") },
+  { id: "toolbox:plans", title: "排障工具箱 / 历史部署计划", subtitle: "查看历史部署计划与逐步骤执行记录", keywords: "toolbox plans deployment", run: nav => nav.openToolbox("plans") },
+  { id: "toolbox:targets", title: "排障工具箱 / 远端节点与隧道", subtitle: "SSH 引导远端节点、重连隧道与维护交还", keywords: "toolbox targets ssh remote", run: nav => nav.openToolbox("targets") },
+  { id: "toolbox:operations", title: "排障工具箱 / 操作核对", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态", keywords: "toolbox operations lookup", run: nav => nav.openToolbox("operations") },
+  { id: "toolbox:events", title: "排障工具箱 / 业务事件", subtitle: "全屏查看当前项目实时同步事件流", keywords: "toolbox events stream", run: nav => nav.openToolbox("events") },
 ];
 
 export function CommandPalette({
@@ -40,14 +49,26 @@ export function CommandPalette({
   plans,
   objects,
   selectedTaskId,
+  hasProject,
+  canCreateTask,
+  canCreateProject,
+  onCreateTask,
+  onCreateProject,
+  onRefresh,
   nav,
 }: {
   open: boolean;
   onClose: () => void;
   tasks: Task[];
-  plans: DeliveryObject[];
-  objects: DeliveryObject[];
+  plans: DeliverySummaryItem[];
+  objects: DeliverySummaryItem[];
   selectedTaskId: string;
+  hasProject: boolean;
+  canCreateTask: boolean;
+  canCreateProject: boolean;
+  onCreateTask: () => void;
+  onCreateProject: () => void;
+  onRefresh: () => void;
   nav: AppNavigation;
 }) {
   const [query, setQuery] = useState("");
@@ -67,7 +88,9 @@ export function CommandPalette({
 
     if (q.startsWith("actions-")) {
       list.push({
-        id: "actions-lookup", group: "直达查询", title: `查看 GitHub Actions 操作 · ${shortenId(query.trim())}`,
+        id: "actions-lookup",
+        group: "直达查询",
+        title: `查看 GitHub Actions 操作 · ${shortenId(query.trim())}`,
         run: () => { nav.openActions(query.trim()); onClose(); },
       });
     } else if (q.length >= 6 && !"github actions".includes(q)) {
@@ -76,8 +99,8 @@ export function CommandPalette({
       list.push({
         id: `op-lookup:${trimmed}`,
         group: "直达查询",
-        title: `${q.startsWith("plan-") ? "按部署计划 ID 查询" : "按原操作 ID 查询"} · ${shortenId(trimmed, 18, 8)}`,
-        subtitle: `推测类型：${guessedKind} · 回车跳转并自动填充`,
+        title: `${q.startsWith("plan-") ? "按部署计划 ID 核对" : "在右侧抽屉核对操作"} · ${shortenId(trimmed, 18, 8)}`,
+        subtitle: `推测类型：${guessedKind} · 回车从右侧抽屉打开并自动查询`,
         run: () => {
           nav.openOperation(buildOperationJump(trimmed, {
             taskId: selectedTaskId || undefined,
@@ -87,14 +110,78 @@ export function CommandPalette({
       });
     }
 
-    for (const p of PAGE_ENTRIES) {
-      if (!q || p.title.toLowerCase().includes(q) || p.subtitle.toLowerCase().includes(q) || p.page.includes(q)) {
+    const quickActions: { id: string; title: string; subtitle: string; keywords: string; show: boolean; run: () => void }[] = [
+      {
+        id: "action:new-task",
+        title: "新建任务（需求）",
+        subtitle: "提交新需求并进入自动开发、验收与发布准备",
+        keywords: "new task create 需求",
+        show: hasProject && canCreateTask,
+        run: () => { onClose(); onCreateTask(); },
+      },
+      {
+        id: "action:new-project",
+        title: "新建项目",
+        subtitle: "创建新的 CloudHelm 项目并配置默认策略",
+        keywords: "new project create 项目",
+        show: canCreateProject,
+        run: () => { onClose(); onCreateProject(); },
+      },
+      {
+        id: "action:refresh",
+        title: "刷新当前项目状态",
+        subtitle: "重新拉取当前项目快照、待办与服务状态",
+        keywords: "refresh reload sync 刷新",
+        show: hasProject,
+        run: () => { onClose(); onRefresh(); },
+      },
+      {
+        id: "action:drawer-events",
+        title: "打开业务事件抽屉",
+        subtitle: "从右侧滑出查看最新同步事件，不打断当前页面",
+        keywords: "events drawer 业务事件",
+        show: hasProject,
+        run: () => { onClose(); nav.openDrawer({ kind: "events" }); },
+      },
+      {
+        id: "action:drawer-releases",
+        title: "查看已打包版本列表 (Release)",
+        subtitle: "从右侧抽屉浏览项目下的全部已打包版本",
+        keywords: "releases drawer 版本",
+        show: hasProject,
+        run: () => { onClose(); nav.openDrawer({ kind: "releases" }); },
+      },
+      {
+        id: "action:drawer-permissions",
+        title: "查看当前项目权限明细",
+        subtitle: "从右侧抽屉查看当前账号已获授的操作权限",
+        keywords: "permissions drawer 权限",
+        show: hasProject,
+        run: () => { onClose(); nav.openDrawer({ kind: "permissions" }); },
+      },
+    ];
+
+    for (const act of quickActions) {
+      if (!act.show) continue;
+      if (!q || `${act.title} ${act.subtitle} ${act.keywords}`.toLowerCase().includes(q)) {
         list.push({
-          id: `page:${p.page}`,
+          id: act.id,
+          group: "快捷动作",
+          title: act.title,
+          subtitle: act.subtitle,
+          run: act.run,
+        });
+      }
+    }
+
+    for (const p of PAGE_ENTRIES) {
+      if (!q || `${p.title} ${p.subtitle} ${p.keywords}`.toLowerCase().includes(q)) {
+        list.push({
+          id: `page:${p.id}`,
           group: "工作台页面",
           title: p.title,
           subtitle: p.subtitle,
-          run: () => { nav.goPage(p.page); onClose(); },
+          run: () => { p.run(nav); onClose(); },
         });
       }
     }
@@ -140,8 +227,8 @@ export function CommandPalette({
       }
     }
 
-    return list.slice(0, 32);
-  }, [query, tasks, plans, objects, selectedTaskId, nav, onClose]);
+    return list.slice(0, 36);
+  }, [query, tasks, plans, objects, selectedTaskId, hasProject, canCreateTask, canCreateProject, onCreateTask, onCreateProject, onRefresh, nav, onClose]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -156,7 +243,7 @@ export function CommandPalette({
       className="ch-palette-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="快速跳转与操作状态查询"
+      aria-label="快速跳转、快捷动作与操作状态查询"
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div className="ch-palette">
@@ -167,7 +254,7 @@ export function CommandPalette({
             className="ch-palette-input"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="搜索页面、任务、部署计划、交付对象，或粘贴 Operation ID…"
+            placeholder="搜索页面、快捷动作、任务、版本，或粘贴 Operation ID…"
             onKeyDown={e => {
               if (e.key === "Escape") { e.preventDefault(); onClose(); }
               else if (e.key === "ArrowDown") {
@@ -188,7 +275,7 @@ export function CommandPalette({
         <div className="ch-palette-list">
           {items.length === 0 && (
             <p className="ch-muted" style={{ padding: "18px 12px", textAlign: "center" }}>
-              未找到匹配对象；粘贴长度不少于 6 的 Operation ID 可直接发起核对查询。
+              未找到匹配对象；粘贴长度不少于 6 的 Operation ID 可直接在右侧抽屉核对。
             </p>
           )}
           {items.map((item, idx) => {

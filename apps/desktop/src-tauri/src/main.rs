@@ -13,6 +13,7 @@ fn main() {
             bridge::hub_transition, bridge::hub_connect, bridge::hub_request, bridge::hub_retry,
             bridge::hub_submit_secret, bridge::hub_pending, bridge::hub_ack,
             stream::hub_subscribe, stream::hub_subscribe_agent_run, stream::hub_unsubscribe_agent_run,
+            stream::hub_subscribe_service_logs, stream::hub_unsubscribe_service_logs,
             preview::preview_open, preview::preview_close, preview::preview_close_all,
             deployed_app::deployed_app_open, deployed_app::deployed_app_close_all,
         ])

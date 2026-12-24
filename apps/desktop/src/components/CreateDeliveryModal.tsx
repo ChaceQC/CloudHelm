@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { codeOf, objectPath } from "../api";
-import { shortenId } from "../lib/format";
+import { formatBytes, shortenId } from "../lib/format";
 import type {
-  DeliveryObject, Json, TargetListItemView, TargetListView,
+  DeliverySummaryItem, EnvironmentConfigFileListView, EnvironmentConfigFileRef,
+  EnvironmentConfigFileView, EnvironmentSecretListView, EnvironmentSecretView,
+  Json, ResourceVector, TargetListItemView, TargetListView,
 } from "../types";
 import type { Hub } from "../useHub";
-import { DeliveryConfigFields, type ParamSlotSpec } from "./DeliveryConfigFields";
+import {
+  type ConfigFileSlotSpec, DeliveryConfigFields, type ParamSlotSpec, type SecretSlotSpec,
+} from "./DeliveryConfigFields";
 import { ReleasePreparation } from "./ReleasePreparation";
 import type { ReleaseDraft } from "./ProductCheck";
 import { IconClose } from "./Icons";
@@ -22,7 +26,7 @@ export function CreateDeliveryModal({
   close,
 }: {
   hub: Hub;
-  objects: DeliveryObject[];
+  objects: DeliverySummaryItem[];
   initialKind?: DeliveryCreateKind;
   initialBindingId?: string;
   initialTarget?: { targetId: string; installationId: string };
@@ -38,24 +42,25 @@ export function CreateDeliveryModal({
 
   const [draft, setDraft] = useState<ReleaseDraft | null>(null);
 
-  // Environment form
   const [envId, setEnvId] = useState("");
   const [targetId, setTargetId] = useState(initialTarget?.targetId ?? "");
   const [installId, setInstallId] = useState(initialTarget?.installationId ?? "");
   const [registeredTargets, setRegisteredTargets] = useState<TargetListItemView[]>([]);
 
-  // Configuration form
   const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.object_id || "");
   const [releaseId, setReleaseId] = useState(releases.length === 1 ? releases[0].object_id : "");
   const [expectedCfgRev, setExpectedCfgRev] = useState("0");
   const [configRevId, setConfigRevId] = useState(() => `cfg-${crypto.randomUUID()}`);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const [configFileValues, setConfigFileValues] = useState<Record<string, EnvironmentConfigFileRef>>({});
+  const [resources, setResources] = useState<ResourceVector | null>(null);
   const [reload, setReload] = useState(0);
 
-  // Dynamic fetched metadata for configuration form
   const [envDetail, setEnvDetail] = useState<Json | null>(null);
   const [relDetail, setRelDetail] = useState<Json | null>(null);
+  const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
+  const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -80,14 +85,25 @@ export function CreateDeliveryModal({
   }, [kind, project?.project_id, reload]);
 
   useEffect(() => {
-    if (kind !== "configuration" || !project || !bindingId) { setEnvDetail(null); return; }
+    if (kind !== "configuration" || !project || !bindingId) {
+      setEnvDetail(null);
+      setHubSecrets([]);
+      setHubConfigFiles([]);
+      return;
+    }
     let active = true;
-    setEnvDetail(null);
-    void hub.query<Json>(objectPath(project.project_id, "environments", bindingId)).then(data => {
+    const base = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}`;
+    void hub.query<Json>(base).then(data => {
       if (!active) return;
       setEnvDetail(data);
       if (data.config_revision != null) setExpectedCfgRev(String(data.config_revision));
     }).catch(() => { if (active) setEnvDetail(null); });
+    void hub.query<EnvironmentSecretListView>(`${base}/secrets`).then(data => {
+      if (active) setHubSecrets(data.items);
+    }).catch(() => { if (active) setHubSecrets([]); });
+    void hub.query<EnvironmentConfigFileListView>(`${base}/config-files`).then(data => {
+      if (active) setHubConfigFiles(data.items);
+    }).catch(() => { if (active) setHubConfigFiles([]); });
     return () => { active = false; };
   }, [kind, project?.project_id, bindingId, reload]);
 
@@ -113,8 +129,8 @@ export function CreateDeliveryModal({
 
   const relRuntime = ((relDetail?.value as Json | undefined)?.runtime as Json | undefined) ?? {};
   const paramContract = (relRuntime.parameter_contract as Record<string, ParamSlotSpec> | undefined) ?? {};
-  const secretContract = (relRuntime.secret_reference_contract as Record<string, { service: string; target: string }> | undefined) ?? {};
-  const availableSecretRefs = ((envDetail?.observation as Json | undefined)?.available_secret_refs as string[] | undefined) ?? [];
+  const secretContract = (relRuntime.secret_reference_contract as Record<string, SecretSlotSpec> | undefined) ?? {};
+  const configFileContract = (relRuntime.config_file_contract as Record<string, ConfigFileSlotSpec> | undefined) ?? {};
 
   const binding = envDetail?.value as Json | undefined;
   const observation = envDetail?.observation as Json | undefined;
@@ -124,15 +140,47 @@ export function CreateDeliveryModal({
   const capacity = target?.capacity;
 
   useEffect(() => {
-    const verified = ((relDetail?.value as Json | undefined)?.verification_configuration as
-      { secret_refs: Record<string, string> } | undefined)?.secret_refs;
-    const observed = (envDetail?.observation as Json | undefined)?.available_secret_refs as string[] | undefined;
-    const selected: Record<string, string> = {};
-    for (const [slot, ref] of Object.entries(verified ?? {})) {
-      if (observed?.includes(ref)) selected[slot] = ref;
-    }
-    setSecretValues(selected);
-  }, [relDetail, envDetail]);
+    setResources(null);
+  }, [bindingId]);
+
+  useEffect(() => {
+    if (!capacity) return;
+    setResources(prev => prev ?? {
+      memory_mib: capacity.memory_mib,
+      cpu_millicores: capacity.cpu_millicores,
+      disk_bytes: capacity.disk_bytes,
+      pids: capacity.pids,
+      heavy_slots: 0,
+      preview_slots: 0,
+    });
+  }, [capacity]);
+
+  useEffect(() => {
+    const active = hubSecrets.filter(item => !item.revoked_at);
+    setSecretValues(prev => {
+      const next = { ...prev };
+      for (const [slotName, slot] of Object.entries(secretContract)) {
+        if (next[slotName] && active.some(s => s.secret_ref === next[slotName] && s.kind === slot.kind)) continue;
+        const matched = active.find(s => s.name === slotName && s.kind === slot.kind);
+        if (matched) next[slotName] = matched.secret_ref;
+      }
+      return next;
+    });
+  }, [relDetail, hubSecrets]);
+
+  useEffect(() => {
+    setConfigFileValues(prev => {
+      const next = { ...prev };
+      for (const slotName of Object.keys(configFileContract)) {
+        if (next[slotName] && hubConfigFiles.some(f => f.file_version_id === next[slotName].file_version_id)) continue;
+        const matched = hubConfigFiles.find(f => f.slot_name === slotName);
+        if (matched) {
+          next[slotName] = { file_version_id: matched.file_version_id, content_sha256: matched.content_sha256 };
+        }
+      }
+      return next;
+    });
+  }, [relDetail, hubConfigFiles]);
 
   if (!project) return null;
 
@@ -155,7 +203,17 @@ export function CreateDeliveryModal({
         };
       } else {
         if (!bindingId || !releaseId) throw new Error("请先选择环境绑定与 Release");
-        if (!capacity || !current) throw new Error("请刷新节点观察后重试");
+        if (!capacity || !current || !resources) throw new Error("请刷新节点观察后重试");
+        if (
+          resources.memory_mib <= 0 || resources.cpu_millicores <= 0
+          || resources.disk_bytes <= 0 || resources.pids <= 0
+          || resources.memory_mib > capacity.memory_mib
+          || resources.cpu_millicores > capacity.cpu_millicores
+          || resources.disk_bytes > capacity.disk_bytes
+          || resources.pids > capacity.pids
+        ) {
+          throw new Error("deployment_resources_out_of_bounds");
+        }
         route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/configurations`;
         body = {
           release_id: releaseId,
@@ -164,8 +222,9 @@ export function CreateDeliveryModal({
             config_revision_id: configRevId.trim(),
             parameters: paramValues,
             secret_refs: secretValues,
+            config_files: configFileValues,
           },
-          resources: capacity,
+          resources,
         };
       }
     } catch (reason) {
@@ -203,7 +262,7 @@ export function CreateDeliveryModal({
             <span className="ch-field-hint">
               {kind === "environment"
                 ? `项目：${project.name} · 将逻辑环境（如 staging / prod）绑定到已接入的远端节点`
-                : `项目：${project.name} · 仅提交参数与密钥引用，不包含明文密钥`}
+                : `项目：${project.name} · 选择参数、Hub 密钥版本和环境配置文件`}
             </span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
@@ -251,22 +310,31 @@ export function CreateDeliveryModal({
                     <option value="">— 选择远端目标节点 —</option>
                     {registeredTargets.map(t => (
                       <option key={t.target_id} value={t.target_id}>
-                        {t.target_id} · 版本 {t.generation} · {t.heartbeat_status} ({shortenId(t.installation_id, 12, 4)})
+                        {t.target_id} · {t.platform} · 已绑 {t.binding_count} 个环境 · 版本 {t.generation} · {t.heartbeat_status} ({shortenId(t.installation_id, 12, 4)})
                       </option>
                     ))}
                   </select>
+                  {(() => {
+                    const picked = registeredTargets.find(t => t.target_id === targetId);
+                    if (!picked) return null;
+                    return (
+                      <span className="ch-field-hint">
+                        节点架构：{picked.platform} · 已绑定 {picked.binding_count} 个环境 · 总容量 {picked.capacity.memory_mib} MiB / {picked.capacity.cpu_millicores / 1000} 核 / {formatBytes(picked.capacity.disk_bytes)}
+                      </span>
+                    );
+                  })()}
                 </label>
               )}
               <label className="ch-field">
-                <span className="ch-field-label">逻辑环境 ID (`environment_id`)</span>
-                <input className="ch-input ch-input-mono" value={envId} onChange={e => setEnvId(e.target.value)} required maxLength={160} placeholder="例如 staging / prod-notes" />
+                <span className="ch-field-label">逻辑环境 ID</span>
+                <input className="ch-input ch-input-mono" value={envId} onChange={e => setEnvId(e.target.value)} required maxLength={160} placeholder="例如 staging / prod" />
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">已登记目标 ID (`target_id`)</span>
+                <span className="ch-field-label">已登记目标 ID</span>
                 <input className="ch-input ch-input-mono" value={targetId} onChange={e => setTargetId(e.target.value)} required maxLength={160} placeholder="例如 target-..." />
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">目标安装标识 (`installation_id`)</span>
+                <span className="ch-field-label">目标安装标识</span>
                 <input className="ch-input ch-input-mono" value={installId} onChange={e => setInstallId(e.target.value)} required maxLength={160} placeholder="例如 install-..." />
               </label>
             </>
@@ -274,6 +342,8 @@ export function CreateDeliveryModal({
 
           {kind === "configuration" && (
             <DeliveryConfigFields
+              hub={hub}
+              projectId={project.project_id}
               environments={environments}
               releases={releases}
               bindingId={bindingId}
@@ -287,14 +357,21 @@ export function CreateDeliveryModal({
               envDetail={envDetail}
               paramContract={paramContract}
               secretContract={secretContract}
-              availableSecretRefs={availableSecretRefs}
+              configFileContract={configFileContract}
+              hubSecrets={hubSecrets}
+              hubConfigFiles={hubConfigFiles}
               paramValues={paramValues}
               setParamValues={setParamValues}
               secretValues={secretValues}
               setSecretValues={setSecretValues}
+              configFileValues={configFileValues}
+              setConfigFileValues={setConfigFileValues}
+              resources={resources}
+              setResources={setResources}
               capacity={capacity}
               current={current}
               refresh={() => setReload(n => n + 1)}
+              onInputsCreated={() => setReload(n => n + 1)}
             />
           )}
 

@@ -28,9 +28,6 @@ class WorkspaceFileService:
         if not callable(resolve_operation):
             raise WorkspaceFileError("operation_resolver_required")
         self._root, self._git, self._resolver = PrivateRoot(storage_root), git, resolve_operation
-        with self._root.exclusive() as root:
-            with directory_at(root, "file-operations", create=True):
-                pass
 
     def _current(self, operation_id, kind):
         if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 160:
@@ -63,10 +60,11 @@ class WorkspaceFileService:
         with directory_at(root, initial.storage_id) as stored:
             base = WorkspaceManifest.model_validate_json(read_regular(stored, "manifest.json", 8 * 1024 * 1024))
             with directory_at(stored, "files") as files:
-                yield files, initial, base
+                yield stored, files, initial, base
 
-    def _guard(self, root, spec):
-        records = journal.records(root)
+    def _guard(self, stored, spec):
+        journal.prune_confirmed(stored, spec.binding.workspace_revision)
+        records = journal.records(stored)
         if len(records) >= journal.JOURNAL_LIMIT:
             raise WorkspaceFileError("workspace_journal_limit_exceeded")
         for intent, receipt in records:
@@ -84,28 +82,34 @@ class WorkspaceFileService:
 
     def _query(self, root, operation_id, spec):
         result = WorkspaceMutationStatus(operation_id=operation_id, request_digest=workspace_mutation_digest(spec), state="not_found")
-        with directory_at(root, "file-operations") as operations:
-            if not exists_at(operations, journal.operation_name(operation_id)):
+        storage_id = _storage_id(spec.binding)
+        if not exists_at(root, storage_id):
+            return result
+        with directory_at(root, storage_id) as stored:
+            if not exists_at(stored, "file-operations"):
                 return result
-            with directory_at(operations, journal.operation_name(operation_id)) as operation:
-                try:
-                    intent = journal.read_intent(operation)
-                except WorkspaceFileError:
-                    return result.model_copy(update={"state": "unknown", "reason_code": "workspace_journal_invalid"})
-                if (intent.operation_id != operation_id or intent.request_digest != result.request_digest
-                        or intent.binding != spec.binding or intent.materialization_operation_id != spec.materialization_operation_id
-                        or intent.path != spec.path or intent.action != spec.action or intent.before_file != spec.expected_file
-                        or intent.replacement != spec.replacement or intent.before_manifest_digest != spec.expected_manifest_digest):
-                    raise WorkspaceFileError("workspace_request_digest_conflict")
-                try:
-                    receipt = journal.read_receipt(operation, intent)
-                    if receipt is not None:
-                        return result.model_copy(update={"state": receipt.outcome, "receipt": receipt})
-                    with self._workspace(root, spec) as (files, _, _):
-                        state, target, receipt = journal.reconcile(files, operation, intent)
-                    return result.model_copy(update={"state": state, "target_state": target, "receipt": receipt})
-                except WorkspaceFileError as error:
-                    return result.model_copy(update={"state": "unknown", "reason_code": error.code})
+            with directory_at(stored, "file-operations") as operations:
+                if not exists_at(operations, journal.operation_name(operation_id)):
+                    return result
+                with directory_at(operations, journal.operation_name(operation_id)) as operation:
+                    try:
+                        intent = journal.read_intent(operation)
+                    except WorkspaceFileError:
+                        return result.model_copy(update={"state": "unknown", "reason_code": "workspace_journal_invalid"})
+                    if (intent.operation_id != operation_id or intent.request_digest != result.request_digest
+                            or intent.binding != spec.binding or intent.materialization_operation_id != spec.materialization_operation_id
+                            or intent.path != spec.path or intent.action != spec.action or intent.before_file != spec.expected_file
+                            or intent.replacement != spec.replacement or intent.before_manifest_digest != spec.expected_manifest_digest):
+                        raise WorkspaceFileError("workspace_request_digest_conflict")
+                    try:
+                        receipt = journal.read_receipt(operation, intent)
+                        if receipt is not None:
+                            return result.model_copy(update={"state": receipt.outcome, "receipt": receipt})
+                        with self._workspace(root, spec) as (_, files, _, _):
+                            state, target, receipt = journal.reconcile(files, operation, intent)
+                        return result.model_copy(update={"state": state, "target_state": target, "receipt": receipt})
+                    except WorkspaceFileError as error:
+                        return result.model_copy(update={"state": "unknown", "reason_code": error.code})
 
     def query(self, operation_id):
         with self._root.exclusive() as root:
@@ -125,8 +129,8 @@ class WorkspaceFileService:
             if original.receipt is not None:
                 return original.receipt
             raise WorkspaceFileError("workspace_file_pending_reconciliation")
-        with self._workspace(root, spec) as (files, _, _):
-            self._guard(root, spec)
+        with self._workspace(root, spec) as (stored, files, _, _):
+            self._guard(stored, spec)
             current = observe(files)
             actual = next((entry for entry in current.manifest.files if entry.path == spec.path), None)
             if current.digest != spec.expected_manifest_digest or actual != spec.expected_file:
@@ -149,8 +153,8 @@ class WorkspaceFileService:
             project_change(current, spec.path, spec.replacement)
             if self._current(operation_id, WorkspaceMutationSpec) != spec:
                 raise WorkspaceFileError("workspace_operation_binding_mismatch")
-            intent = journal.prepare(root, operation_id, spec, current)
-            with directory_at(root, "file-operations/" + journal.operation_name(operation_id)) as operation:
+            intent = journal.prepare(stored, operation_id, spec, current)
+            with directory_at(stored, "file-operations/" + journal.operation_name(operation_id)) as operation:
                 attempted = False
                 try:
                     if observe(files).digest != intent.before_manifest_digest:
@@ -184,7 +188,7 @@ class WorkspaceFileService:
         """Hold the existing private-root lock while an authorized reader observes files."""
         with self._root.exclusive() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
-            with self._workspace(root, spec) as (files, _, _):
+            with self._workspace(root, spec) as (_, files, _, _):
                 yield files, spec.binding
 
     def status(self, operation_id, paths=()):
@@ -196,9 +200,9 @@ class WorkspaceFileService:
             raise WorkspaceFileError("workspace_path_invalid") from None
         with self._root.exclusive() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
-            with self._workspace(root, spec) as (files, initial, base):
+            with self._workspace(root, spec) as (stored, files, initial, base):
                 unresolved = sum(intent is None or receipt is None and intent.binding.workspace_id == spec.binding.workspace_id
-                                 and intent.binding.project_id == spec.binding.project_id for intent, receipt in journal.records(root))
+                                 and intent.binding.project_id == spec.binding.project_id for intent, receipt in journal.records(stored))
                 return status_result(spec, initial, base, observe(files), paths, unresolved)
 
     def diff(self, operation_id, path, *, expected_manifest_digest=None):
@@ -208,7 +212,7 @@ class WorkspaceFileService:
             raise WorkspaceFileError("workspace_path_invalid") from None
         with self._root.exclusive() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
-            with self._workspace(root, spec) as (files, _, base):
+            with self._workspace(root, spec) as (_, files, _, base):
                 current = observe(files)
                 if expected_manifest_digest is not None and current.digest != expected_manifest_digest:
                     raise WorkspaceFileError("workspace_manifest_mismatch")

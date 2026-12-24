@@ -1,4 +1,4 @@
-"""节点只上报可公开的日志分类，不接收任意日志正文、路径或标签。"""
+"""通用日志取证与实时日志流契约（脱敏截断后的真实日志行，兼容 TTY 与多探针指标）。"""
 
 from datetime import datetime, timedelta
 from typing import Literal
@@ -7,11 +7,13 @@ from pydantic import Field, StrictBool
 
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p1.probes import ProbeSource
 from packages.contracts.p1.project_descriptor import ServiceKey
 
 Service = ServiceKey
 LOG_INTERVAL = timedelta(seconds=30)
+LogLevel = Literal["DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OTHER"]
+LogStream = Literal["stdout", "stderr", "tty"]
+MAX_EVIDENCE_LINE_CHARS = 2048
 
 
 def log_end(at: datetime) -> datetime:
@@ -21,19 +23,16 @@ def log_end(at: datetime) -> datetime:
 
 class EvidenceLine(Contract):
     at: UtcTimestamp
-    stream: Literal["stdout", "stderr"]
-    message: str = Field(pattern=(
-        r"^(?:HTTP (?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) "
-        r"(?:/|/health|/ready|/api/notes|/api/notes/:id|other) [1-5][0-9]{2}"
-        r"|INFO|WARN|ERROR|FATAL|PANIC|STARTUP|SHUTDOWN|OTHER)$"
-    ))
+    stream: LogStream
+    level: LogLevel = "INFO"
+    message: str = Field(max_length=MAX_EVIDENCE_LINE_CHARS)
 
 
 class ServiceSample(Contract):
     service: Service
     cpu_millicores: int | None = Field(strict=True, ge=0, le=2**53 - 1)
     memory_bytes: int | None = Field(strict=True, ge=0, le=2**53 - 1)
-    logs: tuple[EvidenceLine, ...] = Field(max_length=128)
+    logs: tuple[EvidenceLine, ...] = Field(max_length=256)
     truncated: StrictBool
     log_gap: StrictBool
 
@@ -41,9 +40,9 @@ class ServiceSample(Contract):
 class EvidenceMetric(Contract):
     at: UtcTimestamp
     period_seconds: Literal[60, 300]
-    source: Service | ProbeSource
+    source: str = Field(min_length=1, max_length=160)
     samples: int
-    state: Literal["running", "stopped"] | None = None
+    state: Literal["running", "stopped", "completed"] | None = None
     cpu_millicores: int | None = None
     memory_bytes: int | None = None
     duration_ms: int | None = None
@@ -64,6 +63,15 @@ class EvidenceWindow(Contract):
     until: UtcTimestamp
     truncated: bool
     log_gap: bool
-    logs: tuple[EvidenceLine, ...] = Field(max_length=500)
+    logs: tuple[EvidenceLine, ...] = Field(max_length=1000)
     events: tuple[EvidenceEvent, ...] = Field(max_length=100)
     metrics: tuple[EvidenceMetric, ...]
+
+
+class ServiceLogTailResponse(Contract):
+    binding_id: Identifier
+    service: Service
+    lines: tuple[EvidenceLine, ...] = Field(default=(), max_length=1000)
+    truncated: bool = False
+    log_gap: bool = False
+    source: Literal["live_node", "stored_evidence"] = "stored_evidence"

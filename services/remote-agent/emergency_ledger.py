@@ -1,4 +1,4 @@
-"""演练专用维护记录，沿用部署账本、事务和绑定锁。"""
+"""本机应急维护账本与阻断触发器：复用部署账本、绑定锁并覆盖重启与备份操作。"""
 
 from contextlib import ExitStack, contextmanager
 from uuid import uuid4
@@ -10,7 +10,7 @@ from .ledger import Ledger, RemoteError
 
 
 def install(ledger):
-    """只为主动配对的演练实例建表，不升级普通安装的账本。"""
+    """为主动启用本机应急的节点安装维护会话表与阻断触发器。"""
     if ledger.schema_version != 1:
         raise RemoteError("emergency_requires_current_ledger")
     with ledger.transaction():
@@ -21,12 +21,22 @@ def install(ledger):
             id TEXT PRIMARY KEY, binding TEXT NOT NULL, original TEXT NOT NULL, gate TEXT NOT NULL,
             opened_at TEXT NOT NULL, opened_by TEXT NOT NULL, plan TEXT, approval TEXT, report TEXT,
             handback_approval TEXT, receipt TEXT)""")
-        # 该安装的磁盘和 Docker 资源共用。写入维护记录后，旧进程也不能登记新启动。
-        for table in ("operations", "grants", "steps"):
+        # 维护期间阻断部署、许可、步骤、重启与备份等全部普通写入。
+        for table in ("operations", "grants", "steps", "restart_operations", "backup_operations"):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS emergency_block_{table} BEFORE INSERT ON {table}
                 WHEN EXISTS (SELECT 1 FROM emergency_sessions WHERE receipt IS NULL)
                 BEGIN SELECT RAISE(ABORT, 'remote_maintenance_active'); END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS emergency_trust BEFORE INSERT ON grants
+            WHEN EXISTS (SELECT 1 FROM (SELECT receipt FROM emergency_sessions ORDER BY rowid DESC LIMIT 1)
+                WHERE receipt IS NOT NULL AND (
+                    (json_extract(NEW.acceptance, '$.grant.binding.generation')
+                        = json_extract(receipt, '$.handback.expected_generation') AND
+                        json_extract(NEW.acceptance, '$.grant.binding.hub_incarnation')
+                        IS NOT json_extract(receipt, '$.handback.current_hub_incarnation')) OR
+                    json_extract(NEW.acceptance, '$.grant.binding.generation')
+                        < json_extract(receipt, '$.handback.expected_generation')))
+            BEGIN SELECT RAISE(ABORT, 'remote_control_identity_stale'); END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS emergency_trust_restart BEFORE INSERT ON restart_operations
             WHEN EXISTS (SELECT 1 FROM (SELECT receipt FROM emergency_sessions ORDER BY rowid DESC LIMIT 1)
                 WHERE receipt IS NOT NULL AND (
                     (json_extract(NEW.acceptance, '$.grant.binding.generation')
@@ -99,9 +109,9 @@ def lock(ledger, registration, operation, authority):
                 or binding.target_id != registration.target_id or plan.executor_instance != registration.executor_instance
                 or plan.generation != registration.generation or status == "closed_retained"):
             raise RemoteError("emergency_scope_invalid")
-        latest = db.execute("SELECT id FROM operations WHERE binding=? AND id NOT LIKE 'restart-%' ORDER BY rowid DESC LIMIT 1",
+        latest = db.execute("SELECT id FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,)).fetchone()
-        if latest[0] != operation:
+        if latest is None or latest[0] != operation:
             raise RemoteError("emergency_original_not_current")
         existing = db.execute("SELECT gate FROM emergency_sessions WHERE receipt IS NULL").fetchone()
         if existing:
@@ -133,7 +143,9 @@ def stopped(ledger, gate):
                 or db.execute("SELECT 1 FROM closeouts WHERE receipt IS NULL").fetchone()
                 or db.execute("SELECT 1 FROM steps JOIN operations ON operation=id "
                     "WHERE operations.status!='closed_retained' AND (steps.status NOT IN ('succeeded','failed_known') "
-                    "OR result IS NULL)").fetchone()):
+                    "OR result IS NULL)").fetchone()
+                or db.execute("SELECT 1 FROM restart_operations WHERE status='unknown'").fetchone()
+                or db.execute("SELECT 1 FROM backup_operations WHERE status='running'").fetchone()):
             raise RemoteError("emergency_execution_unresolved")
         results = {}
         steps = {item.step_id: item for item in deployment.plan.steps}
@@ -149,7 +161,7 @@ def stopped(ledger, gate):
             results[result.step_id] = result.status
         if status not in ("active", "stopping", "succeeded", "stopped"):
             raise RemoteError("emergency_original_not_current")
-        if not deployment.plan.recovery_of and results.get("database_migrate") != "succeeded":
+        if "database_migrate" in steps and not deployment.plan.recovery_of and results.get("database_migrate") != "succeeded":
             raise RemoteError("deployment_recovery_migration_unconfirmed")
         complete = all(results.get(step) == "succeeded" for step in steps)
         if status == "succeeded" and not complete:

@@ -803,7 +803,6 @@
           "$ref": "#/$defs/EngineeringRef"
         },
         "enabled": {
-          "const": false,
           "default": false,
           "title": "Enabled",
           "type": "boolean"
@@ -3267,8 +3266,11 @@
       "additionalProperties": false,
       "properties": {
         "cookie_same_site": {
-          "const": "Strict",
           "default": "Strict",
+          "enum": [
+            "Strict",
+            "Lax"
+          ],
           "title": "Cookie Same Site",
           "type": "string"
         },
@@ -3305,7 +3307,8 @@
             "external_windows_edge",
             "external_linux_chromium",
             "tauri_windows_webview2",
-            "tauri_linux_webkitgtk"
+            "tauri_linux_webkitgtk",
+            "local_dev_browser"
           ],
           "title": "Route",
           "type": "string"
@@ -3337,7 +3340,8 @@
             "external_windows_edge",
             "external_linux_chromium",
             "tauri_windows_webview2",
-            "tauri_linux_webkitgtk"
+            "tauri_linux_webkitgtk",
+            "local_dev_browser"
           ],
           "title": "Client Route",
           "type": "string"
@@ -3711,7 +3715,8 @@
           "enum": [
             "preview_proxy",
             "same_instance_frontend",
-            "same_instance_backend"
+            "same_instance_backend",
+            "same_instance_service"
           ],
           "title": "Caller",
           "type": "string"
@@ -3732,12 +3737,8 @@
           "type": "string"
         },
         "service": {
-          "enum": [
-            "frontend",
-            "backend",
-            "hmr",
-            "database"
-          ],
+          "maxLength": 160,
+          "minLength": 1,
           "title": "Service",
           "type": "string"
         },
@@ -4515,7 +4516,10 @@
           "$ref": "#/$defs/EngineeringRef"
         },
         "platform": {
-          "const": "linux/amd64",
+          "enum": [
+            "linux/amd64",
+            "linux/arm64"
+          ],
           "title": "Platform",
           "type": "string"
         },

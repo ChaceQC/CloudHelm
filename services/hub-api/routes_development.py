@@ -7,13 +7,20 @@ from packages.contracts.p1.workspace_development_requests import (
     DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
     ResetWorkspaceDevelopmentDataRequest, ResumeWorkspaceDevelopmentRequest,
     SuspendWorkspaceDevelopmentRequest, WorkspaceDevelopmentCommandResult,
-    WorkspaceDevelopmentEnvironmentView, WorkspaceDevelopmentOperationView,
+    WorkspaceDevelopmentEnvironmentListView, WorkspaceDevelopmentEnvironmentView,
+    WorkspaceDevelopmentOperationView,
 )
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_engineering import ControlActor, IdempotencyKey, NormalActor, _command_errors, _response
 
 router = APIRouter(prefix="/api", tags=["workspace development"])
+
+
+@router.get("/projects/{project_id}/tasks/{task_id}/development-environments",
+            response_model=WorkspaceDevelopmentEnvironmentListView)
+def list_environments(request: Request, project_id: Identifier, task_id: Identifier, actor: ControlActor):
+    return get_runtime(request).development.list_for_task(actor, project_id, task_id)
 
 
 @router.post("/workspaces/{workspace_id}/development-environments",

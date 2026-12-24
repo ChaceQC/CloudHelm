@@ -1,4 +1,4 @@
-"""Archive a human's decision using the existing controlled fact registry."""
+"""使用受控事实注册表归档人工测试结论，兼容正式验收报告与无验收模式构建证据。"""
 
 import rfc8785
 from sqlalchemy import update
@@ -9,6 +9,7 @@ from modules.collaboration.records import (
 )
 from modules.collaboration.tables import task_inputs, task_wait_conditions
 from modules.integration.candidates import _ref
+from modules.integration.merge_validity import BuildEvidenceProjection
 from packages.contracts.p0.engineering_contracts import EvidenceRecord
 from packages.contracts.p1.task_facts import (
     EnvironmentMetadata, EvidenceMetadata, HumanConclusionMetadata, MethodMetadata, RegisteredReference,
@@ -28,12 +29,44 @@ def _archive(uow, task, source_id, authorization, identity, metadata, at):
 
 
 def archive_conclusion(uow, task, session, request, authorization, view, at):
-    """Product producer and human authorization are separate, auditable principals."""
-    proof = read_registered_reference(uow.connection, task["project_id"], view.evidence_ref)
-    source = read_fact_source(uow.connection, task["project_id"], proof.source_id)
+    """产品事实生产者与测试人员授权分别审计。"""
+    if isinstance(view, BuildEvidenceProjection):
+        anchor = read_registered_reference(uow.connection, task["project_id"], session.acceptance_assets_ref)
+        source = read_fact_source(uow.connection, task["project_id"], anchor.source_id)
+        evidence_bound = (
+            session.verification_report_ref is None
+            and session.build_operation_id == view.build_operation_id
+            and session.build_evidence_ref == view.evidence_ref
+        )
+        input_refs = view.input_set.references
+    else:
+        proof = read_registered_reference(uow.connection, task["project_id"], view.evidence_ref)
+        source = read_fact_source(uow.connection, task["project_id"], proof.source_id)
+        evidence_bound = session.verification_report_ref == view.evidence_ref
+        input_refs = view.report.input_set.references
+
     if source.producer_domain != "integration" or source.authority != "integration" or source.purpose != "product":
         raise TaskBoundaryError("human_test_product_source_required")
-    if session.environment_ref is None:
+    if session.verification_mode == "artifact_review":
+        expected_artifacts = tuple(ref for ref in input_refs
+                                   if ref.kind == "artifact" and ref.authority == "artifacts")
+        if (session.environment_ref is not None or not evidence_bound
+                or not expected_artifacts or session.artifact_refs != expected_artifacts):
+            raise TaskBoundaryError("human_test_artifact_review_evidence_invalid")
+        if request.conclusion == "skipped":
+            environment_ref = _archive(uow, task, source.source_id, authorization, "human-not-run-" + session.session_id,
+                EnvironmentMetadata(description="Human test was not deployed or run; this is a skip decision context.",
+                                    support_scope=("human_test_not_run",)), at)
+            support_scope = ("human_test_not_run",)
+        else:
+            environment_ref = _archive(uow, task, source.source_id, authorization,
+                "human-artifact-review-" + session.session_id,
+                EnvironmentMetadata(
+                    description="Human artifact review without live preview; based on verification report and build artifacts.",
+                    support_scope=("human_test_artifact_review",),
+                ), at)
+            support_scope = ("human_test_artifact_review",)
+    elif session.environment_ref is None:
         if request.conclusion != "skipped":
             raise TaskBoundaryError("human_test_environment_evidence_required")
         environment_ref = _archive(uow, task, source.source_id, authorization, "human-not-run-" + session.session_id,

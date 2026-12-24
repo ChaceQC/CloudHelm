@@ -2,7 +2,7 @@
 
 对应源码在 `modules/agent_runtime/` 和 `modules/tool_gateway/`。当前软件版本见 [pyproject.toml](../../pyproject.toml)，开发环境按 [Hub 说明](p1-hub.md) 从空库初始化。
 
-开发、审查、验证和协调分别使用 `named-r4`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。运维调查使用 `p5-operations-tools-r2`，只读部署分析使用 `deployment-tools-r2`。
+开发、审查、验证和协调分别使用 `named-r5`、`named-review-r1`、`named-verify-r1` 和 `named-coordinator-r1`。运维调查使用 `p5-operations-tools-r2`，只读部署分析使用 `deployment-tools-r2`。
 
 - 早期单 Agent 端到端记录（便签项目）：[A11 记录](../acceptance/p2/p2-1-a11.md)
 - 早期单 Agent 费用与耗时数据（非 P3.4 正式对照）：[P2.5-02 早期基线](../acceptance/p2/p2-5-02.md)
@@ -51,7 +51,7 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 
 ### 开发会话间的提问和回复
 
-开发会话统一使用 `named-r4`。只有保存分工后才向开发者提供下面五个工具，原有单人会话可在加人后继续使用。协调、审查和验证会话没有这些工具。
+开发会话统一使用 `named-r5`。只有保存分工后才向开发者提供下面五个工具，原有单人会话可在加人后继续使用。协调、审查和验证会话没有这些工具。
 
 | 工具 | 用法 |
 | --- | --- |
@@ -117,7 +117,7 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 |能力项|当前实现|
 |---|---|
 |模型与协议|全局/项目级版本化配置；PydanticAI 2.55.0，支持 `openai_responses`/`openai_chat_completions`、7 档 `reasoning_effort`、`service_tier` 和 `temperature`；内置 Standard r2 / Ultrafast r3 预设、自定义模型、在线探测和 `USD`/`CNY` 计价|
-|工具体系|开发 `named-r4`（27 个开发工具，有分工时另加 4 个消息工具）、审查 `named-review-r1`（5 工具）、验证 `named-verify-r1`（6 工具）。开启 `parallel_tool_calls=True`，只读批次最多 8 条；写入、提交、等待和验收等非只读工具须单独调|
+|工具体系|开发 `named-r5`（29 个开发工具含可选 `web_search`/`web_fetch`，有分工时另加 5 个协作消息/差异工具）、审查 `named-review-r1`（5 工具）、验证 `named-verify-r1`（6 工具）、协调 `named-coordinator-r1`（1 基础工具 + 可选联网工具）。开启 `parallel_tool_calls=True`，只读批次最多 8 条；写入、提交、等待和验收等非只读工具须单独调|
 |单轮限制|不限单轮运行时长和单次预留上限；受 Task 总预算、输出 token 上限和防死循环限制约束；HTTP 请求体限 1 MiB，逐笔记账不限次数|
 |重试与修复|SDK 500/连接重试和工具参数修复都走同一出站层，按实际 HTTP 尝试逐笔登记|
 |流式与隔离|上游调用和探测强制 `stream=true`（Chat Completions 开 `stream_options.include_usage=true`），中断半截响应不入历史；Worker 把脱敏增量写进 `agent_run_stream_chunks`（上限 512 帧）供 SSE 推送。不开宿主 shell、数据库直连或外部 MCP；`sandbox_exec` 只在隔离容器里白名单执行，拒非流式和后台模式|
@@ -211,7 +211,7 @@ worker 通过平台存储和 `GitObjectStore` 从精确 commit 装配上下文�
 
 改代码后先 `resume` 刷新绑定再跑检查（事务外直接返回，Docker 请求限时 8 秒）。返回 `passed`/`failed`/`unknown`、`exit_code`、时间戳和 `evidence_digest`，只作开发自测，不生成正式验收报告。
 
-### 声明式沙箱工具与 Compose 预检（`named-r4`）
+### 声明式沙箱工具、Compose 预检与联网查阅（`named-r5`）
 
 项目可用根目录 `cloudhelm.project.json` 覆盖默认 `REFERENCE_NOTES_DESCRIPTOR`，联动构建可变路径和 `release_recipe.compile_release_runtime`。在禁宿主 shell、禁直连控制面/秘密、开发自测与正式验收分离的前提下开放：
 
@@ -222,6 +222,7 @@ worker 通过平台存储和 `GitObjectStore` 从精确 commit 装配上下文�
 |`sandbox_exec`|在隔离 `ready` 容器内（断网、非 root `1000:1000`、只读根、无 Docker socket/秘密、cgroup 硬限、≤ 30 秒）按白名单 argv 跑诊断命令；拦 `sh`/`bash`/`curl`/`docker`/`sudo`、路径穿越、秘密路径和联网装包，前后核对 `manifest_digest` 未变，结果标 `developer_self_check_only`|
 |`compose_validate`|只读预检 Compose（r2 安全子集、五类类型化参数和 `${VAR}`），返回字段路径和修改建议|
 |`workspace_dependency_plan`|只读检查依赖清单与锁文件摘要，引导走离线缓存刷新流程|
+|`web_search` / `web_fetch`|仅在项目设置开启联网且任务策略带 `web.read` 时提供。`web_search` 调用本机 SearXNG JSON 接口（默认 `CLOUDHELM_SEARXNG_ENABLED=1` 时启用，`127.0.0.1:18080`）；`web_fetch` 经 `url_safety.py` 拦截回环、私网、云元数据、302 跳内网与 DNS 重绑定后提取纯文本/HTML 正文。每轮 Run 默认限 10 次搜索、15 次抓取，结果带 `untrusted_web_content` 来源标记，开发和构建容器始终保持断网|
 
 ## 开发执行循环
 

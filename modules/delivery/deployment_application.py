@@ -1,4 +1,4 @@
-"""One UoW for current access, command identity, immutable delivery data and enqueue."""
+"""在单个工作单元内完成权限校验、命令幂等、不可变交付记录写入与入队。"""
 
 from dataclasses import dataclass
 from datetime import timedelta
@@ -23,6 +23,11 @@ from modules.delivery.deployment_tables import (
     releases, target_observations,
 )
 from modules.delivery.environment_commands import create_config, create_environment
+from modules.delivery.environment_secrets import (
+    create_environment_config_file, create_environment_secret,
+    create_registry_credential, list_environment_config_files, list_environment_secrets,
+    list_registry_credentials, revoke_environment_secret, revoke_registry_credential,
+)
 from modules.delivery.release_commands import create_release
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
@@ -37,6 +42,9 @@ from packages.contracts.p1.deployment_readiness import DeploymentCheck, Deployme
 from packages.contracts.p1.delivery_records import (
     DeliveryObjectListView, DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
     EnvironmentView, ProbeCoverage, TargetRegistration,
+)
+from packages.contracts.p1.registry import (
+    CreateRegistryCredentialRequest, RegistryCredentialListView, RegistryCredentialView,
 )
 from packages.contracts.p1.remote_bootstrap import TargetListItemView, TargetListView
 from packages.contracts.p1.delivery_requests import (
@@ -148,6 +156,15 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     return DeliveryHttpResult(status_code=status, body=result)
 
 
+def _summarize_probe_bucket(entries, sources: frozenset[str]) -> str:
+    coverages = [entry.coverage for entry in entries if entry.source in sources]
+    if not coverages or all(item == "missing" for item in coverages):
+        return "missing"
+    if any(item == "stale" for item in coverages):
+        return "stale"
+    return "current"
+
+
 def _environment_view(connection, row, binding, now) -> EnvironmentView:
     from modules.operations.sampling import probe_entries
 
@@ -159,15 +176,18 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         state = "current" if reported_recently else "stale"
         if not observation.reconciled:
             state = "unknown"
+    entries = probe_entries(connection, binding, now)
     return EnvironmentView(
         object_id=row["binding_id"], digest=delivery_digest(binding), value=binding,
         environment_revision=row["environment_revision"], config_revision=row["config_revision"],
         active_operation_id=row["active_operation_id"], observation=observation,
         observation_state_digest=delivery_digest(observation.state) if observation else None,
         observation_status=state, reported_recently=reported_recently,
-        probe_coverage=ProbeCoverage(containers=state, **{
-            entry.source: entry.coverage for entry in probe_entries(connection, binding, now)
-        }),
+        probe_coverage=ProbeCoverage(
+            containers=state,
+            internal_http=_summarize_probe_bucket(entries, frozenset({"internal_http", "internal_tcp"})),
+            external_http=_summarize_probe_bucket(entries, frozenset({"external_http", "external_tcp"})),
+        ),
     )
 
 
@@ -187,8 +207,8 @@ class DeliveryApplication:
                     return previous
                 plan, manifest = pending_manifest(context, target_id)
             if manifest is not None and request.plan_digest == plan.digest:
-                checks = inspect_delivery(manifest, plan.value.ghcr_approval)
-        # Recheck access, command identity and live target state after any file and network I/O.
+                checks = inspect_delivery(manifest, plan.value.registry_sources)
+        # 在完成文件与网络检查后，重新在事务内校验权限、命令幂等与节点最新状态。
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
                 target_id=target_id, enqueue_deployment=self.enqueue_deployment, delivery_checks=checks,
@@ -200,13 +220,56 @@ class DeliveryApplication:
             idempotency_key=idempotency_key,
         )
 
+    def create_secret(self, actor, project_id, binding_id, request):
+        return create_environment_secret(self.engine, actor, project_id, binding_id, request)
+
+    def list_secrets(self, actor, project_id, binding_id):
+        return list_environment_secrets(self.control_engine, actor, project_id, binding_id)
+
+    def revoke_secret(self, actor, project_id, binding_id, secret_version_id):
+        return revoke_environment_secret(self.engine, actor, project_id, binding_id, secret_version_id)
+
+    def create_config_file(self, actor, project_id, binding_id, request):
+        return create_environment_config_file(self.engine, actor, project_id, binding_id, request)
+
+    def list_config_files(self, actor, project_id, binding_id):
+        return list_environment_config_files(self.control_engine, actor, project_id, binding_id)
+
+    def create_registry_credential(
+        self, actor, project_id: str, request: CreateRegistryCredentialRequest,
+    ) -> RegistryCredentialView:
+        with UnitOfWork(self.engine) as uow:
+            delivery_context(uow, actor, project_id, "project.manage")
+            return create_registry_credential(
+                uow.connection,
+                project_id=project_id,
+                user_id=actor.principal.subject_id,
+                request=request,
+            )
+
+    def list_registry_credentials(self, actor, project_id: str) -> RegistryCredentialListView:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            return list_registry_credentials(uow.connection, project_id=project_id)
+
+    def revoke_registry_credential(
+        self, actor, project_id: str, credential_id: str,
+    ) -> RegistryCredentialView:
+        with UnitOfWork(self.engine) as uow:
+            delivery_context(uow, actor, project_id, "project.manage")
+            return revoke_registry_credential(
+                uow.connection,
+                project_id=project_id,
+                credential_id=credential_id,
+            )
+
     def readiness(self, actor, project_id, plan_id) -> DeploymentReadiness:
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
             plan, manifest = pending_manifest(context, plan_id)
             if manifest is None:
                 raise TaskBoundaryError("deployment_already_approved")
-        checks = inspect_delivery(manifest, plan.value.ghcr_approval)
+        checks = inspect_delivery(manifest, plan.value.registry_sources)
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
             return review_readiness(context, plan, checks)
@@ -237,7 +300,6 @@ class DeliveryApplication:
 
     def preflight(self, actor, project_id, plan_id, request):
         with UnitOfWork(self.control_engine) as uow:
-            # Read locking metadata only; expose no object before current access.
             owner = uow.connection.scalar(select(deployment_approvals.c.value_json["approver_user_id"].astext).where(
                 deployment_approvals.c.plan_id == plan_id, deployment_approvals.c.project_id == project_id))
             context = delivery_context(uow, actor, project_id, "deployment.approve",

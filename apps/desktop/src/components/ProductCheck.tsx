@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
-import type { EngineeringRef } from "../types";
+import type { EngineeringRef, EnvironmentConfigFileRef } from "../types";
 import type { Hub } from "../useHub";
 import { ErrorNotice, IdChip, StatusBadge } from "./Primitives";
 
@@ -12,6 +12,7 @@ export type ReleaseDraft = {
     config_revision_id: string;
     parameters: Record<string, string>;
     secret_refs: Record<string, string>;
+    config_files?: Record<string, EnvironmentConfigFileRef>;
   };
 };
 
@@ -23,16 +24,28 @@ type Check = {
 };
 
 const STAGES: Record<string, string> = {
-  queued: "等待 Worker 接收", building: "构建最终集成版本", fixing: "核对制品并固定候选",
-  preparing: "启动隔离实例", baseline: "1 / 4 · 基线检查", seed: "2 / 4 · 写入数据",
-  "node-pair": "检查 Node 入口、API 状态和转发结果",
-  site: "在 Edge 中检查首页、入口脚本和帮助页",
-  "verify-persisted": "3 / 4 · 重启后核对数据", "not-ready": "4 / 4 · 检查依赖中断时的响应",
-  cleaning: "清理验收实例", reporting: "生成正式报告", checking_inputs: "核对构建和合入证据",
-  reserving_resources: "预留运行资源", artifact_prepare: "核验并加载服务镜像", runtime_input_check: "核对运行配置",
+  queued: "等待 Worker 接收",
+  building: "构建最终集成版本",
+  fixing: "核对制品并固定候选",
+  preparing: "启动隔离验收实例",
+  commands: "执行项目验收命令",
+  http_checks: "执行 HTTP 接口检查",
+  build: "执行构建阶段",
+  migrate: "执行数据库迁移",
+  e2e: "执行端到端测试",
+  smoke: "执行冒烟测试",
+  cleaning: "清理验收实例",
+  reporting: "生成正式报告",
+  checking_inputs: "核对构建和合入证据",
+  reserving_resources: "预留运行资源",
+  artifact_prepare: "核验并加载服务镜像",
+  runtime_input_check: "核对运行配置",
   node_runtime: "在构建节点上验证镜像和服务健康状态",
-  database_migrate: "执行数据库迁移和后置检查", service_update: "启动项目服务",
-  health_verify: "持续检查服务健康状态", cleanup: "回收验证环境", recording_evidence: "登记运行证据",
+  database_migrate: "执行数据库迁移和后置检查",
+  service_update: "启动项目服务",
+  health_verify: "持续检查服务健康状态",
+  cleanup: "回收验证环境",
+  recording_evidence: "登记运行证据",
 };
 
 export function useProductCheck(hub: Hub, taskId: string, subject: string) {

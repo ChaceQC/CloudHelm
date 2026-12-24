@@ -22,7 +22,25 @@ from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS
 from .process_lock import acquire_worker_process_lock
 
 WORKER_QUEUES = tuple(sorted({*WORKFLOW_QUEUES.values(), "models", "maintenance"}))
+ENGINEERING_CONCURRENCY_ENV = "CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY"
+DEFAULT_ENGINEERING_CONCURRENCY = 2
+MAX_ENGINEERING_CONCURRENCY = 16
 MAX_EXECUTOR_THREADS = 4
+
+
+def _engineering_concurrency() -> int:
+    raw = os.environ.get(ENGINEERING_CONCURRENCY_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_ENGINEERING_CONCURRENCY
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return DEFAULT_ENGINEERING_CONCURRENCY
+    return max(1, min(MAX_ENGINEERING_CONCURRENCY, value))
+
+
+def _executor_threads(engineering_concurrency: int, *, experimental_parallel_models: bool) -> int:
+    return max(MAX_EXECUTOR_THREADS, 4 + engineering_concurrency * 2 + (1 if experimental_parallel_models else 0))
 
 
 class WorkerRuntimeError(RuntimeError):
@@ -58,12 +76,17 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows
     from modules.workspaces.preview_workflows import preview_maintenance, register_preview_workflows
 
+    engineering_concurrency = _engineering_concurrency()
+    executor_threads = _executor_threads(
+        engineering_concurrency,
+        experimental_parallel_models=experimental_parallel_models,
+    )
     DBOS(config=DBOSConfig(
         name=APPLICATION_NAME, application_version=APPLICATION_VERSION,
         executor_id=f"cloudhelm-hub-{installation_id}", system_database_engine=engine,
         dbos_system_schema=DBOS_SCHEMA, run_migrations=False,
         serializer=DBOSPortableJSONSerializer(), use_listen_notify=True,
-        max_executor_threads=MAX_EXECUTOR_THREADS, sys_db_polling_concurrency=1,
+        max_executor_threads=executor_threads, sys_db_polling_concurrency=1,
         enable_otlp=False, enable_patching=False,
         log_level="CRITICAL", console_log_level="CRITICAL",
     ))
@@ -105,8 +128,12 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()
     for queue in WORKER_QUEUES:
-        # 工程和验收各沿用原队列的一个执行槽。紧急任务只在入队时改变排序。
-        limit = 2 if queue == "models" and experimental_parallel_models else 1
+        if queue in {"engineering", "validation"}:
+            limit = engineering_concurrency
+        elif queue == "models" and experimental_parallel_models:
+            limit = 2
+        else:
+            limit = 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
                             polling_interval_sec=1.0)
     maintenance = {
@@ -164,6 +191,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
         agent_runtime = AgentRuntimeApplication(pools.normal, client,
                                                control_engine=pools.control,
                                                source_loader=engineering.load_source_context,
+                                               code_reader=engineering.read_source_code,
                                                deployment_loader=engineering.load_deployment_materials,
                                                handoff_loader=engineering.load_handoff_context,
                                                workspace_reader=engineering.read_workspace_code,
@@ -173,7 +201,6 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
                                                environment_log_reader=engineering._development.read_logs,
                                                build_definition_loader=engineering.build_definition,
                                                build_result_reader=engineering.read_build_result,
-                                               workspace_check_runner=engineering._development.run_check,
                                                workspace_sandbox_runner=engineering._development.run_sandbox_tool,
                                                candidate_reader=engineering.read_candidate_code,
                                                engineering_registration=engineering.registry.registration,

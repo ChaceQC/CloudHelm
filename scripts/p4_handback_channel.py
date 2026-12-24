@@ -110,7 +110,7 @@ class RecoveryChannel:
             target_id=target.target_id, installation_id=target.installation_id,
             executor_instance=target.executor_instance, generation=target.generation,
             reconciled=not state.unregistered_resources, state=state,
-            available_secret_refs=agent.backend.available_secret_refs(), observed_at=datetime.now(UTC))
+            observed_at=datetime.now(UTC))
         with UnitOfWork(self.engine) as uow:
             db = uow.connection
             assert_recovery_baseline(db)

@@ -1,4 +1,4 @@
-"""Bind builds and source evidence to the current immutable integration attempt."""
+"""将构建和源码读取绑定到当前的不可变集成尝试快照。"""
 
 import time
 
@@ -12,11 +12,20 @@ from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_inputs
 from modules.integration.merge_records import read_attempt, read_entry
 from modules.operations.repair_source import task_source
+from modules.operations.repair_tables import incident_repairs
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, WorkspaceBinding, content_digest
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.merge_queue import IntegrationAttempt, MergeQueueEntry
+
+
+def is_integration_build(record) -> bool:
+    candidate_id = record.fixed_inputs.candidate.candidate_id
+    return any(
+        ref.kind == "candidate" and ref.object_id == candidate_id and ref.authority == "integration"
+        for ref in record.fixed_inputs.input_set.references
+    ) or record.fixed_inputs.candidate.freeze_operation_id.startswith("merge-attempt-")
 
 
 def integration_candidate(connection, task, candidate_id):
@@ -49,17 +58,26 @@ def read_registered_candidate_source(connection, binding: WorkspaceBinding) -> R
             source = RegisteredGitSource.model_validate(row["source_json"])
         except ValidationError:
             raise TaskBoundaryError("candidate_read_git_source_unregistered") from None
-        if (source.kind == "managed_bare" and not source.source_prefix
+        if (source.kind == "managed_bare"
                 and row["source_json"] == source.model_dump(mode="json")
                 and row["source_digest"] == workspace_metadata_digest(source)):
             return task_source(connection, binding.task_id, source)
     raise TaskBoundaryError("candidate_read_git_source_unregistered")
 
 
+def _matches_registered_source(connection, task_id: str, registered: RegisteredGitSource, entry_source: RegisteredGitSource) -> bool:
+    repair_branch = connection.scalar(select(incident_repairs.c.maintenance_branch).where(
+        incident_repairs.c.task_id == task_id,
+    ))
+    if repair_branch is not None:
+        return registered == entry_source
+    return registered.model_copy(update={"target_branch": entry_source.target_branch}) == entry_source
+
+
 def read_current_integration_snapshot(
     connection, task, snapshot: CandidateSnapshot,
 ) -> tuple[IntegrationAttempt, MergeQueueEntry]:
-    """Resolve the current attempt without authorizing a new build."""
+    """解析当前集成尝试快照，不在此处批准新构建。"""
     binding = snapshot.binding
     if (binding.project_id, binding.task_id) != (task["project_id"], task["task_id"]):
         raise TaskBoundaryError("candidate_read_binding_mismatch")
@@ -91,13 +109,14 @@ def read_current_integration_snapshot(
             or source.source_id != binding.source_id or source.source_revision != binding.source_revision
             or not candidate_source_input_is_current(connection, task, entry.source_input_set_ref)):
         raise TaskBoundaryError("candidate_read_binding_mismatch")
-    if read_registered_candidate_source(connection, binding) != source:
+    registered = read_registered_candidate_source(connection, binding)
+    if not _matches_registered_source(connection, binding.task_id, registered, source):
         raise TaskBoundaryError("candidate_read_git_source_unregistered")
     return attempt, entry
 
 
 def verify_integration_snapshot(connection, task, snapshot):
-    """Keep the build gate and its established rejection codes."""
+    """保持构建准入检查与原有拒绝错误码一致。"""
     from modules.integration.merge_validity import current_merge_candidates
 
     try:
@@ -132,10 +151,10 @@ def read_snapshot_bytes(runtime, storage, entry, candidate):
     from modules.workspaces.safe_paths import WorkspaceFileError
     from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
 
-    with runtime._git(storage, entry.project_id, entry.task_id) as git:
+    with runtime._git_for_source(storage, entry.source) as git:
         with git.integration_repository(entry.source) as metadata:
             deadline = time.monotonic() + _OPERATION_SECONDS
-            _, files = read_commit_files(metadata, candidate.candidate_commit, "", deadline)
+            _, files = read_commit_files(metadata, candidate.candidate_commit, entry.source.source_prefix, deadline)
             try:
                 WorkspaceManifest(files=files)
             except ValueError:

@@ -1,24 +1,26 @@
-import { useEffect, useState } from "react";
-import type { ProjectActions } from "./agent-contract.generated";
+import { useEffect, useMemo, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconPlay, IconRefresh } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { formatLocalTime, shortenId } from "./lib/format";
-import type { Json, Project } from "./types";
+import type {
+  ActionsOperation, ActionsResultReason, ActionsRunConclusion, ActionsRunStatus,
+  ActionsTarget, Json, Project, ProjectActionsView,
+} from "./types";
 import type { Hub } from "./useHub";
 
-type Operation = ProjectActions["operations"][number];
-type Target = Operation["target"];
 type Submit = (route: string, body: Json) => Promise<void>;
 
 const states = { matched: "已关联", unverified: "缺少依据", rejected: "触发被拒绝", manual_review: "需人工核对" };
-const reasons = {
+const reasons: Record<ActionsResultReason, string> = {
   matched: "已核对运行与目标",
   read_credential: "Hub 的只读凭据不可用，请联系管理员。",
   dispatch_credential: "Hub 的触发凭据不可用，请联系管理员。",
   tag_unavailable: "无法读取目标标签，请核对标签和读取权限。",
   tag_mismatch: "标签没有直接指向批准的提交。",
+  ref_unavailable: "无法读取目标分支或标签，请核对引用名称和读取权限。",
+  ref_mismatch: "目标分支或标签未指向批准的提交。",
   dispatch_refused: "GitHub 拒绝了触发请求，请核对工作流配置和权限。",
   lookup_failed: "未能查询运行列表。",
   lookup_limit: "运行列表不完整，无法确定唯一的运行。",
@@ -27,19 +29,67 @@ const reasons = {
   run_unavailable: "无法读取该次运行，请核对 run ID 和读取权限。",
   run_mismatch: "运行记录与原目标或关联信息不一致，请核对仓库、工作流、提交和运行编号。",
 };
-const progress = {
+const progress: Record<ActionsRunStatus, string> = {
   queued: "已排队", in_progress: "运行中", completed: "已结束", waiting: "等待中", requested: "已请求", pending: "待处理",
 };
-const conclusions = {
+const conclusions: Record<ActionsRunConclusion, string> = {
   action_required: "需要处理", cancelled: "已取消", failure: "失败", neutral: "中性", skipped: "已跳过",
   stale: "已过期", success: "成功", timed_out: "超时", startup_failure: "启动失败",
 };
+
+function parseActionsInputs(raw: string): { ok: true; value: Record<string, string> } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: {} };
+  const result: Record<string, string> = {};
+  if (trimmed.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, message: "自定义 inputs 不是合法 JSON 对象" };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, message: "自定义 inputs 必须为键值对 JSON 对象" };
+    }
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value !== "string") {
+        return { ok: false, message: `输入参数 ${key} 的值必须为字符串` };
+      }
+      result[key] = value;
+    }
+  } else {
+    for (const line of trimmed.split("\n")) {
+      const clean = line.trim();
+      if (!clean) continue;
+      const eq = clean.indexOf("=");
+      if (eq <= 0) {
+        return { ok: false, message: `格式无效：「${clean}」，请使用 JSON 对象或每行 KEY=VALUE` };
+      }
+      result[clean.slice(0, eq).trim()] = clean.slice(eq + 1);
+    }
+  }
+  const entries = Object.entries(result);
+  if (entries.length > 32) {
+    return { ok: false, message: "自定义 inputs 最多支持 32 项" };
+  }
+  for (const [key, val] of entries) {
+    if (!key || key.length > 64 || val.length > 512 || key.includes("\0") || val.includes("\0")) {
+      return { ok: false, message: `输入参数 ${key || "(空键)"} 超出长度限制或含非法字符` };
+    }
+  }
+  return { ok: true, value: result };
+}
+
+function isValidRef(value: string): boolean {
+  if (!value) return true;
+  return value.length <= 255 && !/[\s\\]|\.\./.test(value);
+}
 
 export function GitHubActionsPanel({ hub, project, jump }: {
   hub: Hub; project: Project; jump: { id: string; nonce: number } | null;
 }) {
   const route = `/api/projects/${encodeURIComponent(project.project_id)}/github-actions`;
-  const [data, setData] = useState<ProjectActions>();
+  const [data, setData] = useState<ProjectActionsView>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -56,7 +106,7 @@ export function GitHubActionsPanel({ hub, project, jump }: {
     let current = true;
     setLoading(true);
     setError("");
-    void hub.query<ProjectActions>(route, () => current).then(next => {
+    void hub.query<ProjectActionsView>(route, () => current).then(next => {
       if (!current) return;
       setData(next);
       setLoading(false);
@@ -128,27 +178,60 @@ export function GitHubActionsPanel({ hub, project, jump }: {
   );
 }
 
-function TargetDetails({ target }: { target: Target }) {
+function TargetDetails({ target }: { target: ActionsTarget }) {
+  const inputEntries = Object.entries(target.inputs ?? {});
   return (
-    <div className="ch-section" style={{ overflowWrap: "anywhere" }}>
+    <div className="ch-section" style={{ overflowWrap: "anywhere", gap: 6 }}>
       <div>仓库 <strong>{target.repository}</strong>　工作流 ID <strong>{target.workflow_id}</strong></div>
       <div>提交 SHA <span className="ch-mono">{target.commit}</span></div>
+      {target.api_base_url && (
+        <div>API 地址 <span className="ch-mono">{target.api_base_url}</span></div>
+      )}
+      {target.ref && (
+        <div>目标引用（ref） <span className="ch-mono">{target.ref}</span></div>
+      )}
+      {inputEntries.length > 0 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <span>输入参数</span>
+          {inputEntries.map(([k, v]) => (
+            <span key={k} className="ch-code-tag ch-mono">{k}={v}</span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 function ActionsForm({ hub, route, target, canDispatch, submit }: {
-  hub: Hub; route: string; target: Target; canDispatch: boolean; submit: Submit;
+  hub: Hub; route: string; target: ActionsTarget; canDispatch: boolean; submit: Submit;
 }) {
   const [runId, setRunId] = useState("");
+  const [customRef, setCustomRef] = useState(target.ref ?? "");
+  const [inputsText, setInputsText] = useState(() =>
+    target.inputs && Object.keys(target.inputs).length > 0 ? JSON.stringify(target.inputs, null, 2) : "",
+  );
   const [confirm, setConfirm] = useState(false);
+
   const valid = /^[1-9][0-9]*$/.test(runId) && Number.isSafeInteger(Number(runId));
+  const trimmedRef = customRef.trim();
+  const refValid = isValidRef(trimmedRef);
+  const parsedInputs = useMemo(() => parseActionsInputs(inputsText), [inputsText]);
+
+  const effectiveTarget: ActionsTarget = {
+    ...target,
+    ref: trimmedRef || null,
+    inputs: parsedInputs.ok ? parsedInputs.value : (target.inputs ?? {}),
+  };
+
   const link = route + "/link";
   const dispatch = route + "/dispatch";
   const linkBlocked = hub.whyCannot("resource.read")
     ?? (hub.pending.some(p => p.route === link) ? "请先核对上次关联请求" : !valid ? "请填写有效的 GitHub run ID" : undefined);
   const dispatchBlocked = hub.whyCannot("actions.dispatch")
-    ?? (hub.pending.some(p => p.route === dispatch) ? "请先核对上次触发请求" : !canDispatch ? "Hub 当前不允许触发" : undefined);
+    ?? (hub.pending.some(p => p.route === dispatch) ? "请先核对上次触发请求"
+      : !canDispatch ? "Hub 当前不允许触发"
+        : !refValid ? "自定义 ref 格式无效（不能含空白、反斜杠或 ..）"
+          : !parsedInputs.ok ? parsedInputs.message : undefined);
   useEffect(() => {
     if (confirm && dispatchBlocked) setConfirm(false);
   }, [confirm, dispatchBlocked]);
@@ -161,6 +244,33 @@ function ActionsForm({ hub, route, target, canDispatch, submit }: {
         </ActionButton>
       </div>
       <TargetDetails target={target} />
+      {canDispatch && (
+        <div className="ch-card-subtle ch-form-stack">
+          <label className="ch-field">
+            <span className="ch-field-label">自定义触发引用 ref（选填，分支名或标签）</span>
+            <input
+              className="ch-input ch-input-sm ch-input-mono"
+              value={customRef}
+              maxLength={255}
+              placeholder={target.ref || "留空使用默认配置或提交对应引用"}
+              onChange={e => setCustomRef(e.target.value)}
+            />
+            {!refValid && <span className="ch-field-hint" role="alert">ref 不能包含空白、反斜杠或 ..，且不超过 255 字符。</span>}
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">自定义工作流输入 inputs（选填，JSON 对象或每行 KEY=VALUE）</span>
+            <textarea
+              className="ch-textarea ch-input-mono"
+              rows={3}
+              spellCheck={false}
+              value={inputsText}
+              placeholder={'{\n  "environment": "staging"\n}'}
+              onChange={e => setInputsText(e.target.value)}
+            />
+            {!parsedInputs.ok && <span className="ch-field-hint" role="alert">{parsedInputs.message}</span>}
+          </label>
+        </div>
+      )}
       {!canDispatch && <p className="ch-field-hint">
         {hub.snapshot?.available_actions.includes("actions.dispatch")
           ? "Hub 尚未启用触发，或该工作流仍有未决触发。请先核对原操作。"
@@ -176,23 +286,22 @@ function ActionsForm({ hub, route, target, canDispatch, submit }: {
         <ActionButton type="submit" variant="primary" disabled={!!linkBlocked} disabledReason={linkBlocked}>只读关联</ActionButton>
       </form>
       {runId && !valid && <span role="alert">请填写 1 至 9007199254740991 之间的整数，不带前导零。</span>}
-      <p className="ch-field-hint">只读关联会查询已有运行。外部工作流成功后，仍需完成平台验收和审批。</p>
       <ConfirmDialog open={confirm && !dispatchBlocked} title="核对目标并触发 GitHub Actions" confirmLabel="确认触发"
-        description={<><TargetDetails target={target} /><p>请核对以上三项。确认后 Hub 将请求 GitHub 运行该工作流，可能使用仓库的 Actions 配额。</p></>}
+        description={<><TargetDetails target={effectiveTarget} /><p>确认触发该 GitHub Actions 工作流？</p></>}
         onCancel={() => setConfirm(false)} busy={hub.busy}
-        onConfirm={() => { setConfirm(false); if (!dispatchBlocked) void submit(dispatch, target); }} />
+        onConfirm={() => { setConfirm(false); if (!dispatchBlocked) void submit(dispatch, effectiveTarget as unknown as Json); }} />
     </section>
   );
 }
 
-function MatchBadge({ result }: { result: Operation["result"] }) {
+function MatchBadge({ result }: { result: ActionsOperation["result"] }) {
   if (!result) return <StatusBadge value="pending" label="等待核对" />;
   return <StatusBadge value={result.state === "matched" ? "active" : result.state === "rejected" ? "failed" : "needs_review"}
     label={states[result.state]} />;
 }
 
 function OperationDetail({ hub, route, item, target, submit }: {
-  hub: Hub; route: string; item: Operation; target: Target | null; submit: Submit;
+  hub: Hub; route: string; item: ActionsOperation; target: ActionsTarget | null; submit: Submit;
 }) {
   const { result, operation_id, correlation_id } = item;
   const original = target?.repository === item.target.repository && target.workflow_id === item.target.workflow_id
@@ -200,6 +309,9 @@ function OperationDetail({ hub, route, item, target, submit }: {
   const refresh = `${route}/${encodeURIComponent(operation_id)}/refresh`;
   const blocked = hub.whyCannot("resource.read") ?? (!original ? "需恢复原操作的目标配置"
     : hub.pending.some(p => p.route === refresh) ? "请先核对上次刷新请求" : undefined);
+  const titlePrefix = item.target.title_prefix ?? "";
+  const correlationDisplay = correlation_id ? `${titlePrefix}${correlation_id}` : null;
+
   return (
     <section className="ch-card">
       <div className="ch-section-head">
@@ -208,6 +320,7 @@ function OperationDetail({ hub, route, item, target, submit }: {
           onClick={() => submit(refresh, {})}><IconRefresh size={13} />刷新原操作</ActionButton>}
       </div>
       {!original && <Callout tone="warn" title="当前配置与原目标不一致，暂时无法刷新"><TargetDetails target={item.target} /></Callout>}
+      <TargetDetails target={item.target} />
       <KeyValueGrid items={[
         { label: "关联结果", value: <MatchBadge result={result} /> },
         { label: "GitHub run ID", value: item.run_id ? <IdChip full value={String(item.run_id)} /> : "尚未查到" },
@@ -216,11 +329,19 @@ function OperationDetail({ hub, route, item, target, submit }: {
       ]} />
       {!result ? <Callout tone="info">Hub 已登记操作，尚未取得结果。请刷新原操作。</Callout>
         : result.state !== "matched" && <Callout tone={result.state === "rejected" ? "danger" : "warn"} title={states[result.state]}>
-          {reasons[result.reason]}
+          {reasons[result.reason] ?? result.reason}
           {result.state === "manual_review" && <div>请在 GitHub 按运行名称、提交和 run ID 人工核对，再刷新原操作。请勿重复触发。</div>}
         </Callout>}
       <div>操作编号 <IdChip value={operation_id} full /></div>
-      {correlation_id && <div>运行名称与关联编号 <span className="ch-mono">CloudHelm {correlation_id}</span></div>}
+      {correlationDisplay && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <span>关联标识</span>
+          <span className="ch-mono">{correlationDisplay}</span>
+          {item.target.correlation_input && (
+            <span className="ch-code-tag">输入字段 {item.target.correlation_input}</span>
+          )}
+        </div>
+      )}
       <KeyValueGrid items={[
         { label: "登记时间", value: <TimeText value={item.created_at} /> },
         { label: "最近更新", value: <TimeText value={item.updated_at} /> },

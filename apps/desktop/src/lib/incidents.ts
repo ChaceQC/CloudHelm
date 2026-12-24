@@ -5,7 +5,6 @@ import type { AppNavigation } from "./navigation";
 
 export const incidentStates = { investigating: "排查中", observing: "观察中", resolved: "已恢复", closed: "已关闭" };
 export const probeSources = { internal_http: "机内探测", external_http: "机外探测", drift: "版本核对" };
-export const serviceNames = { backend: "便签后端", frontend: "前端", postgres: "数据库" };
 export const amountPattern = "(0|[1-9][0-9]{0,15})([.][0-9]{1,8})?";
 
 export interface Incident {

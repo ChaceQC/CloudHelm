@@ -6,29 +6,35 @@ from uuid import uuid4
 
 from .contracts import API_SCHEMA_REVISION
 from .errors import ApiRequestError, error_response
-from .requests import MAX_BODY_BYTES
+from .requests import body_limit_for_path, is_deployed_app_proxy_path
 
 _LOGGER = logging.getLogger("cloudhelm.hub_api")
 
 
-def _headers(scope) -> None:
+def _headers(scope) -> int:
     grouped = {}
     for key, value in scope.get("headers", ()):
         grouped.setdefault(key.lower(), []).append(value)
     authorization = grouped.get(b"authorization", [])
     if len(authorization) > 1 or any(len(value) > 128 for value in authorization):
         raise ApiRequestError("authentication_failed", 401)
+    max_body = body_limit_for_path(scope.get("path", ""))
     lengths = grouped.get(b"content-length", [])
     if len(lengths) > 1 or any(not value.isdigit() or len(value) > 10 for value in lengths):
         raise ApiRequestError("request_headers_invalid", 400)
-    if lengths and int(lengths[0]) > MAX_BODY_BYTES:
+    if lengths and int(lengths[0]) > max_body:
         raise ApiRequestError("request_body_too_large", 413)
     revisions = grouped.get(b"x-cloudhelm-api-schema", [])
     if revisions and revisions != [API_SCHEMA_REVISION.encode("ascii")]:
         raise ApiRequestError("api_schema_not_supported", 409)
+    path = scope.get("path", "")
+    if is_deployed_app_proxy_path(path):
+        return max_body
     if scope.get("method") not in {"POST", "PUT", "PATCH", "DELETE"}:
-        return
+        return max_body
     media = grouped.get(b"content-type", [])
+    if scope.get("method") == "DELETE" and not media and (not lengths or int(lengths[0]) == 0):
+        return max_body
     if len(media) != 1 or media[0].split(b";", 1)[0].strip().lower() != b"application/json":
         raise ApiRequestError("json_content_type_required", 415)
     parameters = media[0].split(b";")[1:]
@@ -36,6 +42,7 @@ def _headers(scope) -> None:
         raise ApiRequestError("utf8_required", 415)
     if grouped.get(b"content-encoding", [b"identity"]) != [b"identity"]:
         raise ApiRequestError("content_encoding_not_supported", 415)
+    return max_body
 
 
 class SafeHttpBoundary:
@@ -48,8 +55,12 @@ class SafeHttpBoundary:
             return
         request_id = uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
+        path = scope.get("path", "")
+        is_proxy = is_deployed_app_proxy_path(path)
         started, received, body_complete = False, 0, False
-        deadline = asyncio.get_running_loop().time() + 10
+        deadline = asyncio.get_running_loop().time() + (60 if is_proxy else 10)
+
+        max_body = body_limit_for_path(path)
 
         async def limited_receive():
             nonlocal received, body_complete
@@ -64,7 +75,7 @@ class SafeHttpBoundary:
                 raise ApiRequestError("request_body_timeout", 408) from None
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > MAX_BODY_BYTES:
+                if received > max_body:
                     raise ApiRequestError("request_body_too_large", 413)
                 body_complete = not message.get("more_body", False)
             return message
@@ -73,11 +84,15 @@ class SafeHttpBoundary:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
-                message = {**message, "headers": [*message.get("headers", ()),
-                    (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
-                    (b"x-cloudhelm-api-schema", API_SCHEMA_REVISION.encode("ascii")),
-                    (b"x-request-id", request_id.encode("ascii")),
-                ]}
+                headers = list(message.get("headers", ()))
+                existing = {key.lower() for key, _ in headers}
+                if not is_proxy or b"cache-control" not in existing:
+                    headers.append((b"cache-control", b"no-store"))
+                if b"x-content-type-options" not in existing:
+                    headers.append((b"x-content-type-options", b"nosniff"))
+                headers.append((b"x-cloudhelm-api-schema", API_SCHEMA_REVISION.encode("ascii")))
+                headers.append((b"x-request-id", request_id.encode("ascii")))
+                message = {**message, "headers": headers}
             await send(message)
 
         try:

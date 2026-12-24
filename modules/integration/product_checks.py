@@ -13,13 +13,14 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration.merge_builds import verify_integration_snapshot
-from modules.integration.merge_records import queue_head, read_attempt
-from modules.integration.merge_validity import require_merged_report
+from modules.integration.merge_records import queue_head, read_attempt, read_entry
+from modules.integration.merge_validity import (
+    require_merged_build, require_merged_report, task_acceptance_mode, verified_final_build,
+)
 from modules.integration.validity import require_verified_report
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from modules.workspaces.development_tables import workspace_development_environments as environments
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck
 
@@ -53,7 +54,10 @@ def query_checks(runtime, actor, task_id, subject_id):
 
 
 def final_inputs(connection, task, request):
-    head = queue_head(connection, task["project_id"])
+    entry = read_entry(connection, request.entry_id)
+    head = queue_head(
+        connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
+    )
     if (head is None or head.task_id != task["task_id"] or head.entry_id != request.entry_id
             or head.attempt_id != request.attempt_id or head.state != "awaiting_evidence"):
         raise TaskBoundaryError("integration_attempt_not_current")
@@ -61,10 +65,6 @@ def final_inputs(connection, task, request):
     if not attempt or not attempt.snapshot:
         raise TaskBoundaryError("integration_final_candidate_required")
     verify_integration_snapshot(connection, task, attempt.snapshot)
-    if connection.scalar(select(environments.c.environment_id).where(
-            environments.c.workspace_id == head.candidate.binding.workspace_id,
-            environments.c.state != "disposed").limit(1)):
-        raise TaskBoundaryError("workspace_development_environment_must_be_disposed_before_build")
     return head, attempt.snapshot
 
 
@@ -75,7 +75,7 @@ def _command(grant, request, command_id, key):
                            request_digest=request_digest(intent, request))
 
 
-def _resource_draft(uow, actor, task, run, report):
+def _resource_draft(uow, actor, task, run, *, commit: str, build_operation_id: str, source_input_set_ref):
     from modules.collaboration.facts import read_declaration
     from modules.collaboration.input_commands import bind_initial_input_in_uow
     from modules.collaboration.lifecycle_commands import create_task
@@ -84,8 +84,8 @@ def _resource_draft(uow, actor, task, run, report):
 
     declaration = read_declaration(uow.connection, task)
     draft = declaration.model_copy(update={
-        "title": "发布验证 · " + report.source_ref.revision[:12],
-        "goal": f"为构建 {report.build_operation_id} 预留隔离实例，核对制品、服务和健康状态。",
+        "title": "发布验证 · " + commit[:12],
+        "goal": f"为构建 {build_operation_id} 预留隔离实例，核对制品、服务和健康状态。",
         "budget": TaskBudget(amount="0", currency=declaration.budget.currency),
     })
     created = create_task(uow, actor, run.project_id, CreateTaskRequest(
@@ -95,7 +95,7 @@ def _resource_draft(uow, actor, task, run, report):
         raise TaskBoundaryError(created.body.code)
     bound = bind_initial_input_in_uow(uow, actor, created.body.task_id, BindInitialTaskInputRequest(
         expected_version=created.body.version, expected_control_revision=created.body.control_revision,
-        expected_input_validity_revision=created.body.input_validity_revision, input_set_ref=report.source_input_set_ref,
+        expected_input_validity_revision=created.body.input_validity_revision, input_set_ref=source_input_set_ref,
     ), idempotency_key="release-input-" + run.command_id)
     if bound.status_code != 200:
         raise TaskBoundaryError(bound.body.code)
@@ -115,10 +115,26 @@ def _authorize_execution(uow, actor, task, run, *, project_actor=None):
         authorize_current(uow, actor, task_resource(task), "candidate.submit")
         final_inputs(uow.connection, task, request)
     else:
-        view = require_verified_report(uow.connection, task, request.report_id)
-        require_merged_report(uow.connection, task, view)
+        if request.report_id.startswith("build-operation-") and task_acceptance_mode(uow.connection, task) == "none":
+            entry = require_merged_build(uow.connection, task, request.report_id)
+            bview = verified_final_build(uow.connection, task, entry, request.report_id)
+            build_operation_id = bview.record.operation_id
+            commit = bview.record.fixed_inputs.candidate.candidate_commit
+            source_input_set_ref = bview.record.fixed_inputs.source_input_set_ref
+            resolved_report_id = None
+        else:
+            view = require_verified_report(uow.connection, task, request.report_id)
+            require_merged_report(uow.connection, task, view)
+            build_operation_id = view.report.build_operation_id
+            commit = view.report.source_ref.revision
+            source_input_set_ref = view.report.source_input_set_ref
+            resolved_report_id = request.report_id
         if request.resource_task_id is None:
-            resource_id = _resource_draft(uow, proj_actor, task, run, view.report)
+            resource_id = _resource_draft(
+                uow, proj_actor, task, run,
+                commit=commit, build_operation_id=build_operation_id,
+                source_input_set_ref=source_input_set_ref,
+            )
             resource_caller = proj_actor
         else:
             resource_id = request.resource_task_id
@@ -130,8 +146,8 @@ def _authorize_execution(uow, actor, task, run, *, project_actor=None):
             expected_control_revision=resource["control_revision"],
             expected_input_validity_revision=resource["input_validity_revision"], allowed_states=("draft", "active"))
         grants.append(("resources", grant.envelope))
-        run = run.model_copy(update={"build_operation_id": view.report.build_operation_id,
-                                     "report_id": request.report_id, "resource_task_id": resource_id})
+        run = run.model_copy(update={"build_operation_id": build_operation_id,
+                                     "report_id": resolved_report_id, "resource_task_id": resource_id})
     # 每个后台身份只可用于原来批准的项目或任务，不扩大任一任务的权限。
     for suffix, grant in grants:
         key = run.command_id + "-" + suffix

@@ -24,7 +24,7 @@ def _peer_candidates(uow, task, run, request, candidate_id=None):
     context, incoming = request.context, request.runtime_input
     spec = context.work_item_spec
     assignment = spec.assignment if spec else None
-    if request.policy.role != "developer" or not assignment or not assignment.writable_paths:
+    if request.policy.role != "developer" or not assignment or not assignment.writable_globs:
         raise TaskBoundaryError("agent_role_tool_not_allowed")
     item, session = work_items.c, agent_sessions.c
     rows = uow.connection.execute(select(item.work_item_id, item.owner_session_id, item.run_requirements_json)
@@ -43,7 +43,7 @@ def _peer_candidates(uow, task, run, request, candidate_id=None):
     actor = actor_for_command(uow, run["source_command_id"])
     for item_id, (session_id, requirements) in items.items():
         peer = requirements.assignment
-        if (session_id == owner or not peer or not peer.writable_paths or peer.key == assignment.key
+        if (session_id == owner or not peer or not peer.writable_globs or peer.key == assignment.key
                 or peer.command_id != assignment.command_id or peer.plan_revision != assignment.plan_revision
                 or peer.contract_revision != assignment.contract_revision or peer.base_commit != assignment.base_commit):
             continue

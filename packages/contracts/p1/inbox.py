@@ -7,8 +7,9 @@ from pydantic import Field, StrictBool
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.task_control_contracts import TaskState
-from packages.contracts.p1.delivery_records import SecretVersionReference
-from packages.contracts.p1.deployment_prepare import MissingParameterSlot, MissingSecretSlot
+from packages.contracts.p1.deployment_prepare import (
+    MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
+)
 from packages.contracts.p1.deployment_readiness import DeploymentReadiness
 from packages.contracts.p1.projects import CollaborationMode
 from packages.contracts.p1.task_results import TaskAttention, TaskStage
@@ -64,7 +65,7 @@ class InboxConfigNeeded(Contract):
     task_title: str = Field(min_length=1, max_length=160)
     missing_parameters: tuple[MissingParameterSlot, ...] = Field(default=(), max_length=64)
     missing_secret_slots: tuple[MissingSecretSlot, ...] = Field(default=(), max_length=64)
-    available_secret_refs: tuple[SecretVersionReference, ...] = Field(default=(), max_length=64)
+    missing_config_files: tuple[MissingConfigFileSlot, ...] = Field(default=(), max_length=64)
     summary: str = Field(min_length=1, max_length=512)
     can_manage: StrictBool
 
@@ -79,6 +80,8 @@ class InboxIncidentAction(Contract):
     opened_at: UtcTimestamp
     owner_id: Identifier | None = None
     release_id: Identifier | None = None
+    services: tuple[Identifier, ...] = Field(default=(), max_length=16)
+    affected_services: tuple[Identifier, ...] = Field(default=(), max_length=16)
     diagnosis_recommendation: Literal["inspect_entry", "request_restart", "request_repair", "inspect"] | None = None
     diagnosis_summary: str = Field(min_length=1, max_length=512)
     investigation_state: Literal["queued", "running", "succeeded", "failed", "interrupted"] | None = None

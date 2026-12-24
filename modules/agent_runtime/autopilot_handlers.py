@@ -253,21 +253,10 @@ def _start_ready_dev_work_items(
         )).mappings().one_or_none()
         if not _task_is_current(task, ctx):
             return AutopilotOutcome("skipped", "task_not_current")
-        max_rounds = uow.connection.scalar(select(projects.c.max_auto_continue_rounds).where(
-            projects.c.project_id == task["project_id"],
-        ))
         raw_targets = _ready_dev_targets(uow.connection, ctx.subject_id, require_depends_on=require_depends_on)
-        targets: list[tuple[str, str | None, int]] = []
-        for item_id, session_id, session_version in raw_targets:
-            if (check_continue_limit and session_id is not None and max_rounds is not None
-                    and _consecutive_auto_continue_rounds(uow.connection, session_id) > max_rounds):
-                limit_skipped = True
-                continue
-            targets.append((item_id, session_id, session_version))
+        targets: list[tuple[str, str | None, int]] = list(raw_targets)
     if not targets:
-        return AutopilotOutcome(
-            "skipped", "auto_continue_limit_reached" if limit_skipped else "no_ready_work_items",
-        )
+        return AutopilotOutcome("skipped", "no_ready_work_items")
 
     queued = 0
     last_skip: str | None = None
@@ -385,6 +374,7 @@ def _handle_developer_continue(
 ) -> AutopilotOutcome:
     if run_row["state"] != "succeeded":
         return AutopilotOutcome("skipped", "agent_run_not_succeeded")
+    role = start_req.policy.role
     session_id = start_req.runtime_input.session_id
     work_item_id = start_req.context.work_item_id
     with UnitOfWork(ctx.runtime.control_engine) as uow:
@@ -393,11 +383,6 @@ def _handle_developer_continue(
         )).mappings().one_or_none()
         if not _task_is_current(task, ctx):
             return AutopilotOutcome("skipped", "task_not_current")
-        max_rounds = uow.connection.scalar(select(projects.c.max_auto_continue_rounds).where(
-            projects.c.project_id == task["project_id"],
-        ))
-        if max_rounds is None:
-            return AutopilotOutcome("skipped", "project_not_found")
         session = uow.connection.execute(select(agent_sessions).where(
             agent_sessions.c.session_id == session_id,
             agent_sessions.c.task_id == ctx.subject_id,
@@ -415,13 +400,10 @@ def _handle_developer_continue(
             return AutopilotOutcome("skipped", "agent_work_item_has_active_run")
         if _has_open_wait(uow.connection, ctx.subject_id, work_item_id):
             return AutopilotOutcome("skipped", "agent_operation_waiting")
-        consecutive = _consecutive_auto_continue_rounds(uow.connection, session_id)
-        if consecutive > max_rounds:
-            return AutopilotOutcome("skipped", "auto_continue_limit_reached")
         session_version = session["version"]
 
     outcome, code = _start_work_item_run(
-        ctx, _agent_starter(ctx), work_item_id, role="developer",
+        ctx, _agent_starter(ctx), work_item_id, role=role,
         session_id=session_id, expected_session_version=session_version,
         idempotency_key=f"auto-cont-{_short_hash(run_id)}",
     )
@@ -474,7 +456,7 @@ def handle_after_agent_run(ctx: AutopilotContext) -> AutopilotOutcome:
         if _candidate_ready_hook is not None:
             return _candidate_ready_hook(ctx, run_id, run_row)
         return unlocked
-    if start_req.policy.role == "developer" and reason in _AUTO_CONTINUE_REASONS:
+    if start_req.policy.role in {"developer", "coordinator"} and reason in _AUTO_CONTINUE_REASONS:
         return _handle_developer_continue(ctx, run_id, run_row, start_req)
     return AutopilotOutcome("skipped", "autopilot_run_no_action")
 
@@ -666,19 +648,12 @@ def _resume_single_work_item(
         task = uow.connection.execute(select(tasks).where(tasks.c.task_id == ctx.subject_id)).mappings().one_or_none()
         if not _task_is_current(task, ctx):
             return AutopilotOutcome("skipped", "task_not_current")
-        max_rounds = uow.connection.scalar(select(projects.c.max_auto_continue_rounds).where(
-            projects.c.project_id == task["project_id"],
-        ))
-        if max_rounds is None:
-            return AutopilotOutcome("skipped", "project_not_found")
         session = uow.connection.execute(select(agent_sessions).where(
             agent_sessions.c.session_id == session_id,
             agent_sessions.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
         if session is None or session["deleted_at"] is not None or session["state"] != "idle":
             return AutopilotOutcome("skipped", "agent_session_not_idle")
-        if _consecutive_auto_continue_rounds(uow.connection, session_id) > max_rounds:
-            return AutopilotOutcome("skipped", "auto_continue_limit_reached")
         session_version = session["version"]
 
     outcome, code = _start_work_item_run(

@@ -1,137 +1,267 @@
 import { useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
 import { workItemName as roleName } from "../lib/format";
-import { profiles } from "../lib/noteRequirements";
 import type { Task, WorkAssignment, WorkItem } from "../types";
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, ErrorNotice, IdChip, KeyValueGrid, StatusBadge } from "./Primitives";
 
-type Plan = NonNullable<NonNullable<AgentRunDetail["handoff"]>["plan"]>;
+type SuggestionPlan = NonNullable<NonNullable<AgentRunDetail["handoff"]>["plan"]>;
+type WorkPlanPayload = {
+  contract: string;
+  developers: {
+    key: string;
+    goal: string;
+    deliverable: string;
+    writable_globs: string[];
+    depends_on?: string[];
+    budget_limit?: string | null;
+  }[];
+  reply_timeout_minutes: number;
+  rework_limit: number;
+};
+type DeveloperDraft = {
+  id: number;
+  key: string;
+  goal: string;
+  deliverable: string;
+  globsText: string;
+  dependsOnText: string;
+  budgetLimit: string;
+};
 type Transfer = { from_key: string; to_key: string; path: string };
 type Consolidation = { target_key: string; reason: string };
 type FormProps<T> = { disabledReason?: string; onSave: (value: T) => Promise<CommandOutcome> };
-const manualDevelopers: Plan["developers"] = ["frontend", "backend"].map(key => ({
-  key, goal: "", deliverable: "", writable_paths: [],
-}));
 
-function WorkPlanForm({ suggestion, template, currency, expanding, disabledReason, onSave }: FormProps<Plan> & {
-  suggestion?: Plan; template?: Plan; currency: string; expanding: boolean;
+const ASSIGNMENT_KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const MIN_DEVELOPERS = 2;
+const MAX_DEVELOPERS = 8;
+
+function initialDrafts(suggestion?: SuggestionPlan): DeveloperDraft[] {
+  if (suggestion?.developers.length) {
+    return suggestion.developers.map((item, index) => ({
+      id: index + 1,
+      key: item.key,
+      goal: item.goal,
+      deliverable: item.deliverable,
+      globsText: item.writable_globs.join("\n"),
+      dependsOnText: item.depends_on?.join(", ") ?? "",
+      budgetLimit: item.budget_limit ?? "",
+    }));
+  }
+  return [
+    { id: 1, key: "work_1", goal: "", deliverable: "", globsText: "", dependsOnText: "", budgetLimit: "" },
+    { id: 2, key: "work_2", goal: "", deliverable: "", globsText: "", dependsOnText: "", budgetLimit: "" },
+  ];
+}
+
+function nextWorkKey(drafts: DeveloperDraft[]): string {
+  const existing = new Set(drafts.map(item => item.key.trim()));
+  for (let index = 1; index <= MAX_DEVELOPERS + 8; index += 1) {
+    const candidate = `work_${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `work_${Date.now() % 1000}`;
+}
+
+function WorkPlanForm({ suggestion, currency, expanding, disabledReason, onSave }: FormProps<WorkPlanPayload> & {
+  suggestion?: SuggestionPlan; currency: string; expanding: boolean;
 }) {
-  const choices = suggestion?.developers ?? template?.developers ?? manualDevelopers;
-  const agreement = template ? "共同约定" : "接口约定";
-  const [first, setFirst] = useState(0);
-  const developers = [choices[first], ...choices.filter((_, index) => index !== first)];
-  const showOptions = !!suggestion || expanding;
-  const [paths, setPaths] = useState<Record<string, string>>(() => Object.fromEntries(
-    developers.map(item => [item.key, item.writable_paths.join("\n")]),
-  ));
+  const [drafts, setDrafts] = useState<DeveloperDraft[]>(() => initialDrafts(suggestion));
+  const [nextId, setNextId] = useState(() => (suggestion?.developers.length ?? 2) + 1);
+  const [firstId, setFirstId] = useState(() => initialDrafts(suggestion)[0]?.id ?? 1);
+  const [contract, setContract] = useState(() => suggestion?.contract ?? "");
+  const [timeout, setTimeoutValue] = useState(() => String(suggestion?.reply_timeout_minutes ?? 30));
+  const [rework, setRework] = useState(() => String(suggestion?.rework_limit ?? 3));
   const [edited, setEdited] = useState(false);
   const [error, setError] = useState("");
+
+  const orderedDrafts = expanding
+    ? [
+      ...drafts.filter(item => item.id === firstId),
+      ...drafts.filter(item => item.id !== firstId),
+    ]
+    : drafts;
+
+  const updateDraft = (id: number, patch: Partial<DeveloperDraft>) => {
+    setEdited(true);
+    setDrafts(current => current.map(item => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const addDraft = () => {
+    if (drafts.length >= MAX_DEVELOPERS) return;
+    const id = nextId;
+    setNextId(id + 1);
+    setEdited(true);
+    setDrafts(current => [
+      ...current,
+      { id, key: nextWorkKey(current), goal: "", deliverable: "", globsText: "", dependsOnText: "", budgetLimit: "" },
+    ]);
+  };
+
+  const removeDraft = (id: number) => {
+    if (drafts.length <= MIN_DEVELOPERS) return;
+    setEdited(true);
+    setDrafts(current => {
+      const remaining = current.filter(item => item.id !== id);
+      if (id === firstId && remaining[0]) setFirstId(remaining[0].id);
+      return remaining;
+    });
+  };
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (disabledReason) return;
-    const fields = new FormData(event.currentTarget);
-    const read = (name: string) => String(fields.get(name)).trim();
-    const contract = read("contract");
-    const items = developers.map(({ key }) => ({
-      key, goal: read(`${key}-goal`), deliverable: read(`${key}-deliverable`),
-      writable_paths: paths[key].split("\n").map(path => path.trim()).filter(Boolean),
-      ...(showOptions && {
-        depends_on: read(`${key}-dependencies`).split(/[,，\s]+/).filter(Boolean),
-        budget_limit: read(`${key}-budget`) || null,
-      }),
-    }));
-    if (!contract || items.some(item => !item.goal || !item.deliverable || !item.writable_paths.length)) {
-      setError(`请填写${agreement}，并为每个工作项填写目标、交付物和可写文件。`);
+    const trimmedContract = contract.trim();
+    const seenKeys = new Set<string>();
+    const items: WorkPlanPayload["developers"] = [];
+    for (const draft of orderedDrafts) {
+      const key = draft.key.trim();
+      const goal = draft.goal.trim();
+      const deliverable = draft.deliverable.trim();
+      const writableGlobs = draft.globsText.split("\n").map(line => line.trim()).filter(Boolean);
+      if (!ASSIGNMENT_KEY_RE.test(key) || key === "integration") {
+        setError("工作项标识需为小写字母开头，可含数字、连字符或下划线（不能使用 integration）。");
+        return;
+      }
+      if (seenKeys.has(key)) {
+        setError(`工作项标识 "${key}" 重复，请为每个工作项设置不同标识。`);
+        return;
+      }
+      seenKeys.add(key);
+      if (!goal || !deliverable || !writableGlobs.length || writableGlobs.length > 128) {
+        setError("请为每个工作项填写目标、交付物和 1 至 128 条可写范围规则。");
+        return;
+      }
+      const dependsOn = draft.dependsOnText.split(/[,，\s]+/).filter(Boolean);
+      items.push({
+        key,
+        goal,
+        deliverable,
+        writable_globs: writableGlobs,
+        depends_on: dependsOn,
+        budget_limit: draft.budgetLimit.trim() || null,
+      });
+    }
+    if (!trimmedContract || items.length < MIN_DEVELOPERS || items.length > MAX_DEVELOPERS) {
+      setError("请填写接口约定，并保持 2 至 8 个开发工作项。");
       return;
     }
     setError("");
-    const result = await onSave(suggestion && !edited ? suggestion : {
-      contract, developers: items, reply_timeout_minutes: Number(read("timeout")), rework_limit: Number(read("rework")),
+    const result = await onSave({
+      contract: trimmedContract,
+      developers: items,
+      reply_timeout_minutes: Number(timeout),
+      rework_limit: Number(rework),
     });
     if (result.error) setError(result.error);
   };
 
   return (
-    <form className="ch-disclosure-body ch-form-stack" onSubmit={submit} onChange={() => setEdited(true)}>
+    <form className="ch-disclosure-body ch-form-stack" onSubmit={submit}>
       {expanding ? (
         <label className="ch-field">
           <span className="ch-field-label">原开发者继续负责哪一项？</span>
-          <select className="ch-select" value={choices[first].key} onChange={event => setFirst(event.target.selectedIndex)}>
-            {choices.map(({ key }) => <option key={key} value={key}>{roleName(key)}</option>)}
+          <select className="ch-select" value={firstId} onChange={event => {
+            setEdited(true);
+            setFirstId(Number(event.target.value));
+          }}>
+            {drafts.map(item => (
+              <option key={item.id} value={item.id}>{roleName(item.key.trim() || `work_${item.id}`)}</option>
+            ))}
           </select>
           <span className="ch-field-hint">
-            所选工作项排在第一位，沿用原会话和工作区。请把原开发者写过的文件全部留给这一项，包括写过又撤回的文件。
+            所选工作项沿用原会话和工作区，原开发者改过的文件需落在这一项的可写范围内。
           </span>
         </label>
-      ) : <span className="ch-muted">确认后，各工作项共用这份约定。原工作项改为集成，等待各方交付代码。</span>}
+      ) : <span className="ch-muted">确认后将按此分工拆分 2 至 8 个开发项，原工作项转为集成。</span>}
+
       <label className="ch-field">
-        <span className="ch-field-label">{agreement}</span>
-        <textarea className="ch-textarea" name="contract" rows={3} required defaultValue={suggestion?.contract ?? template?.contract}
-          placeholder={template ? "写清两项工作都要遵守的要求。" : "写清请求方式、路径、参数和返回值，以及参数为空时如何处理。"} />
+        <span className="ch-field-label">接口约定</span>
+        <textarea className="ch-textarea" rows={3} required value={contract}
+          onChange={event => { setEdited(true); setContract(event.target.value); }}
+          placeholder="写清模块职责边界、接口路径、数据结构、参数返回值及边界情况处理方式。" />
       </label>
+
       <div className="ch-form-row">
         <label className="ch-field">
           <span className="ch-field-label">等待回复多少分钟后提醒</span>
-          <input className="ch-input" name="timeout" type="number" min={1} max={525600} required
-            defaultValue={suggestion?.reply_timeout_minutes ?? 30} />
+          <input className="ch-input" type="number" min={1} max={525600} required
+            value={timeout} onChange={event => { setEdited(true); setTimeoutValue(event.target.value); }} />
         </label>
         <label className="ch-field">
           <span className="ch-field-label">同一问题无进展时，第几次返工请你决定</span>
-          <input className="ch-input" name="rework" type="number" min={2} max={128} required
-            defaultValue={suggestion?.rework_limit ?? 3} />
+          <input className="ch-input" type="number" min={2} max={128} required
+            value={rework} onChange={event => { setEdited(true); setRework(event.target.value); }} />
         </label>
       </div>
-      <div className="ch-section-head">
-        <span className="ch-field-hint">可写文件请填相对仓库根目录的路径，每行一个文件。同一文件只能交给一方。</span>
-        {!suggestion && !template && <ActionButton type="button" size="sm" disabled={!!paths.frontend || !!paths.backend}
-          disabledReason="先清空两边的文件列表，再填入示例"
-          onClick={() => setPaths({
-            frontend: "frontend/src/api.ts\nfrontend/src/App.tsx",
-            backend: "backend/app/routes.py\nbackend/openapi.json",
-          })}>填入便签示例路径</ActionButton>}
+
+      <div className="ch-btn-group" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <span className="ch-field-hint">
+          可写范围支持每行一条相对路径或 Glob 规则（如 src/api/**、web/**/*.tsx），不同工作项的范围不能重叠。
+        </span>
+        <ActionButton size="sm" type="button" onClick={addDraft}
+          disabled={drafts.length >= MAX_DEVELOPERS}
+          disabledReason={drafts.length >= MAX_DEVELOPERS ? "最多配置 8 个开发工作项" : undefined}>
+          + 添加工作项（{drafts.length}/{MAX_DEVELOPERS}）
+        </ActionButton>
       </div>
-      <div className="ch-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))" }}>
-        {developers.map(({ key, goal, deliverable, depends_on, budget_limit }) => (
-          <div className="ch-card" key={key}>
-            {showOptions && <strong>{key}{expanding && key === choices[first].key && " · 原开发者继续"}</strong>}
+
+      <div className="ch-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))" }}>
+        {orderedDrafts.map(draft => (
+          <div className="ch-card" key={draft.id}>
+            <div className="ch-btn-group" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <strong>
+                {draft.key.trim() || "未命名工作项"}
+                {expanding && draft.id === firstId && " · 原开发者继续"}
+              </strong>
+              <ActionButton size="sm" type="button" onClick={() => removeDraft(draft.id)}
+                disabled={drafts.length <= MIN_DEVELOPERS}
+                disabledReason={drafts.length <= MIN_DEVELOPERS ? "至少保留 2 个开发工作项" : undefined}>
+                移除
+              </ActionButton>
+            </div>
             <label className="ch-field">
-              <span className="ch-field-label">{roleName(key)}目标</span>
-              <textarea className="ch-textarea" name={`${key}-goal`} rows={2} maxLength={4096} required defaultValue={goal} />
+              <span className="ch-field-label">工作项标识</span>
+              <input className="ch-input ch-input-mono" required maxLength={32}
+                placeholder="例如 api、web、worker"
+                value={draft.key} onChange={event => updateDraft(draft.id, { key: event.target.value })} />
             </label>
             <label className="ch-field">
-              <span className="ch-field-label">{roleName(key)}交付物</span>
-              <textarea className="ch-textarea" name={`${key}-deliverable`} rows={2} required defaultValue={deliverable} />
+              <span className="ch-field-label">目标</span>
+              <textarea className="ch-textarea" rows={2} maxLength={4096} required
+                value={draft.goal} onChange={event => updateDraft(draft.id, { goal: event.target.value })} />
             </label>
-            {showOptions && (
-              <>
-                <label className="ch-field">
-                  <span className="ch-field-label">依赖的工作项（多个标识用逗号分隔）</span>
-                  <input className="ch-input" name={`${key}-dependencies`} placeholder="无" defaultValue={depends_on?.join(", ")} />
-                </label>
-                <label className="ch-field">
-                  <span className="ch-field-label">预算上限（{currency}）</span>
-                  <input className="ch-input" name={`${key}-budget`} inputMode="decimal" placeholder="沿用任务预算"
-                    defaultValue={budget_limit ?? ""} />
-                </label>
-              </>
-            )}
             <label className="ch-field">
-              <span className="ch-field-label">{roleName(key)}可写文件</span>
-              <textarea className="ch-textarea ch-input-mono" name={`${key}-paths`} rows={3} required spellCheck={false}
-                value={paths[key]} onChange={event => setPaths({ ...paths, [key]: event.target.value })} />
+              <span className="ch-field-label">交付物</span>
+              <textarea className="ch-textarea" rows={2} required
+                value={draft.deliverable} onChange={event => updateDraft(draft.id, { deliverable: event.target.value })} />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">可写范围（每行一条路径或 Glob）</span>
+              <textarea className="ch-textarea ch-input-mono" rows={3} required spellCheck={false}
+                placeholder={"src/api/**\nshared/types.ts"}
+                value={draft.globsText} onChange={event => updateDraft(draft.id, { globsText: event.target.value })} />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">依赖的工作项（多个标识用逗号分隔）</span>
+              <input className="ch-input" placeholder="无"
+                value={draft.dependsOnText} onChange={event => updateDraft(draft.id, { dependsOnText: event.target.value })} />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">预算上限（{currency}）</span>
+              <input className="ch-input" inputMode="decimal" placeholder="沿用任务预算"
+                value={draft.budgetLimit} onChange={event => updateDraft(draft.id, { budgetLimit: event.target.value })} />
             </label>
           </div>
         ))}
       </div>
+
       {error && <ErrorNotice code={error} prefix="提交分工" />}
       <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
         <ActionButton type="submit" variant="primary" disabled={!!disabledReason} disabledReason={disabledReason}>
-          {expanding ? "确认分工并增加开发项" : suggestion && !edited ? "确认建议并保存分工"
-            : template ? "确认并保存分工" : "确认接口并保存分工"}
+          {expanding ? "确认分工并增加开发项" : suggestion && !edited ? "确认建议并保存分工" : "确认接口并保存分工"}
         </ActionButton>
       </div>
     </form>
@@ -144,24 +274,25 @@ function FileTransfer({ assignment, targets, disabledReason, onSave }: FormProps
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const reason = disabledReason ?? (assignment.writable_paths.length === 1
-    ? "每个开发工作项至少要保留一个可写文件" : undefined);
+  const globs = assignment.writable_globs;
+  const reason = disabledReason ?? (globs.length <= 1
+    ? "每个开发工作项至少要保留一条可写规则" : undefined);
 
   return (
     <>
       <ActionButton size="sm" disabled={!!reason} disabledReason={reason} onClick={() => {
         setError("");
-        setTransfer({ from_key: assignment.key, to_key: targets[0], path: assignment.writable_paths[0] });
-      }}>转交文件</ActionButton>
+        setTransfer({ from_key: assignment.key, to_key: targets[0], path: globs[0] });
+      }}>转交范围</ActionButton>
       {transfer && (
-        <ConfirmDialog open title="转交文件" confirmLabel="确认转交" danger={false} busy={busy}
+        <ConfirmDialog open title="转交可写范围" confirmLabel="确认转交" danger={false} busy={busy}
           description={(
             <div className="ch-form-stack">
               <label className="ch-field">
-                <span className="ch-field-label">从{roleName(transfer.from_key)}转出的文件</span>
+                <span className="ch-field-label">从{roleName(transfer.from_key)}转出的规则</span>
                 <select className="ch-select ch-input-mono" value={transfer.path} disabled={busy}
                   onChange={event => setTransfer({ ...transfer, path: event.target.value })}>
-                  {assignment.writable_paths.map(path => <option key={path} value={path}>{path}</option>)}
+                  {globs.map(pattern => <option key={pattern} value={pattern}>{pattern}</option>)}
                 </select>
               </label>
               <label className="ch-field">
@@ -171,7 +302,7 @@ function FileTransfer({ assignment, targets, disabledReason, onSave }: FormProps
                   {targets.map(key => <option key={key} value={key}>{roleName(key)}</option>)}
                 </select>
               </label>
-              {error && <ErrorNotice code={error} prefix="转交文件" />}
+              {error && <ErrorNotice code={error} prefix="转交范围" />}
             </div>
           )}
           onCancel={() => setTransfer(null)}
@@ -204,8 +335,8 @@ function ConsolidatePlan({ targets, disabledReason, onSave }: FormProps<Consolid
         <ConfirmDialog open title="交给一人继续" confirmLabel="确认移交" danger={false} busy={busy}
           description={(
             <div className="ch-form-stack">
-              <span>平台确认写入已停止后，所选开发者将接手所有文件，其他开发项停止。原分工、各工作区和代码差异都会保留。</span>
-              <strong>接手人需要自行对照差异合并代码，逐项核对原需求，再提交新的候选版本。</strong>
+              <span>确认后所选开发者将接手全部可写范围，其他开发项停止，现有工作区和改动会保留。</span>
+              <strong>接手人需合并已有改动后重新提交候选。</strong>
               <label className="ch-field">
                 <span className="ch-field-label">由谁继续开发？</span>
                 <select className="ch-select" value={decision.target_key} disabled={busy}
@@ -289,16 +420,11 @@ function Coordinator({ item, run, result, disabledReason, onStart }: Coordinator
 
 export function WorkPlanPanel({
   task, agent, coordinator, onTransfer, onExpand, onConsolidate, disabledReason, onSave,
-}: FormProps<Plan> & {
+}: FormProps<WorkPlanPayload> & {
   task: Task; agent?: AgentSummary; coordinator: CoordinatorProps; onTransfer: FormProps<Transfer>["onSave"];
-  onExpand: FormProps<Plan>["onSave"]; onConsolidate: FormProps<Consolidation>["onSave"];
+  onExpand: FormProps<WorkPlanPayload>["onSave"]; onConsolidate: FormProps<Consolidation>["onSave"];
 }) {
   const currency = task.declaration.budget.currency;
-  const latest = task.latest_requirement_change;
-  const preset = latest && profiles[latest.profile];
-  const template = latest && preset && "developers" in preset
-    ? { developers: preset.developers, contract: latest.contract } : undefined;
-  const agreement = template ? "共同约定" : "接口约定";
   const integration = task.work_items.find(item => item.assignment?.key === "integration");
   const plan = integration?.assignment;
   const runningReason = agent?.sessions.some(session => session.runs.some(run => run.state === "queued" || run.state === "running"))
@@ -316,7 +442,7 @@ export function WorkPlanPanel({
       || agent.sessions.some(session => session.policy?.role !== "coordinator")) return null;
     const result = coordinator.run?.work_item_revision === item.revision ? coordinator.result : null;
     const suggestion = result?.value?.handoff?.plan;
-    const form = { currency, expanding, template, disabledReason: disabledReason ?? runningReason, onSave: expanding ? onExpand : onSave };
+    const form = { currency, expanding, disabledReason: disabledReason ?? runningReason, onSave: expanding ? onExpand : onSave };
     return (
       <>
         {expanding && <span className="ch-muted">
@@ -332,12 +458,11 @@ export function WorkPlanPanel({
         )}
         <details className="ch-disclosure">
           <summary>
-            <span>{expanding ? "手动增加开发项" : "手动分工"} · {template
-              ? template.developers.map(item => roleName(item.key)).join("与") : "前端与后端"}</span>
+            <span>{expanding ? "手动增加开发项" : "手动分工"}</span>
             {!expanding && <span className="ch-muted">单人开发可直接启动新 Session</span>}
             <IconChevronDown size={14} />
           </summary>
-          <WorkPlanForm key={template ? latest?.input_revision : undefined} {...form} />
+          <WorkPlanForm {...form} />
         </details>
       </>
     );
@@ -349,7 +474,7 @@ export function WorkPlanPanel({
       && !["accepted", "failed", "cancelled"].includes(state) ? [assignment.key] : []);
   return (
     <details className="ch-disclosure">
-      <summary><span>查看或调整分工 v{planRevision} · {agreement} v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
+      <summary><span>查看或调整分工 v{planRevision} · 接口约定 v{plan.contract_revision}</span><IconChevronDown size={14} /></summary>
       <div className="ch-disclosure-body ch-form-stack">
         {agent && integration && <Coordinator item={integration} {...coordinator} />}
         <div className="ch-btn-group">
@@ -364,6 +489,7 @@ export function WorkPlanPanel({
         {task.work_items.map(item => {
           const assignment = item.assignment;
           if (!assignment) return null;
+          const globs = assignment.writable_globs;
           return (
             <div className="ch-card" key={item.work_item_id}>
               <div className="ch-btn-group">
@@ -371,7 +497,7 @@ export function WorkPlanPanel({
                 <StatusBadge value={item.state} />
                 {assignment.transferred_to && <strong>已移交给{roleName(assignment.transferred_to)}</strong>}
                 {assignment.contract_revision !== plan.contract_revision && (
-                  <span className="ch-muted">本项确认时使用{agreement} v{assignment.contract_revision}</span>
+                  <span className="ch-muted">本项确认时使用接口约定 v{assignment.contract_revision}</span>
                 )}
                 <IdChip label="工作项" value={item.work_item_id} />
                 {item.owner_session_id
@@ -390,8 +516,8 @@ export function WorkPlanPanel({
                 { label: "预算上限", value: assignment.budget_limit ? `${assignment.budget_limit} ${currency}` : "沿用任务预算" },
                 { label: "候选版本", value: item.submitted_candidate_id
                   ? <IdChip label="候选" value={item.submitted_candidate_id} /> : assignment.transferred_to ? "移交后无需提交" : "尚未提交" },
-                { label: "可写文件", value: assignment.writable_paths.length
-                  ? assignment.writable_paths.map(path => <div key={path} className="ch-mono">{path}</div>) : "无" },
+                { label: "可写范围", value: globs.length
+                  ? globs.map(pattern => <div key={pattern} className="ch-mono">{pattern}</div>) : "无" },
                 { label: "依赖", value: assignment.depends_on.length ? assignment.depends_on.map(key => (
                   <div key={key}>{roleName(key)} {item.dependency_candidates[key]
                     ? <IdChip label="候选" value={item.dependency_candidates[key]} /> : "待提交"}</div>

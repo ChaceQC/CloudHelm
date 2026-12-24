@@ -8,11 +8,12 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier, 
 from packages.contracts.p0.emergency_contracts import MaintenanceGate, MaintenanceHandback
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.p1.delivery_records import EnvironmentState
+from packages.contracts.p1.project_descriptor import ServiceKey
 
 
 class RecoveryAction(Contract):
     action: Literal["controlled_restart", "restore_compatible_artifact"]
-    service: Literal["backend", "frontend"]
+    service: ServiceKey
     source_operation_id: Identifier | None = None
 
     @model_validator(mode="after")

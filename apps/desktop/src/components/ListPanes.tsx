@@ -1,6 +1,6 @@
 import { shortenId } from "../lib/format";
 import { DELIVERY_KIND_LABELS, TASK_STAGE_LABELS } from "../lib/status";
-import type { DeliveryObject, Task } from "../types";
+import type { DeliverySummaryItem, Task } from "../types";
 import type { Hub } from "../useHub";
 import { IconPackage, IconPlan, IconPlus, IconSearch, IconTasks } from "./Icons";
 import { ActionButton, EmptyState, StatusBadge } from "./Primitives";
@@ -142,7 +142,7 @@ export function PlanListPane({
   hub: Hub;
   allCount: number;
   pendingCount: number;
-  plans: DeliveryObject[];
+  plans: DeliverySummaryItem[];
   selectedId?: string;
   search: string;
   filter: PlanFilter;
@@ -247,7 +247,7 @@ export function ObjectListPane({
 }: {
   hub: Hub;
   allCount: number;
-  objects: DeliveryObject[];
+  objects: DeliverySummaryItem[];
   selectedId?: string;
   search: string;
   filter: ObjectFilter;

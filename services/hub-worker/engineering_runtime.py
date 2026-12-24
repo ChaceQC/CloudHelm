@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -23,10 +24,9 @@ from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.workspaces.operations import resolve_workspace_operation_in_uow
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at
-from modules.workspaces.source_import import ReferenceSourceImporter
 from modules.workspaces.workfiles import WorkfileStore, _storage_id
 from packages.contracts.p1.workspace_candidates import WorkspaceWriterScope, workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.p1.workspace_git import MAX_SOURCE_BYTES, RegisteredGitSource
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.runtime import ContextSourceRead
 from packages.contracts.p2.work_item_run import WorkItemRunHandoff
@@ -38,6 +38,158 @@ registry_module = importlib.import_module("services.dev-runner.engineering_regis
 
 def _result(operation_id, state, code, **payload):
     return {"operation_id": operation_id, "state": state, "code": code, **payload}
+
+
+_CODE_FILE_LIMIT = 256 * 1024
+_CODE_SNIPPET_LIMIT = 240
+
+
+def _read_commit_text(read_file, entry) -> str:
+    from modules.agent_runtime.source_context import safe_context_text
+
+    if entry.size_bytes > _CODE_FILE_LIMIT:
+        raise WorkspaceFileError("workspace_code_file_too_large")
+    data = read_file(entry)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkspaceFileError("workspace_code_not_text") from None
+    if "\x00" in text:
+        raise WorkspaceFileError("workspace_code_not_text")
+    return safe_context_text(text)
+
+
+def _code_list_files(tree, query, base: dict) -> dict:
+    from modules.agent_runtime.code_reading import _append_page
+    from modules.agent_runtime.source_context import secret_context_path
+
+    prefix = f"{query.path}/" if query.path else ""
+    if prefix and not any(entry.path.startswith(prefix) for entry in tree.files):
+        raise WorkspaceFileError("workspace_directory_unavailable")
+    dirs: set[str] = set()
+    files_map = {}
+    for entry in tree.files:
+        if secret_context_path(entry.path):
+            continue
+        if prefix and not entry.path.startswith(prefix):
+            continue
+        rel = entry.path[len(prefix):]
+        if "/" in rel:
+            child_path = f"{prefix}{rel.split('/', 1)[0]}"
+            if not secret_context_path(child_path):
+                dirs.add(child_path)
+        else:
+            files_map[entry.path] = entry
+    children = sorted(
+        [{"path": path, "kind": "directory"} for path in dirs]
+        + [{"path": item.path, "kind": "file", "digest": item.content_digest, "size_bytes": item.size_bytes}
+           for item in files_map.values()],
+        key=lambda item: item["path"].encode("utf-8"),
+    )
+    result = {
+        **base, "path": query.path, "offset": query.offset, "total_entries": len(children),
+        "entries": [], "truncated": True, "next_offset": query.offset,
+    }
+    for item in children[query.offset:]:
+        if not _append_page(result, "entries", item, query.max_entries):
+            break
+    else:
+        result.update(truncated=False, next_offset=None)
+    return result
+
+
+def _code_search(tree, read_file, query, base: dict) -> dict:
+    from modules.agent_runtime.code_reading import _append_page, _glob_matches
+    from modules.agent_runtime.source_context import secret_context_path
+
+    if query.path and not any(entry.path == query.path or entry.path.startswith(query.path + "/")
+                              for entry in tree.files):
+        raise WorkspaceFileError("workspace_directory_unavailable")
+    pattern = re.compile(query.query, 0 if query.case_sensitive else re.IGNORECASE) if query.regex else None
+    needle = query.query if query.case_sensitive else query.query.casefold()
+    result = {
+        **base, "path": query.path, "offset": query.offset, "matches": [],
+        "skipped_too_large": 0, "skipped_not_text": 0, "skipped_counts_complete": False,
+        "truncated": True, "next_offset": query.offset,
+    }
+    seen = 0
+    for entry in tree.files:
+        if secret_context_path(entry.path) or (query.path and entry.path != query.path
+                                               and not entry.path.startswith(query.path + "/")):
+            continue
+        if not _glob_matches(entry.path, query.glob):
+            continue
+        try:
+            text = _read_commit_text(read_file, entry)
+        except WorkspaceFileError as error:
+            if error.code == "workspace_code_file_too_large":
+                result["skipped_too_large"] += 1
+                continue
+            if error.code == "workspace_code_not_text":
+                result["skipped_not_text"] += 1
+                continue
+            raise
+        for line_number, line in enumerate(text.splitlines(), 1):
+            if pattern is not None:
+                found = pattern.search(line)
+                column = found.start() if found is not None else -1
+            else:
+                haystack = line if query.case_sensitive else line.casefold()
+                column = haystack.find(needle)
+            if column < 0:
+                continue
+            if seen < query.offset:
+                seen += 1
+                continue
+            start = max(0, column - 40)
+            item = {
+                "path": entry.path, "digest": entry.content_digest, "line": line_number,
+                "column": column + 1, "snippet_start_column": start + 1,
+                "snippet": line[start:start + _CODE_SNIPPET_LIMIT],
+            }
+            if not _append_page(result, "matches", item, query.max_results):
+                return result
+            seen += 1
+    result.update(truncated=False, next_offset=None, skipped_counts_complete=True)
+    return result
+
+
+def _code_repo_map(tree, read_file, query, base: dict) -> dict:
+    from modules.agent_runtime.code_reading import _append_page
+    from modules.agent_runtime.repo_map import extract_file_symbols
+    from modules.agent_runtime.source_context import secret_context_path
+
+    if query.path and not any(entry.path == query.path or entry.path.startswith(query.path + "/")
+                              for entry in tree.files):
+        raise WorkspaceFileError("workspace_directory_unavailable")
+    matched = [
+        entry for entry in tree.files
+        if not secret_context_path(entry.path)
+        and (not query.path or entry.path == query.path or entry.path.startswith(query.path + "/"))
+    ]
+    result = {
+        **base, "path": query.path, "offset": query.offset, "files": [],
+        "total_matched_files": len(matched), "truncated": True, "next_offset": query.offset,
+    }
+    for entry in matched[query.offset:]:
+        symbols: list[dict] = []
+        note = None
+        try:
+            text = _read_commit_text(read_file, entry)
+            symbols = extract_file_symbols(entry.path, text, max_symbols=query.max_symbols_per_file)
+        except WorkspaceFileError as error:
+            if error.code in {"workspace_code_file_too_large", "workspace_code_not_text"}:
+                note = error.code
+            else:
+                raise
+        item = {
+            "path": entry.path, "digest": entry.content_digest, "size_bytes": entry.size_bytes,
+            "symbols": symbols, **({"note": note} if note else {}),
+        }
+        if not _append_page(result, "files", item, query.max_files):
+            return result
+    result.update(truncated=False, next_offset=None)
+    return result
 
 
 class EngineeringRuntime:
@@ -99,6 +251,32 @@ class EngineeringRuntime:
 
         with self.registry.admit(0) as storage, self._git_for_source(storage, source) as git:
             return read_source_context(git, source, commit, reads)
+
+    def read_source_code(self, source: RegisteredGitSource, commit: str, name: str, query) -> dict:
+        """协调员只读查询基准提交源码，自动过滤敏感路径与脱敏文本。"""
+        from modules.agent_runtime.code_reading import _text_range
+        from modules.agent_runtime.source_context import secret_context_path
+
+        if getattr(query, "path", "") and secret_context_path(query.path):
+            raise WorkspaceFileError("workspace_code_secret_path")
+        with self.registry.admit(0) as storage, self._git_for_source(storage, source) as git:
+            with git.open_commit(source, commit) as (tree, read_file):
+                base = {"commit": tree.commit, "manifest_digest": tree.manifest_digest}
+                if name == "code.list_files":
+                    return _code_list_files(tree, query, base)
+                if name == "code.read_file":
+                    entry = next((item for item in tree.files if item.path == query.path), None)
+                    if entry is None:
+                        raise WorkspaceFileError("workspace_code_file_not_found")
+                    return {
+                        **base, "path": entry.path, "digest": entry.content_digest,
+                        "size_bytes": entry.size_bytes, **_text_range(_read_commit_text(read_file, entry), query),
+                    }
+                if name == "code.search":
+                    return _code_search(tree, read_file, query, base)
+                if name == "code.repo_map":
+                    return _code_repo_map(tree, read_file, query, base)
+                raise WorkspaceFileError("workspace_code_tool_unknown")
 
     def load_deployment_materials(self, source: RegisteredGitSource, commit: str, application_dir: str):
         from modules.agent_runtime.deployment import DeploymentMaterials
@@ -199,18 +377,29 @@ class EngineeringRuntime:
             return resolve_workspace_operation_in_uow(uow, operation_id, reconciliation=True)[0]
 
     @contextmanager
-    def _git(self, storage, project_id, task_id=None):
+    def _git(self, storage, project_id, task_id=None, *, source_id=None):
         with UnitOfWork(self.control_engine) as uow:
-            row = uow.connection.execute(select(project_git_sources).where(
-                project_git_sources.c.project_id == project_id,
-            )).mappings().one()
-            source = RegisteredGitSource.model_validate(row["source_json"])
-            if workspace_metadata_digest(source) != row["source_digest"]:
+            query = select(project_git_sources).where(project_git_sources.c.project_id == project_id)
+            if source_id is not None:
+                query = query.where(project_git_sources.c.source_id == source_id)
+            rows = uow.connection.execute(query).mappings().all()
+            if not rows or (source_id is not None and len(rows) != 1):
                 raise WorkspaceFileError("git_source_record_invalid")
-            if task_id is not None:
-                source = task_source(uow.connection, task_id, source)
-        with self._git_for_source(storage, source) as git:
+            sources = []
+            for row in rows:
+                source = RegisteredGitSource.model_validate(row["source_json"])
+                if workspace_metadata_digest(source) != row["source_digest"]:
+                    raise WorkspaceFileError("git_source_record_invalid")
+                if task_id is not None:
+                    source = task_source(uow.connection, task_id, source)
+                sources.append(source)
+        git = GitObjectStore(storage.git_root)
+        try:
+            for source in sources:
+                git.register_source(source)
             yield git
+        finally:
+            git.close()
 
     @contextmanager
     def _git_for_source(self, storage, source: RegisteredGitSource):
@@ -222,39 +411,30 @@ class EngineeringRuntime:
             git.close()
 
     def source_import(self, operation_id):
+        if operation_id.startswith("source-push-"):
+            from modules.projects.source_push import execute_source_push
+
+            return execute_source_push(self, operation_id)
         from modules.workspaces.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter
 
-        with self.registry.admit(64 * 1024**2) as storage:
+        with self.registry.admit(MAX_SOURCE_BYTES) as storage:
             try:
                 spec = self._source_spec(operation_id)
             except SourceImportAlreadyFailed as error:
                 return _result(operation_id, "failed", str(error))
-            if isinstance(spec, ExternalGitImportSpec):
-                importer = ExternalGitSourceImporter(storage.git_root, self._source_spec)
-                try:
-                    try:
-                        status = importer.import_repository(operation_id)
-                    except WorkspaceFileError as error:
-                        return _result(operation_id, "unknown", error.code)
-                    if status.state == "failed":
-                        code = self.sources.finish_failed_git_import(operation_id, importer)
-                        return _result(operation_id, "failed", code)
-                    if status.state != "published":
-                        return _result(operation_id, "unknown", status.reason_code or "source_import_unsettled")
-                    registered = self.sources.finish_import(operation_id, importer)
-                    return _result(operation_id, "registered", "source_import_registered",
-                                   registration=registered.model_dump(mode="json"))
-                finally:
-                    importer.close()
-            importer = ReferenceSourceImporter(storage.git_root, registry_module.REPOSITORY, self._source_spec)
+            if not isinstance(spec, ExternalGitImportSpec):
+                raise WorkspaceFileError("source_import_spec_invalid")
+            importer = ExternalGitSourceImporter(storage.git_root, self._source_spec)
             try:
-                status = importer.query(operation_id)
-                if status.state == "not_found":
-                    importer.import_reference(operation_id)
-                    status = importer.query(operation_id)
+                try:
+                    status = importer.import_repository(operation_id)
+                except WorkspaceFileError as error:
+                    return _result(operation_id, "unknown", error.code)
+                if status.state == "failed":
+                    code = self.sources.finish_failed_git_import(operation_id, importer)
+                    return _result(operation_id, "failed", code)
                 if status.state != "published":
-                    state = "failed" if status.state == "failed" else "unknown"
-                    return _result(operation_id, state, status.reason_code or "source_import_unsettled")
+                    return _result(operation_id, "unknown", status.reason_code or "source_import_unsettled")
                 registered = self.sources.finish_import(operation_id, importer)
                 return _result(operation_id, "registered", "source_import_registered",
                                registration=registered.model_dump(mode="json"))
@@ -345,9 +525,12 @@ class EngineeringRuntime:
             from .engineering_handoffs import execute_handoff
 
             return execute_handoff(self, operation_id)
-        with self.registry.admit(128 * 1024**2) as storage:
+        with self.registry.admit(MAX_SOURCE_BYTES) as storage:
             intent = self._intent(operation_id)
-            with self._git(storage, intent.result.binding.project_id, intent.result.task_id) as git:
+            with self._git(
+                storage, intent.result.binding.project_id, intent.result.task_id,
+                source_id=intent.result.binding.source_id,
+            ) as git:
                 kind = intent.result.kind
                 if kind == "materialize":
                     return self._materialize(storage, git, operation_id, intent)

@@ -61,6 +61,13 @@ pub(crate) fn is_safe_segment(part: &str) -> bool {
         && !part.chars().any(|c| c.is_control() || "/\\?#%".contains(c))
 }
 
+pub(crate) fn is_safe_service_key(service: &str) -> bool {
+    !service.is_empty()
+        && service.len() <= 63
+        && !service.starts_with(['_', '-'])
+        && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 fn decode_route_parts(route: &str) -> Option<Vec<String>> {
     if route.len() > 4096 || route.contains(['?', '#', '\\']) { return None; }
     let decoded: Result<Vec<_>, _> = route.split('/').map(|part|
@@ -70,9 +77,8 @@ fn decode_route_parts(route: &str) -> Option<Vec<String>> {
     Some(decoded)
 }
 
-fn projects_page_route_allowed(route: &str) -> bool {
-    let Some(query) = route.strip_prefix("/api/projects?") else { return false; };
-    if route.len() > 512 || query.is_empty() || query.contains(['?', '#', '\\']) { return false; }
+fn cursor_page_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 384 || query.contains(['?', '#', '\\']) { return false; }
     let (mut seen_after, mut seen_limit) = (false, false);
     for pair in query.split('&') {
         let Some((key, raw_value)) = pair.split_once('=') else { return false; };
@@ -94,6 +100,109 @@ fn projects_page_route_allowed(route: &str) -> bool {
     true
 }
 
+fn is_safe_branch_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with(['/', '-'])
+        && !value.ends_with('/')
+        && !value.contains("..")
+        && !value.contains("//")
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace() || "\\?#%".contains(c))
+}
+
+fn merge_queue_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 512 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_source, mut seen_branch, mut seen_state, mut seen_cursor, mut seen_limit) =
+        (false, false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "source_id" if !seen_source => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_source = true;
+            }
+            "target_branch" if !seen_branch => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_branch_name(&value) { return false; }
+                seen_branch = true;
+            }
+            "state" if !seen_state => {
+                if !matches!(raw_value,
+                    "queued" | "preparing" | "awaiting_evidence" | "applying" | "merged" | "conflict" | "withdrawn")
+                {
+                    return false;
+                }
+                seen_state = true;
+            }
+            "cursor" if !seen_cursor => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(cursor) = raw_value.parse::<u32>() else { return false; };
+                if cursor > 1_000_000 { return false; }
+                seen_cursor = true;
+            }
+            "limit" if !seen_limit => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=128).contains(&limit) { return false; }
+                seen_limit = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn service_logs_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_tail, mut seen_follow, mut seen_level, mut seen_stream) = (false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "tail" if !seen_tail => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(tail) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=1000).contains(&tail) { return false; }
+                seen_tail = true;
+            }
+            "follow" if !seen_follow => {
+                // SSE 实时流（follow=true）仅允许通过 hub_subscribe_service_logs 订阅，普通查询只允许 follow=false。
+                if raw_value != "false" { return false; }
+                seen_follow = true;
+            }
+            "level" if !seen_level => {
+                if !matches!(raw_value, "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL" | "OTHER") {
+                    return false;
+                }
+                seen_level = true;
+            }
+            "stream" if !seen_stream => {
+                if !matches!(raw_value, "stdout" | "stderr" | "tty") { return false; }
+                seen_stream = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn paged_get_route_allowed(route: &str) -> bool {
+    let Some((path, query)) = route.split_once('?') else { return false; };
+    if route.len() > 768 { return false; }
+    let Some(decoded) = decode_route_parts(path) else { return false; };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["", "api", "projects"] | ["", "api", "projects", _, "role-bindings"] => {
+            route.len() <= 512 && cursor_page_query_allowed(query)
+        }
+        ["", "api", "projects", _, "merge-queue"] => merge_queue_query_allowed(query),
+        ["", "api", "projects", _, "environments", _, "services", service, "logs"] => {
+            is_safe_service_key(service) && service_logs_query_allowed(query)
+        }
+        _ => false,
+    }
+}
+
 pub fn is_markdown_route(method: &str, route: &str) -> bool {
     let Some(decoded) = decode_route_parts(route) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
@@ -110,6 +219,12 @@ pub fn is_secret_route(method: &str, route: &str) -> bool {
             | ("POST", ["", "api", "projects", _, "targets", "ssh-probe" | "bootstrap-ssh"])
             | ("POST", ["", "api", "projects", _, "targets", _, "reconcile-executor"])
             | ("POST", ["", "api", "projects", _, "targets", _, "tunnel", "reconnect"])
+            | ("POST", ["", "api", "projects", _, "environments", _, "secrets" | "config-files" | "notification-channels"])
+            | ("POST", ["", "api", "projects", _, "environments", _, "secrets", _, "revoke"])
+            | ("POST", ["", "api", "projects", _, "git-credentials"])
+            | ("POST", ["", "api", "projects", _, "git-credentials", _, "revoke"])
+            | ("POST", ["", "api", "projects", _, "registry-credentials"])
+            | ("POST", ["", "api", "projects", _, "registry-credentials", _, "revoke"])
     )
 }
 
@@ -127,8 +242,73 @@ pub fn secret_route_limits(route: &str) -> (usize, Duration) {
         | ["", "api", "projects", _, "targets", _, "tunnel", "reconnect"] => {
             (65536, Duration::from_secs(60))
         }
+        ["", "api", "projects", _, "environments", _, "secrets"] => {
+            (524288, Duration::from_secs(30))
+        }
+        ["", "api", "projects", _, "environments", _, "config-files"] => {
+            (131072, Duration::from_secs(20))
+        }
+        ["", "api", "projects", _, "environments", _, "notification-channels"] => {
+            (65536, Duration::from_secs(20))
+        }
+        ["", "api", "projects", _, "git-credentials"]
+        | ["", "api", "projects", _, "registry-credentials"] => {
+            (65536, Duration::from_secs(20))
+        }
         _ => (16384, Duration::from_secs(20)),
     }
+}
+
+pub fn deployed_app_route_allowed(method: &str, route: &str) -> bool {
+    if !matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS") {
+        return false;
+    }
+    if route.len() > 8192 || route.contains('#') || route.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let (path, query) = match route.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (route, None),
+    };
+    if path.len() > 4096 || path.contains('\\') || query.is_some_and(|q| q.len() > 4096) {
+        return false;
+    }
+    let raw_parts: Vec<&str> = path.split('/').collect();
+    if raw_parts.len() < 7 {
+        return false;
+    }
+    if raw_parts[0] != ""
+        || raw_parts[1] != "api"
+        || raw_parts[2] != "projects"
+        || raw_parts[4] != "deployment-plans"
+        || raw_parts[6] != "application"
+    {
+        return false;
+    }
+    let Ok(project_id) = percent_encoding::percent_decode_str(raw_parts[3]).decode_utf8() else {
+        return false;
+    };
+    let Ok(plan_id) = percent_encoding::percent_decode_str(raw_parts[5]).decode_utf8() else {
+        return false;
+    };
+    if !is_safe_segment(&project_id) || !is_safe_segment(&plan_id) {
+        return false;
+    }
+    for segment in &raw_parts[7..] {
+        if *segment == "." || *segment == ".." {
+            return false;
+        }
+        let Ok(decoded) = percent_encoding::percent_decode_str(segment).decode_utf8() else {
+            return false;
+        };
+        if matches!(decoded.as_ref(), "." | "..")
+            || decoded.contains('\\')
+            || decoded.chars().any(|c| c.is_control())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn is_readonly_post(method: &str, route: &str) -> bool {
@@ -139,12 +319,13 @@ pub fn is_readonly_post(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, "deployment-plans", _, "preflight"])
             | ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"])
             | ("POST", ["", "api", "workspaces", _, "editor"])
+            | ("POST", ["", "api", "projects", _, "environments", _, "notification-channels", _, "test"])
     )
 }
 
 pub fn route_allowed(method: &str, route: &str) -> bool {
-    if method == "GET" && route.starts_with("/api/projects?") {
-        return projects_page_route_allowed(route);
+    if method == "GET" && route.contains('?') {
+        return paged_get_route_allowed(route);
     }
     let Some(decoded) = decode_route_parts(route) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
@@ -154,8 +335,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
             "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
-            | "role-bindings" | "source-imports" | "targets" | "releases" | "environments"
+            | "role-bindings" | "source-imports" | "git-source-pushes" | "git-push-config"
+            | "git-credentials" | "registry-credentials" | "targets" | "releases" | "environments"
             | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance" | "incidents"),
+        ("GET", ["", "api", "projects", _, "tasks", _, "development-environments" | "preview-environments"]) => true,
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
@@ -165,15 +348,19 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
         ("GET", ["", "api", kind, _]) => matches!(*kind,
             "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
+        ("GET", ["", "api", "preview-environments", _, "access-request"]) => true,
+        ("PATCH", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
             | "incidents" | "deployment-analyses"),
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
-            | ["", "api", "projects", _, "environments", _, "probes" | "notification-policy"]
+            | ["", "api", "projects", _, "environments", _,
+               "probes" | "notification-policy" | "notification-channels" | "secrets" | "config-files" | "backups" | "restores"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
+        ("GET", ["", "api", "projects", _, "environments", _, "services", service, "logs"]) =>
+            is_safe_service_key(service),
         ("GET", ["", "api", "projects", _, "environments", _, "evidence", service, minutes, end]) =>
-            service.len() <= 63 && !service.starts_with(['_', '-'])
-            && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+            is_safe_service_key(service)
             && matches!(minutes.parse::<u8>(), Ok(1..=120))
             && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
         ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
@@ -186,8 +373,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
             "tasks" | "reference-tasks" | "project-tasks" | "deployment-analyses" | "automation-settings" | "releases" | "environments"
-            | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports"
-            | "verification-environments"),
+            | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports" | "git-source-fetches"
+            | "git-source-pushes" | "git-push-config" | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
         ("POST", ["", "api", "projects", _, "deployment-analyses", _, "adoptions"]) => true,
         ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"]) => true,
@@ -198,7 +385,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "tasks", _, action]) => matches!(*action,
             "start" | "pause" | "resume" | "cancel" | "reconcile" | "complete" | "delete"
             | "work-plan" | "agent-runs" | "review-runs" | "verification-runs"
-            | "human-tests" | "merge-queue" | "verification-selection"
+            | "human-tests" | "candidate-previews" | "development-previews"
+            | "merge-queue" | "verification-selection"
             | "candidates" | "builds" | "final-verifications" | "release-validations"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
@@ -212,10 +400,11 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "suspend" | "resume" | "reset-data" | "dispose"),
         ("POST", ["", "api", "merge-queue", _, action]) => matches!(*action, "review" | "advance"),
         ("POST", ["", "api", "preview-authorizations", _, "revoke"]) => true,
+        ("POST", ["", "api", "preview-environments", _, "stop"]) => true,
         ("POST", ["", "api", "human-tests", _, action]) => matches!(*action,
             "ready" | "conclusion" | "activity" | "renew" | "yield" | "cancel"),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, action]) =>
-            matches!(*action, "approvals" | "preflight" | "closeout"),
+            matches!(*action, "approvals" | "preflight" | "closeout" | "rework"),
         ("POST", ["", "api", "projects", _, "deployment-operations", _, "cancel"]) => true,
         ("POST", ["", "api", "projects", _, "incidents", _, action]) => matches!(*action,
             "actions" | "investigation" | "restarts" | "repair" | "priority" | "budgets"),
@@ -225,15 +414,25 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | ["", "api", "projects", _, "incidents", _, "budgets", _, "decision"]) => true,
         ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
-            matches!(*action, "configurations" | "deployment-plans" | "prepare-deployment" | "probes" | "notification-policy"),
+            matches!(*action,
+                "configurations" | "deployment-plans" | "prepare-deployment"
+                | "probes" | "notification-policy" | "backups" | "rollbacks"),
+        ("DELETE", ["", "api", "projects", _, "registry-credentials", _]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, "probes", "trials"]) => true,
+        ("POST", ["", "api", "projects", _, "environments", _, "probes", _, "delete"]) => true,
+        ("POST", ["", "api", "projects", _, "environments", _, "notification-channels", _, "delete" | "test"]) => true,
+        ("POST", ["", "api", "projects", _, "environments", _, "backups", _, "approve" | "delete" | "restore"]) => true,
+        ("POST", ["", "api", "projects", _, "environments", _, "restores", _, "approve"]) => true,
         _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_markdown_route, is_readonly_post, is_secret_route, route_allowed, secret_route_limits};
+    use super::{
+        deployed_app_route_allowed, is_markdown_route, is_readonly_post, is_secret_route,
+        route_allowed, secret_route_limits,
+    };
     use std::time::Duration;
 
     #[test]
@@ -385,6 +584,8 @@ mod tests {
             ("POST", "/api/projects/p1/releases"),
             ("POST", "/api/projects/p1/environments"),
             ("POST", "/api/projects/p1/environments/b1/configurations"),
+            ("GET", "/api/projects/p1/environments/b1/secrets"),
+            ("GET", "/api/projects/p1/environments/b1/config-files"),
             ("POST", "/api/projects/p1/environments/b1/deployment-plans"),
             ("POST", "/api/projects/p1/environments/b1/prepare-deployment"),
             ("POST", "/api/projects/p1/deployment-plans/pl1/preflight"),
@@ -472,6 +673,19 @@ mod tests {
         assert!(route_allowed("GET", "/api/projects?after=proj-050&limit=50"));
         assert!(route_allowed("GET", "/api/projects?after=proj-050"));
         assert!(route_allowed("GET", "/api/projects?limit=100"));
+        assert!(route_allowed("GET", "/api/projects/p1/role-bindings?limit=50"));
+        assert!(route_allowed("GET", "/api/projects/p1/role-bindings?after=bind-050&limit=50"));
+        assert!(!route_allowed("GET", "/api/projects/p1/role-bindings?"));
+        assert!(!route_allowed("GET", "/api/projects/p1/role-bindings?limit=101"));
+        assert!(!route_allowed("GET", "/api/projects/p1/role-bindings?after=..&limit=10"));
+        assert!(route_allowed("PATCH", "/api/projects/p1"));
+        assert!(!route_allowed("PATCH", "/api/projects"));
+        assert!(!route_allowed("PATCH", "/api/tasks/t1"));
+        assert!(route_allowed("POST", "/api/tasks/t1/candidate-previews"));
+        assert!(route_allowed("POST", "/api/tasks/t1/development-previews"));
+        assert!(route_allowed("GET", "/api/preview-environments/env-1/access-request"));
+        assert!(route_allowed("POST", "/api/preview-environments/env-1/stop"));
+        assert!(!route_allowed("POST", "/api/preview-environments/env-1/access"));
         assert!(!route_allowed("GET", "/api/projects?"));
         assert!(!route_allowed("GET", "/api/projects?limit=0"));
         assert!(!route_allowed("GET", "/api/projects?limit=101"));
@@ -479,5 +693,156 @@ mod tests {
         assert!(!route_allowed("GET", "/api/projects?after=..&limit=10"));
         assert!(!route_allowed("GET", "/api/projects?foo=bar"));
         assert!(!route_allowed("GET", "/api/tasks/t1?after=x"));
+    }
+
+    #[test]
+    fn git_credentials_fetches_and_task_dev_env_routes() {
+        let task_dev_envs = "/api/projects/p1/tasks/t1/development-environments";
+        assert!(route_allowed("GET", task_dev_envs));
+        assert!(!route_allowed("POST", task_dev_envs));
+        assert!(!route_allowed("GET", "/api/projects/p1/tasks/../development-environments"));
+        assert!(!route_allowed("GET", "/api/projects/p1/tasks/t1/development-environments/dev-1"));
+
+        let task_preview_envs = "/api/projects/p1/tasks/t1/preview-environments";
+        assert!(route_allowed("GET", task_preview_envs));
+        assert!(!route_allowed("POST", task_preview_envs));
+        assert!(!route_allowed("GET", "/api/projects/p1/tasks/../preview-environments"));
+        assert!(!route_allowed("GET", "/api/projects/p1/tasks/t1/preview-environments/env-1"));
+
+        for valid_mq in [
+            "/api/projects/p1/merge-queue",
+            "/api/projects/p1/merge-queue?limit=50",
+            "/api/projects/p1/merge-queue?source_id=src-1&target_branch=main&state=awaiting_evidence&cursor=0&limit=50",
+            "/api/projects/p1/merge-queue?target_branch=release%2Fv1.0&cursor=50&limit=128",
+        ] {
+            assert!(route_allowed("GET", valid_mq), "expected allowed: {valid_mq}");
+        }
+        for invalid_mq in [
+            "/api/projects/p1/merge-queue?",
+            "/api/projects/p1/merge-queue?limit=0",
+            "/api/projects/p1/merge-queue?limit=129",
+            "/api/projects/p1/merge-queue?state=unknown",
+            "/api/projects/p1/merge-queue?target_branch=..%2Fmain",
+            "/api/projects/p1/merge-queue?cursor=1&cursor=2",
+            "/api/projects/p1/merge-queue?foo=bar",
+        ] {
+            assert!(!route_allowed("GET", invalid_mq), "expected rejected: {invalid_mq}");
+        }
+
+        let git_fetch = "/api/projects/p1/git-source-fetches";
+        assert!(route_allowed("POST", git_fetch));
+        assert!(!route_allowed("GET", git_fetch));
+        assert!(!is_readonly_post("POST", git_fetch));
+        assert!(!is_secret_route("POST", git_fetch));
+
+        let creds = "/api/projects/p1/git-credentials";
+        let revoke = "/api/projects/p1/git-credentials/cred-1/revoke";
+        assert!(route_allowed("GET", creds));
+        assert!(!is_secret_route("GET", creds));
+        assert!(is_secret_route("POST", creds));
+        assert!(is_secret_route("POST", revoke));
+        assert!(!route_allowed("POST", creds));
+        assert!(!route_allowed("POST", revoke));
+        assert!(!route_allowed("GET", revoke));
+        assert!(!is_secret_route("POST", "/api/projects/../git-credentials"));
+        assert!(!is_secret_route("POST", "/api/projects/p1/git-credentials/../revoke"));
+        assert_eq!(secret_route_limits(creds), (65536, Duration::from_secs(20)));
+        assert_eq!(secret_route_limits(revoke), (16384, Duration::from_secs(20)));
+
+        let reg_creds = "/api/projects/p1/registry-credentials";
+        let reg_item = "/api/projects/p1/registry-credentials/rc-1";
+        let reg_revoke = "/api/projects/p1/registry-credentials/rc-1/revoke";
+        assert!(route_allowed("GET", reg_creds));
+        assert!(!is_secret_route("GET", reg_creds));
+        assert!(is_secret_route("POST", reg_creds));
+        assert!(is_secret_route("POST", reg_revoke));
+        assert!(route_allowed("DELETE", reg_item));
+        assert!(!route_allowed("POST", reg_creds));
+        assert!(!route_allowed("DELETE", reg_creds));
+        assert!(!route_allowed("DELETE", "/api/projects/p1/registry-credentials/.."));
+        assert_eq!(secret_route_limits(reg_creds), (65536, Duration::from_secs(20)));
+
+        for (method, route) in [
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/assets/app.wasm?v=123"),
+            ("POST", "/api/projects/p1/deployment-plans/pl1/application/api/v1/upload?mode=raw"),
+            ("PUT", "/api/projects/p1/deployment-plans/pl1/application/api/items/42"),
+            ("PATCH", "/api/projects/p1/deployment-plans/pl1/application/api/items/42"),
+            ("DELETE", "/api/projects/p1/deployment-plans/pl1/application/api/items/42"),
+            ("HEAD", "/api/projects/p1/deployment-plans/pl1/application/favicon.ico"),
+            ("OPTIONS", "/api/projects/p1/deployment-plans/pl1/application/api/cors"),
+        ] {
+            assert!(deployed_app_route_allowed(method, route), "expected deployed app route allowed: {method} {route}");
+        }
+        for (method, route) in [
+            ("TRACE", "/api/projects/p1/deployment-plans/pl1/application/"),
+            ("GET", "/api/projects/../deployment-plans/pl1/application/"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/../secrets"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/%2e%2e/secrets"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/a\\b"),
+            ("GET", "/api/projects/p1/deployment-plans/pl1/application/index.html#frag"),
+        ] {
+            assert!(!deployed_app_route_allowed(method, route), "expected deployed app route denied: {method} {route}");
+        }
+    }
+
+    #[test]
+    fn phase4_probes_channels_logs_backups_and_rollbacks_routes() {
+        for (method, route) in [
+            ("POST", "/api/projects/p1/environments/b1/probes/api-health/delete"),
+            ("GET", "/api/projects/p1/environments/b1/notification-channels"),
+            ("POST", "/api/projects/p1/environments/b1/notification-channels/ch-1/delete"),
+            ("POST", "/api/projects/p1/environments/b1/notification-channels/ch-1/test"),
+            ("GET", "/api/projects/p1/environments/b1/backups"),
+            ("POST", "/api/projects/p1/environments/b1/backups"),
+            ("POST", "/api/projects/p1/environments/b1/backups/bk-1/approve"),
+            ("POST", "/api/projects/p1/environments/b1/backups/bk-1/delete"),
+            ("POST", "/api/projects/p1/environments/b1/backups/bk-1/restore"),
+            ("GET", "/api/projects/p1/environments/b1/restores"),
+            ("POST", "/api/projects/p1/environments/b1/restores/rs-1/approve"),
+            ("POST", "/api/projects/p1/environments/b1/rollbacks"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs"),
+            ("GET", "/api/projects/p1/environments/b1/services/web-app_1/logs?tail=200&follow=false"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=50&level=ERROR&stream=stderr"),
+            ("GET", "/api/projects/p1/environments/b1/services/worker/logs?tail=1000&stream=tty&level=WARN&follow=false"),
+        ] {
+            assert!(route_allowed(method, route), "expected phase4 route allowed: {method} {route}");
+        }
+
+        // Notification channel creation carries optional secret and must go through secret route only.
+        let create_ch = "/api/projects/p1/environments/b1/notification-channels";
+        assert!(is_secret_route("POST", create_ch));
+        assert!(!is_secret_route("GET", create_ch));
+        assert!(!route_allowed("POST", create_ch));
+        assert_eq!(secret_route_limits(create_ch), (65536, Duration::from_secs(20)));
+        assert!(!is_secret_route("POST", "/api/projects/../environments/b1/notification-channels"));
+
+        // Channel test is a readonly POST; delete/backups/rollbacks are mutating commands.
+        assert!(is_readonly_post("POST", "/api/projects/p1/environments/b1/notification-channels/ch-1/test"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/notification-channels/ch-1/delete"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/backups"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/rollbacks"));
+
+        for (method, route) in [
+            ("DELETE", "/api/projects/p1/environments/b1/probes/api-health"),
+            ("DELETE", "/api/projects/p1/environments/b1/notification-channels/ch-1"),
+            ("DELETE", "/api/projects/p1/environments/b1/backups/bk-1"),
+            ("GET", "/api/projects/p1/environments/b1/rollbacks"),
+            ("POST", "/api/projects/p1/environments/b1/restores"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=200&follow=true"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=0"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=1001"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?level=TRACE"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?stream=stdin"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=10&tail=20"),
+            ("GET", "/api/projects/p1/environments/b1/services/api/logs?foo=bar"),
+            ("GET", "/api/projects/p1/environments/b1/services/Api/logs?tail=100"),
+            ("GET", "/api/projects/p1/environments/b1/services/-api/logs?tail=100"),
+            ("POST", "/api/projects/p1/environments/b1/services/api/logs"),
+            ("POST", "/api/projects/p1/environments/b1/backups/../delete"),
+        ] {
+            assert!(!route_allowed(method, route), "expected phase4 route denied: {method} {route}");
+        }
     }
 }

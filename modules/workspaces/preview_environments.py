@@ -1,13 +1,16 @@
-"""Preview intent transactions; physical work stays in the existing worker/Runner."""
+"""预览环境意图事务、多入口装配与进程内失效通知；物理容器操作由现有 Worker 与 Runner 执行。"""
+
+from __future__ import annotations
 
 import hashlib
 import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Callable, Literal
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import func, insert, select, update
 
 from database.commands import lock_and_get, save_result
@@ -16,50 +19,133 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
+from modules.delivery.queries import read_build_intent
 from modules.execution.tables import resource_reservations
 from modules.integration.candidates import _read, _ref
 from modules.integration.human_test_records import now_utc
 from modules.sync.events import append_event
+from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.preview_access import (
     _environment, require_current_preview_access, require_preview_device, revoke_environment_in_uow,
+    schedule_after_commit,
 )
 from modules.workspaces.preview_access_tables import preview_authorizations, preview_environments
 from modules.workspaces.preview_environment_tables import preview_environment_intents as intents
-from modules.workspaces.preview_profiles import fixed_preview_inputs
+from modules.workspaces.preview_profiles import PreviewProfile, resolve_preview_profile
 from modules.workspaces.preview_timing import PreviewClock, preview_clock
 from packages.contracts.p0.decision_common import Contract
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p0.preview_contracts import PreviewClientRoute, check_client_route, revocation_status
 from packages.contracts.p0.resource_contracts import ResourceAllocation
+from packages.contracts.p1.project_descriptor import ProjectPreviewEntry
 from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, canonical_digest
 from packages.contracts.p1.task_facts import EnvironmentMetadata, RegisteredReference
+from packages.contracts.p1.workspace_git import WorkspaceReadSpec
 from packages.contracts.p2.human_tests import HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION
 from packages.contracts.p2.preview_environments import PreviewEnvironmentResult, PreviewEnvironmentView
-from packages.contracts.p2.previews import PreviewAuthorizationRecord, PreviewEnvironmentRecord, PreviewUpstream, _origin
+from packages.contracts.p2.previews import (
+    PreviewAuthorizationRecord, PreviewEntryEndpoint, PreviewEnvironmentRecord, PreviewUpstream,
+    _origin, is_local_dev_host, normalize_preview_origin,
+)
+
+_PREPARE_DIGEST_KEYS = (
+    "environment_id", "purpose", "candidate_id", "session_id",
+    "prepare_operation_id", "control_revision", "input_validity_revision",
+    "binding_id", "parameters", "memory_mib",
+)
 
 
 class PreviewInstallation(Contract):
     management_origin: str = Field(max_length=512)
     preview_domain: str = Field(pattern=r"^[a-z0-9](?:[a-z0-9.-]{0,250}[a-z0-9])?$")
     client_route: PreviewClientRoute
+    port: int | None = Field(default=None, strict=True, ge=1, le=65535)
+    scheme: Literal["https", "http"] = "https"
+
+    @model_validator(mode="after")
+    def check_scheme_and_domain(self):
+        if self.scheme == "http" and not is_local_dev_host(self.preview_domain):
+            raise ValueError("preview_https_origin_required")
+        return self
+
+    @property
+    def effective_domain(self) -> str:
+        if self.preview_domain == "127.0.0.1":
+            return "preview.localhost"
+        return self.preview_domain
+
+    @property
+    def normalized_port(self) -> int | None:
+        if self.port is None:
+            return None
+        if (self.scheme == "https" and self.port == 443) or (self.scheme == "http" and self.port == 80):
+            return None
+        return self.port
+
+    @property
+    def port_suffix(self) -> str:
+        port = self.normalized_port
+        return "" if port is None else f":{port}"
+
+    def entry_origin_for(
+        self, environment_id: str, entry_name: str | None = None, *, is_primary: bool = True,
+    ) -> str:
+        host = (
+            f"{environment_id}.{self.effective_domain}"
+            if is_primary or not entry_name
+            else f"{entry_name}--{environment_id}.{self.effective_domain}"
+        )
+        return _origin(f"{self.scheme}://{host}{self.port_suffix}")
+
+    def matches_preview_origin(self, candidate_origin: str) -> bool:
+        try:
+            cand_scheme, cand_host, cand_port = normalize_preview_origin(candidate_origin)
+        except ValueError:
+            return False
+        if candidate_origin == _origin(self.management_origin):
+            return False
+        if cand_scheme != self.scheme:
+            return False
+        cand_norm_port = None if (
+            (cand_scheme == "https" and cand_port == 443)
+            or (cand_scheme == "http" and cand_port == 80)
+        ) else cand_port
+        if cand_norm_port != self.normalized_port:
+            return False
+        domains = {self.effective_domain, self.preview_domain}
+        return any(cand_host.endswith("." + domain) for domain in domains)
+
+    def form_action_csp(self) -> str:
+        return f"{self.scheme}://*.{self.effective_domain}{self.port_suffix}"
 
 
-def installation_descriptor():
-    """The optional file contains public installation/evidence metadata only."""
+def installation_descriptor() -> PreviewInstallation | None:
+    """读取可选的预览安装描述文件（仅包含公开域名、路由与隔离证据元数据）。"""
     path = os.environ.get("CLOUDHELM_PREVIEW_DESCRIPTOR")
     if not path:
         return None
     descriptor = PreviewInstallation.model_validate_json(Path(path).read_text(encoding="utf-8"))
     check_client_route(descriptor.client_route)
-    management = _origin(descriptor.management_origin)
-    domain = _origin("https://" + descriptor.preview_domain)
-    if management == domain or management.endswith("." + domain):
+    mgmt_scheme, mgmt_host, mgmt_port = normalize_preview_origin(descriptor.management_origin)
+    domain_scheme, domain_host, domain_port = normalize_preview_origin(
+        f"{descriptor.scheme}://{descriptor.effective_domain}{descriptor.port_suffix}",
+    )
+    mgmt_norm_port = None if (mgmt_scheme == "https" and mgmt_port == 443) or (mgmt_scheme == "http" and mgmt_port == 80) else mgmt_port
+    dom_norm_port = None if (domain_scheme == "https" and domain_port == 443) or (domain_scheme == "http" and domain_port == 80) else domain_port
+    if (mgmt_scheme == domain_scheme and mgmt_norm_port == dom_norm_port
+            and (mgmt_host == domain_host or mgmt_host.endswith("." + domain_host))):
         raise ValueError("preview_management_host_must_differ")
     return descriptor
 
 
-def save_environment(connection, record):
+def _preview_profile(record: PreviewEnvironmentRecord) -> str:
+    if record.purpose == "development":
+        return f"{record.preview_mode}-development-preview-r1"
+    return f"{record.preview_mode}-candidate-preview-r1"
+
+
+def save_environment(connection, record: PreviewEnvironmentRecord):
     connection.execute(update(preview_environments).where(
         preview_environments.c.environment_id == record.environment_id,
     ).values(state=record.state, entry_origin=record.entry_origin, record_json=record.model_dump(mode="json")))
@@ -89,8 +175,252 @@ def _access_state(grant: PreviewAuthorizationRecord, environment: PreviewEnviron
     return "redeemed" if grant.ticket_state == "consumed" else "pending_redemption"
 
 
+def _resolve_development_preview_entries(connection, dev_intent, row) -> tuple[ProjectPreviewEntry, ...]:
+    """从工作区项目描述符或开发环境规格动态解析全部开发预览入口与模式。"""
+    spec = dev_intent.request.spec
+    declared_on_spec = getattr(spec, "preview_entries", None)
+    if declared_on_spec:
+        entries = tuple(
+            item if isinstance(item, ProjectPreviewEntry) else ProjectPreviewEntry.model_validate(item)
+            for item in declared_on_spec
+        )
+        if entries:
+            return entries
+
+    descriptor = None
+    try:
+        workspace = read_workspace_row(connection, row["workspace_id"])
+        files_json = workspace.get("files_json")
+        if isinstance(files_json, dict) and files_json.get("operation_id"):
+            from modules.agent_runtime.task_files import read_task_workspace_descriptor
+
+            read_spec = WorkspaceReadSpec(
+                binding=spec.binding,
+                materialization_operation_id=files_json["operation_id"],
+            )
+            descriptor = read_task_workspace_descriptor(read_spec)
+    except Exception:
+        descriptor = None
+
+    if descriptor is not None:
+        if descriptor.preview.mode == "none":
+            raise TaskBoundaryError("preview_not_applicable")
+        entries = descriptor.preview.all_entries()
+        if entries:
+            return entries
+        raise TaskBoundaryError("preview_not_applicable")
+
+    if spec.services:
+        entry_service = spec.services[0]
+        port = 8000
+        return (
+            ProjectPreviewEntry(
+                name=entry_service,
+                service=entry_service,
+                container_port=port,
+                mode="web_http",
+                health_path="/",
+                docs_path=None,
+            ),
+        )
+    raise TaskBoundaryError("preview_not_applicable")
+
+
+def _resolve_candidate_preview_entries(connection, candidate) -> tuple[ProjectPreviewEntry, ...]:
+    _, build = read_build_intent(connection, candidate.build_operation_id)
+    return build.fixed_inputs.definition.preview.all_entries()
+
+
+def _parse_upstreams(observation: dict) -> tuple[PreviewUpstream, ...]:
+    items: list[PreviewUpstream] = []
+    seen: set[tuple[str, int]] = set()
+    raw_upstreams = observation.get("upstreams")
+    if isinstance(raw_upstreams, list):
+        for item in raw_upstreams:
+            upstream = PreviewUpstream(service=item["service"], host=item["host"], port=item["port"])
+            key = (upstream.service, upstream.port)
+            if key not in seen:
+                seen.add(key)
+                items.append(upstream)
+    raw_targets = observation.get("targets") or {}
+    if isinstance(raw_targets, dict):
+        for service, target in raw_targets.items():
+            if not isinstance(target, dict):
+                continue
+            svc_name = target.get("service", service)
+            upstream = PreviewUpstream(service=svc_name, host=target["host"], port=target["port"])
+            key = (upstream.service, upstream.port)
+            if key not in seen:
+                seen.add(key)
+                items.append(upstream)
+    return tuple(items)
+
+
+def _build_entry_endpoints(
+    connection,
+    record: PreviewEnvironmentRecord,
+    payload: dict,
+    descriptor: PreviewInstallation,
+    upstreams: tuple[PreviewUpstream, ...],
+) -> tuple[str, tuple[PreviewEntryEndpoint, ...]]:
+    upstream_by_service: dict[str, list[PreviewUpstream]] = {}
+    for item in upstreams:
+        upstream_by_service.setdefault(item.service, []).append(item)
+
+    declared: list[ProjectPreviewEntry] = []
+    raw_entries = payload.get("preview_entries")
+    if isinstance(raw_entries, list) and raw_entries:
+        for item in raw_entries:
+            try:
+                declared.append(ProjectPreviewEntry.model_validate(item))
+            except Exception:
+                continue
+    elif record.candidate_id is not None:
+        try:
+            from modules.collaboration.guards import read_task
+
+            task = read_task(connection, record.task_id)
+            candidate = _read(connection, task, record.candidate_id)
+            declared.extend(_resolve_candidate_preview_entries(connection, candidate))
+        except Exception:
+            pass
+
+    if not declared:
+        default_port = next((item.port for item in upstreams if item.service == record.entry_service), 80)
+        declared.append(
+            ProjectPreviewEntry(
+                name=record.entry_service,
+                service=record.entry_service,
+                container_port=default_port,
+                mode=record.preview_mode,
+                health_path=record.health_path,
+                docs_path=record.docs_path,
+            ),
+        )
+
+    # 保证主入口排在第一位，其余可用入口依次生成附加入口子域。
+    primary_idx = next(
+        (idx for idx, item in enumerate(declared) if item.service == record.entry_service),
+        0,
+    )
+    ordered = [declared[primary_idx], *(item for idx, item in enumerate(declared) if idx != primary_idx)]
+
+    endpoints: list[PreviewEntryEndpoint] = []
+    used_names: set[str] = set()
+    used_origins: set[str] = set()
+    for idx, entry in enumerate(ordered):
+        candidates = upstream_by_service.get(entry.service)
+        if not candidates or entry.name in used_names:
+            continue
+        matched = next((u for u in candidates if u.port == entry.container_port), candidates[0])
+        is_primary = len(endpoints) == 0 and idx == 0
+        entry_origin = descriptor.entry_origin_for(record.environment_id, entry.name, is_primary=is_primary)
+        if entry_origin in used_origins:
+            continue
+        used_names.add(entry.name)
+        used_origins.add(entry_origin)
+        endpoints.append(
+            PreviewEntryEndpoint(
+                name=entry.name,
+                service=entry.service,
+                port=matched.port,
+                mode=entry.mode,
+                entry_origin=entry_origin,
+                health_path=entry.health_path,
+                docs_path=entry.docs_path,
+            ),
+        )
+    if not endpoints:
+        primary_origin = descriptor.entry_origin_for(record.environment_id, is_primary=True)
+        default_port = next((item.port for item in upstreams if item.service == record.entry_service), 80)
+        endpoints.append(
+            PreviewEntryEndpoint(
+                name=record.entry_service,
+                service=record.entry_service,
+                port=default_port,
+                mode=record.preview_mode,
+                entry_origin=primary_origin,
+                health_path=record.health_path,
+                docs_path=record.docs_path,
+            ),
+        )
+    return endpoints[0].entry_origin, tuple(endpoints)
+
+
+def _resolve_human_test_source_id(connection, task, session, record) -> str:
+    """解析用于登记人测预览环境引用的 integration 事实来源，兼容 acceptance_mode='none'。"""
+    from modules.collaboration.records import read_fact_source, read_registered_reference
+    from modules.collaboration.tables import task_fact_sources
+    from modules.integration.merge_tables import merge_queue
+    from modules.integration.validity import selected_verification
+    from packages.contracts.p2.merge_queue import MergeQueueEntry
+
+    selected = selected_verification(connection, task)
+    if selected is not None and selected.usable:
+        proof = read_registered_reference(connection, session.project_id, selected.evidence_ref)
+        return proof.source_id
+
+    merged_row = connection.scalar(
+        select(merge_queue.c.record_json)
+        .where(
+            merge_queue.c.project_id == session.project_id,
+            merge_queue.c.task_id == session.task_id,
+            merge_queue.c.state == "merged",
+        )
+        .order_by(merge_queue.c.position.desc())
+        .limit(1)
+    )
+    if merged_row is None:
+        raise TaskBoundaryError("human_test_verification_required")
+    merged_entry = MergeQueueEntry.model_validate(merged_row)
+    candidate = _read(connection, task, record.candidate_id)
+    merged_build_id = merged_entry.build_operation_id or session.build_operation_id
+    if merged_build_id is not None and merged_build_id != candidate.build_operation_id:
+        raise TaskBoundaryError("human_test_candidate_not_current")
+
+    candidate_sources: list[str] = [merged_entry.source.source_id]
+    if session.build_evidence_ref is not None:
+        try:
+            candidate_sources.insert(
+                0,
+                read_registered_reference(connection, session.project_id, session.build_evidence_ref).source_id,
+            )
+        except TaskBoundaryError:
+            pass
+    declaration = read_declaration(connection, task)
+    try:
+        candidate_sources.append(
+            read_registered_reference(connection, session.project_id, declaration.acceptance_assets_ref).source_id,
+        )
+    except TaskBoundaryError:
+        pass
+
+    for source_id in candidate_sources:
+        try:
+            fact_source = read_fact_source(connection, session.project_id, source_id)
+        except TaskBoundaryError:
+            continue
+        if fact_source.authority == "integration" and fact_source.producer_domain in {"integration", "execution"}:
+            return source_id
+
+    rows = connection.execute(
+        select(task_fact_sources.c.source_id).where(
+            task_fact_sources.c.project_id == session.project_id,
+            task_fact_sources.c.enabled.is_(True),
+        ).limit(32)
+    ).scalars().all()
+    for source_id in rows:
+        try:
+            fact_source = read_fact_source(connection, session.project_id, source_id)
+        except TaskBoundaryError:
+            continue
+        if fact_source.authority == "integration" and fact_source.producer_domain in {"integration", "execution"}:
+            return source_id
+    raise TaskBoundaryError("human_test_verification_required")
+
+
 def work_item_environment_ready(connection, task, reference: EngineeringRef) -> bool:
-    """A frozen preview reference needs a current ready instance and active lease."""
+    """检查冻结的预览环境引用是否仍处于就绪状态且资源租约有效。"""
     row = connection.execute(select(preview_environments.c.record_json, intents.c.request_json,
         func.clock_timestamp().label("observed_at")).join(
         intents, intents.c.environment_id == preview_environments.c.environment_id,
@@ -116,6 +446,21 @@ class PreviewEnvironmentApplication:
         self.clock = clock
         self.installation = installation_descriptor() if load_installation else None
         self.engineering_registration = engineering_registration
+        self._invalidation_hooks: list[Callable[[str], None]] = []
+
+    def register_invalidation_hook(self, hook: Callable[[str], None]) -> None:
+        if hook not in self._invalidation_hooks:
+            self._invalidation_hooks.append(hook)
+
+    def _notify_invalidated(self, environment_id: str) -> None:
+        for hook in tuple(self._invalidation_hooks):
+            try:
+                hook(environment_id)
+            except Exception:
+                pass
+
+    def _schedule_invalidation(self, connection, environment_id: str) -> None:
+        schedule_after_commit(connection, lambda env_id=environment_id: self._notify_invalidated(env_id))
 
     def start_blocker(self, uow):
         if self.installation is None or self.proxy_identity is None:
@@ -135,10 +480,19 @@ class PreviewEnvironmentApplication:
             command_id=command_id, action=action, request_json=payload, reason="preview_queued"))
         if self.enqueue is None:
             raise TaskBoundaryError("preview_worker_not_configured")
+        digest_source = (
+            {key: payload[key] for key in _PREPARE_DIGEST_KEYS if key in payload}
+            if action == "prepare" else payload
+        )
         self.enqueue(uow, operation_id, command_id, record.environment_id, record.revision,
-                      "sha256:" + hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest())
+                      "sha256:" + hashlib.sha256(json.dumps(digest_source, sort_keys=True).encode("utf-8")).hexdigest())
 
-    def _create(self, uow, context, *, candidate=None, session=None, development=None):
+    def _create(self, uow, context, *, candidate=None, session=None, development=None,
+                preview_profile: PreviewProfile | None = None,
+                declared_entries: tuple[ProjectPreviewEntry, ...] = (),
+                binding_id: str | None = None,
+                parameters: dict[str, str] | None = None,
+                memory_mib: int | None = None):
         task = context.task
         if development is not None:
             environment_id = development["environment_id"]
@@ -154,6 +508,26 @@ class PreviewEnvironmentApplication:
             return _environment(uow.connection, environment_id)
         declaration = read_declaration(uow.connection, task)
         purpose = "human_test" if session is not None else "development" if development else "candidate"
+        if development is not None:
+            dev_entries = tuple(development.get("entries") or ())
+            if not dev_entries:
+                raise TaskBoundaryError("preview_not_applicable")
+            primary = dev_entries[0]
+            preview_mode = primary.mode
+            entry_service = primary.service
+            health_path = primary.health_path
+            docs_path = primary.docs_path
+            declared_entries = dev_entries
+        elif (preview_profile is not None and preview_profile.mode != "none"
+              and preview_profile.entry_service is not None):
+            preview_mode = preview_profile.mode
+            entry_service = preview_profile.entry_service
+            health_path = preview_profile.health_path
+            docs_path = preview_profile.docs_path
+            if not declared_entries and candidate is not None:
+                declared_entries = _resolve_candidate_preview_entries(uow.connection, candidate)
+        else:
+            raise TaskBoundaryError("preview_not_applicable")
         details = {"environment_id": environment_id, "purpose": purpose,
                    "candidate_id": candidate.candidate_id if candidate else None,
                    "session_id": session.session_id if session else None,
@@ -165,6 +539,7 @@ class PreviewEnvironmentApplication:
             task_id=task["task_id"], purpose=purpose, revision=1, environment_ref=ref,
             policy_ref=declaration.human_test_policy_ref if session else declaration.resource_scope_ref,
             expires_at=now + timedelta(hours=6), state="preparing", resource_reservation_id=None,
+            preview_mode=preview_mode, entry_service=entry_service, health_path=health_path, docs_path=docs_path,
             workspace_id=development["workspace_id"] if development else None,
             candidate_id=candidate.candidate_id if candidate else None,
             candidate_ref=_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate) if candidate else None,
@@ -177,15 +552,29 @@ class PreviewEnvironmentApplication:
             entry_origin=None, record_json=record.model_dump(mode="json")))
         payload = details | {"control_revision": task["control_revision"],
                              "input_validity_revision": task["input_validity_revision"]}
+        if declared_entries:
+            payload["preview_entries"] = [item.model_dump(mode="json") for item in declared_entries]
+        if binding_id is not None:
+            payload["binding_id"] = binding_id
+        if parameters:
+            payload["parameters"] = dict(parameters)
+        if memory_mib is not None:
+            payload["memory_mib"] = memory_mib
         self._enqueue(uow, record, context.envelope.command_id, "prepare", payload)
         append_event(uow.connection, command_id=context.envelope.command_id, project_id=record.project_id,
                      aggregate_kind="preview", aggregate_id=environment_id, aggregate_version=1,
                      event_type="preview.requested", schema_version="p2-preview-r1", payload=record)
         return record
 
-    def prepare_human(self, uow, context, session):
+    def prepare_human(self, uow, context, session, *, binding_id: str | None = None,
+                      parameters: dict[str, str] | None = None, memory_mib: int | None = None):
         candidate = _read(uow.connection, context.task, session.candidate_id)
-        return self._create(uow, context, candidate=candidate, session=session)
+        profile = resolve_preview_profile(uow.connection, candidate)
+        entries = _resolve_candidate_preview_entries(uow.connection, candidate)
+        return self._create(
+            uow, context, candidate=candidate, session=session, preview_profile=profile,
+            declared_entries=entries, binding_id=binding_id, parameters=parameters, memory_mib=memory_mib,
+        )
 
     def start(self, actor, task_id, request, *, idempotency_key, development=False):
         with UnitOfWork(self.engine) as uow:
@@ -205,24 +594,44 @@ class PreviewEnvironmentApplication:
             if development:
                 from modules.workspaces.development_queries import read_development_operation_record
 
-                _, client_request, row, _, _ = read_development_operation_record(uow.connection, request.prepare_operation_id)
+                dev_intent, client_request, row, _, _ = read_development_operation_record(
+                    uow.connection, request.prepare_operation_id,
+                )
                 if row["task_id"] != task_id or not client_request.preview or client_request.action != "prepare":
                     raise TaskBoundaryError("preview_development_operation_invalid")
-                record = self._create(uow, context, development={"operation_id": request.prepare_operation_id,
-                    "environment_id": row["environment_id"], "workspace_id": row["workspace_id"]})
+                dev_entries = _resolve_development_preview_entries(uow.connection, dev_intent, row)
+                record = self._create(uow, context, development={
+                    "operation_id": request.prepare_operation_id,
+                    "environment_id": row["environment_id"],
+                    "workspace_id": row["workspace_id"],
+                    "entries": dev_entries,
+                })
             else:
+                candidate = _read(uow.connection, task, request.candidate_id)
+                profile = resolve_preview_profile(uow.connection, candidate)
                 blocker = self.start_blocker(uow)
                 if blocker:
                     raise TaskBoundaryError(blocker)
-                candidate = _read(uow.connection, task, request.candidate_id)
-                fixed_preview_inputs(uow.connection, candidate)
-                record = self._create(uow, context, candidate=candidate)
+                parameters = dict(getattr(request, "parameters", None) or {})
+                if parameters:
+                    from modules.agent_runtime.context import safe_context_value
+
+                    if safe_context_value(parameters) != parameters:
+                        raise TaskBoundaryError("preview_parameters_contain_secret", status_code=422)
+                entries = _resolve_candidate_preview_entries(uow.connection, candidate)
+                record = self._create(
+                    uow, context, candidate=candidate, preview_profile=profile,
+                    declared_entries=entries,
+                    binding_id=getattr(request, "binding_id", None),
+                    parameters=parameters,
+                    memory_mib=getattr(request, "memory_mib", None),
+                )
             update_task(context)
             result = PreviewEnvironmentResult(command_id=envelope.command_id, environment=self.view(uow, record))
             save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
             return result
 
-    def view(self, uow, record, *, subject_id=None):
+    def view(self, uow, record: PreviewEnvironmentRecord, *, subject_id=None) -> PreviewEnvironmentView:
         reason = uow.connection.scalar(select(intents.c.reason).where(
             intents.c.environment_id == record.environment_id).order_by(intents.c.updated_at.desc()).limit(1))
         grants = uow.connection.scalars(select(preview_authorizations.c.record_json).where(
@@ -245,9 +654,36 @@ class PreviewEnvironmentApplication:
             reason=reason, revocation_status=",".join(sorted(statuses)) or None,
             my_authorization_id=authorization_id, my_access=access,
             entry_origin=record.entry_origin,
+            entries=record.all_entries(),
             client_route=record.client_route.route if record.client_route else None,
-            management_start_url=(self.installation.management_origin + "/preview/start/" + record.environment_id
+            preview_mode=record.preview_mode,
+            entry_service=record.entry_service,
+            health_path=record.health_path,
+            docs_path=record.docs_path,
+            management_start_url=(_origin(self.installation.management_origin) + "/preview/start/" + record.environment_id
                                   if self.installation else None))
+
+    def list_for_task(self, actor, project_id: str, task_id: str) -> tuple[PreviewEnvironmentView, ...]:
+        with UnitOfWork(self.control_engine) as uow:
+            task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+            if task["project_id"] != project_id:
+                raise TaskBoundaryError("task_not_found", status_code=404)
+            rows = uow.connection.execute(
+                select(preview_environments.c.environment_id, preview_environments.c.record_json)
+                .where(
+                    preview_environments.c.project_id == project_id,
+                    preview_environments.c.task_id == task_id,
+                )
+                .order_by(preview_environments.c.created_at.desc(), preview_environments.c.environment_id.desc())
+                .limit(64)
+            ).mappings().all()
+            views = []
+            for row in rows:
+                record = PreviewEnvironmentRecord.model_validate(row["record_json"])
+                if record.state in {"preparing", "ready"}:
+                    record = self.refresh_in_uow(uow, record.environment_id)
+                views.append(self.view(uow, record, subject_id=actor.principal.subject_id))
+            return tuple(views)
 
     def query(self, actor, environment_id, *, for_open=False):
         if for_open:
@@ -257,7 +693,7 @@ class PreviewEnvironmentApplication:
             task, _ = lock_task_access(uow, actor, initial.task_id, "resource.read")
             record = self.refresh_in_uow(uow, environment_id)
             if for_open:
-                require_current_preview_access(uow, actor, task, record)
+                require_current_preview_access(uow, actor, task, record, lock=True)
             result = self.view(uow, record, subject_id=actor.principal.subject_id)
             if for_open and result.reason:
                 raise TaskBoundaryError(result.reason)
@@ -297,6 +733,12 @@ class PreviewEnvironmentApplication:
         row = uow.connection.execute(select(intents).where(intents.c.environment_id == environment_id,
             intents.c.action == "prepare")).mappings().one()
         observation = row["request_json"].get("observation", {})
+        if observation.get("state") == "failed" and record.state != "failed":
+            revoke_environment_in_uow(uow, environment_id, clock=self.clock)
+            failed = record.model_copy(update={"state": "failed", "revision": record.revision + 1})
+            save_environment(uow.connection, failed)
+            self._schedule_invalidation(uow.connection, environment_id)
+            return failed
         if not observation.get("ready"):
             return record
         from modules.collaboration.guards import read_task
@@ -316,23 +758,21 @@ class PreviewEnvironmentApplication:
         descriptor = self.installation
         if descriptor is None or self.proxy_identity is None:
             return record
-        upstreams = tuple(PreviewUpstream(service=service, host=target.get("ipv4", target.get("host")),
-                                         port=target["port"])
-                          for service, target in observation["targets"].items())
-        # The immutable reference describes what actually ran, including fixed test data.
+        upstreams = _parse_upstreams(observation)
         facts = {"environment_id": record.environment_id, "purpose": record.purpose,
                  "candidate_id": record.candidate_id, "actual_revision": observation["actual_revision"],
-                 "data_revision": observation.get("data_revision"), "profile": "p2-preview-r1"}
+                 "data_revision": observation.get("data_revision"), "profile": _preview_profile(record)}
         metadata = EnvironmentMetadata(description="Controlled preview runtime " + record.environment_id,
                                        support_scope=("human_test",) if record.purpose == "human_test" else ("development_preview",))
         if record.purpose == "human_test":
             metadata = metadata.model_copy(update={"description": metadata.description + "; facts=" +
                                                     hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()})
         environment_ref = _ref("environment", record.environment_id, "1", "integration", metadata)
-        entry_origin = "https://" + record.environment_id + "." + descriptor.preview_domain
+        entry_origin, entries = _build_entry_endpoints(uow.connection, record, payload, descriptor, upstreams)
         changes = {"state": "ready", "actual_revision": observation["actual_revision"],
                    "resource_reservation_id": observation["reservation_id"], "environment_ref": environment_ref,
-                   "entry_origin": entry_origin, "management_origin": descriptor.management_origin,
+                   "entry_origin": entry_origin, "entries": entries,
+                   "management_origin": _origin(descriptor.management_origin),
                    "client_route": descriptor.client_route, "required_proxies": (self.proxy_identity,),
                    "upstreams": upstreams}
         if record.state != "ready":
@@ -341,13 +781,15 @@ class PreviewEnvironmentApplication:
                 now = uow.connection.scalar(select(func.clock_timestamp()))
                 changes["expires_at"] = min(now + timedelta(hours=4), resource_deadline)
             elif record.entry_origin is None:
-                # The worker keeps entry_origin when a published preview returns to preparing.
+                # 曾发布过的预览回退到 preparing 时保留原到期时间，避免无限续期。
                 changes["expires_at"] = resource_deadline
         changed = PreviewEnvironmentRecord.model_validate(record.model_copy(update=changes).model_dump())
         if changed != record:
             if record.state == "ready" and (changed.environment_ref != record.environment_ref
-                    or changed.required_proxies != record.required_proxies or changed.upstreams != record.upstreams):
+                    or changed.required_proxies != record.required_proxies
+                    or changed.upstreams != record.upstreams or changed.entries != record.entries):
                 revoke_environment_in_uow(uow, environment_id, clock=self.clock)
+                self._schedule_invalidation(uow.connection, environment_id)
                 changed = changed.model_copy(update={"revision": record.revision + 1})
             save_environment(uow.connection, changed)
         return changed
@@ -371,29 +813,26 @@ class PreviewEnvironmentApplication:
                 or not any(_access_state(PreviewAuthorizationRecord.model_validate(value), record, now) == "redeemed"
                            for value in grants)):
             raise TaskBoundaryError("human_test_preview_not_ready")
-        from modules.collaboration.records import _store_reference, read_registered_reference
+        from modules.collaboration.records import _store_reference, read_registered_reference, reference_key
+        from modules.collaboration.tables import task_reference_records
         from modules.identity.actors import AuthoritativeResource
         from modules.identity.authorization import authorize_current
-        from modules.integration.validity import selected_verification
         import rfc8785
 
         task, _ = lock_task_access(uow, actor, session.task_id, "resource.read")
-        proof = read_registered_reference(uow.connection, session.project_id,
-                                          selected_verification(uow.connection, task).evidence_ref)
+        source_id = _resolve_human_test_source_id(uow.connection, task, session, record)
         auth = authorize_current(uow, actor, AuthoritativeResource(session.project_id, "human_test_session",
             session.session_id, revision=session.revision, task_id=session.task_id), "human_test.enter")
         facts = {"environment_id": record.environment_id, "purpose": record.purpose,
                  "candidate_id": record.candidate_id, "actual_revision": record.actual_revision,
                  "data_revision": uow.connection.scalar(select(intents.c.request_json).where(
                      intents.c.environment_id == record.environment_id, intents.c.action == "prepare"))["observation"].get("data_revision"),
-                 "profile": "p2-preview-r1"}
+                 "profile": _preview_profile(record)}
         metadata = EnvironmentMetadata(description="Controlled preview runtime " + record.environment_id + "; facts=" +
             hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest(), support_scope=("human_test",))
         registration = RegisteredReference(project_id=session.project_id, registration_id="preview-runtime-" + record.environment_id,
-            source_id=proof.source_id, source_record_id=record.environment_id, reference=record.environment_ref,
+            source_id=source_id, source_record_id=record.environment_id, reference=record.environment_ref,
             metadata=metadata, observed_at_utc=now)
-        from modules.collaboration.records import reference_key
-        from modules.collaboration.tables import task_reference_records
 
         exists = uow.connection.scalar(select(task_reference_records.c.reference_key).where(
             task_reference_records.c.reference_key == reference_key(session.project_id, record.environment_ref)))
@@ -418,6 +857,7 @@ class PreviewEnvironmentApplication:
         if record.state in {"stopping", "stopped"}:
             return
         revoke_environment_in_uow(uow, record.environment_id, clock=self.clock)
+        self._schedule_invalidation(uow.connection, record.environment_id)
         record = record.model_copy(update={"state": "stopping", "revision": record.revision + 1})
         save_environment(uow.connection, record)
         self._enqueue(uow, record, command_id, "stop", {},

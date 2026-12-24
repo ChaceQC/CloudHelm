@@ -25,7 +25,7 @@ bash scripts/cloudhelm.sh status
 bash scripts/cloudhelm.sh down --stop-db
 ```
 
-PostgreSQL 持久化编排模板在 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)。凭据、加密主密钥和动态 SAN TLS 证书生成在权限为 `0700`/`0600` 的 Linux 私有目录里。
+PostgreSQL 持久化编排模板在 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)，同文件包含可选的 `searxng` 服务（`profiles: ["web-search"]`，只读挂载 [`infra/runtime/searxng/settings.yml`](../../infra/runtime/searxng/settings.yml)，仅监听 `127.0.0.1:18080`）。在 `.env` 中设置 `CLOUDHELM_SEARXNG_ENABLED=1` 后，运行 `bash scripts/cloudhelm.sh up` 会自动生成随机 `searxng_secret`、拉起 SearXNG 容器并向 API 与 Worker 注入地址和引擎列表。凭据、加密主密钥和动态 SAN TLS 证书生成在权限为 `0700`/`0600` 的 Linux 私有目录里。
 
 L3 在同一个 HTTPS 端口提供 `/runner/v1` 和 `/remote/v1`，两个通道分别认证。按[桌面交付流程](demo-workflow.md#让目标机自行构建)登记目标机后，Worker 只派发源码，镜像保留在原节点。查看实例的 `logs/remote-http.log` 可分别核对 `source`、`image_upload`、`image_download` 三种请求的正文长度。源码包含文件清单，统计不含节点安装、HTTPS 开销、控制消息或目标机自行下载的公开依赖。计划详情中显示的归档大小用于核对本机存储。
 

@@ -6,15 +6,19 @@ from pathlib import PurePosixPath
 
 from modules.agent_runtime.source_context import safe_context_text
 from modules.delivery.compose import (
-    CONTROLLED_VAR_MARKER, ENV_NAME, NAME, R2_SERVICE_FIELDS, SECRET_MARKER, SECRET_NAME,
+    CONTROLLED_VAR_MARKER,
+    ENV_NAME,
+    NAME,
+    extract_env_var_refs,
+    is_secret_env_name,
 )
-from modules.delivery.compose_compiler import _PINNED_IMAGE, validate_compose_source
-from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.compose_contracts import ComposeValidationReport
+from modules.delivery.compose_compiler import (
+    _PINNED_IMAGE,
+    _is_valid_image_name,
+    validate_compose_source,
+)
 from packages.contracts.p1.deployment_requirements import DeploymentIssue, DeploymentService
-from packages.contracts.p1.development_environment import POSTGRES_REFERENCE, ROLES
-from packages.contracts.p1.project_descriptor import ProjectDelivery
-from packages.contracts.p2.verification import HANDBOOK_CHECK_IDS
+from packages.contracts.p1.project_descriptor import ProjectDescriptor
 
 
 _MESSAGES = {
@@ -31,14 +35,16 @@ _MESSAGES = {
     "build_context_path_invalid": "请使用相对 Compose 所在目录的仓库内路径。",
     "build_dockerfile_path_invalid": "请使用相对构建目录的 Dockerfile 路径。",
     "undeclared_depends_on_service": "依赖必须指向另一个已声明的服务。",
-    "undeclared_controlled_variable": "请在 x-cloudhelm 中为该服务声明参数或凭据引用。",
-    "digest_pinned_image_required": "请用完整的 @sha256 摘要指定镜像。",
+    "undeclared_controlled_variable": "请在 x-cloudhelm 中为该服务声明参数或密钥引用。",
+    "digest_pinned_image_required": "镜像摘要格式非法，请使用完整的 @sha256 摘要。",
+    "invalid_image_reference": "镜像名称格式非法，请填写合法的 OCI 镜像引用（tag 或 @sha256 摘要）。",
     "secret_value_must_be_reference": "请移除明文凭据，运行时凭据通过 x-cloudhelm.secret_refs 引用。",
     "bind_mount_or_device_unsupported": "不能挂载宿主目录或设备。需要持久化时请声明命名卷。",
     "unsupported_compose_feature": "CloudHelm 不支持该字段，请核对移除它对应用的影响。",
     "unknown_compose_field": "当前解析器不识别该字段，请核对名称和位置。",
+    "secret_slot_kind_required": "每个密钥槽必须声明 kind 为 env 或 file。",
+    "duplicate_mount_target": "同一服务内的挂载目标路径发生冲突。",
 }
-_INPUTS = {"frontend": ("package.json", "package-lock.json"), "backend": ("pyproject.toml", "uv.lock")}
 _PORT = re.compile(r"(?:(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}:)?[0-9]{1,5}:)?[0-9]{1,5}(?:/tcp|/udp)?")
 _FIELD = re.compile(r"\$(?:\.[A-Za-z0-9_-]{1,64}|\[[0-9]+\])*")
 
@@ -68,123 +74,117 @@ def _ports(items, field, add) -> tuple[str, ...]:
     return tuple(result)
 
 
-def site_compose(source: str, entry_service: str) -> ComposeValidationReport:
-    """校验将随构建记录保存的站点声明，拒绝未接入的运行字段。"""
-    if safe_context_text(source) != source:
-        raise WorkspaceFileError("build_site_compose_sensitive_value")
-    document = {}
-    report = validate_compose_source(source, document_out=document)
-    if not report.valid:
-        raise WorkspaceFileError(report.diagnostics[0].code)
-    if (set(document) - {"name", "services", "networks"}
-            or set(document["services"]) != {entry_service} or len(report.build_targets) != 1):
-        raise WorkspaceFileError("build_site_single_service_required")
-    target, = report.build_targets
-    if target.args or target.dockerfile != "Dockerfile":
-        raise WorkspaceFileError("build_site_recipe_unsupported")
-    service = document["services"][entry_service]
-    if (set(service) != {"build", "ports", "restart", "networks"}
-            or service["restart"] != "unless-stopped"
-            or service["networks"] != ["application"] or set(document.get("networks", {})) != {"application"}):
-        raise WorkspaceFileError("build_site_runtime_unsupported")
-    ports = service["ports"]
-    if len(ports) != 1 or (ports[0].split(":")[-1] if isinstance(ports[0], str)
-                           else str(ports[0]["target"])) != "8080":
-        raise WorkspaceFileError("build_site_port_unsupported")
-    return report
-
-
-def _check_build(name, target, path, paths, add, *, single, delivery, application_dir):
+def _check_build(name, target, path, paths, add):
     field = f"$.services.{name}.build"
     directory = PurePosixPath(path).parent / target.context
     if directory != PurePosixPath(".") and not any(file.startswith(f"{directory}/") for file in paths):
         add("compose", field + ".context", "build_context_missing", "当前提交的可读文件中没有这个构建目录。")
     elif str(directory / target.dockerfile) not in paths:
         add("compose", field + ".dockerfile", "build_dockerfile_missing", "构建目录中缺少可读取的 Dockerfile。")
-    if single:
-        required = ("package.json", "package-lock.json", "build.mjs", "nginx.conf")
-    elif delivery and delivery.database.mode == "none":
-        required = ("package.json", "package-lock.json", "server.mjs", "health.mjs", "version.txt")
-    else:
-        role = name
-        if delivery:
-            role = {delivery.entry_service: "frontend", delivery.database.migration_service: "backend"}.get(name)
-        required = _INPUTS.get(role, ())
-        if not required:
-            add("runner", field, "runner_build_unsupported", "请核对该服务与项目描述中的入口、迁移服务是否对应。")
-        elif directory != PurePosixPath(application_dir) / role:
-            add("runner", field + ".context", "runner_context_unsupported", f"便签的 {name} 服务需要从 {role} 目录构建。")
-    for file in required:
-        if str(directory / file) not in paths:
-            add("runner", field + ".context", "runner_dependency_missing", f"构建所需的 {directory / file} 不在可读文件中。")
-    if target.dockerfile != "Dockerfile":
-        add("runner", field + ".dockerfile", "runner_dockerfile_unsupported", "当前只支持经过审核的离线 Dockerfile。")
-    if target.args:
-        add("runner", field + ".args", "runner_build_args_unsupported", "Runner 不会把源 Compose 的构建参数传给离线构建。")
 
 
-def _check_runtime(name, spec, ports, add):
-    field = f"$.services.{name}"
-    if name not in ROLES:
-        add("remote", field, "remote_service_unsupported", "当前节点只会部署和检查便签的 frontend、backend 和 postgres。")
-    expected = ("127.0.0.1:58080:80",) if name == "frontend" else ()
-    items = spec.get("ports", [])
-    if ports != expected or not isinstance(items, list) or len(items) != len(expected):
-        add("remote", field + ".ports", "remote_ports_unsupported", "便签只将 frontend 的 80 端口映射到本机 58080，无法保留其他映射。")
-    unsupported = (R2_SERVICE_FIELDS | {"command", "environment", "healthcheck"}) & spec.keys()
-    if "restart" in spec and spec["restart"] != "unless-stopped":
-        unsupported.add("restart")
-    if "networks" in spec and spec["networks"] not in (["application"], {"application": None}, {"application": {}}):
-        unsupported.add("networks")
-    volumes = spec.get("volumes")
-    if isinstance(volumes, list):
-        for index, mount in enumerate(volumes):
-            if isinstance(mount, dict) and mount.get("type") == "bind":
-                add("compose", f"{field}.volumes[{index}].type", "bind_mount_or_device_unsupported",
-                    _MESSAGES["bind_mount_or_device_unsupported"])
-        database = {"type": "volume", "source": "database", "target": "/var/lib/postgresql/data"}
-        if volumes and (name != "postgres" or volumes not in (
-            ["database:/var/lib/postgresql/data"], [database], [{**database, "read_only": False}],
-        )):
-            unsupported.add("volumes")
-    for key in sorted(unsupported):
-        add("remote", f"{field}.{key}", "remote_field_unsupported",
-            "现有目标机仅支持便签的运行配置，无法保留这项设置。")
+def _iter_env_entries(raw_env) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
+    if isinstance(raw_env, dict):
+        for key, value in raw_env.items():
+            if not isinstance(key, str) or not ENV_NAME.fullmatch(key):
+                continue
+            if value is None:
+                entries.append((key, ""))
+            elif type(value) is bool:
+                entries.append((key, "true" if value else "false"))
+            elif isinstance(value, (int, float)):
+                entries.append((key, str(value)))
+            elif isinstance(value, str):
+                entries.append((key, value))
+    elif isinstance(raw_env, list):
+        for item in raw_env:
+            if not isinstance(item, str) or not item:
+                continue
+            if "=" in item:
+                key, value = item.split("=", 1)
+            else:
+                key, value = item, f"${{{item}}}"
+            if ENV_NAME.fullmatch(key):
+                entries.append((key, value))
+    return entries
+
+
+def _slot_covers_service(slot: dict, service_name: str) -> bool:
+    declared = slot.get("services")
+    if declared is None:
+        return True
+    return isinstance(declared, list) and service_name in declared
 
 
 def _check_environment(name, spec, extension, add):
-    environment = spec.get("environment")
-    if not isinstance(environment, dict):
+    entries = _iter_env_entries(spec.get("environment"))
+    if not entries:
         return
-    for key, value in environment.items():
-        if not ENV_NAME.fullmatch(key) or not isinstance(value, str):
-            continue
+    for key, value in entries:
         field = f"$.services.{name}.environment.{key}"
-        if binding := CONTROLLED_VAR_MARKER.fullmatch(value):
-            groups = ("secret_refs",) if SECRET_NAME.search(key) else ("secret_refs", "parameters")
-            slots = [extension.get(group) for group in groups]
-            if binding[1] != key or not any(isinstance(group, dict) and isinstance(group.get(key), dict)
-                                           and group[key].get("service") == name for group in slots):
+        tokens = extract_env_var_refs(value)
+        if not tokens:
+            if is_secret_env_name(key) or safe_context_text(value) != value:
+                add("compose", field, "secret_value_must_be_reference", _MESSAGES["secret_value_must_be_reference"])
+            continue
+        exact = CONTROLLED_VAR_MARKER.fullmatch(value)
+        if is_secret_env_name(key):
+            secret_group = extension.get("secret_refs")
+            slot = secret_group.get(key) if isinstance(secret_group, dict) else None
+            valid_secret = (
+                exact is not None
+                and exact.group(1) == key
+                and isinstance(slot, dict)
+                and slot.get("kind") == "env"
+                and _slot_covers_service(slot, name)
+            )
+            if not valid_secret:
+                add("compose", field, "secret_value_must_be_reference", _MESSAGES["secret_value_must_be_reference"])
+            continue
+        for var_name, inline_default in tokens:
+            matched = False
+            for group_name in ("secret_refs", "parameters"):
+                group = extension.get(group_name)
+                if not isinstance(group, dict):
+                    continue
+                slot = group.get(var_name)
+                if not isinstance(slot, dict) or not _slot_covers_service(slot, name):
+                    continue
+                if group_name == "secret_refs" and slot.get("kind") != "env":
+                    continue
+                if group_name == "secret_refs" and (exact is None or exact.group(1) != key or inline_default is not None):
+                    continue
+                matched = True
+                break
+            if not matched:
+                if inline_default is not None and not is_secret_env_name(var_name):
+                    continue
                 add("compose", field, "undeclared_controlled_variable", _MESSAGES["undeclared_controlled_variable"])
-        elif (SECRET_NAME.search(key) and not SECRET_MARKER.fullmatch(value)) or safe_context_text(value) != value:
-            add("compose", field, "secret_value_must_be_reference", _MESSAGES["secret_value_must_be_reference"])
 
 
-def _inspect_service(name, spec, declarations, extension, add, *, delivery) -> DeploymentService:
+def _check_image_reference(image, field, add) -> None:
+    if not isinstance(image, str) or not image:
+        add("compose", field + ".image", "invalid_image_reference", _MESSAGES["invalid_image_reference"])
+        return
+    if "@" in image:
+        name_part, _, _ = image.partition("@")
+        if not _PINNED_IMAGE.fullmatch(image):
+            add("compose", field + ".image", "digest_pinned_image_required", _MESSAGES["digest_pinned_image_required"])
+        elif not _is_valid_image_name(name_part):
+            add("compose", field + ".image", "invalid_image_reference", _MESSAGES["invalid_image_reference"])
+        return
+    if not _is_valid_image_name(image):
+        add("compose", field + ".image", "invalid_image_reference", _MESSAGES["invalid_image_reference"])
+
+
+def _inspect_service(name, spec, declarations, extension, add) -> DeploymentService:
     field = f"$.services.{name}"
     source = "build" if "build" in spec else "image" if "image" in spec else "missing"
     if source == "missing":
         add("compose", field + ".image", "image_source_missing", "请为服务声明 build 或 image。")
     elif source == "image":
-        image = spec["image"]
-        if not isinstance(image, str) or not _PINNED_IMAGE.fullmatch(image):
-            add("compose", field + ".image", "digest_pinned_image_required", _MESSAGES["digest_pinned_image_required"])
-        if name != (delivery.database.service if delivery else "postgres") or image != POSTGRES_REFERENCE:
-            add("runner", field + ".image", "runner_image_unsupported",
-                "Runner 只能导出便签指定的 PostgreSQL 镜像，不能直接使用其他镜像。")
-        if isinstance(image, str) and re.search(r"(?:^|/)(?:mysql|flyway)(?=[:@]|$)", image):
-            add("remote", field + ".image", "remote_database_unsupported",
-                "节点只支持便签的 PostgreSQL 与 Alembic 迁移，无法执行 MySQL 或 Flyway 的部署和升级。")
+        _check_image_reference(spec["image"], field, add)
     dependencies = spec.get("depends_on", [])
     depends_on = tuple(dep for dep in dependencies if _service_name(dep)) if isinstance(dependencies, (dict, list)) else ()
     for dep in depends_on:
@@ -202,20 +202,19 @@ def _inspect_service(name, spec, declarations, extension, add, *, delivery) -> D
     items = spec.get("ports", [])
     ports = _ports(items, field, add) if isinstance(items, list) else ()
     _check_environment(name, spec, extension, add)
-    if not delivery and len(declarations) == 1 and source == "build":
-        if len(ports) != 1 or not re.fullmatch(r"127\.0\.0\.1:\d+:8080", ports[0]):
-            add("remote", field + ".ports", "remote_ports_unsupported", "站点需要将容器 8080 映射到一个本机回环端口。")
-        if spec.get("restart") != "unless-stopped" or spec.get("networks") != ["application"]:
-            add("remote", field, "remote_site_runtime_unsupported", "站点需要 application 网络和 unless-stopped 重启策略。")
-    elif not delivery:
-        _check_runtime(name, spec, ports, add)
     return DeploymentService(name=name, image_source=source, depends_on=depends_on, ports=ports)
 
 
 def inspect_compose(
-    path: str, raw: bytes, paths: set[str], *, delivery: ProjectDelivery | None = None, application_dir: str = ".",
+    path: str,
+    raw: bytes,
+    paths: set[str],
+    *,
+    descriptor: ProjectDescriptor | None = None,
+    application_dir: str = ".",
 ) -> tuple[tuple[DeploymentService, ...], tuple[DeploymentIssue, ...]]:
-    """仅返回服务名、镜像来源类别、依赖、端口以及字段诊断。"""
+    """返回服务列表和字段诊断，不回显具体配置值。"""
+    del application_dir
     issues = []
 
     def add(source, field, code, message):
@@ -225,12 +224,8 @@ def inspect_compose(
 
     document = {}
     targets = {}
-    site = (delivery is not None and delivery.database.mode == "none"
-            and {check.check_id for check in delivery.checks} == set(HANDBOOK_CHECK_IDS)
-            and all(check.service == delivery.entry_service for check in delivery.checks))
-    multi_delivery = None if site else delivery
     try:
-        report = validate_compose_source(raw.decode("utf-8"), document_out=document, delivery=multi_delivery)
+        report = validate_compose_source(raw.decode("utf-8"), document_out=document, descriptor=descriptor)
     except UnicodeDecodeError:
         add("compose", "$", "compose_encoding", "请将 Compose 文件保存为 UTF-8 编码。")
         return (), tuple(issues)
@@ -246,16 +241,18 @@ def inspect_compose(
     if len(declarations) > 16:
         add("compose", "$.services", "service_count_out_of_bounds", _MESSAGES["service_count_out_of_bounds"])
         return (), tuple(dict.fromkeys(issues))
-    single = not multi_delivery and len(declarations) == 1 and len(targets) == 1
-    if site and (not single or delivery.entry_service not in declarations):
-        add("runner", "$.services", "build_site_single_service_required", "静态站点只能构建项目描述指定的入口服务。")
-    elif not delivery and not single and set(declarations) != set(ROLES):
-        add("runner", "$.services", "runner_services_unsupported", "多服务构建需要在项目描述中声明入口、数据模式和检查编号。")
-        add("remote", "$.services", "remote_services_unsupported", "缺少交付声明时仅支持单服务站点或原便签三服务。")
-    if not multi_delivery:
-        for key in ("configs", "x-cloudhelm"):
-            if key in document:
-                add("remote", f"$.{key}", "remote_field_unsupported", "该项目的运行配置无法使用自定义声明。")
+    if descriptor is not None:
+        entry = descriptor.effective_entry_service()
+        if entry is not None and entry not in declarations:
+            add("project", "$.services", "release_delivery_services_mismatch", "项目描述中的入口服务未在 Compose 中声明。")
+        if descriptor.migrations is not None:
+            if descriptor.migrations.service not in declarations:
+                add("project", "$.services", "release_delivery_services_mismatch", "项目描述中的迁移服务未在 Compose 中声明。")
+            if (
+                descriptor.migrations.database_service is not None
+                and descriptor.migrations.database_service not in declarations
+            ):
+                add("project", "$.services", "release_delivery_services_mismatch", "项目描述中的数据库服务未在 Compose 中声明。")
     extension = document.get("x-cloudhelm")
     if not isinstance(extension, dict):
         extension = {}
@@ -267,12 +264,8 @@ def inspect_compose(
         if not isinstance(spec, dict):
             continue
         if name in targets:
-            _check_build(name, targets[name], path, paths, add, single=single, delivery=multi_delivery,
-                         application_dir=application_dir)
-            if single and set(spec) != {"build", "ports", "restart", "networks"}:
-                add("runner", f"$.services.{name}", "runner_site_fields_unsupported",
-                    "静态站点服务只支持 build、ports、restart、networks 四项，四项都需声明。")
-        services.append(_inspect_service(name, spec, declarations, extension, add, delivery=multi_delivery))
+            _check_build(name, targets[name], path, paths, add)
+        services.append(_inspect_service(name, spec, declarations, extension, add))
     try:
         TopologicalSorter({s.name: s.depends_on for s in services}).prepare()
     except CycleError as error:

@@ -1,7 +1,7 @@
-# 支持矩阵 r36
+# 支持矩阵 r40
 
-> 修订日期：2026-12-22（Asia/Shanghai）
-> 本次更新记录跨项目交付第四批。当前 Desktop 与 Hub 配对 `p1-hub-api-r27`。既有演练保留当时的版本、环境和覆盖范围。
+> 修订日期：2026-12-23（Asia/Shanghai）
+> 本次更新完成阶段 D 全量接口同步、回归核对、文档对齐，以及 Windows 原生 Tauri 窗口和 Debian 13 节点 `10.8.0.88` 的补测闭环。当前 Desktop 与 Hub 配对 `p1-hub-api-r28`。既有演练保留当时的版本、环境和覆盖范围。
 > 历史原始 JSON 已于 2026-10-24 移除，需要追溯可看提交 `b20a5e3`。
 
 相关记录：[P1.2 记录](p1/p1-2.md)、[P1.1 记录](p1/p1-1.md)、[示例项目规格](../implementation/reference-chain.md)、[A01](p0/A01.md)、[A02](p0/A02.md)、[P0 拓扑快照](p0/topology-s2413-r2.md)、[s2413 决定](../decisions/p0/s2413-development-envelope.md)、[示例适用决定](../decisions/p0/reference-applicability.md)和[P0 出口评审](p0/exit-review.md)。每条验证结论只对应当时测过的版本、输入和环境。
@@ -12,6 +12,9 @@
 
 | 能力 | 已验证范围与依据 | 还没覆盖的部分与限制 |
 |---|---|---|
+| 部署密钥、机密文件与外部配置（阶段 C/D） | [阶段 D 记录](../../PROJECT_PROGRESS.md#2026-12-23-接口同步全量核对与文档更新阶段-d)与[阶段 C 记录](../../PROJECT_PROGRESS.md#2026-12-23-部署密钥机密文件与外部配置阶段-c)在 WSL 通过 `check_database`（97 表、`cloudhelm_api` 禁读密文表）、`check_public_contracts`（Hub 168 路径 / 191 操作、Remote 16、Runner 13）、`check_secrets_stage_c`（含纯 API `/health` 探测、WSL 真实容器只读挂载与断网重启）及全套 P4/P5/P6/多服务回归；在 Windows 原生 Tauri 窗口完成环境变量密钥录入、`.pem` 证书和 `.json` 配置文件上传、计划生成与批准点击；在独立 Debian 13 节点 `10.8.0.88` 完成 SSH 引导、步级许可拉取落盘、`0400`/`0444` 只读挂载、完整 30 秒 `health_verify` 窗口（回环 `127.0.0.1:58480/health` 返回 4 项 SHA-256 一致）与断网重启恢复 | 未测整机重启与公网 TLS 通道 |
+| Agent 联网查阅工具（阶段 B/D） | [阶段 D 记录](../../PROJECT_PROGRESS.md#2026-12-23-接口同步全量核对与文档更新阶段-d)与[阶段 B 记录](../../PROJECT_PROGRESS.md#2026-12-23-agent-联网工具阶段-b)在 WSL 通过 `check_web_tools_stage_b`（SSRF 拦截、302 跳内网、截断、域名白/黑名单、`named-r5`、SearXNG 适配、HTML 提取、开关、配额、撤权与防死循环），通过 `cloudhelm.sh up` 拉起真实 `searxng` 容器完成 JSON 搜索、HTTPS 文档抓取改代码与开发容器断网核对；在 Windows 原生 Tauri 窗口完成项目联网开关和域名白名单保存及重载核对 | WSL 走 TUN Fake-IP（`198.18.0.0/15`）代理时需开启 `CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS=1`；未接真实付费模型做长程联调 |
+| 多类型项目预览与产物核验人工测试（阶段 A） | [阶段 A 记录](../../PROJECT_PROGRESS.md#2026-12-23-多类型项目预览与人工测试解耦阶段-a)在 WSL 通过 `check_preview_stage_a`（`web_http`/`api_http`/`none` 配置校验、代理路由、防火墙规则、预览配置解析及 `artifact_review` 产物核验完成报告）和临时 systemd 下的 `check_preview_containers`（静态站、Node 双服务、纯 FastAPI 容器 + iptables + TLS 代理）；在 Windows 原生 Tauri WebView2 核对三种模式界面 | 预览容器使用本机临时回环 TLS 和离线构建镜像；未测正式公网域名和正式 TLS |
 | 导入后检查部署要求 | [第一批记录](../../PROJECT_PROGRESS.md#2026-12-22-跨项目交付第一批)在 WSL 临时库和 Git 仓库核对提交、权限、文件诊断与试查。Windows Edge 使用这些响应验证源码选择器，Tauri 只读路由单测通过 | 使用本地传输和临时存储，未验证公网拉取、原生窗口联调或真实模型。静态报告不判断目标机现场状态 |
 | 只读部署分析、审查与采纳 | [第二批记录](../../PROJECT_PROGRESS.md#2026-12-22-跨项目交付第二批)覆盖 Windows 原生 Tauri 与临时 Hub 的静态检查、发起、历史、费用、取消和两种采纳。后端另查撤权、预算、重试和分支变化 | 使用离线模型响应，由临时验证程序调用 Worker 处理器。未测真实模型效果、实际账单或目标机 |
 | 外部项目开发输入和分工 | 观星手册 v1、v2 可绑定六项输入。临时工作区验证新增 Dockerfile、接管和交还、拒绝跨项写入及合并候选的文件来源 | 其他外部项目尚无对应独立验收包时可先分析 |

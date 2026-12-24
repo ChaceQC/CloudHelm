@@ -16,14 +16,25 @@
 - **提交结论**：由有权限的指定测试者提交“通过”“需要修改”或“跳过”。“跳过”须填策略依据和理由并记 `skipped/not_run`。未反馈、超时、失联、故障或取消都不算通过。旧页面不能给新轮次交结论；反馈里不要贴密钥，附件只支持可核验引用。
 - **打回修复**：选“需要修改”退回原开发工作项，新候选重过自动验收并经新一轮人工测试通过后才能关闭。如果原 Task 已经完成，自动建绑定被测源码的关联草稿修复 Task（保留原完成报告，新任务预算默认 0，需另配预算和权限）。
 
-## 运行环境与资源配额
+## 运行环境与预览配置
 
-目前仅支持便签示例项目的内置配方：
+预览入口由项目根目录 `cloudhelm.project.json` 的 `preview` 字段决定（默认 `mode: "none"`）：
+
+- `web_http`：网页应用预览，必填 `entry_service` 和 `container_port`（1～65535），`health_path` 默认 `/`，不能填 `docs_path`。
+- `api_http`：API 服务预览，必填 `entry_service` 和 `container_port`，可设 `health_path`（如 `/health`）和 `docs_path`（如 `/docs`）。访问根路径 `/` 时，配了 `docs_path` 会 302 跳转，没配则显示轻量接口说明页。
+- `none`：不启动在线预览。单独启动候选预览返回 `preview_not_applicable`；发起人工测试时自动进入 `artifact_review`（产物与验证报告核验），直接核对代码改动、自动验证报告和构建产物列表，不占用预览槽。
+
+环境类型与网络隔离：
 
 - **增量预览**：调开发环境命令加 `preview=true`，用原 `prepare_operation_id` 关联预览记录（目前只含后端 HTTP，不含 HMR）。
-- **候选临时环境**：从构建记录取前后端和 PostgreSQL 镜像，复核 `InputSet`、OCI 和运行配方，在独立数据集跑迁移、初始化和探活，不写进正式 `EnvironmentBinding` 或部署目标机。
-- **预览槽位（`preview_slots=1`）**：两类环境都要占 1 个预览槽和宿主配额。已有环境没配槽位时，要先停掉再申请；Runner 和资源池须提前用专用维护入口登记槽位（见 [本机记录](../acceptance/p2/p2-4-02-closeout.md#原账本与受控代理)）。
-- **租约与维护**：等待测试期间临时环境继续占整组物理配额。增量环境沿用 2 小时期限；候选人测自申请准备起定死截止时间。
+- **候选临时环境**：按 Compose `services`、依赖顺序、`database_mode` 和 `preview` 参数启动，支持单服务静态站、多服务无库应用、纯后端 API 和带 PostgreSQL 迁移的应用。预览网络创建时写入 `cloudhelm.preview-topology` 标签，宿主侧只放行代理 cgroup 访问入口端口，容器间只放行声明的依赖端口。
+- **预览槽位（`preview_slots=1`）**：在线预览与在线人工测试共用 1 个预览槽。已有环境没配槽位时，要先停掉再申请；Runner 和资源池须提前登记槽位（见 [本机记录](../acceptance/p2/p2-4-02-closeout.md#原账本与受控代理)）。
+- **租约与维护**：等待测试期间在线环境继续占整组物理配额。增量环境沿用 2 小时期限；候选人测自申请准备起定死截止时间。
+
+本地验证脚本：
+
+- 契约、代理路由、防火墙规则与产物核验端到端：`uv run --locked --offline --no-sync python -B -m scripts.p1.check_preview_stage_a`
+- 真实 Docker 容器、iptables 隔离和 TLS 代理（在 WSL root 下通过临时 systemd 单元运行 `scripts.p1.check_preview_containers`）：覆盖静态站、Node 双服务和纯 FastAPI API。
 
 执行意图和 DBOS 入队同事务写库，维护任务每轮最多扫 16 个环境；取消、失效、到期或让出时先撤访问入口再停进程。停止不明保持 `stopping` 和原配额占用，等进程组退出和磁盘回收分别确认。环境回收不会删掉已提交的通过记录。
 

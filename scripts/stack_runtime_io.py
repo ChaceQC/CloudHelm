@@ -49,6 +49,12 @@ class StackConfig:
     resource_host_config: str | None
     resource_control_socket: str
     allow_private_model_endpoints: bool
+    searxng_enabled: bool
+    searxng_bind_host: str
+    searxng_port: int
+    searxng_base_url: str
+    searxng_engines: str
+    web_allow_fake_ip_dns: bool
     operations_env: dict[str, str]
     integration_env: dict[str, str]
     worker_shutdown_grace: int
@@ -246,6 +252,17 @@ def load_stack_config(
     res_cfg = merged.get("CLOUDHELM_RESOURCE_HOST_CONFIG", "").strip() or None
     export_dir = merged.get("CLOUDHELM_DEMO_SESSION_EXPORT_DIR", "").strip() or None
     integrations = os.environ if restore_demo else merged
+    searxng_enabled = merged.get("CLOUDHELM_SEARXNG_ENABLED", "0").strip() == "1"
+    searxng_bind_host = merged.get("CLOUDHELM_SEARXNG_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    searxng_port = _env_int(merged, "CLOUDHELM_SEARXNG_PORT", 18080, low=1024, high=65535)
+    searxng_base_url = (
+        merged.get("CLOUDHELM_SEARXNG_BASE_URL", "").strip()
+        or f"http://127.0.0.1:{searxng_port}"
+    )
+    searxng_engines = (
+        merged.get("CLOUDHELM_SEARXNG_ENGINES", "google,bing,duckduckgo").strip()
+        or "google,bing,duckduckgo"
+    )
 
     return StackConfig(
         instance_name=instance,
@@ -268,11 +285,22 @@ def load_stack_config(
         resource_host_config=res_cfg,
         resource_control_socket=resource_control_socket(),
         allow_private_model_endpoints=merged.get("CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS", "0").strip() == "1",
+        searxng_enabled=searxng_enabled,
+        searxng_bind_host=searxng_bind_host,
+        searxng_port=searxng_port,
+        searxng_base_url=searxng_base_url,
+        searxng_engines=searxng_engines,
+        web_allow_fake_ip_dns=merged.get("CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS", "0").strip() == "1",
         operations_env={name: merged[name].strip() for name in (
-            "CLOUDHELM_NOTES_PROBE_BINDING_ID", "CLOUDHELM_WEBHOOK_CA_FILE", "CLOUDHELM_HUB_MONITOR_CONFIGURED",
-        ) if name in merged},
+            "CLOUDHELM_HUB_MONITOR_CONFIGURED",
+            "CLOUDHELM_GIT_PROXY",
+            "CLOUDHELM_GIT_NO_PROXY",
+            "CLOUDHELM_TARGET_BUILD_REQUIRED",
+            "CLOUDHELM_BUILD_ARTIFACT_DESTINATION",
+            "CLOUDHELM_ENGINE_BIN_DIR",
+        ) if name in merged and merged[name].strip()},
         integration_env={name: integrations[name].strip() for name in (
-            "CLOUDHELM_GHCR_APPROVAL_ID", "CLOUDHELM_ACTIONS_PROJECT_ID", "CLOUDHELM_ACTIONS_REPOSITORY",
+            "CLOUDHELM_ACTIONS_PROJECT_ID", "CLOUDHELM_ACTIONS_REPOSITORY",
             "CLOUDHELM_ACTIONS_WORKFLOW_ID", "CLOUDHELM_ACTIONS_COMMIT", "CLOUDHELM_ACTIONS_READ_TOKEN_FILE",
             "CLOUDHELM_ACTIONS_ALLOW_DISPATCH", "CLOUDHELM_ACTIONS_DISPATCH_TOKEN_FILE",
         ) if name in integrations},
@@ -302,6 +330,16 @@ def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
     master_key_path = cfg.secrets_dir / "model_secret_key"
     write_private_file(master_key_path, secrets.token_urlsafe(48), overwrite=False)
 
+    delivery_key_path = cfg.secrets_dir / "delivery_secret_key"
+    write_private_file(delivery_key_path, secrets.token_urlsafe(48), overwrite=False)
+
+    notification_key_path = cfg.secrets_dir / "notification_secret_key"
+    write_private_file(notification_key_path, secrets.token_urlsafe(48), overwrite=False)
+
+    searxng_secret_path = cfg.secrets_dir / "searxng_secret"
+    write_private_file(searxng_secret_path, secrets.token_hex(32), overwrite=False)
+    searxng_secret = searxng_secret_path.read_text(encoding="utf-8").strip()
+
     role_files: dict[str, Path] = {}
     for role, username in ROLE_NAMES.items():
         url_path = cfg.secrets_dir / f"{role}_database_url"
@@ -328,12 +366,18 @@ def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
             f"CLOUDHELM_PG_BIND_HOST={cfg.pg_bind_host}\n"
             f"CLOUDHELM_PG_PORT={cfg.pg_port}\n"
             f"CLOUDHELM_RUNTIME_SECRETS_DIR={cfg.secrets_dir}\n"
+            f"CLOUDHELM_SEARXNG_BIND_HOST={cfg.searxng_bind_host}\n"
+            f"CLOUDHELM_SEARXNG_PORT={cfg.searxng_port}\n"
+            f"CLOUDHELM_SEARXNG_SECRET={searxng_secret}\n"
         ),
         overwrite=True,
     )
     return {
         "bootstrap_password": bootstrap_path,
         "model_secret_key": master_key_path,
+        "delivery_secret_key": delivery_key_path,
+        "notification_secret_key": notification_key_path,
+        "searxng_secret": searxng_secret_path,
         "compose_env": compose_env,
         **{f"{role}_url": path for role, path in role_files.items()},
     }

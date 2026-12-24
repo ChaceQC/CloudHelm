@@ -1,7 +1,8 @@
-"""Bounded incremental SSE metadata and usage extractor for OpenAI Responses & Chat Completions."""
+"""Bounded incremental SSE metadata and usage extractor for OpenAI Responses, Chat Completions & Anthropic Messages."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import codecs
 import json
 import re
@@ -12,6 +13,14 @@ import httpx
 MAX_SSE_EVENT_BYTES = 2 * 1024 * 1024
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
 _SERVICE_TIER_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
+_ANTHROPIC_EVENT_TYPES = frozenset({
+    "message_start",
+    "message_delta",
+    "message_stop",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+})
 
 
 def is_sse_content_type(headers: httpx.Headers) -> bool:
@@ -40,6 +49,14 @@ def safe_token_count(value: Any) -> int | None:
     return None
 
 
+def _request_id_from_headers(headers: httpx.Headers) -> str | None:
+    raw = (
+        next(iter(headers.get_list("x-request-id", split_commas=True)), None)
+        or next(iter(headers.get_list("request-id", split_commas=True)), None)
+    )
+    return safe_identifier(raw)
+
+
 def _extract_usage_fields(source: dict[str, Any]) -> dict[str, int | None]:
     usage = source.get("usage")
     usage = usage if isinstance(usage, dict) else {}
@@ -61,12 +78,22 @@ def _extract_usage_fields(source: dict[str, Any]) -> dict[str, int | None]:
         cached_input = safe_token_count(prompt_details.get("cached_tokens"))
     if cached_input is None:
         cached_input = safe_token_count(usage.get("prompt_cache_hit_tokens"))
+    if cached_input is None:
+        cached_input = safe_token_count(usage.get("cache_read_input_tokens"))
 
     cache_write = safe_token_count(input_details.get("cache_write_tokens"))
     if cache_write is None:
         cache_write = safe_token_count(prompt_details.get("cache_write_tokens"))
     if cache_write is None:
         cache_write = safe_token_count(usage.get("cache_creation_input_tokens"))
+
+    is_anthropic = (
+        source.get("type") == "message"
+        or "cache_read_input_tokens" in usage
+        or "cache_creation_input_tokens" in usage
+    )
+    if is_anthropic and input_tokens is not None:
+        input_tokens = input_tokens + (cached_input or 0) + (cache_write or 0)
 
     return {
         "input_tokens": input_tokens,
@@ -78,12 +105,15 @@ def _extract_usage_fields(source: dict[str, Any]) -> dict[str, int | None]:
 
 def extract_usage_from_json(headers: httpx.Headers, data: dict[str, Any]) -> dict[str, Any]:
     """Extract normalized usage metadata from a JSON response or error body."""
-    request_id = next(iter(headers.get_list("x-request-id", split_commas=True)), None)
+    usage_obj = data.get("usage")
+    tier = safe_service_tier(data.get("service_tier"))
+    if tier is None and isinstance(usage_obj, dict):
+        tier = safe_service_tier(usage_obj.get("service_tier"))
     return {
         "provider_response_id": safe_identifier(data.get("id")),
-        "provider_request_id": safe_identifier(request_id),
+        "provider_request_id": _request_id_from_headers(headers),
         "response_model": safe_identifier(data.get("model")),
-        "service_tier": safe_service_tier(data.get("service_tier")),
+        "service_tier": tier,
         "usage": _extract_usage_fields(data),
     }
 
@@ -98,10 +128,13 @@ class SSEUsageAccumulator:
         self._data_lines: list[str] = []
         self._event_bytes = 0
         self._event_oversized = False
+        self._is_anthropic = False
+        self._anthropic_raw_input: int | None = None
         self.saw_event = False
         self.saw_terminal = False
         self.saw_error = False
         self.error_code: str | None = None
+        self.stop_reason: str | None = None
         self.provider_response_id: str | None = None
         self.response_model: str | None = None
         self.service_tier: str | None = None
@@ -188,9 +221,17 @@ class SSEUsageAccumulator:
             return
         self.saw_event = True
         event_type = parsed.get("type")
-        if event_type in {"response.completed", "response.incomplete", "response.failed", "error"}:
+        if event_type in _ANTHROPIC_EVENT_TYPES:
+            self._is_anthropic = True
+        if event_type in {"response.completed", "response.incomplete", "response.failed", "message_stop", "error"}:
             self.saw_terminal = True
+        if event_type == "message_delta":
+            delta = parsed.get("delta")
+            if isinstance(delta, dict) and (stop_reason := safe_identifier(delta.get("stop_reason"))) is not None:
+                self.stop_reason = stop_reason
         nested = parsed.get("response")
+        if not isinstance(nested, dict) and event_type == "message_start":
+            nested = parsed.get("message")
         source = nested if isinstance(nested, dict) else parsed
         self._observe_error(event_name, event_type, parsed, source)
         self._observe_source(source)
@@ -226,17 +267,42 @@ class SSEUsageAccumulator:
             self.response_model = model_name
         if (tier := safe_service_tier(source.get("service_tier"))) is not None:
             self.service_tier = tier
-        if isinstance(source.get("usage"), dict):
-            extracted = _extract_usage_fields(source)
-            for key, value in extracted.items():
-                if value is not None:
-                    self.usage[key] = value
+        usage = source.get("usage")
+        if isinstance(usage, dict):
+            if self.service_tier is None and (tier := safe_service_tier(usage.get("service_tier"))) is not None:
+                self.service_tier = tier
+            if self._is_anthropic or source.get("type") == "message":
+                self._observe_anthropic_usage(usage)
+            else:
+                extracted = _extract_usage_fields(source)
+                for key, value in extracted.items():
+                    if value is not None:
+                        self.usage[key] = value
+
+    def _observe_anthropic_usage(self, usage: dict[str, Any]) -> None:
+        raw_in = safe_token_count(usage.get("input_tokens"))
+        cache_read = safe_token_count(usage.get("cache_read_input_tokens"))
+        cache_write = safe_token_count(usage.get("cache_creation_input_tokens"))
+        out = safe_token_count(usage.get("output_tokens"))
+        if raw_in is not None:
+            self._anthropic_raw_input = raw_in
+        if cache_read is not None:
+            self.usage["cached_input_tokens"] = cache_read
+        if cache_write is not None:
+            self.usage["cache_write_tokens"] = cache_write
+        if out is not None:
+            self.usage["output_tokens"] = out
+        if self._anthropic_raw_input is not None:
+            self.usage["input_tokens"] = (
+                self._anthropic_raw_input
+                + (self.usage["cached_input_tokens"] or 0)
+                + (self.usage["cache_write_tokens"] or 0)
+            )
 
     def extract_payload(self, headers: httpx.Headers) -> dict[str, Any]:
-        request_id = next(iter(headers.get_list("x-request-id", split_commas=True)), None)
         return {
             "provider_response_id": self.provider_response_id,
-            "provider_request_id": safe_identifier(request_id),
+            "provider_request_id": _request_id_from_headers(headers),
             "response_model": self.response_model,
             "service_tier": self.service_tier,
             "usage": dict(self.usage),
@@ -363,3 +429,27 @@ class SSEFrameNormalizer:
         self._reset_block()
         if has_data and lines:
             out.extend(("\n".join(lines) + "\n\n").encode("utf-8"))
+
+
+async def iter_sse_json_events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    """Yield parsed JSON-object payloads from an httpx streaming SSE response."""
+    data_lines: list[str] = []
+
+    def _flush() -> dict[str, Any] | None:
+        raw = "\n".join(data_lines).strip()
+        data_lines.clear()
+        try:
+            parsed = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    async for line in response.aiter_lines():
+        if not line:
+            if (ev := _flush()) is not None:
+                yield ev
+        elif line.startswith("data:"):
+            payload = line[5:]
+            data_lines.append(payload[1:] if payload.startswith(" ") else payload)
+    if (ev := _flush()) is not None:
+        yield ev

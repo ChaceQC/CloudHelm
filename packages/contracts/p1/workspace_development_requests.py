@@ -7,9 +7,11 @@ from pydantic import Field, StrictBool, field_validator, model_validator
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.p1.development_environment import (
+    WORKSPACE_DEVELOPMENT_PROFILES,
     DataRevision, DevelopmentEnvironmentId, DevelopmentOperationId,
     WorkspaceDevelopmentEnvironmentObservation, WorkspaceDevelopmentState,
 )
+from packages.contracts.p1.project_descriptor import ServiceKey
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 
 
@@ -38,8 +40,8 @@ class _WorkspaceDevelopmentControlRequest(WorkspaceDevelopmentTaskGuard):
     expected_workspace_revision: Revision
     expected_write_generation: Revision
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
 
 
 class SuspendWorkspaceDevelopmentRequest(_WorkspaceDevelopmentControlRequest):
@@ -111,10 +113,20 @@ class WorkspaceDevelopmentEnvironmentView(Contract):
     environment_id: Identifier
     workspace_id: Identifier
     binding: WorkspaceBinding
+    profile_revision: WORKSPACE_DEVELOPMENT_PROFILES = "container-dev-r1"
     environment_revision: Revision
     state: WorkspaceDevelopmentState
+    services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
+    data_revision: DataRevision | None = None
+    data_generation: Revision = 0
     pending_operation_ids: tuple[Identifier, ...] = Field(max_length=128)
     latest_observation: WorkspaceDevelopmentEnvironmentObservation | None = None
+    created_at: UtcTimestamp | None = None
+    updated_at: UtcTimestamp | None = None
+
+
+class WorkspaceDevelopmentEnvironmentListView(Contract):
+    items: tuple[WorkspaceDevelopmentEnvironmentView, ...] = Field(default=(), max_length=128)
 
 
 class WorkspaceDevelopmentOperationView(Contract):

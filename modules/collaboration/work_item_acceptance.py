@@ -1,4 +1,4 @@
-"""Accept a submitted WorkItem using the current, approved final integration."""
+"""基于当前已合入的最终验收报告或已验证构建接受工作项产出。"""
 
 from sqlalchemy import insert, select, update
 
@@ -8,7 +8,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.fact_reads import FactReader
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress
-from modules.collaboration.records import register_work_item_acceptance
+from modules.collaboration.records import register_build_work_item_acceptance, register_work_item_acceptance
 from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import task_evidence_links, work_items
 from modules.integration.candidates import _operation_access
@@ -39,20 +39,36 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
 
     reader = FactReader(connection, task["project_id"], task["task_id"])
     inputs = read_completion_inputs(reader, task, read_declaration(connection, task))
-    view, merge, assets = inputs.verification, inputs.merge, inputs.acceptance
-    if view is None or view.report.report_id != request.report_id:
+    view, merge, assets, build_evidence = inputs.verification, inputs.merge, inputs.acceptance, inputs.build_evidence
+    use_build = False
+    if request.report_id is not None:
+        if view is None or view.report.report_id != request.report_id:
+            raise TaskBoundaryError("work_item_acceptance_report_not_selected")
+        report = view.report
+        _operation_access(context.uow, context.actor, task, report.build_operation_id)
+        if not inputs.current or merge is None or assets is None:
+            raise TaskBoundaryError("work_item_acceptance_evidence_not_current")
+        if report.evidence.input_set_ref != request.input_set_ref:
+            raise TaskBoundaryError("work_item_acceptance_input_mismatch")
+    elif (request.build_operation_id is not None
+            and build_evidence is not None
+            and assets is not None
+            and assets.metadata.acceptance_mode == "none"
+            and build_evidence.build_operation_id == request.build_operation_id):
+        use_build = True
+        _operation_access(context.uow, context.actor, task, request.build_operation_id)
+        if not inputs.current or merge is None:
+            raise TaskBoundaryError("work_item_acceptance_evidence_not_current")
+        if build_evidence.input_set_ref != request.input_set_ref:
+            raise TaskBoundaryError("work_item_acceptance_input_mismatch")
+    else:
         raise TaskBoundaryError("work_item_acceptance_report_not_selected")
-    report = view.report
-    _operation_access(context.uow, context.actor, task, report.build_operation_id)
-    if not inputs.current or merge is None or assets is None:
-        raise TaskBoundaryError("work_item_acceptance_evidence_not_current")
-    if report.evidence.input_set_ref != request.input_set_ref:
-        raise TaskBoundaryError("work_item_acceptance_input_mismatch")
+
     candidate = current_merge_candidates(connection, task, merge.candidate).get(item["work_item_id"])
     if candidate is None or candidate.candidate_id != request.expected_candidate_id:
         raise TaskBoundaryError("work_item_acceptance_candidate_mismatch")
     if item["run_requirements_json"].get("assignment"):
-        # 组合来源已逐项核对冻结结果和当前工作区。这里检查申请人能否查看本项的冻结操作。
+        # 组合来源已逐项核对冻结结果和当前工作区，此处校验操作人对本工作项冻结记录的读取权。
         _operation_access(context.uow, context.actor, task, candidate.freeze_operation_id)
     else:
         binding = candidate.binding
@@ -61,11 +77,14 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
             binding.workspace_revision, binding.write_generation,
         ):
             raise TaskBoundaryError("work_item_acceptance_candidate_stale")
-    proof = reader.read(view.evidence_ref, "evidence")
-    if (proof is None or report.acceptance_assets_ref != assets.reference
-            or report.evidence.method_ref != assets.metadata.method_ref
-            or not set(assets.metadata.required_check_ids).issubset(report.passed_check_ids)):
-        raise TaskBoundaryError("work_item_acceptance_checks_unsatisfied")
+
+    if not use_build:
+        proof = reader.read(view.evidence_ref, "evidence")
+        if (proof is None or report.acceptance_assets_ref != assets.reference
+                or report.evidence.method_ref != assets.metadata.method_ref
+                or not set(assets.metadata.required_check_ids).issubset(report.passed_check_ids)):
+            raise TaskBoundaryError("work_item_acceptance_checks_unsatisfied")
+
     if any(issue["severity"] == "blocking" for issue in unresolved_rework(
         connection, task, work_item_id=item["work_item_id"],
     )):
@@ -73,12 +92,28 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
 
     update_task(context)
     revision = item["revision"] + 1
-    input_key, evidence_key = register_work_item_acceptance(connection, view, proof,
-        authorization=context.authorization.envelope, acceptance_id="work-item-acceptance-" + context.envelope.command_id,
-        work_item_id=item["work_item_id"], work_item_revision=revision)
-    connection.execute(insert(task_evidence_links).values(task_id=task["task_id"], evidence_key=evidence_key,
-        input_validity_revision=task["input_validity_revision"], input_set_key=input_key, applicability="valid",
-        rule_id="final-integration-work-item-acceptance", rule_revision="r1", reason_code="exact_verified_inputs"))
+    acceptance_id = "work-item-acceptance-" + context.envelope.command_id
+    if use_build:
+        input_key, evidence_key = register_build_work_item_acceptance(
+            connection, build_evidence, assets, task_id=task["task_id"],
+            authorization=context.authorization.envelope, acceptance_id=acceptance_id,
+            work_item_id=item["work_item_id"], work_item_revision=revision,
+        )
+        event_evidence_ref = build_evidence.evidence_ref
+        rule_id = "final-integration-build-work-item-acceptance"
+    else:
+        input_key, evidence_key = register_work_item_acceptance(
+            connection, view, proof, authorization=context.authorization.envelope,
+            acceptance_id=acceptance_id, work_item_id=item["work_item_id"], work_item_revision=revision,
+        )
+        event_evidence_ref = view.evidence_ref
+        rule_id = "final-integration-work-item-acceptance"
+
+    connection.execute(insert(task_evidence_links).values(
+        task_id=task["task_id"], evidence_key=evidence_key,
+        input_validity_revision=task["input_validity_revision"], input_set_key=input_key,
+        applicability="valid", rule_id=rule_id, rule_revision="r1", reason_code="exact_verified_inputs",
+    ))
     connection.execute(update(work_items).where(work_items.c.work_item_id == item["work_item_id"]).values(
         state="accepted", revision=revision, blocked_reason=None,
         accepted_input_set_key=input_key, acceptance_evidence_key=evidence_key))
@@ -87,5 +122,5 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
         aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
         event_type="task.work_item_accepted", schema_version="p2-work-item-accepted-event-r1",
         payload=WorkItemAcceptedEvent(result=result, work_item_id=item["work_item_id"], work_item_revision=revision,
-            input_set_ref=request.input_set_ref, report_evidence_ref=view.evidence_ref))
+            input_set_ref=request.input_set_ref, report_evidence_ref=event_evidence_ref))
     return result, 200

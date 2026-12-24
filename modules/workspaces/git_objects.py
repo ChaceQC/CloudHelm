@@ -1,6 +1,7 @@
 """Registered managed sources and verified raw Git objects, without checkout hooks."""
 
 import hashlib
+import logging
 import re
 import time
 from collections.abc import Iterator
@@ -13,12 +14,24 @@ from modules.workspaces.git_process import run_git, validate_bare_metadata
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at
 from packages.contracts.p1.workspace_git import (
     MAX_FILE_BYTES, MAX_FILES, MAX_SOURCE_BYTES, GitFile, RegisteredGitSource,
-    SourceTree, content_digest, manifest_bytes, workspace_path,
+    SourceTree, content_digest, manifest_bytes, safe_symlink_target, workspace_path,
 )
 
-_TREE_LIMIT = 2 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+_TREE_LIMIT = 16 * 1024 * 1024
+_SYMLINK_LIMIT = 4096
 _OPERATION_SECONDS = 60
-_SAFE_ATTRIBUTES = {"text", "-text", "!text", "text=auto", "eol=lf", "-diff", "-merge"}
+_SAFE_ATTRIBUTES = frozenset({
+    "text", "-text", "!text", "text=auto",
+    "binary", "-binary", "!binary",
+    "eol=lf", "eol=crlf", "-eol", "!eol",
+    "diff", "-diff", "!diff",
+    "merge", "-merge", "!merge",
+    "export-ignore", "-export-ignore", "!export-ignore",
+    "export-subst", "-export-subst", "!export-subst",
+})
+_SAFE_ATTRIBUTE_PREFIXES = ("eol=", "diff=", "merge=", "linguist-", "-linguist-", "!linguist-")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +65,34 @@ def _read_object(directory: int, kind: str, oid: str, limit: int, deadline: floa
     return data
 
 
+def _is_safe_gitattribute(attr: str) -> bool:
+    if attr in _SAFE_ATTRIBUTES:
+        return True
+    return any(attr.startswith(prefix) and len(attr) > len(prefix) for prefix in _SAFE_ATTRIBUTE_PREFIXES)
+
+
+def _validate_symlink_target(repo_path: str, raw_target: bytes) -> str:
+    if not raw_target or b"\x00" in raw_target:
+        raise WorkspaceFileError("git_entry_type_unsupported")
+    try:
+        target = raw_target.decode("utf-8")
+        return safe_symlink_target(repo_path, target)
+    except (UnicodeError, ValueError):
+        raise WorkspaceFileError("git_entry_type_unsupported") from None
+
+
+def _check_symlink(directory: int, repo_path: str, blob_id: str, deadline: float,
+                   *, object_directory: int | None = None) -> str:
+    try:
+        target = _read_object(directory, "blob", blob_id, _SYMLINK_LIMIT, deadline,
+                              object_directory=object_directory)
+    except WorkspaceFileError as error:
+        if error.code == "git_output_limit_exceeded":
+            raise WorkspaceFileError("git_entry_type_unsupported") from None
+        raise
+    return _validate_symlink_target(repo_path, target)
+
+
 def _tree_entries(directory: int, oid: str, deadline: float, *, object_directory: int | None = None):
     data = _read_object(directory, "tree", oid, _TREE_LIMIT, deadline, object_directory=object_directory)
     width, offset, seen, entries = len(oid) // 2, 0, set(), []
@@ -66,9 +107,9 @@ def _tree_entries(directory: int, oid: str, deadline: float, *, object_directory
             raise WorkspaceFileError("git_path_unsupported") from None
         if "/" in name or name in seen:
             raise WorkspaceFileError("git_tree_invalid")
-        if mode not in {b"40000", b"100644", b"100755"}:
+        if mode not in {b"40000", b"100644", b"100755", b"120000", b"160000"}:
             raise WorkspaceFileError("git_entry_type_unsupported")
-        if name.casefold() in {".gitmodules", ".lfsconfig"}:
+        if name.casefold() == ".lfsconfig":
             raise WorkspaceFileError("git_extension_unsupported")
         child = data[end + 1:end + 1 + width].hex()
         entries.append((mode.decode("ascii"), name, child))
@@ -89,7 +130,7 @@ def _check_content(path: str, data: bytes) -> None:
                 continue
             fields = line.split()
             if (len(fields) < 2 or fields[0].startswith("[attr]")
-                    or not set(fields[1:]) <= _SAFE_ATTRIBUTES):
+                    or not all(_is_safe_gitattribute(attr) for attr in fields[1:])):
                 raise WorkspaceFileError("git_attributes_unsupported")
     except UnicodeError:
         raise WorkspaceFileError("git_attributes_unsupported") from None
@@ -101,7 +142,7 @@ def _selected_tree(directory: int, root: str, prefix: str, deadline: float,
         entries = _tree_entries(directory, root, deadline, object_directory=object_directory)
         for mode, name, oid in entries:
             if name == ".gitattributes":
-                if mode == "40000":
+                if mode not in {"100644", "100755"}:
                     raise WorkspaceFileError("git_attributes_unsupported")
                 if read_attributes:
                     _check_content(name, _read_object(directory, "blob", oid, MAX_FILE_BYTES, deadline,
@@ -114,13 +155,18 @@ def _selected_tree(directory: int, root: str, prefix: str, deadline: float,
 
 
 def _walk_tree_files(directory: int, tree: str, deadline: float,
-                     *, object_directory: int | None = None) -> Iterator[GitTreeEntry]:
+                     *, object_directory: int | None = None,
+                     max_files: int = MAX_FILES,
+                     root_prefix: str = "",
+                     gitlinks: dict[str, str] | None = None,
+                     symlinks: dict[str, str] | None = None,
+                     special_entries: dict[str, GitTreeEntry] | None = None) -> Iterator[GitTreeEntry]:
     pending, files, visited = [(tree, "")], 0, 0
     while pending:
         oid, prefix = pending.pop()
         entries = _tree_entries(directory, oid, deadline, object_directory=object_directory)
         visited += len(entries)
-        if visited > MAX_FILES * 2:
+        if visited > max_files * 2:
             raise WorkspaceFileError("git_tree_limit_exceeded")
         for mode, name, child in entries:
             path = f"{prefix}/{name}" if prefix else name
@@ -131,21 +177,44 @@ def _walk_tree_files(directory: int, tree: str, deadline: float,
             if mode == "40000":
                 pending.append((child, path))
                 continue
+            if mode == "120000":
+                repo_path = f"{root_prefix}/{path}" if root_prefix else path
+                target = _check_symlink(directory, repo_path, child, deadline, object_directory=object_directory)
+                if symlinks is not None:
+                    symlinks[path] = target
+                if special_entries is not None:
+                    special_entries[path] = GitTreeEntry(path, mode, child)
+                continue
+            if mode == "160000":
+                if gitlinks is not None:
+                    gitlinks[path] = child
+                if special_entries is not None:
+                    special_entries[path] = GitTreeEntry(path, mode, child)
+                logger.debug("Skipping git submodule %s -> %s", path, child)
+                continue
             files += 1
-            if files > MAX_FILES:
+            if files > max_files:
                 raise WorkspaceFileError("git_source_limit_exceeded")
             yield GitTreeEntry(path, mode, child)
 
 
 def _collect_files(directory: int, tree: str, deadline: float,
-                   *, object_directory: int | None = None) -> tuple[GitFile, ...]:
+                   *, object_directory: int | None = None,
+                   max_files: int = MAX_FILES,
+                   max_source_bytes: int = MAX_SOURCE_BYTES,
+                   root_prefix: str = "",
+                   gitlinks: dict[str, str] | None = None,
+                   symlinks: dict[str, str] | None = None) -> tuple[GitFile, ...]:
     files, total = [], 0
-    for entry in _walk_tree_files(directory, tree, deadline, object_directory=object_directory):
+    for entry in _walk_tree_files(
+        directory, tree, deadline, object_directory=object_directory,
+        max_files=max_files, root_prefix=root_prefix, gitlinks=gitlinks, symlinks=symlinks,
+    ):
         data = _read_object(directory, "blob", entry.blob_id, MAX_FILE_BYTES, deadline,
                             object_directory=object_directory)
         _check_content(entry.path, data)
         total += len(data)
-        if total > MAX_SOURCE_BYTES:
+        if total > max_source_bytes:
             raise WorkspaceFileError("git_source_limit_exceeded")
         files.append(GitFile(path=entry.path, mode=entry.mode, blob_id=entry.blob_id, size_bytes=len(data),
                              content_digest=content_digest(data)))
@@ -156,32 +225,69 @@ def _commit_tree(directory: int, oid: str, deadline: float, *,
                  expected_parent: str | None = None, object_directory: int | None = None) -> str:
     commit = _read_object(directory, "commit", oid, 1024 * 1024, deadline,
                           object_directory=object_directory)
-    first_line, _, remainder = commit.partition(b"\n")
+    headers = commit.split(b"\n\n", 1)[0].splitlines()
     try:
-        if not first_line.startswith(b"tree "):
+        if not headers or not headers[0].startswith(b"tree "):
             raise WorkspaceFileError("git_commit_invalid")
-        root = _object_id(first_line[5:].decode("ascii"), "sha1" if len(oid) == 40 else "sha256")
+        object_format = "sha1" if len(oid) == 40 else "sha256"
+        root = _object_id(headers[0][5:].decode("ascii"), object_format)
+        parents = tuple(
+            _object_id(line[7:].decode("ascii"), object_format)
+            for line in headers[1:] if line.startswith(b"parent ")
+        )
     except UnicodeError:
         raise WorkspaceFileError("git_commit_invalid") from None
-    if expected_parent is not None and remainder.split(b"\n", 1)[0] != b"parent " + expected_parent.encode("ascii"):
-        raise WorkspaceFileError("candidate_git_parent_mismatch")
+    if expected_parent is not None and expected_parent not in parents:
+        if object_directory is not None:
+            raise WorkspaceFileError("candidate_git_parent_mismatch")
+        code, _ = run_git(
+            directory, ("merge-base", "--is-ancestor", expected_parent, oid),
+            limit=0, deadline=deadline, accepted_codes=(0, 1),
+        )
+        if code != 0:
+            raise WorkspaceFileError("candidate_git_parent_mismatch")
     return root
 
 
 def read_commit_entries(directory: int, commit: str, prefix: str, deadline: float,
-                        *, expected_parent: str | None = None) -> dict[str, GitTreeEntry]:
+                        *, expected_parent: str | None = None,
+                        max_files: int = MAX_FILES) -> dict[str, GitTreeEntry]:
     """Read authenticated commit and tree metadata without opening blobs."""
     root = _commit_tree(directory, commit, deadline, expected_parent=expected_parent)
     tree = _selected_tree(directory, root, prefix, deadline, read_attributes=False)
-    return {entry.path: entry for entry in _walk_tree_files(directory, tree, deadline)}
+    return {
+        entry.path: entry
+        for entry in _walk_tree_files(directory, tree, deadline, max_files=max_files, root_prefix=prefix)
+    }
+
+
+def read_commit_special_entries(directory: int, commit: str, prefix: str, deadline: float,
+                                *, max_files: int = MAX_FILES) -> dict[str, GitTreeEntry]:
+    """Read verified safe symlink (120000) and submodule (160000) tree entries."""
+    root = _commit_tree(directory, commit, deadline)
+    tree = _selected_tree(directory, root, prefix, deadline, read_attributes=False)
+    specials: dict[str, GitTreeEntry] = {}
+    for _ in _walk_tree_files(
+        directory, tree, deadline, max_files=max_files, root_prefix=prefix, special_entries=specials,
+    ):
+        pass
+    return specials
 
 
 def read_commit_files(directory: int, base_commit: str, prefix: str, deadline: float,
-                      *, object_directory: int | None = None) -> tuple[str, tuple[GitFile, ...]]:
+                      *, object_directory: int | None = None,
+                      max_files: int = MAX_FILES,
+                      max_source_bytes: int = MAX_SOURCE_BYTES,
+                      gitlinks: dict[str, str] | None = None,
+                      symlinks: dict[str, str] | None = None) -> tuple[str, tuple[GitFile, ...]]:
     """Read only verified raw objects, optionally from a trusted seed object fd."""
     root = _commit_tree(directory, base_commit, deadline, object_directory=object_directory)
     tree = _selected_tree(directory, root, prefix, deadline, object_directory=object_directory)
-    return tree, _collect_files(directory, tree, deadline, object_directory=object_directory)
+    return tree, _collect_files(
+        directory, tree, deadline, object_directory=object_directory,
+        max_files=max_files, max_source_bytes=max_source_bytes, root_prefix=prefix,
+        gitlinks=gitlinks, symlinks=symlinks,
+    )
 
 
 def _inspect(directory: int, source: RegisteredGitSource, base_commit: str, deadline: float) -> SourceTree:
@@ -199,20 +305,26 @@ def _inspect(directory: int, source: RegisteredGitSource, base_commit: str, dead
                       limit=0, deadline=deadline, accepted_codes=(0, 1))
     if code != 0:
         raise WorkspaceFileError("git_commit_outside_target")
-    tree, files = read_commit_files(directory, base_commit, source.source_prefix, deadline)
+    gitlinks: dict[str, str] = {}
+    symlinks: dict[str, str] = {}
+    tree, files = read_commit_files(
+        directory, base_commit, source.source_prefix, deadline,
+        gitlinks=gitlinks, symlinks=symlinks,
+    )
     try:
         return SourceTree(source=source, commit=base_commit, tree_id=tree, files=files,
-                          manifest_digest=content_digest(manifest_bytes(files)))
+                          manifest_digest=content_digest(manifest_bytes(files)),
+                          submodules=gitlinks, symlinks=symlinks)
     except ValueError:
         raise WorkspaceFileError("git_source_paths_unsupported") from None
 
 
 class GitObjectStore:
-    """A trusted service registry restored from Hub records, not a public API."""
+    """从 Hub 登记记录恢复的托管裸仓对象存储，支持单项目多源。"""
 
     def __init__(self, repository_root):
         self._root = PrivateRoot(repository_root)
-        self._sources: dict[str, RegisteredGitSource] = {}
+        self._sources: dict[tuple[str, str, int], RegisteredGitSource] = {}
 
     def register_source(self, source: RegisteredGitSource) -> RegisteredGitSource:
         if type(source) is not RegisteredGitSource:
@@ -223,20 +335,32 @@ class GitObjectStore:
             raise WorkspaceFileError("git_source_invalid") from None
         if source.kind != "managed_bare":
             raise WorkspaceFileError("git_external_source_unsupported")
+        key = (source.project_id, source.source_id, source.source_revision)
         with self._root.exclusive() as root:
-            existing = self._sources.get(source.project_id)
+            existing = self._sources.get(key)
             if existing is not None and existing != source:
                 raise WorkspaceFileError("git_source_already_registered")
             with directory_at(root, managed_repository_slot(source)) as directory:
                 validate_bare_metadata(directory, source.object_format)
-            self._sources[source.project_id] = source
+            self._sources[key] = source
         return source
 
-    def resolve_source(self, project_id: str, source_id: str, source_revision: int) -> RegisteredGitSource:
-        source = self._sources.get(project_id)
-        if source is None or (source.source_id, source.source_revision) != (source_id, source_revision):
+    def resolve_source(
+        self, project_id: str, source_id: str, source_revision: int | None = None,
+    ) -> RegisteredGitSource:
+        if source_revision is not None:
+            source = self._sources.get((project_id, source_id, source_revision))
+            if source is None:
+                raise WorkspaceFileError("git_source_not_current")
+            return source
+        matches = [
+            item for (pid, sid, _), item in self._sources.items()
+            if pid == project_id and sid == source_id
+        ]
+        if not matches:
             raise WorkspaceFileError("git_source_not_current")
-        return source
+        matches.sort(key=lambda item: item.source_revision)
+        return matches[-1]
 
     @contextmanager
     def open_commit(self, source: RegisteredGitSource, base_commit: str):
@@ -282,7 +406,7 @@ class GitObjectStore:
         if type(source) is not RegisteredGitSource:
             raise WorkspaceFileError("candidate_source_unsupported")
         registered = self.resolve_source(source.project_id, source.source_id, source.source_revision)
-        if registered != source or source.source_prefix:
+        if registered != source:
             raise WorkspaceFileError("candidate_source_unsupported")
         _object_id(base_commit, source.object_format)
         with self._root.exclusive() as root:

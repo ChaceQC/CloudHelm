@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "../api";
 import type { AppNavigation } from "../lib/navigation";
-import type { Deployment, DeploymentConfiguration } from "../types";
+import type { Deployment, DeploymentConfiguration, EnvironmentConfigFileRef } from "../types";
 import type { Hub } from "../useHub";
 import { ErrorNotice, IdChip, KeyValueGrid } from "./Primitives";
 
@@ -31,7 +31,7 @@ export function PlanReleaseComparison({ hub, deployment, nav }: {
 
   const before = release.verification_configuration;
   const after = plan.configuration.configuration;
-  const differences = (["parameters", "secret_refs"] as const).flatMap(group => {
+  const paramAndSecretDiffs = (["parameters", "secret_refs"] as const).flatMap(group => {
     const keys = new Set([...Object.keys(before[group]), ...Object.keys(after[group])]);
     return [...keys].filter(key => before[group][key] !== after[group][key]).map(key => (
       <tr key={`${group}/${key}`}>
@@ -41,6 +41,24 @@ export function PlanReleaseComparison({ hub, deployment, nav }: {
       </tr>
     ));
   });
+
+  const beforeFiles: Record<string, EnvironmentConfigFileRef> = before.config_files ?? {};
+  const afterFiles: Record<string, EnvironmentConfigFileRef> = after.config_files ?? {};
+  const formatFileRef = (ref?: EnvironmentConfigFileRef) =>
+    ref ? `${ref.file_version_id} (${ref.content_sha256.slice(0, 19)}…)` : "未设置";
+  const configFileDiffs = [...new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])]
+    .filter(key =>
+      beforeFiles[key]?.file_version_id !== afterFiles[key]?.file_version_id
+      || beforeFiles[key]?.content_sha256 !== afterFiles[key]?.content_sha256,
+    )
+    .map(key => (
+      <tr key={`config_files/${key}`}>
+        <td>配置文件 · {key}</td>
+        <td className="ch-mono">{formatFileRef(beforeFiles[key])}</td>
+        <td className="ch-mono">{formatFileRef(afterFiles[key])}</td>
+      </tr>
+    ));
+  const differences = [...paramAndSecretDiffs, ...configFileDiffs];
 
   return (
     <section className="ch-section">
@@ -60,7 +78,7 @@ export function PlanReleaseComparison({ hub, deployment, nav }: {
             <tbody>{differences}</tbody>
           </table>
         </div>
-      ) : <span className="ch-muted">部署参数和密钥引用与 Release 验证时一致。</span>}
+      ) : <span className="ch-muted">部署参数、密钥引用和配置文件与 Release 验证时一致。</span>}
     </section>
   );
 }

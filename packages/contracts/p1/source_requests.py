@@ -1,41 +1,183 @@
-"""Reference-r1 import commands and accepted intent views; no paths or success claims."""
+"""Git source import, fetch, and credential commands; no paths or plaintext secrets in views."""
 
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, AnyHttpUrl, Field, model_validator
+from pydantic import AfterValidator, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p1.source_records import SourceImportRegistration
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.p1.workspace_git import RegisteredGitSource, git_branch_ref, workspace_path
+
+SourceImportKind = Literal["git_url", "empty_repo"]
+SourceOperationKind = Literal["git_url", "empty_repo", "git_fetch"]
+GitCredentialKind = Literal["https_basic", "ssh_key"]
+GitCredentialStatus = Literal["active", "revoked"]
+MAX_GIT_CREDENTIAL_BYTES = 65_536
+
+_SCP_SSH_RE = re.compile(
+    r"^([A-Za-z0-9._-]+)@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\]):([A-Za-z0-9._~/@+-]+)$"
+)
+_SSH_USER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SSH_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$|^[0-9A-Fa-f:]+$")
 
 
-class ImportReferenceSourceRequest(Contract):
-    expected_project_revision: Revision
-    reference_revision: Literal["p0-reference-input-set-r1"] = "p0-reference-input-set-r1"
+def _has_unsafe_url_chars(value: str) -> bool:
+    return any(c in "\\?#" or c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)
 
 
-def _https_repository_url(value: str) -> str:
-    authority = value.removeprefix("https://").split("/", 1)[0]
-    if (not value.startswith("https://") or not authority or "@" in authority
-            or any(c in "\\?#" or c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)
-            or re.search(r"%(?![A-Fa-f0-9]{2})", value)):
+def is_ssh_repository_url(value: str) -> bool:
+    return value.startswith("ssh://") or bool(_SCP_SSH_RE.fullmatch(value))
+
+
+def _git_repository_url(value: str) -> str:
+    if not value or value.startswith("-") or _has_unsafe_url_chars(value):
         raise ValueError("git_repository_url_invalid")
-    try:
-        AnyHttpUrl(value)
-    except ValueError:
-        raise ValueError("git_repository_url_invalid") from None
+    if value.startswith(("https://", "http://")):
+        scheme = "https://" if value.startswith("https://") else "http://"
+        authority = value.removeprefix(scheme).split("/", 1)[0]
+        if not authority or "@" in authority or re.search(r"%(?![A-Fa-f0-9]{2})", value):
+            raise ValueError("git_repository_url_invalid")
+        try:
+            AnyHttpUrl(value)
+        except ValueError:
+            raise ValueError("git_repository_url_invalid") from None
+        return value
+    if value.startswith("ssh://"):
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError("git_repository_url_invalid") from None
+        host = parsed.hostname or ""
+        if (parsed.scheme != "ssh" or parsed.password is not None or parsed.query or parsed.fragment
+                or not host or host.startswith("-") or not _SSH_HOST_RE.fullmatch(host)
+                or (parsed.username is not None and not _SSH_USER_RE.fullmatch(parsed.username))
+                or (port is not None and not 1 <= port <= 65535)
+                or not parsed.path.startswith("/") or not parsed.path.strip("/")
+                or ".." in parsed.path.split("/")):
+            raise ValueError("git_repository_url_invalid")
+        return value
+    if "://" in value:
+        raise ValueError("git_repository_url_invalid")
+    match = _SCP_SSH_RE.fullmatch(value)
+    if not match:
+        raise ValueError("git_repository_url_invalid")
+    repo_path = match.group(3)
+    if repo_path.startswith("-") or ".." in repo_path.split("/"):
+        raise ValueError("git_repository_url_invalid")
     return value
 
 
-GitRepositoryUrl = Annotated[str, Field(min_length=3, max_length=1024), AfterValidator(_https_repository_url)]
+def normalize_target_branch(value: str) -> str:
+    if not isinstance(value, str) or not value or any(c.isspace() for c in value):
+        raise ValueError("git_target_branch_invalid")
+    normalized = value if value.startswith("refs/") else "refs/heads/" + value
+    return git_branch_ref(normalized)
+
+
+GitRepositoryUrl = Annotated[str, Field(min_length=3, max_length=1024), AfterValidator(_git_repository_url)]
+
+
+class CreateGitCredentialRequest(Contract):
+    kind: GitCredentialKind
+    label: str = Field(min_length=1, max_length=120)
+    username: str | None = Field(default=None, min_length=1, max_length=160)
+    token: SecretStr | None = None
+    private_key_pem: SecretStr | None = None
+    known_hosts: str | None = Field(default=None, max_length=16_384)
+
+    @model_validator(mode="after")
+    def check_payload(self):
+        label = self.label.strip()
+        if not label or any(ord(c) < 32 or ord(c) == 127 for c in label):
+            raise ValueError("git_credential_label_invalid")
+        if self.kind == "https_basic":
+            if self.username is None or self.token is None:
+                raise ValueError("git_credential_https_fields_required")
+            if self.private_key_pem is not None or self.known_hosts is not None:
+                raise ValueError("git_credential_unexpected_ssh_fields")
+            if any(c in "\r\n\x00" for c in self.username):
+                raise ValueError("git_credential_username_invalid")
+            raw_token = self.token.get_secret_value()
+            if not raw_token or any(c in "\r\n\x00" for c in raw_token) or len(raw_token.encode("utf-8")) > 4096:
+                raise ValueError("git_credential_token_invalid")
+        else:
+            if self.private_key_pem is None:
+                raise ValueError("git_credential_ssh_key_required")
+            if self.username is not None or self.token is not None:
+                raise ValueError("git_credential_unexpected_https_fields")
+            raw_key = self.private_key_pem.get_secret_value()
+            if ("\x00" in raw_key or "BEGIN " not in raw_key or "PRIVATE KEY" not in raw_key
+                    or len(raw_key.encode("utf-8")) > 32_768):
+                raise ValueError("git_credential_ssh_key_invalid")
+            if self.known_hosts is not None and "\x00" in self.known_hosts:
+                raise ValueError("git_credential_known_hosts_invalid")
+        return self
+
+
+class GitCredentialView(Contract):
+    credential_id: Identifier
+    project_id: Identifier
+    kind: GitCredentialKind
+    label: str = Field(min_length=1, max_length=120)
+    key_hint: str = Field(min_length=1, max_length=80)
+    status: GitCredentialStatus
+    created_by: Identifier
+    created_at: UtcTimestamp
+    revoked_at: UtcTimestamp | None = None
+
+
+class GitCredentialListView(Contract):
+    items: tuple[GitCredentialView, ...] = Field(default=(), max_length=128)
 
 
 class ImportGitSourceRequest(Contract):
     expected_project_revision: Revision
-    repository_url: GitRepositoryUrl
+    source_kind: SourceImportKind = "git_url"
+    repository_url: GitRepositoryUrl | None = None
     git_ref: str = Field(default="main", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._/-]+$")
+    target_branch: str = Field(default="refs/heads/main", min_length=1, max_length=200)
+    source_prefix: str = Field(default="", max_length=1024)
+    credential_id: Identifier | None = None
+
+    @field_validator("target_branch")
+    @classmethod
+    def check_target_branch(cls, value: str) -> str:
+        return normalize_target_branch(value)
+
+    @field_validator("source_prefix")
+    @classmethod
+    def check_source_prefix(cls, value: str) -> str:
+        return workspace_path(value, allow_root=True)
+
+    @model_validator(mode="after")
+    def check_request(self):
+        if self.git_ref.startswith("-") or ".." in self.git_ref:
+            raise ValueError("git_ref_invalid")
+        if self.source_kind == "git_url":
+            if self.repository_url is None:
+                raise ValueError("git_repository_url_required")
+        elif self.repository_url is not None or self.credential_id is not None:
+            raise ValueError("empty_repo_unexpected_remote_fields")
+        return self
+
+
+class FetchGitSourceRequest(Contract):
+    expected_project_revision: Revision
+    git_ref: str = Field(default="main", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._/-]+$")
+    target_branch: str | None = Field(default=None, min_length=1, max_length=200)
+    repository_url: GitRepositoryUrl | None = None
+    credential_id: Identifier | None = None
+
+    @field_validator("target_branch")
+    @classmethod
+    def check_target_branch(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_target_branch(value)
 
     @model_validator(mode="after")
     def check_ref(self):
@@ -71,7 +213,7 @@ class SourceImportHttpResult(Contract):
 
 
 class SourceImportView(Contract):
-    source_kind: Literal["reference", "git_url"] = "reference"
+    source_kind: SourceOperationKind = "git_url"
     operation_id: Identifier
     command_id: Identifier
     state: Literal["accepted", "registered", "failed"] = "accepted"
@@ -79,6 +221,9 @@ class SourceImportView(Contract):
         "source_import_awaiting_executor", "source_import_registered", "git_import_fetch_failed",
     ] = "source_import_awaiting_executor"
     source: RegisteredGitSource
+    repository_url: str | None = None
+    git_ref: str | None = None
+    credential_id: Identifier | None = None
     request_digest: Digest
     accepted_project_revision: Revision
     accepted_at: UtcTimestamp
@@ -105,3 +250,95 @@ class SourceImportView(Contract):
 
 class SourceImportListView(Contract):
     items: tuple[SourceImportView, ...] = ()
+
+
+class PushGitSourceRequest(Contract):
+    expected_project_revision: Revision
+    source_branch: str | None = Field(default=None, min_length=1, max_length=200)
+    remote_branch: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._/-]+$")
+    repository_url: GitRepositoryUrl | None = None
+    credential_id: Identifier | None = None
+    force_with_lease: bool = False
+
+    @field_validator("source_branch")
+    @classmethod
+    def check_source_branch(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_target_branch(value)
+
+    @model_validator(mode="after")
+    def check_remote_branch(self):
+        if self.remote_branch is not None and (
+            self.remote_branch.startswith("-") or ".." in self.remote_branch or self.remote_branch.startswith("/")
+        ):
+            raise ValueError("git_ref_invalid")
+        return self
+
+
+class SourcePushCommandResult(Contract):
+    command_id: Identifier
+    project_id: Identifier
+    project_revision: Revision
+    outcome: Literal["accepted", "rejected"]
+    code: Identifier
+    operation_id: Identifier | None = None
+    source_branch: str | None = None
+    remote_branch: str | None = None
+    repository_url: str | None = None
+    credential_id: Identifier | None = None
+
+
+class SourcePushHttpResult(Contract):
+    status_code: Literal[202, 409]
+    body: SourcePushCommandResult
+
+
+class SourcePushView(Contract):
+    operation_id: Identifier
+    command_id: Identifier
+    project_id: Identifier
+    source_id: Identifier
+    trigger: Literal["manual", "auto_merge"] = "manual"
+    source_branch: str
+    remote_branch: str
+    repository_url: str
+    credential_id: Identifier | None = None
+    force_with_lease: bool = False
+    state: Literal["accepted", "pushed", "failed"] = "accepted"
+    code: Identifier = "source_push_awaiting_executor"
+    pushed_commit: str | None = None
+    detail: str | None = None
+    accepted_at: UtcTimestamp
+    finished_at: UtcTimestamp | None = None
+
+
+class SourcePushListView(Contract):
+    items: tuple[SourcePushView, ...] = ()
+
+
+class UpdateGitPushConfigRequest(Contract):
+    expected_project_revision: Revision
+    auto_push_on_merge: bool = False
+    repository_url: GitRepositoryUrl | None = None
+    remote_branch: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._/-]+$")
+    credential_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_config(self):
+        if self.remote_branch is not None and (
+            self.remote_branch.startswith("-") or ".." in self.remote_branch or self.remote_branch.startswith("/")
+        ):
+            raise ValueError("git_ref_invalid")
+        return self
+
+
+class GitPushConfigView(Contract):
+    command_id: Identifier | None = None
+    project_id: Identifier
+    project_revision: Revision
+    auto_push_on_merge: bool = False
+    repository_url: str | None = None
+    remote_branch: str | None = None
+    credential_id: Identifier | None = None
+    updated_at: UtcTimestamp | None = None

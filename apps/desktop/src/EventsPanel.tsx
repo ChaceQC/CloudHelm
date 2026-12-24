@@ -130,7 +130,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                                   const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
                                   return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
                                 })()
-                                : ev.aggregate_kind === "maintenance" ? () => nav.goPage("targets")
+                                : ev.aggregate_kind === "maintenance" ? () => nav.openToolbox("targets")
                                 : ev.aggregate_kind === "github_actions" ? () => nav.openActions(ev.aggregate_id)
                                 : ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair"
                                   ? () => nav.openIncident(ev.aggregate_id) : undefined

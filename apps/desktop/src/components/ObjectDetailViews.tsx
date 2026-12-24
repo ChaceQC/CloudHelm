@@ -2,15 +2,26 @@ import type { ReactNode } from "react";
 import { formatBytes, formatCpu } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
-import type { DeliveryObject, EnvironmentView, Json } from "../types";
+import type {
+  ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView, Json,
+} from "../types";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavigation }) {
   const val = (detail.value as Json | undefined) ?? detail;
   const artifacts = (val.artifacts as Array<Json> | undefined) ?? [];
   const verificationRefs = (val.verification_refs as Array<Json> | undefined) ?? [];
+  const definition = (val.definition as Json | undefined) ?? {};
+  const releasePlatform = (definition.platform as string | undefined) ?? (artifacts[0]?.platform as string | undefined);
   const runtime = (val.runtime as Json | undefined) ?? {};
   const services = (runtime.services as Record<string, Json> | undefined) ?? {};
+  const networks = Object.entries((runtime.networks as Record<string, ComposeNetworkSpec> | undefined) ?? {});
+  const configs = Object.entries(
+    (runtime.configs as Record<string, { content_digest?: string; size_bytes?: number; content_utf8?: string }> | undefined) ?? {},
+  );
+  const configFileContract = Object.entries(
+    (runtime.config_file_contract as Record<string, { services?: string[]; target?: string; mode?: string; required?: boolean }> | undefined) ?? {},
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -24,6 +35,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
           },
           { label: "源码提交", value: <IdChip value={val.source_commit as string | undefined} /> },
           { label: "构建变体", value: val.variant ? <span className="ch-code-inline">{String(val.variant)}</span> : null },
+          { label: "目标架构", value: releasePlatform ? <span className="ch-code-inline">{releasePlatform}</span> : null },
           {
             label: "构建操作",
             value: val.build_operation_id ? (
@@ -54,6 +66,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
               <thead>
                 <tr>
                   <th>角色 / 名称</th>
+                  <th>目标架构</th>
                   <th>归档摘要</th>
                   <th>Manifest 摘要</th>
                   <th>Config 摘要</th>
@@ -62,12 +75,13 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
               </thead>
               <tbody>
                 {artifacts.map((art, i) => (
-                  <tr key={String(art.role ?? art.name ?? i)}>
-                    <td className="ch-mono" style={{ fontWeight: 500 }}>{String(art.role ?? art.name ?? `制品 #${i + 1}`)}</td>
+                  <tr key={String(art.role ?? i)}>
+                    <td className="ch-mono" style={{ fontWeight: 500 }}>{String(art.role ?? `制品 #${i + 1}`)}</td>
+                    <td><span className="ch-code-inline">{String(art.platform ?? releasePlatform ?? "—")}</span></td>
                     <td><IdChip value={art.archive_digest as string | undefined} /></td>
                     <td><IdChip value={art.manifest_digest as string | undefined} /></td>
                     <td><IdChip value={art.config_digest as string | undefined} /></td>
-                    <td className="num">{formatBytes((art.archive_bytes ?? art.size_bytes) as number | undefined)}</td>
+                    <td className="num">{formatBytes(art.archive_bytes as number | undefined)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -84,6 +98,109 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
           </div>
         </section>
       )}
+
+      {networks.length > 0 && (
+        <section className="ch-section">
+          <h3 className="ch-section-title">网络与外网访问策略 ({networks.length})</h3>
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>网络名称</th>
+                  <th>驱动</th>
+                  <th>外网出站 (egress)</th>
+                  <th>仅内网 (internal)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {networks.map(([name, net]) => {
+                  const allowsEgress = net.egress === "allowed" || net.internal === false;
+                  return (
+                    <tr key={name}>
+                      <td className="ch-mono">{name}</td>
+                      <td><span className="ch-code-inline">{net.driver ?? "bridge"}</span></td>
+                      <td>
+                        <StatusBadge
+                          value={allowsEgress ? "waiting" : "idle"}
+                          label={allowsEgress ? "允许访问外网 (allowed)" : "仅内网隔离 (restricted)"}
+                        />
+                      </td>
+                      <td className="ch-mono">{String(net.internal ?? !allowsEgress)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {configs.length > 0 && (
+        <section className="ch-section">
+          <h3 className="ch-section-title">内联配置 ({configs.length})</h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {configs.map(([name, item]) => (
+              <details
+                key={name}
+                style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)" }}
+              >
+                <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span className="ch-mono" style={{ fontWeight: 600 }}>{name}</span>
+                  <span className="ch-muted" style={{ fontSize: 11 }}>{formatBytes(item.size_bytes)}</span>
+                  <IdChip value={item.content_digest} />
+                </summary>
+                {item.content_utf8 != null && (
+                  <pre
+                    className="ch-mono"
+                    style={{
+                      margin: "8px 0 0",
+                      padding: 8,
+                      borderRadius: 6,
+                      background: "var(--surface-0)",
+                      fontSize: 11,
+                      maxHeight: 200,
+                      overflow: "auto",
+                      whiteSpace: "pre-wrap",
+                    }}
+                  >
+                    {item.content_utf8}
+                  </pre>
+                )}
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {configFileContract.length > 0 && (
+        <section className="ch-section">
+          <h3 className="ch-section-title">环境配置文件槽位 ({configFileContract.length})</h3>
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>槽位名</th>
+                  <th>适用服务</th>
+                  <th>容器挂载路径</th>
+                  <th>权限</th>
+                  <th>要求</th>
+                </tr>
+              </thead>
+              <tbody>
+                {configFileContract.map(([slotName, slot]) => (
+                  <tr key={slotName}>
+                    <td className="ch-mono">{slotName}</td>
+                    <td className="ch-mono">{(slot.services ?? []).join("、") || "—"}</td>
+                    <td className="ch-mono">{slot.target ?? "—"}</td>
+                    <td className="ch-mono">{slot.mode ?? "0444"}</td>
+                    <td>{slot.required === false ? "可选" : "必填"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -94,6 +211,9 @@ export function ConfigurationDetailView({ detail }: { detail: Json }) {
   const cfg = (val.configuration as Json | undefined) ?? {};
   const params = Object.entries((cfg.parameters as Record<string, string> | undefined) ?? {});
   const secrets = Object.entries((cfg.secret_refs as Record<string, string> | undefined) ?? {});
+  const configFiles = Object.entries(
+    (cfg.config_files as Record<string, EnvironmentConfigFileRef> | undefined) ?? {},
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -141,12 +261,32 @@ export function ConfigurationDetailView({ detail }: { detail: Json }) {
 
       {secrets.length > 0 && (
         <section className="ch-section">
-          <h3 className="ch-section-title">Secret 引用 ({secrets.length})</h3>
+          <h3 className="ch-section-title">密钥引用 ({secrets.length})</h3>
           <div className="ch-table-wrap">
             <table className="ch-table">
               <thead><tr><th>槽位</th><th>脱敏引用（不含明文值）</th></tr></thead>
               <tbody>
                 {secrets.map(([k, v]) => <tr key={k}><td className="ch-mono">{k}</td><td><span className="ch-code-inline">{v}</span></td></tr>)}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {configFiles.length > 0 && (
+        <section className="ch-section">
+          <h3 className="ch-section-title">环境配置文件 ({configFiles.length})</h3>
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead><tr><th>槽位</th><th>文件版本 ID</th><th>内容摘要 (SHA-256)</th></tr></thead>
+              <tbody>
+                {configFiles.map(([k, v]) => (
+                  <tr key={k}>
+                    <td className="ch-mono">{k}</td>
+                    <td><IdChip value={v.file_version_id} /></td>
+                    <td><IdChip value={v.content_sha256} /></td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -173,7 +313,7 @@ function ReportedServices({ obs }: { obs: EnvironmentView["observation"] }) {
               {services.map(([name, svc]) => (
                 <tr key={name}>
                   <td className="ch-mono">{name}</td>
-                  <td>{svc.state === "running" ? "运行中" : "已停止"}</td>
+                  <td>{svc.state === "running" ? "运行中" : svc.state === "completed" ? "已完成" : "已停止"}</td>
                   <td>{svc.release_id ? <IdChip value={svc.release_id} /> : "待核对"}</td>
                   <td>{svc.config_revision_id ? <IdChip value={svc.config_revision_id} /> : "待核对"}</td>
                   <td><IdChip value={svc.loaded_image_id} /></td>
@@ -192,7 +332,7 @@ function ReportedServices({ obs }: { obs: EnvironmentView["observation"] }) {
 }
 
 export function EnvironmentDetailView({ detail, object, nav, children }: {
-  detail: EnvironmentView; object: DeliveryObject; nav: AppNavigation; children: ReactNode;
+  detail: EnvironmentView; object: DeliverySummaryItem; nav: AppNavigation; children: ReactNode;
 }) {
   const { value: binding, observation: obs, observation_status: status, probe_coverage: coverage } = detail;
   const { release_id: release, config_revision_id: config } = object;
@@ -245,12 +385,6 @@ export function EnvironmentDetailView({ detail, object, nav, children }: {
             { label: "上报时已完成核对", value: obs.reconciled ? "是" : "否" },
             { label: "状态摘要", value: <IdChip value={detail.observation_state_digest} /> },
           ]} />
-          {obs.available_secret_refs.length > 0 && (
-            <div className="ch-btn-group">
-              <span className="ch-muted">可用密钥引用</span>
-              {obs.available_secret_refs.map(ref => <span className="ch-code-inline" key={ref}>{ref}</span>)}
-            </div>
-          )}
         </section>
       )}
     </>

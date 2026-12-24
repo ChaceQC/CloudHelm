@@ -1,4 +1,4 @@
-"""故障中的便签后端重启申请、审批和原操作查询。"""
+"""故障中的通用多服务重启申请、审批和原操作查询。"""
 
 from fastapi import APIRouter, Depends, Request
 

@@ -1,4 +1,6 @@
-"""Worker 在原构建节点上逐步执行候选验收或发布前验证。"""
+"""Worker 在原构建节点上逐步执行通用候选验收或发布前验证。"""
+
+from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -17,7 +19,7 @@ from modules.identity.actors import actor_for_command
 from packages.contracts.p1.resource_protocol import ExecutorReceipt, RunnerRegistration
 from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES, RunnerBinding
 from packages.contracts.p1.runner_checks import (
-    NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeCheckStep, NodeClosed, NodeFailure, NodeRuntime,
+    NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeCheckStep, NodeClosed, NodeFailure, NodePhase, NodeRuntime,
 )
 
 
@@ -73,9 +75,11 @@ def recover_node_check(resources, run, progress):
                 stop_receipt(row)
                 return True
             if needs_close:
-                close = NodeCheckJob(step=first.step.model_copy(update={"action": "close"}))
-                uow.connection.execute(insert(steps).values(reservation_id=reservation,
-                    run_id=run.command_id, step_key="close", job_json=close.model_dump(mode="json")))
+                close = NodeCheckJob(step=first.step.model_copy(update={"action": "close", "phase": None}))
+                uow.connection.execute(insert(steps).values(
+                    reservation_id=reservation, run_id=run.command_id,
+                    step_key="close", job_json=close.model_dump(mode="json"),
+                ))
         if datetime.now(UTC) >= first.resources.expires_at_utc:
             raise TaskBoundaryError("runner_check_stop_unconfirmed")
         sleep(1)
@@ -98,14 +102,28 @@ class NodeChecks:
                 raise TaskBoundaryError("engineering_backing_ownership_unconfirmed")
         deadline = datetime.now(UTC) + timedelta(hours=2 if candidate else 1)
         envelope = import_module("services.dev-runner.resource_development").ENVELOPE
-        self.request = resources.reservation_request(process, reservation, task, reservation, envelope,
-            deadline, ("engineering-storage-" + process.storage.storage_id,))
-        self.first = NodeCheckJob(resources=self.request, build=build, candidate=candidate,
-            step=NodeCheckStep(binding=RunnerBinding(executor_instance_id=process.executor_instance_id,
-                resource_generation=process.resource_generation), run_id=run_id, reservation_id=reservation,
-                build_operation_id=build.record.operation_id, build_input_digest=build.record.build_input_digest,
-                action="open" if candidate else "runtime", candidate_id=candidate.candidate_id if candidate else None,
-                asset_digest=asset_digest, configuration=configuration))
+        self.request = resources.reservation_request(
+            process, reservation, task, reservation, envelope, deadline, (f"node-check-{reservation}",),
+        )
+        self.first = NodeCheckJob(
+            resources=self.request,
+            build=build,
+            candidate=candidate,
+            step=NodeCheckStep(
+                binding=RunnerBinding(
+                    executor_instance_id=process.executor_instance_id,
+                    resource_generation=process.resource_generation,
+                ),
+                run_id=run_id,
+                reservation_id=reservation,
+                build_operation_id=build.record.operation_id,
+                build_input_digest=build.record.build_input_digest,
+                action="open" if candidate else "runtime",
+                candidate_id=candidate.candidate_id if candidate else None,
+                asset_digest=asset_digest,
+                configuration=configuration,
+            ),
+        )
 
     def _offer(self, job):
         step = job.step
@@ -128,8 +146,10 @@ class NodeChecks:
                     raise TaskBoundaryError("runner_message_too_large")
                 actor = actor_for_command(uow, self.command_id)
                 reserve_in_uow(uow, actor, self.task_id, self.request, idempotency_key=step.reservation_id)
-            uow.connection.execute(insert(steps).values(reservation_id=step.reservation_id,
-                run_id=step.run_id, step_key=step.key, job_json=job.model_dump(mode="json")))
+            uow.connection.execute(insert(steps).values(
+                reservation_id=step.reservation_id, run_id=step.run_id,
+                step_key=step.key, job_json=job.model_dump(mode="json"),
+            ))
 
     def send(self, action, phase=None):
         # 出错时节点自行清理。仍待核对的步骤不能被后续关闭请求覆盖。
@@ -137,7 +157,8 @@ class NodeChecks:
             return
         self.failed = True
         job = self.first if action == self.first.step.action else NodeCheckJob(
-            step=self.first.step.model_copy(update={"action": action, "phase": phase}))
+            step=self.first.step.model_copy(update={"action": action, "phase": phase}),
+        )
         self._offer(job)
         step = job.step
         while True:
@@ -145,13 +166,16 @@ class NodeChecks:
                 data = uow.connection.scalar(select(steps.c.report_json).where(
                     steps.c.reservation_id == step.reservation_id, steps.c.step_key == step.key))
                 if data:
-                    result = NodeCheckReport.model_validate(data).outcome
+                    report = NodeCheckReport.model_validate(data)
+                    result = report.outcome
                     if isinstance(result, (NodeClosed, NodeRuntime, NodeFailure)):
                         self.receipt = stop_receipt(read_reservation(uow, step.reservation_id))
                     if isinstance(result, NodeFailure):
                         raise TaskBoundaryError(result.code)
                     if isinstance(result, NodeClosed) and self.receipt.sequence != result.stop_sequence:
                         raise TaskBoundaryError("runner_check_stop_unconfirmed")
+                    if isinstance(result, NodePhase) and result.phase != step.phase:
+                        raise TaskBoundaryError("runner_check_phase_mismatch")
                     self.failed = False
                     return result
             if datetime.now(UTC) >= self.request.expires_at_utc:

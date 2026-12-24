@@ -51,7 +51,7 @@ class RestoreRemote:
         assert not request.bindings
         # 目标机没有部署环境，盘点只需读取临时账本，不连接宿主的 Docker。
         config = dict(state_directory=self.directory, registration=TARGET.model_dump(mode="json"),
-            docker_socket=self.directory / "docker.sock", secret_files={}, resources=dict(
+            docker_socket=self.directory / "docker.sock", resources=dict(
                 mount_root=self.directory, cgroup_path=self.directory, cgroup_parent="drill",
                 daemon_pid_file=self.directory / "docker.pid"))
         path = self.root / "remote-inventory.json"

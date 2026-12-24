@@ -1,20 +1,95 @@
 {
+  "schema_revision": "p2-project-descriptor-r2",
   "project_kind": "renamed-notes",
   "compose_path": "compose.yaml",
-  "delivery": {
+  "entry_service": "web",
+  "services": {
+    "web": {
+      "build": {
+        "context": "frontend",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [80],
+      "healthcheck": {
+        "kind": "http",
+        "path": "/"
+      },
+      "depends_on": ["api"]
+    },
+    "api": {
+      "build": {
+        "context": "backend",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [8000],
+      "healthcheck": {
+        "kind": "http",
+        "path": "/ready"
+      },
+      "depends_on": ["store"],
+      "secrets": ["DATABASE_URL"]
+    },
+    "store": {
+      "image": "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59",
+      "ports": [5432],
+      "healthcheck": {
+        "kind": "exec",
+        "command": ["pg_isready", "-U", "reference_owner", "-d", "reference_notes"]
+      },
+      "volumes": ["database:/var/lib/postgresql/data"],
+      "environment": {
+        "POSTGRES_DB": "reference_notes",
+        "POSTGRES_USER": "reference_owner"
+      },
+      "secrets": ["POSTGRES_PASSWORD"]
+    }
+  },
+  "preview": {
+    "mode": "web_http",
     "entry_service": "web",
-    "database": {"mode": "postgres_alembic", "service": "store", "migration_service": "api"},
-    "checks": [
-      {"service": "web", "check_id": "REF-01.static_root_html_200"},
-      {"service": "api", "check_id": "REF-06.ready_200"}
+    "container_port": 80,
+    "health_path": "/"
+  },
+  "acceptance": {
+    "mode": "http_checks",
+    "http_checks": [
+      {
+        "id": "REF-01.static_root_html_200",
+        "service": "web",
+        "path": "/",
+        "expected_statuses": [200]
+      },
+      {
+        "id": "REF-06.ready_200",
+        "service": "api",
+        "path": "/ready",
+        "expected_statuses": [200]
+      }
     ]
   },
+  "migrations": {
+    "service": "api",
+    "command": ["alembic", "upgrade", "head"],
+    "version_command": ["alembic", "current"],
+    "database_service": "store"
+  },
   "dependency_manifests": [
-    {"ecosystem": "python-uv", "manifest_path": "backend/pyproject.toml", "lock_path": "backend/uv.lock"},
-    {"ecosystem": "node-npm", "manifest_path": "frontend/package.json", "lock_path": "frontend/package-lock.json"}
+    {
+      "ecosystem": "python-uv",
+      "manifest_path": "backend/pyproject.toml",
+      "lock_path": "backend/uv.lock"
+    },
+    {
+      "ecosystem": "node-npm",
+      "manifest_path": "frontend/package.json",
+      "lock_path": "frontend/package-lock.json"
+    }
   ],
   "mutable_path_globs": [
-    "frontend/index.html", "frontend/src/**", "backend/app/**", "backend/openapi.json",
+    "frontend/index.html",
+    "frontend/src/**",
+    "backend/app/**",
+    "backend/openapi.json",
     "backend/migrations/versions/0003_notes_title.py"
   ]
 }

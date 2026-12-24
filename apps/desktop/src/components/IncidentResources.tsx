@@ -71,7 +71,6 @@ export function IncidentResources(props: IncidentProps & { taskId: string | null
             </div>
           </form>}
         </>}
-      <p className="ch-muted">优先排序只调整已就绪的工作。已有进程仍需安全停止并核清资源。</p>
     </section>
     {taskId ? <EmergencyBudgets {...props} task={task} active={active} />
       : <p className="ch-muted">创建修复任务后可单独审批紧急排序和应急预算。</p>}
@@ -120,7 +119,7 @@ function EmergencyBudgets({ hub, route, reload, task, active }: IncidentProps & 
       {task && <div className="ch-btn-group">
         <IdChip value={task.task_id} /> 普通预算上限 {task.declaration.budget.amount} {task.declaration.budget.currency}
       </div>}
-      <p className="ch-muted">普通额度不足时，模型请求才能使用已批准且仍有效的应急额度。填写金额和理由时请勿包含凭据。</p>
+      <p className="ch-muted">常规预算不足时，自动使用已批准的应急预算。</p>
       {task && active && data.can_request && <form className="ch-form-stack" onSubmit={async event => {
         event.preventDefault();
         const form = event.currentTarget;

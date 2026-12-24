@@ -5,14 +5,68 @@ from typing import Annotated, Literal
 
 import rfc8785
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import AfterValidator, Field, StrictBool, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import (
     EngineeringRef, EvidenceRecord, InputSet, UtcTimestamp, expect_kind,
 )
 from packages.contracts.p0.identity_contracts import Principal
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_MUTABLE_PATHS
+
+DEFAULT_PROTECTED_GLOBS: tuple[str, ...] = (
+    ".git/**",
+    "**/.git/**",
+    "**/.env",
+    "**/.env.*",
+    "*.pem",
+    "*.key",
+    ".lfsconfig",
+)
+
+_WINDOWS_DEVICES = {"con", "prn", "aux", "nul", *(f"{kind}{n}" for kind in ("com", "lpt") for n in range(1, 10))}
+_FORBIDDEN_GLOB_SEGMENTS = frozenset({".git", ".gitmodules", ".lfsconfig"})
+
+
+def _validate_glob_syntax(value: str) -> str:
+    """校验相对仓库根目录的 POSIX glob 或精确路径语法。"""
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value.encode("utf-8")) > 1024
+        or value.startswith("/")
+        or "\\" in value
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        or any(char in value for char in '<>"|:')
+    ):
+        raise ValueError("writable_glob_invalid")
+    parts = value.split("/")
+    if len(parts) > 32:
+        raise ValueError("writable_glob_invalid")
+    for part in parts:
+        if (
+            part in {"", ".", ".."}
+            or (part != "**" and "**" in part)
+            or part.endswith((".", " "))
+            or len(part.encode("utf-8")) > 255
+        ):
+            raise ValueError("writable_glob_invalid")
+        if not any(ch in part for ch in "*?["):
+            if part.split(".", 1)[0].casefold() in _WINDOWS_DEVICES:
+                raise ValueError("writable_glob_invalid")
+    return value
+
+
+def validate_writable_glob(value: str) -> str:
+    """校验允许写入的相对路径或 POSIX glob，拒绝 .git/.gitmodules/.lfsconfig。"""
+    _validate_glob_syntax(value)
+    for part in value.split("/"):
+        if part.casefold() in _FORBIDDEN_GLOB_SEGMENTS:
+            raise ValueError("writable_glob_invalid")
+    return value
+
+
+WritableGlob = Annotated[str, AfterValidator(validate_writable_glob)]
+ProtectedGlob = Annotated[str, AfterValidator(_validate_glob_syntax)]
 
 
 class TaskFactSource(Contract):
@@ -38,10 +92,14 @@ class RequirementMetadata(Contract):
     statement: str = Field(min_length=1, max_length=4096)
 
 
+BUILD_VERIFIED_CHECK_ID = "build.verified"
+
+
 class AcceptanceMetadata(Contract):
     record_kind: Literal["acceptance_assets"] = "acceptance_assets"
     required_check_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)
     method_ref: EngineeringRef
+    acceptance_mode: Literal["none", "commands", "http_checks"] = "none"
 
     @model_validator(mode="after")
     def check_checks(self):
@@ -67,16 +125,34 @@ class EnvironmentMetadata(Contract):
     support_scope: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
 
 
+WEB_READ_CAPABILITY = "web.read"
+
+
 class ResourcePolicyMetadata(Contract):
     record_kind: Literal["resource_policy"] = "resource_policy"
     resource_scope_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
     allowed_capabilities: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
-    writable_paths: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    task_mode: Literal["read_only", "develop"] = "develop"
+    writable_globs: tuple[WritableGlob, ...] = Field(default=("**/*",), max_length=128)
+    protected_globs: tuple[ProtectedGlob, ...] = Field(default=DEFAULT_PROTECTED_GLOBS, max_length=128)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_read_only_globs(cls, data):
+        if isinstance(data, dict) and data.get("task_mode") == "read_only" and "writable_globs" not in data:
+            return {**data, "writable_globs": ()}
+        return data
+
+    @model_validator(mode="after")
+    def check_task_mode(self):
+        if self.task_mode == "read_only" and self.writable_globs:
+            raise ValueError("read_only_task_forbids_writable_globs")
+        return self
 
     @property
     def project_paths(self) -> tuple[str, ...]:
-        """便签输入沿用原文件清单。分析任务登记空清单，禁止写入。"""
-        return REFERENCE_BUILD_MUTABLE_PATHS if self.writable_paths is None else self.writable_paths
+        """Return the explicitly declared writable globs for this task."""
+        return self.writable_globs
 
 
 class HumanPolicyMetadata(Contract):

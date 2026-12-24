@@ -2,7 +2,6 @@
 
 from sqlalchemy import DateTime, func, or_, select
 
-from database.commands import get_by_id
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import environment_bindings
@@ -51,15 +50,10 @@ def issue_restart(uow, credential, request, clock):
     if (record.status != "approved" or request.mapping.executor_instance != plan.executor_instance
             or request.actual_state_digest != plan.state_digest):
         raise TaskBoundaryError("remote_execution_gate_closed")
-    # 再查批准人的账号、原会话、当前角色和策略。只用来查结果的请求不依赖旧权限。
+    # 复核批准人的账号、原会话、当前角色和策略，统一按 incident.approve 校验。
     try:
         actor = actor_for_command(uow, record.approval_command_id)
-        approval_cmd = get_by_id(db, record.approval_command_id)
-        if approval_cmd is not None and approval_cmd.envelope.action == "deployment.approve":
-            delivery_context(uow, actor, credential["project_id"], "incident.respond")
-            auth = delivery_context(uow, actor, credential["project_id"], "deployment.approve").authorization.envelope
-        else:
-            auth = delivery_context(uow, actor, credential["project_id"], "incident.approve").authorization.envelope
+        auth = delivery_context(uow, actor, credential["project_id"], "incident.approve").authorization.envelope
         lock_target_execution(db, credential["installation_id"])
         _, now = current_plan(db, credential["project_id"], record.incident_id, plan.incident_revision,
                               auth, previous=plan)
@@ -97,14 +91,14 @@ def report_restart(db, credential, result):
         grants = remote_grants.c
         value = db.scalar(select(grants.value_json).where(grants.id == result.grant_id,
             grants.operation_id == result.operation_id, grants.credential_id == credential["credential_id"],
-            grants.step_id == "restart_backend"))
+            grants.step_id == "restart_service"))
         if not value:
             raise TaskBoundaryError("remote_result_unbound")
         request = value["request"]
         if result.status == "succeeded" and (
                 result.container_digest != request["container_digest"] or result.before_digest != request["before_digest"]
                 or not result.after_digest or result.before_digest == result.after_digest
-                or result.loaded_image_id != record.plan.loaded_image_id):
+                or result.loaded_image_ids != record.plan.loaded_image_ids):
             raise TaskBoundaryError("remote_result_binding_invalid")
     elif result.status != "not_started":
         raise TaskBoundaryError("remote_result_unbound")

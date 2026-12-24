@@ -6,7 +6,7 @@ import { ConfigurationDetailView, EnvironmentDetailView, ReleaseDetailView } fro
 import { ActionButton, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
-import type { DeliveryObject, EnvironmentView, Json } from "./types";
+import type { DeliverySummaryItem, EnvironmentView, Json } from "./types";
 import type { Hub } from "./useHub";
 
 const routes = {
@@ -31,7 +31,7 @@ export function ObjectPanel({
   onCreatePlanForEnv,
 }: {
   hub: Hub;
-  object?: DeliveryObject;
+  object?: DeliverySummaryItem;
   nav: AppNavigation;
   onCreateConfigForEnv?: (bindingId: string) => void;
   onCreatePlanForEnv?: (bindingId: string) => void;
@@ -64,7 +64,7 @@ export function ObjectPanel({
         <EmptyState
           icon={<IconPackage size={20} />}
           title="选择交付对象"
-          description="交付对象用于组织发布所需的三要素：Release（制品版本）、配置修订（运行参数与密钥引用）和环境（目标节点绑定）。选择环境后可直接创建配置修订或部署计划。"
+          description="从左侧选择版本、配置或环境查看详情。"
         />
       </div>
     );

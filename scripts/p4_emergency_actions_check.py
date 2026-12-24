@@ -39,8 +39,8 @@ def check(ledger):
     namespace = binding.namespace
     resources = SimpleNamespace(mount=ledger.directory, parent="fixture.slice", verify=Mock())
     docker = Mock()
-    backend = runtime.Backend(ledger, docker, resources, None, secret_files={})
-    backend.available_secret_refs = lambda: tuple(current.plan.configuration.configuration.secret_refs.values())
+    backend = runtime.Backend(ledger, docker, resources, None)
+    backend.has_managed_inputs = lambda dep: True
     backend._environment = lambda origin, role: origin.plan.normalized_spec.services[role].environment
     live, writes, probes = {}, [], []
     volume = {"Name": namespace + "-database", "Mountpoint": "/fixture", "Labels": actions.containers.labels(old, 1)}

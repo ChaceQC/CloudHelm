@@ -10,7 +10,6 @@ from . import development_storage
 from .engineering_build_observation import check_previous_builds
 from .engineering_build_runner import ControlledBuildRunner
 from .engineering_definition import prepare_build
-from .frontend_images import verify_frontend_layouts
 from .runner_host_channel import HostDispatcher
 from .runner_sessions import failure_code, read_registered
 from .toolchain import ProbeFailure
@@ -41,7 +40,12 @@ def _fixed_inputs(session):
         if session.source is None:
             session.source = session.host.hub.source(
                 session.host.binding(), record.operation_id, record.fixed_inputs.candidate.manifest_digest)
-        prepared = prepare_build(session.source, definition.acceptance_assets_ref)
+        prepared = prepare_build(
+            session.source,
+            definition.acceptance_assets_ref,
+            platform=definition.platform,
+            network_mode=definition.network_mode,
+        )
     except OSError:
         raise
     except ValueError as error:
@@ -55,9 +59,12 @@ def _prepare(session, storage, gate):
     if storage.observe().allocatable_bytes < 2 * 1024**3:
         raise development_storage.DevelopmentStorageError("storage_capacity_unavailable")
     gate()
-    check_previous_builds(storage, session.record,
-                          lambda previous, observation: read_registered(storage, previous.command_id) == observation)
-    return _fixed_inputs(session), verify_frontend_layouts()
+    check_previous_builds(
+        storage,
+        session.record,
+        lambda previous, observation: read_registered(storage, previous.command_id) == observation,
+    )
+    return _fixed_inputs(session)
 
 
 def _ensure_owner(session) -> None:
@@ -100,11 +107,13 @@ def _execute(session, storage) -> None:
     with closing(ControlledBuildRunner(storage, session.record, gate)) as runner:
         if runner.exists():
             return  # The original attempt is only inspected and reported from here on.
-        prepared, frontend_bases = _prepare(session, storage, gate)
+        prepared = _prepare(session, storage, gate)
         gate()
         _ensure_owner(session)
         with group.context():
-            inspection = runner.submit(prepared, frontend_bases,
-                                       start_resource=lambda: _start(session, group, gate))
+            inspection = runner.submit(
+                prepared,
+                start_resource=lambda: _start(session, group, gate),
+            )
             session.source = None
             session.settle(group, runner, inspection)

@@ -22,7 +22,6 @@ export function PipelineStrip({
           <span>正在自动推进</span>
           <span className="ch-nav-badge">{pipelines.length}</span>
         </h2>
-        <span className="ch-muted">由 Hub 后台持续推进，关闭桌面端不会中断</span>
       </div>
 
       <div className="ch-pipeline-grid">

@@ -19,7 +19,6 @@ from modules.collaboration.input_commands import bind_initial_input_in_uow, inva
 from modules.collaboration.lifecycle_commands import create_task, start_task
 from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
-from modules.collaboration.revision_inputs import load_revision_assets
 from modules.collaboration.step_commands import pending_cancellation_builds, run_step
 from modules.collaboration.work_item_acceptance import accept_work_item
 from modules.collaboration.work_plan import expand_plan, set_work_plan
@@ -116,7 +115,7 @@ class TaskApplication:
     def register_write_intent(self, actor: Actor, task_id: str, request: RegisterTaskWriteIntentRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, RegisterTaskWriteIntentRequest, idempotency_key, self.engine)
 
-    def _apply(self, context, request, assets):
+    def _apply(self, context, request):
         if isinstance(request, ComposeCandidatesRequest):
             from modules.integration.composition import select_composition
 
@@ -124,7 +123,7 @@ class TaskApplication:
         if isinstance(request, ReviseWorkPlanRequest):
             from modules.collaboration.requirement_change import revise_work_plan
 
-            return revise_work_plan(context, request, assets)
+            return revise_work_plan(context, request)
         if isinstance(request, ExpandPlanRequest):
             return expand_plan(context, request)
         if isinstance(request, ConsolidatePlanRequest):
@@ -157,7 +156,6 @@ class TaskApplication:
         if type(request) is not schema:
             raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
         validate_actor(actor)
-        assets = load_revision_assets(request.profile) if schema is ReviseWorkPlanRequest else None
         try:
             with UnitOfWork(engine) as uow:
                 context, existing = prepare_task_command(uow, actor, task_id, request, key)
@@ -167,7 +165,7 @@ class TaskApplication:
                     return TaskHttpResult(status_code=existing.status_code, body=result)
                 try:
                     with uow.connection.begin_nested():
-                        result, status = self._apply(context, request, assets)
+                        result, status = self._apply(context, request)
                 except TaskBoundaryError as error:
                     context.task = read_task(
                         uow.connection, task_id, for_update=True,

@@ -35,7 +35,7 @@ def check():
         first = dict(operation_id="first", installation_id="installation", database_instance_id="trial-store",
             input_digest=content_digest(b"first"), target_database_revision=REFERENCE_HEAD, expected_revision=None,
             migration_chain=[revision.model_dump() for revision in REFERENCE_CHAIN], reference_schema=True,
-            application_password=token_urlsafe(32), query_only=False)
+            application_identity="reference_app", application_password=token_urlsafe(32), query_only=False)
         assert migration.execute(url, first, directory=directory)["status"] == "succeeded"
         engine = create_engine(url, hide_parameters=True)
         with engine.begin() as conn:

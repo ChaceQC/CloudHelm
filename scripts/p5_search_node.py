@@ -7,7 +7,9 @@ from urllib.parse import quote
 
 import httpx
 
-from scripts.p4_delivery_check import loopback, request
+from scripts.p4_delivery_check import request
+
+_LOOPBACK = ("127.0.0.1", 58080)
 
 
 def _run(node, mode, ids):
@@ -32,7 +34,7 @@ def check_search(cases, *, seed):
     assert "<title>便签参照</title>" in page and "我的便签" not in page
     script = re.search(r'src="(/assets/[A-Za-z0-9_-]+\.js)"', page)
     assert script
-    host, port = loopback._LOOPBACK
+    host, port = _LOOPBACK
     # 节点回环转发一次只服务一个连接。下载脚本或 PATCH 后要先释放连接，供 request 读回便签。
     with httpx.Client(base_url=f"http://{host}:{port}", trust_env=False,
                       limits=httpx.Limits(max_keepalive_connections=0)) as client:

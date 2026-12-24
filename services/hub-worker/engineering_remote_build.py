@@ -26,7 +26,9 @@ from modules.delivery.receipts import (
 from modules.delivery.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
-from modules.delivery.target_build import DESTINATION_ENV, RUNNER_ENV, required_build_runner, target_build_required
+from modules.delivery.target_build import (
+    DESTINATION_ENV, RUNNER_ENV, required_build_runner, resolve_build_runner, target_build_required,
+)
 from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
@@ -45,7 +47,7 @@ from packages.contracts.p1.runner_channel import RunnerBuildStop, RunnerBuildSub
 from packages.contracts.p1.workspace_git import content_digest, manifest_bytes
 
 from .engineering_build import _candidate_bytes
-from .engineering_resources import _reservation_id
+from .engineering_resources import _reservation_id, _scoped_conflict_key
 from .runner_spool import RunnerSpool
 
 WAIT_GRACE = timedelta(minutes=5)
@@ -60,16 +62,21 @@ def _reservation(connection, operation_id):
 
 def handles(runtime, record) -> bool:
     """An existing hand-off or reservation decides; only a new Operation follows the configuration."""
-    configured = os.environ.get(RUNNER_ENV)
+    registration = runtime.registry.registration
+    local_runner_id = registration.resource_runner_id if registration else None
     with UnitOfWork(runtime.control_engine) as uow:
         if read_dispatch(uow.connection, record.operation_id) is not None:
             return True
         reserved = _reservation(uow.connection, record.operation_id)
-    if reserved is not None:
-        # Admission already chose the executor; a later configuration change cannot move the attempt.
-        registration = runtime.registry.registration
-        return reserved["executor_instance_id"] != (registration.resource_runner_id if registration else None)
-    if not configured and not target_build_required():
+        if reserved is not None:
+            # Admission already chose the executor; a later configuration change cannot move the attempt.
+            return reserved["executor_instance_id"] != local_runner_id
+        resolved = resolve_build_runner(
+            record.project_id,
+            connection=uow.connection,
+            platform=record.fixed_inputs.definition.platform,
+        )
+    if not target_build_required() and (resolved is None or resolved.runner_id == local_runner_id):
         return False
     with runtime.registry.pin() as storage:
         return not (storage.archive_root / "build-operations" / record.command_id / "intent.json").exists()
@@ -89,9 +96,10 @@ def _runners(uow, executor_id) -> tuple[RunnerRegistration, RunnerRegistration]:
 
 def _manifest_files(runtime, storage, record):
     """The entries behind the fixed manifest digest, in addition to the verified file bytes."""
+    from modules.integration.merge_builds import is_integration_build, verify_integration_snapshot
+
     candidate = record.fixed_inputs.candidate
-    if candidate.candidate_id.startswith("integration-candidate-"):
-        from modules.integration.merge_builds import verify_integration_snapshot
+    if is_integration_build(record):
         from modules.workspaces.git_objects import _OPERATION_SECONDS, read_commit_files
 
         with UnitOfWork(runtime.control_engine) as uow:
@@ -128,7 +136,7 @@ def _reserve(runtime, record, process, backing, deadline):
     envelope = import_module(runner_module + "resource_development").ENVELOPE
     runtime.resources._reserve(
         process, _reservation_id(record.operation_id, process.storage), record.task_id, record.command_id,
-        record.operation_id, envelope, deadline, ("engineering-storage-" + process.storage.storage_id,))
+        record.operation_id, envelope, deadline, (_scoped_conflict_key("build-op", record.operation_id),))
 
 
 def _offer_stored(runtime, record, *, stop=None):
@@ -185,10 +193,31 @@ def execute_build(runtime, record, *, recovery_runner_id=None):
                 raise BuildBoundaryError("build_recovery_window_expired")
     if offered is None:
         if reserved is None:
-            runner = required_build_runner(record.project_id)
+            platform = record.fixed_inputs.definition.platform
+            with UnitOfWork(runtime.control_engine) as uow:
+                runner = required_build_runner(
+                    record.project_id,
+                    connection=uow.connection,
+                    platform=platform,
+                )
+                resolved = (
+                    None
+                    if runner is not None or recovery_runner_id is not None
+                    else resolve_build_runner(
+                        record.project_id,
+                        connection=uow.connection,
+                        platform=platform,
+                    )
+                )
             if runner is not None and recovery_runner_id is not None and runner != recovery_runner_id:
                 raise BuildBoundaryError("target_build_runner_mismatch")
-            executor_id = recovery_runner_id or runner or os.environ[RUNNER_ENV]
+            executor_id = (
+                recovery_runner_id
+                or runner
+                or (resolved.runner_id if resolved is not None else os.environ.get(RUNNER_ENV))
+            )
+            if not executor_id:
+                raise BuildBoundaryError("target_build_not_configured")
         _gate(runtime, record)
         _stage_source(runtime, record)
         _gate(runtime, record)

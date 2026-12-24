@@ -3,13 +3,19 @@ import { codeOf, sessionChanged } from "../api";
 import type { AppNavigation } from "../lib/navigation";
 import { statusInfo } from "../lib/status";
 import { mergeItemName } from "../lib/useTaskMergeQueue";
-import type { MergeQueueView, Task } from "../types";
+import type { AcceptanceMode, MergeQueueView, Task } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FinalVerification } from "./FinalVerification";
 import { IconGitMerge, IconRefresh } from "./Icons";
 import { MergeReviewSection } from "./MergeReviewSection";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+
+const ACCEPTANCE_MODE_LABELS: Record<AcceptanceMode, string> = {
+  none: "无自动验收（基于构建产物）",
+  commands: "命令验收",
+  http_checks: "HTTP 检查验收",
+};
 
 export function MergeQueueDetail({
   hub,
@@ -31,6 +37,7 @@ export function MergeQueueDetail({
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [reportId, setReportId] = useState("");
+  const [buildOpId, setBuildOpId] = useState("");
   const [conclusion, setConclusion] = useState<"" | "approved" | "changes_requested">("");
   const [reason, setReason] = useState("");
   const [reviewError, setReviewError] = useState("");
@@ -48,10 +55,14 @@ export function MergeQueueDetail({
     setError("");
     void hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(entryId)}`, () => current).then(data => {
       setView(data);
-      const reports = data.eligible_report_ids;
-      const reviewed = data.review?.verification_report_id;
+      const reports = data.eligible_report_ids ?? [];
+      const reviewedReport = data.review?.verification_report_id;
       setReportId(previous => reports.includes(previous) ? previous
-        : reviewed && reports.includes(reviewed) ? reviewed : reports[0] ?? "");
+        : reviewedReport && reports.includes(reviewedReport) ? reviewedReport : reports[0] ?? "");
+      const builds = data.eligible_build_operation_ids ?? [];
+      const reviewedBuild = data.review?.build_operation_id;
+      setBuildOpId(previous => builds.includes(previous) ? previous
+        : reviewedBuild && builds.includes(reviewedBuild) ? reviewedBuild : builds[0] ?? "");
     }).catch(reason => {
       if (!sessionChanged(reason)) setError(codeOf(reason));
     }).finally(() => { if (current) setLoading(false); });
@@ -63,7 +74,7 @@ export function MergeQueueDetail({
     setReason("");
     setConclusion("");
     setConfirmAction(null);
-  }, [view?.entry.attempt_id, view?.entry.state, view?.review?.review_id, reportId]);
+  }, [view?.entry.attempt_id, view?.entry.state, view?.review?.review_id, reportId, buildOpId]);
 
   if (!entryId) {
     return (
@@ -97,6 +108,12 @@ export function MergeQueueDetail({
   }
 
   const { entry, attempt, review, composition } = view;
+  const acceptanceMode: AcceptanceMode = view.acceptance_mode ?? entry.acceptance_mode ?? "none";
+  const eligibleReports = view.eligible_report_ids ?? [];
+  const eligibleBuilds = view.eligible_build_operation_ids ?? [];
+  const useBuildEvidence = acceptanceMode === "none" && (eligibleBuilds.length > 0 || eligibleReports.length === 0);
+  const selectedEvidence = useBuildEvidence ? buildOpId : reportId;
+
   const task = tasks.find(t => t.task_id === entry.task_id);
   const taskRevs = task
     ? {
@@ -110,21 +127,30 @@ export function MergeQueueDetail({
       expected_input_validity_revision: entry.input_validity_revision,
     };
 
-  const isHead = queueRank === 1;
+  const effectiveRank = view.queue_rank ?? queueRank;
+  const isHead = view.is_head ?? (effectiveRank === 1);
+  const targetBranch = entry.source?.target_branch;
+  const sourcePrefix = entry.source?.source_prefix;
   const stale = task && (task.control_revision !== entry.control_revision
     || task.input_validity_revision !== entry.input_validity_revision || task.input_status !== "valid");
   const blocked = !task ? "请先刷新任务状态"
     : stale ? "条目绑定的输入已过期，请核对任务和工作区"
       : task.state !== "active" || task.ordinary_progress_closed || task.cancellation ? "当前任务不能继续推进" : undefined;
-  const reviewMatchesCurrent = review?.conclusion === "approved" && review.attempt_id === entry.attempt_id
-    && review.integrated_commit === attempt?.snapshot?.candidate_commit && review.verification_report_id === reportId;
+  const reviewMatchesCurrent = review?.conclusion === "approved"
+    && review.attempt_id === entry.attempt_id
+    && review.integrated_commit === attempt?.snapshot?.candidate_commit
+    && (useBuildEvidence
+      ? review.build_operation_id === buildOpId
+      : review.verification_report_id === reportId);
 
   const mergeDisabledReason = hub.whyCannot("candidate.submit")
     ?? blocked
-    ?? (!isHead ? "仅项目队首允许合入"
-      : entry.state !== "awaiting_evidence" ? `当前状态为「${statusInfo(entry.state).label}」，需等待集成和验收`
-        : !reportId ? "还没有适用于本次集成的通过报告"
-          : !reviewMatchesCurrent ? "请先由人工审查并批准本次集成提交和所选报告" : undefined);
+    ?? (!isHead ? "仅当前目标分支队首允许合入"
+      : entry.state !== "awaiting_evidence" ? `当前状态为「${statusInfo(entry.state).label}」，需等待集成与构建验收`
+        : !selectedEvidence ? (useBuildEvidence ? "还没有适用于本次集成的成功构建记录" : "还没有适用于本次集成的通过报告")
+          : !reviewMatchesCurrent
+            ? (useBuildEvidence ? "请先由人工审查并批准本次集成提交和所选构建记录" : "请先由人工审查并批准本次集成提交和所选报告")
+            : undefined);
 
   const retryDisabledReason = hub.whyCannot("candidate.submit")
     ?? blocked
@@ -137,12 +163,12 @@ export function MergeQueueDetail({
 
   const reconcileDisabledReason = hub.whyCannot("candidate.submit")
     ?? (!["preparing", "applying"].includes(entry.state)
-      ? "仅准备中 (preparing) 或合入中 (applying) 条目需要核对原尝试" : undefined);
+      ? "仅准备中或合入中的条目需要核对原尝试" : undefined);
 
   const reviewDisabledReason = hub.whyCannot("review.submit")
     ?? blocked
-    ?? (entry.state !== "awaiting_evidence" ? "仅待验证与审查 (awaiting_evidence) 状态可提交人工审查"
-      : !reportId ? "请先完成本次集成的正式验收"
+    ?? (entry.state !== "awaiting_evidence" ? "仅等待验收状态的条目可提交人工审查"
+      : !selectedEvidence ? (useBuildEvidence ? "请先完成本次集成的构建" : "请先完成本次集成的正式验收")
         : !conclusion ? "请选择人工审查结论"
           : !reason.trim() ? "请填写明确的审查理由" : undefined);
 
@@ -154,7 +180,8 @@ export function MergeQueueDetail({
     };
     if (action === "merge") {
       if (mergeDisabledReason) return;
-      body.verification_report_id = reportId;
+      if (useBuildEvidence) body.build_operation_id = buildOpId;
+      else body.verification_report_id = reportId;
     }
     const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/advance`, body);
     if (outcome.ok) refresh();
@@ -167,7 +194,7 @@ export function MergeQueueDetail({
     const outcome = await hub.command(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}/review`, {
       ...taskRevs,
       attempt_id: entry.attempt_id,
-      verification_report_id: reportId,
+      ...(useBuildEvidence ? { build_operation_id: buildOpId } : { verification_report_id: reportId }),
       conclusion,
       reason: reason.trim(),
     });
@@ -186,7 +213,11 @@ export function MergeQueueDetail({
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
               <span>合并队列条目</span>
-              {queueRank !== null && <span className="ch-code-tag">{queueRank === 1 ? "#1 队首" : `队列 #${queueRank}`}</span>}
+              {effectiveRank !== null && (
+                <span className="ch-code-tag">{isHead ? "#1 分支队首" : `分支队列 #${effectiveRank}`}</span>
+              )}
+              {targetBranch && <span className="ch-code-tag ch-mono">分支 {targetBranch}</span>}
+              {sourcePrefix && <span className="ch-code-tag ch-mono">前缀 {sourcePrefix}</span>}
               <StatusBadge value={entry.state} />
             </h2>
             <div className="ch-detail-subtitle">
@@ -257,15 +288,44 @@ export function MergeQueueDetail({
             入队时为控制 r{entry.control_revision}、输入 r{entry.input_validity_revision}。请先核对原操作或撤回条目，再基于当前输入重新保存候选。
           </Callout>
         )}
-        {entry.state === "merged" && entry.verification_report_id && (
-          <Callout tone="success" title="本次集成已合入"
-            action={<button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openVerification(entry.task_id, entry.verification_report_id!)}>查看正式报告</button>}>
-            {task?.state === "active" ? "核对并选用本次合入的正式报告后，可在任务中接受对应工作项。" : "可以查看当时批准的正式报告和下方人工审查记录。"}
+        {entry.state === "merged" && (entry.verification_report_id || entry.build_operation_id) && (
+          <Callout
+            tone="success"
+            title="本次集成已合入"
+            action={entry.verification_report_id ? (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openVerification(entry.task_id, entry.verification_report_id!)}
+              >
+                查看正式报告
+              </button>
+            ) : entry.build_operation_id ? (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openOperation({
+                  kind: "build",
+                  ownerId: entry.task_id,
+                  operationId: entry.build_operation_id!,
+                  autoQuery: true,
+                })}
+              >
+                查看构建记录
+              </button>
+            ) : undefined}
+          >
+            {entry.verification_report_id
+              ? (task?.state === "active" ? "核对并选用本次合入的正式报告后，可在任务中接受对应工作项。" : "可以查看当时批准的正式报告和下方人工审查记录。")
+              : (task?.state === "active" ? "本次集成以构建产物完成合入，可在任务中直接接受对应工作项。" : "可以查看当时批准的构建记录和下方人工审查记录。")}
           </Callout>
         )}
 
         <KeyValueGrid
           items={[
+            { label: "目标分支", value: targetBranch ? <span className="ch-mono">{targetBranch}</span> : "默认分支" },
+            ...(sourcePrefix ? [{ label: "源码前缀", value: <span className="ch-mono">{sourcePrefix}</span> }] : []),
+            { label: "验收模式", value: ACCEPTANCE_MODE_LABELS[acceptanceMode] },
             { label: "当前尝试 ID", value: <IdChip value={entry.attempt_id} /> },
             { label: composition ? "组合候选 ID" : "原始候选 ID", value: <IdChip value={entry.candidate.candidate_id} /> },
             { label: composition ? "组合提交" : "原始候选提交", value: <IdChip value={entry.candidate.candidate_commit} /> },
@@ -280,8 +340,23 @@ export function MergeQueueDetail({
                   onClick={() => nav.openVerification(entry.task_id, entry.verification_report_id!)}
                   jumpTitle="前往所属任务查看该正式验收报告"
                 />
-              ) : "尚未绑定",
+              ) : (acceptanceMode === "none" ? "无自动验收" : "尚未绑定"),
             },
+            ...(entry.build_operation_id ? [{
+              label: "已绑定构建操作",
+              value: (
+                <IdChip
+                  value={entry.build_operation_id}
+                  onClick={() => nav.openOperation({
+                    kind: "build",
+                    ownerId: entry.task_id,
+                    operationId: entry.build_operation_id!,
+                    autoQuery: true,
+                  })}
+                  jumpTitle="查询该构建操作详情"
+                />
+              ),
+            }] : []),
             { label: "合入命令 ID", value: <IdChip value={entry.apply_command_id} /> },
           ]}
         />
@@ -318,19 +393,19 @@ export function MergeQueueDetail({
         {/* Integration Attempt */}
         <section className="ch-section">
           <div className="ch-section-head">
-            <h3 className="ch-section-title">当前集成尝试 (IntegrationAttempt)</h3>
+            <h3 className="ch-section-title">当前集成尝试</h3>
             {attempt && <StatusBadge value={attempt.state} />}
           </div>
           {!attempt ? (
             <p className="ch-muted">
               {entry.state === "queued"
-                ? "当前处于排队等待状态，待前序队首收尾后由服务端自动开始三方合并准备。"
-                : "服务端尚未归档本尝试的三方合并结果，请稍后刷新或执行核对。"}
+                ? "正在排队，前一条完成后会自动开始合并。"
+                : "合并结果尚未返回，请稍后刷新。"}
             </p>
           ) : attempt.state === "conflict" ? (
             <Callout tone="danger" title={`三方合并发生冲突${attempt.reason_code ? ` (${attempt.reason_code})` : ""}`}>
               <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
-                <span className="ch-muted">目标基线 {<IdChip value={attempt.base_commit} />} 与候选 {<IdChip value={attempt.candidate_commit} />} 存在冲突，目标分支未被修改。</span>
+                <span className="ch-muted">目标分支当前提交 {<IdChip value={attempt.base_commit} />} 与候选 {<IdChip value={attempt.candidate_commit} />} 存在冲突。</span>
                 {attempt.conflict_paths.length > 0 && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                     {attempt.conflict_paths.map(p => <span className="ch-code-inline" key={p}>{p}</span>)}
@@ -345,7 +420,7 @@ export function MergeQueueDetail({
             <div className="ch-card-subtle">
               <KeyValueGrid
                 items={[
-                  { label: "目标基线 SHA", value: <IdChip value={attempt.base_commit} /> },
+                  { label: "目标分支当前提交", value: <IdChip value={attempt.base_commit} /> },
                   { label: composition ? "组合提交 SHA" : "原始候选 SHA", value: <IdChip value={attempt.candidate_commit} /> },
                   { label: "最终集成候选 ID", value: <IdChip value={attempt.snapshot?.candidate_id} /> },
                   { label: "最终集成提交 SHA", value: <IdChip value={attempt.snapshot?.candidate_commit} /> },
@@ -363,9 +438,6 @@ export function MergeQueueDetail({
                   ))}
                 </div>
               </details>
-              <span className="ch-muted" style={{ fontSize: 12 }}>
-                正式构建、正式验收与人工审查必须绑定上述「最终集成候选」及其报告，原开发候选报告不能复用。
-              </span>
             </div>
           )}
         </section>
@@ -379,9 +451,14 @@ export function MergeQueueDetail({
           taskId={entry.task_id}
           entryState={entry.state}
           review={review}
-          reportIds={view.eligible_report_ids}
+          acceptanceMode={acceptanceMode}
+          useBuildEvidence={useBuildEvidence}
+          reportIds={eligibleReports}
           reportId={reportId}
           setReportId={setReportId}
+          buildOperationIds={eligibleBuilds}
+          buildOperationId={buildOpId}
+          setBuildOperationId={setBuildOpId}
           conclusion={conclusion}
           setConclusion={setConclusion}
           reason={reason}
@@ -405,11 +482,15 @@ export function MergeQueueDetail({
         busy={hub.busy}
         description={
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <p style={{ margin: 0 }}>即将推进队列条目 <strong>{entry.entry_id}</strong> 合入项目受管目标分支。</p>
+            <p style={{ margin: 0 }}>
+              即将推进队列条目 <strong>{entry.entry_id}</strong> 合入目标分支
+              {targetBranch ? <> <strong>{targetBranch}</strong></> : "（受管默认分支）"}。
+            </p>
             <p className="ch-muted">绑定尝试：{entry.attempt_id}</p>
             <p className="ch-muted">最终提交：{attempt?.snapshot?.candidate_commit}</p>
-            <p className="ch-muted">人工批准的正式报告：{reportId}</p>
-            <p className="ch-muted">HTTP 202 表示合入请求已接收，服务端将校验旧 SHA 和全部前置条件，请刷新查看最终结果。</p>
+            <p className="ch-muted">
+              {useBuildEvidence ? `人工批准的构建操作：${buildOpId}` : `人工批准的正式报告：${reportId}`}
+            </p>
           </div>
         }
         onCancel={() => setConfirmAction(null)}
@@ -423,7 +504,7 @@ export function MergeQueueDetail({
         busy={hub.busy}
         description={
           <p style={{ margin: 0 }}>
-            撤回条目 <strong>{entry.entry_id}</strong> 后，项目队列将自动推进下一条排队条目；历史尝试与审查记录仍保留可查。
+            确定撤回队列条目 <strong>{entry.entry_id}</strong>？
           </p>
         }
         onCancel={() => setConfirmAction(null)}

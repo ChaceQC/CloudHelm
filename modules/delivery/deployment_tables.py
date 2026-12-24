@@ -19,7 +19,7 @@ def _immutable(name, key):
         Column("authorization_decision_id", String(160), ForeignKey("cloudhelm.audit_records.decision_id"), nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
         CheckConstraint("digest ~ '^sha256:[0-9a-f]{64}$'", name="digest"),
-        CheckConstraint("jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 131072",
+        CheckConstraint("jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 524288",
                         name="bounded_payload"),
     )
 
@@ -64,7 +64,7 @@ target_observations = Table("delivery_target_observations", metadata,
     Column("digest", String(71), nullable=False),
     Column("value_json", JSONB, nullable=False),
     Column("observed_at", DateTime(timezone=True), nullable=False),
-    CheckConstraint("octet_length(value_json::text) <= 32768", name="bounded_observation"),
+    CheckConstraint("octet_length(value_json::text) <= 131072", name="bounded_observation"),
 )
 
 environment_revisions = Table("environment_revisions", metadata,

@@ -1,5 +1,7 @@
 """先记下项目授权和操作编号，再访问 GitHub。重复命令只读本地记录。"""
 
+import hashlib
+import json
 import os
 from typing import Literal
 from uuid import uuid4
@@ -16,9 +18,8 @@ from modules.identity.authorization import _current_role, authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration import github_actions
 from modules.integration.actions_tables import github_actions_operations as operations
-from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import SourceImportError
-from modules.projects.source_receipts import read_source_registration
+from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from packages.contracts.p0.decision_common import Contract, Identifier
@@ -37,13 +38,35 @@ def _target(db, project_id):
     if os.environ.get("CLOUDHELM_ACTIONS_PROJECT_ID") != project_id:
         return None, "not_configured"
     try:
-        target = ActionsTarget(repository=os.environ["CLOUDHELM_ACTIONS_REPOSITORY"],
-            workflow_id=int(os.environ["CLOUDHELM_ACTIONS_WORKFLOW_ID"]), commit=os.environ["CLOUDHELM_ACTIONS_COMMIT"])
-    except (KeyError, ValueError):
+        kwargs: dict = {
+            "repository": os.environ["CLOUDHELM_ACTIONS_REPOSITORY"],
+            "workflow_id": int(os.environ["CLOUDHELM_ACTIONS_WORKFLOW_ID"]),
+            "commit": os.environ["CLOUDHELM_ACTIONS_COMMIT"],
+        }
+        api_base_url = os.environ.get("CLOUDHELM_ACTIONS_API_BASE_URL")
+        if api_base_url is not None and api_base_url.strip():
+            kwargs["api_base_url"] = api_base_url
+        ref = os.environ.get("CLOUDHELM_ACTIONS_REF")
+        if ref is not None and ref.strip():
+            kwargs["ref"] = ref
+        if "CLOUDHELM_ACTIONS_CORRELATION_INPUT" in os.environ:
+            corr = os.environ["CLOUDHELM_ACTIONS_CORRELATION_INPUT"].strip()
+            kwargs["correlation_input"] = corr or None
+        if "CLOUDHELM_ACTIONS_TITLE_PREFIX" in os.environ:
+            prefix = os.environ["CLOUDHELM_ACTIONS_TITLE_PREFIX"]
+            kwargs["title_prefix"] = prefix if prefix != "" else None
+        raw_inputs = os.environ.get("CLOUDHELM_ACTIONS_INPUTS_JSON")
+        if raw_inputs is not None and raw_inputs.strip():
+            parsed = json.loads(raw_inputs)
+            if not isinstance(parsed, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in parsed.items()
+            ):
+                raise ValueError("actions_inputs_invalid")
+            kwargs["inputs"] = parsed
+        target = ActionsTarget(**kwargs)
+    except (KeyError, ValueError, TypeError):
         return None, "invalid_configuration"
-    row = db.execute(select(project_source_imports).where(
-        project_source_imports.c.project_id == project_id, project_source_imports.c.failure_code.is_(None),
-    )).mappings().one_or_none()
+    row = latest_registered_import_row(db, project_id)
     try:
         registration = read_source_registration(db, row) if row else None
     except SourceImportError:
@@ -53,8 +76,11 @@ def _target(db, project_id):
     return target, "ready"
 
 
-def _workflow(target):
-    return f"{target.repository.lower()}:{target.workflow_id}"
+def _workflow(target: ActionsTarget) -> str:
+    digest = hashlib.sha256(
+        f"{target.api_base_url.lower()}|{target.repository.lower()}|{target.workflow_id}".encode("utf-8")
+    ).hexdigest()[:32]
+    return f"actions-{digest}"
 
 
 def _has_dispatch_role(uow: UnitOfWork, actor: AuthenticatedActor, project_id: str) -> bool:
@@ -176,12 +202,17 @@ def run_actions(engine, actor: AuthenticatedActor, project_id: str, key: str,
         save_result(db, command, registered, status_code=200, authorization=auth)
 
     if action == "dispatch":
-        result = github_actions.dispatch(target, operation.correlation_id)
+        result = github_actions.dispatch(target, operation.correlation_id, dispatched_at=operation.created_at)
     elif operation.run_id:
-        result = github_actions.read_run(target, operation.run_id, correlation_id=operation.correlation_id)
+        result = github_actions.read_run(
+            target, operation.run_id, correlation_id=operation.correlation_id,
+            dispatched_at=operation.created_at,
+        )
     elif operation.result and operation.result.state == "rejected":
         return registered
     else:
-        result = github_actions.lookup_dispatch(target, operation.correlation_id)
+        result = github_actions.lookup_dispatch(
+            target, operation.correlation_id, dispatched_at=operation.created_at,
+        )
     observed = _observe(engine, operation, command.command_id, result)
     return observed.for_command(command.command_id)

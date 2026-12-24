@@ -20,8 +20,8 @@ from packages.contracts.p0.decision_common import Contract
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, parse_request
 from packages.contracts.p1.task_facts import (
-    EnvironmentMetadata, EvidenceMetadata, HumanConclusionMetadata, InputSetMetadata, MethodMetadata,
-    RegisteredReference, TaskFactSource,
+    BUILD_VERIFIED_CHECK_ID, EnvironmentMetadata, EvidenceMetadata, HumanConclusionMetadata,
+    InputSetMetadata, MethodMetadata, RegisteredReference, TaskFactSource,
 )
 from packages.contracts.p1.task_requests import TaskDeclaration
 from packages.contracts.p2.verification import VerificationView
@@ -176,9 +176,16 @@ def register_human_test_reference(connection, record, *, source_bytes, authoriza
         valid = (record.reference.object_id == "human-method-" + session_id and metadata.description ==
                  "Explicit conclusion by the assigned human tester for the fixed human-test session.")
     elif isinstance(metadata, EnvironmentMetadata):
-        valid = (result == "skipped" and record.reference.object_id == "human-not-run-" + session_id
-                 and metadata.description == "Human test was not deployed or run; this is a skip decision context."
-                 and metadata.support_scope == ("human_test_not_run",))
+        skipped_env = (result == "skipped" and record.reference.object_id == "human-not-run-" + session_id
+                       and metadata.description == "Human test was not deployed or run; this is a skip decision context."
+                       and metadata.support_scope == ("human_test_not_run",))
+        artifact_review_env = (
+            result in {"passed", "changes_requested"}
+            and record.reference.object_id == "human-artifact-review-" + session_id
+            and metadata.description == "Human artifact review without live preview; based on verification report and build artifacts."
+            and metadata.support_scope == ("human_test_artifact_review",)
+        )
+        valid = skipped_env or artifact_review_env
     elif isinstance(metadata, EvidenceMetadata):
         valid = (metadata.role == "human_test" and metadata.evidence.evidence_id == "human-evidence-" + session_id
                  and metadata.evidence.method_ref.object_id == "human-method-" + session_id
@@ -234,6 +241,81 @@ def register_work_item_acceptance(
     record = RegisteredReference(project_id=report.project_id, registration_id=acceptance_id,
         source_id=proof.source_id, source_record_id=acceptance_id, reference=evidence_ref,
         metadata=metadata, observed_at_utc=report.evidence.observed_at)
+    return input_key, _store_reference(connection, record, evidence_digest, authorization)
+
+
+def ensure_build_evidence_registered(
+    connection: Connection,
+    project_id: str,
+    projection,
+    acceptance: RegisteredReference,
+    *,
+    authorization: AuthorizationEnvelope,
+) -> tuple[str, str]:
+    """幂等登记 acceptance_mode=='none' 下已验证集成构建的环境、输入集和构建证据记录。"""
+    require_transaction(connection)
+    observed_at = projection.evidence_metadata.evidence.observed_at
+    entries = (
+        ("build-env-reg-", projection.environment_ref, projection.environment_metadata),
+        ("build-input-reg-", projection.input_set_ref, InputSetMetadata(input_set=projection.input_set)),
+        ("build-ev-reg-", projection.evidence_ref, projection.evidence_metadata),
+    )
+    keys = []
+    for prefix, ref, metadata in entries:
+        key = reference_key(project_id, ref)
+        if connection.scalar(select(task_reference_records.c.reference_key).where(
+            task_reference_records.c.reference_key == key,
+        )) is None:
+            reg_id = prefix + key[7:]
+            record = RegisteredReference(
+                project_id=project_id, registration_id=reg_id, source_id=acceptance.source_id,
+                source_record_id=reg_id, reference=ref, metadata=metadata, observed_at_utc=observed_at,
+            )
+            _store_reference(connection, record, ref.digest, authorization)
+        elif read_registered_reference(connection, project_id, ref).metadata != metadata:
+            raise TaskBoundaryError("reference_identity_conflict")
+        keys.append(key)
+    return keys[1], keys[2]
+
+
+def register_build_work_item_acceptance(
+    connection: Connection,
+    projection,
+    acceptance: RegisteredReference,
+    *,
+    task_id: str,
+    authorization: AuthorizationEnvelope,
+    acceptance_id: str,
+    work_item_id: str,
+    work_item_revision: int,
+) -> tuple[str, str]:
+    """在 acceptance_mode=='none' 下登记已验证集成构建的工作项接受证据，满足 work_items 外键约束。"""
+    project_id = acceptance.project_id
+    _authorization(authorization, project_id, "task.command")
+    if authorization.target.resource_kind != "task" or authorization.target.resource_id != task_id:
+        raise TaskBoundaryError("work_item_acceptance_fact_binding_mismatch")
+    input_key, _ = ensure_build_evidence_registered(
+        connection, project_id, projection, acceptance, authorization=authorization,
+    )
+    observed_at = projection.evidence_metadata.evidence.observed_at
+    metadata = EvidenceMetadata(
+        evidence=projection.evidence_metadata.evidence.model_copy(update={"evidence_id": acceptance_id}),
+        role="work_item_acceptance",
+        check_ids=(BUILD_VERIFIED_CHECK_ID,),
+        acceptance_assets_ref=acceptance.reference,
+        work_item_id=work_item_id,
+        work_item_revision=work_item_revision,
+        fact_digest=projection.evidence_ref.digest,
+    )
+    evidence_digest = contract_digest(metadata)
+    evidence_ref = EngineeringRef(
+        kind="evidence", object_id=acceptance_id, revision="p2-work-item-accept-r1",
+        authority="integration", digest=evidence_digest, digest_algorithm="sha256",
+    )
+    record = RegisteredReference(
+        project_id=project_id, registration_id=acceptance_id, source_id=acceptance.source_id,
+        source_record_id=acceptance_id, reference=evidence_ref, metadata=metadata, observed_at_utc=observed_at,
+    )
     return input_key, _store_reference(connection, record, evidence_digest, authorization)
 
 

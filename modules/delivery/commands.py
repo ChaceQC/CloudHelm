@@ -18,7 +18,9 @@ from modules.delivery.tables import build_runs
 from modules.delivery.target_build import required_build_runner
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.integration.merge_builds import integration_candidate, verify_integration_snapshot
+from modules.integration.merge_builds import (
+    integration_candidate, is_integration_build, verify_integration_snapshot,
+)
 from modules.sync.events import append_event
 from modules.workspaces.tables import workspace_candidates
 from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
@@ -31,15 +33,18 @@ from packages.contracts.p1.workspace_records import workspace_metadata_digest
 
 
 def _candidate(connection, task, candidate_id):
-    if candidate_id.startswith("integration-candidate-"):
-        return integration_candidate(connection, task, candidate_id)
     row = connection.execute(select(workspace_candidates).where(
         workspace_candidates.c.candidate_id == candidate_id,
         workspace_candidates.c.project_id == task["project_id"],
         workspace_candidates.c.task_id == task["task_id"],
     )).mappings().one_or_none()
     if row is None:
-        raise BuildBoundaryError("build_candidate_not_found")
+        try:
+            return integration_candidate(connection, task, candidate_id)
+        except TaskBoundaryError as error:
+            if error.code == "integration_candidate_not_found":
+                raise BuildBoundaryError("build_candidate_not_found") from None
+            raise
     try:
         snapshot = CandidateSnapshot.model_validate(row["snapshot_json"])
         if (snapshot.candidate_id != candidate_id or workspace_metadata_digest(snapshot) != row["snapshot_digest"]
@@ -93,7 +98,7 @@ def _result(context, outcome, code, **values):
 
 def _accept(context, request):
     connection, task = context.uow.connection, context.task
-    required_build_runner(task["project_id"])
+    required_build_runner(task["project_id"], connection=connection, platform=request.definition.platform)
     require_ordinary_progress(
         connection, task["task_id"], expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
@@ -178,7 +183,7 @@ def resolve_build_operation_in_uow(uow, operation_id):
     )).scalar_one_or_none()
     if current != row["input_set_key"]:
         raise BuildBoundaryError("build_input_not_current")
-    if record.fixed_inputs.candidate.candidate_id.startswith("integration-candidate-"):
+    if is_integration_build(record):
         _, entry = verify_integration_snapshot(uow.connection, task, record.fixed_inputs.candidate)
         if entry.source_input_set_ref != record.fixed_inputs.source_input_set_ref:
             raise BuildBoundaryError("build_input_not_current")

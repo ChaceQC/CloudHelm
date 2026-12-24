@@ -6,13 +6,13 @@ import { ActionButton, Callout, ErrorNotice } from "./components/Primitives";
 import { ReasoningEffortSelect, ServiceTierSelect } from "./components/ServiceTierField";
 import { shortenId } from "./lib/format";
 import {
-  describeEffectiveTierPricing, effectiveModelDefaults, reasoningEffortLabel, serviceTierLabel,
+  apiProtocolLabel, describeEffectiveTierPricing, effectiveModelDefaults, reasoningEffortLabel, serviceTierLabel,
 } from "./lib/modelOptions";
 import { statusInfo } from "./lib/status";
 import type { ModelConfigCatalogView, ModelConfigView, ReasoningEffort } from "./types";
 import type { Hub } from "./useHub";
 
-const TOKEN_PRESETS = [4096, 16384, 64000, 128000];
+const TOKEN_PRESETS = [8192, 32768, 64000, 128000];
 
 export function AgentSessionModal({
   hub,
@@ -48,7 +48,7 @@ export function AgentSessionModal({
   const [selectedModelName, setSelectedModelName] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<"" | ReasoningEffort>("");
   const [serviceTier, setServiceTier] = useState("");
-  const [maxTokens, setMaxTokens] = useState(16384);
+  const [maxTokens, setMaxTokens] = useState(32768);
   const [humanMessage, setHumanMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -188,7 +188,6 @@ export function AgentSessionModal({
         <div className="ch-modal-head">
           <div>
             <h2 id="ch-launch-session-title" className="ch-modal-title">启动新 Agent Session</h2>
-            <span className="ch-field-hint">可选项目级（优先）或全局模型配置与自定义模型，每次请求前都会校验预算。</span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClose} disabled={submitting} aria-label="关闭">
             <IconClose size={15} />
@@ -215,7 +214,7 @@ export function AgentSessionModal({
 
           <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <strong style={{ fontSize: 12 }}>模型配置与模型（项目级优先于全局）</strong>
+              <strong style={{ fontSize: 12 }}>模型配置与模型</strong>
               <button type="button" className="ch-btn ch-btn-sm" onClick={onOpenModels}>
                 <IconSliders size={12} />
                 <span>管理模型配置</span>
@@ -285,7 +284,7 @@ export function AgentSessionModal({
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <span className="ch-code-tag">
-                        {selectedConfig.api_protocol === "openai_chat_completions" ? "Chat Completions 兼容" : "Responses API"}
+                        {apiProtocolLabel(selectedConfig.api_protocol)}
                       </span>
                       <span className="ch-code-tag">上限 {selectedModel.max_output_tokens.toLocaleString()} tok</span>
                       <span className="ch-code-tag">推理：{reasoningEffortLabel(effectiveEffort)}</span>
@@ -298,9 +297,9 @@ export function AgentSessionModal({
                   </div>
                 )}
 
-                {selectedConfig?.api_protocol === "openai_chat_completions" && effectiveServiceTier === "ultrafast" && (
+                {selectedConfig && selectedConfig.api_protocol !== "openai_responses" && effectiveServiceTier === "ultrafast" && (
                   <Callout tone="warn">
-                    当前所选配置使用 Chat Completions 协议，而 <strong>ultrafast</strong> 档位通常仅 OpenAI Responses API 支持，请确认目标端点兼容性。
+                    当前所选配置使用 {apiProtocolLabel(selectedConfig.api_protocol)}，而 <strong>ultrafast</strong> 档位通常仅 OpenAI Responses API 支持，请确认目标端点兼容性。
                   </Callout>
                 )}
 
@@ -363,7 +362,6 @@ export function AgentSessionModal({
               value={humanMessage}
               onChange={e => setHumanMessage(e.target.value)}
             />
-            <span className="ch-field-hint">仅作为本轮上下文传入，不会突破权限、预算或工具允许范围。</span>
           </label>
 
           {error && <ErrorNotice code={error} prefix="启动未完成" />}

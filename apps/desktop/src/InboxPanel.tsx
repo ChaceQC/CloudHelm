@@ -59,7 +59,7 @@ export function InboxPanel({
           <button
             type="button"
             className="ch-btn ch-btn-sm"
-            onClick={() => nav.goPage("settings")}
+            onClick={() => nav.openSettings("general")}
             title="配置项目默认预算、协作方式与自动部署环境"
           >
             <IconSettings size={13} />

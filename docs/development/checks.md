@@ -16,6 +16,10 @@
 | `python -B -m scripts.static_site.check_inputs` | 单站点与便签构建声明、范围、锁文件变更、错误服务键、镜像与平台 | 修改构建定义或制品绑定时。完整的 WSL 和独立 Runner 重放见[第三批验收记录](../acceptance/static-site-release.md) |
 | `python -B -m scripts.p1.check_artifact_content` | 合成 OCI tar 的内容、摘要、文件列表与超限拒绝 | CI 或修改制品打包逻辑时 |
 | `python -B -m scripts.p1.check_database` | 临时 PostgreSQL 实例初始化、角色权限、并发互斥与事务回滚 | 按需（自动创建并清理独立临时库） |
+| `python -B -m scripts.p1.check_preview_stage_a` | `web_http`/`api_http`/`none` 预览声明、代理路由、防火墙规则、预览配置解析及 `artifact_review` 产物核验完成流程 | 修改多类型预览或人工测试逻辑时 |
+| `python -B -m scripts.p1.check_preview_containers` | 临时 systemd 下的静态站、Node 双服务和纯 FastAPI 真实容器预览、iptables 隔离与 TLS 代理 | 需在 WSL root 临时 systemd 环境下按需运行 |
+| `python -B -m scripts.p1.check_web_tools_stage_b` | URL/SSRF 拦截、302 跳内网、`named-r5` 协议、SearXNG 适配、HTML 提取、项目开关、配额、撤权与防死循环 | 修改 Agent 联网工具或安全检查时 |
+| `python -B -m scripts.p1.check_secrets_stage_c` | `compose-r2` 收口、主密钥隔离、Hub 密钥与配置文件接口、步级许可下发、容器只读挂载（`0400`/`0444`）、纯 API `/health` 探测与断网重启 | 修改部署密钥、配置文件挂载或远端健康探测时 |
 | `python -B -m scripts.p1.check_sync` | 快照、持久化分发回滚/去重、流与权限重建及短窗口 HTTP SSE | 同步逻辑改动时按需（仅用独立临时库，不启动 worker、模型或远端服务） |
 | `python -B -m scripts.p6_autopilot_check` | 单/多 Agent 全自动开发、验收、返工、合入完成、Release 与部署预检、边界刹停及故障自动调查/一键处置 | 自动推进或待办聚合改动时按需（单隔离临时库 + DBOS + 离线模型流，不启动 Docker 或外部网络） |
 | `python -B -m scripts.p6_autopilot_resume_check` | 暂停后恢复、接管后交还和 gzip 模型流 | 自动续跑逻辑改动时按需 |

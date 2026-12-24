@@ -1,5 +1,8 @@
-"""Human decisions and preview lifecycle use the existing authenticated command boundary."""
+"""人工测试决策与预览环境生命周期 API 路由，统一走已认证命令边界。"""
 
+from __future__ import annotations
+
+from types import SimpleNamespace
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -11,13 +14,17 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_registered_reference
+from modules.delivery.queries import read_build_intent
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration.candidates import _read
-from modules.integration.merge_validity import require_merged_report
+from modules.integration.merge_validity import (
+    build_completion_projection, latest_merged_build_entry, require_merged_build, require_merged_report,
+    task_acceptance_mode, verified_final_build,
+)
 from modules.integration.validity import selected_verification
 from modules.workspaces.preview_access import _environment
-from modules.workspaces.preview_profiles import fixed_preview_inputs
+from modules.workspaces.preview_profiles import describe_preview_profile
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.task_facts import HumanPolicyMetadata
 from packages.contracts.p2.human_tests import (
@@ -35,6 +42,36 @@ router = APIRouter(prefix="/api", tags=["previews"])
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
 Normal = Annotated[object, Depends(normal_actor)]
 Control = Annotated[object, Depends(control_actor)]
+
+_HUMAN_OPTION_SOFT_ERRORS = {
+    "project_integration_required",
+    "project_integration_not_accepted",
+    "integration_attempt_not_current",
+    "integration_final_candidate_required",
+    "integration_final_evidence_required",
+    "verification_not_applicable",
+    "preview_profile_not_supported",
+}
+
+
+def _merged_no_acceptance_candidate(connection, task):
+    """兼容 acceptance_mode == 'none'：与 HumanTestApplication.start 一致，基于已合入构建定位可测候选。"""
+    if task["input_status"] != "valid" or task["cancel_requested_at"] is not None:
+        return None
+    if task_acceptance_mode(connection, task) != "none":
+        return None
+    merged_entry = latest_merged_build_entry(connection, task["task_id"])
+    if merged_entry is None or merged_entry.build_operation_id is None:
+        return None
+    require_merged_build(connection, task, merged_entry.build_operation_id)
+    bview = verified_final_build(connection, task, merged_entry, merged_entry.build_operation_id)
+    declaration = read_declaration(connection, task)
+    acceptance = read_registered_reference(connection, task["project_id"], declaration.acceptance_assets_ref)
+    build_proj = build_completion_projection(bview, merged_entry, acceptance)
+    candidate_id = bview.record.fixed_inputs.candidate.candidate_id
+    label = bview.record.fixed_inputs.candidate.candidate_commit
+    profile_subject = SimpleNamespace(build_operation_id=bview.record.operation_id)
+    return candidate_id, profile_subject, label, bview.record.operation_id, build_proj.artifact_refs
 
 
 @router.get("/tasks/{task_id}/human-tests", response_model=tuple[HumanTestSession, ...])
@@ -55,29 +92,73 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
             tester_id = None
         else:
             tester_id = actor.principal.subject_id
+
         selected = selected_verification(uow.connection, task)
-        if selected is None or not selected.usable:
-            return HumanTestOptions(tester_id=tester_id, unavailable_reason="human_test_verification_required")
-        try:
-            require_merged_report(uow.connection, task, selected)
-            candidate = _read(uow.connection, task, selected.report.candidate_id)
-            config, dataset = fixed_preview_inputs(uow.connection, candidate)
-        except TaskBoundaryError as error:
-            if error.code not in {"project_integration_required", "project_integration_not_accepted",
-                                  "integration_attempt_not_current", "integration_final_candidate_required",
-                                  "integration_final_evidence_required", "verification_not_applicable",
-                                  "preview_profile_not_supported"}:
-                raise
-            return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+        verification_report_ref = None
+        build_operation_id = None
+        if selected is not None and selected.usable:
+            try:
+                require_merged_report(uow.connection, task, selected)
+                candidate = _read(uow.connection, task, selected.report.candidate_id)
+                profile = describe_preview_profile(uow.connection, candidate)
+            except TaskBoundaryError as error:
+                if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
+                    raise
+                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+            candidate_id = candidate.candidate_id
+            label = selected.report.source_ref.revision
+            verification_report_ref = selected.evidence_ref
+            build_operation_id = candidate.build_operation_id
+            artifacts = tuple(
+                ref for ref in candidate.input_set.references
+                if ref.kind == "artifact" and ref.authority == "artifacts"
+            )
+        else:
+            try:
+                fallback = _merged_no_acceptance_candidate(uow.connection, task)
+            except TaskBoundaryError as error:
+                if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
+                    raise
+                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+            if fallback is None:
+                return HumanTestOptions(tester_id=tester_id, unavailable_reason="human_test_verification_required")
+            candidate_id, profile_subject, label, build_operation_id, artifacts = fallback
+            try:
+                profile = describe_preview_profile(uow.connection, profile_subject)
+            except TaskBoundaryError as error:
+                if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
+                    raise
+                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+
+        _, build = read_build_intent(uow.connection, build_operation_id)
+        entries = build.fixed_inputs.definition.preview.all_entries()
         declaration = read_declaration(uow.connection, task)
         policy = read_registered_reference(uow.connection, task["project_id"], declaration.human_test_policy_ref)
         if not isinstance(policy.metadata, HumanPolicyMetadata):
             raise TaskBoundaryError("human_test_policy_invalid")
-        blocker = runtime.preview_environments.start_blocker(uow)
-        option = HumanTestOption(candidate_id=candidate.candidate_id, label=selected.report.source_ref.revision,
-                                test_config_ref=config, dataset_ref=dataset)
-        return HumanTestOptions(candidates=(option,), tester_id=tester_id, unavailable_reason=blocker,
-                                skip_allowed=policy.metadata.skip_allowed)
+        verification_mode = "artifact_review" if profile.mode == "none" else "live_preview"
+        blocker = None if verification_mode == "artifact_review" else runtime.preview_environments.start_blocker(uow)
+        option = HumanTestOption(
+            candidate_id=candidate_id,
+            label=label,
+            test_config_ref=profile.test_config_ref,
+            dataset_ref=profile.dataset_ref,
+            verification_mode=verification_mode,
+            preview_mode=profile.mode,
+            entry_service=profile.entry_service,
+            health_path=profile.health_path,
+            docs_path=profile.docs_path,
+            entries=entries,
+            verification_report_ref=verification_report_ref,
+            build_operation_id=build_operation_id,
+            artifact_refs=artifacts,
+        )
+        return HumanTestOptions(
+            candidates=(option,),
+            tester_id=tester_id,
+            unavailable_reason=blocker,
+            skip_allowed=policy.metadata.skip_allowed,
+        )
 
 
 @router.post("/tasks/{task_id}/human-tests", response_model=HumanTestCommandResult, status_code=202)
@@ -113,6 +194,14 @@ def _human_control(action):
 for path, action in (("activity", "activity"), ("renew", "renew"), ("yield", "give_up"), ("cancel", "cancel")):
     router.add_api_route("/human-tests/{session_id}/" + path, _human_control(action), methods=["POST"],
                          response_model=HumanTestCommandResult, name="human_test." + action)
+
+
+@router.get(
+    "/projects/{project_id}/tasks/{task_id}/preview-environments",
+    response_model=tuple[PreviewEnvironmentView, ...],
+)
+def task_preview_environments(request: Request, project_id: Identifier, task_id: Identifier, actor: Control):
+    return get_runtime(request).preview_environments.list_for_task(actor, project_id, task_id)
 
 
 @router.post("/tasks/{task_id}/candidate-previews", response_model=PreviewEnvironmentResult, status_code=202)
@@ -154,7 +243,7 @@ def access_parameters(request: Request, environment_id: Identifier, actor: Contr
 @router.post("/preview-environments/{environment_id}/access")
 def preview_access(request: Request, environment_id: Identifier, actor: Normal, idempotency_key: Key,
                    body: PreviewAccessRequest = Depends(strict_body(PreviewAccessRequest))):
-    # This protected response belongs only to the trusted management document.
+    # 仅受信任的管理后台文档可接收该响应并由隐藏 POST 表单兑换票据。
     runtime = get_runtime(request)
     result = runtime.previews.issue(actor, environment_id, body, idempotency_key, request.headers.get("origin", ""))
     return JSONResponse({"authorization": result.authorization.model_dump(mode="json"),

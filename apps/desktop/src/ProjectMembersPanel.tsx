@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconPlus, IconRefresh, IconUsers } from "./components/Icons";
@@ -18,10 +18,14 @@ const ROLE_DEFAULT_ACTIONS: Record<MemberRole, string[]> = {
   deployment_approver: ["resource.read", "deployment.approve", "incident.respond", "incident.request", "incident.approve"],
 };
 
+const ROLE_PAGE_LIMIT = 50;
+
 export function ProjectMembersPanel({ hub }: { hub: Hub }) {
   const project = hub.snapshot?.project;
   const [items, setItems] = useState<RoleBindingView[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [userId, setUserId] = useState(hub.identity?.user_id ?? "");
   const [role, setRole] = useState<MemberRole>("developer");
@@ -29,22 +33,62 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const [revokingTarget, setRevokingTarget] = useState<RoleBindingView | null>(null);
+  const requestEpoch = useRef(0);
 
   const loadRoles = () => {
     if (!project || !hub.generation) return;
+    const req = ++requestEpoch.current;
     setLoading(true);
+    setLoadingMore(false);
     setError("");
-    void hub.query<RoleBindingPage>(`/api/projects/${encodeURIComponent(project.project_id)}/role-bindings`).then(
-      page => { setItems(page.items); setLoading(false); },
+    void hub.query<RoleBindingPage>(
+      `/api/projects/${encodeURIComponent(project.project_id)}/role-bindings?limit=${ROLE_PAGE_LIMIT}`,
+    ).then(
+      page => {
+        if (requestEpoch.current !== req) return;
+        setItems(page.items);
+        setNextCursor(page.next_cursor);
+        setLoading(false);
+      },
       reason => {
+        if (requestEpoch.current !== req) return;
         setLoading(false);
         if (!sessionChanged(reason)) setError(codeOf(reason));
       },
     );
   };
 
+  const loadMoreRoles = () => {
+    if (!project || !hub.generation || !nextCursor || loading || loadingMore) return;
+    const req = requestEpoch.current;
+    const cursor = nextCursor;
+    setLoadingMore(true);
+    setError("");
+    void hub.query<RoleBindingPage>(
+      `/api/projects/${encodeURIComponent(project.project_id)}/role-bindings?after=${encodeURIComponent(cursor)}&limit=${ROLE_PAGE_LIMIT}`,
+    ).then(
+      page => {
+        if (requestEpoch.current !== req) return;
+        setItems(previous => {
+          const seen = new Set(previous.map(item => item.binding_id));
+          return [...previous, ...page.items.filter(item => !seen.has(item.binding_id))];
+        });
+        setNextCursor(page.next_cursor);
+        setLoadingMore(false);
+      },
+      reason => {
+        if (requestEpoch.current !== req) return;
+        setLoadingMore(false);
+        if (!sessionChanged(reason)) setError(codeOf(reason));
+      },
+    );
+  };
+
   useEffect(() => {
+    setItems([]);
+    setNextCursor(null);
     if (project?.project_id) loadRoles();
+    return () => { ++requestEpoch.current; };
   }, [project?.project_id, project?.permission_revision, hub.generation]);
 
   if (!project) return null;
@@ -105,8 +149,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>项目成员与角色权限</h1>
           <p className="ch-muted">
-            项目 {project.name} · 业务修订 r{project.revision} · 权限修订 r{project.permission_revision}。
-            授予或撤销角色将递增权限修订并刷新实时同步作用域。
+            项目 {project.name} · 修订 r{project.revision}
           </p>
         </div>
         <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={loadRoles}>
@@ -116,7 +159,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
       </div>
 
       {!hub.snapshot?.available_actions.includes("project.manage") && (
-        <Callout tone="info">当前账户无 `project.manage` 权限，仅可查看已有角色绑定；需要项目 Owner 执行授权与撤销。</Callout>
+        <Callout tone="info">当前账号没有项目管理权限，仅可查看已有角色绑定；需要项目创建者执行授权与撤销。</Callout>
       )}
 
       <form className="ch-card" onSubmit={handleGrant}>
@@ -138,7 +181,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
 
         <div className="ch-form-row">
           <label className="ch-field">
-            <span className="ch-field-label">目标用户 ID (`user_id`)</span>
+            <span className="ch-field-label">目标用户 ID</span>
             <input
               className="ch-input ch-input-mono"
               value={userId}
@@ -149,14 +192,14 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
             />
           </label>
           <label className="ch-field">
-            <span className="ch-field-label">角色 (`role`)</span>
+            <span className="ch-field-label">角色</span>
             <select
               className="ch-select"
               value={role}
               onChange={e => handleRoleChange(e.target.value as MemberRole)}
             >
               {(["developer", "reviewer", "tester", "deployment_approver"] as const).map(r => (
-                <option key={r} value={r}>{ROLE_LABELS[r] ?? r} ({r})</option>
+                <option key={r} value={r}>{ROLE_LABELS[r] ?? r}</option>
               ))}
             </select>
           </label>
@@ -208,7 +251,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         <div className="ch-section-head">
           <h2 className="ch-section-title">
             <IconUsers size={15} />
-            <span>有效角色绑定 ({activeItems.length})</span>
+            <span>有效角色绑定 ({activeItems.length}{nextCursor ? "+" : ""})</span>
           </h2>
           {revokedItems.length > 0 && <span className="ch-muted">另有 {revokedItems.length} 条已撤销记录</span>}
         </div>
@@ -272,6 +315,18 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
                 </div>
               </details>
             )}
+            {nextCursor && (
+              <div style={{ display: "flex", justifyContent: "center", paddingTop: 4 }}>
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  disabled={loading || loadingMore}
+                  onClick={loadMoreRoles}
+                >
+                  {loadingMore ? "正在加载更多…" : "加载更多成员"}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -284,7 +339,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         description={
           revokingTarget ? (
             <p style={{ margin: 0 }}>
-              即将撤销用户 <strong className="ch-mono">{revokingTarget.user_id}</strong> 的「{ROLE_LABELS[revokingTarget.role] ?? revokingTarget.role}」角色绑定。撤销后权限修订号将递增，该用户对应操作权限立即失效。
+              即将撤销用户 <strong className="ch-mono">{revokingTarget.user_id}</strong> 的「{ROLE_LABELS[revokingTarget.role] ?? revokingTarget.role}」角色绑定，对应权限将立即失效。
             </p>
           ) : null
         }

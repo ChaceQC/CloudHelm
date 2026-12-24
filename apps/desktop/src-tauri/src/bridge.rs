@@ -21,6 +21,7 @@ pub struct HubState {
     pub session: Mutex<SessionState>,
     pub stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub agent_stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    pub service_logs_stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -101,13 +102,36 @@ pub fn clear_agent_stream(state: &HubState) -> Result<(), String> {
     Ok(())
 }
 
+pub fn replace_service_logs_stream(state: &HubState, generation: &str,
+                                   handle: tauri::async_runtime::JoinHandle<()>) -> Result<(), String> {
+    let guard = state.session.lock().map_err(|_| "session_unavailable")?;
+    if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
+        handle.abort();
+        return Err("session_changed".into());
+    }
+    let mut stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(previous) = stream.replace(handle) { previous.abort(); }
+    Ok(())
+}
+
+pub fn clear_service_logs_stream(state: &HubState) -> Result<(), String> {
+    let _guard = state.session.lock().map_err(|_| "session_unavailable")?;
+    let mut stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(previous) = stream.take() { previous.abort(); }
+    Ok(())
+}
+
 pub async fn bounded_reply(response: reqwest::Response) -> Result<Reply, String> {
     bounded_reply_with_mode(response, false).await
 }
 
 async fn bounded_reply_with_mode(mut response: reqwest::Response, allow_markdown: bool) -> Result<Reply, String> {
     let status = response.status().as_u16();
-    if response.headers().get("x-cloudhelm-api-schema").and_then(|v| v.to_str().ok()) != Some(API_SCHEMA) {
+    let schema = response.headers().get("x-cloudhelm-api-schema").and_then(|v| v.to_str().ok());
+    if schema.is_none() && matches!(status, 502 | 503 | 504) {
+        return Err("hub_unreachable".into());
+    }
+    if schema != Some(API_SCHEMA) {
         return Err("api_schema_not_supported".into());
     }
     let is_markdown = allow_markdown && status == 200 && response.headers()
@@ -141,6 +165,8 @@ pub fn hub_transition(window: WebviewWindow, state: State<'_, HubState>, forget:
     if let Some(handle) = stream.take() { handle.abort(); }
     let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
     if let Some(handle) = agent_stream.take() { handle.abort(); }
+    let mut service_logs_stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
+    if let Some(handle) = service_logs_stream.take() { handle.abort(); }
     if forget {
         if let Some(current) = current {
             security::entry(&current.base)?.delete_credential().map_err(|_| "credential_delete_failed")?;
@@ -191,9 +217,74 @@ enum ValidatedPost<'a> {
     Command(&'a str, &'a Value),
 }
 
+fn validate_git_repository_url(value: &str) -> Result<(), String> {
+    if value.len() < 3 || value.chars().count() > 1024 || value.starts_with('-')
+        || value.contains(['\\', '?', '#']) || value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err("git_repository_url_invalid".into());
+    }
+    if let Some(rest) = value.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@')
+            || value.match_indices('%').any(|(i, _)| !value.as_bytes().get(i + 1..i + 3)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)))
+            || reqwest::Url::parse(value).is_err()
+        {
+            return Err("git_repository_url_invalid".into());
+        }
+        return Ok(());
+    }
+    if let Some(raw_rest) = value.strip_prefix("ssh://") {
+        let raw_path = raw_rest.split_once('/').map(|(_, p)| p).unwrap_or_default();
+        if raw_path.split('/').any(|seg| seg == "..") {
+            return Err("git_repository_url_invalid".into());
+        }
+        let parsed = reqwest::Url::parse(value).map_err(|_| "git_repository_url_invalid")?;
+        let host = parsed.host_str().unwrap_or_default();
+        let user_ok = parsed.username().bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        let path = parsed.path();
+        if parsed.scheme() != "ssh" || parsed.password().is_some() || parsed.query().is_some()
+            || parsed.fragment().is_some() || host.is_empty() || host.starts_with('-') || !user_ok
+            || !path.starts_with('/') || path.trim_matches('/').is_empty()
+            || path.split('/').any(|seg| seg == "..")
+        {
+            return Err("git_repository_url_invalid".into());
+        }
+        return Ok(());
+    }
+    if value.contains("://") {
+        return Err("git_repository_url_invalid".into());
+    }
+    let Some((user, host_and_path)) = value.split_once('@') else {
+        return Err("git_repository_url_invalid".into());
+    };
+    let Some((host, repo_path)) = host_and_path.split_once(':') else {
+        return Err("git_repository_url_invalid".into());
+    };
+    let user_ok = !user.is_empty() && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    let host_ok = if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+    } else {
+        !host.is_empty()
+            && host.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && host.bytes().last().is_some_and(|b| b.is_ascii_alphanumeric())
+            && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    };
+    let path_ok = !repo_path.is_empty() && !repo_path.starts_with('-')
+        && !repo_path.split('/').any(|seg| seg == "..")
+        && repo_path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'@' | b'+' | b'-'));
+    if !(user_ok && host_ok && path_ok) {
+        return Err("git_repository_url_invalid".into());
+    }
+    Ok(())
+}
+
 fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
     if !security::route_allowed(&request.method, &request.route) { return Err("route_not_allowed".into()); }
-    if request.method != "POST" { return Ok(ValidatedPost::None); }
+    if request.method == "GET" { return Ok(ValidatedPost::None); }
+    if !matches!(request.method.as_str(), "POST" | "PATCH") {
+        return Err("route_not_allowed".into());
+    }
     let body = request.body.as_ref().ok_or("command_body_required")?;
     if serde_json::to_vec(body).map_err(|_| "command_invalid")?.len() > 65536 {
         return Err("command_too_large".into());
@@ -220,16 +311,33 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
         }
     }
     if percent_encoding::percent_decode_str(action).eq("git-source-imports".bytes()) {
-        let value = body.get("repository_url").and_then(Value::as_str).ok_or("git_repository_url_invalid")?;
-        let rest = value.strip_prefix("https://").ok_or("git_repository_url_invalid")?;
-        let authority = rest.split('/').next().unwrap_or_default();
-        if authority.is_empty() || authority.contains('@') || value.chars().count() > 1024
-            || value.contains(['\\', '?', '#']) || value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-            || value.match_indices('%').any(|(i, _)| !value.as_bytes().get(i + 1..i + 3)
-                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)))
-            || reqwest::Url::parse(value).is_err()
-        {
-            return Err("git_repository_url_invalid".into());
+        let source_kind = match body.get("source_kind") {
+            None | Some(Value::Null) => "git_url",
+            Some(Value::String(kind)) => kind.as_str(),
+            Some(_) => return Err("source_import_request_invalid".into()),
+        };
+        match source_kind {
+            "empty_repo" => {
+                let has_repo = body.get("repository_url").is_some_and(|v| !v.is_null());
+                let has_cred = body.get("credential_id").is_some_and(|v| !v.is_null());
+                if has_repo || has_cred {
+                    return Err("empty_repo_unexpected_remote_fields".into());
+                }
+            }
+            "git_url" => {
+                let value = body.get("repository_url").and_then(Value::as_str).ok_or("git_repository_url_invalid")?;
+                validate_git_repository_url(value)?;
+            }
+            _ => return Err("source_import_request_invalid".into()),
+        }
+    }
+    if matches!(
+        percent_encoding::percent_decode_str(action).decode_utf8().ok().as_deref(),
+        Some("git-source-fetches" | "git-source-pushes" | "git-push-config")
+    ) {
+        if let Some(raw_url) = body.get("repository_url").filter(|v| !v.is_null()) {
+            let value = raw_url.as_str().ok_or("git_repository_url_invalid")?;
+            validate_git_repository_url(value)?;
         }
     }
     let key = request.idempotency_key.as_deref().ok_or("idempotency_key_required")?;
@@ -274,6 +382,20 @@ pub fn registered_command_id(reply: &Reply) -> Option<&str> {
                         .and_then(|_| reply.body.get("source_id").and_then(Value::as_str))
                 })
         } else { None })
+        .or_else(|| if (200..=202).contains(&reply.status) {
+            if reply.body["restore_id"].is_string() {
+                reply.body.get("operation_id").and_then(Value::as_str)
+                    .or_else(|| reply.body.get("restore_id").and_then(Value::as_str))
+            } else if reply.body["backup_id"].is_string() {
+                reply.body.get("operation_id").and_then(Value::as_str)
+                    .or_else(|| reply.body.get("backup_id").and_then(Value::as_str))
+            } else if reply.body["deleted"].as_bool() == Some(true) {
+                reply.body.get("channel_id").and_then(Value::as_str)
+                    .or_else(|| reply.body.get("probe_key").and_then(Value::as_str))
+            } else {
+                None
+            }
+        } else { None })
         .filter(|id| !id.is_empty())
 }
 
@@ -304,7 +426,7 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
     let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
         120
     } else if request.route.ends_with("/deployment-requirements") || request.route.ends_with("/adoptions")
-        || request.route.ends_with("/project-tasks") {
+        || request.route.ends_with("/project-tasks") || request.route.ends_with("/rework") {
         // 托管 Git 读取提交和核对文件清单最多用 60 秒。
         75
     } else if request.route.ends_with("/github-actions/dispatch") {
@@ -312,6 +434,11 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
         42
     } else if request.route.contains("/github-actions/") && request.route.ends_with("/refresh") {
         32
+    } else if (request.route.contains("/notification-channels/") && request.route.ends_with("/test"))
+        || request.route.ends_with("/rollbacks") {
+        35
+    } else if request.route.ends_with("/backups") || request.route.ends_with("/restore") {
+        30
     } else { 15 };
     let mut builder = session.client.request(method, format!("{}{}", session.base, request.route))
         .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", API_SCHEMA).timeout(Duration::from_secs(timeout));
@@ -485,16 +612,43 @@ mod tests {
             "https://@git.example.test/repo.git", "https://git.example.test/repo?TEST_MARKER_NO_SECRET",
             "https://git.example.test/repo#TEST_MARKER_NO_SECRET", "https://git.example.test:99999/repo",
             "https:///git.example.test/repo", "https://git.example.test/bad%zz", "https://git.example.test\\repo",
-            "https://git.example.test/repo\n", "http://localhost/repo", "ssh://git.example.test/repo",
-            "git@git.example.test:repo", "file:///var/tmp/repo", "/var/tmp/repo", "C:\\temp\\repo",
+            "https://git.example.test/repo\n", "http://localhost/repo",
+            "ssh://user:pass@git.example.test/repo.git", "ssh://git.example.test/../etc/passwd",
+            "git@git.example.test:-flag", "git@git.example.test:../repo.git",
+            "file:///var/tmp/repo", "/var/tmp/repo", "C:\\temp\\repo",
         ] {
             request.body = Some(json!({ "expected_project_revision": 1, "repository_url": invalid }));
             assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
         }
         request.route = "/api/projects/p1/%67it-source-imports".into();
         assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
-        request.body = Some(json!({ "expected_project_revision": 1, "repository_url": "https://git.example.test/repo.git" }));
+        for valid in [
+            "https://git.example.test/repo.git",
+            "ssh://git@git.example.test/org/repo.git",
+            "ssh://git.example.test/repo.git",
+            "git@git.example.test:org/repo.git",
+        ] {
+            request.body = Some(json!({ "expected_project_revision": 1, "repository_url": valid }));
+            assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        }
+
+        request.route = "/api/projects/p1/git-source-imports".into();
+        request.body = Some(json!({
+            "expected_project_revision": 1, "source_kind": "empty_repo",
+            "target_branch": "refs/heads/main", "source_prefix": "",
+        }));
         assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        request.body = Some(json!({
+            "expected_project_revision": 1, "source_kind": "empty_repo",
+            "repository_url": "https://git.example.test/repo.git",
+        }));
+        assert_eq!(validate(&request).err().as_deref(), Some("empty_repo_unexpected_remote_fields"));
+
+        request.route = "/api/projects/p1/git-source-fetches".into();
+        request.body = Some(json!({ "expected_project_revision": 1, "git_ref": "main" }));
+        assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        request.body = Some(json!({ "expected_project_revision": 1, "git_ref": "main", "repository_url": "file:///tmp/repo" }));
+        assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
 
         request.route = "/api/projects/p1/source-imports".into();
         request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "p0-reference-input-set-r1" }));
@@ -529,6 +683,38 @@ mod tests {
     }
 
     #[test]
+    fn patch_project_rename_and_preview_commands_require_body_and_key() {
+        let mut rename = HubRequest {
+            method: "PATCH".into(), route: "/api/projects/p1".into(),
+            body: None, idempotency_key: Some("rename-key".into()),
+        };
+        assert_eq!(validate(&rename).err().as_deref(), Some("command_body_required"));
+        rename.body = Some(json!({ "expected_project_revision": 2, "name": "新项目名" }));
+        rename.idempotency_key = None;
+        assert_eq!(validate(&rename).err().as_deref(), Some("idempotency_key_required"));
+        rename.idempotency_key = Some("rename-key".into());
+        assert!(matches!(validate(&rename), Ok(ValidatedPost::Command("rename-key", _))));
+
+        for route in [
+            "/api/tasks/t1/candidate-previews",
+            "/api/tasks/t1/development-previews",
+            "/api/preview-environments/env-1/stop",
+        ] {
+            let preview_req = HubRequest {
+                method: "POST".into(), route: route.into(),
+                body: Some(json!({})), idempotency_key: Some("preview-key".into()),
+            };
+            assert!(matches!(validate(&preview_req), Ok(ValidatedPost::Command("preview-key", _))));
+        }
+
+        let access_req = HubRequest {
+            method: "GET".into(), route: "/api/preview-environments/env-1/access-request".into(),
+            body: None, idempotency_key: None,
+        };
+        assert!(matches!(validate(&access_req), Ok(ValidatedPost::None)));
+    }
+
+    #[test]
     fn recognizes_only_bounded_api_error_rejections() {
         assert_eq!(confirmed_rejection_code(&Reply { status: 409, body: json!({ "code": "human_test_not_active" }) }), Some("human_test_not_active"));
         assert_eq!(confirmed_rejection_code(&Reply { status: 422, body: json!({ "code": "request_schema_invalid", "blocking_object_ids": ["t1"] }) }), Some("request_schema_invalid"));
@@ -542,5 +728,57 @@ mod tests {
         assert_eq!(confirmed_rejection_code(&Reply { status: 500, body: json!({ "code": "response_unavailable" }) }), None);
         assert_eq!(confirmed_rejection_code(&Reply { status: 409, body: json!({ "code": "conflict", "extra": true }) }), None);
         assert_eq!(confirmed_rejection_code(&Reply { status: 409, body: json!({ "code": "BAD_CODE" }) }), None);
+    }
+
+    #[test]
+    fn phase4_backup_restore_and_channel_test_validation() {
+        let test_req = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/environments/b1/notification-channels/ch-1/test".into(),
+            body: Some(json!({})),
+            idempotency_key: None,
+        };
+        assert!(matches!(validate(&test_req), Ok(ValidatedPost::Readonly(_))));
+
+        for route in [
+            "/api/projects/p1/environments/b1/backups",
+            "/api/projects/p1/environments/b1/backups/bk-1/approve",
+            "/api/projects/p1/environments/b1/backups/bk-1/delete",
+            "/api/projects/p1/environments/b1/backups/bk-1/restore",
+            "/api/projects/p1/environments/b1/restores/rs-1/approve",
+            "/api/projects/p1/environments/b1/rollbacks",
+            "/api/projects/p1/environments/b1/probes/api-health/delete",
+            "/api/projects/p1/environments/b1/notification-channels/ch-1/delete",
+        ] {
+            let cmd = HubRequest {
+                method: "POST".into(),
+                route: route.into(),
+                body: Some(json!({})),
+                idempotency_key: Some("k-1".into()),
+            };
+            assert!(matches!(validate(&cmd), Ok(ValidatedPost::Command("k-1", _))), "expected command: {route}");
+        }
+
+        assert_eq!(
+            registered_command_id(&Reply {
+                status: 201,
+                body: json!({ "backup_id": "bk-1", "operation_id": "backup-0123456789abcdef0123456789abcdef" }),
+            }),
+            Some("backup-0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            registered_command_id(&Reply {
+                status: 200,
+                body: json!({ "restore_id": "rs-1", "operation_id": "restore-0123456789abcdef0123456789abcdef" }),
+            }),
+            Some("restore-0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            registered_command_id(&Reply {
+                status: 200,
+                body: json!({ "deleted": true, "probe_key": "api-health" }),
+            }),
+            Some("api-health")
+        );
     }
 }

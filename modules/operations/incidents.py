@@ -1,14 +1,17 @@
-"""随正式探测和版本核对结果更新故障，由调用方提交事务。"""
+"""随多探针观测、容器运行状态和版本核对结果评估与更新故障，由调用方提交事务。"""
+
+from __future__ import annotations
 
 from datetime import timedelta
 from math import ceil
+import re
 from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.deployment_tables import deployment_plans, environment_bindings
 from modules.delivery.target_facts import latest_observation
-from modules.operations.drift import latest_drift
+from modules.operations.drift import effective_plan_id, latest_drift
 from modules.operations.incident_store import persist_incident
 from modules.operations.restart_tables import incident_restarts, restart_unconfirmed
 from modules.operations.sampling import probe_entries
@@ -17,53 +20,128 @@ from packages.contracts.p1.delivery_records import EnvironmentBinding
 from packages.contracts.p1.incidents import Incident
 from packages.contracts.p1.probe_records import ProbeEntry
 
-_SOURCE = {"internal_http": "机内", "external_http": "机外"}
+_SOURCE = {
+    "internal_http": "机内 HTTP",
+    "external_http": "机外 HTTP",
+    "internal_tcp": "机内 TCP",
+    "external_tcp": "机外 TCP",
+}
 _REASON = {
     "assertion_failed": "返回内容与预期不符",
     "timeout": "请求超时",
     "unreachable": "无法连接",
     "too_large": "响应过大",
     "invalid_response": "响应格式错误",
+    "tcp_refused": "端口拒绝连接",
 }
+_SERVICE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 
-def _context(connection, binding_id, *, lock=False):
+def _normalize_services(names) -> tuple[str, ...]:
+    seen: list[str] = []
+    for name in names:
+        if (
+            isinstance(name, str)
+            and name != "environment"
+            and _SERVICE_KEY_RE.fullmatch(name)
+            and name not in seen
+        ):
+            seen.append(name)
+            if len(seen) >= 16:
+                break
+    return tuple(seen)
+
+
+def _service_roles(connection, binding_id: str, environment_revision: int) -> tuple[frozenset[str], frozenset[str]]:
+    plan_id = connection.scalar(select(effective_plan_id(binding_id, environment_revision)))
+    if not plan_id:
+        return frozenset(), frozenset()
+    plan_json = connection.scalar(
+        select(deployment_plans.c.value_json).where(deployment_plans.c.plan_id == plan_id)
+    )
+    if not isinstance(plan_json, dict):
+        return frozenset(), frozenset()
+    health = (plan_json.get("step_inputs") or {}).get("health_verify") or {}
+    required = frozenset(str(item) for item in (health.get("required_services") or ()))
+    init_services = frozenset(str(item) for item in (health.get("init_services") or ()))
+    return required, init_services
+
+
+def _unhealthy_services(
+    observation,
+    required_services: frozenset[str],
+    init_services: frozenset[str],
+) -> tuple[str, ...]:
+    services = observation.state.services
+    abnormal: list[str] = []
+    for name, live in services.items():
+        if name in init_services:
+            if live.state not in {"completed", "running"}:
+                abnormal.append(name)
+        elif live.state != "running":
+            abnormal.append(name)
+    for required in required_services:
+        if required not in services and required not in abnormal:
+            abnormal.append(required)
+    return _normalize_services(sorted(abnormal))
+
+
+def _context(connection, binding_id: str, *, lock: bool = False):
     query = select(environment_bindings).where(environment_bindings.c.binding_id == binding_id)
     row = connection.execute(query.with_for_update() if lock else query).mappings().one()
     binding = EnvironmentBinding.model_validate(row["value_json"])
     now = connection.scalar(select(func.clock_timestamp()))
-    entries = ()
-    if row["release_id"] or row["config_revision_id"]:
-        entries = tuple(item for item in probe_entries(connection, binding, now) if item.policy)
-    return binding, now, entries, latest_drift(connection, binding_id) if entries else None
+    deployed = bool(row["release_id"] or row["config_revision_id"])
+    entries = tuple(item for item in probe_entries(connection, binding, now) if item.policy) if deployed else ()
+    drift = latest_drift(connection, binding_id)
+    observation = latest_observation(connection, binding, current_only=True)
+    required_services, init_services = (
+        _service_roles(connection, binding_id, row["environment_revision"])
+        if deployed
+        else (frozenset(), frozenset())
+    )
+    return row, binding, now, entries, drift, observation, required_services, init_services
 
 
 def _streak(connection, entry: ProbeEntry):
     """从最新样本向前查，同一策略和执行器下，漏采或结果变化就重新计数。"""
     latest, settings = entry.latest, entry.policy.settings
-    # 机外任务按分钟调度，末次成功略早于窗口终点时还要等下一次。
-    limit = (ceil(settings.recovery_seconds / settings.interval_seconds) + 1
-             if latest.result.passed else settings.failure_threshold - 1)
+    # 外部探针按分钟调度，末次成功略早于窗口终点时需等下一次采样。
+    limit = (
+        ceil(settings.recovery_seconds / settings.interval_seconds) + 1
+        if latest.result.passed
+        else settings.failure_threshold - 1
+    )
     times = [latest.observed_at]
     if not limit:
         return times
     samples = probe_samples.c
-    rows = connection.execute(select(
-        samples.sequence, samples.observed_at, samples.received_at, samples.result_json["reason"].astext.label("reason"),
-    ).where(
-        samples.policy_id == latest.policy_id, samples.sequence < latest.sequence,
-        samples.generation == latest.generation, samples.executor_instance == latest.executor_instance,
-    ).order_by(samples.sequence.desc()).limit(limit))
+    rows = connection.execute(
+        select(
+            samples.sequence,
+            samples.observed_at,
+            samples.received_at,
+            samples.result_json["reason"].astext.label("reason"),
+        )
+        .where(
+            samples.policy_id == latest.policy_id,
+            samples.sequence < latest.sequence,
+            samples.generation == latest.generation,
+            samples.executor_instance == latest.executor_instance,
+        )
+        .order_by(samples.sequence.desc())
+        .limit(limit)
+    )
     received = latest.received_at
     interval = timedelta(seconds=settings.interval_seconds)
     for row in rows:
         if row.sequence != latest.sequence - len(times) or row.reason != latest.result.reason:
             break
-        if entry.source == "external_http":
+        if entry.source.startswith("external_"):
             minute = times[-1].replace(second=0, microsecond=0)
             if minute - row.observed_at.replace(second=0, microsecond=0) > interval:
                 break
-        # 机内从上次接收时间起算，给节点下一轮轮询和请求留出 15 秒。
+        # 机内探测从上次接收时间起算，给节点下一轮轮询和上报留出 15 秒宽限。
         elif received - row.received_at > interval + timedelta(seconds=15):
             break
         received = row.received_at
@@ -71,23 +149,44 @@ def _streak(connection, entry: ProbeEntry):
     return times
 
 
-def _change(connection, incident, now, status):
-    updated = incident.model_copy(update={
-        "revision": incident.revision + 1, "status": status, "updated_at": now,
-        "resolved_at": now if status == "resolved" else None,
-    })
+def _change(connection, incident: Incident, now, status: str):
+    updated = incident.model_copy(
+        update={
+            "revision": incident.revision + 1,
+            "status": status,
+            "updated_at": now,
+            "resolved_at": now if status == "resolved" else None,
+        }
+    )
     persist_incident(connection, updated, "reopened" if status == "investigating" else status)
 
 
-def _failure(connection, binding, now, policy, *, source, reason, group_key, impact, times, drift_id=None, client=None):
+def _failure(
+    connection,
+    binding: EnvironmentBinding,
+    now,
+    policy,
+    *,
+    source: str,
+    reason: str,
+    group_key: str,
+    impact: str,
+    times,
+    affected_services: tuple[str, ...] = (),
+    drift_id: str | None = None,
+    client=None,
+):
     columns = incidents.c
-    value = connection.scalar(select(columns.value_json).where(
-        columns.binding_id == binding.binding_id, columns.group_key == group_key,
-    ).order_by(columns.opened_at.desc()).limit(1))
+    value = connection.scalar(
+        select(columns.value_json)
+        .where(columns.binding_id == binding.binding_id, columns.group_key == group_key)
+        .order_by(columns.opened_at.desc())
+        .limit(1)
+    )
     previous = Incident.model_validate(value) if value else None
     if previous and previous.status in ("investigating", "observing"):
         return
-    if not drift_id and len(times) < policy.settings.failure_threshold:
+    if policy is not None and not drift_id and len(times) < policy.settings.failure_threshold:
         return
     if previous and times[-1] <= (previous.closed_at or previous.resolved_at):
         return
@@ -95,41 +194,81 @@ def _failure(connection, binding, now, policy, *, source, reason, group_key, imp
         _change(connection, previous, now, "investigating")
         return
     incident = Incident(
-        incident_id="incident-" + uuid4().hex, binding_id=binding.binding_id, project_id=binding.project_id,
-        environment_id=binding.environment_id, source=source, reason=reason, group_key=group_key,
-        impact=impact, severity="warning" if drift_id else "critical", drift_id=drift_id,
-        policy_id=policy.policy_id, command_id=policy.command_id, first_failed_at=times[-1],
-        previous_id=previous.incident_id if previous else None, status="investigating", opened_at=now, updated_at=now,
+        incident_id="incident-" + uuid4().hex,
+        binding_id=binding.binding_id,
+        project_id=binding.project_id,
+        environment_id=binding.environment_id,
+        source=source,  # type: ignore[arg-type]
+        reason=reason,
+        group_key=group_key,
+        impact=impact,
+        severity="warning" if source == "drift" else "critical",
+        drift_id=drift_id,
+        policy_id=policy.policy_id if policy is not None else None,
+        command_id=policy.command_id if policy is not None else None,
+        affected_services=_normalize_services(affected_services),
+        first_failed_at=times[-1],
+        previous_id=previous.incident_id if previous else None,
+        status="investigating",
+        opened_at=now,
+        updated_at=now,
     )
     persist_incident(connection, incident, "opened", client=client)
 
 
-def _recovery(connection, binding, now, entries, drift, since):
+def _recovery(
+    connection,
+    binding: EnvironmentBinding,
+    now,
+    entries: tuple[ProbeEntry, ...],
+    drift,
+    observation,
+    required_services: frozenset[str],
+    init_services: frozenset[str],
+    since,
+):
     blocked, waiting = [], []
     if restart_unconfirmed(connection, binding.binding_id):
-        blocked.append("后端重启结果尚未核实")
-    restarted = connection.scalar(select(func.max(incident_restarts.c.finished_at)).where(
-        incident_restarts.c.binding_id == binding.binding_id))
+        blocked.append("服务重启结果尚未核实")
+    restarted = connection.scalar(
+        select(func.max(incident_restarts.c.finished_at)).where(
+            incident_restarts.c.binding_id == binding.binding_id
+        )
+    )
     if restarted and (not since or restarted > since):
         since = restarted
-    observation = latest_observation(connection, binding, current_only=True)
-    if not observation or not observation.observed_at <= now < observation.observed_at + timedelta(seconds=60):
+
+    observation_fresh = bool(
+        observation and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
+    )
+    if not observation_fresh:
         blocked.append("管理通道缺少近 60 秒的上报")
     elif not observation.reconciled or not observation.state.services:
         blocked.append("尚未核实容器状态")
-    elif stopped := [name for name, service in observation.state.services.items() if service.state != "running"]:
-        blocked.append("容器未运行：" + "、".join(stopped))
+    elif stopped := _unhealthy_services(observation, required_services, init_services):
+        blocked.append("服务未运行：" + "、".join(stopped))
+
     if not drift:
         blocked.append("尚无版本核对结果")
     elif drift.kind != "matched":
-        blocked.append({"unexpected": "线上版本或配置仍有计划外变化", "partial": "部署只完成了一部分",
-                        "planned": "正在部署，等待版本核对"}[drift.kind])
+        blocked.append(
+            {
+                "unexpected": "线上版本或配置仍有计划外变化",
+                "partial": "部署只完成了一部分",
+                "planned": "正在部署，等待版本核对",
+            }[drift.kind]
+        )
     elif not since or since < drift.observed_at:
         since = drift.observed_at
+
     if not entries:
-        blocked.append("尚无可用的正式探测策略")
+        # 无探针环境依赖近期健康观测和版本一致性判定恢复，不再因缺少探针策略而永久卡死。
+        if observation_fresh and since and observation.observed_at < since:
+            waiting.append("等待故障发生后的新一轮运行状态上报")
+        return blocked, waiting
+
     for entry in entries:
-        label = _SOURCE[entry.source] + "探测"
+        label = f"{_SOURCE[entry.source]}探测（{entry.probe_key}）"
         if entry.coverage != "current":
             blocked.append(label + ("结果已过期" if entry.coverage == "stale" else "缺少结果"))
         elif not entry.latest.result.passed:
@@ -148,45 +287,137 @@ def _recovery(connection, binding, now, entries, drift, since):
     return blocked, waiting
 
 
-def recovery_progress(connection, binding_id) -> tuple[str, ...]:
-    context = _context(connection, binding_id)
-    since = connection.scalar(select(func.max(incidents.c.opened_at)).where(
-        incidents.c.binding_id == binding_id, incidents.c.status.in_(("investigating", "observing"))))
-    blocked, waiting = _recovery(connection, *context, since)
+def recovery_progress(connection, binding_id: str) -> tuple[str, ...]:
+    _, binding, now, entries, drift, observation, required_services, init_services = _context(connection, binding_id)
+    since = connection.scalar(
+        select(func.max(incidents.c.opened_at)).where(
+            incidents.c.binding_id == binding_id,
+            incidents.c.status.in_(("investigating", "observing")),
+        )
+    )
+    blocked, waiting = _recovery(
+        connection,
+        binding,
+        now,
+        entries,
+        drift,
+        observation,
+        required_services,
+        init_services,
+        since,
+    )
     return (*blocked, *waiting)
 
 
-def evaluate(connection, binding_id, *, client=None):
-    binding, now, entries, drift = _context(connection, binding_id, lock=True)
-    if not entries:
-        return
+def _probe_failure_impact(entry: ProbeEntry) -> str:
+    result, settings = entry.latest.result, entry.policy.settings
+    reason_text = f"返回 HTTP {result.status_code}" if result.reason == "http_status" else _REASON[result.reason]
+    label = f"{_SOURCE[entry.source]}探测（{entry.probe_key}）"
+    if settings.kind == "tcp":
+        target = settings.external_url if settings.source == "external_tcp" else f"{settings.service}:{settings.port}"
+        return f"{label}连接 {target} {reason_text}"
+    target = f"{settings.service} {settings.path}"
+    return f"{label}访问 {target} {reason_text}"
+
+
+def evaluate(connection, binding_id: str, *, client=None):
+    row, binding, now, entries, drift, observation, required_services, init_services = _context(
+        connection, binding_id, lock=True
+    )
+    deployed = bool(row["release_id"] or row["config_revision_id"])
+
+    # 1. 计划外漂移故障（无探针环境同样开单，policy_id=None, command_id=None）。
     if drift and drift.kind == "unexpected":
-        _failure(connection, binding, now, entries[0].policy, source="drift", reason="unexpected",
-                 group_key="drift:unexpected", impact="线上版本或配置与交付记录不一致",
-                 times=[drift.observed_at], drift_id=drift.drift_id, client=client)
+        drift_services = _normalize_services(diff.service for diff in drift.differences)
+        _failure(
+            connection,
+            binding,
+            now,
+            None,
+            source="drift",
+            reason="unexpected",
+            group_key="drift:unexpected",
+            impact="线上版本或配置与交付记录不一致",
+            times=[drift.observed_at],
+            affected_services=drift_services,
+            drift_id=drift.drift_id,
+            client=client,
+        )
+
+    # 2. 容器崩溃 / 异常退出故障（放行 Init 服务的 completed 状态，无探针环境同样开单）。
+    observation_fresh = bool(
+        observation
+        and observation.reconciled
+        and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
+    )
+    abnormal_services: tuple[str, ...] = ()
+    if deployed and observation_fresh and row["active_operation_id"] is None and (not drift or drift.kind != "planned"):
+        abnormal_services = _unhealthy_services(observation, required_services, init_services)
+        if abnormal_services:
+            _failure(
+                connection,
+                binding,
+                now,
+                None,
+                source="container",
+                reason="service_not_running",
+                group_key="container:service_not_running",
+                impact="服务容器未处于正常运行状态：" + "、".join(abnormal_services),
+                times=[observation.observed_at],
+                affected_services=abnormal_services,
+                client=client,
+            )
+
+    # 3. 各命名探针失败故障。
     for entry in entries:
         if entry.coverage != "current" or entry.latest.result.passed:
             continue
         result, settings = entry.latest.result, entry.policy.settings
-        path = settings.path
-        reason = f"返回 HTTP {result.status_code}" if result.reason == "http_status" else _REASON[result.reason]
-        if settings.expected_ids is not None and result.reason == "assertion_failed":
-            first, second = settings.expected_ids
-            reason = f"返回 HTTP 200，搜索结果与预期不符。应仅按顺序返回 ID 为 {first}、{second} 的两条便签"
-        _failure(connection, binding, now, entry.policy, source=entry.source, reason=result.reason,
-                 group_key=f"{entry.source}:{path}:{result.reason}", impact=f"{_SOURCE[entry.source]}访问 {path} {reason}",
-                 times=_streak(connection, entry), client=client)
+        group_key = f"{entry.source}:{entry.probe_key}:{result.reason}"[:160]
+        _failure(
+            connection,
+            binding,
+            now,
+            entry.policy,
+            source=entry.source,
+            reason=result.reason,
+            group_key=group_key,
+            impact=_probe_failure_impact(entry),
+            times=_streak(connection, entry),
+            affected_services=(settings.service,),
+            client=client,
+        )
 
-    # 先核对整组必需检查，再一起推进该环境的故障，避免两条已达标的故障互相等待。
-    active = [Incident.model_validate(value) for value in connection.scalars(select(incidents.c.value_json).where(
-        incidents.c.binding_id == binding_id, incidents.c.status.in_(("investigating", "observing"))))]
+    # 4. 核对整组必需条件，统一推进该环境的活跃故障状态。
+    active = [
+        Incident.model_validate(value)
+        for value in connection.scalars(
+            select(incidents.c.value_json).where(
+                incidents.c.binding_id == binding_id,
+                incidents.c.status.in_(("investigating", "observing")),
+            )
+        )
+    ]
     if not active:
         return
-    blocked, waiting = _recovery(connection, binding, now, entries, drift, max(item.opened_at for item in active))
+    blocked, waiting = _recovery(
+        connection,
+        binding,
+        now,
+        entries,
+        drift,
+        observation,
+        required_services,
+        init_services,
+        max(item.opened_at for item in active),
+    )
     if blocked:
-        # 观察中同一路径可能先返回 503，随后超时。即使原因改变，也要立即退回排查。
-        if (drift and drift.kind == "unexpected") or any(
-                entry.coverage == "current" and not entry.latest.result.passed for entry in entries):
+        has_active_failure = bool(
+            (drift and drift.kind == "unexpected")
+            or abnormal_services
+            or any(entry.coverage == "current" and not entry.latest.result.passed for entry in entries)
+        )
+        if has_active_failure:
             for item in active:
                 if item.status == "observing":
                     _change(connection, item, now, "investigating")

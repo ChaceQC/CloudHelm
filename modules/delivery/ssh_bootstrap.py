@@ -22,7 +22,7 @@ from modules.delivery.deployment_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import delivery_targets
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_packager import build_remote_agent_bundle
-from modules.delivery.ssh_probe import INSTALL_TOOLS, probe_installation
+from modules.delivery.ssh_probe import INSTALL_TOOLS, probe_installation, resolve_linux_platform
 from modules.delivery.ssh_transport import SshSession, probe_host_key
 from modules.delivery.ssh_tunnel import ReconnectTunnelRequest, RemoteTunnelView, TunnelLogin, inspect_tunnel
 from modules.delivery.target_facts import (
@@ -33,7 +33,7 @@ from modules.delivery.target_facts import (
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.p1.delivery_records import TargetRegistration
 from packages.contracts.p1.remote_bootstrap import (
-    REFERENCE_DATABASE_REFS, RemoteBootstrapRequest, RemoteBootstrapResult, RemoteBootstrapStepStatus,
+    RemoteBootstrapRequest, RemoteBootstrapResult, RemoteBootstrapStepStatus,
     RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
     SshProbeRequest, SshProbeResult,
 )
@@ -169,9 +169,15 @@ control_group = pathlib.PurePosixPath(run_cmd(
 ).stdout.strip())
 if control_group.root != "/" or control_group.name != slice_unit or ".." in control_group.parts:
     raise RuntimeError("remote_slice_control_group_invalid")
-cgroup_path = pathlib.Path("/sys/fs/cgroup") / control_group.relative_to("/")
-if not (cgroup_path / "cgroup.controllers").is_file():
-    raise RuntimeError("remote_slice_cgroup_v2_unavailable")
+rel_group = control_group.relative_to("/")
+cgroup_path = pathlib.Path("/sys/fs/cgroup") / rel_group
+v2_ok = (cgroup_path / "cgroup.controllers").is_file()
+v1_ok = all(
+    (pathlib.Path("/sys/fs/cgroup") / ctrl / rel_group).is_dir()
+    for ctrl in ("cpu", "memory", "pids")
+)
+if not (v2_ok or v1_ok):
+    raise RuntimeError("remote_slice_cgroup_unavailable")
 steps.append({{"step": "systemd_slice", "status": "ok", "detail": slice_unit}})
 
 run_cmd(["systemctl", "enable", "--now", docker_unit])
@@ -222,26 +228,12 @@ write_0600(ca_file, cfg["hub_ca_pem"])
 token_file = etc_dir / "remote-token"
 write_0600(token_file, cfg["remote_token"])
 
-secret_files_map = {{}}
-secrets_root = etc_dir / "app-secrets"
-secrets_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-if not cfg["application_secrets"] and not cfg["site_port"]:
-    refs = cfg["secret_refs"]
-    cfg["application_secrets"] = {{
-        refs["POSTGRES_PASSWORD"]: secrets.token_urlsafe(32),
-        refs["DATABASE_URL"]: f"postgresql+psycopg://reference_app:{{secrets.token_urlsafe(32)}}@postgres:5432/reference_notes",
-    }}
-for idx, (ref_name, val) in enumerate(cfg["application_secrets"].items()):
-    sf = secrets_root / f"secret_{{idx}}.val"
-    write_0600(sf, val)
-    secret_files_map[ref_name] = str(sf)
-
 registration_template = {{
     "target_id": cfg["target_id"],
     "installation_id": cfg["installation_id"],
     "executor_instance": "remote-bootstrap-placeholder",
     "generation": 1,
-    "platform": "linux/amd64",
+    "platform": cfg["platform"],
     "docker_identity_kind": docker_identity_kind,
     "supported_steps": cfg["supported_steps"],
     "capacity": cfg["resources"],
@@ -252,7 +244,6 @@ remote_cfg = {{
     "ca_file": str(ca_file),
     "state_directory": str(state_dir),
     "docker_socket": str(docker_sock),
-    "secret_files": secret_files_map,
     "resources": {{
         "mount_root": str(mount_root),
         "cgroup_path": str(cgroup_path),
@@ -279,19 +270,24 @@ if cfg.get("tunnel_authorized_key"):
     marker = f"cloudhelm-tunnel-{{slug}}"
     existing_lines = [] if first_key else auth_keys.read_text(encoding="utf-8").splitlines()
     filtered = [ln for ln in existing_lines if marker not in ln]
-    rport = int(cfg["reverse_tunnel_remote_port"])
-    check = opt_dir / "check-tunnel.py"
-    check.write_text(cfg["tunnel_probe"], encoding="utf-8")
-    os.chmod(check, 0o644)
-    app_port = cfg["site_port"] or 58080
-    entry = (f'restrict,port-forwarding,permitlisten="127.0.0.1:{{rport}}",permitopen="127.0.0.1:{{app_port}}",'
-             f'command="{{sys.executable}} -I -B {{check}}" {{cfg["tunnel_authorized_key"]}}')
+    if cfg.get("tunnel_probe"):
+        rport = int(cfg["reverse_tunnel_remote_port"])
+        check = opt_dir / "check-tunnel.py"
+        check.write_text(cfg["tunnel_probe"], encoding="utf-8")
+        os.chmod(check, 0o644)
+        entry = (f'restrict,port-forwarding,permitlisten="127.0.0.1:{{rport}}",permitopen="127.0.0.1:*",'
+                 f'command="{{sys.executable}} -I -B {{check}}" {{cfg["tunnel_authorized_key"]}}')
+        detail = f"port:{{rport}}"
+    else:
+        entry = (f'restrict,port-forwarding,permitopen="127.0.0.1:*",'
+                 f'command="/bin/false" {{cfg["tunnel_authorized_key"]}}')
+        detail = "app-forward-only"
     filtered.append(entry)
     auth_keys.write_text("\\n".join(filtered) + "\\n", encoding="utf-8")
     os.chmod(auth_keys, 0o600)
     if first_key:
         os.chown(auth_keys, ssh_user.pw_uid, ssh_user.pw_gid)
-    steps.append({{"step": "reverse_tunnel_auth", "status": "ok", "detail": f"port:{{rport}}"}})
+    steps.append({{"step": "reverse_tunnel_auth", "status": "ok", "detail": detail}})
 
 # 6. Initialize ledger inside admitted slice
 if not (state_dir / "ledger.sqlite3").exists():
@@ -463,8 +459,6 @@ class RemoteBootstrapApplication:
         installation_id = "inst-" + uuid4().hex[:24]
         raw_token = "chra1_" + secrets.token_urlsafe(32)[:43]
         token_secret = SecretStr(raw_token)
-        secret_refs = {} if request.site_port else {slot: ref for slot, ref in REFERENCE_DATABASE_REFS.items()
-                       if not request.application_secrets or ref in request.application_secrets}
 
         remote_bundle_tmp = f"/tmp/cloudhelm-remote-bundle-{uuid4().hex[:10]}.tar.gz"
         with SshSession(
@@ -475,12 +469,15 @@ class RemoteBootstrapApplication:
             probe = probe_installation(session, request, ca_pem)
             if not all(item.passed for item in probe.checks):
                 raise TaskBoundaryError("ssh_install_checks_failed", status_code=409)
+            detected_platform = resolve_linux_platform("Linux", probe.arch)
+            if detected_platform is None:
+                raise TaskBoundaryError("ssh_install_checks_failed", status_code=409)
             tunnel_pub = tunnel_probe = None
             if request.connection_mode == "ssh_reverse_tunnel":
                 hub_url = f"https://127.0.0.1:{request.reverse_tunnel_remote_port}"
                 login = TunnelLogin(host=request.host.strip(), port=request.port, username=request.username,
                     remote_port=request.reverse_tunnel_remote_port, local_port=request.reverse_tunnel_local_port,
-                    ca_pem=ca_pem)
+                    ca_pem=ca_pem, reverse_tunnel_enabled=True)
                 tunnel_pub = login.prepare(project_id, request.target_id, installation_id, slug, host_info.known_hosts_line)
                 source = Path(__file__).with_name("ssh_https.py").read_text(encoding="utf-8")
                 tunnel_probe = (source + f"\nimport sys\nif channel_available({hub_url!r}, sys.stdin.read()):\n"
@@ -488,12 +485,16 @@ class RemoteBootstrapApplication:
             else:
                 assert request.hub_remote_url is not None
                 hub_url = request.hub_remote_url.rstrip("/")
+                login = TunnelLogin(host=request.host.strip(), port=request.port, username=request.username,
+                    remote_port=0, local_port=0, ca_pem=ca_pem, reverse_tunnel_enabled=False)
+                tunnel_pub = login.prepare(project_id, request.target_id, installation_id, slug, host_info.known_hosts_line)
             bundle = build_remote_agent_bundle()
             session.upload_file(bundle.archive_path, remote_bundle_tmp, timeout=120)
             payload = {
                 "slug": slug,
                 "target_id": request.target_id,
                 "installation_id": installation_id,
+                "platform": detected_platform,
                 "hub_url": hub_url,
                 "hub_ca_pem": ca_pem,
                 "remote_token": raw_token,
@@ -503,9 +504,6 @@ class RemoteBootstrapApplication:
                 "existing_mount_root": request.existing_mount_root,
                 "resources": request.resources.model_dump(mode="json"),
                 "supported_steps": list(SUPPORTED_STEPS),
-                "application_secrets": {k: v.get_secret_value() for k, v in request.application_secrets.items()},
-                "site_port": request.site_port,
-                "secret_refs": secret_refs,
                 "ssh_username": request.username,
                 "tunnel_authorized_key": tunnel_pub,
                 "tunnel_probe": tunnel_probe,
@@ -527,7 +525,7 @@ class RemoteBootstrapApplication:
             installation_id=installation_id,
             executor_instance=observed["executor_instance"],
             generation=1,
-            platform="linux/amd64",
+            platform=detected_platform,
             docker_identity_kind=observed["docker_identity_kind"],
             supported_steps=SUPPORTED_STEPS,
             capacity=request.resources,
@@ -547,7 +545,7 @@ class RemoteBootstrapApplication:
             )
 
         steps = tuple(RemoteBootstrapStepStatus.model_validate(item) for item in observed.get("steps", ()))
-        if tunnel_pub:
+        if tunnel_probe:
             channel = inspect_tunnel(project_id, request.target_id, installation_id, uuid4())
             steps += (RemoteBootstrapStepStatus(
                 step="reverse_tunnel_check", status="ok" if channel.status == "connected" else "failed",
@@ -563,7 +561,6 @@ class RemoteBootstrapApplication:
             service_unit=observed["service_unit"],
             docker_unit=observed["docker_unit"],
             slice_unit=observed["slice_unit"],
-            secret_refs=secret_refs,
             steps=steps,
             registration=registration,
         )

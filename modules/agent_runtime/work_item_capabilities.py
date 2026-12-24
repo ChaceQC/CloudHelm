@@ -17,16 +17,15 @@ from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.operations.repair_source import matches_task_source
-from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import SourceImportError
-from modules.projects.source_receipts import read_source_registration
+from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.workspaces.preview_environments import PreviewInstallation
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import Action
 from packages.contracts.p0.preview_contracts import check_client_route
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.project_descriptor import ProjectDescriptor, REFERENCE_NOTES_DESCRIPTOR
+from packages.contracts.p1.project_descriptor import ProjectDescriptor
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
 )
@@ -57,9 +56,7 @@ def _current_permission(uow: UnitOfWork, actor: Actor, resource: AuthoritativeRe
 
 def _registered_source_reason(connection, task, source_ref: EngineeringRef) -> str:
     project_id = task["project_id"]
-    row = connection.execute(select(project_source_imports).where(
-        project_source_imports.c.project_id == project_id,
-    )).mappings().one_or_none()
+    row = latest_registered_import_row(connection, project_id)
     try:
         registration = read_source_registration(connection, row) if row is not None else None
     except SourceImportError:
@@ -208,7 +205,7 @@ def project_work_items_capabilities_in_uow(
     source_reason = _registered_source_reason(uow.connection, task, declaration.source_ref)
     resource = task_resource(task)
     policy = _product_policy(uow.connection, project_id, declaration.resource_scope_ref, ResourcePolicyMetadata)
-    if policy is not None and policy.writable_paths == ():
+    if policy is not None and policy.task_mode == "read_only":
         managed_source = WorkItemCapability(available=False, reason="deployment_analysis_read_only")
     elif (policy is None or "workspace.write" not in policy.allowed_capabilities
             or not _current_permission(uow, actor, resource, "workspace.write")):
@@ -232,21 +229,31 @@ def project_work_items_capabilities_in_uow(
         gate_phase="completion" if human_policy is None or human_required else "none", policy_ref=human_ref,
     )
     projections = []
-    default_descriptor = REFERENCE_NOTES_DESCRIPTOR if policy and policy.writable_paths is None else None
     for item, requirements in item_requirements:
         # 工作区描述可说明自测工具。编辑权限始终取自任务登记时选定的文件。
-        descriptor = (descriptors or {}).get(item["work_item_id"]) or default_descriptor
-        mutable_paths = assigned_paths(policy.project_paths, requirements.assignment) if managed_source.available else ()
+        descriptor = (descriptors or {}).get(item["work_item_id"])
+        artifact_review_only = bool(descriptor and descriptor.preview.mode == "none")
+        mutable_paths = assigned_paths(policy.writable_globs, requirements.assignment) if managed_source.available else ()
         preview_phase = ("start" if requirements.formal_preview_required else
-                         "completion" if human_required and not skip_allowed else "none")
+                         "completion" if human_required and not skip_allowed and not artifact_review_only else "none")
         item_preview = preview.model_copy(update={"gate_phase": preview_phase,
                                                  "policy_ref": human_ref if preview_phase == "completion" else None})
+        item_human_test = (
+            WorkItemCapability(
+                available=human_policy is not None,
+                reason=("human_test_policy_unavailable" if human_policy is None else
+                        "human_test_required" if human_required else "human_test_optional"),
+                gate_phase="completion" if human_policy is None or human_required else "none",
+                policy_ref=human_ref,
+            )
+            if artifact_review_only else human_test
+        )
         projections.append(WorkItemCapabilities(task_id=task["task_id"], work_item_id=item["work_item_id"],
             work_item_revision=item["revision"], authorization_revision=authorization_revision,
             prerequisites=requirements.prerequisites, managed_source=managed_source,
             build=build, build_candidate_mutable_paths=mutable_paths,
             project_descriptor_kind=descriptor.project_kind if descriptor else None,
-            declared_test_suites=tuple(s.suite_id for s in descriptor.test_suites) if descriptor else (),
-            declared_lint_targets=tuple(t.target_id for t in descriptor.lint_targets) if descriptor else (),
-            formal_preview=item_preview, human_test=human_test, human_test_skip_allowed=skip_allowed))
+            declared_test_suites=tuple(cmd.id for cmd in descriptor.test_commands()) if descriptor else (),
+            declared_lint_targets=tuple(cmd.id for cmd in descriptor.lint_commands()) if descriptor else (),
+            formal_preview=item_preview, human_test=item_human_test, human_test_skip_allowed=skip_allowed))
     return tuple(projections)

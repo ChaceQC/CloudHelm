@@ -12,7 +12,6 @@ from typing import Literal
 
 from pydantic import model_validator
 
-from modules.platform_paths import state_path
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
 
@@ -22,7 +21,6 @@ from .development_storage_pin import pin_reference
 REGISTRY_ENV = "CLOUDHELM_ENGINEERING_REGISTRY_FILE"
 SCOPE = "cloudhelm-wsl-controlled-development-r1"
 REPOSITORY = Path(__file__).resolve().parents[2]
-NPM_DOWNLOAD_ROOT = state_path("engineering-seeds", "npm")
 
 
 class EngineeringRegistryError(ValueError):
@@ -30,12 +28,9 @@ class EngineeringRegistryError(ValueError):
 
 
 class EngineeringRegistration(Contract):
-    schema_revision: Literal["p1-engineering-registration-r1", "p1-engineering-registration-r2"] = "p1-engineering-registration-r1"
+    schema_revision: Literal["p1-engineering-registration-r2"] = "p1-engineering-registration-r2"
     scope: Literal[SCOPE] = SCOPE
     storage: DevelopmentStorageRef
-    repository_seed_ref: Literal["cloudhelm-reference-r1"] = "cloudhelm-reference-r1"
-    npm_seed_ref: Literal["reference-notes-npm-r1"] = "reference-notes-npm-r1"
-    python_seed_ref: Literal["reference-notes-python-r1"] = "reference-notes-python-r1"
     resource_runner_id: Identifier | None = None
     storage_runner_id: Identifier | None = None
     storage_owner_reservation_id: Identifier | None = None
@@ -45,7 +40,7 @@ class EngineeringRegistration(Contract):
         if self.storage.purpose != "workspace":
             raise ValueError("engineering_workspace_storage_reference_required")
         configured = (self.resource_runner_id, self.storage_runner_id, self.storage_owner_reservation_id)
-        if any(configured) and (not all(configured) or self.schema_revision != "p1-engineering-registration-r2"):
+        if any(configured) and not all(configured):
             raise ValueError("engineering_resource_registration_requires_complete_r2_binding")
         return self
 

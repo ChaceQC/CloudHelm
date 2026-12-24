@@ -51,21 +51,27 @@ class Ledger:
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         if initialize:
-            self.db.executescript("""
-                CREATE TABLE lineage (installation TEXT PRIMARY KEY);
-                CREATE TABLE operations (id TEXT PRIMARY KEY, binding TEXT NOT NULL, digest TEXT NOT NULL,
-                    payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active');
-                CREATE UNIQUE INDEX binding_owner ON operations(binding) WHERE status != 'succeeded';
-                CREATE TABLE grants (id TEXT PRIMARY KEY, operation TEXT NOT NULL, step TEXT NOT NULL,
-                    acceptance TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE steps (operation TEXT NOT NULL, step TEXT NOT NULL, digest TEXT NOT NULL,
-                    grant_id TEXT NOT NULL, status TEXT NOT NULL, result TEXT,
-                    PRIMARY KEY(operation, step));
-                CREATE TABLE environments (binding TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """)
-            self.db.execute("INSERT INTO lineage VALUES (?)", (installation_id,))
             with self.transaction():
-                closeout_ledger.upgrade(self.db)
+                self.db.execute("CREATE TABLE lineage (installation TEXT PRIMARY KEY)")
+                self.db.execute(
+                    "CREATE TABLE operations (id TEXT PRIMARY KEY, binding TEXT NOT NULL, digest TEXT NOT NULL, "
+                    "payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active')"
+                )
+                self.db.execute(
+                    "CREATE TABLE grants (id TEXT PRIMARY KEY, operation TEXT NOT NULL, step TEXT NOT NULL, "
+                    "acceptance TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0)"
+                )
+                self.db.execute(
+                    "CREATE TABLE steps (operation TEXT NOT NULL, step TEXT NOT NULL, digest TEXT NOT NULL, "
+                    "grant_id TEXT NOT NULL, status TEXT NOT NULL, result TEXT, PRIMARY KEY(operation, step))"
+                )
+                self.db.execute("CREATE TABLE environments (binding TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                for statement in closeout_ledger.OPERATIONAL_TABLES:
+                    self.db.execute(statement)
+                for statement in closeout_ledger.SCHEMA:
+                    self.db.execute(statement)
+                self.db.execute("PRAGMA user_version=1")
+                self.db.execute("INSERT INTO lineage VALUES (?)", (installation_id,))
         try:
             self.schema_version = closeout_ledger.validate(self.db)
             lineage = self.db.execute("SELECT installation FROM lineage").fetchall()
@@ -79,9 +85,7 @@ class Ledger:
             self.db.execute("UPDATE grants SET closed=1 WHERE id NOT IN (SELECT grant_id FROM steps)")
 
     def require_open(self, operation):
-        self.schema_version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if self.schema_version and self.db.execute(
-                "SELECT 1 FROM closeouts WHERE operation=?", (operation,)).fetchone():
+        if self.db.execute("SELECT 1 FROM closeouts WHERE operation=?", (operation,)).fetchone():
             raise RemoteError("remote_operation_sealed")
 
     @contextmanager

@@ -93,10 +93,8 @@ def seed_images(endpoint, *, buildkit_only=False):
     """仅复制已锁定的公开构建依赖，专用 Docker 内再次核对身份。"""
     from packages.contracts.p1.development_environment import POSTGRES_REFERENCE
     tool = runner("toolchain")
-    refs = (runner("offline_images").SOURCE_REFERENCE, POSTGRES_REFERENCE,
-            tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST)
-    source = ("docker.io/library/python:3.12.13-slim-bookworm", "docker.io/library/postgres:16.13",
-              "docker.io/moby/buildkit@" + tool.TOOLCHAIN_DIGEST)
+    refs = (POSTGRES_REFERENCE, tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST)
+    source = ("docker.io/library/postgres:16.13", "docker.io/moby/buildkit@" + tool.TOOLCHAIN_DIGEST)
     if buildkit_only:
         refs, source = refs[-1:], source[-1:]
     dest = ["ctr", "-a", str(endpoint.parent / "containerd.sock"), "-n", "cloudhelm-development"]
@@ -132,7 +130,9 @@ def check(connection, directory, account, integrate):
     try:
         if not os.environ.get("P4_NODE_TOOLS"):
             for name in ("engineering-seeds", "python-dependency-seeds"):
-                shutil.copytree(Path.home() / ".local/state/cloudhelm" / name, directory / name)
+                seed_dir = Path.home() / ".local/state/cloudhelm" / name
+                if seed_dir.is_dir():
+                    shutil.copytree(seed_dir, directory / name)
         with _postgres(directory / "hub"):
             db = ReleaseDatabase(directory, "hub")
             db.initialize()

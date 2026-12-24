@@ -12,8 +12,11 @@ from pathlib import Path
 from .ledger import RemoteError
 
 
-GHCR_REJECTIONS = {"remote_ghcr_access_denied", "remote_archive_content_mismatch",
-                   "remote_loaded_image_identity_mismatch"}
+REGISTRY_REJECTIONS = {
+    "remote_registry_access_denied",
+    "remote_archive_content_mismatch",
+    "remote_loaded_image_identity_mismatch",
+}
 
 
 def parent_death_signal(parent_pid):
@@ -89,7 +92,7 @@ def run(end, request):
             if message.get("ok") is False and isinstance(code, str):
                 if code in CHANNEL_ERROR_ACTIONS:
                     raise RemoteChannelError(code)
-                if code in GHCR_REJECTIONS:
+                if code in REGISTRY_REJECTIONS:
                     raise RemoteError(code)
         raise ValueError("invalid result")
     except (KeyError, UnicodeError, ValueError):

@@ -37,7 +37,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   disposed: { label: "已销毁", tone: "neutral" },
   closed_unstarted: { label: "未启动已关闭", tone: "neutral" },
   ended_reconciled: { label: "已核对结束", tone: "success" },
-  safely_stopped: { label: "已安全停止", tone: "neutral" },
+  safely_stopped: { label: "已停止", tone: "neutral" },
 
   // Input validity
   valid: { label: "有效", tone: "success" },
@@ -109,6 +109,42 @@ export const STATUS_META: Record<string, StatusInfo> = {
   effective_late: { label: "已确认（超时后完成）", tone: "warn" },
   pending_time_unknown: { label: "待确认", tone: "warn" },
   timed_out: { label: "待确认（已超时）", tone: "danger" },
+  deleted: { label: "已删除", tone: "neutral" },
+  investigating: { label: "排查中", tone: "warn" },
+  observing: { label: "观察中", tone: "info" },
+  configured: { label: "已配置", tone: "success" },
+};
+
+export const PROBE_SOURCE_LABELS: Record<string, string> = {
+  internal_http: "机内 HTTP · Remote Agent",
+  external_http: "机外 HTTP · Hub Worker",
+  internal_tcp: "机内 TCP · Remote Agent",
+  external_tcp: "机外 TCP · Hub Worker",
+};
+
+export const INCIDENT_SOURCE_LABELS: Record<string, string> = {
+  internal_http: "机内 HTTP 探测",
+  external_http: "机外 HTTP 探测",
+  internal_tcp: "机内 TCP 探测",
+  external_tcp: "机外 TCP 探测",
+  drift: "版本核对",
+  container: "容器运行状态",
+};
+
+export const NOTIFICATION_CHANNEL_TYPE_LABELS: Record<string, string> = {
+  webhook: "通用 Webhook",
+  slack: "Slack",
+  feishu: "飞书机器人",
+  dingtalk: "钉钉机器人",
+  wecom: "企业微信机器人",
+  email_smtp: "邮件 (SMTP)",
+};
+
+export const NOTIFICATION_SIGNING_MODE_LABELS: Record<string, string> = {
+  none: "无签名",
+  hmac_sha256: "HMAC-SHA256",
+  feishu_v2: "飞书 v2 签名",
+  dingtalk_v2: "钉钉 v2 签名",
 };
 
 export const TASK_STAGE_LABELS: Record<string, string> = {
@@ -180,8 +216,8 @@ export const STEP_KIND_LABELS: Record<string, string> = {
 export const STOP_MODE_LABELS: Record<string, string> = {
   cancel_transfer_then_reconcile: "停止制品准备并核对原操作状态",
   stop_read_only: "只读检查停止",
-  database_transaction_boundary: "等待数据库事务安全结束",
-  reconcile_service_transition: "安全结束服务切换并核对实例",
+  database_transaction_boundary: "等待数据库事务结束",
+  reconcile_service_transition: "结束服务切换并核对实例",
 };
 
 export const FAILURE_POLICY_LABELS: Record<string, string> = {
@@ -226,6 +262,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   actions_target_changed: { title: "GitHub Actions 目标已更改", hint: "请刷新概览。查询原操作时需恢复原仓库、工作流和提交配置。" },
   actions_dispatch_active: { title: "该工作流还有未结束或待核对的触发", hint: "请在 GitHub Actions 中选择原操作，刷新并核对运行结果。" },
   actions_operation_not_found: { title: "当前项目没有这条 GitHub Actions 操作", hint: "请核对项目和操作编号。" },
+  actions_api_base_url_invalid: { title: "GitHub Actions API 地址无效", hint: "请填写有效的 https:// 地址（本机调试允许 http://127.0.0.1 或 http://localhost），不含凭据、查询参数和片段。" },
+  actions_ref_invalid: { title: "GitHub Actions 目标分支或标签名称无效", hint: "不能包含空白、换行、反斜杠或 ..。" },
+  actions_input_invalid: { title: "GitHub Actions 输入参数无效", hint: "键名不超过 64 字符、值不超过 512 字符，且不能包含空字节。" },
+  ref_unavailable: { title: "无法读取目标分支或标签", hint: "请核对引用名称和 Hub 的仓库读取权限。" },
+  ref_mismatch: { title: "目标分支或标签未指向批准的提交", hint: "请确认该引用对应的提交 SHA 与项目批准的提交一致。" },
   workspace_not_materialized: { title: "工作区还没有准备好代码", hint: "请查看工作区准备进度，准备完成后再读取文件。" },
   workspace_operation_pending: { title: "工作区操作还在执行", hint: "请等待原操作返回结果。" },
   workspace_already_materialized: { title: "代码已经准备好，可以读取文件。" },
@@ -235,38 +276,117 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   verification_failed: { title: "正式验收未通过", hint: "请打开报告查看未通过的检查项。" },
   verification_unusable: { title: "当前验收报告不可用", hint: "请核对报告对应的候选版本、输入与运行环境。" },
   tool_result_recorded: { title: "工具执行结果已记录" },
+  web_domain_invalid: { title: "允许域名格式无效", hint: "请填写标准公开域名，例如 docs.python.org，不能填 IP、localhost 或完整网址。" },
+  web_access_disabled: { title: "该项目未开启 Agent 联网权限" },
+  web_search_provider_unavailable: { title: "本机搜索服务不可用", hint: "请确认 Hub 已启用并启动本机 SearXNG 服务。" },
+  web_tool_quota_exceeded: { title: "本轮联网调用次数已达上限" },
   direct_https_hub_url_unreachable: { title: "远端无法直连 Hub", hint: "请填写从目标机可访问且与证书匹配的 HTTPS 地址。" },
   ssh_install_checks_failed: { title: "安装环境检查未通过", hint: "请逐项修复后重新检查。" },
   ssh_authentication_or_probe_failed: { title: "登录或环境检查失败", hint: "请核对 SSH 登录信息和目标机 Bash 环境。" },
   hub_ca_certificate_required: { title: "缺少当前实例的 CA 证书", hint: "请提供该证书或配置 CLOUDHELM_REMOTE_CA_FILE。" },
-  secret_reference_invalid: { title: "密钥引用格式有误", hint: "请从节点已上报的版本化引用中选择，切勿输入密码或连接串。" },
+  secret_reference_invalid: { title: "密钥引用格式有误", hint: "请从 Hub 已登记的版本化密钥引用中选择，不要直接输入密码或连接串。" },
   validation_operation_pending: { title: "原验证仍在执行或等待核对", hint: "请刷新并查看原操作，确认结果前不能再次提交。" },
-  final_build_unconfirmed: { title: "尚未取得最终构建回执", hint: "请打开原构建操作核对状态。" },
+  final_build_unconfirmed: { title: "尚未取得最终构建结果", hint: "请打开原构建操作核对状态。" },
   final_build_failed: { title: "最终构建失败", hint: "请打开构建操作查看原因，修复后再验收。" },
-  build_project_delivery_required: { title: "项目缺少交付声明", hint: "请在 cloudhelm.project.json 的 delivery 中填写入口、数据模式和检查编号。" },
-  build_site_acceptance_mismatch: { title: "站点检查与登记的验收包不符", hint: "请检查服务键和首页、入口脚本、帮助页三个检查编号。" },
-  build_site_recipe_unsupported: { title: "站点构建文件不受支持", hint: "请使用观星手册的离线 Dockerfile，并移除自定义构建参数。" },
-  build_site_server_unsupported: { title: "请使用观星手册随附的 nginx.conf" },
-  build_site_port_unsupported: { title: "站点需声明一个端口映射，容器端口为 8080" },
-  build_site_offline_dependencies_unsupported: { title: "站点暂不支持外部 npm 依赖" },
+  build_project_delivery_required: { title: "项目描述缺少服务或入口声明", hint: "请在 cloudhelm.project.json 中补充 services、entry_service 及必要的预览或验收配置。" },
+  project_acceptance_commands_required: { title: "命令验收模式至少需要配置一条命令", hint: "请在 cloudhelm.project.json 的 acceptance.commands 中添加验收命令。" },
+  project_acceptance_http_checks_required: { title: "HTTP 验收模式至少需要配置一项检查", hint: "请在 cloudhelm.project.json 的 acceptance.http_checks 中添加接口检查。" },
+  project_acceptance_json_path_required: { title: "配置 json_equals 时必须同时提供 json_path", hint: "请在对应的 HTTP 检查项补充 json_path 字段。" },
+  project_acceptance_check_id_duplicate: { title: "验收检查项 ID 重复", hint: "请确保 acceptance.commands 与 acceptance.http_checks 中所有检查 ID 唯一。" },
+  project_acceptance_command_id_duplicate: { title: "验收命令 ID 重复", hint: "请为每条验收命令设置唯一的 id。" },
+  project_acceptance_path_invalid: { title: "HTTP 验收路径必须以 / 开头" },
+  project_acceptance_status_invalid: { title: "HTTP 验收预期状态码必须在 100 至 599 之间" },
+  project_preview_entry_duplicate: { title: "预览入口名称重复", hint: "请为 preview.entries 中的每个入口设置唯一的 name。" },
+  project_preview_docs_path_api_only: { title: "仅 api_http 入口可配置 docs_path" },
+  preview_origin_invalid: { title: "预览入口地址格式无效", hint: "请使用合法的 HTTPS 地址，或本机回环 HTTP 地址（不含路径、参数与凭据）。" },
+  preview_https_origin_required: { title: "非本机预览入口必须使用 HTTPS" },
+  preview_dns_name_required: { title: "HTTPS 预览入口必须使用有效域名，不能直接填 IP" },
+  rework_resolution_evidence_required: { title: "关闭返工须提供新的验证报告 ID 或构建操作 ID" },
+  merge_review_evidence_required: { title: "提交审查须绑定验证报告 ID 或构建操作 ID" },
+  work_item_acceptance_evidence_required: { title: "接受工作项须绑定验证报告 ID 或构建操作 ID" },
+  work_item_acceptance_build_not_selected: { title: "尚未绑定本次合入的构建操作", hint: "请核对当前任务合并队列中已合入的构建记录。" },
+  delivery_secret_key_unconfigured: { title: "Hub 未配置部署密钥加密主密钥", hint: "请在 Hub 服务环境设置 CLOUDHELM_DELIVERY_SECRET_KEY_FILE。" },
+  delivery_secret_key_invalid: { title: "Hub 部署密钥主密钥文件权限或格式无效" },
+  delivery_secret_decryption_failed: { title: "部署密钥解密或校验失败" },
+  deployment_secret_kind_mismatch: { title: "所选密钥类型与槽位要求不匹配（环境变量 / 机密文件）" },
+  deployment_config_file_unavailable: { title: "所选环境配置文件不存在或摘要不一致" },
+  environment_secret_too_large: { title: "密钥大小超过 256 KiB 上限或为空" },
+  environment_secret_name_invalid: { title: "密钥名称格式不符合要求" },
+  environment_secret_value_invalid: {
+    title: "环境变量密钥不能为空且不能包含空字节",
+    hint: "支持多行文本（如 PEM 证书或私钥），但不能为空值且不能含空字节。",
+  },
+  remote_registry_access_denied: {
+    title: "目标节点拉取容器镜像被拒绝",
+    hint: "请核对镜像仓库地址、镜像路径和所选 Registry 凭据的拉取权限。",
+  },
+  remote_database_secret_rotation_failed: {
+    title: "数据库凭据轮换失败",
+    hint: "请核对数据库运行状态和新的凭据版本，确认原操作结果后再试。",
+  },
+  remote_migration_command_failed: {
+    title: "数据库迁移命令执行失败",
+    hint: "请查看迁移命令输出与目标数据库状态，修复后再重新发起部署。",
+  },
+  deployment_target_capacity_exceeded: {
+    title: "目标节点剩余资源不足，无法容纳当前环境配额",
+    hint: "同一目标机上所有环境的配额之和不能超过节点总容量，请调小配额或释放闲置环境。",
+  },
+  deployment_registry_source_invalid: {
+    title: "Registry 镜像源配置无效",
+    hint: "请检查服务名、Registry 地址、仓库路径、Manifest/Config 摘要、目标架构与凭据绑定。",
+  },
+  registry_credential_not_found: {
+    title: "找不到所选的 Registry 凭据",
+    hint: "请刷新项目 Registry 凭据列表后重新选择。",
+  },
+  registry_credential_secret_invalid: {
+    title: "Registry 凭据密钥无效",
+    hint: "密钥不能为空，且不能包含换行符或空字节。",
+  },
+  registry_credential_secret_too_large: {
+    title: "Registry 凭据密钥超过 16 KiB 上限",
+  },
+  registry_credential_username_required: {
+    title: "Basic 认证方式必须填写用户名",
+  },
+  registry_credential_username_unsupported: {
+    title: "Bearer 令牌方式不需要填写用户名",
+  },
+  deployed_app_no_http_endpoint: {
+    title: "当前部署没有暴露 HTTP 入口",
+  },
+  deployed_app_endpoint_not_found: {
+    title: "找不到所选的应用入口服务或端口",
+    hint: "请刷新部署计划后重新选择入口。",
+  },
+  deployed_app_upstream_unreachable: {
+    title: "无法连接到远端应用端口",
+    hint: "请检查目标服务是否正常运行并监听对应端口。",
+  },
+  deployed_app_request_too_large: {
+    title: "应用请求体超过 32 MiB 上限",
+  },
+  deployed_app_response_too_large: {
+    title: "应用响应内容超过大小上限，已拦截",
+  },
+  environment_secret_base64_invalid: { title: "机密文件编码无效" },
+  environment_config_file_too_large: { title: "配置文件超过 64 KiB 上限" },
+  environment_config_file_content_unsafe: { title: "配置文件不能包含私钥或空字节，机密文件请改用密钥上传" },
+  remote_bundle_permit_invalid: { title: "拉取部署密钥的步级许可无效或已过期" },
   deployment_result_not_found: { title: "此项目或所选环境下找不到该记录，请核对编号" },
   probe_service_not_deployed: { title: "探测方式与当前部署不符，请刷新环境后重选" },
-  repair_static_site_unsupported: { title: "站点暂不支持自动修复，请从当前部署的提交创建开发任务" },
-  repair_renamed_notes_unsupported: { title: "改名便签暂不支持自动修复，请从当前部署的提交创建开发任务" },
-  build_node_acceptance_mismatch: { title: "Node 验收包与服务声明不一致", hint: "请选择对应版本，核对 web.home 和 api.status 的服务名。" },
-  build_node_recipe_unsupported: { title: "Node 离线构建文件不匹配", hint: "请使用示例中的 Dockerfile 和 health.mjs。" },
-  build_node_offline_dependencies_unsupported: { title: "此 Node 配方只支持不依赖外部 npm 包的应用" },
-  release_service_order_unsupported: { title: "依赖顺序不受支持", hint: "入口要等待 API 就绪，带库的 API 还要等 PostgreSQL 就绪。" },
+  release_service_order_unsupported: { title: "依赖顺序不受支持", hint: "请核对服务间的 depends_on 关系，确保启动顺序合理且无循环。" },
   validation_interrupted: { title: "验证中断，尚未找到完整结果", hint: "请按原操作核对执行器与资源，避免重复启动。" },
   verification_round_interrupted: { title: "验收中断，已确认没有在用的验收资源", hint: "请重新发起构建并验收。" },
-  verification_resource_stop_unconfirmed: { title: "验收资源回收尚未确认", hint: "请核对原资源服务的停止回执。" },
+  verification_resource_stop_unconfirmed: { title: "验收资源回收尚未确认", hint: "请核对原资源服务的停止结果。" },
   hub_url_invalid: {
     title: "Hub 地址格式无效",
     hint: "请输入完整地址，例如 https://hub.example.com 或 http://127.0.0.1:19080（不含路径和参数）。",
   },
   hub_https_or_explicit_loopback_required: {
     title: "仅允许 HTTPS 或已勾选的本机 HTTP 地址",
-    hint: "若连接本机 WSL 回环服务（127.0.0.1 / [::1]），请先勾选「允许本机 HTTP 开发接口」。",
+    hint: "如果连接本机 HTTP 服务（127.0.0.1 / [::1]），请先勾选「允许本机 HTTP 连接」。",
   },
   hub_unreachable: {
     title: "无法连接到 Hub 服务",
@@ -289,7 +409,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   api_schema_not_supported: {
     title: "Hub API 协议版本不兼容",
-    hint: "当前桌面端要求配对 p1-hub-api-r28，请检查 Hub 与客户端版本是否一致。",
+    hint: "当前桌面端与 Hub 服务端版本不兼容，请升级到同一版本。",
   },
   access_revoked: {
     title: "当前会话授权已被撤销或变更",
@@ -297,7 +417,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   snapshot_scope_too_large: {
     title: "项目快照超出单次体积或对象上限",
-    hint: "Hub 拒绝截断快照，请按具体对象 ID 查询或联系管理员收敛项目规模。",
+    hint: "项目对象过多，请按具体对象 ID 查询。",
   },
   request_unconfirmed: {
     title: "请求发送后未收到明确响应",
@@ -318,22 +438,55 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   work_plan_consolidation_invalid: { title: "至少要有两个开发项，请从当前开发项中选择一方继续" },
   task_requirement_changed: { title: "新需求和检查方式已生效，工作区和已有代码已保留" },
   requirement_plan_required: { title: "请核对当前的单人工作项或多人分工后再变更需求" },
+  project_name_required: { title: "项目名称不能为空" },
+  project_renamed: { title: "项目名称已更新" },
+  preview_environment_revision_conflict: {
+    title: "预览环境版本已变化",
+    hint: "请先刷新预览环境状态，再重新操作。",
+  },
+  preview_development_operation_invalid: {
+    title: "无效的开发环境准备操作",
+    hint: "请填写当前任务下开启了预览支持的托管开发环境准备操作 ID。",
+  },
+  preview_development_already_registered: {
+    title: "该开发环境已登记预览实例",
+    hint: "请直接使用已生成的预览环境 ID 刷新或打开。",
+  },
+  preview_profile_not_supported: {
+    title: "当前候选没有可用的预览配置",
+    hint: "请核对项目的预览与运行配置后再试。",
+  },
+  preview_not_applicable: {
+    title: "该项目不提供在线预览",
+    hint: "请在人工测试中通过验证报告和构建产物完成核验。",
+  },
+  preview_service_missing: {
+    title: "预览入口服务未出现在 Compose 服务列表中",
+    hint: "请核对 cloudhelm.project.json 中的 preview.entry_service。",
+  },
+  formal_preview_not_registered: {
+    title: "当前 Hub 未启用独立预览",
+    hint: "请连接已配置独立预览路线与 HTTPS 入口的 Hub。",
+  },
+  formal_preview_runner_not_registered: {
+    title: "未找到可用的预览 Runner",
+    hint: "请联系管理员检查预览 Runner 与存储登记。",
+  },
+  formal_preview_runner_limits_unsupported: {
+    title: "预览资源槽位不足",
+    hint: "请先停止其他占用的预览环境，或核对共享资源池配额。",
+  },
+  preview_clock_unavailable: {
+    title: "服务端预览时钟不可用",
+    hint: "已暂停开放预览，请检查服务端运行环境。",
+  },
   requirement_scope_incomplete: { title: "请按最新分工逐项确认所有开发工作，排除集成项和已移交的工作" },
   requirement_change_invalid: { title: "请至少选择一项需要修改或复查的工作" },
   requirement_current_writes: {
     title: "任务还有写入未核对，需求暂未变更",
-    hint: "请到「操作状态查询」按原操作编号确认写入已结束或安全停止，再提交变更。",
+    hint: "请到「操作状态查询」按原操作编号确认写入已结束，再提交变更。",
   },
   requirement_assignment_changed: { title: "只有目标不变、依赖项也不受影响的工作，才能选「不受影响」" },
-  requirement_profile_mismatch: {
-    title: "请按本轮要求核对各项分工和处理方式",
-    hint: "文案初版要改两个标题，追加时可保留独立的标签页项。迁移脚本和 ORM 都要改。搜索接口和文档要修改，前端至少要复查，改用 keyword 时也要修改。",
-  },
-  revision_assets_unavailable: { title: "无法读取本轮便签验收文件，请检查 Hub 安装文件" },
-  revision_checks_mismatch: { title: "本轮检查与当前需求不符，请先确认同一题的初始要求，再提交追加要求" },
-  search_profile_invalid: { title: "请选择标题搜索、标题和正文搜索或 keyword 演练" },
-  search_assets_unavailable: { title: "无法读取便签搜索的验收脚本或样例，请检查 Hub 安装文件" },
-  search_checks_mismatch: { title: "当前任务的验收要求与便签项目不符，不能切换搜索检查方式" },
   work_plan_transfer_invalid: { title: "只能在两个不同的开发工作项之间转交文件" },
   work_plan_last_path: { title: "转出方至少需要保留一个可写文件" },
   workspace_work_item_closed: { title: "该工作项已结束，不能再写入或转交文件" },
@@ -369,7 +522,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   candidate_path_not_allowed: { title: "候选中有超出可写范围的改动，请核对文件分工后重新提交" },
   candidate_base_mismatch: { title: "候选的起始提交不一致，请从同一个提交重新准备候选" },
   work_plan_path_conflict: { title: "同一文件只能交给一人，请检查重复的路径" },
-  work_plan_path_not_allowed: { title: "有文件不在便签项目的可构建范围内" },
+  work_plan_path_not_allowed: { title: "有文件不在当前项目的可构建范围内" },
   work_plan_dependency_cycle: { title: "工作项正在互相等待，请调整依赖关系" },
   work_plan_dependency_unknown: { title: "依赖的工作项不在本次分工里" },
   work_plan_key_duplicate: { title: "工作项名称重复" },
@@ -397,7 +550,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   restart_approval_mismatch: { title: "申请已处理或计划摘要不匹配，请按原操作编号核对" },
   restart_not_found: { title: "找不到这次重启记录，请刷新故障详情" },
   target_observation_missing: { title: "尚未收到目标机上报，请检查节点连接" },
-  target_build_not_configured: { title: "尚未接入目标机 Runner，请先在 Hub 运行 connect-runner 并重启 L3 服务" },
+  target_build_not_configured: { title: "尚未接入目标机 Runner，请先在 Hub 运行 connect-runner 并重启目标机部署服务" },
   target_build_destination_invalid: { title: "目标机构建需要把镜像保存在本机，请检查 Runner 配置" },
   target_build_node_archive_required: { title: "该版本只有 Hub 镜像，请在目标机重新构建后再部署" },
   target_build_runner_mismatch: { title: "这个版本在另一台 Runner 上构建，请选择当前目标机构建的版本" },
@@ -408,7 +561,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   repair_environment_busy: { title: "目标机仍在维护或有未完成的操作，请等待核对结果" },
   repair_environment_drift: { title: "发现未登记的资源，请先核对目标环境" },
   repair_observation_changed: { title: "现场已变化或观测超过 60 秒，请重新核对线上版本后提交" },
-  repair_release_mismatch: { title: "服务状态或版本不符，请核对前后端、数据库容器和最近一次部署" },
+  repair_release_mismatch: { title: "服务状态或版本不符，请核对各服务容器和最近一次部署" },
   repair_database_mismatch: { title: "线上数据库修订与发布版本不符，请核对迁移结果" },
   repair_image_mismatch: { title: "实际镜像与发布制品不符，请核对对应服务" },
   repair_configuration_mismatch: { title: "线上服务配置与原部署记录不符" },
@@ -458,12 +611,12 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请调小单轮输出上限，或在「模型配置」中调高该模型的最大输出 Token。",
   },
   agent_run_cancelled: {
-    title: "该轮 Agent Run 已被人工取消",
-    hint: "所属 Task 仍保持活动；核对在途操作后可随时继续推进或新开 Session。",
+    title: "本轮运行已取消",
+    hint: "任务仍处于进行中，可随时继续或新建会话。",
   },
   agent_run_cancel_requested: {
-    title: "已收到取消请求，正在等待运行中的 Worker 安全停止",
-    hint: "Worker 停止并保存已完成历史与请求记录后，状态会自动转为 interrupted 并释放并发锁。",
+    title: "正在停止本轮运行",
+    hint: "后台正在中断当前请求并保存已完成记录，稍后将自动释放占用。",
   },
   agent_run_already_finished: {
     title: "该 Run 已结束，无需取消",
@@ -528,7 +681,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请先等这些 Run 结束或取消它们后再删。",
   },
   check_passed: {
-    title: "开发自测/静态检查通过（仅供参考）",
+    title: "开发自测/静态检查通过",
   },
   model_probe_ok: {
     title: "模型端点连通且认证通过",
@@ -633,14 +786,6 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "缺少适用的正式验收报告",
     hint: "请确认最新候选版本已完成正式验证且报告处于有效状态。",
   },
-  backend_fixed_source_digest_mismatch: {
-    title: "后端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许修改的文件清单。",
-  },
-  frontend_fixed_source_digest_mismatch: {
-    title: "前端候选改动超出了参照构建允许范围",
-    hint: "在工作项「参照构建支持」中可查看允许修改的文件清单。",
-  },
   build_migration_chain_unsupported: {
     title: "无法确认候选版本的数据库迁移顺序",
     hint: "请核对每份脚本的 revision 和 down_revision，确保 Alembic 迁移按顺序连接且没有分支。",
@@ -673,7 +818,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   writes_unsettled: {
     title: "仍有未结束的写操作，暂无法完成任务",
-    hint: "请先到「操作状态查询」确认相关操作已结束或安全停止。",
+    hint: "请先到「操作状态查询」确认相关操作已结束。",
   },
   human_test_gate_unresolved: {
     title: "策略要求的人工测试尚未通过",
@@ -681,7 +826,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   work_item_not_submitted: {
     title: "该工作项尚未处于已提交状态",
-    hint: "仅 `submitted` 状态的工作项可以执行结果接受。",
+    hint: "仅已提交状态的工作项可以执行结果接受。",
   },
   work_item_acceptance_report_not_selected: {
     title: "尚未选用该正式验收报告",
@@ -700,12 +845,16 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "需修复返工问题并形成新候选与正式验证后才能接受。",
   },
   merge_entry_not_head: {
-    title: "仅项目队列队首条目允许执行合入",
-    hint: "项目采用严格 FIFO 集成，请等待前序队首完成合入或撤回。",
+    title: "仅当前目标分支队列的队首条目允许执行合入",
+    hint: "同一目标分支按先后顺序逐个合入，请等待同分支排在前面的条目完成合入或撤回。",
+  },
+  merge_target_branch_invalid: {
+    title: "指定的目标分支名称无效",
+    hint: "请填写合法的 Git 分支名，不含空白、反斜杠或 ..。",
   },
   merge_original_candidate_required: {
     title: "入队必须使用工作区生成的原始候选版本",
-    hint: "不能使用 `merge-attempt-` 产生的集成尝试候选重新入队。",
+    hint: "不能使用合并尝试生成的临时集成候选重新入队。",
   },
   merge_candidate_not_fixed: {
     title: "所选开发候选版本尚未锁定或已失效",
@@ -736,8 +885,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请按页面提示补全缺失的配置项后重新生成部署计划。",
   },
   deployment_configuration_invalid: {
-    title: "提交的运行参数或密钥引用不符合版本要求",
-    hint: "请检查参数取值范围和目标节点可用的密钥引用后重试。",
+    title: "提交的运行参数、密钥引用或配置文件不符合版本要求",
+    hint: "请检查参数取值范围、Hub 已登记的密钥引用和配置文件版本后重试。",
   },
   duplicate_deployment_binding_ids: {
     title: "默认部署环境列表中包含重复项",
@@ -765,8 +914,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   deployment_original_unavailable: { title: "原文件无法安全读取，不能生成差异" },
   project_descriptor_unavailable: { title: "无法核对项目的可写范围，请先检查项目描述" },
   project_writable_path_not_allowed: { title: "可写文件重复、受保护或超出项目允许的范围" },
-  project_task_inputs_required: { title: "外部 Git 仓库需选择项目验收包、可写文件和人工测试要求" },
-  project_acceptance_unavailable: { title: "无法读取独立验收包，请检查 Hub 安装" },
+  project_task_inputs_required: { title: "创建任务需选择源码、可写范围和人工测试要求" },
+  project_acceptance_unavailable: { title: "无法读取项目的验收配置，请检查 cloudhelm.project.json" },
   source_registration_fact_invalid: {
     title: "源码登记记录与导入结果不一致",
     hint: "请让管理员核对导入记录和托管仓库中的文件清单。",
@@ -784,11 +933,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   release_build_not_verified: {
     title: "源构建尚未成功或缺少有效验证结果",
-    hint: "请先在「操作状态查询」确认该构建状态为 `succeeded` 且结果仍然有效。",
+    hint: "请先在「操作状态查询」确认该构建已成功且结果仍然有效。",
   },
   release_verification_incomplete: {
     title: "发布验证证据未覆盖必需检查或缺少运行配置验证",
-    hint: "Release 须同时覆盖必需正式检查与准确配置的 `artifact_runtime` 证据。",
+    hint: "发布版本须同时覆盖必需的正式检查和对应配置的运行验证记录。",
   },
   deployment_resources_out_of_bounds: {
     title: "资源配额超出目标执行器容量或含非正数",
@@ -803,16 +952,16 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请点击「部署其他版本」或刷新环境后重新生成计划。",
   },
   first_installation_not_empty: {
-    title: "首次部署要求目标环境为空基线",
+    title: "首次部署要求目标环境为空环境（没有已运行的旧服务）",
     hint: "当前目标已有残留服务或数据库修订，请先核对环境状态。",
   },
   deployment_secret_reference_unavailable: {
-    title: "配置引用的 Secret 版本在目标环境中不可用",
-    hint: "请核对目标最近观察的 `available_secret_refs` 列表。",
+    title: "配置引用的密钥版本在当前环境中不可用或已撤销",
+    hint: "请前往环境的「密钥与配置文件」核对或重新录入可用版本。",
   },
   deployment_start_deadline_invalid: {
     title: "计划执行截止时间无效",
-    hint: "`start_before` 必须晚于服务端当前时间且不超过 24 小时。",
+    hint: "计划执行截止时间必须晚于服务端当前时间，且不超过 24 小时。",
   },
   deployment_control_revision_conflict: { title: "操作状态已变化，请刷新计划核对停止进度" },
   deployment_operation_closed: { title: "原操作已结束，请刷新计划查看结果" },
@@ -834,7 +983,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   full_source_commit_required: {
     title: "源码提交修订必须是完整 commit SHA",
-    hint: "`source_ref.revision` 需为 40 位或 64 位小写十六进制完整提交哈希。",
+    hint: "源码提交版本号需为 40 位或 64 位小写十六进制完整提交哈希。",
   },
   request_schema_invalid: {
     title: "请求参数结构或格式未通过校验",
@@ -854,23 +1003,51 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   human_test_tester_unavailable: {
     title: "指定的测试者账户不存在或未启用",
-    hint: "请输入处于启用状态的真实用户 ID (`tester_id`)。",
+    hint: "请输入处于启用状态的测试人员用户 ID。",
   },
   agent_session_work_item_mismatch: {
     title: "该 Session 无法用于当前工作项或非开发角色继续执行",
-    hint: "仅 `developer` 角色且匹配当前工作项的 Session 支持沿用原策略继续。",
+    hint: "仅开发角色且匹配当前工作项的会话支持沿用原策略继续。",
   },
   agent_epoch_policy_change_requires_new_session: {
     title: "切换模型、推理强度或服务档位需要新建 Session",
     hint: "同一 Agent Session 内模型与推理/档位配置不可修改；如需更换请点击「启动新 Session」。",
+  },
+  agent_code_reader_unavailable: {
+    title: "当前服务端未启用基准源码只读查询工具",
+    hint: "协调员需要通过该工具读取项目代码，请检查 Hub Worker 源码存储配置。",
   },
   agent_workspace_sandbox_unavailable: {
     title: "当前安装未启用或暂不可用开发沙箱执行器",
     hint: "请确认开发 Runner 与沙箱环境已就绪后再运行测试、探针或白名单命令。",
   },
   sandbox_exec_executable_not_allowed: {
-    title: "命令不在沙箱白名单内（禁止宿主 Shell 与危险命令）",
-    hint: "仅允许在隔离开发容器内以 argv 直传执行白名单工程命令。",
+    title: "命令不在沙箱允许范围内（禁止宿主 Shell 与危险命令）",
+    hint: "仅允许在隔离开发容器内执行内置白名单或 cloudhelm.project.json 中 dev_environment.allowed_executables 声明的命令。",
+  },
+  sandbox_exec_disabled_by_project_descriptor: {
+    title: "当前项目配置已禁用沙箱自定义命令执行",
+    hint: "如需使用 sandbox_exec，请在 cloudhelm.project.json 中开启 sandbox_exec_enabled。",
+  },
+  project_descriptor_required: {
+    title: "仓库缺少 cloudhelm.project.json 项目描述文件",
+    hint: "请在项目根目录补充有效的 cloudhelm.project.json、compose.yaml 及对应 Dockerfile 后再执行构建、沙箱检查或验收。",
+  },
+  workspace_test_suite_not_declared: {
+    title: "项目描述中未声明该测试套件",
+    hint: "请核对 cloudhelm.project.json 的 dev_environment.test_commands 列表。",
+  },
+  workspace_lint_target_not_declared: {
+    title: "项目描述中未声明该静态检查目标",
+    hint: "请核对 cloudhelm.project.json 的 dev_environment.lint_commands 列表。",
+  },
+  workspace_http_probe_service_not_declared: {
+    title: "项目描述中未声明该 HTTP 探测服务",
+    hint: "请核对 cloudhelm.project.json 的 services 或 dev_environment.http_probe_services 配置。",
+  },
+  workspace_http_probe_service_unavailable: {
+    title: "开发容器中的目标服务未运行或暂不可访问",
+    hint: "请先确认开发环境已启动且对应服务容器处于运行状态。",
   },
   undeclared_controlled_variable: {
     title: "Compose 中的 ${VAR} 未在 x-cloudhelm 中为当前服务声明",
@@ -882,11 +1059,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   workspace_development_environment_must_be_disposed_before_build: {
     title: "构建前须先销毁当前工作区的开发容器环境",
-    hint: "仅挂起（suspend）不会释放共享宿主重任务槽；请先执行 dispose 销毁开发环境，再提交候选构建。",
+    hint: "请先销毁开发环境，再提交候选构建。",
   },
   hub_worker_offline: {
     title: "后台 Hub Worker 当前未在线",
-    hint: "请先启动 hub-worker（如执行 ./scripts/cloudhelm.sh up），否则异步任务将保持排队。",
+    hint: "请检查服务端 Worker 是否已启动，否则异步任务会暂时排队。",
   },
   project_already_exists: {
     title: "该项目 ID 已存在",
@@ -894,7 +1071,14 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   git_repository_url_invalid: {
     title: "Git 仓库地址不合法或协议不受支持",
-    hint: "请填写无需认证的 HTTPS Git 地址，去掉登录凭据、查询参数和片段。",
+    hint: "支持 HTTPS、ssh:// 或 git@host:org/repo.git 地址；HTTPS 请勿把密码或 Token 写进 URL。",
+  },
+  empty_repo_unexpected_remote_fields: {
+    title: "初始化空白仓库不能同时填写远端地址或凭据",
+  },
+  project_source_import_already_requested: {
+    title: "当前项目已有正在进行的源码导入任务",
+    hint: "请稍候片刻并刷新源码列表，等待上一条导入记录完成。",
   },
   git_ref_invalid: {
     title: "Git 分支或引用名称无效",
@@ -902,7 +1086,39 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   git_import_fetch_failed: {
     title: "Git 拉取失败，未发布源码",
-    hint: "确认仓库可直接通过 HTTPS 读取且分支存在后，重新提交导入。",
+    hint: "请检查仓库地址、访问凭据、网络代理以及填写的分支或标签是否存在后重试。",
+  },
+  git_push_auth_failed: {
+    title: "推送远端仓库认证失败",
+    hint: "请确认已选择具备写入权限的 HTTPS Token（如 GitHub PAT 含 Contents 写权限）或 SSH 部署私钥。",
+  },
+  git_push_non_fast_forward: {
+    title: "远端分支存在更新提交，推送被拒绝",
+    hint: "请先执行「拉取更新」同步远端提交，或在确认安全的情况下勾选 --force-with-lease 重试。",
+  },
+  git_push_network_failed: {
+    title: "推送远端仓库网络连接失败",
+    hint: "请检查 Hub 所在机器的外网连通性或 CLOUDHELM_GIT_PROXY 代理配置。",
+  },
+  git_push_timeout: {
+    title: "推送远端仓库超时",
+    hint: "推送超过 120 秒未完成，请检查网络状况后重试。",
+  },
+  git_push_branch_missing: {
+    title: "托管仓库中找不到要推送的分支",
+    hint: "请核对本地分支名是否与项目当前托管分支一致。",
+  },
+  git_push_not_authorized: {
+    title: "推送授权已失效",
+    hint: "原授权账号权限不足或已变更，请重新提交推送或保存自动推送配置。",
+  },
+  git_push_failed: {
+    title: "推送远端仓库失败",
+    hint: "请查看下方脱敏错误详情，确认远端分支保护规则、仓库地址和写权限后重试。",
+  },
+  project_source_remote_unconfigured: {
+    title: "尚未配置远端仓库地址",
+    hint: "请填写远端 Git 地址（HTTPS 或 SSH）后再拉取或推送。",
   },
   ssh_host_invalid: {
     title: "远端 SSH 主机地址格式无效",
@@ -977,12 +1193,55 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   source_import_not_registered: {
     title: "所选源码导入尚未完成登记",
-    hint: "请确认后台 Hub Worker 在线，待源码状态变为「已登记 (registered)」后再提交任务。",
+    hint: "请确认后台 Hub Worker 在线，待源码状态变为「已登记」后再提交任务。",
   },
   ready_for_remote_handoff: {
-    title: "部署预检通过，具备远端执行条件",
-    hint: "Remote Agent 拉取计划后会按步骤在线申请执行许可。",
+    title: "部署预检通过",
+    hint: "批准后将下发到目标节点执行。",
   },
+  probe_path_invalid: { title: "HTTP 探测路径无效", hint: "路径必须以 / 开头，不能包含空格或换行符。" },
+  probe_expected_statuses_invalid: { title: "预期状态码无效", hint: "请填写 100 至 599 之间且不重复的 HTTP 状态码。" },
+  probe_header_invalid: { title: "探测请求头格式无效", hint: "请求头名称仅支持字母、数字、下划线和短横线。" },
+  probe_json_assertion_path_invalid: { title: "JSON 断言路径无效", hint: "路径仅支持字母、数字、点号、下划线和短横线。" },
+  probe_external_url_invalid: { title: "机外探测地址格式无效", hint: "HTTP 探针请填 http(s):// 地址，TCP 探针请填 tcp://主机:端口。" },
+  probe_external_url_required: { title: "机外探测必须填写外部地址" },
+  probe_external_url_scheme_invalid: { title: "机外探测地址协议与探针类型不匹配" },
+  probe_internal_external_url_unsupported: { title: "机内探测不需要填写外部地址" },
+  probe_recovery_too_short: { title: "恢复观察窗口不能短于探测间隔" },
+  probe_http_path_required: { title: "HTTP 探针必须填写请求路径" },
+  probe_tcp_http_fields_unsupported: { title: "TCP 探针不能配置 HTTP 路径、请求头或内容断言" },
+  probe_not_found: { title: "找不到该探针，请刷新后查看" },
+  notification_channel_url_invalid: { title: "通知渠道地址无效", hint: "请填写合法的 http:// 或 https:// 地址。" },
+  notification_channel_url_required: { title: "该通知渠道必须填写回调地址" },
+  notification_channel_url_unsupported: { title: "邮件渠道不需要填写 Webhook 地址" },
+  notification_channel_header_invalid: { title: "鉴权请求头名称无效" },
+  notification_channel_smtp_invalid: { title: "SMTP 主机或邮箱格式无效" },
+  notification_channel_smtp_required: { title: "邮件渠道需要填写 SMTP 主机、端口、发件人和收件人" },
+  notification_channel_secret_invalid: { title: "渠道密钥不能为空，且不能包含换行符或空字节" },
+  notification_channel_secret_too_large: { title: "渠道密钥超过 16 KiB 上限" },
+  notification_channel_secret_required: { title: "启用签名或鉴权请求头时必须填写渠道密钥" },
+  notification_channel_not_found: { title: "找不到所选的通知渠道，请刷新列表" },
+  notification_channel_ids_duplicate: { title: "通知策略中包含重复的通知渠道" },
+  notification_backup_must_differ: { title: "主接收人和备用接收人不能相同" },
+  restart_services_duplicate: { title: "重启服务列表中包含重复的服务名" },
+  restart_plan_services_mismatch: { title: "重启计划中的服务与现场状态不一致，请刷新后重试" },
+  backup_not_found: { title: "找不到该备份记录，请刷新环境备份列表" },
+  backup_not_succeeded: { title: "只能从已成功的备份发起还原" },
+  backup_not_pending: { title: "该备份不处于待审批状态" },
+  backup_delete_forbidden: { title: "正在执行或已删除的备份无法执行删除" },
+  restore_not_found: { title: "找不到该还原记录，请刷新列表" },
+  restore_not_pending: { title: "该还原记录不处于待审批状态" },
+  restore_sha256_mismatch: { title: "还原核对的 SHA-256 摘要与备份记录不一致" },
+  restore_environment_revision_mismatch: { title: "目标环境修订已变化，请刷新后重新核对还原条件" },
+  environment_busy: { title: "该环境当前有进行中的操作，请等待完成后再试" },
+  rollback_target_required: { title: "请先选择要回滚的目标部署或版本" },
+  rollback_target_not_found: { title: "找不到对应的历史部署或版本记录" },
+  migration_risk_confirmation_required: {
+    title: "目标版本与当前数据库迁移版本不一致，需要确认迁移风险",
+    hint: "请核对数据库版本差异并勾选风险确认后再生成回滚计划。",
+  },
+  service_logs_unavailable: { title: "暂时无法读取该服务实时日志，请检查目标节点连接状态" },
+  service_not_found: { title: "该环境下没有找到对应服务" },
 };
 
 export function explainCode(raw: string): CodeExplanation {

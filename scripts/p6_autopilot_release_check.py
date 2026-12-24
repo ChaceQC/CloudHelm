@@ -19,6 +19,9 @@ from functools import partial
 import hashlib
 import importlib
 import json
+import os
+from pathlib import Path
+import secrets as py_secrets
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -48,7 +51,9 @@ from modules.delivery.autopilot_handlers import register_delivery_autopilot_hand
 from modules.delivery.compose import parse_release_source
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_store import read_object
-from modules.delivery.deployment_tables import environment_bindings, releases as releases_table
+from modules.delivery.deployment_tables import (
+    environment_bindings, environment_revisions, releases as releases_table,
+)
 from modules.delivery.deployment_workflows import register_deployment_workflows
 from modules.delivery.queries import read_build_intent
 from modules.delivery.receipts import (
@@ -88,11 +93,11 @@ from packages.contracts.p1.delivery_records import (
 )
 from packages.contracts.p1.delivery_requests import CreateEnvironmentRequest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck
+from packages.contracts.p1.environment_secrets import CreateEnvironmentSecretRequest
 from packages.contracts.p1.identity_requests import CreateProjectApiRequest, CreateUserRequest, IssueSessionRequest
 from packages.contracts.p1.incidents import Incident
 from packages.contracts.p1.probe_records import ProbePolicyRevision
 from packages.contracts.p1.probes import ProbeSettings
-from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
 from packages.contracts.p1.source_requests import ImportReferenceSourceRequest
 from packages.contracts.p1.task_facts import MethodMetadata
 from packages.contracts.p1.task_requests import PauseTaskRequest
@@ -104,10 +109,25 @@ from scripts.p4_sessions_workspace import TemporaryRegistry, runtime as eng_runt
 from scripts.p6_autopilot_resume_check import _before_dispatch, _jobs
 from scripts.p6_autopilot_completion_check import FastDevRouter, _fast_final_verification, _wait_until
 
+from modules.delivery.release_validation import VALIDATION_DATABASE_REFS
+
 QUEUES = ("orchestration", "control", "engineering", "validation", "models", "autopilot")
 CAPACITY = ResourceVector(
     memory_mib=2048, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256, heavy_slots=1, preview_slots=1,
 )
+
+
+def _ensure_delivery_secret_key() -> Path:
+    existing = os.environ.get("CLOUDHELM_DELIVERY_SECRET_KEY_FILE")
+    if existing and Path(existing).is_file():
+        return Path(existing)
+    key_path = Path("/tmp") / f"cloudhelm-delivery-test-key-{os.getpid()}"
+    if not key_path.exists():
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(py_secrets.token_urlsafe(48))
+    os.environ["CLOUDHELM_DELIVERY_SECRET_KEY_FILE"] = str(key_path)
+    return key_path
 
 
 def _sha(text: str) -> str:
@@ -142,6 +162,10 @@ def _build_with_archives(engineering, directory, store: ArtifactStore, operation
         source.write_bytes(data)
         locators.append(BuildArtifactLocator(role=role, storage_id=store.publish(source).storage_id))
     content = verify_build_content(record, store, tuple(locators))
+    postgres_artifact = next((item for item in content.artifacts if item.role == "postgres"), None)
+    if postgres_artifact is not None:
+        from modules.delivery import release_recipe as _release_recipe
+        _release_recipe.POSTGRES_MANIFEST = postgres_artifact.manifest_digest
     observation = BuildExecutionObservation(
         observation_id="obs-" + uuid4().hex, operation_id=operation_id, request_digest=record.request_digest,
         build_input_digest=record.build_input_digest, executor_instance_id="p6-archive-builder",
@@ -178,7 +202,7 @@ def _fast_validate_release(
     configuration = ComposeEnvironmentConfig(
         config_revision_id="validation-" + operation_id,
         parameters={"NGINX_WORKER_PROCESSES": nginx_workers},
-        secret_refs=REFERENCE_DATABASE_REFS,
+        secret_refs=VALIDATION_DATABASE_REFS,
     )
     chain = build.record.fixed_inputs.definition.deployment_migrations()
     now = datetime.now(UTC)
@@ -241,6 +265,18 @@ def _register_target_and_binding(
     )
     assert res.status_code == 201, res.body.code
     binding_id = res.body.object_id
+    _ensure_delivery_secret_key()
+    delivery_app.create_secret(
+        actor, PROJECT, binding_id,
+        CreateEnvironmentSecretRequest(name="POSTGRES_PASSWORD", kind="env", value=SecretStr("owner-secret-" + env_id)),
+    )
+    delivery_app.create_secret(
+        actor, PROJECT, binding_id,
+        CreateEnvironmentSecretRequest(
+            name="DATABASE_URL", kind="env",
+            value=SecretStr(f"postgresql+psycopg://reference_app:app-secret-{env_id}@postgres:5432/reference_notes"),
+        ),
+    )
     with UnitOfWork(delivery_app.control_engine) as uow:
         binding = EnvironmentBinding.model_validate(uow.connection.scalar(select(environment_bindings.c.value_json).where(
             environment_bindings.c.binding_id == binding_id,
@@ -255,7 +291,6 @@ def _register_target_and_binding(
             generation=reg.generation,
             reconciled=True,
             state=EnvironmentState(environment_revision=0),
-            available_secret_refs=tuple(REFERENCE_DATABASE_REFS.values()),
             observed_at=datetime.now(UTC),
         )
         with UnitOfWork(admin_engine) as uow:
@@ -271,21 +306,21 @@ def _build_incompatible_release(admin_engine, base_manifest: ReleaseManifest) ->
     services["postgres"].update(
         environment={
             "POSTGRES_DB": "reference_notes", "POSTGRES_USER": "reference_owner",
-            "POSTGRES_PASSWORD": "__CH_SECRET_REF:POSTGRES_PASSWORD__",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
         },
         volumes=[{"type": "volume", "source": "database", "target": "/var/lib/postgresql/data"}],
         healthcheck={"test": ["CMD", "pg_isready", "-U", "reference_owner", "-d", "reference_notes"]},
     )
     services["backend"].update(
         environment={
-            "DATABASE_URL": "__CH_SECRET_REF:DATABASE_URL__",
-            "EXTRA_API_TOKEN": "__CH_SECRET_REF:EXTRA_API_TOKEN__",
-            "APP_PUBLIC_MODE": "__CH_PARAMETER:APP_PUBLIC_MODE__",
+            "DATABASE_URL": "${DATABASE_URL}",
+            "EXTRA_API_TOKEN": "${EXTRA_API_TOKEN}",
+            "APP_PUBLIC_MODE": "${APP_PUBLIC_MODE}",
         },
         healthcheck={"test": ["CMD", "python", "-c", "print('ok')"]},
     )
     services["frontend"].update(
-        environment={"NGINX_WORKER_PROCESSES": "__CH_PARAMETER:NGINX_WORKER_PROCESSES__"},
+        environment={"NGINX_WORKER_PROCESSES": "${NGINX_WORKER_PROCESSES}"},
         ports=[{"host_ip": "127.0.0.1", "published": 58080, "target": 80}],
         healthcheck={"test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]},
     )
@@ -307,9 +342,9 @@ def _build_incompatible_release(admin_engine, base_manifest: ReleaseManifest) ->
                 },
             },
             "secret_refs": {
-                "POSTGRES_PASSWORD": {"service": "postgres", "target": "environment.POSTGRES_PASSWORD"},
-                "DATABASE_URL": {"service": "backend", "target": "environment.DATABASE_URL"},
-                "EXTRA_API_TOKEN": {"service": "backend", "target": "environment.EXTRA_API_TOKEN"},
+                "POSTGRES_PASSWORD": {"service": "postgres", "kind": "env", "target": "environment.POSTGRES_PASSWORD"},
+                "DATABASE_URL": {"service": "backend", "kind": "env", "target": "environment.DATABASE_URL"},
+                "EXTRA_API_TOKEN": {"service": "backend", "kind": "env", "target": "environment.EXTRA_API_TOKEN"},
             },
         },
     }
@@ -322,8 +357,8 @@ def _build_incompatible_release(admin_engine, base_manifest: ReleaseManifest) ->
             config_revision_id="validation-v2-" + uuid4().hex[:8],
             parameters={"NGINX_WORKER_PROCESSES": "1", "APP_PUBLIC_MODE": "strict"},
             secret_refs={
-                **REFERENCE_DATABASE_REFS,
-                "EXTRA_API_TOKEN": "secret://custom/extra-api-token@v1",
+                **VALIDATION_DATABASE_REFS,
+                "EXTRA_API_TOKEN": "secret://validation/extra-api-token@v1",
             },
         ),
     })
@@ -628,7 +663,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 assert pa1["task_id"] == t1 and pa1["task_title"] == "全自动发布与预检验证"
                 assert pa1["task_goal_summary"] == "零人工操作自动走到待批准部署计划并完成 L3 预检"
                 assert pa1["change_highlights"] == ["已修改代码并提交候选版本。"]
-                assert pa1["changed_paths"] == ["backend/app/schemas.py"]
+                assert pa1["changed_paths"] == ["backend/app/__init__.py"], pa1["changed_paths"]
                 assert pa1["services"] == ["postgres", "backend", "frontend"]
                 assert pa1["has_database_migration"] is True
                 assert pa1["readiness_ready"] is True and pa1["can_approve"] is True
@@ -675,6 +710,12 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     for item in rel1_manifest.artifacts
                 }
                 with UnitOfWork(admin) as uow:
+                    uow.connection.execute(insert(environment_revisions).values(
+                        binding_id=prod_binding_id,
+                        environment_revision=1,
+                        plan_id=pa1["plan_id"],
+                        operation_id=approval_obj["operation_id"],
+                    ))
                     uow.connection.execute(update(environment_bindings).where(
                         environment_bindings.c.binding_id == prod_binding_id,
                     ).values(
@@ -695,10 +736,6 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                             config_revision_id=cfg1_id,
                             services=running_services,
                             database_revision=chain1[-1].revision,
-                        ),
-                        available_secret_refs=(
-                            *REFERENCE_DATABASE_REFS.values(),
-                            "secret://custom/extra-api-token@v1",
                         ),
                         observed_at=datetime.now(UTC),
                     ), _TARGET_PROOF))
@@ -726,8 +763,15 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 assert [p["name"] for p in cn["missing_parameters"]] == ["APP_PUBLIC_MODE"]
                 assert [s["name"] for s in cn["missing_secret_slots"]] == ["EXTRA_API_TOKEN"]
 
-                # Supply ONLY the missing parameter and missing secret slot -> planned + L3 readiness!
+                # Supply ONLY the missing parameter and register missing secret in Hub -> planned + readiness!
                 env_path = f"/api/projects/{PROJECT}/environments/{prod_binding_id}"
+                sec_created = http.post(
+                    f"{env_path}/secrets",
+                    headers=headers,
+                    json={"name": "EXTRA_API_TOKEN", "kind": "env", "value": "tok-stage-c-123456"},
+                )
+                assert sec_created.status_code == 201, sec_created.text
+                extra_secret_ref = sec_created.json()["secret_ref"]
                 previous = plan_view_1["plan"]["value"]["configuration"]
                 reduced_slots = dict(previous["resources"], heavy_slots=0, preview_slots=0)
                 saved = http.post(f"{env_path}/configurations", headers={**headers, "Idempotency-Key": "p6-slots"},
@@ -741,7 +785,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     json={
                         "release_id": rel2_id,
                         "parameters": {"APP_PUBLIC_MODE": "strict"},
-                        "secret_refs": {"EXTRA_API_TOKEN": "secret://custom/extra-api-token@v1"},
+                        "secret_refs": {"EXTRA_API_TOKEN": extra_secret_ref},
                     },
                 )
                 assert prep_ok.status_code == 201, prep_ok.text

@@ -1,40 +1,65 @@
-import type { BudgetCurrency } from "../types";
+import { describeProjectAcceptance, describeProjectPreview } from "../lib/preview";
+import type { BudgetCurrency, ProjectAcceptanceConfig, ProjectPreviewConfig } from "../types";
 
 export interface PolicySelection {
-  acceptance: "" | "handbook-v1" | "handbook-v2" | "node-pair-v1" | "node-pair-v2" | "reference-notes";
   human_test: "" | "required" | "disabled";
+  skip_allowed?: boolean;
 }
 
-export function DevelopmentPolicies({ value, onChange }: {
+export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
   value: PolicySelection;
   onChange: (value: PolicySelection) => void;
+  preview?: ProjectPreviewConfig | null;
+  acceptance?: ProjectAcceptanceConfig | null;
 }) {
+  const previewHint = describeProjectPreview(preview);
+  const acceptanceSummary = describeProjectAcceptance(acceptance);
+  const commandCount = acceptance?.commands?.length ?? 0;
+  const httpCount = acceptance?.http_checks?.length ?? 0;
+
   return (
     <div className="ch-field">
+      <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <strong>自动验收配置</strong>
+          <span className="ch-code-tag">
+            {!acceptance ? "待读取"
+              : acceptance.mode === "none" ? "none"
+                : acceptance.mode === "commands" ? `命令检查 · ${commandCount} 条`
+                  : `HTTP 检查 · ${httpCount} 项`}
+          </span>
+          {acceptance?.mode === "http_checks" && commandCount > 0 && (
+            <span className="ch-code-tag">附带命令 · {commandCount} 条</span>
+          )}
+        </div>
+        <span className="ch-muted">{acceptanceSummary}</span>
+      </div>
       <div className="ch-form-row">
-        <label className="ch-field">
-          <span className="ch-field-label">独立验收包</span>
-          <select className="ch-select ch-select-sm" value={value.acceptance}
-            onChange={e => onChange({ ...value, acceptance: e.target.value as PolicySelection["acceptance"] })}>
-            <option value="">请选择与项目对应的包</option>
-            <option value="handbook-v1">观星手册 v1</option>
-            <option value="handbook-v2">观星手册 v2</option>
-            <option value="node-pair-v1">Node 双服务 v1</option>
-            <option value="node-pair-v2">Node 双服务 v2</option>
-            <option value="reference-notes">便签应用（含服务改名版）</option>
-          </select>
-        </label>
         <label className="ch-field">
           <span className="ch-field-label">人工测试</span>
           <select className="ch-select ch-select-sm" value={value.human_test}
-            onChange={e => onChange({ ...value, human_test: e.target.value as PolicySelection["human_test"] })}>
+            onChange={e => {
+              const human_test = e.target.value as PolicySelection["human_test"];
+              onChange({ ...value, human_test, skip_allowed: human_test === "required" ? !!value.skip_allowed : false });
+            }}>
             <option value="">请选择测试要求</option>
-            <option value="required">通过后才能完成</option>
+            <option value="required">完成任务前需要人工结论</option>
             <option value="disabled">无需人工测试</option>
           </select>
         </label>
       </div>
-      <span className="ch-field-hint">使用项目开发资源策略（project-development）。没有对应验收包时，仍可分析部署要求。</span>
+      {value.human_test === "required" && (
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={!!value.skip_allowed}
+            onChange={e => onChange({ ...value, skip_allowed: e.target.checked })}
+          />
+          <span>允许指定测试者填写原因后跳过，跳过也视为满足人工测试要求</span>
+        </label>
+      )}
+      {previewHint && <span className="ch-field-hint">{previewHint}</span>}
+      <span className="ch-field-hint">使用项目开发资源策略（project-development），验收规则来自所选提交的 cloudhelm.project.json。</span>
     </div>
   );
 }

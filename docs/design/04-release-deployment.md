@@ -1,8 +1,8 @@
 # 04 Release 与远程部署
 
-> 文档版本：v4.12.0
+> 文档版本：v4.12.1
 > 对齐总体设计：v4.12
-> 修订日期：2026-12-22
+> 修订日期：2026-12-23
 > 状态：设计说明，待实现及专项验证。
 > 待验证重点：独立远程目标交付。
 
@@ -38,7 +38,7 @@ Compose 和扩展配置各自选定唯一的存放位置（仓库内或平台版
 
 在守住这些安全底线的前提下，Compose 支持常用安全运行字段：`depends_on`（`service_started`/`service_healthy`）、`read_only`、`tmpfs`（须带 `size` 上限且禁 `exec`/`suid`/`dev`）、`mem_limit`、`cpus`、`pids_limit`（作为资源组硬限输入）、非 root `user`、`working_dir`、`entrypoint`、`dns_opt`、`stop_grace_period`、`stop_signal`、限额 `logging`（仅 `json-file` 且须带 `max-size`/`max-file`）以及只读内联 `configs`（摘要纳入 `Release` 与 `InputSet`）。
 
-`x-cloudhelm.parameters` 支持类型化参数（`enum`、`string`、`integer`、`boolean`、`url` 及非敏感字段默认值）。第一阶段解析同时接受私有占位符（`__CH_PARAMETER:...__` / `__CH_SECRET_REF:...__`）和 `${VAR}`，但 `${VAR}` 必须已在同服务的 `x-cloudhelm` 下声明，拒绝未声明变量、跨服务引用和宿主环境变量回退。平台提供只读结构化预检和第一阶段编译器（把带 `build` 的源 Compose 编译成基于 `@sha256:` 锁定镜像、内部桥接网络和命名卷的 `Release` 规格，兼容历史 `cloudhelm.p1.compose-r1` 摘要）。
+`x-cloudhelm.parameters` 支持类型化参数（`enum`、`string`、`integer`、`boolean`、`url` 及非敏感字段默认值）。`x-cloudhelm.secret_refs` 要求每个槽位标明 `kind: env | file`：`env` 绑定服务环境变量，`file` 绑定容器内只读文件路径（`mode` 为 `0400` 或 `0440`）。`x-cloudhelm.config_files` 声明按环境变化的非机密配置文件槽位（`mode` 为 `0400`/`0440`/`0444`）。Compose 统一使用 `cloudhelm.p1.compose-r2`（解析器 `p1-compose-parser-r2`），Release 变体统一为 `compose-archive-linux-amd64-r1`，构建定义统一为 `p1-build-definition-r5`。第一阶段解析同时接受私有占位符和 `${VAR}`，拒绝未声明变量、跨服务引用、挂载路径冲突和宿主环境变量回退。
 
 **第一阶段：生成 `Release`**
 1. 锁定源 Compose、扩展配置、构建参数及解析器版本，分清构建期参数、运行期参数和 secret 引用。
@@ -267,14 +267,15 @@ P4 的事后恢复计划用 `recovery_of` 关联原操作。先停止原操作�
 
 ### 9.5 一次性 SSH 远端引导、重启重新登记与非首次归档收尾
 
-1. **SSH 只用于一次性引导与维护**：有 `project.manage` 权限的用户可通过 Desktop 专用秘密通道（见 [D05 第 10.3 节](05-security-sync-operations.md#103-引导秘密通道数据库初始化与底座健康观测)）提交一次性 SSH 引导请求，连之前必须核对远端主机密钥 SHA-256 指纹。Hub 只在引导期分发独立打包的 `Remote Agent`、挂载配额隔离文件系统、配 systemd cgroup v2 `.slice` 和专属隔离 `dockerd`、写 `0600` 凭据（`hub-ca.pem`/`remote-token`/`remote.json`/`secret_files`）并起服务，采集真实硬件、容器和执行器 ID 后写入 `delivery_targets` 与 `remote_credentials`。SSH 凭据绝不写进命令表、DBOS 参数、事件流或日志。装完以后，日常拉计划、计时和回报全部走 `Remote Agent` 主动出站 HTTPS（支持直连或可选 SSH 反向隧道）。
-2. **Remote Agent 重启后的重新登记**。先核对安装 ID、全部环境绑定和未结束操作。仍占用环境的部署必须有 Hub 已核实的停止记录，且与原账本中已停止、待恢复的操作逐一对应。任何步骤结果不明或未用许可仍可启动时，拒绝切换。Hub 暂停该目标领取新步骤，远端确认旧进程已停后写入下一 `generation` 并重启。Hub 从实际运行进程核实 `(executor_instance, generation)` 后完成登记。结果不明时保持暂停，按原请求复查，不重复递增。重新登记保留原部署的环境占用。新实例上报的现场与原停止记录一致后，才可按第 9.3 节重新编制和审批恢复计划。
-3. **归档复用、断点续传与非首次归档清理**：`artifact_prepare` 在同一有效许可截止前，按已确认字节偏移用 HTTP `Range` 续传，收齐后做全量 OCI 摘要和逐层校验。只有本地归档、摘要、平台、层校验以及专属 `dockerd` 里已加载镜像完全一致时才跳过加载，否则重下重验。非首次部署（`environment_revision >= 1`）如果只在 `artifact_prepare` 阶段超时进入 `unknown`、确认没碰运行中的数据库和服务，同样允许走手动清理：永久作废原操作、保持现有运行服务与版本不变并递增 `environment_revision`。
-4. 项目描述中的 `delivery.database.mode` 声明数据处理方式。`none` 省去数据库、迁移、凭据与结构版本。`postgres_alembic` 锁定脚本路径、摘要、`revision` 和 `down_revision`，要求单根单头线性链，执行时核对目标库的 `alembic_version`。`postgres_no_change` 只用于已核实同库同版本的升级，在能核实前拒绝执行。缺少声明时不得推断为无库。
-5. 单服务静态站点用源 Compose 的服务键关联归档。独立验收、发布前试跑和 Release 都使用同一份编译结果，镜像来自本次构建，检查来自本次登记的独立验收包。
-6. 对无库站点，预检核对回环端口归属、目标能力、资源和归档。计划只包含 `artifact_prepare`、`runtime_input_check`、`service_update` 和 `health_verify`。远端按发布规格复核镜像和入口，在批准的回环地址持续检查首页、脚本和帮助页至少 30 秒。配置修订、执行目标或起始状态变化后需重新审批。
-7. Node 双服务使用相同的四个步骤。按 `depends_on` 分层，同层按服务键排序。依赖要求 `service_healthy` 时，必须声明可执行的健康检查。API 通过 3000 端口的 `/status` 后才启动入口，持续核对首页和经入口转发的 `/api/status`。只改前端时保留运行正常、镜像和配置均未变化的 API。
-8. 改名便签按项目描述选择入口、迁移和数据库服务。迁移前核对卷、安装编号、数据库实例、库名、起始版本和脚本链。需要先停应用的迁移不在本批支持范围内。迁移结果不明时按原操作和输入摘要查询账本、实际版本与后置检查。部分更新后按第 9.3 节恢复，保留已通过核对的服务。
+1. **SSH 只用于一次性引导与维护**：有 `project.manage` 权限的用户通过 Desktop 专用秘密通道（见 [D05 第 10.3 节](05-security-sync-operations.md#103-引导秘密通道数据库初始化与底座健康观测)）提交一次性 SSH 引导请求，连接前先核对远端主机密钥 SHA-256 指纹。Hub 在引导期分发独立打包的 `Remote Agent`、挂载配额隔离文件系统、配置 systemd cgroup v2 `.slice` 和专属隔离 `dockerd`、写入 `0600` 连接凭据（`hub-ca.pem`/`remote-token`/`remote.json`）并启动服务，采集硬件、容器和执行器 ID 后写入 `delivery_targets` 与 `remote_credentials`。SSH 引导不再向目标机预写应用密钥或按应用类型硬编码隧道端口。日常拉计划、计时、拉取部署输入和回报全部走 `Remote Agent` 主动出站 HTTPS。
+2. **Hub 托管部署密钥与按许可下发**：环境密钥（`environment_secrets` + `environment_secret_payloads`）和环境配置文件（`environment_config_files`）统一在 Hub 按 `(binding_id, name/slot_name, version)` 版本化管理。生成部署计划时把绑定的 `secret_ref`、`file_version_id` 和各自 `content_sha256` 写入 `step_inputs`。部署期间，`Remote Agent` 凭 `artifact_prepare` 或 `runtime_input_check` 的有效步级许可调用 `POST /remote/v1/operations/{operation_id}/bundle-inputs` 拉取本次计划绑定的内容，校验 SHA-256 后以 `0400` 原子落盘到目标机私有目录，容器启动时把内联 `configs`、环境配置文件和机密文件以只读 bind 挂载进容器并记录 `cloudhelm.mounted_config_digest` 标签；节点断网重启直接复用本地已落盘版本。
+3. **Remote Agent 重启后的重新登记**。先核对安装 ID、全部环境绑定和未结束操作。仍占用环境的部署必须有 Hub 已核实的停止记录，且与原账本中已停止、待恢复的操作逐一对应。任何步骤结果不明或未用许可仍可启动时，拒绝切换。Hub 暂停该目标领取新步骤，远端确认旧进程已停后写入下一 `generation` 并重启。Hub 从实际运行进程核实 `(executor_instance, generation)` 后完成登记。结果不明时保持暂停，按原请求复查，不重复递增。重新登记保留原部署的环境占用。新实例上报的现场与原停止记录一致后，才可按第 9.3 节重新编制和审批恢复计划。
+4. **归档复用、断点续传与非首次归档清理**：`artifact_prepare` 在同一有效许可截止前，按已确认字节偏移用 HTTP `Range` 续传，收齐后做全量 OCI 摘要和逐层校验。只有本地归档、摘要、平台、层校验以及专属 `dockerd` 里已加载镜像完全一致时才跳过加载，否则重下重验。非首次部署（`environment_revision >= 1`）如果只在 `artifact_prepare` 阶段超时进入 `unknown`、确认没碰运行中的数据库和服务，同样允许走手动清理：永久作废原操作、保持现有运行服务与版本不变并递增 `environment_revision`。
+5. 项目描述中的 `delivery.database.mode` 声明数据处理方式。`none` 省去数据库、迁移、凭据与结构版本。`postgres_alembic` 锁定脚本路径、摘要、`revision` 和 `down_revision`，要求单根单头线性链，执行时核对目标库的 `alembic_version`。`postgres_no_change` 只用于已核实同库同版本的升级，在能核实前拒绝执行。缺少声明时不得推断为无库。
+6. 单服务静态站点用源 Compose 的服务键关联归档。独立验收、发布前试跑和 Release 都使用同一份编译结果，镜像来自本次构建，检查来自本次登记的独立验收包。
+7. 对无库站点，预检核对回环端口归属、目标能力、资源和归档。计划只包含 `artifact_prepare`、`runtime_input_check`、`service_update` 和 `health_verify`。远端按发布规格复核镜像和入口，在批准的回环地址持续检查首页、脚本和帮助页至少 30 秒。配置修订、执行目标或起始状态变化后需重新审批。
+8. Node 双服务使用相同的四个步骤。按 `depends_on` 分层，同层按服务键排序。依赖要求 `service_healthy` 时，必须声明可执行的健康检查。API 通过 3000 端口的 `/status` 后才启动入口，持续核对首页和经入口转发的 `/api/status`。只改前端时保留运行正常、镜像和配置均未变化的 API。
+9. 改名便签按项目描述选择入口、迁移和数据库服务。迁移前核对卷、安装编号、数据库实例、库名、起始版本和脚本链。需要先停应用的迁移不在本批支持范围内。迁移结果不明时按原操作和输入摘要查询账本、实际版本与后置检查。部分更新后按第 9.3 节恢复，保留已通过核对的服务。
 
 ## 10. standalone 与离线重启
 

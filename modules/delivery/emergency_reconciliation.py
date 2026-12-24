@@ -40,7 +40,11 @@ def reconcile_original(connection, plan, report):
     if complete != (report.original_status == "succeeded"):
         raise TaskBoundaryError("emergency_reconciliation_required")
     if not complete:
-        if not plan.recovery_of and ("database_migrate" not in results or results["database_migrate"].status != "succeeded"):
+        if (
+            not plan.recovery_of
+            and "database_migrate" in plan.step_inputs
+            and ("database_migrate" not in results or results["database_migrate"].status != "succeeded")
+        ):
             raise TaskBoundaryError("deployment_recovery_migration_unconfirmed")
         if not stop_receipt(connection, operation):
             issued = set(connection.scalars(select(remote_grants.c.id).where(remote_grants.c.operation_id == operation)))
@@ -63,11 +67,25 @@ def reconcile_services(connection, plan, report, revision):
     recovery, state = report.plan, report.state
     before, role = recovery.before, recovery.service
     health = plan.step_inputs["health_verify"]
-    if (before.environment_revision != revision or state.environment_revision != revision
-            or state.database_revision != health["database_revision"] or before.database_revision != state.database_revision
-            or set(state.services) != set(health["required_services"]) or before.services.keys() != state.services.keys()
-            or any(service.state != "running" for service in state.services.values())
-            or any(service != before.services[name] for name, service in state.services.items() if name != role)):
+    required_services = set(health.get("required_services", ()))
+    init_services = set(health.get("init_services", ()))
+    expected_services = required_services | init_services
+    expected_db_rev = health.get("database_revision")
+    if (
+        before.environment_revision != revision
+        or state.environment_revision != revision
+        or state.database_revision != expected_db_rev
+        or before.database_revision != state.database_revision
+        or not (required_services <= set(state.services) <= expected_services)
+        or before.services.keys() != state.services.keys()
+        or role not in state.services
+        or role in init_services
+        or any(
+            (service.state not in {"completed", "running"} if name in init_services else service.state != "running")
+            for name, service in state.services.items()
+        )
+        or any(service != before.services[name] for name, service in state.services.items() if name != role)
+    ):
         raise TaskBoundaryError("emergency_reconciliation_required")
     if recovery.action == "controlled_restart":
         if state.services[role] != before.services[role].model_copy(update={"state": "running"}):

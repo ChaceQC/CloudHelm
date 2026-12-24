@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { amountPattern, type IncidentProps, useIncidentQuery } from "../lib/incidents";
-import type { BudgetCurrency, ModelConfigCatalogView } from "../types";
+import { amountPattern, useIncidentQuery } from "../lib/incidents";
+import type { AppNavigation } from "../lib/navigation";
+import type { BudgetCurrency, IncidentView, ModelConfigCatalogView } from "../types";
+import type { Hub } from "../useHub";
 import type { Progress } from "./IncidentRepair";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
@@ -17,8 +19,15 @@ interface Investigation {
   agent_summary: string | null; agent_requested_action: RequestedAction | null; can_start: boolean;
 }
 
-interface InvestigationProps extends IncidentProps {
-  notesActions: boolean;
+interface BaseIncidentScope {
+  hub: Hub;
+  nav: AppNavigation;
+  incident: IncidentView;
+  route: string;
+  reload: number;
+}
+
+interface InvestigationProps extends BaseIncidentScope {
   canRequest: boolean;
   progress: Progress | undefined;
   onReview: (tab: "restarts" | "repair") => void;
@@ -31,62 +40,77 @@ export function IncidentInvestigation(props: InvestigationProps) {
   if (!data) return <p className="ch-muted">正在查询诊断报告…</p>;
   const { report, task_id, run_state, reason_code, agent_summary, agent_requested_action, budget } = data;
   const { release_id, recommendation } = report;
-  return <>
-    <section className="ch-card">
-      <div className="ch-events-toolbar">
-        <h3 className="ch-section-title">预设诊断</h3>
-        <TimeText value={report.generated_at} />
-        {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openObject(release_id)} />}
-      </div>
-      {([["证据", report.evidence], ["推断", report.inferences],
-        ["待查事项", report.unknowns], ["建议", report.suggestions]] as const).map(([label, lines]) => (
-        <div key={label}>
-          <strong>{label}</strong>
-          {lines.length ? lines.map(line => <div key={line}>{line}</div>) : <div className="ch-muted">暂无</div>}
+  return (
+    <>
+      <section className="ch-card">
+        <div className="ch-events-toolbar">
+          <h3 className="ch-section-title">预设诊断</h3>
+          <TimeText value={report.generated_at} />
+          {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openObject(release_id)} />}
         </div>
-      ))}
-      {props.notesActions && recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") &&
-        <ActionReview {...props} action={recommendation} fromAgent={false} />}
-    </section>
-    <section className="ch-card">
-      <h3 className="ch-section-title">运维 Agent 调查</h3>
-      <p className="ch-muted">调查单独计费。Agent 只能查看已授权的记录并提出建议。
-        {props.notesActions && "重启或修复须由有权限的用户核对后另行提交。"}</p>
-      {task_id && <KeyValueGrid items={[
-        { label: "调查任务", value: <IdChip value={task_id} onClick={() => nav.openTask(task_id, "agent")} /> },
-        { label: "调查总预算", value: budget && budget.amount + " " + budget.currency },
-        { label: "最近一轮", value: <IdChip value={data.run_id} /> },
-        { label: "运行进度", value: run_state ? <StatusBadge value={run_state} /> : "暂无记录" },
-      ]} />}
-      {agent_summary && <Callout title="调查结论"><div style={{ whiteSpace: "pre-wrap" }}>{agent_summary}</div></Callout>}
-      {props.notesActions && agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
-      {props.notesActions && agent_summary && !agent_requested_action && <p className="ch-muted">本轮调查未提出重启或修复申请。</p>}
-      {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
-      {!report.release_id && <p className="ch-muted">故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
-      {data.can_start && <InvestigationForm {...props} budget={budget} />}
-    </section>
-  </>;
+        {([["证据", report.evidence], ["推断", report.inferences],
+          ["待查事项", report.unknowns], ["建议", report.suggestions]] as const).map(([label, lines]) => (
+          <div key={label}>
+            <strong>{label}</strong>
+            {lines.length ? lines.map(line => <div key={line}>{line}</div>) : <div className="ch-muted">暂无</div>}
+          </div>
+        ))}
+        {recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") && (
+          <ActionReview {...props} action={recommendation} fromAgent={false} />
+        )}
+      </section>
+      <section className="ch-card">
+        <h3 className="ch-section-title">运维 Agent 调查</h3>
+        <p className="ch-muted">由运维 Agent 排查日志与指标并给出建议（单独计费）。</p>
+        {task_id && (
+          <KeyValueGrid items={[
+            { label: "调查任务", value: <IdChip value={task_id} onClick={() => nav.openTask(task_id, "agent")} /> },
+            { label: "调查总预算", value: budget && budget.amount + " " + budget.currency },
+            { label: "最近一轮", value: <IdChip value={data.run_id} /> },
+            { label: "运行进度", value: run_state ? <StatusBadge value={run_state} /> : "暂无记录" },
+          ]} />
+        )}
+        {agent_summary && <Callout title="调查结论"><div style={{ whiteSpace: "pre-wrap" }}>{agent_summary}</div></Callout>}
+        {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
+        {agent_summary && !agent_requested_action && <p className="ch-muted">本轮调查未提出重启或修复申请。</p>}
+        {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
+        {!report.release_id && <p className="ch-muted">故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
+        {data.can_start && <InvestigationForm {...props} budget={budget} />}
+      </section>
+    </>
+  );
 }
 
 function ActionReview(props: InvestigationProps & { action: RequestedAction; fromAgent: boolean }) {
   const { action, fromAgent, canRequest, incident, progress, hub, onReview } = props;
   const reason = canRequest ? hub.whyCannot() : "当前账号没有申请权限。";
   if (action === "request_restart") {
-    return <RestartReview {...props} title={fromAgent ? "运维 Agent 申请重启后端" : "预设诊断建议核对重启条件"}
-      reason={incident.status === "investigating" ? reason : "只有排查中的故障可以申请重启。"} />;
+    return (
+      <RestartReview
+        {...props}
+        title={fromAgent ? "运维 Agent 申请重启服务" : "预设诊断建议核对重启条件"}
+        reason={incident.status === "investigating" ? reason : "只有排查中的故障可以申请重启。"}
+      />
+    );
   }
   const title = fromAgent ? "运维 Agent 申请代码修复" : "预设诊断建议核对修复条件";
   const active = incident.status === "investigating" || incident.status === "observing";
   const blocked = active ? reason : "只有排查中或观察中的故障可以创建修复任务。";
   const view = !progress || !!progress.repair_task_id;
-  return <Callout title={title} action={(view || !blocked) &&
-    <ActionButton type="button" size="sm" onClick={() => onReview("repair")}>
-      {view ? "查看修复记录" : "前往核对修复条件"}
-    </ActionButton>}>
-    {!progress ? "请在代码修复页核对任务记录。" : progress.repair_task_id ? <>
-      本次故障已有修复任务。{progress.repair_state && <StatusBadge value={progress.repair_state} />}
-    </> : blocked ?? "尚未创建修复任务。请核对线上版本并填写验收要求后再提交。"}
-  </Callout>;
+  return (
+    <Callout
+      title={title}
+      action={(view || !blocked) && (
+        <ActionButton type="button" size="sm" onClick={() => onReview("repair")}>
+          {view ? "查看修复记录" : "前往核对修复条件"}
+        </ActionButton>
+      )}
+    >
+      {!progress ? "请在重启与修复页核对任务记录。" : progress.repair_task_id ? (
+        <>本次故障已有修复任务。{progress.repair_state && <StatusBadge value={progress.repair_state} />}</>
+      ) : blocked ?? "尚未创建修复任务。请核对线上版本并填写验收要求后再提交。"}
+    </Callout>
+  );
 }
 
 const restartSummary = {
@@ -100,17 +124,23 @@ function RestartReview({ hub, route, reload, title, reason, onReview }:
   if (!data && !error) return <Callout title={title}>正在查询重启申请…</Callout>;
   const latest = data?.items[0];
   const view = !data || !!latest;
-  return <Callout title={title} action={(view || !reason) &&
-    <ActionButton type="button" size="sm" onClick={() => onReview("restarts")}>
-      {view ? "查看重启记录" : "前往核对重启条件"}
-    </ActionButton>}>
-    {error ? <ErrorNotice code={error} prefix="查询重启申请失败" />
-      : latest ? <>本次故障最近的重启申请 <StatusBadge value={latest.status} label={restartSummary[latest.status]} /></>
-      : reason ?? "尚未提交重启申请。请核对后端状态和重启影响，再决定是否申请。"}
-  </Callout>;
+  return (
+    <Callout
+      title={title}
+      action={(view || !reason) && (
+        <ActionButton type="button" size="sm" onClick={() => onReview("restarts")}>
+          {view ? "查看重启记录" : "前往核对重启条件"}
+        </ActionButton>
+      )}
+    >
+      {error ? <ErrorNotice code={error} prefix="查询重启申请失败" />
+        : latest ? <>本次故障最近的重启申请 <StatusBadge value={latest.status} label={restartSummary[latest.status]} /></>
+        : reason ?? "尚未提交重启申请。请核对目标服务状态和重启影响，再决定是否申请。"}
+    </Callout>
+  );
 }
 
-function InvestigationForm({ hub, incident, route, reload, budget }: IncidentProps & { budget: Investigation["budget"] }) {
+function InvestigationForm({ hub, incident, route, reload, budget }: BaseIncidentScope & { budget: Investigation["budget"] }) {
   const { data, error } = useIncidentQuery<ModelConfigCatalogView>(hub,
     "/api/projects/" + encodeURIComponent(incident.project_id) + "/model-configs", reload);
   const [choice, setChoice] = useState("");
@@ -142,16 +172,28 @@ function InvestigationForm({ hub, incident, route, reload, budget }: IncidentPro
           <span className="ch-field-label">调查模型</span>
           <select className="ch-select" value={selected?.key ?? ""} onChange={e => setChoice(e.target.value)} required>
             <option value="">请选择模型</option>
-            {options.map(({ key, config, model }) => <option key={key} value={key}>
-              {config.display_name} · {model.model_id} · {model.pricing.basis === "free" ? "免费" : model.pricing.currency}
-            </option>)}
+            {options.map(({ key, config, model }) => (
+              <option key={key} value={key}>
+                {config.display_name} · {model.model_id} · {model.pricing.basis === "free" ? "免费" : model.pricing.currency}
+              </option>
+            ))}
           </select>
         </label>
-        {!budget && <label className="ch-field">
-          <span className="ch-field-label">调查总预算 {currency}</span>
-          <input key={currency} name="amount" className="ch-input" required inputMode="decimal" maxLength={25}
-            pattern={amountPattern} title="整数部分最多 16 位，小数部分最多 8 位" />
-        </label>}
+        {!budget && (
+          <label className="ch-field">
+            <span className="ch-field-label">调查总预算 {currency}</span>
+            <input
+              key={currency}
+              name="amount"
+              className="ch-input"
+              required
+              inputMode="decimal"
+              maxLength={25}
+              pattern={amountPattern}
+              title="整数部分最多 16 位，小数部分最多 8 位"
+            />
+          </label>
+        )}
       </div>
       <div className="ch-btn-group">
         <ActionButton variant="primary" disabled={!!reason} disabledReason={reason} type="submit">

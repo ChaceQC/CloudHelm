@@ -40,8 +40,6 @@ export function RemoteSshBootstrapModal({
   const [hubCaPem, setHubCaPem] = useState("");
   const [tunnelRemotePort, setTunnelRemotePort] = useState("19443");
   const [tunnelLocalPort, setTunnelLocalPort] = useState("19443");
-  const [site, setSite] = useState(false);
-  const [sitePort, setSitePort] = useState("58120");
   const [storageMode, setStorageMode] = useState<"loopback_ext4" | "existing_mount">("loopback_ext4");
   const [existingMountRoot, setExistingMountRoot] = useState("/var/lib/cloudhelm-remote");
   const [memoryMib, setMemoryMib] = useState("2048");
@@ -68,7 +66,6 @@ export function RemoteSshBootstrapModal({
     ?? (!username.trim() || !(authMode === "private_key" ? privateKey.trim() : password) ? "请填写 SSH 登录信息" : undefined)
     ?? (connectionMode === "direct_https" && !hubRemoteUrl.trim() ? "请填写目标机可访问的 Hub HTTPS 地址" : undefined);
   const bootstrapDisabledReason = checkReason
-    ?? (site && (!Number.isInteger(+sitePort) || +sitePort < 1 || +sitePort > 65535) ? "请填写有效的站点端口" : undefined)
     ?? (!system ? "请先检查安装环境" : undefined)
     ?? (system?.checks.some(item => !item.passed) ? "请修复未通过的检查项，然后重新检查" : undefined)
     ?? (!targetId.trim() ? "请填写目标节点 ID" : undefined);
@@ -133,8 +130,7 @@ export function RemoteSshBootstrapModal({
     try {
       const res = await hub.submitSecret<RemoteBootstrapResult>(
         `/api/projects/${encodeURIComponent(projectId)}/targets/bootstrap-ssh`,
-        { ...installationInput(), target_id: targetId.trim(), credential_lifetime_days: 90,
-          site_port: site ? Number(sitePort) : null },
+        { ...installationInput(), target_id: targetId.trim(), credential_lifetime_days: 90 },
       );
       setResult(res);
       setPrivateKey("");
@@ -163,7 +159,7 @@ export function RemoteSshBootstrapModal({
           <div>
             <h2 id="ch-ssh-bootstrap-title" className="ch-modal-title">SSH 自动引导安装远端节点</h2>
             <span className="ch-field-hint">
-              获取指纹时只发送主机和端口。核对后，登录凭据仅用于本次环境检查和安装，不会写入本地 SQLite 或审计日志。
+              核对主机指纹后，登录凭据仅用于本次检查与安装。
             </span>
           </div>
           <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={probing || submitting} aria-label="关闭">
@@ -177,8 +173,7 @@ export function RemoteSshBootstrapModal({
               {result.steps.some(step => step.step === "reverse_tunnel_check" && step.status === "failed")
                 ? <Callout tone="warn" title="节点已登记，隧道待重连">请在远端节点页查看断线原因并重新连接。</Callout>
                 : <Callout tone="success" title="远端节点已安装并完成登记">
-                Remote Agent 已在目标机以 systemd 托管运行，Hub 已自动采集并保存其安装标识与执行器信息。
-                请绑定环境并等待节点上报。桌面 L3 还需管理员在 Hub 运行 connect-runner，完成目标机构建配置后再提交需求。
+                远端服务已启动并完成登记，请绑定环境并等待节点上报。如需在目标机直接构建，请管理员在 Hub 运行 connect-runner 完成构建配置。
               </Callout>}
               <KeyValueGrid
                 items={[
@@ -188,9 +183,6 @@ export function RemoteSshBootstrapModal({
                   { label: "当前版本", value: <span className="ch-mono">版本 {result.generation}</span> },
                   { label: "回连地址", value: <span className="ch-mono">{result.hub_url_configured}</span> },
                   { label: "托管单元", value: <span className="ch-mono">{result.service_unit} / {result.docker_unit}</span> },
-                  ...Object.entries(result.secret_refs).map(([slot, ref]) => ({
-                    label: slot, value: <IdChip value={ref} full />,
-                  })),
                 ]}
               />
               <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -286,7 +278,7 @@ export function RemoteSshBootstrapModal({
                 <label className="ch-field">
                   <span className="ch-field-label">回连 Hub 模式</span>
                   <select className="ch-select" value={connectionMode} onChange={e => setConnectionMode(e.target.value as "direct_https" | "ssh_reverse_tunnel")}>
-                    <option value="ssh_reverse_tunnel">SSH 反向隧道（适合本机 WSL 无公网 IP）</option>
+                    <option value="ssh_reverse_tunnel">SSH 反向隧道（适合 Hub 所在机器没有公网 IP）</option>
                     <option value="direct_https">直连 HTTPS Hub（远端可直接访问 Hub 地址）</option>
                   </select>
                 </label>
@@ -308,31 +300,19 @@ export function RemoteSshBootstrapModal({
               ) : (
                 <div className="ch-form-row">
                   <label className="ch-field">
-                    <span className="ch-field-label">远端回环监听端口 (`reverse_tunnel_remote_port`)</span>
+                    <span className="ch-field-label">远端回环监听端口</span>
                     <input className="ch-input ch-input-mono" type="number" min={1024} max={65535} value={tunnelRemotePort} onChange={e => setTunnelRemotePort(e.target.value)} required />
                   </label>
                   <label className="ch-field">
-                    <span className="ch-field-label">本机 Hub 远端通道端口 (`reverse_tunnel_local_port`)</span>
+                    <span className="ch-field-label">本机 Hub 远端通道端口</span>
                     <input className="ch-input ch-input-mono" type="number" min={1024} max={65535} value={tunnelLocalPort} onChange={e => setTunnelLocalPort(e.target.value)} required />
                   </label>
                 </div>
               )}
 
-              <label className="ch-field">
-                <span className="ch-field-label">部署应用</span>
-                <select className="ch-select" value={site ? "site" : "notes"} onChange={e => setSite(e.target.value === "site")}>
-                  <option value="notes">便签项目 · PostgreSQL</option>
-                  <option value="site">静态站点或 Node 双服务 · 无数据库</option>
-                </select>
-              </label>
-              {site && <label className="ch-field">
-                <span className="ch-field-label">站点在目标机的回环端口（与 Compose 的宿主端口一致）</span>
-                <input className="ch-input" type="number" min={1} max={65535} value={sitePort}
-                  onChange={e => setSitePort(e.target.value)} required />
-              </label>}
               {storageMode === "existing_mount" && (
                 <label className="ch-field">
-                  <span className="ch-field-label">已有独立挂载点绝对路径 (`existing_mount_root`)</span>
+                  <span className="ch-field-label">已有独立挂载点绝对路径</span>
                   <input className="ch-input ch-input-mono" value={existingMountRoot} onChange={e => setExistingMountRoot(e.target.value)} required placeholder="/var/lib/cloudhelm-remote" />
                 </label>
               )}
@@ -379,7 +359,7 @@ export function RemoteSshBootstrapModal({
                     ))}
                   </>
                 ) : (
-                  <span className="ch-field-hint">{checkReason ?? "只读检查权限、系统、安装依赖、存储和 HTTPS 通道。修改配置后请重新检查。"}</span>
+                  <span className="ch-field-hint">{checkReason ?? "检查系统权限、依赖、存储和连接通道。"}</span>
                 )}
               </div>
 

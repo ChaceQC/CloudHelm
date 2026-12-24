@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AgentPanel, useAgentProgress, type AgentTarget } from "./AgentPanel";
 import { taskPath } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { IconChevronDown, IconPlay, IconRefresh, IconTasks, IconTrash } from "./components/Icons";
+import {
+  IconClose, IconMore, IconPlay, IconRefresh, IconTasks, IconTrash,
+} from "./components/Icons";
 import { MergeTaskProgress } from "./components/MergeTaskProgress";
-import { ActionButton, Callout, EmptyState, IdChip, JsonDrawer, KeyValueGrid, SegmentedControl, StatusBadge, TimeText } from "./components/Primitives";
+import {
+  ActionButton, Callout, EmptyState, IdChip, JsonDrawer, SegmentedControl, StatusBadge,
+} from "./components/Primitives";
 import { TaskAutoSummary } from "./components/TaskAutoSummary";
 import { TaskResources } from "./components/TaskResources";
 import { WorkItemAcceptModal } from "./components/WorkItemAcceptModal";
@@ -12,12 +16,20 @@ import { HumanTestPanel } from "./HumanTestPanel";
 import type { AppNavigation, TaskDiffIntent, TaskTab, VerificationJumpTarget } from "./lib/navigation";
 import { buildOperationJump } from "./lib/navigation";
 import { explainCode, TASK_STAGE_LABELS } from "./lib/status";
-import type { Json, Task, WorkItem } from "./types";
+import type { Task, WorkItem } from "./types";
 import type { Hub } from "./useHub";
 import { VerificationPanel } from "./VerificationPanel";
 
 export type { TaskTab };
-type DrawerSection = "agent" | "verification" | "human_test" | "advanced";
+
+type MainTab = "overview" | "agent" | "verification" | "merge_resources";
+type TestSubTab = "auto" | "human";
+
+function resolveMainTab(tab?: TaskTab): MainTab {
+  if (!tab || tab === "overview") return "overview";
+  if (tab === "human_test") return "verification";
+  return tab;
+}
 
 export function TaskPanel({
   hub,
@@ -34,11 +46,14 @@ export function TaskPanel({
   verificationIntent?: VerificationJumpTarget | null;
   nav: AppNavigation;
 }) {
-  const [drawerOpen, setDrawerOpen] = useState(() => Boolean(tabIntent && tabIntent.tab !== "overview"));
-  const [drawerSection, setDrawerSection] = useState<DrawerSection>(() =>
-    tabIntent && tabIntent.tab !== "overview" ? tabIntent.tab : "agent",
+  const [activeTab, setActiveTab] = useState<MainTab>(() => resolveMainTab(tabIntent?.tab));
+  const [testSubTab, setTestSubTab] = useState<TestSubTab>(() =>
+    tabIntent?.tab === "human_test" ? "human" : "auto",
   );
   const [agentTarget, setAgentTarget] = useState<AgentTarget | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
   const progress = useAgentProgress(hub, task, !!task && task.state !== "draft");
   const agent = progress.canQuery ? progress.summary.current?.value : undefined;
 
@@ -51,11 +66,26 @@ export function TaskPanel({
   useEffect(() => {
     if (!tabIntent) return;
     setAgentTarget(null);
-    if (tabIntent.tab !== "overview") {
-      setDrawerSection(tabIntent.tab);
-      setDrawerOpen(true);
-    }
+    setActiveTab(resolveMainTab(tabIntent.tab));
+    if (tabIntent.tab === "human_test") setTestSubTab("human");
+    else if (tabIntent.tab === "verification") setTestSubTab("auto");
   }, [tabIntent?.nonce]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   if (!task) {
     return (
@@ -63,7 +93,7 @@ export function TaskPanel({
         <EmptyState
           icon={<IconTasks size={20} />}
           title="选择一条需求查看进度"
-          description="在左侧选择任务，或点击「新建需求」输入标题和目标，后台会自动完成开发、验收和合入。"
+          description="从左侧选择任务，或点「新建需求」提交目标，后台会自动推进开发、验收和合入。"
         />
       </div>
     );
@@ -76,13 +106,16 @@ export function TaskPanel({
   };
   const closed = task.ordinary_progress_closed || !!task.cancellation;
   const paused = task.state === "paused";
-  const cancellation = task.cancellation as Json | null;
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
-  const needsHumanTestInline = task.attention?.kind === "human_test";
+  const needsHumanTest = task.attention?.kind === "human_test";
+  const hasRunningAgent = !!agent?.sessions.some(s =>
+    s.runs.some(r => r.state === "running" || r.state === "queued"),
+  );
 
-  const openDrawer = (section: DrawerSection) => {
-    setDrawerSection(section);
-    setDrawerOpen(true);
+  const jumpTab = (next: TaskTab) => {
+    setActiveTab(resolveMainTab(next));
+    if (next === "human_test") setTestSubTab("human");
+    else if (next === "verification") setTestSubTab("auto");
   };
 
   const pauseOrResume = () => {
@@ -90,11 +123,12 @@ export function TaskPanel({
   };
 
   const cancelDisabledReason = hub.whyCannot("task.cancel")
-    ?? (task.cancellation ? "已提交取消请求，正在等待停止核对" : undefined);
+    ?? (task.cancellation ? "已提交取消，等待后台停止" : undefined);
+  const deleteDisabledReason = hub.whyCannot("task.cancel");
 
   return (
     <article className="ch-detail-pane">
-      <div className="ch-detail-header no-tabs">
+      <div className="ch-detail-header">
         <div className="ch-detail-title-bar">
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
@@ -133,175 +167,236 @@ export function TaskPanel({
                 onClick={pauseOrResume}
               >
                 {paused && <IconPlay size={12} />}
-                <span>{paused ? "恢复继续" : "暂停自动推进"}</span>
+                <span>{paused ? "继续推进" : "暂停"}</span>
               </ActionButton>
             )}
-            {!closed && (
-              <ActionButton
-                size="sm"
-                disabled={!hub.can("task.cancel")}
-                disabledReason={cancelDisabledReason}
-                onClick={() => { setCancelReason(""); setConfirmCancel(true); }}
+
+            <div className="ch-menu-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm ch-btn-icon"
+                aria-label="更多任务操作"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="更多操作"
+                onClick={() => setMenuOpen(v => !v)}
               >
-                取消任务
-              </ActionButton>
-            )}
-            <ActionButton
-              size="sm"
-              disabled={!hub.identity}
-              onClick={() => { void hub.refresh(); }}
-            >
-              <IconRefresh size={12} />
-              <span>刷新</span>
-            </ActionButton>
-            <ActionButton
-              size="sm"
-              variant="danger"
-              disabled={!hub.can("task.cancel") || deleting}
-              disabledReason={hub.whyCannot("task.cancel")}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <IconTrash size={12} />
-              <span>删除</span>
-            </ActionButton>
+                <IconMore size={15} />
+              </button>
+              {menuOpen && (
+                <div className="ch-menu-popover" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ch-menu-item"
+                    disabled={!hub.identity}
+                    onClick={() => { setMenuOpen(false); void hub.refresh(); }}
+                  >
+                    <IconRefresh size={13} />
+                    <span>刷新状态</span>
+                  </button>
+                  {!closed && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ch-menu-item"
+                      disabled={!hub.can("task.cancel")}
+                      title={cancelDisabledReason}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setCancelReason("");
+                        setConfirmCancel(true);
+                      }}
+                    >
+                      <IconClose size={13} />
+                      <span>取消任务</span>
+                    </button>
+                  )}
+                  <div className="ch-menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ch-menu-item danger"
+                    disabled={!hub.can("task.cancel") || deleting}
+                    title={deleteDisabledReason}
+                    onClick={() => { setMenuOpen(false); setConfirmDelete(true); }}
+                  >
+                    <IconTrash size={13} />
+                    <span>删除任务</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
+        </div>
+
+        <div className="ch-tabs" role="tablist" aria-label="任务视图切换">
+          <button
+            type="button"
+            role="tab"
+            className="ch-tab"
+            aria-selected={activeTab === "overview"}
+            onClick={() => setActiveTab("overview")}
+          >
+            <span>概览</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="ch-tab"
+            aria-selected={activeTab === "agent"}
+            onClick={() => setActiveTab("agent")}
+          >
+            <span>开发与会话</span>
+            {hasRunningAgent && <span className="ch-live-dot active" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="ch-tab"
+            aria-selected={activeTab === "verification"}
+            onClick={() => {
+              setActiveTab("verification");
+              if (needsHumanTest) setTestSubTab("human");
+            }}
+          >
+            <span>验收与测试</span>
+            {needsHumanTest && <span className="ch-tab-dot" title="需要人工测试" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="ch-tab"
+            aria-selected={activeTab === "merge_resources"}
+            onClick={() => setActiveTab("merge_resources")}
+          >
+            <span>合入与资源</span>
+            {task.blockers.length > 0 && task.state !== "completed" && (
+              <span className="ch-tab-badge warn">{task.blockers.length}</span>
+            )}
+          </button>
         </div>
       </div>
 
       <div className="ch-detail-scroll">
-        <TaskAutoSummary
-          hub={hub}
-          task={task}
-          agent={agent}
-          diffIntent={diffIntent}
-          nav={nav}
-          onOpenDrawer={openDrawer}
-          onResume={pauseOrResume}
-        />
-
-        {cancellation && (
-          <Callout tone="warn" title="已提交取消请求，正在确认后台操作全部停止">
-            <KeyValueGrid
-              items={[
-                { label: "取消原因", value: String(cancellation.cancel_reason ?? "—") },
-                { label: "提交时间", value: <TimeText value={cancellation.cancel_requested_at as string | undefined} /> },
-              ]}
-            />
-          </Callout>
+        {activeTab === "overview" && (
+          <TaskAutoSummary
+            hub={hub}
+            task={task}
+            agent={agent}
+            diffIntent={diffIntent}
+            nav={nav}
+            onSwitchTab={jumpTab}
+            onResume={pauseOrResume}
+          />
         )}
 
-        {needsHumanTestInline && (
-          <section className="ch-card">
-            <h3 className="ch-section-title">人工测试（策略要求）</h3>
-            <HumanTestPanel hub={hub} task={task} nav={nav} />
-          </section>
+        {activeTab === "agent" && (
+          <AgentPanel
+            hub={hub}
+            task={task}
+            nav={nav}
+            progress={progress}
+            initialTarget={agentTarget}
+          />
         )}
 
-        <details
-          className="ch-disclosure"
-          open={drawerOpen}
-          onToggle={e => setDrawerOpen(e.currentTarget.open)}
-        >
-          <summary>
-            <span>执行明细与人工干预（会话、工作区接管、全部报告与底层记录）</span>
-            <IconChevronDown size={14} />
-          </summary>
-          <div className="ch-disclosure-body ch-form-stack">
-            <SegmentedControl
-              value={drawerSection}
-              onChange={setDrawerSection}
-              ariaLabel="执行明细分类"
-              options={[
-                { value: "agent", label: "会话与工作区接管" },
-                { value: "verification", label: "全部验收报告" },
-                { value: "human_test", label: "人工测试" },
-                { value: "advanced", label: "资源与底层排障" },
-              ]}
-            />
+        {activeTab === "verification" && (
+          <div className="ch-form-stack">
+            <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+              <SegmentedControl
+                value={testSubTab}
+                onChange={setTestSubTab}
+                ariaLabel="验收与测试分类"
+                options={[
+                  { value: "auto", label: "自动验收" },
+                  { value: "human", label: needsHumanTest ? "人工测试（待处理）" : "人工测试与预览" },
+                ]}
+              />
+            </div>
 
-            {drawerSection === "agent" && (
-              <AgentPanel hub={hub} task={task} nav={nav} progress={progress} initialTarget={agentTarget} />
-            )}
-            {drawerSection === "verification" && (
+            {testSubTab === "auto" ? (
               <VerificationPanel hub={hub} task={task} jumpTarget={verificationIntent} nav={nav} />
-            )}
-            {drawerSection === "human_test" && (
+            ) : (
               <HumanTestPanel hub={hub} task={task} nav={nav} />
             )}
-            {drawerSection === "advanced" && (
-              <div className="ch-form-stack">
-                {task.state !== "draft" && (
-                  <MergeTaskProgress hub={hub} task={task} nav={nav} onAccept={setAcceptingItem} />
-                )}
+          </div>
+        )}
 
-                {hub.snapshot?.available_actions.includes("resource.read") && (
-                  <TaskResources hub={hub} taskId={task.task_id} />
-                )}
+        {activeTab === "merge_resources" && (
+          <div className="ch-form-stack">
+            {task.state !== "draft" ? (
+              <MergeTaskProgress hub={hub} task={task} nav={nav} onAccept={setAcceptingItem} />
+            ) : (
+              <Callout tone="info">任务启动并提交候选代码后，这里会显示合并队列进度。</Callout>
+            )}
 
-                {task.blockers.length > 0 && (
-                  <div className="ch-blocker-list">
-                    <strong style={{ fontSize: 13 }}>当前待满足条件 ({task.blockers.length})</strong>
-                    {task.blockers.map((blocker, idx) => {
-                      const explained = explainCode(blocker.code);
-                      const targetId = blocker.object_id ?? task.task_id;
-                      const isOp = blocker.object_kind === "operation" && !!blocker.object_id;
-                      const isMerge = isOp && blocker.object_id!.startsWith("merge-entry-");
-                      return (
-                        <div className="ch-blocker-card" key={`${blocker.code}-${targetId}-${idx}`}>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                            <strong style={{ color: "var(--warn-fg)" }}>{explained.title}</strong>
-                            {explained.hint && <span className="ch-muted">{explained.hint}</span>}
-                          </div>
-                          <IdChip
-                            value={targetId}
-                            onClick={isMerge
-                              ? () => nav.openMergeQueue(blocker.object_id!, task.task_id)
-                              : isOp
-                                ? () => nav.openOperation(buildOperationJump(blocker.object_id!, { taskId: task.task_id }))
-                                : undefined}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+            {hub.snapshot?.available_actions.includes("resource.read") && (
+              <TaskResources hub={hub} taskId={task.task_id} />
+            )}
 
-                <div className="ch-btn-group">
-                  <ActionButton
-                    size="sm"
-                    disabled={!hub.can(task.cancellation ? "task.cancel" : "task.command")}
-                    disabledReason={hub.whyCannot(task.cancellation ? "task.cancel" : "task.command")}
-                    onClick={() => {
-                      void hub.command(`${taskPath(task.task_id)}/reconcile`, {
-                        expected_version: task.version,
-                        expected_control_revision: task.control_revision,
-                        purpose: task.cancellation ? "cancellation" : "completion",
-                      });
-                    }}
-                  >
-                    核对后台控制状态
-                  </ActionButton>
-                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openMergeQueue(undefined, task.task_id)}>
-                    查看合并队列
-                  </button>
-                </div>
-
-                <JsonDrawer value={task} title="查看任务原始数据 JSON" />
+            {task.blockers.length > 0 && (
+              <div className="ch-blocker-list">
+                <strong style={{ fontSize: 13 }}>当前待满足条件 ({task.blockers.length})</strong>
+                {task.blockers.map((blocker, idx) => {
+                  const explained = explainCode(blocker.code);
+                  const targetId = blocker.object_id ?? task.task_id;
+                  const isOp = blocker.object_kind === "operation" && !!blocker.object_id;
+                  const isMerge = isOp && blocker.object_id!.startsWith("merge-entry-");
+                  return (
+                    <div className="ch-blocker-card" key={`${blocker.code}-${targetId}-${idx}`}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                        <strong style={{ color: "var(--warn-fg)" }}>{explained.title}</strong>
+                        {explained.hint && <span className="ch-muted">{explained.hint}</span>}
+                      </div>
+                      <IdChip
+                        value={targetId}
+                        onClick={isMerge
+                          ? () => nav.openMergeQueue(blocker.object_id!, task.task_id)
+                          : isOp
+                            ? () => nav.openOperation(buildOperationJump(blocker.object_id!, { taskId: task.task_id }))
+                            : undefined}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             )}
+
+            <div className="ch-btn-group">
+              <ActionButton
+                size="sm"
+                disabled={!hub.can(task.cancellation ? "task.cancel" : "task.command")}
+                disabledReason={hub.whyCannot(task.cancellation ? "task.cancel" : "task.command")}
+                onClick={() => {
+                  void hub.command(`${taskPath(task.task_id)}/reconcile`, {
+                    expected_version: task.version,
+                    expected_control_revision: task.control_revision,
+                    purpose: task.cancellation ? "cancellation" : "completion",
+                  });
+                }}
+              >
+                核对后台状态
+              </ActionButton>
+              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openMergeQueue(undefined, task.task_id)}>
+                打开合并队列
+              </button>
+            </div>
+
+            <JsonDrawer value={task} title="查看任务原始 JSON" />
           </div>
-        </details>
+        )}
       </div>
 
       <ConfirmDialog
         open={confirmCancel}
         title="确认取消此任务？"
-        confirmLabel="确认提交取消"
+        confirmLabel="确认取消"
         busy={hub.busy}
         description={
           <div className="ch-form-stack">
             <p style={{ margin: 0 }}>
-              取消后后台会立即停止后续自动步骤，并等待正在运行的操作安全停止（不会自动回滚已有代码）。
+              进行中的步骤会停止，已改动的代码会保留。
             </p>
             <label className="ch-field">
               <span className="ch-field-label">取消原因</span>
@@ -330,14 +425,12 @@ export function TaskPanel({
       <ConfirmDialog
         open={confirmDelete}
         title="确认删除此任务？"
-        confirmLabel="确认删除任务"
+        confirmLabel="确认删除"
         busy={deleting || hub.busy}
         description={
-          <div className="ch-form-stack">
-            <p style={{ margin: 0 }}>
-              即将删除 <strong>{task.declaration.title}</strong>。如果任务下还有运行中的开发、未销毁的环境，或已经被发布版本引用，系统会拦截并提示原因。
-            </p>
-          </div>
+          <p style={{ margin: 0 }}>
+            确定删除 <strong>{task.declaration.title}</strong>？删除后无法恢复。
+          </p>
         }
         onCancel={() => { if (!deleting) setConfirmDelete(false); }}
         onConfirm={() => {

@@ -39,7 +39,11 @@ function CandidateSelection({ choices, disabledReason, onSave }: Pick<Compositio
               }} />
             <strong>{itemName(key)}</strong>
             {candidateId ? <span className="ch-mono">{candidateId}</span>
-              : <span>{item?.submitted_candidate_id ? "原候选已过期，请重新提交" : "待提交候选"}</span>}
+              : <span>{item?.submitted_candidate_id
+                ? (item.waiting_for.length ? "依赖候选已更新，请重新提交"
+                  : item.state === "running" ? "工作项运行中，待重新确认候选"
+                  : "原候选已过期，请重新提交")
+                : "待提交候选"}</span>}
           </label>
           {item?.owner_session_id && <IdChip label="负责会话" value={item.owner_session_id} />}
           {!!item?.waiting_for.length && <span className="ch-muted">还在等{item.waiting_for.map(itemName).join("、")}</span>}
@@ -55,7 +59,6 @@ function CandidateSelection({ choices, disabledReason, onSave }: Pick<Compositio
         description={(
           <div className="ch-form-stack" style={{ overflowWrap: "anywhere" }}>
             {choices.map(({ key }) => <div key={key}><strong>{itemName(key)}</strong>　<code>{selected[key]}</code></div>)}
-            <span>平台只组合选定的版本。后续有新提交时，需要重新选择并验证。</span>
           </div>
         )}
         onCancel={() => setConfirming(false)}
@@ -116,7 +119,6 @@ function CompositionResult({ result, stale, onInspect }: {
           </ActionButton>
         </div>
       ))}
-      <span className="ch-muted">当前差异来自工作区，可能包含选定候选之后的修改。</span>
     </div>
   );
 }

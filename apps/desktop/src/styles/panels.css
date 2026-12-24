@@ -90,6 +90,25 @@
   gap: 4px;
 }
 
+.ch-stat-tile-btn {
+  text-align: left;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease, box-shadow 100ms ease;
+}
+
+.ch-stat-tile-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.ch-stat-tile-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
 .ch-stat-label {
   font-size: var(--text-xs);
   color: var(--text-muted);
@@ -1042,4 +1061,305 @@
   flex-wrap: wrap;
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
+}
+
+/* Phase 3: Compact Agent Budget Strip + Popover */
+.ch-budget-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.ch-budget-summary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ch-budget-summary-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.ch-budget-mini-bar {
+  width: 110px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--border-subtle);
+  overflow: hidden;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.ch-budget-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(440px, 100%);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Phase 3: Agent Sessions Left-List / Right-Detail Split */
+.ch-agent-split {
+  display: grid;
+  grid-template-columns: minmax(270px, 340px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.ch-agent-left {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ch-agent-right {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ch-agent-session-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-agent-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ch-agent-run-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.ch-agent-run-item:hover {
+  background: var(--bg-hover);
+}
+
+.ch-agent-run-item.selected {
+  background: var(--bg-selected);
+  border-color: var(--accent-border);
+}
+
+.ch-agent-run-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ch-agent-run-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.ch-agent-notice-bar {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font-size: var(--text-xs);
+}
+
+.ch-agent-notice-bar > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ch-agent-notice-bar > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Phase 3: Deploy Hub Top Strip + Two-Column Layout */
+.ch-deploy-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ch-deploy-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.ch-deploy-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ch-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+}
+
+.ch-metric-pill strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-metric-pill-btn {
+  cursor: pointer;
+  transition: border-color 100ms ease, background 100ms ease;
+}
+
+.ch-metric-pill-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-hover);
+}
+
+.ch-env-list-pane {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-list);
+  border-right: 1px solid var(--border-subtle);
+  min-height: 0;
+}
+
+.ch-env-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--neutral-dot);
+}
+
+.ch-env-dot.online { background: var(--success-dot); }
+.ch-env-dot.warn { background: var(--warn-dot); }
+.ch-env-dot.danger { background: var(--danger-dot); }
+
+/* Phase 3: Incident Sticky Recovery Strip */
+.ch-incident-sticky-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: var(--text-xs);
+}
+
+.ch-incident-probe-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+}
+
+/* Phase 3: Project Settings Card Grid */
+.ch-settings-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ch-settings-save-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 1120px) {
+  .ch-agent-split {
+    grid-template-columns: 1fr;
+  }
+  .ch-env-list-pane {
+    width: 248px;
+  }
 }

@@ -13,7 +13,8 @@ from database.uow import UnitOfWork
 from modules.delivery import deployment_application, deployment_control, remote_permits
 from modules.delivery.deployment_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import write_object
-from modules.delivery.release_recipe import archive_runtime, delivery_digest
+from modules.delivery.release_recipe import compile_release_runtime, delivery_digest
+from modules.delivery.release_validation import VALIDATION_DATABASE_REFS
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.identity.actors import _authenticated_actor
@@ -26,14 +27,17 @@ from packages.contracts.p1.delivery_records import EnvironmentState, ObservedSer
 from packages.contracts.p1.delivery_requests import CreateReleaseRequest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck
 from packages.contracts.p1.identity_requests import CreateProjectRequest, CreateUserRequest, IssueSessionRequest
-from packages.contracts.p1.migration_chain import REFERENCE_HEAD, REFERENCE_MIGRATION_FILES
-from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
+from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEAD, REFERENCE_MIGRATION_FILES
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
+from packages.contracts.p1.workspace_git import content_digest
+
+_BUILTIN_NOTES_COMPOSE = import_module("services.dev-runner.engineering_definition")._BUILTIN_NOTES_COMPOSE
 
 PROJECT = "p4-permits"
 TARGET = TargetRegistration(target_id="p4-target", installation_id="p4-installation", executor_instance="p4-executor",
     generation=1, docker_identity_kind="oci_manifest", supported_steps=SUPPORTED_STEPS,
     capacity=ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=4 * 1024**3, pids=128))
-CONFIG = ComposeEnvironmentConfig(config_revision_id="p4-config", secret_refs=REFERENCE_DATABASE_REFS,
+CONFIG = ComposeEnvironmentConfig(config_revision_id="p4-config", secret_refs=VALIDATION_DATABASE_REFS,
     parameters={"NGINX_WORKER_PROCESSES": "1"})
 
 
@@ -74,16 +78,31 @@ def fixture_release(context, request, *, initial_images=None):
             config_digest=image, image_id=image))
     inputs = (reference("acceptance_assets", "p4-acceptance"),)
     recipe = BuildFileInput(path="fixture", digest=delivery_digest("fixture"))
-    definition = BuildDefinition(recipes=(recipe,), locks=(recipe,), descriptor=recipe, compose=recipe,
-        config_schema=recipe, runtime_contract_ref=reference("runtime", "p4-runtime"), acceptance_assets_ref=inputs[0],
-        toolchain_refs=(reference("artifact", "p4-tools"),), base_image_refs=(reference("artifact", "p4-base"),),
-        migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in REFERENCE_MIGRATION_FILES.items()))
+    recipe2 = BuildFileInput(path="fixture-frontend", digest=delivery_digest("fixture-frontend"))
+    compose_digest = content_digest(_BUILTIN_NOTES_COMPOSE.encode("utf-8"))
+    compose_file = BuildFileInput(origin="controlled_recipe", path="compose.yaml", digest=compose_digest)
+    runtime_ref = EngineeringRef(
+        kind="runtime", object_id="p4-runtime", revision="r1", authority="artifacts",
+        digest=compose_digest, digest_algorithm="sha256",
+    )
+    definition = BuildDefinition(
+        recipes=(recipe, recipe2), locks=(recipe, recipe2), descriptor=recipe, compose=compose_file,
+        compose_source=_BUILTIN_NOTES_COMPOSE, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery,
+        preview=REFERENCE_NOTES_DESCRIPTOR.preview, output_roles=("frontend", "backend", "postgres"),
+        database_mode="postgres_alembic", config_schema=recipe, runtime_contract_ref=runtime_ref,
+        acceptance_assets_ref=inputs[0], toolchain_refs=(reference("artifact", "p4-tools"),),
+        base_image_refs=(reference("artifact", "p4-base"),),
+        migrations=tuple(BuildFileInput(path=path, digest=digest) for path, digest in REFERENCE_MIGRATION_FILES.items()),
+        migration_chain=REFERENCE_CHAIN,
+    )
     if initial_images:
         artifacts = tuple(initial_images.values())
     manifest = ReleaseManifest(release_id="p4-release", project_id=context.project_id, task_id="p4-task", build_run_id="p4-run",
         build_input_digest=delivery_digest(definition), source_commit="1" * 40, definition=definition,
         input_set=InputSet(input_set_id="p4-input", references=inputs, set_digest=input_set_digest(inputs)),
-        artifacts=tuple(artifacts), runtime=archive_runtime(artifacts), build_observation_id="p4-build-observation",
+        artifacts=tuple(artifacts),
+        runtime=compile_release_runtime(_BUILTIN_NOTES_COMPOSE, artifacts, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery),
+        build_observation_id="p4-build-observation",
         build_method_ref=reference("method", "p4-build-method"), **request.model_dump())
     return write_object(context, "release", manifest.release_id, manifest)
 
@@ -110,15 +129,15 @@ class SimulatedBackend(import_module("services.remote-agent.backend").Backend):
             assert requested == TARGET.capacity
 
         resources = SimpleNamespace(mount=ledger.directory, verify=verify)
-        super().__init__(ledger, None, resources, None, secret_files={})
+        super().__init__(ledger, None, resources, None)
         self.state = EnvironmentState(environment_revision=0)
         self.executed = []
 
     def _check_database_inputs(self, deployment):
         assert deployment.plan.configuration.configuration == CONFIG
 
-    def available_secret_refs(self):
-        return tuple(REFERENCE_DATABASE_REFS.values())
+    def has_managed_inputs(self, deployment) -> bool:
+        return True
 
     def observe_binding(self, binding):
         return self.state

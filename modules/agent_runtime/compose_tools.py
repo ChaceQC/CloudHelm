@@ -15,7 +15,6 @@ from modules.workspaces.workspace_views import file_parent, observe
 from packages.contracts.p1.project_descriptor import (
     DESCRIPTOR_FILENAME,
     PROJECT_DESCRIPTOR_SCHEMA_HINT,
-    REFERENCE_NOTES_DESCRIPTOR,
     diagnose_project_descriptor_bytes,
     parse_project_descriptor_bytes,
 )
@@ -44,13 +43,17 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
     if query.expected_manifest_digest is not None and query.expected_manifest_digest != manifest_digest:
         raise WorkspaceFileError("workspace_manifest_mismatch")
     descriptor_bytes, _ = _read_optional_file(files, observed, DESCRIPTOR_FILENAME, limit=32 * 1024)
+    if descriptor_bytes is None:
+        return {
+            "status": "rejected",
+            "code": "project_descriptor_required",
+            "message": f"Missing {DESCRIPTOR_FILENAME} in workspace root; declare a project descriptor before running this tool.",
+            "schema_hint": PROJECT_DESCRIPTOR_SCHEMA_HINT,
+        }
     try:
-        descriptor = (
-            parse_project_descriptor_bytes(descriptor_bytes)
-            if descriptor_bytes is not None else REFERENCE_NOTES_DESCRIPTOR
-        )
+        descriptor = parse_project_descriptor_bytes(descriptor_bytes)
     except ValueError:
-        diagnostics = diagnose_project_descriptor_bytes(descriptor_bytes or b"")
+        diagnostics = diagnose_project_descriptor_bytes(descriptor_bytes)
         return {
             "status": "rejected",
             "code": "workspace_project_descriptor_invalid",
@@ -79,7 +82,11 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
         items = []
         for entry in descriptor.dependency_manifests:
             manifest_entry = next((f for f in observed.manifest.files if f.path == entry.manifest_path), None)
-            lock_entry = next((f for f in observed.manifest.files if f.path == entry.lock_path), None)
+            lock_entry = (
+                next((f for f in observed.manifest.files if f.path == entry.lock_path), None)
+                if entry.lock_path is not None
+                else None
+            )
             items.append({
                 "ecosystem": entry.ecosystem,
                 "manifest_path": entry.manifest_path,
@@ -90,13 +97,15 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
                 "lock_digest": None if lock_entry is None else lock_entry.content_digest,
                 "offline_install_policy": (
                     "controlled_offline_cache_refresh_required"
-                    if manifest_entry is not None and lock_entry is not None
+                    if manifest_entry is not None and (entry.lock_path is None or lock_entry is not None)
                     else "manifest_or_lock_missing"
                 ),
             })
         return {
             **base,
             "project_kind": descriptor.project_kind,
+            "entry_service": descriptor.effective_entry_service(),
+            "services": sorted(descriptor.services),
             "mutable_path_globs": list(descriptor.mutable_path_globs),
             "dependencies": items,
             "guidance": (

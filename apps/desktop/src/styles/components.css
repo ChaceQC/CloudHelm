@@ -546,6 +546,10 @@
   flex-direction: column;
 }
 
+.ch-drawer-wide {
+  width: min(860px, 94vw);
+}
+
 /* Command Palette */
 .ch-palette-backdrop {
   position: fixed;
@@ -1054,4 +1058,103 @@ button.ch-step-pill:hover {
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* Overflow Action Menu (...) */
+.ch-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.ch-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 176px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ch-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ch-menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ch-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ch-menu-item.danger {
+  color: var(--danger-fg);
+}
+
+.ch-menu-item.danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
+.ch-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border-subtle);
+}
+
+/* Tab Badge & Attention Dot */
+.ch-tab-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--neutral-bg);
+  color: var(--neutral-fg);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ch-tab-badge.warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn-border);
+}
+
+.ch-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn-dot);
+  flex-shrink: 0;
+}
+
+.ch-tab-dot.danger {
+  background: var(--danger-dot);
+}
+
+.ch-tab-muted {
+  opacity: 0.72;
 }

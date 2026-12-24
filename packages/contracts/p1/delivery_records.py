@@ -9,16 +9,20 @@ from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet
 from packages.contracts.p0.permit_contracts import PlanStep
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.build_records import BuildArtifactRecord
-from packages.contracts.p1.build_requests import BuildDefinition
+from packages.contracts.p1.build_requests import BuildDefinition, BuildPlatform
 from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt
 from packages.contracts.p1.compose_contracts import ComposeDeploymentPlan, ComposeEnvironmentConfig, ComposeReleaseSpec
 from packages.contracts.p1.deployment_readiness import DeploymentReadiness
-from packages.contracts.p1.ghcr import GhcrUploadApproval
+from packages.contracts.p1.registry import RegistryImageSource
 
-ARCHIVE_VARIANT = "reference-notes-archive-linux-amd64-r1"
-SITE_VARIANT = "static-site-archive-linux-amd64-r1"
-NODE_VARIANT = "node-pair-archive-linux-amd64-r1"
+COMPOSE_ARCHIVE_VARIANT = "compose-archive-linux-amd64-r1"
+COMPOSE_ARCHIVE_VARIANTS: dict[BuildPlatform, str] = {
+    "linux/amd64": "compose-archive-linux-amd64-r1",
+    "linux/arm64": "compose-archive-linux-arm64-r1",
+}
+ComposeArchiveVariant = Literal["compose-archive-linux-amd64-r1", "compose-archive-linux-arm64-r1"]
 SecretVersionReference = Annotated[str, Field(pattern=r"^secret://[A-Za-z0-9._/-]+@v[0-9]+$")]
+DatabaseRevisionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@/-]{1,128}$")]
 
 
 class ReleaseManifest(Contract):
@@ -32,8 +36,7 @@ class ReleaseManifest(Contract):
     source_commit: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     input_set: InputSet
     definition: BuildDefinition
-    variant: Literal["reference-notes-archive-linux-amd64-r1", "static-site-archive-linux-amd64-r1",
-                     "node-pair-archive-linux-amd64-r1"] = ARCHIVE_VARIANT
+    variant: ComposeArchiveVariant = COMPOSE_ARCHIVE_VARIANT
     variant_digest: Digest
     node_runner_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
@@ -48,11 +51,16 @@ class ReleaseManifest(Contract):
         roles = [item.role for item in self.artifacts]
         if len(set(roles)) != len(roles):
             raise ValueError("release_artifact_roles_duplicate")
-        if (not self.definition.matches_services(self.artifacts) or set(roles) != set(self.runtime.services)
-                or (self.variant == ARCHIVE_VARIANT) != (self.definition.database_mode != "none")
-                or (self.variant == NODE_VARIANT) != (len(roles) == 2)
-                or any(self.runtime.services[item.role].image != f"cloudhelm-{item.role}@{item.manifest_digest}"
-                       for item in self.artifacts)):
+        if (
+            self.variant != COMPOSE_ARCHIVE_VARIANTS[self.definition.platform]
+            or any(item.platform != self.definition.platform for item in self.artifacts)
+            or not self.definition.matches_services(self.artifacts)
+            or set(roles) != set(self.runtime.services)
+            or any(
+                self.runtime.services[item.role].image != f"cloudhelm-{item.role}@{item.manifest_digest}"
+                for item in self.artifacts
+            )
+        ):
             raise ValueError("release_artifact_roles_incomplete")
         return self
 
@@ -71,10 +79,11 @@ class TargetRegistration(Contract):
     installation_id: Identifier
     executor_instance: Identifier
     generation: Revision = Field(ge=1)
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     supported_steps: tuple[str, ...] = Field(min_length=1, max_length=16)
     capacity: ResourceVector
+    emergency_enabled: StrictBool = False
 
 
 class ObservedService(Contract):
@@ -83,7 +92,7 @@ class ObservedService(Contract):
     config_digest: Digest | None
     loaded_image_id: Digest
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
-    state: Literal["running", "stopped"]
+    state: Literal["running", "stopped", "completed"]
     release_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     config_revision_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -94,7 +103,7 @@ class EnvironmentState(Contract):
     release_id: Identifier | None = None
     config_revision_id: Identifier | None = None
     services: dict[str, ObservedService] = Field(default_factory=dict, max_length=16)
-    database_revision: Identifier | None = None
+    database_revision: DatabaseRevisionId | None = None
     unregistered_resources: tuple[Identifier, ...] = Field(default=(), max_length=64)
 
 
@@ -107,8 +116,8 @@ class TargetObservation(Contract):
     generation: Revision = Field(ge=1)
     reconciled: StrictBool
     state: EnvironmentState
-    available_secret_refs: tuple[SecretVersionReference, ...] = Field(default=(), max_length=64)
     conflicting_loopback_ports: tuple[Annotated[int, Field(strict=True, ge=1, le=65535)], ...] = ()
+    active_loopback_ports: tuple[Annotated[int, Field(strict=True, ge=1, le=65535)], ...] = ()
     observed_at: UtcTimestamp
 
 
@@ -117,6 +126,7 @@ class EnvironmentConfigRevision(Contract):
     binding_id: Identifier
     revision: Revision = Field(ge=1)
     configuration: ComposeEnvironmentConfig
+    secret_digests: dict[str, Digest] = Field(default_factory=dict, max_length=64)
     parameter_contract_digest: Digest
     resources: ResourceVector
 
@@ -131,7 +141,7 @@ class DeploymentPlan(Contract):
     binding: EnvironmentBinding
     executor_instance: Identifier
     generation: Revision
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     expected_state: EnvironmentState
     expected_state_digest: Digest
@@ -139,7 +149,8 @@ class DeploymentPlan(Contract):
     normalized_spec: ComposeDeploymentPlan
     steps: tuple[PlanStep, ...] = Field(min_length=1, max_length=16)
     step_inputs: dict[str, dict] = Field(min_length=1, max_length=16)
-    ghcr_approval: GhcrUploadApproval | None = Field(default=None, exclude_if=lambda value: value is None)
+    registry_sources: tuple[RegistryImageSource, ...] = Field(default=(), max_length=16)
+    allow_database_restart: StrictBool = False
     start_before: UtcTimestamp
     max_runtime_seconds: int = Field(strict=True, ge=60, le=1860)
     health_window_seconds: Literal[30] = 30
@@ -165,12 +176,33 @@ class DeploymentPlan(Contract):
                 or self.normalized_spec.config_revision_id != self.configuration.configuration.config_revision_id):
             raise ValueError("deployment_plan_input_binding_invalid")
         prepare = self.step_inputs.get("artifact_prepare", {})
-        if self.ghcr_approval is not None:
-            if (self.recovery_of or prepare.get("delivery_mode") != "ghcr"
-                    or prepare.get("ghcr_operation_id") != self.ghcr_approval.operation_id):
-                raise ValueError("deployment_ghcr_binding_invalid")
-        elif prepare.get("delivery_mode") == "ghcr" or "ghcr_operation_id" in prepare:
-            raise ValueError("deployment_ghcr_binding_invalid")
+        if self.registry_sources:
+            roles = [item.role for item in self.registry_sources]
+            if (
+                len(set(roles)) != len(roles)
+                or not set(roles) <= set(self.normalized_spec.services)
+                or any(item.platform != self.platform for item in self.registry_sources)
+                or "artifact_prepare" not in self.step_inputs
+            ):
+                raise ValueError("deployment_registry_source_invalid")
+            declared = prepare.get("registry_sources")
+            expected = {
+                item.role: {
+                    "registry_host": item.registry_host,
+                    "repository": item.repository,
+                    "reference": item.reference,
+                    "manifest_digest": item.manifest_digest,
+                    "config_digest": item.config_digest,
+                    "platform": item.platform,
+                    "credential_id": item.credential_id,
+                    "max_bytes": item.max_bytes,
+                }
+                for item in self.registry_sources
+            }
+            if declared != expected:
+                raise ValueError("deployment_registry_source_invalid")
+        elif prepare.get("registry_sources"):
+            raise ValueError("deployment_registry_source_invalid")
         for step in self.steps:
             value = self.step_inputs[step.step_id]
             if (step.input_ref != step.step_id or step.input_digest != digest(value)
@@ -207,7 +239,7 @@ ObservationStatus = Literal["missing", "current", "stale", "unknown"]
 
 class ProbeCoverage(Contract):
     containers: ObservationStatus
-    internal_http: Literal["missing", "current", "stale"]
+    internal_http: Literal["missing", "current", "stale"] = "missing"
     external_http: Literal["missing", "current", "stale"] = "missing"
 
 

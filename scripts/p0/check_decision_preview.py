@@ -64,8 +64,9 @@ def run_checks() -> dict[str, bool]:
     _reject(lambda: PreviewClientRoute(route="browser_linux_chromium", runtime_ref=_ref("descriptor"),
                                       ticket_location="url_query"), "literal_error")
     allowed = PreviewRawPortAccess(
-        service="backend", port=8000, caller="preview_proxy", source_instance_id="instance",
+        service="api-gateway", port=8080, caller="preview_proxy", source_instance_id="instance",
         target_instance_id="instance", approved_mapping_ref=_ref("descriptor"), purpose="human_test",
     )
-    _reject(lambda: _changed(allowed, port=8001), "RAW_PORT_ACCESS_DENIED")
+    _reject(lambda: _changed(allowed, target_instance_id="other-instance"), "RAW_PORT_ACCESS_DENIED")
+    _reject(lambda: _changed(allowed, port=0), "greater_than_equal")
     return {"all_possible_proxies_must_close_before_revocation": True, "ticket_and_raw_port_boundaries": True}

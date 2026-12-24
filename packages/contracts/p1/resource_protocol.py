@@ -12,6 +12,7 @@ from packages.contracts.p0.resource_contracts import (
     AllocationIdentity, HostResourcePool, Quantity, ResourceAdjustment, ResourceAllocation,
     ResourceReleaseEvidence, ResourceRequest, ResourceVector, project_release,
 )
+from packages.contracts.p1.build_requests import BuildPlatform
 from .development_storage import DevelopmentStorageRef
 
 PROTOCOL = "p1-resources-r1"
@@ -38,7 +39,7 @@ class RunnerRegistration(Contract):
     physical_host_id: Identifier
     hub_incarnation: Identifier
     resource_generation: Revision
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
     backend: Backend = BACKEND
     maximum: ResourceVector
     cpu_period_us: int = Field(strict=True, ge=1000, le=1000000)

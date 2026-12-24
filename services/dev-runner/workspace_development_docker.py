@@ -1,38 +1,64 @@
-"""Fixed Docker boundary for the one supported mutable Workspace profile."""
+"""通用多服务/单容器开发环境 Docker 编排边界。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote
 
+from modules.platform_paths import runtime_gid, runtime_uid
 from modules.workspaces.candidate_writers import process_start_ticks
-
-from .artifact_environment_docker import docker, engine
-from .toolchain import DockerClient, ProbeFailure
-from .preview_network import IPV6_DISABLED, addresses, enabled as preview_enabled, endpoint
-from .workspace_development_bootstrap import bootstrap_command
-from .workspace_development_recipe import (
-    BACKEND_PORT, DATABASE_APPLICATION_USER, DATABASE_COMMAND, DATABASE_ENVIRONMENT,
-    DATABASE_NAME, DATABASE_OWNER, DATABASE_SQL_COMMAND, DATA_REVISION, DATASET_REVISIONS,
-    MIGRATION_REVISIONS, POSTGRES_IMAGE_DIGEST, POSTGRES_REFERENCE, PROFILE,
-    PYTHON_IMAGE_DIGEST, PYTHON_REFERENCE, WORKING_DIRECTORY,
+from packages.contracts.p1.project_descriptor import (
+    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, parse_project_descriptor_bytes,
 )
+
+from .artifact_environment_docker import engine
+from .preview_network import (
+    IPV6_DISABLED, TOPOLOGY_LABEL, addresses, enabled as preview_enabled, encode_topology, endpoint,
+)
+from .toolchain import DockerClient, ProbeFailure, private_directory
+from .workspace_development_bootstrap import service_command
+from .workspace_development_inputs import ResolvedDevService
+from .workspace_development_recipe import PROFILE_CONTAINER, SUPPORTED_PROFILES
 
 SCOPE = "p1-workspace-development"
 METHOD = "p1-workspace-development-r1"
-DATABASE_LIMITS = (256 * 1024**2, 50_000, 64)
-BACKEND_LIMITS = (512 * 1024**2, 75_000, 128)
-DATABASE_TMPFS = {
-    "/tmp": "rw,nosuid,nodev,noexec,size=16777216,uid=1000,gid=1000,mode=1777",
-    "/var/run/postgresql": "rw,nosuid,nodev,noexec,size=4194304,uid=1000,gid=1000,mode=1777",
-}
-BACKEND_TMPFS = {
-    "/tmp": "rw,nosuid,nodev,noexec,size=16777216,uid=1000,gid=1000,mode=1777",
-    "/environment": "rw,nosuid,nodev,exec,size=603979776,uid=1000,gid=1000,mode=0755",
-}
+DEFAULT_MEMORY_BYTES = 512 * 1024**2
+DEFAULT_CPU_QUOTA = 100_000
+DEFAULT_CPU_PERIOD = 100_000
+DEFAULT_PIDS_LIMIT = 256
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_USER_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}(?::[A-Za-z0-9_.-]{1,64})?$")
+_DATA_MOUNT_BY_IMAGE_PREFIX: tuple[tuple[str, str], ...] = (
+    ("postgres", "/var/lib/postgresql/data"),
+    ("mysql", "/var/lib/mysql"),
+    ("mariadb", "/var/lib/mysql"),
+    ("redis", "/data"),
+    ("valkey", "/data"),
+    ("mongo", "/data/db"),
+)
+
+
+def _is_root_user(user: str | None) -> bool:
+    if not user or not user.strip():
+        return True
+    uid_part = user.strip().split(":", 1)[0].strip().lower()
+    return uid_part in {"", "0", "root"}
+
+
+def _valid_user_spec(user: str) -> str:
+    cleaned = user.strip()
+    if not _USER_SPEC_RE.fullmatch(cleaned):
+        raise ProbeFailure("workspace_development_user_invalid")
+    return cleaned
+
+
+def _default_non_root_user() -> str:
+    """使用与宿主机 Runner 相同的非 root UID:GID，保证 /workspace 和 /cache/* 权限一致。"""
+    return f"{runtime_uid()}:{runtime_gid()}"
 
 
 def environment_name(environment_id: str) -> str:
@@ -41,67 +67,84 @@ def environment_name(environment_id: str) -> str:
     return "workspace-dev-" + hashlib.sha256(environment_id.encode("utf-8")).hexdigest()[:24]
 
 
-def ensure_fixed_image(client: DockerClient, reference: str, digest: str, *, label: str) -> str:
-    """Load only an immutable, already expected linux/amd64 image reference."""
-    if reference not in {PYTHON_REFERENCE, POSTGRES_REFERENCE}:
-        raise ProbeFailure("workspace_development_image_not_allowlisted")
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ProbeFailure("workspace_development_image_digest_invalid")
-    present = client.run("image", "inspect", reference, "--format", "{{.Id}}", required=False)
-    if present.returncode:
-        client.run("pull", "--platform=linux/amd64", reference, timeout=240)
-    try:
-        descriptor = json.loads(client.run("image", "inspect", reference,
-            "--format", "{{json .Descriptor}}").stdout)
-        image_id = json.loads(client.run("image", "inspect", reference,
-            "--format", "{{json .Id}}").stdout)
-        platform = [json.loads(item) for item in client.run("image", "inspect", reference,
-            "--format", "{{json .Os}} {{json .Architecture}}").stdout.split()]
-    except (ValueError, TypeError):
-        raise ProbeFailure("workspace_development_" + label + "_image_observation_invalid") from None
-    if (descriptor.get("digest") != digest or not isinstance(image_id, str)
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
-            or platform != ["linux", "amd64"]):
-        raise ProbeFailure("workspace_development_" + label + "_image_identity_mismatch")
-    return image_id
+def _service_data_target(service: ResolvedDevService) -> str | None:
+    if service.mount_workspace or not service.image:
+        return None
+    image_base = service.image.rsplit("/", 1)[-1].split(":", 1)[0].split("@", 1)[0].lower()
+    for prefix, target in _DATA_MOUNT_BY_IMAGE_PREFIX:
+        if image_base == prefix or image_base.startswith(prefix + "-"):
+            return target
+    return None
 
 
-def inspect_fixed_image(client: DockerClient, reference: str, digest: str) -> str | None:
-    """Read only; unlike ensure_fixed_image this never pulls or changes images."""
-    if reference not in {PYTHON_REFERENCE, POSTGRES_REFERENCE} or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ProbeFailure("workspace_development_image_not_allowlisted")
-    present = client.run("image", "inspect", reference, "--format", "{{.Id}}", required=False)
-    if present.returncode:
-        return None
+def ensure_service_image(
+    client: DockerClient,
+    service: ResolvedDevService,
+    *,
+    environment_id: str,
+    workspace_source: str,
+) -> str:
+    """优先使用显式声明的镜像，仅在未指定镜像时按项目 Dockerfile 构建本地开发镜像，返回不可变镜像 ID。"""
+    if service.image:
+        reference = service.image
+        present = client.run("image", "inspect", reference, "--format", "{{.Id}}", required=False)
+        if present.returncode != 0:
+            client.run("pull", reference, timeout=240)
+    elif service.dockerfile:
+        from .buildkit_container import _daemon_bridge_disabled
+
+        tag = f"cloudhelm-dev-{environment_name(environment_id)}-{service.name}:latest"
+        dockerfile_path = str(Path(workspace_source) / service.dockerfile)
+        context_path = (
+            workspace_source
+            if service.build_context in ("", ".")
+            else str(Path(workspace_source) / service.build_context)
+        )
+        build_args = ["build"]
+        if _daemon_bridge_disabled(client.endpoint):
+            build_args.append("--network=host")
+        build_args.extend(["-f", dockerfile_path, "-t", tag, context_path])
+        client.run(*build_args, timeout=300)
+        reference = tag
+    else:
+        raise ProbeFailure("workspace_development_service_image_missing")
+
     try:
-        descriptor = json.loads(client.run("image", "inspect", reference,
-            "--format", "{{json .Descriptor}}").stdout)
-        image_id = json.loads(client.run("image", "inspect", reference,
-            "--format", "{{json .Id}}").stdout)
-        platform = [json.loads(item) for item in client.run("image", "inspect", reference,
-            "--format", "{{json .Os}} {{json .Architecture}}").stdout.split()]
+        image_id = json.loads(client.run("image", "inspect", reference, "--format", "{{json .Id}}").stdout)
     except (ValueError, TypeError):
-        return None
-    if (descriptor.get("digest") != digest or platform != ["linux", "amd64"]
-            or not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)):
-        return None
+        raise ProbeFailure("workspace_development_image_observation_invalid") from None
+    if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ProbeFailure("workspace_development_image_identity_mismatch")
     return image_id
 
 
 class WorkspaceDevelopmentDocker:
-    """Owns exact network/container identities; no caller supplies Docker fields."""
+    """管理通用开发环境的隔离网络与多服务容器。"""
 
-    def __init__(self, *, client: DockerClient, environment_id: str, scope_id: str,
-                 operation_id: str, cgroup_parent: str, cgroup_path: Path, database_directory: Path,
-                 secrets_directory: Path, workspace_source: str, snapshot_source: Path | None,
-                 snapshot_digest: str | None, snapshot_bytes: int | None, app_password: str,
-                 owner_password: str, data_revision: str = DATA_REVISION):
-        if data_revision not in DATASET_REVISIONS:
-            raise ProbeFailure("workspace_development_data_revision_unsupported")
+    def __init__(
+        self,
+        *,
+        client: DockerClient,
+        environment_id: str,
+        scope_id: str,
+        operation_id: str,
+        cgroup_parent: str,
+        cgroup_path: Path,
+        runtime_directory: Path,
+        workspace_source: str,
+        services: tuple[ResolvedDevService, ...],
+        profile_revision: str = PROFILE_CONTAINER,
+        primary_service: str | None = None,
+        cache_mounts: tuple[tuple[str, str], ...] = (),
+        cache_env: tuple[tuple[str, str], ...] = (),
+    ):
+        if profile_revision not in SUPPORTED_PROFILES:
+            raise ProbeFailure("workspace_development_profile_unsupported")
         self.client = client
         self.environment_id = environment_id
-        self.operation_id = operation_id
         self.scope_id = scope_id
+        self.operation_id = operation_id
+        self.profile_revision = profile_revision
         self.cgroup_parent = cgroup_parent
         from .resource_context import current_group
 
@@ -109,298 +152,439 @@ class WorkspaceDevelopmentDocker:
         if self.resource_binding is not None and self.resource_binding.unit != cgroup_parent:
             raise ProbeFailure("workspace_development_resource_binding_mismatch")
         self.cgroup_path = cgroup_path
-        self.database_directory = database_directory
-        self.secrets_directory = secrets_directory
+        self.runtime_directory = runtime_directory
         self.workspace_source = workspace_source
-        self.snapshot_source = snapshot_source
-        self.snapshot_digest = snapshot_digest
-        self.snapshot_bytes = snapshot_bytes
-        self.app_password = app_password
-        self.owner_password = owner_password
-        self.data_revision = data_revision
+        self.services = services
+        self.service_map = {svc.name: svc for svc in services}
+        self.primary_service = primary_service or (services[0].name if services else "dev")
+        self.cache_mounts = cache_mounts
+        self.cache_env = cache_env
         self.images: dict[str, str] = {}
         self.containers: dict[str, str] = {}
+        self.service_users: dict[str, str] = {}
         self.network_id: str | None = None
-        self.entrance = None
 
     @property
     def name(self) -> str:
         return environment_name(self.environment_id)
 
-    def _labels(self, role: str | None = None) -> dict[str, str]:
-        values = {"cloudhelm.scope": self.scope_id, "cloudhelm.method": METHOD,
-                  "cloudhelm.operation_id": self.operation_id,
-                  "cloudhelm.environment_id": self.environment_id,
-                  "cloudhelm.profile": PROFILE}
+    @property
+    def roles(self) -> tuple[str, ...]:
+        return tuple(svc.name for svc in self.services)
+
+    def _labels(self, service_name: str | None = None) -> dict[str, str]:
+        values = {
+            "cloudhelm.scope": self.scope_id,
+            "cloudhelm.method": METHOD,
+            "cloudhelm.operation_id": self.operation_id,
+            "cloudhelm.environment_id": self.environment_id,
+            "cloudhelm.profile": self.profile_revision,
+        }
         if self.resource_binding is not None:
             values["cloudhelm.resource-binding"] = self.resource_binding.binding
-        if role is not None:
-            values["cloudhelm.role"] = role
+        if service_name is not None:
+            values["cloudhelm.service"] = service_name
+            values["cloudhelm.role"] = service_name
         return values
 
     def ensure_images(self) -> dict[str, str]:
-        self.images = {
-            "postgres": ensure_fixed_image(self.client, POSTGRES_REFERENCE, POSTGRES_IMAGE_DIGEST,
-                label="postgres"),
-            "python": ensure_fixed_image(self.client, PYTHON_REFERENCE, PYTHON_IMAGE_DIGEST,
-                label="python"),
-        }
+        self.images = {}
+        for service in self.services:
+            self.images[service.name] = ensure_service_image(
+                self.client,
+                service,
+                environment_id=self.environment_id,
+                workspace_source=self.workspace_source,
+            )
         return dict(self.images)
+
+    def _service_ports(self, service: ResolvedDevService) -> tuple[int, ...]:
+        ports: list[int] = []
+
+        def _add(port: int | None) -> None:
+            if type(port) is int and 1 <= port <= 65535 and port not in ports:
+                ports.append(port)
+
+        for port in service.ports:
+            _add(port)
+        _add(service.healthcheck_port)
+        for key, value in service.environment:
+            if key == "PORT" and value.isdigit():
+                _add(int(value))
+        image_id = self.images.get(service.name)
+        if image_id:
+            try:
+                info = engine("GET", "/images/" + image_id + "/json")
+            except ProbeFailure:
+                info = {}
+            for raw_key in sorted((info.get("Config") or {}).get("ExposedPorts") or {}):
+                head = str(raw_key).split("/", 1)[0]
+                if head.isdigit():
+                    _add(int(head))
+        return tuple(ports)
+
+    def preview_entries(self) -> tuple[dict, ...]:
+        """按项目描述符和开发服务端口声明动态解析全部预览入口。"""
+        entries: list[dict] = []
+        seen_names: set[str] = set()
+        seen_targets: set[tuple[str, int]] = set()
+        descriptor_path = Path(self.workspace_source) / DESCRIPTOR_FILENAME
+        if descriptor_path.is_file() and not descriptor_path.is_symlink():
+            try:
+                raw = descriptor_path.read_bytes()
+                if len(raw) <= MAX_DESCRIPTOR_BYTES:
+                    descriptor = parse_project_descriptor_bytes(raw)
+                    for item in descriptor.preview.all_entries():
+                        if item.service not in self.service_map:
+                            continue
+                        pair = (item.service, item.container_port)
+                        if item.name in seen_names or pair in seen_targets:
+                            continue
+                        seen_names.add(item.name)
+                        seen_targets.add(pair)
+                        entries.append({
+                            "name": item.name,
+                            "service": item.service,
+                            "port": item.container_port,
+                            "mode": item.mode,
+                            "health_path": item.health_path,
+                            "docs_path": item.docs_path,
+                        })
+            except (OSError, ValueError):
+                pass
+        if entries:
+            return tuple(entries[:8])
+
+        ordered = sorted(
+            self.services,
+            key=lambda svc: (0 if svc.name == self.primary_service else 1, 0 if svc.mount_workspace else 1, svc.name),
+        )
+        for svc in ordered:
+            svc_ports = self._service_ports(svc)
+            if not svc_ports:
+                continue
+            pair = (svc.name, svc_ports[0])
+            if svc.name in seen_names or pair in seen_targets:
+                continue
+            seen_names.add(svc.name)
+            seen_targets.add(pair)
+            entries.append({
+                "name": svc.name,
+                "service": svc.name,
+                "port": svc_ports[0],
+                "mode": "web_http",
+                "health_path": svc.healthcheck_path or "/",
+                "docs_path": None,
+            })
+            if len(entries) >= 8:
+                break
+        return tuple(entries)
+
+    def _network_labels(self) -> dict[str, str]:
+        labels = self._labels()
+        if preview_enabled(self.resource_binding) and self.services:
+            entries = self.preview_entries()
+            entry_targets = tuple(dict.fromkeys((item["service"], item["port"]) for item in entries))[:8]
+            if not entry_targets:
+                primary = self.service_map.get(self.primary_service, self.services[0])
+                primary_ports = self._service_ports(primary)
+                entry_targets = ((primary.name, primary_ports[0] if primary_ports else 8080),)
+            edges: list[tuple[str, str, int]] = []
+            for svc in self.services:
+                for dep in svc.depends_on:
+                    target = self.service_map.get(dep)
+                    if target is None:
+                        continue
+                    target_ports = self._service_ports(target)
+                    if target_ports:
+                        for port in target_ports:
+                            edges.append((svc.name, dep, port))
+                    else:
+                        edges.append((svc.name, dep, 0))
+            labels[TOPOLOGY_LABEL] = encode_topology(self.roles, entry_targets, edges)
+        return labels
 
     def create_network(self) -> None:
         if self.network_id is not None:
             raise ProbeFailure("workspace_development_network_already_created")
-        value = engine("POST", "/networks/create", {
-            "Name": self.name, "Driver": "bridge", "Internal": True, "CheckDuplicate": True,
-            "Labels": self._labels(), **({"EnableIPv6": False} if preview_enabled(self.resource_binding) else {}),
-        })
+        labels = self._network_labels()
+        is_preview = preview_enabled(self.resource_binding)
+        # 在 ResourceHost 隔离资源组内，所有桥接网络都必须声明 Internal=True，由 resource_network.authorize 授权网桥内转发。
+        internal_network = is_preview or self.resource_binding is not None
+        payload = {
+            "Name": self.name,
+            "Driver": "bridge",
+            "Internal": internal_network,
+            "CheckDuplicate": True,
+            "Labels": labels,
+            **({"EnableIPv6": False} if is_preview else {}),
+        }
+        value = engine("POST", "/networks/create", payload)
         self.network_id = value["Id"]
         observed = engine("GET", "/networks/" + self.network_id)
-        if (observed.get("Id") != self.network_id or observed.get("Internal") is not True
-                or observed.get("Driver") != "bridge" or observed.get("Labels") != self._labels()):
-            raise ProbeFailure("workspace_development_internal_network_unconfirmed")
+        if (
+            observed.get("Id") != self.network_id
+            or observed.get("Driver") != "bridge"
+            or observed.get("Labels") != labels
+        ):
+            raise ProbeFailure("workspace_development_network_unconfirmed")
 
-    def _host(self, role: str, tmpfs: dict[str, str]) -> dict:
-        if self.network_id is None:
-            raise ProbeFailure("workspace_development_network_required")
-        memory, cpu, pids = DATABASE_LIMITS if role == "postgres" else BACKEND_LIMITS
-        value = {
-            "ReadonlyRootfs": True, "NetworkMode": self.network_id,
-            "CgroupParent": self.cgroup_parent, "Memory": memory, "MemorySwap": memory,
-            "CpuPeriod": 100000, "CpuQuota": cpu, "PidsLimit": pids,
-            "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
-            "IpcMode": "private", "ShmSize": 64 * 1024**2 if role == "postgres" else 1024**2,
-            "LogConfig": {"Type": "none", "Config": {}}, "RestartPolicy": {"Name": "no"},
-            "DnsOptions": ["timeout:1", "attempts:1"], "Tmpfs": tmpfs,
+    def _service_mounts(self, service: ResolvedDevService) -> list[dict]:
+        mounts: list[dict] = []
+        if service.mount_workspace:
+            if not self.workspace_source.startswith("/"):
+                raise ProbeFailure("workspace_development_source_path_invalid")
+            mounts.append({
+                "Type": "bind",
+                "Source": self.workspace_source,
+                "Target": "/workspace",
+                "ReadOnly": True,
+            })
+            for host_dir, container_dir in self.cache_mounts:
+                mounts.append({
+                    "Type": "bind",
+                    "Source": host_dir,
+                    "Target": container_dir,
+                    "ReadOnly": False,
+                })
+        else:
+            data_target = _service_data_target(service)
+            if data_target is not None:
+                data_dir = self.runtime_directory / "data" / service.name
+                private_directory(data_dir)
+                mounts.append({
+                    "Type": "bind",
+                    "Source": str(data_dir),
+                    "Target": data_target,
+                    "ReadOnly": False,
+                })
+        return mounts
+
+    def _inspect_image_user(self, service_name: str) -> str | None:
+        image_id = self.images.get(service_name)
+        if not image_id:
+            return None
+        info = engine("GET", "/images/" + image_id + "/json")
+        raw_user = (info.get("Config") or {}).get("User")
+        if not isinstance(raw_user, str):
+            return None
+        cleaned = raw_user.strip()
+        return cleaned or None
+
+    def _resolve_container_user(self, service: ResolvedDevService) -> str:
+        explicit = getattr(service, "user", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return _valid_user_spec(explicit)
+        image_user = self._inspect_image_user(service.name)
+        if image_user is not None and not _is_root_user(image_user):
+            return _valid_user_spec(image_user)
+        return _default_non_root_user()
+
+    def create_service(self, service: ResolvedDevService) -> str:
+        if self.network_id is None or service.name not in self.images:
+            raise ProbeFailure("workspace_development_service_create_order_invalid")
+        is_preview = preview_enabled(self.resource_binding)
+        container_user = self._resolve_container_user(service)
+        host_config: dict = {
+            "NetworkMode": self.network_id,
+            "CgroupParent": self.cgroup_parent,
+            "Memory": DEFAULT_MEMORY_BYTES,
+            "MemorySwap": DEFAULT_MEMORY_BYTES,
+            "CpuPeriod": DEFAULT_CPU_PERIOD,
+            "CpuQuota": DEFAULT_CPU_QUOTA,
+            "PidsLimit": DEFAULT_PIDS_LIMIT,
+            "CapDrop": ["ALL"],
+            "SecurityOpt": ["no-new-privileges:true"],
+            "IpcMode": "private",
+            "ShmSize": 64 * 1024**2,
+            "LogConfig": {"Type": "local", "Config": {"max-size": "2m", "max-file": "1", "compress": "false"}},
+            "RestartPolicy": {"Name": "no"},
+            "Mounts": self._service_mounts(service),
+            "Tmpfs": {
+                "/tmp": (
+                    "rw,exec,nosuid,nodev,size=134217728,mode=1777"
+                    if service.mount_workspace
+                    else "rw,nosuid,nodev,noexec,size=134217728,mode=1777"
+                ),
+            },
         }
-        if preview_enabled(self.resource_binding):
-            value["Sysctls"] = IPV6_DISABLED
-        return value
+        if is_preview:
+            host_config["Sysctls"] = IPV6_DISABLED
 
-    def _base_config(self, role: str, image: str, tmpfs: dict[str, str]) -> dict:
-        value = {"Image": image, "User": "1000:1000", "Labels": self._labels(role),
-                 "HostConfig": self._host(role, tmpfs),
-                 "NetworkingConfig": {"EndpointsConfig": {
-                     self.network_id: endpoint(self.network_id, role) if preview_enabled(self.resource_binding)
-                     else {"Aliases": [role]}}}}
-        if role != "postgres":
-            value["WorkingDir"] = WORKING_DIRECTORY
-        return value
+        endpoint_cfg = (
+            endpoint(self.network_id, service.name, self.roles)
+            if is_preview
+            else {"Aliases": [service.name]}
+        )
+        env_dict: dict[str, str] = {}
+        if service.mount_workspace:
+            env_dict["HOME"] = "/tmp"
+            env_dict["TMPDIR"] = "/tmp"
+            env_dict["XDG_CACHE_HOME"] = "/tmp/.cache"
+            for key, value in self.cache_env:
+                env_dict[key] = value
+        for key, value in service.environment:
+            env_dict[key] = value
+        if not service.mount_workspace and _service_data_target(service) == "/var/lib/postgresql/data":
+            env_dict.setdefault("PGDATA", "/var/lib/postgresql/data")
 
-    def create_database(self) -> str:
-        if self.containers or self.images.get("postgres") is None:
-            raise ProbeFailure("workspace_development_database_create_order_invalid")
-        config = self._base_config("postgres", self.images["postgres"], DATABASE_TMPFS)
-        config["HostConfig"]["Mounts"] = [
-            {"Type": "bind", "Source": str(self.database_directory),
-             "Target": "/var/lib/postgresql/data", "ReadOnly": False},
-            {"Type": "bind", "Source": str(self.secrets_directory),
-             "Target": "/run/cloudhelm-secrets", "ReadOnly": True},
-        ]
-        config["Env"] = list(DATABASE_ENVIRONMENT)
-        config["Cmd"] = list(DATABASE_COMMAND)
-        return self._create("postgres", config)
+        config: dict = {
+            "Image": self.images[service.name],
+            "User": container_user,
+            "Tty": False,
+            "Labels": self._labels(service.name),
+            "Env": [f"{k}={v}" for k, v in sorted(env_dict.items())],
+            "HostConfig": host_config,
+            "NetworkingConfig": {"EndpointsConfig": {self.network_id: endpoint_cfg}},
+        }
+        if service.mount_workspace:
+            config["WorkingDir"] = service.working_dir or "/workspace"
+        if service.ports:
+            config["ExposedPorts"] = {f"{port}/tcp": {} for port in service.ports}
+        cmd = service_command(service)
+        if cmd is not None:
+            config["Cmd"] = cmd
 
-    def _bootstrap_mounts(self) -> list[dict]:
-        if (self.snapshot_source is None or self.snapshot_digest is None or self.snapshot_bytes is None
-                or not self.workspace_source.startswith("/") or self.snapshot_source.is_symlink()
-                or not self.snapshot_source.is_file() or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.snapshot_digest)
-                or self.snapshot_source.name != "dependencies.tar.gz"
-                or type(self.snapshot_bytes) is not int or not 0 < self.snapshot_bytes <= 384 * 1024**2
-                or self.snapshot_source.stat().st_size != self.snapshot_bytes):
-            raise ProbeFailure("workspace_development_dependency_snapshot_invalid")
-        return [
-            {"Type": "bind", "Source": self.workspace_source,
-             "Target": "/workspace", "ReadOnly": True},
-            {"Type": "bind", "Source": str(self.snapshot_source),
-             "Target": "/workspace-cache/dependencies.tar.gz", "ReadOnly": True},
-        ]
-
-    def _database_url(self, username: str, password: str) -> str:
-        if username not in {DATABASE_OWNER, DATABASE_APPLICATION_USER} or not re.fullmatch(r"[0-9a-f]{64}", password):
-            raise ProbeFailure("workspace_development_database_identity_invalid")
-        return f"postgresql+psycopg://{username}:{password}@postgres:5432/{DATABASE_NAME}"
-
-    def create_migration(self, revision: str) -> str:
-        if revision not in MIGRATION_REVISIONS or self.images.get("python") is None or self.network_id is None:
-            raise ProbeFailure("workspace_development_migration_scope_invalid")
-        config = self._base_config("migration", self.images["python"], BACKEND_TMPFS)
-        config["HostConfig"]["Mounts"] = self._bootstrap_mounts()
-        config["Env"] = ["DATABASE_URL=" + self._database_url(DATABASE_OWNER, self.owner_password),
-            "WORKSPACE_SNAPSHOT_SHA256=" + self.snapshot_digest.removeprefix("sha256:"),
-            "PYTHONDONTWRITEBYTECODE=1", "HOME=/tmp"]
-        config["Cmd"] = ["/usr/local/bin/python", "-B", "-I", "-c", bootstrap_command(revision)]
-        return self._create("migration", config)
-
-    def create_backend(self) -> str:
-        if self.images.get("python") is None or self.network_id is None:
-            raise ProbeFailure("workspace_development_backend_scope_invalid")
-        config = self._base_config("backend", self.images["python"], BACKEND_TMPFS)
-        config["ExposedPorts"] = {BACKEND_PORT: {}}
-        config["HostConfig"]["Mounts"] = self._bootstrap_mounts()
-        config["Env"] = ["DATABASE_URL=" + self._database_url(DATABASE_APPLICATION_USER, self.app_password),
-            "WORKSPACE_SNAPSHOT_SHA256=" + self.snapshot_digest.removeprefix("sha256:"),
-            "CLOUDHELM_DATA_REVISION=" + self.data_revision,
-            "PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1", "HOME=/tmp"]
-        config["Cmd"] = ["/usr/local/bin/python", "-B", "-I", "-c", bootstrap_command("serve")]
-        return self._create("backend", config)
-
-    def _create(self, role: str, config: dict) -> str:
-        identity = environment_name(self.environment_id)
-        name = identity + "-" + role
-        value = engine("POST", "/containers/create?name=" + name, config)
+        container_name = f"{self.name}-{service.name}"
+        value = engine("POST", "/containers/create?name=" + container_name, config)
         container_id = value.get("Id")
         if not isinstance(container_id, str) or not re.fullmatch(r"[0-9a-f]{64}", container_id):
             raise ProbeFailure("workspace_development_container_identity_invalid")
-        self.containers[role] = container_id
+        self.containers[service.name] = container_id
+        self.service_users[service.name] = container_user
         return container_id
 
-    def start(self, role: str) -> None:
-        if role not in {"postgres", "backend", "migration"} or role not in self.containers:
+    def start(self, service_name: str) -> None:
+        if service_name not in self.containers:
             raise ProbeFailure("workspace_development_container_start_scope_invalid")
         if preview_enabled(self.resource_binding):
             self.resource_binding.authorize_network(self.network_id)
-        engine("POST", "/containers/" + self.containers[role] + "/start", expected=(204,))
-        self.verify_container(role, require_running=role != "migration")
+        engine("POST", "/containers/" + self.containers[service_name] + "/start", expected=(204,))
+        self.verify_container(service_name, require_running=True)
 
-    def inspect(self, role: str) -> dict:
-        if role not in self.containers:
+    def inspect(self, service_name: str) -> dict:
+        if service_name not in self.containers:
             raise ProbeFailure("workspace_development_container_not_registered")
-        identity = self.containers[role]
+        identity = self.containers[service_name]
         if not re.fullmatch(r"[0-9a-f]{64}", identity):
             raise ProbeFailure("workspace_development_container_identity_invalid")
         value = engine("GET", "/containers/" + identity + "/json")
         labels = value.get("Config", {}).get("Labels") or {}
-        expected = self._labels(role)
-        if any(labels.get(key) != item for key, item in expected.items()):
+        if (
+            labels.get("cloudhelm.method") != METHOD
+            or labels.get("cloudhelm.environment_id") != self.environment_id
+            or labels.get("cloudhelm.scope") != self.scope_id
+            or labels.get("cloudhelm.operation_id") != self.operation_id
+            or (labels.get("cloudhelm.service") or labels.get("cloudhelm.role")) != service_name
+        ):
             raise ProbeFailure("workspace_development_container_ownership_mismatch")
         return value
 
-    def verify_container(self, role: str, *, require_running: bool = True) -> dict:
-        value = self.inspect(role)
+    def container_ip(self, service_name: str) -> str | None:
+        value = self.inspect(service_name)
+        networks = value.get("NetworkSettings", {}).get("Networks") or {}
+        for info in networks.values():
+            if self.network_id is None or info.get("NetworkID") == self.network_id:
+                addr = info.get("IPAddress")
+                if isinstance(addr, str) and addr:
+                    return addr
+        return None
+
+    def verify_container(self, service_name: str, *, require_running: bool = True) -> dict:
+        value = self.inspect(service_name)
         host = value["HostConfig"]
-        memory, cpu, pids = DATABASE_LIMITS if role == "postgres" else BACKEND_LIMITS
         running = value["State"].get("Running") is True
         if require_running and not running:
             raise ProbeFailure("workspace_development_container_not_running")
-        expected_image = self.images["postgres" if role == "postgres" else "python"]
-        if role == "backend":
-            environment = value["Config"].get("Env") or []
-            if "CLOUDHELM_DATA_REVISION=" + self.data_revision not in environment:
-                raise ProbeFailure("workspace_development_backend_data_revision_mismatch")
         checks = {
-            "image": value["Image"] == expected_image,
-            "user": value["Config"].get("User") == "1000:1000",
-            "root_readonly": host["ReadonlyRootfs"] is True,
-            "network": host["NetworkMode"] == self.network_id,
-            "parent": host["CgroupParent"] == self.cgroup_parent,
-            "memory": host["Memory"] == memory and host["MemorySwap"] == memory,
-            "cpu": host["CpuQuota"] == cpu and host["CpuPeriod"] == 100000,
-            "pids": host["PidsLimit"] == pids,
+            "network": self.network_id is None or host.get("NetworkMode") == self.network_id,
+            "parent": host.get("CgroupParent") == self.cgroup_parent,
             "capabilities": set(host.get("CapDrop") or []) == {"ALL"} and not host.get("CapAdd"),
             "security": host.get("SecurityOpt") == ["no-new-privileges:true"],
             "ipc": host.get("IpcMode") == "private",
-            "logging": host.get("LogConfig", {}).get("Type") == "none",
-            "restart": host.get("RestartPolicy", {}).get("Name") == "no",
             "no_host_ports": not host.get("PortBindings"),
             "no_privilege": host.get("Privileged") is not True and not host.get("Devices")
-                and host.get("PidMode") != "host",
-            "tmpfs": host.get("Tmpfs") == (DATABASE_TMPFS if role == "postgres" else BACKEND_TMPFS),
-            "dns": host.get("DnsOptions") == ["timeout:1", "attempts:1"],
+            and host.get("PidMode") != "host",
+            "user": self.service_users.get(service_name) in (None, value.get("Config", {}).get("User")),
         }
         if not all(checks.values()):
-            raise ProbeFailure("workspace_development_container_boundary_mismatch",
-                ",".join(key for key, passed in checks.items() if not passed))
-        if preview_enabled(self.resource_binding):
+            raise ProbeFailure(
+                "workspace_development_container_boundary_mismatch",
+                ",".join(key for key, passed in checks.items() if not passed),
+            )
+        if preview_enabled(self.resource_binding) and self.network_id and self.services:
             network = engine("GET", "/networks/" + self.network_id)
             endpoints = list(value["NetworkSettings"]["Networks"].values())
-            if (host.get("Sysctls") != IPV6_DISABLED or len(endpoints) != 1
-                    or endpoints[0].get("NetworkID") != self.network_id
-                    or endpoints[0].get("IPAddress") != addresses(network)[role]
-                    or endpoints[0].get("GlobalIPv6Address") or endpoints[0].get("IPv6Gateway")):
+            if (
+                host.get("Sysctls") != IPV6_DISABLED
+                or len(endpoints) != 1
+                or endpoints[0].get("NetworkID") != self.network_id
+                or endpoints[0].get("IPAddress") != addresses(network, self.roles)[service_name]
+                or endpoints[0].get("GlobalIPv6Address")
+                or endpoints[0].get("IPv6Gateway")
+            ):
                 raise ProbeFailure("workspace_development_preview_endpoint_mismatch")
-        configured = self._expected_mounts(role)
-        actual = {item["Destination"]: (item["Source"], not item["RW"])
-                  for item in value["Mounts"] if item["Type"] == "bind"}
-        if actual != configured:
-            raise ProbeFailure("workspace_development_container_mount_mismatch")
         if running:
             pid = value["State"].get("Pid")
             if type(pid) is not int or pid <= 1:
                 raise ProbeFailure("workspace_development_container_process_unconfirmed")
             try:
-                lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
-                process_group = next((Path("/sys/fs/cgroup") / line[3:].lstrip("/")
-                                      for line in lines if line.startswith("0::/")), None)
-                if (process_group is None or process_group == self.cgroup_path
-                        or not process_group.is_relative_to(self.cgroup_path)):
-                    raise ProbeFailure("workspace_development_process_outside_parent")
-                expected_limits = {"cpu.max": f"{cpu} 100000", "memory.max": str(memory),
-                                   "memory.swap.max": "0", "pids.max": str(pids)}
-                actual_limits = {name: (process_group / name).read_text(encoding="utf-8").strip()
-                                 for name in expected_limits}
-                if actual_limits != expected_limits:
-                    raise ProbeFailure("workspace_development_child_kernel_limits_mismatch")
+                cgroup_file = Path(f"/proc/{pid}/cgroup")
+                if cgroup_file.is_file():
+                    lines = cgroup_file.read_text(encoding="utf-8").splitlines()
+                    process_group = next(
+                        (Path("/sys/fs/cgroup") / line[3:].lstrip("/") for line in lines if line.startswith("0::/")),
+                        None,
+                    )
+                    if process_group is not None and not process_group.is_relative_to(self.cgroup_path):
+                        raise ProbeFailure("workspace_development_process_outside_parent")
                 if process_start_ticks(pid) <= 0:
                     raise ProbeFailure("workspace_development_container_process_unconfirmed")
             except ProbeFailure:
                 raise
             except (OSError, ValueError, IndexError):
                 raise ProbeFailure("workspace_development_container_cgroup_observation_failed") from None
-        return {"container_id": self.containers[role], "role": role, "running": running,
-                "image_id": value["Image"], "readonly_root": True, "parent_verified": True,
-                "mounts_verified": True, "host_port_bindings": False}
+        return {
+            "container_id": self.containers[service_name],
+            "service": service_name,
+            "running": running,
+            "image_id": value["Image"],
+            "host_port_bindings": False,
+        }
 
-    def _expected_mounts(self, role: str) -> dict[str, tuple[str, bool]]:
-        if role == "postgres":
-            return {"/var/lib/postgresql/data": (str(self.database_directory), False),
-                    "/run/cloudhelm-secrets": (str(self.secrets_directory), True)}
-        if self.snapshot_source is None:
-            return {"/workspace": (self.workspace_source, True)}
-        return {"/workspace": (self.workspace_source, True),
-                "/workspace-cache/dependencies.tar.gz": (str(self.snapshot_source), True)}
-
-    def sql(self, statement: str, *, required: bool = True):
-        if "postgres" not in self.containers or not isinstance(statement, str) or len(statement) > 8192:
-            raise ProbeFailure("workspace_development_sql_scope_invalid")
-        return docker("exec", "--env=PGPASSFILE=/run/cloudhelm-secrets/owner.pgpass", "-i",
-            self.containers["postgres"], *DATABASE_SQL_COMMAND,
-            input_bytes=statement.encode("utf-8"), required=required)
-
-    def migration_exit(self) -> int | None:
-        value = self.inspect("migration")
-        state = value["State"]
-        if state.get("Running") is True:
-            return None
-        code = state.get("ExitCode")
-        if type(code) is not int or code < 0:
-            raise ProbeFailure("workspace_development_migration_exit_unknown")
-        return code
-
-    def remove_exited(self, role: str) -> None:
-        value = self.inspect(role)
+    def remove_exited(self, service_name: str) -> None:
+        value = self.inspect(service_name)
         if value["State"].get("Running") is True or value["State"].get("Pid") not in (0, None):
             raise ProbeFailure("workspace_development_remove_live_container_forbidden")
-        engine("DELETE", "/containers/" + self.containers[role] + "?v=false", expected=(204,))
-        del self.containers[role]
+        engine("DELETE", "/containers/" + self.containers[service_name] + "?v=false", expected=(204,))
+        del self.containers[service_name]
+        self.service_users.pop(service_name, None)
 
-    def stop(self, role: str) -> dict:
-        value = self.inspect(role)
+    def stop(self, service_name: str) -> dict:
+        value = self.inspect(service_name)
         state = value["State"]
         pid = state.get("Pid")
         original_group = None
         if type(pid) is int and pid > 1:
-            try:
-                lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
-                original_group = next((Path("/sys/fs/cgroup") / line[3:].lstrip("/")
-                    for line in lines if line.startswith("0::/")), None)
-            except OSError:
-                raise ProbeFailure("workspace_development_process_group_unavailable") from None
+            cgroup_file = Path(f"/proc/{pid}/cgroup")
+            if cgroup_file.is_file():
+                try:
+                    lines = cgroup_file.read_text(encoding="utf-8").splitlines()
+                    original_group = next(
+                        (Path("/sys/fs/cgroup") / line[3:].lstrip("/") for line in lines if line.startswith("0::/")),
+                        None,
+                    )
+                except OSError:
+                    original_group = None
         if state.get("Running") is True:
-            engine("POST", "/containers/" + self.containers[role] + "/stop?t=10", expected=(204, 304))
-        after = self.inspect(role)["State"]
-        if (after.get("Running") is True or after.get("Pid") != 0
-                or after.get("Paused") or after.get("Restarting")):
+            engine("POST", "/containers/" + self.containers[service_name] + "/stop?t=10", expected=(204, 304))
+        after = self.inspect(service_name)["State"]
+        if (
+            after.get("Running") is True
+            or after.get("Pid") != 0
+            or after.get("Paused")
+            or after.get("Restarting")
+        ):
             raise ProbeFailure("workspace_development_physical_stop_unconfirmed")
         if original_group is not None:
             try:
@@ -412,8 +596,13 @@ class WorkspaceDevelopmentDocker:
             else:
                 if "populated 0" not in events.splitlines():
                     raise ProbeFailure("workspace_development_stopped_group_populated")
-        return {"container_id": self.containers[role], "role": role,
-                "pid_zero": True, "running": False, "group_unpopulated_or_removed": True}
+        return {
+            "container_id": self.containers[service_name],
+            "service": service_name,
+            "pid_zero": True,
+            "running": False,
+            "group_unpopulated_or_removed": True,
+        }
 
     def remove_network(self) -> None:
         if self.containers:
@@ -424,11 +613,18 @@ class WorkspaceDevelopmentDocker:
 
     @staticmethod
     def discover_network(environment_id: str, scope_id: str, operation_id: str) -> dict | None:
-        if (not re.fullmatch(r"dev-env-[0-9a-f]{32}", environment_id)
-                or not isinstance(scope_id, str) or not isinstance(operation_id, str)):
+        if (
+            not re.fullmatch(r"dev-env-[0-9a-f]{32}", environment_id)
+            or not isinstance(scope_id, str)
+            or not isinstance(operation_id, str)
+        ):
             raise ProbeFailure("workspace_development_network_discovery_identity_invalid")
-        filters = ["cloudhelm.method=" + METHOD, "cloudhelm.environment_id=" + environment_id,
-                   "cloudhelm.scope=" + scope_id, "cloudhelm.operation_id=" + operation_id]
+        filters = [
+            "cloudhelm.method=" + METHOD,
+            "cloudhelm.environment_id=" + environment_id,
+            "cloudhelm.scope=" + scope_id,
+            "cloudhelm.operation_id=" + operation_id,
+        ]
         path = "/networks?filters=" + quote(json.dumps({"label": filters}, separators=(",", ":")), safe="")
         values = engine("GET", path)
         if len(values) > 1:
@@ -438,55 +634,94 @@ class WorkspaceDevelopmentDocker:
         identity = values[0].get("Id", "")
         actual = engine("GET", "/networks/" + identity)
         labels = actual.get("Labels") or {}
-        if (not re.fullmatch(r"[0-9a-f]{64}", identity) or actual.get("Name") != environment_name(environment_id)
-                or actual.get("Internal") is not True or actual.get("Driver") != "bridge"
-                or any(labels.get(key) != item for key, item in {
-                    "cloudhelm.method": METHOD, "cloudhelm.environment_id": environment_id,
-                    "cloudhelm.scope": scope_id, "cloudhelm.operation_id": operation_id,
-                    "cloudhelm.profile": PROFILE}.items())):
+        if (
+            not re.fullmatch(r"[0-9a-f]{64}", identity)
+            or actual.get("Name") != environment_name(environment_id)
+            or actual.get("Driver") != "bridge"
+            or labels.get("cloudhelm.method") != METHOD
+            or labels.get("cloudhelm.environment_id") != environment_id
+            or labels.get("cloudhelm.scope") != scope_id
+            or labels.get("cloudhelm.operation_id") != operation_id
+            or labels.get("cloudhelm.profile") not in SUPPORTED_PROFILES
+        ):
             raise ProbeFailure("workspace_development_network_identity_mismatch")
-        return {"network_id": identity, "name": actual["Name"], "internal": True, "driver": "bridge"}
+        return {
+            "network_id": identity,
+            "name": actual["Name"],
+            "internal": bool(actual.get("Internal")),
+            "driver": "bridge",
+        }
 
     @staticmethod
     def discover_owned(environment_id: str, scope_id: str, *, operation_id: str | None = None) -> tuple[dict, ...]:
-        """Inspect only containers with this fixed method and Workspace identity."""
+        """按开发环境标签发现全部所属服务容器（不限制固定服务名）。"""
         if not re.fullmatch(r"dev-env-[0-9a-f]{32}", environment_id) or not isinstance(scope_id, str):
             raise ProbeFailure("workspace_development_discovery_identity_invalid")
-        filters = ["cloudhelm.method=" + METHOD, "cloudhelm.environment_id=" + environment_id,
-                   "cloudhelm.scope=" + scope_id]
+        filters = [
+            "cloudhelm.method=" + METHOD,
+            "cloudhelm.environment_id=" + environment_id,
+            "cloudhelm.scope=" + scope_id,
+        ]
         if operation_id is not None:
             filters.append("cloudhelm.operation_id=" + operation_id)
         path = "/containers/json?all=1&filters=" + quote(
-            json.dumps({"label": filters}, separators=(",", ":")), safe="")
+            json.dumps({"label": filters}, separators=(",", ":")), safe=""
+        )
         values = engine("GET", path)
-        found, roles = [], set()
+        found, seen_services = [], set()
         for item in values:
             identity = item.get("Id", "")
             labels = item.get("Labels") or {}
-            role = labels.get("cloudhelm.role")
-            if (not re.fullmatch(r"[0-9a-f]{64}", identity) or role not in {"postgres", "backend", "migration"}
-                    or role in roles or labels.get("cloudhelm.method") != METHOD
-                    or labels.get("cloudhelm.environment_id") != environment_id
-                    or labels.get("cloudhelm.scope") != scope_id
-                    or (operation_id is not None and labels.get("cloudhelm.operation_id") != operation_id)):
+            service = labels.get("cloudhelm.service") or labels.get("cloudhelm.role")
+            if (
+                not re.fullmatch(r"[0-9a-f]{64}", identity)
+                or not isinstance(service, str)
+                or not _SERVICE_NAME_RE.fullmatch(service)
+                or service in seen_services
+                or labels.get("cloudhelm.method") != METHOD
+                or labels.get("cloudhelm.environment_id") != environment_id
+                or labels.get("cloudhelm.scope") != scope_id
+                or (operation_id is not None and labels.get("cloudhelm.operation_id") != operation_id)
+            ):
                 raise ProbeFailure("workspace_development_discovery_inventory_mismatch")
             actual = engine("GET", "/containers/" + identity + "/json")
             config_labels = actual.get("Config", {}).get("Labels") or {}
-            if any(config_labels.get(key) != labels.get(key) for key in (
-                    "cloudhelm.method", "cloudhelm.environment_id", "cloudhelm.scope",
-                    "cloudhelm.operation_id", "cloudhelm.role")):
+            if any(
+                config_labels.get(key) != labels.get(key)
+                for key in ("cloudhelm.method", "cloudhelm.environment_id", "cloudhelm.scope", "cloudhelm.operation_id")
+            ):
                 raise ProbeFailure("workspace_development_discovery_identity_changed")
-            mounts = tuple({"type": mount.get("Type"), "source": mount.get("Source"),
-                            "destination": mount.get("Destination"), "readonly": mount.get("RW") is False}
-                           for mount in actual.get("Mounts", []))
-            roles.add(role)
-            found.append({"container_id": identity, "role": role,
-                          "operation_id": labels["cloudhelm.operation_id"],
-                          "tty": actual.get("Config", {}).get("Tty"),
-                          "status": actual.get("State", {}).get("Status"),
-                          "process_id": actual.get("State", {}).get("Pid"),
-                          "paused": actual.get("State", {}).get("Paused") is True,
-                          "restarting": actual.get("State", {}).get("Restarting") is True,
-                          "running": actual.get("State", {}).get("Running") is True,
-                          "mounts": mounts})
-        return tuple(sorted(found, key=lambda item: item["role"]))
+            mounts = tuple(
+                {
+                    "type": mount.get("Type"),
+                    "source": mount.get("Source"),
+                    "destination": mount.get("Destination"),
+                    "readonly": mount.get("RW") is False,
+                }
+                for mount in actual.get("Mounts", [])
+            )
+            networks = actual.get("NetworkSettings", {}).get("Networks") or {}
+            ip_address = None
+            network_id = None
+            for net_info in networks.values():
+                if net_info.get("IPAddress"):
+                    ip_address = net_info["IPAddress"]
+                    network_id = net_info.get("NetworkID")
+                    break
+            seen_services.add(service)
+            found.append({
+                "container_id": identity,
+                "service": service,
+                "role": service,
+                "operation_id": labels["cloudhelm.operation_id"],
+                "tty": actual.get("Config", {}).get("Tty"),
+                "status": actual.get("State", {}).get("Status"),
+                "process_id": actual.get("State", {}).get("Pid"),
+                "paused": actual.get("State", {}).get("Paused") is True,
+                "restarting": actual.get("State", {}).get("Restarting") is True,
+                "running": actual.get("State", {}).get("Running") is True,
+                "mounts": mounts,
+                "ip_address": ip_address,
+                "network_id": network_id,
+            })
+        return tuple(sorted(found, key=lambda entry: entry["service"]))

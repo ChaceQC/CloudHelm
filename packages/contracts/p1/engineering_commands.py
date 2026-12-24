@@ -5,6 +5,13 @@ from typing import Literal
 from pydantic import model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
+from packages.contracts.p0.engineering_contracts import EngineeringRef
+from packages.contracts.p1.task_results import TaskCommandResult
+
+
+class ProjectTaskResult(Contract):
+    task: TaskCommandResult
+    input_set_ref: EngineeringRef
 
 EngineeringWorkflowName = Literal[
     "projects.source_import.v1", "workspaces.operation.v1", "delivery.build.v1",

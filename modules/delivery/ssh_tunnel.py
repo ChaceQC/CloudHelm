@@ -42,6 +42,7 @@ class TunnelLogin(Contract):
     remote_port: int
     local_port: int
     ca_pem: str = Field(repr=False)
+    reverse_tunnel_enabled: bool = True
 
     def prepare(self, project_id: str, target_id: str, installation_id: str, slug: str,
                 known_hosts_line: str) -> str:
@@ -169,6 +170,16 @@ def inspect_tunnel(project_id: str, target_id: str, installation_id: str,
             if result.is_file():
                 return RemoteTunnelView.model_validate_json(result.read_text(encoding="utf-8"))
         login = TunnelLogin.model_validate_json(handle.read())
+        if not login.reverse_tunnel_enabled:
+            view = RemoteTunnelView(
+                target_id=target_id, installation_id=installation_id,
+                status="unconfigured",
+                reason="直连 HTTPS 节点无需反向隧道；已配置按需 SSH 本地转发用于访问已部署应用。",
+                checked_at=datetime.now(timezone.utc), operation_id=operation_id,
+            )
+            if operation_id:
+                result.write_text(view.model_dump_json(), encoding="utf-8")
+            return view
         reason = _check_channel(directory, login, operation_id is not None)
         view = RemoteTunnelView(target_id=target_id, installation_id=installation_id,
             status="disconnected" if reason else "connected", reason=reason,

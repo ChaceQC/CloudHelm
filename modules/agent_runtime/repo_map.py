@@ -1,4 +1,4 @@
-"""Bounded AST/symbol repository map for fast developer code navigation."""
+"""多语言代码符号索引，用于快速定位仓库结构。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,37 @@ _JS_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("type", re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=")),
     ("function", re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)")),
     ("const", re.compile(r"^\s*export\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)")),
+)
+
+_GO_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("func", re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[|\()")),
+    ("type", re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+")),
+)
+
+_RUST_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("fn", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("struct", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("enum", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("trait", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("impl", re.compile(r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([A-Za-z_][A-Za-z0-9_:]*(?:\s+for\s+[A-Za-z_][A-Za-z0-9_:]*)?)")),
+)
+
+_JVM_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("class", re.compile(r"^\s*(?:(?:public|private|protected|internal|abstract|final|sealed|open|data|static)\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("interface", re.compile(r"^\s*(?:(?:public|private|protected|internal|sealed|fun)\s+)*interface\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("record", re.compile(r"^\s*(?:(?:public|private|protected|final|static)\s+)*record\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("enum", re.compile(r"^\s*(?:(?:public|private|protected|internal)\s+)*enum(?:\s+class)?\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("object", re.compile(r"^\s*(?:(?:public|private|protected|internal|data)\s+)*object\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("fun", re.compile(r"^\s*(?:(?:public|private|protected|internal|override|suspend|inline|open|abstract|final)\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_][A-Za-z0-9_.]*)\s*\(")),
+)
+
+_C_CSHARP_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("class", re.compile(r"^\s*(?:(?:public|private|protected|internal|abstract|sealed|static|partial)\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("interface", re.compile(r"^\s*(?:(?:public|private|protected|internal|partial)\s+)*interface\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("record", re.compile(r"^\s*(?:(?:public|private|protected|internal|sealed|readonly|partial)\s+)*record(?:\s+(?:class|struct))?\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("struct", re.compile(r"^\s*(?:(?:public|private|protected|internal|readonly|partial|typedef)\s+)*struct\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("enum", re.compile(r"^\s*(?:(?:public|private|protected|internal|typedef)\s+)*enum(?:\s+class)?\s+([A-Za-z_][A-Za-z0-9_]*)")),
+    ("func", re.compile(r"^(?:static\s+|inline\s+|extern\s+)?(?:const\s+)?[A-Za-z_][A-Za-z0-9_:*&<>\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*(?:const\s*)?\{")),
 )
 
 
@@ -35,20 +66,26 @@ def _python_symbols(text: str, max_symbols: int) -> list[dict]:
             symbols.append({"kind": "class", "name": node.name, "line": node.lineno, "methods": methods})
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = [arg.arg for arg in node.args.args][:8]
-            entry = {"kind": "async_def" if isinstance(node, ast.AsyncFunctionDef) else "def",
-                     "name": node.name, "line": node.lineno, "args": args}
+            entry = {
+                "kind": "async_def" if isinstance(node, ast.AsyncFunctionDef) else "def",
+                "name": node.name, "line": node.lineno, "args": args,
+            }
             if node.decorator_list:
                 entry["decorators"] = len(node.decorator_list)
             symbols.append(entry)
     return symbols
 
 
-def _ts_js_symbols(text: str, max_symbols: int) -> list[dict]:
+def _pattern_symbols(
+    text: str,
+    patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    max_symbols: int,
+) -> list[dict]:
     symbols: list[dict] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if len(symbols) >= max_symbols:
             break
-        for kind, pattern in _JS_SYMBOL_PATTERNS:
+        for kind, pattern in patterns:
             match = pattern.match(line)
             if match:
                 symbols.append({"kind": kind, "name": match.group(1), "line": lineno})
@@ -61,7 +98,15 @@ def extract_file_symbols(path: str, text: str, *, max_symbols: int = 24) -> list
     if lower.endswith(".py"):
         return _python_symbols(text, max_symbols)
     if lower.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
-        return _ts_js_symbols(text, max_symbols)
+        return _pattern_symbols(text, _JS_SYMBOL_PATTERNS, max_symbols)
+    if lower.endswith(".go"):
+        return _pattern_symbols(text, _GO_SYMBOL_PATTERNS, max_symbols)
+    if lower.endswith(".rs"):
+        return _pattern_symbols(text, _RUST_SYMBOL_PATTERNS, max_symbols)
+    if lower.endswith((".java", ".kt", ".kts")):
+        return _pattern_symbols(text, _JVM_SYMBOL_PATTERNS, max_symbols)
+    if lower.endswith((".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs")):
+        return _pattern_symbols(text, _C_CSHARP_SYMBOL_PATTERNS, max_symbols)
     return []
 
 

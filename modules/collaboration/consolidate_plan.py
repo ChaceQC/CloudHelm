@@ -69,7 +69,7 @@ def consolidate_plan(context: TaskCommandContext, request: ConsolidatePlanReques
     deliverable = "\n".join(f"【{key}】{items[key][1].assignment.deliverable}" for key in developers)
     if max(len(goal), len(deliverable)) > 4096:
         raise TaskBoundaryError("work_plan_too_large", status_code=422)
-    paths = tuple(path for key in developers for path in items[key][1].assignment.writable_paths)
+    globs = tuple(dict.fromkeys(glob for key in developers for glob in items[key][1].assignment.writable_globs))
 
     update_task(context)
     for key, (row, requirements) in items.items():
@@ -85,7 +85,7 @@ def consolidate_plan(context: TaskCommandContext, request: ConsolidatePlanReques
         assignment = requirements.assignment.model_copy(update={
             "plan_revision": context.task["version"], "confirmed_by": context.actor.principal.subject_id,
             "command_id": context.envelope.command_id, "transferred_to": target if transferred else None,
-            "writable_paths": paths if key == target else (), "depends_on": (target,) if key == "integration" else (),
+            "writable_globs": globs if key == target else (), "depends_on": (target,) if key == "integration" else (),
             "deliverable": deliverable if key == target else requirements.assignment.deliverable,
             "contract": integration.contract, "contract_revision": integration.contract_revision,
         })

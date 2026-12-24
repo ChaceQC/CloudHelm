@@ -1,5 +1,6 @@
 """Optional fixed-candidate human test commands and bounded maintenance."""
 
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import DateTime, cast, insert, or_, select, update
@@ -22,11 +23,14 @@ from modules.integration.human_test_records import (
     current_verification, insert_session, now_utc, read_session, record_session, require_no_active_run, save_session,
 )
 from modules.integration.human_test_tables import human_test_sessions
-from modules.integration.merge_validity import require_merged_report
+from modules.integration.merge_validity import (
+    build_completion_projection, latest_merged_build_entry, require_merged_build,
+    require_merged_report, task_acceptance_mode, verified_final_build,
+)
 from modules.integration.validity import selected_verification
 from modules.projects.tables import projects
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, Principal, request_digest
-from packages.contracts.p1.task_facts import HumanPolicyMetadata
+from packages.contracts.p1.task_facts import BUILD_VERIFIED_CHECK_ID, HumanPolicyMetadata
 from packages.contracts.p2.human_tests import (
     HUMAN_TEST_IDLE_DURATION, HUMAN_TEST_IDLE_GRACE, HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION,
     HUMAN_TEST_SCHEMA, HumanTestCommandResult, HumanTestSession,
@@ -125,19 +129,55 @@ class HumanTestApplication:
                 human_test_sessions.c.task_id == task_id,
                 human_test_sessions.c.state.in_(("preparing", "awaiting_human", "testing"))).limit(1)):
                 raise TaskBoundaryError("human_test_already_active")
-            view = selected_verification(uow.connection, task)
-            if view is None or not view.usable or view.report.candidate_id != request.candidate_id:
-                raise TaskBoundaryError("human_test_verification_required")
-            require_merged_report(uow.connection, task, view)
-            candidate = _read(uow.connection, task, request.candidate_id)
-            _operation_access(uow, actor, task, candidate.build_operation_id)
-            from modules.workspaces.preview_profiles import fixed_preview_inputs
-
-            if (request.test_config_ref, request.dataset_ref) != fixed_preview_inputs(uow.connection, candidate):
-                raise TaskBoundaryError("human_test_fixed_inputs_required")
-            artifacts = tuple(ref for ref in candidate.input_set.references
-                              if ref.kind == "artifact" and ref.authority == "artifacts")
             declaration = read_declaration(uow.connection, task)
+            view = selected_verification(uow.connection, task)
+            build_proj = None
+            if view is not None:
+                if not view.usable or view.report.candidate_id != request.candidate_id:
+                    raise TaskBoundaryError("human_test_verification_required")
+                require_merged_report(uow.connection, task, view)
+                candidate = _read(uow.connection, task, request.candidate_id)
+                _operation_access(uow, actor, task, candidate.build_operation_id)
+                profile_subject = candidate
+                candidate_id = candidate.candidate_id
+                candidate_ref = view.report.evidence.subject_ref
+                source_input_set_ref = candidate.source_input_set_ref
+                final_input_set_ref = view.report.evidence.input_set_ref
+                input_set = view.report.input_set
+                artifacts = tuple(ref for ref in candidate.input_set.references
+                                  if ref.kind == "artifact" and ref.authority == "artifacts")
+                report_id = view.report.report_id
+                report_ref = view.evidence_ref
+                build_op_id = None
+                build_ev_ref = None
+                review_check_ids = view.report.passed_check_ids
+            elif task_acceptance_mode(uow.connection, task) == "none":
+                merged_entry = latest_merged_build_entry(uow.connection, task_id)
+                if merged_entry is None or merged_entry.build_operation_id is None:
+                    raise TaskBoundaryError("human_test_verification_required")
+                require_merged_build(uow.connection, task, merged_entry.build_operation_id)
+                bview = verified_final_build(uow.connection, task, merged_entry, merged_entry.build_operation_id)
+                if bview.record.fixed_inputs.candidate.candidate_id != request.candidate_id:
+                    raise TaskBoundaryError("human_test_verification_required")
+                _operation_access(uow, actor, task, bview.record.operation_id)
+                acceptance = read_registered_reference(
+                    uow.connection, task["project_id"], declaration.acceptance_assets_ref,
+                )
+                build_proj = build_completion_projection(bview, merged_entry, acceptance)
+                profile_subject = SimpleNamespace(build_operation_id=bview.record.operation_id)
+                candidate_id = request.candidate_id
+                candidate_ref = build_proj.candidate_ref
+                source_input_set_ref = build_proj.source_input_set_ref
+                final_input_set_ref = build_proj.input_set_ref
+                input_set = build_proj.input_set
+                artifacts = build_proj.artifact_refs
+                report_id = None
+                report_ref = None
+                build_op_id = bview.record.operation_id
+                build_ev_ref = build_proj.evidence_ref
+                review_check_ids = (BUILD_VERIFIED_CHECK_ID,)
+            else:
+                raise TaskBoundaryError("human_test_verification_required")
             policy = read_registered_reference(uow.connection, task["project_id"], declaration.human_test_policy_ref)
             if (not isinstance(policy.metadata, HumanPolicyMetadata)
                     or read_fact_source(uow.connection, task["project_id"], policy.source_id).purpose != "product"):
@@ -154,32 +194,55 @@ class HumanTestApplication:
                 if error.code != "permission_denied":
                     raise
                 raise TaskBoundaryError("human_test_tester_not_authorized") from None
-            blocker = self.preview_blocker(uow)
-            if blocker and not policy.metadata.skip_allowed:
-                raise TaskBoundaryError(blocker)
-            if not blocker:
-                authorize_current(uow, actor, task_resource(task), "operation.request")
+            from modules.workspaces.preview_profiles import describe_preview_profile
+
+            profile = describe_preview_profile(uow.connection, profile_subject)
+            if (request.test_config_ref, request.dataset_ref) != (profile.test_config_ref, profile.dataset_ref):
+                raise TaskBoundaryError("human_test_fixed_inputs_required")
+            review = profile.mode == "none"
+            blocker = None
+            if not review:
+                blocker = self.preview_blocker(uow)
+                if blocker and not policy.metadata.skip_allowed:
+                    raise TaskBoundaryError(blocker)
+                if not blocker:
+                    authorize_current(uow, actor, task_resource(task), "operation.request")
             context = TaskCommandContext(uow, actor, task, authorization, command)
             if task["state"] != "completed":
                 update_task(context)
             session_id = "human-test-" + command.command_id
+            at = now_utc(uow.connection)
+            wait_id = None
+            if review:
+                wait_id = "human-wait-" + command.command_id
+                uow.connection.execute(insert(task_wait_conditions).values(
+                    wait_condition_id=wait_id, task_id=task_id, required_for_completion=False,
+                    state="waiting", input_set_key=reference_key(task["project_id"], source_input_set_ref),
+                ))
             session = HumanTestSession(session_id=session_id, command_id=command.command_id,
                 project_id=task["project_id"], task_id=task_id, round_id=session_id, revision=1,
                 task_version=context.task["version"], control_revision=task["control_revision"],
-                input_validity_revision=task["input_validity_revision"], candidate_id=candidate.candidate_id,
-                candidate_ref=view.report.evidence.subject_ref, source_input_set_ref=candidate.source_input_set_ref,
-                verification_report_id=view.report.report_id, final_input_set_ref=view.report.evidence.input_set_ref,
-                input_set=view.report.input_set, artifact_refs=artifacts,
+                input_validity_revision=task["input_validity_revision"], candidate_id=candidate_id,
+                candidate_ref=candidate_ref, source_input_set_ref=source_input_set_ref,
+                verification_report_id=report_id, verification_report_ref=report_ref,
+                build_operation_id=build_op_id, build_evidence_ref=build_ev_ref,
+                verification_mode="artifact_review" if review else "live_preview",
+                passed_check_ids=review_check_ids if review else (),
+                final_input_set_ref=final_input_set_ref,
+                input_set=input_set, artifact_refs=artifacts,
                 requirement_ref=declaration.requirement_ref, acceptance_assets_ref=declaration.acceptance_assets_ref,
                 policy_ref=declaration.human_test_policy_ref, policy=policy.metadata,
                 test_config_ref=request.test_config_ref, dataset_ref=request.dataset_ref,
-                tester=Principal(kind="human", subject_id=request.tester_id), state="preparing", preparation_reason=blocker,
-                entry_authorization_decision_id=authorization.envelope.decision_id, created_at=now_utc(uow.connection))
+                tester=Principal(kind="human", subject_id=request.tester_id),
+                state="awaiting_human" if review else "preparing", preparation_reason=blocker,
+                wait_condition_id=wait_id, ready_at=at if review else None, last_human_activity_at=at if review else None,
+                expires_at=at + HUMAN_TEST_INITIAL_DURATION if review else None,
+                entry_authorization_decision_id=authorization.envelope.decision_id, created_at=at)
             insert_session(uow.connection, session)
-            if not blocker:
+            if not review and not blocker:
                 prepared = self.prepare(uow, context, session)
                 session = save_session(uow.connection, session, environment_id=prepared.environment_id)
-            record_session(uow.connection, session, "human_test.preparing")
+            record_session(uow.connection, session, "human_test.ready" if review else "human_test.preparing")
             return _save_command(uow, command, authorization, session, 202)
 
     def list(self, actor, task_id):
@@ -207,7 +270,7 @@ class HumanTestApplication:
             _latest(uow.connection, session)
             current_verification(uow.connection, task, session)
             require_no_active_run(uow.connection, task["task_id"])
-            if session.state != "preparing" or self.readiness is None:
+            if session.state != "preparing" or session.environment_id is None or self.readiness is None:
                 raise TaskBoundaryError("human_test_not_ready")
             environment_id, environment_ref, at = self.readiness(uow, actor, session)
             environment = read_registered_reference(uow.connection, task["project_id"], environment_ref)
@@ -241,7 +304,7 @@ class HumanTestApplication:
                 "preparing", "awaiting_human", "testing", "expired", "cancelled"})
             if not active and not skipped_later:
                 raise TaskBoundaryError("human_test_not_active")
-            if active and request.conclusion != "skipped":
+            if active and request.conclusion != "skipped" and session.verification_mode == "live_preview":
                 _live_access(self.readiness, uow, actor, session)
             if request.conclusion == "skipped" and not session.policy.skip_allowed:
                 raise TaskBoundaryError("human_skip_not_allowed")
@@ -254,7 +317,7 @@ class HumanTestApplication:
             if request.feedback is not None:
                 for ref in request.feedback.attachment_refs:
                     read_registered_reference(uow.connection, task["project_id"], ref)
-            if self.stop is None:
+            if session.environment_id is not None and self.stop is None:
                 raise TaskBoundaryError("human_test_stop_unavailable")
             context = TaskCommandContext(uow, actor, task, auth, command)
             fact_session = session.model_copy(update={"feedback": request.feedback})
@@ -272,7 +335,8 @@ class HumanTestApplication:
                     receive_feedback_in_uow(context, human_session=session)
             elif task["state"] != "completed":
                 update_task(context)
-            self.stop(uow, session)
+            if session.environment_id is not None:
+                self.stop(uow, session)
             record_session(uow.connection, session, "human_test.concluded", command.command_id)
             saved = _save_command(uow, command, auth, session)
             if self.client is not None and context.task["state"] != "completed":
@@ -305,19 +369,22 @@ class HumanTestApplication:
                 if (session.state not in {"awaiting_human", "testing"} or at >= session.expires_at
                         or not _within_idle_grace(session, at)):
                     raise TaskBoundaryError("human_test_not_active")
-                _live_access(self.readiness, uow, actor, session)
+                if session.verification_mode == "live_preview":
+                    _live_access(self.readiness, uow, actor, session)
                 changes = {"state": "testing", "last_human_activity_at": at, "idle_warning_at": None}
                 if action == "renew":
-                    if session.renewed_at is not None or self.can_renew is None or not self.can_renew(uow, session):
+                    if session.renewed_at is not None or (session.verification_mode == "live_preview"
+                            and (self.can_renew is None or not self.can_renew(uow, session))):
                         raise TaskBoundaryError("human_test_renewal_unavailable")
                     changes.update(renewed_at=at, expires_at=session.ready_at + HUMAN_TEST_MAX_DURATION)
             else:
-                if session.state not in {"preparing", "awaiting_human", "testing"} or self.stop is None:
+                if (session.state not in {"preparing", "awaiting_human", "testing"}
+                        or (session.environment_id is not None and self.stop is None)):
                     raise TaskBoundaryError("human_test_stop_unavailable")
                 changes = {"state": "cancelled", "ended_at": at}
                 _close_wait(uow.connection, session)
             session = save_session(uow.connection, session, **changes)
-            if action in {"give_up", "cancel"}:
+            if action in {"give_up", "cancel"} and session.environment_id is not None:
                 self.stop(uow, session)
             record_session(uow.connection, session, "human_test." + action, command.command_id)
             return _save_command(uow, command, auth, session)
@@ -345,11 +412,12 @@ class HumanTestApplication:
                 at = now_utc(uow.connection)
                 if at >= session.expires_at or (session.idle_warning_at is not None
                                                 and at >= session.idle_warning_at + HUMAN_TEST_IDLE_GRACE):
-                    if self.stop is None:
+                    if session.environment_id is not None and self.stop is None:
                         raise TaskBoundaryError("human_test_stop_unavailable")
                     _close_wait(uow.connection, session)
                     session = save_session(uow.connection, session, state="expired", ended_at=at)
-                    self.stop(uow, session)
+                    if session.environment_id is not None:
+                        self.stop(uow, session)
                     record_session(uow.connection, session, "human_test.expired")
                 elif session.idle_warning_at is None and at >= session.last_human_activity_at + HUMAN_TEST_IDLE_DURATION:
                     session = save_session(uow.connection, session, idle_warning_at=at)

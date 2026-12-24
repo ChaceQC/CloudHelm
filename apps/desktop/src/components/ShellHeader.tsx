@@ -167,32 +167,43 @@ export function ShellHeader({
       </div>
 
       <div className="ch-topbar-right">
-        {hub.stackHealth && (
-          <button
-            type="button"
-            className="ch-conn-pill"
-            onClick={onOpenConnection}
-            title={`服务状态：${hub.stackHealth.status} · Worker ${hub.stackHealth.worker.online ? "在线" : "离线"} · 远端在线 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`}
-          >
-            <StatusBadge
-              value={hub.stackHealth.worker.online ? hub.stackHealth.status : "degraded"}
-              label={
-                hub.stackHealth.worker.online
-                  ? `服务正常 · 远端 ${hub.stackHealth.remote_channel.online_target_count}/${hub.stackHealth.remote_channel.target_count}`
-                  : "Worker 离线"
-              }
-            />
-          </button>
-        )}
+        {(() => {
+          const health = hub.stackHealth;
+          let badgeValue: string = hub.connection;
+          let badgeLabel: string | undefined;
+          let pillTitle = "查看连接、会话与服务状态";
 
-        <button
-          type="button"
-          className="ch-conn-pill"
-          onClick={onOpenConnection}
-          title="查看连接、会话与已获授权限"
-        >
-          <StatusBadge value={hub.connection} />
-        </button>
+          if (hub.connection === "live") {
+            if (health) {
+              const online = health.remote_channel.online_target_count;
+              const total = health.remote_channel.target_count;
+              pillTitle = `在线 · 服务状态：${health.status} · Worker ${health.worker.online ? "在线" : "离线"} · 远端节点 ${online}/${total}`;
+              if (!health.worker.online) {
+                badgeValue = "degraded";
+                badgeLabel = "Worker 离线";
+              } else if (health.status !== "healthy") {
+                badgeValue = "degraded";
+                badgeLabel = `服务降级 · 远端 ${online}/${total}`;
+              } else {
+                badgeValue = "live";
+                badgeLabel = `在线 · 远端 ${online}/${total}`;
+              }
+            } else {
+              badgeLabel = "在线";
+            }
+          }
+
+          return (
+            <button
+              type="button"
+              className="ch-conn-pill"
+              onClick={onOpenConnection}
+              title={pillTitle}
+            >
+              <StatusBadge value={badgeValue} label={badgeLabel} />
+            </button>
+          );
+        })()}
 
         <button
           type="button"

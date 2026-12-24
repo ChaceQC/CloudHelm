@@ -16,6 +16,12 @@ interface Props {
   refresh: () => void;
 }
 
+const serviceStateLabels: Record<string, string> = {
+  running: "运行中",
+  stopped: "已停止",
+  completed: "已完成",
+};
+
 export function EmergencyMaintenance({ items, ...props }: Props & { items: EmergencyMaintenanceView[] }) {
   const [selected, setSelected] = useState("");
   const pending = items.filter(item => item.status !== "handed_back");
@@ -58,10 +64,14 @@ function MaintenanceReport({ record, nav, ...props }: Props & { record: Emergenc
   const { report, decision, receipt, status } = record;
   const { gate, plan, state } = report;
   const action = plan.action === "controlled_restart" ? "重启服务" : "恢复兼容制品";
+  const databaseRevisionText = !plan.before.database_revision && !state.database_revision
+    ? "无数据库"
+    : `${plan.before.database_revision ?? "无数据库"} → ${state.database_revision ?? "无数据库"}`;
+
   return (
     <>
       <div className="ch-section-head">
-        <h3 className="ch-section-title">{plan.service} · {action} <StatusBadge value={report.outcome} /></h3>
+        <h3 className="ch-section-title"><span className="ch-mono">{plan.service}</span> · {action} <StatusBadge value={report.outcome} /></h3>
         <TimeText value={report.observed_at} />
       </div>
       <KeyValueGrid items={[
@@ -69,15 +79,18 @@ function MaintenanceReport({ record, nav, ...props }: Props & { record: Emergenc
         { label: "环境绑定", value: <IdChip value={plan.binding_id} /> },
         { label: "节点安装标识", value: <IdChip value={gate.installation_id} /> },
         { label: "本机管理员", value: gate.local_admin_identity },
-        { label: "原部署操作", value: <IdChip value={gate.original_operation_id} jumpTitle="核对原部署结果"
-          onClick={() => nav.openOperation({ kind: "deployment", operationId: gate.original_operation_id, autoQuery: true })} /> },
+        {
+          label: "原部署操作",
+          value: <IdChip value={gate.original_operation_id} jumpTitle="核对原部署结果"
+            onClick={() => nav.openOperation({ kind: "deployment", operationId: gate.original_operation_id, autoQuery: true })} />,
+        },
         { label: "原操作状态", value: <StatusBadge value={report.original_status} /> },
         { label: "恢复操作", value: <IdChip value={plan.recovery_operation_id} /> },
         { label: "恢复结果摘要", value: <IdChip value={record.recovery_result_digest} /> },
         { label: "执行器实例", value: <IdChip value={gate.executor_instance} /> },
         { label: "上报时的执行器版本", value: report.generation },
         { label: "上报时的环境修订", value: state.environment_revision },
-        { label: "数据库修订（恢复前 → 上报时）", value: `${plan.before.database_revision ?? "未知"} → ${state.database_revision ?? "未知"}` },
+        { label: "数据库修订（恢复前 → 上报时）", value: databaseRevisionText },
       ]} />
       {plan.source_operation_id && <span>恢复制品来自部署操作 <IdChip value={plan.source_operation_id} /></span>}
       <RecoveryComparison report={report} />
@@ -85,12 +98,14 @@ function MaintenanceReport({ record, nav, ...props }: Props & { record: Emergenc
         <Callout tone="warn">尚未确认恢复成功，或仍有未登记资源。请联系本机管理员核对现场，普通部署继续暂停。</Callout>
       )}
       {status === "awaiting_hub" && <HandbackApproval {...props} record={record} />}
-      {decision && <KeyValueGrid items={[
-        { label: "Hub 审批人", value: decision.hub_confirmation_ref.authority },
-        { label: "Hub 确认编号", value: <IdChip value={decision.hub_confirmation_ref.object_id} /> },
-        { label: "核对编号", value: <IdChip value={decision.reconciliation_ref.object_id} /> },
-        { label: "新执行器版本", value: decision.expected_generation },
-      ]} />}
+      {decision && (
+        <KeyValueGrid items={[
+          { label: "Hub 审批人", value: decision.hub_confirmation_ref.authority },
+          { label: "Hub 确认编号", value: <IdChip value={decision.hub_confirmation_ref.object_id} /> },
+          { label: "核对编号", value: <IdChip value={decision.reconciliation_ref.object_id} /> },
+          { label: "新执行器版本", value: decision.expected_generation },
+        ]} />
+      )}
       {status === "awaiting_local" && (
         <Callout tone="info">Hub 已确认交还。请本机管理员在目标机上核对并确认，Hub 收到解锁记录前仍暂停普通部署。</Callout>
       )}
@@ -118,9 +133,13 @@ function RecoveryComparison({ report }: { report: EmergencyMaintenanceView["repo
               const service = snapshot.services[name];
               return (
                 <tr key={`${name}-${index}`}>
-                  <td>{name === plan.service ? <strong>{name}</strong> : name}</td>
+                  <td className="ch-mono">{name === plan.service ? <strong>{name}</strong> : name}</td>
                   <td>{index ? "上报时" : "恢复前"}</td>
-                  <td>{service ? <StatusBadge value={service.state} label={service.state === "running" ? "运行中" : "已停止"} /> : "未发现"}</td>
+                  <td>
+                    {service
+                      ? <StatusBadge value={service.state} label={serviceStateLabels[service.state] ?? service.state} />
+                      : "未发现"}
+                  </td>
                   <td><IdChip value={service?.release_id} /></td>
                   <td><IdChip value={service?.config_revision_id} /></td>
                   <td><IdChip value={service?.loaded_image_id} /></td>
@@ -160,7 +179,7 @@ function HandbackApproval({ record, hub, projectId, loading, refresh }: Omit<Pro
     <>
       <Callout tone="warn" title={record.recheck_id ? "Hub 通道身份已变化，请重新核对交还记录" : "请核对环境绑定和节点安装标识"}>
         {record.recheck_id && <>本次核对编号 <IdChip value={record.recheck_id} />。旧通道的审批不能用于本次交还。</>}
-        Hub 首次批准交还时会更新执行器版本，旧部署计划随即失效。普通部署仍会暂停，直到本机管理员确认交还且 Hub 收到解锁记录。
+        批准后需本机管理员确认交还，完成前将暂停普通部署。
       </Callout>
       <label className="ch-check">
         <input type="checkbox" checked={confirmed} disabled={!!disabledReason} onChange={e => setConfirmed(e.target.checked)} />
@@ -169,8 +188,15 @@ function HandbackApproval({ record, hub, projectId, loading, refresh }: Omit<Pro
       {error && <ErrorNotice code={error} prefix="交还审批未确认" />}
       <div className="ch-section-head">
         <span className="ch-muted">{disabledReason}</span>
-        <ActionButton type="button" variant="primary" disabled={!confirmed || !!disabledReason}
-          disabledReason={disabledReason ?? "请先勾选确认"} onClick={approve}>在 Hub 确认交还</ActionButton>
+        <ActionButton
+          type="button"
+          variant="primary"
+          disabled={!confirmed || !!disabledReason}
+          disabledReason={disabledReason ?? "请先勾选确认"}
+          onClick={approve}
+        >
+          在 Hub 确认交还
+        </ActionButton>
       </div>
     </>
   );

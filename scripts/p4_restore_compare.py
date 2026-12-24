@@ -26,8 +26,8 @@ def inventory(request, config):
     with closing(remote.Ledger(state, registration.installation_id, maintenance=True)) as ledger:
         ledger.db.execute("PRAGMA query_only=ON")
         docker = remote.Docker(state / "docker-public", config["docker_socket"])
-        resources = remote.Resources(docker, **config["resources"])
-        backend = remote.Backend(ledger, docker, resources, None, secret_files=config["secret_files"])
+        resources = remote.Resources.from_config(docker, config["resources"])
+        backend = remote.Backend(ledger, docker, resources, None)
         states = {}
         for binding in request.bindings:
             with ledger.locked(binding.binding_id):

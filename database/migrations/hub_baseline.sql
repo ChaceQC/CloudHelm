@@ -271,7 +271,7 @@ CREATE TABLE cloudhelm.delivery_remote_closeouts (
     step_id character varying(160),
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
-    CONSTRAINT ck_delivery_remote_closeouts_bounded_payload CHECK ((octet_length((value_json)::text) <= 65536))
+    CONSTRAINT ck_delivery_remote_closeouts_bounded_payload CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
 CREATE TABLE cloudhelm.delivery_remote_credentials (
@@ -292,7 +292,7 @@ CREATE TABLE cloudhelm.delivery_remote_grants (
     step_id character varying(160),
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
-    CONSTRAINT ck_delivery_remote_grants_bounded_payload CHECK ((octet_length((value_json)::text) <= 65536))
+    CONSTRAINT ck_delivery_remote_grants_bounded_payload CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
 CREATE TABLE cloudhelm.delivery_remote_results (
@@ -302,7 +302,7 @@ CREATE TABLE cloudhelm.delivery_remote_results (
     step_id character varying(160),
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
-    CONSTRAINT ck_delivery_remote_results_bounded_payload CHECK ((octet_length((value_json)::text) <= 65536))
+    CONSTRAINT ck_delivery_remote_results_bounded_payload CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
 CREATE TABLE cloudhelm.delivery_remote_samples (
@@ -312,7 +312,7 @@ CREATE TABLE cloudhelm.delivery_remote_samples (
     step_id character varying(160),
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
-    CONSTRAINT ck_delivery_remote_samples_bounded_payload CHECK ((octet_length((value_json)::text) <= 65536))
+    CONSTRAINT ck_delivery_remote_samples_bounded_payload CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
 CREATE TABLE cloudhelm.delivery_target_observations (
@@ -321,7 +321,7 @@ CREATE TABLE cloudhelm.delivery_target_observations (
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
     observed_at timestamp with time zone NOT NULL,
-    CONSTRAINT ck_delivery_target_observations_bounded_observation CHECK ((octet_length((value_json)::text) <= 32768))
+    CONSTRAINT ck_delivery_target_observations_bounded_observation CHECK ((octet_length((value_json)::text) <= 131072))
 );
 
 CREATE TABLE cloudhelm.delivery_targets (
@@ -343,7 +343,7 @@ CREATE TABLE cloudhelm.deployment_approvals (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_deployment_approvals_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 131072))),
+    CONSTRAINT ck_deployment_approvals_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_approvals_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
 
@@ -355,7 +355,7 @@ CREATE TABLE cloudhelm.deployment_closeouts (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_deployment_closeouts_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 131072))),
+    CONSTRAINT ck_deployment_closeouts_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_closeouts_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
 
@@ -367,7 +367,7 @@ CREATE TABLE cloudhelm.deployment_plans (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_deployment_plans_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 131072))),
+    CONSTRAINT ck_deployment_plans_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_plans_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
 
@@ -406,7 +406,7 @@ CREATE TABLE cloudhelm.environment_configs (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_environment_configs_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 131072))),
+    CONSTRAINT ck_environment_configs_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_environment_configs_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
 
@@ -416,6 +416,49 @@ CREATE TABLE cloudhelm.environment_revisions (
     plan_id character varying(160) NOT NULL,
     operation_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE cloudhelm.environment_secrets (
+    secret_version_id character varying(160) NOT NULL,
+    project_id character varying(160) NOT NULL,
+    binding_id character varying(160) NOT NULL,
+    name character varying(80) NOT NULL,
+    version bigint NOT NULL,
+    secret_ref character varying(256) NOT NULL,
+    kind character varying(16) NOT NULL,
+    content_sha256 character varying(71) NOT NULL,
+    size_bytes integer NOT NULL,
+    filename character varying(255),
+    created_by character varying(160) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT ck_environment_secrets_content_sha256 CHECK (((content_sha256)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_environment_secrets_kind CHECK (((kind)::text = ANY ((ARRAY['env'::character varying, 'file'::character varying])::text[]))),
+    CONSTRAINT ck_environment_secrets_size_bounded CHECK (((size_bytes >= 1) AND (size_bytes <= 262144))),
+    CONSTRAINT ck_environment_secrets_version_positive CHECK (((version >= 1) AND (version <= '9007199254740991'::bigint)))
+);
+
+CREATE TABLE cloudhelm.environment_secret_payloads (
+    secret_version_id character varying(160) NOT NULL,
+    ciphertext bytea NOT NULL,
+    CONSTRAINT ck_environment_secret_payloads_ciphertext_bounded CHECK (((octet_length(ciphertext) >= 54) AND (octet_length(ciphertext) <= 262197)))
+);
+
+CREATE TABLE cloudhelm.environment_config_files (
+    file_version_id character varying(160) NOT NULL,
+    project_id character varying(160) NOT NULL,
+    binding_id character varying(160) NOT NULL,
+    slot_name character varying(80) NOT NULL,
+    version bigint NOT NULL,
+    content_sha256 character varying(71) NOT NULL,
+    size_bytes integer NOT NULL,
+    content_utf8 text NOT NULL,
+    created_by character varying(160) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_environment_config_files_content_bounded CHECK ((octet_length(content_utf8) <= 65536)),
+    CONSTRAINT ck_environment_config_files_content_sha256 CHECK (((content_sha256)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_environment_config_files_size_bounded CHECK (((size_bytes >= 0) AND (size_bytes <= 65536))),
+    CONSTRAINT ck_environment_config_files_version_positive CHECK (((version >= 1) AND (version <= '9007199254740991'::bigint)))
 );
 
 CREATE TABLE cloudhelm.event_log (
@@ -452,11 +495,14 @@ CREATE TABLE cloudhelm.merge_queue (
     entry_id character varying(160) NOT NULL,
     "position" bigint NOT NULL,
     project_id character varying(160) NOT NULL,
+    source_id character varying(160) NOT NULL,
+    target_branch character varying(200) NOT NULL,
     task_id character varying(160) NOT NULL,
     state character varying(24) NOT NULL,
     record_json jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_merge_queue_bounded CHECK (((jsonb_typeof(record_json) = 'object'::text) AND (octet_length((record_json)::text) <= 65536))),
+    CONSTRAINT ck_merge_queue_branch_identity CHECK (((NOT (((record_json #>> '{source,source_id}'::text[]) IS DISTINCT FROM (source_id)::text))) AND (NOT (((record_json #>> '{source,target_branch}'::text[]) IS DISTINCT FROM (target_branch)::text))))),
     CONSTRAINT ck_merge_queue_state CHECK (((state)::text = ANY ((ARRAY['queued'::character varying, 'preparing'::character varying, 'awaiting_evidence'::character varying, 'applying'::character varying, 'merged'::character varying, 'conflict'::character varying, 'withdrawn'::character varying])::text[])))
 );
 
@@ -504,7 +550,6 @@ CREATE TABLE cloudhelm.model_config_revisions (
     base_url character varying(512) NOT NULL,
     auth_mode character varying(16) NOT NULL,
     secret_version_id character varying(160),
-    key_file_path character varying(512),
     request_options_json jsonb NOT NULL,
     models_json jsonb NOT NULL,
     default_model_name character varying(160) NOT NULL,
@@ -514,9 +559,9 @@ CREATE TABLE cloudhelm.model_config_revisions (
     source_command_id character varying(160),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
-    CONSTRAINT ck_model_config_revisions_api_protocol CHECK (((api_protocol)::text = ANY ((ARRAY['openai_responses'::character varying, 'openai_chat_completions'::character varying])::text[]))),
-    CONSTRAINT ck_model_config_revisions_auth_binding CHECK (((((auth_mode)::text = 'secret_store'::text) AND (secret_version_id IS NOT NULL) AND (key_file_path IS NULL)) OR (((auth_mode)::text = 'key_file'::text) AND (key_file_path IS NOT NULL) AND (secret_version_id IS NULL)) OR (((auth_mode)::text = 'none'::text) AND (secret_version_id IS NULL) AND (key_file_path IS NULL)))),
-    CONSTRAINT ck_model_config_revisions_auth_mode CHECK (((auth_mode)::text = ANY ((ARRAY['secret_store'::character varying, 'key_file'::character varying, 'none'::character varying])::text[]))),
+    CONSTRAINT ck_model_config_revisions_api_protocol CHECK (((api_protocol)::text = ANY ((ARRAY['openai_responses'::character varying, 'openai_chat_completions'::character varying, 'anthropic_messages'::character varying])::text[]))),
+    CONSTRAINT ck_model_config_revisions_auth_binding CHECK (((((auth_mode)::text = 'secret_store'::text) AND (secret_version_id IS NOT NULL)) OR (((auth_mode)::text = 'none'::text) AND (secret_version_id IS NULL)))),
+    CONSTRAINT ck_model_config_revisions_auth_mode CHECK (((auth_mode)::text = ANY ((ARRAY['secret_store'::character varying, 'none'::character varying])::text[]))),
     CONSTRAINT ck_model_config_revisions_models_bounded CHECK ((octet_length((models_json)::text) <= 65536)),
     CONSTRAINT ck_model_config_revisions_request_options_bounded CHECK ((octet_length((request_options_json)::text) <= 4096)),
     CONSTRAINT ck_model_config_revisions_revision_positive CHECK (((revision >= 1) AND (revision <= '9007199254740991'::bigint))),
@@ -589,15 +634,41 @@ CREATE TABLE cloudhelm.preview_environments (
     CONSTRAINT ck_preview_environments_state CHECK (((state)::text = ANY ((ARRAY['preparing'::character varying, 'ready'::character varying, 'stopping'::character varying, 'stopped'::character varying, 'failed'::character varying])::text[])))
 );
 
+CREATE TABLE cloudhelm.project_git_credentials (
+    credential_id character varying(160) NOT NULL,
+    project_id character varying(160) NOT NULL,
+    kind character varying(32) NOT NULL,
+    label character varying(120) NOT NULL,
+    key_hint character varying(80) NOT NULL,
+    status character varying(16) DEFAULT 'active'::character varying NOT NULL,
+    created_by character varying(160) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT ck_project_git_credentials_kind CHECK (((kind)::text = ANY ((ARRAY['https_basic'::character varying, 'ssh_key'::character varying])::text[]))),
+    CONSTRAINT ck_project_git_credentials_revocation_state CHECK (((((status)::text = 'active'::text) AND (revoked_at IS NULL)) OR (((status)::text = 'revoked'::text) AND (revoked_at IS NOT NULL)))),
+    CONSTRAINT ck_project_git_credentials_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'revoked'::character varying])::text[])))
+);
+
+CREATE TABLE cloudhelm.project_git_credential_payloads (
+    credential_id character varying(160) NOT NULL,
+    ciphertext bytea NOT NULL,
+    CONSTRAINT ck_project_git_credential_payloads_ciphertext_bounded CHECK (((octet_length(ciphertext) >= 54) AND (octet_length(ciphertext) <= 65589)))
+);
+
 CREATE TABLE cloudhelm.project_git_sources (
     project_id character varying(160) NOT NULL,
     source_id character varying(160) NOT NULL,
     source_revision bigint NOT NULL,
     source_json jsonb NOT NULL,
     source_digest character varying(71) NOT NULL,
+    repository_url character varying(1024),
+    credential_id character varying(160),
+    latest_commit character varying(64),
     registered_by_command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     registered_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_project_git_sources_latest_commit CHECK (((latest_commit IS NULL) OR ((latest_commit)::text ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))),
     CONSTRAINT ck_project_git_sources_source_bounded CHECK (((jsonb_typeof(source_json) = 'object'::text) AND (octet_length((source_json)::text) <= 16384))),
     CONSTRAINT ck_project_git_sources_source_digest CHECK (((source_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
     CONSTRAINT ck_project_git_sources_source_identity CHECK (((NOT ((source_json ->> 'project_id'::text) IS DISTINCT FROM (project_id)::text)) AND (NOT ((source_json ->> 'source_id'::text) IS DISTINCT FROM (source_id)::text)) AND (NOT ((source_json ->> 'source_revision'::text) IS DISTINCT FROM (source_revision)::text)))),
@@ -625,22 +696,15 @@ CREATE TABLE cloudhelm.project_source_imports (
     spec_json jsonb NOT NULL,
     request_digest character varying(71) NOT NULL,
     accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    registered_at timestamp with time zone,
     failure_code character varying(80),
     failed_at timestamp with time zone,
-    CONSTRAINT ck_project_source_imports_confirmed_failure CHECK ((((failure_code IS NULL) AND (failed_at IS NULL)) OR ((NOT ((failure_code)::text IS DISTINCT FROM 'git_import_fetch_failed'::text)) AND (failed_at IS NOT NULL) AND (NOT ((spec_json ->> 'kind'::text) IS DISTINCT FROM 'git_url'::text))))),
-    CONSTRAINT ck_project_source_imports_operation_identity CHECK ((((operation_id)::text = ('source-import-'::text || (command_id)::text)) AND ((source_id)::text = ('source-'::text || (command_id)::text)))),
+    CONSTRAINT ck_project_source_imports_confirmed_failure CHECK ((((failure_code IS NULL) AND (failed_at IS NULL)) OR ((NOT ((failure_code)::text IS DISTINCT FROM 'git_import_fetch_failed'::text)) AND (failed_at IS NOT NULL) AND (registered_at IS NULL) AND ((spec_json ->> 'kind'::text) = ANY (ARRAY['git_url'::text, 'git_fetch'::text]))))),
+    CONSTRAINT ck_project_source_imports_operation_identity CHECK ((((operation_id)::text = ('source-import-'::text || (command_id)::text)) AND ((((spec_json ->> 'kind'::text) = ANY (ARRAY['git_url'::text, 'empty_repo'::text])) AND ((source_id)::text = ('source-'::text || (command_id)::text))) OR (((spec_json ->> 'kind'::text) = 'git_fetch'::text) AND ((source_id)::text <> ''::text))))),
     CONSTRAINT ck_project_source_imports_project_revision CHECK ((((expected_project_revision >= 1) AND (expected_project_revision <= '9007199254740990'::bigint)) AND (accepted_project_revision = (expected_project_revision + 1)))),
-    CONSTRAINT ck_project_source_imports_request_binding CHECK (((jsonb_typeof(request_json) = 'object'::text) AND (octet_length((request_json)::text) <= 4096) AND (NOT ((request_json ->> 'expected_project_revision'::text) IS DISTINCT FROM (expected_project_revision)::text)) AND
-CASE
-    WHEN ((spec_json ->> 'kind'::text) = 'git_url'::text) THEN ((NOT (jsonb_typeof((request_json -> 'repository_url'::text)) IS DISTINCT FROM 'string'::text)) AND (NOT (jsonb_typeof((request_json -> 'git_ref'::text)) IS DISTINCT FROM 'string'::text)) AND (NOT (request_json ? 'reference_revision'::text)))
-    ELSE (NOT ((request_json ->> 'reference_revision'::text) IS DISTINCT FROM 'p0-reference-input-set-r1'::text))
-END)),
+    CONSTRAINT ck_project_source_imports_request_binding CHECK (((jsonb_typeof(request_json) = 'object'::text) AND (octet_length((request_json)::text) <= 4096) AND (NOT ((request_json ->> 'expected_project_revision'::text) IS DISTINCT FROM (expected_project_revision)::text)))),
     CONSTRAINT ck_project_source_imports_request_digests CHECK ((((command_request_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text) AND ((request_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))),
-    CONSTRAINT ck_project_source_imports_spec_binding CHECK (((jsonb_typeof(spec_json) = 'object'::text) AND (octet_length((spec_json)::text) <= 16384) AND (NOT ((spec_json #>> '{source,project_id}'::text[]) IS DISTINCT FROM (project_id)::text)) AND (NOT ((spec_json #>> '{source,source_id}'::text[]) IS DISTINCT FROM (source_id)::text)) AND (NOT ((spec_json #>> '{source,source_revision}'::text[]) IS DISTINCT FROM '1'::text)) AND
-CASE
-    WHEN ((spec_json ->> 'kind'::text) = 'git_url'::text) THEN ((NOT ((spec_json -> 'repository_url'::text) IS DISTINCT FROM (request_json -> 'repository_url'::text))) AND (NOT ((spec_json -> 'git_ref'::text) IS DISTINCT FROM (request_json -> 'git_ref'::text))) AND (NOT (spec_json ? 'reference_revision'::text)))
-    ELSE ((NOT (spec_json ? 'kind'::text)) AND (NOT ((spec_json ->> 'reference_revision'::text) IS DISTINCT FROM 'p0-reference-input-set-r1'::text)))
-END))
+    CONSTRAINT ck_project_source_imports_spec_binding CHECK (((jsonb_typeof(spec_json) = 'object'::text) AND (octet_length((spec_json)::text) <= 16384) AND ((spec_json ->> 'kind'::text) = ANY (ARRAY['git_url'::text, 'empty_repo'::text, 'git_fetch'::text])) AND (NOT ((spec_json #>> '{source,project_id}'::text[]) IS DISTINCT FROM (project_id)::text)) AND (NOT ((spec_json #>> '{source,source_id}'::text[]) IS DISTINCT FROM (source_id)::text)) AND ((((spec_json ->> 'kind'::text) = 'empty_repo'::text) AND (NOT ((spec_json -> 'repository_url'::text) IS DISTINCT FROM 'null'::jsonb))) OR (((spec_json ->> 'kind'::text) = ANY (ARRAY['git_url'::text, 'git_fetch'::text])) AND (jsonb_typeof((spec_json -> 'repository_url'::text)) = 'string'::text) AND (jsonb_typeof((spec_json -> 'git_ref'::text)) = 'string'::text)))))
 );
 
 CREATE TABLE cloudhelm.projects (
@@ -655,6 +719,8 @@ CREATE TABLE cloudhelm.projects (
     max_auto_rework_attempts integer DEFAULT 3 NOT NULL,
     incident_investigation_budget_amount character varying(25) DEFAULT '2'::character varying NOT NULL,
     default_deployment_binding_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    web_access_enabled boolean DEFAULT false NOT NULL,
+    web_allowed_domains jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_projects_project_default_budget_amount CHECK (((default_budget_amount)::text ~ '^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$'::text)),
     CONSTRAINT ck_projects_project_default_budget_currency CHECK (((default_budget_currency)::text = ANY ((ARRAY['USD'::character varying, 'CNY'::character varying])::text[]))),
@@ -664,7 +730,31 @@ CREATE TABLE cloudhelm.projects (
     CONSTRAINT ck_projects_project_max_auto_continue_rounds CHECK (((max_auto_continue_rounds >= 0) AND (max_auto_continue_rounds <= 32))),
     CONSTRAINT ck_projects_project_max_auto_rework_attempts CHECK (((max_auto_rework_attempts >= 0) AND (max_auto_rework_attempts <= 16))),
     CONSTRAINT ck_projects_project_name_length CHECK (((length((name)::text) >= 1) AND (length((name)::text) <= 160))),
-    CONSTRAINT ck_projects_project_revision_positive CHECK (((revision >= 1) AND (revision <= '9007199254740991'::bigint)))
+    CONSTRAINT ck_projects_project_revision_positive CHECK (((revision >= 1) AND (revision <= '9007199254740991'::bigint))),
+    CONSTRAINT ck_projects_project_web_allowed_domains CHECK (((web_allowed_domains IS NULL) OR ((jsonb_typeof(web_allowed_domains) = 'array'::text) AND (octet_length((web_allowed_domains)::text) <= 8192))))
+);
+
+CREATE TABLE cloudhelm.registry_credentials (
+    credential_id character varying(160) NOT NULL,
+    project_id character varying(160) NOT NULL,
+    name character varying(80) NOT NULL,
+    registry_host character varying(255) NOT NULL,
+    auth_kind character varying(16) NOT NULL,
+    username character varying(255),
+    secret_sha256 character varying(71) NOT NULL,
+    status character varying(16) DEFAULT 'active'::character varying NOT NULL,
+    created_by character varying(160) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT ck_registry_credentials_auth_kind CHECK (((auth_kind)::text = ANY ((ARRAY['basic'::character varying, 'bearer'::character varying])::text[]))),
+    CONSTRAINT ck_registry_credentials_secret_sha256 CHECK (((secret_sha256)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_registry_credentials_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'revoked'::character varying])::text[])))
+);
+
+CREATE TABLE cloudhelm.registry_credential_payloads (
+    credential_id character varying(160) NOT NULL,
+    ciphertext bytea NOT NULL,
+    CONSTRAINT ck_registry_credential_payloads_ciphertext_bounded CHECK (((octet_length(ciphertext) >= 54) AND (octet_length(ciphertext) <= 16437)))
 );
 
 CREATE TABLE cloudhelm.releases (
@@ -675,16 +765,8 @@ CREATE TABLE cloudhelm.releases (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_releases_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 131072))),
+    CONSTRAINT ck_releases_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_releases_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
-);
-
-CREATE TABLE cloudhelm.resource_adjustments (
-    resource_adjustment_id character varying(160) NOT NULL,
-    reservation_id character varying(160) NOT NULL,
-    request_digest character varying(71) NOT NULL,
-    request_json jsonb NOT NULL,
-    result_json jsonb NOT NULL
 );
 
 CREATE TABLE cloudhelm.resource_pools (
@@ -1037,7 +1119,7 @@ CREATE TABLE cloudhelm.workspace_development_environment_operations (
     binding_json jsonb NOT NULL,
     binding_digest character varying(71) NOT NULL,
     source_manifest_digest character varying(71) NOT NULL,
-    data_revision character varying(96) NOT NULL,
+    data_revision character varying(96),
     data_generation bigint NOT NULL,
     request_json jsonb NOT NULL,
     command_request_digest character varying(71) NOT NULL,
@@ -1080,13 +1162,13 @@ CREATE TABLE cloudhelm.workspace_development_environments (
     binding_digest character varying(71) NOT NULL,
     profile_revision character varying(64) NOT NULL,
     storage_ref_json jsonb NOT NULL,
-    toolchain_json jsonb NOT NULL,
-    toolchain_digest character varying(71) NOT NULL,
+    toolchain_json jsonb,
+    toolchain_digest character varying(71),
     source_manifest_digest character varying(71) NOT NULL,
-    original_lock_digest character varying(71) NOT NULL,
-    dependency_cache_key character varying(71) NOT NULL,
-    migration_revision character varying(96) NOT NULL,
-    data_revision character varying(96) NOT NULL,
+    original_lock_digest character varying(71),
+    dependency_cache_key character varying(71),
+    migration_revision character varying(96),
+    data_revision character varying(96),
     data_generation bigint NOT NULL,
     environment_revision bigint NOT NULL,
     state character varying(16) NOT NULL,
@@ -1101,18 +1183,18 @@ CREATE TABLE cloudhelm.workspace_development_environments (
     CONSTRAINT ck_workspace_development_environments_binding CHECK (((jsonb_typeof(binding_json) = 'object'::text) AND (octet_length((binding_json)::text) <= 16384) AND (NOT ((binding_json ->> 'workspace_id'::text) IS DISTINCT FROM (workspace_id)::text)) AND (NOT ((binding_json ->> 'project_id'::text) IS DISTINCT FROM (project_id)::text)) AND (NOT ((binding_json ->> 'task_id'::text) IS DISTINCT FROM (task_id)::text)) AND (NOT ((binding_json ->> 'work_item_id'::text) IS DISTINCT FROM (work_item_id)::text)) AND (NOT ((binding_json ->> 'owner_user_id'::text) IS DISTINCT FROM (owner_user_id)::text)) AND (NOT ((binding_json ->> 'source_id'::text) IS DISTINCT FROM (source_id)::text)) AND (NOT ((binding_json ->> 'source_revision'::text) IS DISTINCT FROM (source_revision)::text)) AND COALESCE(((binding_json ->> 'base_commit'::text) ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text), false) AND (NOT ((binding_json ->> 'workspace_revision'::text) IS DISTINCT FROM (workspace_revision)::text)) AND (NOT ((binding_json ->> 'write_generation'::text) IS DISTINCT FROM (write_generation)::text)))),
     CONSTRAINT ck_workspace_development_environments_binding_digest CHECK (((binding_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
     CONSTRAINT ck_workspace_development_environments_data_generation CHECK (((data_generation >= 0) AND (data_generation <= '9007199254740991'::bigint))),
-    CONSTRAINT ck_workspace_development_environments_dependency_cache_key CHECK (((dependency_cache_key)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_workspace_development_environments_dependency_cache_key CHECK (((dependency_cache_key IS NULL) OR ((dependency_cache_key)::text ~ '^sha256:[0-9a-f]{64}$'::text))),
     CONSTRAINT ck_workspace_development_environments_environment_id CHECK (((environment_id)::text ~ '^dev-env-[0-9a-f]{32}$'::text)),
     CONSTRAINT ck_workspace_development_environments_environment_revision CHECK (((environment_revision >= 1) AND (environment_revision <= '9007199254740991'::bigint))),
-    CONSTRAINT ck_workspace_development_environments_original_lock_digest CHECK (((original_lock_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
-    CONSTRAINT ck_workspace_development_environments_profile_revision CHECK (((profile_revision)::text = 'notes-backend-dev-r1'::text)),
+    CONSTRAINT ck_workspace_development_environments_original_lock_digest CHECK (((original_lock_digest IS NULL) OR ((original_lock_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))),
+    CONSTRAINT ck_workspace_development_environments_profile_revision CHECK (((profile_revision)::text = ANY ((ARRAY['compose-dev-r1'::character varying, 'container-dev-r1'::character varying])::text[]))),
     CONSTRAINT ck_workspace_development_environments_source_digest CHECK (((source_manifest_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
     CONSTRAINT ck_workspace_development_environments_source_revision CHECK (((source_revision >= 0) AND (source_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_workspace_development_environments_state CHECK (((state)::text = ANY ((ARRAY['preparing'::character varying, 'ready'::character varying, 'suspended'::character varying, 'failed'::character varying, 'disposed'::character varying])::text[]))),
-    CONSTRAINT ck_workspace_development_environments_state_facts CHECK (((((state)::text <> 'ready'::text) OR ((runtime_fact_json IS NOT NULL) AND (NOT ((runtime_fact_json ->> 'status'::text) IS DISTINCT FROM 'running'::text)) AND (NOT ((runtime_fact_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((runtime_fact_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND (NOT ((runtime_fact_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND (health_probe_json IS NOT NULL) AND (NOT ((health_probe_json ->> 'path'::text) IS DISTINCT FROM '/health'::text)) AND (NOT ((health_probe_json ->> 'outcome'::text) IS DISTINCT FROM 'passed'::text)) AND (NOT ((health_probe_json ->> 'process_id'::text) IS DISTINCT FROM (runtime_fact_json ->> 'process_id'::text))) AND (NOT ((health_probe_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((health_probe_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND (NOT ((health_probe_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND (ready_probe_json IS NOT NULL) AND (NOT ((ready_probe_json ->> 'path'::text) IS DISTINCT FROM '/ready'::text)) AND (NOT ((ready_probe_json ->> 'outcome'::text) IS DISTINCT FROM 'passed'::text)) AND (NOT ((ready_probe_json ->> 'process_id'::text) IS DISTINCT FROM (runtime_fact_json ->> 'process_id'::text))) AND (NOT ((ready_probe_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((ready_probe_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND (NOT ((ready_probe_json ->> 'observed_migration_revision'::text) IS DISTINCT FROM (migration_revision)::text)) AND (NOT ((ready_probe_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND (NOT ((health_probe_json #>> '{runner,runner_id}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}'::text[]))) AND (NOT ((ready_probe_json #>> '{runner,runner_id}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}'::text[]))) AND (NOT ((health_probe_json #>> '{runner,runner_generation}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'::text[]))) AND (NOT ((ready_probe_json #>> '{runner,runner_generation}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'::text[]))))) AND (((state)::text <> ALL ((ARRAY['suspended'::character varying, 'disposed'::character varying])::text[])) OR ((stop_fact_json IS NOT NULL) AND (NOT ((stop_fact_json ->> 'outcome'::text) IS DISTINCT FROM 'confirmed_stopped'::text)) AND (NOT ((stop_fact_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND ((runtime_fact_json IS NULL) OR (NOT ((runtime_fact_json ->> 'status'::text) IS DISTINCT FROM 'stopped'::text))) AND (NOT ((stop_fact_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)))))),
+    CONSTRAINT ck_workspace_development_environments_state_facts CHECK (((((state)::text <> 'ready'::text) OR ((runtime_fact_json IS NOT NULL) AND (NOT ((runtime_fact_json ->> 'status'::text) IS DISTINCT FROM 'running'::text)) AND (NOT ((runtime_fact_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((runtime_fact_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND (NOT ((runtime_fact_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND ((health_probe_json IS NULL) OR ((NOT ((health_probe_json ->> 'outcome'::text) IS DISTINCT FROM 'passed'::text)) AND (NOT ((health_probe_json ->> 'process_id'::text) IS DISTINCT FROM (runtime_fact_json ->> 'process_id'::text))) AND (NOT ((health_probe_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((health_probe_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND (NOT ((health_probe_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND (NOT ((health_probe_json #>> '{runner,runner_id}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}'::text[]))) AND (NOT ((health_probe_json #>> '{runner,runner_generation}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'::text[]))))) AND ((ready_probe_json IS NULL) OR ((NOT ((ready_probe_json ->> 'outcome'::text) IS DISTINCT FROM 'passed'::text)) AND (NOT ((ready_probe_json ->> 'process_id'::text) IS DISTINCT FROM (runtime_fact_json ->> 'process_id'::text))) AND (NOT ((ready_probe_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND (NOT ((ready_probe_json ->> 'source_manifest_digest'::text) IS DISTINCT FROM (source_manifest_digest)::text)) AND ((migration_revision IS NULL) OR ((ready_probe_json ->> 'observed_migration_revision'::text) IS NULL) OR (NOT ((ready_probe_json ->> 'observed_migration_revision'::text) IS DISTINCT FROM (migration_revision)::text))) AND (NOT ((ready_probe_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)) AND (NOT ((ready_probe_json #>> '{runner,runner_id}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}'::text[]))) AND (NOT ((ready_probe_json #>> '{runner,runner_generation}'::text[]) IS DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'::text[]))))))) AND (((state)::text <> ALL ((ARRAY['suspended'::character varying, 'disposed'::character varying])::text[])) OR ((stop_fact_json IS NOT NULL) AND (NOT ((stop_fact_json ->> 'outcome'::text) IS DISTINCT FROM 'confirmed_stopped'::text)) AND (NOT ((stop_fact_json -> 'binding'::text) IS DISTINCT FROM binding_json)) AND ((runtime_fact_json IS NULL) OR (NOT ((runtime_fact_json ->> 'status'::text) IS DISTINCT FROM 'stopped'::text))) AND (NOT ((stop_fact_json #>> '{runner,trust_source}'::text[]) IS DISTINCT FROM 'authenticated_dev_runner'::text)))))),
     CONSTRAINT ck_workspace_development_environments_storage_ref_bounded CHECK (((jsonb_typeof(storage_ref_json) = 'object'::text) AND (octet_length((storage_ref_json)::text) <= 4096) AND (NOT ((storage_ref_json ->> 'purpose'::text) IS DISTINCT FROM 'workspace'::text)))),
-    CONSTRAINT ck_workspace_development_environments_toolchain_digest CHECK (((toolchain_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
-    CONSTRAINT ck_workspace_development_environments_toolchain_identity CHECK (((jsonb_typeof(toolchain_json) = 'object'::text) AND (octet_length((toolchain_json)::text) <= 8192) AND (NOT ((toolchain_json ->> 'artifact_digest'::text) IS DISTINCT FROM (toolchain_digest)::text)) AND (NOT ((toolchain_json #>> '{artifact_ref,kind}'::text[]) IS DISTINCT FROM 'artifact'::text)))),
+    CONSTRAINT ck_workspace_development_environments_toolchain_digest CHECK (((toolchain_digest IS NULL) OR ((toolchain_digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))),
+    CONSTRAINT ck_workspace_development_environments_toolchain_identity CHECK ((((toolchain_json IS NULL) AND (toolchain_digest IS NULL)) OR ((toolchain_json IS NOT NULL) AND (toolchain_digest IS NOT NULL) AND (jsonb_typeof(toolchain_json) = 'object'::text) AND (octet_length((toolchain_json)::text) <= 8192) AND (NOT ((toolchain_json ->> 'artifact_digest'::text) IS DISTINCT FROM (toolchain_digest)::text)) AND (NOT ((toolchain_json #>> '{artifact_ref,kind}'::text[]) IS DISTINCT FROM 'artifact'::text))))),
     CONSTRAINT ck_workspace_development_environments_workspace_revision CHECK (((workspace_revision >= 0) AND (workspace_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_workspace_development_environments_write_gen CHECK (((write_generation >= 0) AND (write_generation <= '9007199254740991'::bigint)))
 );
@@ -1212,6 +1294,39 @@ ALTER TABLE ONLY cloudhelm.environment_revisions
 ALTER TABLE ONLY cloudhelm.environment_revisions
     ADD CONSTRAINT environment_revisions_pkey PRIMARY KEY (binding_id, environment_revision);
 
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT environment_secrets_pkey PRIMARY KEY (secret_version_id);
+
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT environment_secrets_secret_ref_key UNIQUE (secret_ref);
+
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT uq_environment_secrets_binding_name_version UNIQUE (binding_id, name, version);
+
+ALTER TABLE ONLY cloudhelm.environment_secret_payloads
+    ADD CONSTRAINT environment_secret_payloads_pkey PRIMARY KEY (secret_version_id);
+
+ALTER TABLE ONLY cloudhelm.environment_config_files
+    ADD CONSTRAINT environment_config_files_pkey PRIMARY KEY (file_version_id);
+
+ALTER TABLE ONLY cloudhelm.environment_config_files
+    ADD CONSTRAINT uq_environment_config_files_binding_slot_version UNIQUE (binding_id, slot_name, version);
+
+CREATE INDEX ix_environment_secrets_binding_name_version ON cloudhelm.environment_secrets USING btree (project_id, binding_id, name, version DESC);
+
+CREATE INDEX ix_environment_config_files_binding_slot_version ON cloudhelm.environment_config_files USING btree (project_id, binding_id, slot_name, version DESC);
+
+ALTER TABLE ONLY cloudhelm.registry_credentials
+    ADD CONSTRAINT registry_credentials_pkey PRIMARY KEY (credential_id);
+
+ALTER TABLE ONLY cloudhelm.registry_credentials
+    ADD CONSTRAINT uq_registry_credentials_project_name UNIQUE (project_id, name);
+
+ALTER TABLE ONLY cloudhelm.registry_credential_payloads
+    ADD CONSTRAINT registry_credential_payloads_pkey PRIMARY KEY (credential_id);
+
+CREATE INDEX ix_registry_credentials_project_host ON cloudhelm.registry_credentials USING btree (project_id, registry_host);
+
 ALTER TABLE ONLY cloudhelm.merge_queue
     ADD CONSTRAINT merge_queue_pkey PRIMARY KEY (entry_id);
 
@@ -1296,6 +1411,12 @@ ALTER TABLE ONLY cloudhelm.preview_environment_intents
 ALTER TABLE ONLY cloudhelm.preview_environments
     ADD CONSTRAINT pk_preview_environments PRIMARY KEY (environment_id);
 
+ALTER TABLE ONLY cloudhelm.project_git_credential_payloads
+    ADD CONSTRAINT pk_project_git_credential_payloads PRIMARY KEY (credential_id);
+
+ALTER TABLE ONLY cloudhelm.project_git_credentials
+    ADD CONSTRAINT pk_project_git_credentials PRIMARY KEY (credential_id);
+
 ALTER TABLE ONLY cloudhelm.project_git_sources
     ADD CONSTRAINT pk_project_git_sources PRIMARY KEY (project_id);
 
@@ -1307,9 +1428,6 @@ ALTER TABLE ONLY cloudhelm.project_source_imports
 
 ALTER TABLE ONLY cloudhelm.projects
     ADD CONSTRAINT pk_projects PRIMARY KEY (project_id);
-
-ALTER TABLE ONLY cloudhelm.resource_adjustments
-    ADD CONSTRAINT pk_resource_adjustments PRIMARY KEY (resource_adjustment_id);
 
 ALTER TABLE ONLY cloudhelm.resource_pools
     ADD CONSTRAINT pk_resource_pools PRIMARY KEY (host_resource_pool_id);
@@ -1464,9 +1582,6 @@ ALTER TABLE ONLY cloudhelm.project_git_sources
 ALTER TABLE ONLY cloudhelm.project_source_imports
     ADD CONSTRAINT uq_project_source_imports_command_id UNIQUE (command_id);
 
-ALTER TABLE ONLY cloudhelm.project_source_imports
-    ADD CONSTRAINT uq_project_source_imports_source_id UNIQUE (source_id);
-
 ALTER TABLE ONLY cloudhelm.resource_pools
     ADD CONSTRAINT uq_resource_pools_physical_host_id UNIQUE (physical_host_id);
 
@@ -1569,11 +1684,17 @@ CREATE INDEX ix_human_test_sessions_task_id ON cloudhelm.human_test_sessions USI
 
 CREATE INDEX ix_merge_queue_project_position ON cloudhelm.merge_queue USING btree (project_id, "position");
 
+CREATE INDEX ix_merge_queue_branch_position ON cloudhelm.merge_queue USING btree (project_id, source_id, target_branch, "position");
+
 CREATE INDEX ix_model_config_revisions_scope ON cloudhelm.model_config_revisions USING btree (scope_kind, project_id, config_id, revision DESC);
 
 CREATE INDEX ix_model_config_secrets_scope_config ON cloudhelm.model_config_secrets USING btree (scope_kind, project_id, config_id);
 
 CREATE INDEX ix_outbox_pending ON cloudhelm.outbox USING btree (created_at, event_id) WHERE (dispatched_at IS NULL);
+
+CREATE INDEX ix_project_git_credentials_project_created ON cloudhelm.project_git_credentials USING btree (project_id, created_at DESC);
+
+CREATE INDEX ix_project_source_imports_project_accepted ON cloudhelm.project_source_imports USING btree (project_id, accepted_at DESC, operation_id DESC);
 
 CREATE INDEX ix_resource_reservations_live_pool ON cloudhelm.resource_reservations USING btree (host_resource_pool_id) WHERE ((allocation_json ->> 'state'::text) IS DISTINCT FROM 'released'::text);
 
@@ -1591,7 +1712,7 @@ CREATE UNIQUE INDEX uq_agent_runs_active_session ON cloudhelm.agent_runs USING b
 
 CREATE UNIQUE INDEX uq_preview_authorizations_open ON cloudhelm.preview_authorizations USING btree (environment_id, subject_id) WHERE ((state)::text = ANY ((ARRAY['active'::character varying, 'revoking'::character varying])::text[]));
 
-CREATE UNIQUE INDEX uq_project_source_imports_nonfailed_project ON cloudhelm.project_source_imports USING btree (project_id) WHERE (failure_code IS NULL);
+CREATE UNIQUE INDEX uq_project_source_imports_inflight_project ON cloudhelm.project_source_imports USING btree (project_id) WHERE ((failure_code IS NULL) AND (registered_at IS NULL));
 
 CREATE UNIQUE INDEX uq_workspace_development_environment_operations_open ON cloudhelm.workspace_development_environment_operations USING btree (environment_id) WHERE ((operation_state)::text = ANY ((ARRAY['pending'::character varying, 'unknown'::character varying])::text[]));
 
@@ -1788,11 +1909,23 @@ ALTER TABLE ONLY cloudhelm.device_sessions
 ALTER TABLE ONLY cloudhelm.event_log
     ADD CONSTRAINT fk_event_log_command_id_commands FOREIGN KEY (command_id) REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED;
 
+ALTER TABLE ONLY cloudhelm.project_git_credential_payloads
+    ADD CONSTRAINT fk_git_credential_payload_credential FOREIGN KEY (credential_id) REFERENCES cloudhelm.project_git_credentials(credential_id);
+
+ALTER TABLE ONLY cloudhelm.project_git_credentials
+    ADD CONSTRAINT fk_git_credentials_created_by FOREIGN KEY (created_by) REFERENCES cloudhelm.users(user_id);
+
+ALTER TABLE ONLY cloudhelm.project_git_credentials
+    ADD CONSTRAINT fk_git_credentials_project FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
+
 ALTER TABLE ONLY cloudhelm.project_git_sources
     ADD CONSTRAINT fk_git_sources_authorization FOREIGN KEY (authorization_decision_id) REFERENCES cloudhelm.audit_records(decision_id);
 
 ALTER TABLE ONLY cloudhelm.project_git_sources
     ADD CONSTRAINT fk_git_sources_command FOREIGN KEY (registered_by_command_id) REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED;
+
+ALTER TABLE ONLY cloudhelm.project_git_sources
+    ADD CONSTRAINT fk_git_sources_credential FOREIGN KEY (credential_id) REFERENCES cloudhelm.project_git_credentials(credential_id);
 
 ALTER TABLE ONLY cloudhelm.project_git_sources
     ADD CONSTRAINT fk_git_sources_project FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
@@ -1824,6 +1957,36 @@ ALTER TABLE ONLY cloudhelm.model_config_secrets
 ALTER TABLE ONLY cloudhelm.model_config_secrets
     ADD CONSTRAINT fk_model_config_secrets_project_id_projects FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
 
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT fk_environment_secrets_project_id_projects FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
+
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT fk_environment_secrets_binding_id_environment_bindings FOREIGN KEY (binding_id) REFERENCES cloudhelm.environment_bindings(binding_id);
+
+ALTER TABLE ONLY cloudhelm.environment_secrets
+    ADD CONSTRAINT fk_environment_secrets_created_by_users FOREIGN KEY (created_by) REFERENCES cloudhelm.users(user_id);
+
+ALTER TABLE ONLY cloudhelm.environment_secret_payloads
+    ADD CONSTRAINT fk_environment_secret_payloads_secret_version_id FOREIGN KEY (secret_version_id) REFERENCES cloudhelm.environment_secrets(secret_version_id);
+
+ALTER TABLE ONLY cloudhelm.environment_config_files
+    ADD CONSTRAINT fk_environment_config_files_project_id_projects FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
+
+ALTER TABLE ONLY cloudhelm.environment_config_files
+    ADD CONSTRAINT fk_environment_config_files_binding_id_environment_bindings FOREIGN KEY (binding_id) REFERENCES cloudhelm.environment_bindings(binding_id);
+
+ALTER TABLE ONLY cloudhelm.environment_config_files
+    ADD CONSTRAINT fk_environment_config_files_created_by_users FOREIGN KEY (created_by) REFERENCES cloudhelm.users(user_id);
+
+ALTER TABLE ONLY cloudhelm.registry_credentials
+    ADD CONSTRAINT fk_registry_credentials_project_id_projects FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
+
+ALTER TABLE ONLY cloudhelm.registry_credentials
+    ADD CONSTRAINT fk_registry_credentials_created_by_users FOREIGN KEY (created_by) REFERENCES cloudhelm.users(user_id);
+
+ALTER TABLE ONLY cloudhelm.registry_credential_payloads
+    ADD CONSTRAINT fk_registry_credential_payloads_credential_id FOREIGN KEY (credential_id) REFERENCES cloudhelm.registry_credentials(credential_id);
+
 ALTER TABLE ONLY cloudhelm.outbox
     ADD CONSTRAINT fk_outbox_event_id_event_log FOREIGN KEY (event_id) REFERENCES cloudhelm.event_log(event_id);
 
@@ -1847,9 +2010,6 @@ ALTER TABLE ONLY cloudhelm.project_policies
 
 ALTER TABLE ONLY cloudhelm.projects
     ADD CONSTRAINT fk_projects_owner_user_id_users FOREIGN KEY (owner_user_id) REFERENCES cloudhelm.users(user_id);
-
-ALTER TABLE ONLY cloudhelm.resource_adjustments
-    ADD CONSTRAINT fk_resource_adjustments_reservation_id_resource_reservations FOREIGN KEY (reservation_id) REFERENCES cloudhelm.resource_reservations(reservation_id);
 
 ALTER TABLE ONLY cloudhelm.resource_reservations
     ADD CONSTRAINT fk_resource_reservations_command_id_commands FOREIGN KEY (command_id) REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED;
@@ -2063,7 +2223,7 @@ ALTER TABLE ONLY cloudhelm.workspace_handoffs
 
 CREATE TABLE cloudhelm.runner_check_steps (
     reservation_id character varying(160) NOT NULL REFERENCES cloudhelm.resource_reservations(reservation_id),
-    step_key character varying(48) NOT NULL,
+    step_key character varying(160) NOT NULL,
     run_id character varying(160) NOT NULL REFERENCES cloudhelm.commands(command_id),
     job_json jsonb NOT NULL,
     report_json jsonb,
@@ -2076,13 +2236,14 @@ CREATE UNIQUE INDEX ix_runner_check_steps_pending ON cloudhelm.runner_check_step
 CREATE TABLE cloudhelm.probe_policies (
     policy_id VARCHAR(160) NOT NULL,
     binding_id VARCHAR(160) NOT NULL,
+    probe_key VARCHAR(160) DEFAULT 'default' NOT NULL,
     source VARCHAR(24) NOT NULL,
     revision BIGINT NOT NULL,
     settings_json JSONB NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
     command_id VARCHAR(160) NOT NULL,
     CONSTRAINT pk_probe_policies PRIMARY KEY (policy_id),
-    CONSTRAINT uq_probe_policies_binding_id UNIQUE (binding_id, source, revision),
+    CONSTRAINT uq_probe_policies_binding_key_rev UNIQUE (binding_id, probe_key, revision),
     CONSTRAINT fk_probe_policies_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
     CONSTRAINT fk_probe_policies_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
@@ -2090,6 +2251,7 @@ CREATE TABLE cloudhelm.probe_policies (
 CREATE TABLE cloudhelm.probe_trials (
     trial_id VARCHAR(160) NOT NULL,
     binding_id VARCHAR(160) NOT NULL,
+    probe_key VARCHAR(160) DEFAULT 'default' NOT NULL,
     source VARCHAR(24) NOT NULL,
     settings_json JSONB NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
@@ -2138,6 +2300,35 @@ CREATE TABLE cloudhelm.incidents (
     CONSTRAINT fk_incidents_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id)
 );
 
+CREATE TABLE cloudhelm.notification_channels (
+    channel_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160),
+    name VARCHAR(80) NOT NULL,
+    channel_type VARCHAR(24) NOT NULL,
+    config_json JSONB NOT NULL,
+    secret_sha256 VARCHAR(71),
+    enabled BOOLEAN DEFAULT true NOT NULL,
+    created_by VARCHAR(160) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_notification_channels PRIMARY KEY (channel_id),
+    CONSTRAINT ck_notification_channels_channel_type CHECK (channel_type IN ('webhook', 'slack', 'feishu', 'dingtalk', 'wecom', 'email_smtp')),
+    CONSTRAINT ck_notification_channels_secret_sha256 CHECK (secret_sha256 IS NULL OR secret_sha256 ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT fk_notification_channels_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_notification_channels_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_notification_channels_created_by_users FOREIGN KEY(created_by) REFERENCES cloudhelm.users (user_id)
+);
+CREATE INDEX ix_notification_channels_project_binding ON cloudhelm.notification_channels (project_id, binding_id);
+
+CREATE TABLE cloudhelm.notification_channel_secret_payloads (
+    channel_id VARCHAR(160) NOT NULL,
+    ciphertext BYTEA NOT NULL,
+    CONSTRAINT pk_notification_channel_secret_payloads PRIMARY KEY (channel_id),
+    CONSTRAINT ck_notification_channel_secret_payloads_ciphertext_bounded CHECK (octet_length(ciphertext) BETWEEN 54 AND 16437),
+    CONSTRAINT fk_notification_channel_secret_payloads_channel_id FOREIGN KEY(channel_id) REFERENCES cloudhelm.notification_channels (channel_id) ON DELETE CASCADE
+);
+
 CREATE TABLE cloudhelm.notification_policies (
     policy_id VARCHAR(160) NOT NULL,
     binding_id VARCHAR(160) NOT NULL,
@@ -2155,6 +2346,7 @@ CREATE TABLE cloudhelm.notification_outbox (
     notification_id VARCHAR(160) NOT NULL,
     incident_id VARCHAR(160) NOT NULL,
     policy_id VARCHAR(160) NOT NULL,
+    channel_id VARCHAR(160) DEFAULT 'default' NOT NULL,
     change VARCHAR(24) NOT NULL,
     recipient_id VARCHAR(160) NOT NULL,
     status VARCHAR(24) NOT NULL,
@@ -2165,7 +2357,7 @@ CREATE TABLE cloudhelm.notification_outbox (
     acknowledged_at TIMESTAMP WITH TIME ZONE,
     acknowledged_by VARCHAR(160),
     CONSTRAINT pk_notification_outbox PRIMARY KEY (notification_id),
-    CONSTRAINT uq_notification_outbox_incident_id UNIQUE (incident_id, change),
+    CONSTRAINT uq_notification_outbox_incident_change_channel UNIQUE (incident_id, change, channel_id),
     CONSTRAINT fk_notification_outbox_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_notification_outbox_policy_id_notification_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.notification_policies (policy_id)
 );
@@ -2194,7 +2386,7 @@ CREATE TABLE cloudhelm.evidence_metrics (
     binding_id VARCHAR(160) NOT NULL,
     period_seconds INTEGER NOT NULL,
     at TIMESTAMP WITH TIME ZONE NOT NULL,
-    source VARCHAR(63) NOT NULL,
+    source VARCHAR(160) NOT NULL,
     last_at TIMESTAMP WITH TIME ZONE NOT NULL,
     samples INTEGER NOT NULL,
     state VARCHAR(16),
@@ -2248,6 +2440,55 @@ CREATE TABLE cloudhelm.incident_restarts (
     CONSTRAINT fk_incident_restarts_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_incident_restarts_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
 );
+
+CREATE TABLE cloudhelm.environment_backups (
+    backup_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    operation_id VARCHAR(160) NOT NULL,
+    release_id VARCHAR(160),
+    database_revision VARCHAR(128),
+    status VARCHAR(24) NOT NULL,
+    size_bytes BIGINT,
+    sha256_digest VARCHAR(71),
+    manifest_json JSONB NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    created_by VARCHAR(160) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    completed_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_environment_backups PRIMARY KEY (backup_id),
+    CONSTRAINT uq_environment_backups_operation_id UNIQUE (operation_id),
+    CONSTRAINT ck_environment_backups_status CHECK (status IN ('pending', 'approved', 'running', 'succeeded', 'failed', 'unknown', 'deleted')),
+    CONSTRAINT ck_environment_backups_sha256_digest CHECK (sha256_digest IS NULL OR sha256_digest ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT fk_environment_backups_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_environment_backups_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_environment_backups_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT fk_environment_backups_created_by_users FOREIGN KEY(created_by) REFERENCES cloudhelm.users (user_id)
+);
+CREATE INDEX ix_environment_backups_binding_created ON cloudhelm.environment_backups (binding_id, created_at DESC);
+
+CREATE TABLE cloudhelm.environment_restores (
+    restore_id VARCHAR(160) NOT NULL,
+    backup_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    operation_id VARCHAR(160) NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    plan_json JSONB NOT NULL,
+    result_json JSONB,
+    command_id VARCHAR(160) NOT NULL,
+    approval_command_id VARCHAR(160),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_environment_restores PRIMARY KEY (restore_id),
+    CONSTRAINT uq_environment_restores_operation_id UNIQUE (operation_id),
+    CONSTRAINT ck_environment_restores_status CHECK (status IN ('pending', 'approved', 'running', 'succeeded', 'failed', 'unknown')),
+    CONSTRAINT fk_environment_restores_backup_id_environment_backups FOREIGN KEY(backup_id) REFERENCES cloudhelm.environment_backups (backup_id),
+    CONSTRAINT fk_environment_restores_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_environment_restores_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_environment_restores_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_environment_restores_binding_created ON cloudhelm.environment_restores (binding_id, created_at DESC);
 
 CREATE TABLE cloudhelm.priority_grants (
     command_id VARCHAR(160) NOT NULL,
@@ -2311,7 +2552,7 @@ CREATE TABLE cloudhelm.github_actions_operations (
     CONSTRAINT pk_github_actions_operations PRIMARY KEY (operation_id),
     CONSTRAINT uq_github_actions_operations_command_id UNIQUE (command_id),
     CONSTRAINT uq_github_actions_operations_active_target UNIQUE (active_target),
-    CONSTRAINT ck_github_actions_operations_record CHECK (jsonb_typeof(record_json) = 'object' AND octet_length(record_json::text) <= 8192 AND (record_json ->> 'operation_id') IS NOT DISTINCT FROM operation_id AND (record_json ->> 'project_id') IS NOT DISTINCT FROM project_id),
+    CONSTRAINT ck_github_actions_operations_record CHECK (jsonb_typeof(record_json) = 'object' AND octet_length(record_json::text) <= 16384 AND (record_json ->> 'operation_id') IS NOT DISTINCT FROM operation_id AND (record_json ->> 'project_id') IS NOT DISTINCT FROM project_id),
     CONSTRAINT fk_github_actions_operations_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_github_actions_operations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );

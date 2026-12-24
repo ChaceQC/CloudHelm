@@ -20,7 +20,7 @@ interface Reservation {
   allocation: {
     state: keyof typeof allocationLabels;
     identity: { reservation_id: string; operation_id: string; executor_instance_id: string; host_resource_pool_id: string };
-    accounted_vector: ResourceVector & { heavy_slots: number; preview_slots: number };
+    accounted_vector: ResourceVector;
   };
   receipt_sequence: number;
   receipt_state: keyof typeof receiptLabels | null;
@@ -54,7 +54,7 @@ function ReservationCard({ row }: { row: Reservation }) {
   } else if (state === "releasing") {
     advice = "停止结果尚未确认。请按原预留 ID 核对进程组是否已全部退出。";
   } else if (state === "active" && storage) {
-    advice = "共享工作盘按整盘计入额度。请核对工作盘用途，进程结束后保留的数据仍占磁盘。";
+    advice = "共享工作盘按整盘计入配额，保留的文件会持续占空间。";
   } else {
     advice = "尚未确认释放。请按原预留 ID 查询执行器，再决定是否继续调度。";
   }
@@ -102,7 +102,7 @@ export function TaskResources({ hub, taskId }: { hub: Hub; taskId: string }) {
       <summary>Runner 资源占用<IconChevronDown size={14} /></summary>
       {open && <div className="ch-disclosure-body ch-form-stack">
         <div className="ch-section-head">
-          <span className="ch-muted">这里只显示 Hub 已收到的记录，无法判断 Runner 当前是否在线。</span>
+          <span className="ch-muted">资源预留记录</span>
           <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => setRefresh(n => n + 1)}>
             <IconRefresh size={12} />{loading ? "读取中…" : "刷新占用"}
           </button>

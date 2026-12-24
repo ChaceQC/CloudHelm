@@ -30,6 +30,7 @@ export function MergeEnqueueModal({
     || "";
   const [taskId, setTaskId] = useState(defaultTask);
   const [candidateId, setCandidateId] = useState(initialCandidateId ?? "");
+  const [targetBranch, setTargetBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -51,7 +52,7 @@ export function MergeEnqueueModal({
   const taskBlockedReason = !selectedTask
     ? "请先选择任务"
     : selectedTask.ordinary_progress_closed || selectedTask.cancellation
-      ? "所选任务已关闭普通推进或已请求取消"
+      ? "所选任务已暂停或正在取消"
       : selectedTask.state !== "active"
         ? `所选任务处于「${statusInfo(selectedTask.state).label}」，仅进行中任务可入队`
         : selectedTask.input_status !== "valid"
@@ -71,11 +72,13 @@ export function MergeEnqueueModal({
     if (!selectedTask || !candidate || disabledReason) return;
     setError("");
     setSubmitting(true);
+    const trimmedBranch = targetBranch.trim();
     const outcome = await hub.command(`${taskPath(selectedTask.task_id)}/merge-queue`, {
       expected_version: selectedTask.version,
       expected_control_revision: selectedTask.control_revision,
       expected_input_validity_revision: selectedTask.input_validity_revision,
       candidate_id: candidate.candidate_id,
+      ...(trimmedBranch ? { target_branch: trimmedBranch } : {}),
     });
     setSubmitting(false);
     if (outcome.ok) {
@@ -131,18 +134,35 @@ export function MergeEnqueueModal({
           {unavailable && <Callout tone="info">{unavailable}</Callout>}
           {!view && !loadError && !unavailable && <p className="ch-muted">正在核对当前任务和工作区的候选…</p>}
           {view && !unavailable && (
-            <label className="ch-field">
-              <span className="ch-field-label">{hasIntegration ? "本次组合候选" : "工作区保存的原始候选"}</span>
-              <select className="ch-select" value={candidate?.candidate_id ?? ""}
-                disabled={!!initialCandidateId || submitting} onChange={e => setCandidateId(e.target.value)} required>
-                <option value="" disabled>选择要集成的候选</option>
-                {available.map(item => (
-                  <option key={item.candidate_id} value={item.candidate_id}>
-                    {item.candidate_commit.slice(0, 12)} · {shortenId(item.candidate_id, 16, 6)} · {selectedTask?.work_items.find(w => w.work_item_id === item.binding.work_item_id)?.goal}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label className="ch-field">
+                <span className="ch-field-label">{hasIntegration ? "本次组合候选" : "工作区保存的原始候选"}</span>
+                <select className="ch-select" value={candidate?.candidate_id ?? ""}
+                  disabled={!!initialCandidateId || submitting} onChange={e => setCandidateId(e.target.value)} required>
+                  <option value="" disabled>选择要集成的候选</option>
+                  {available.map(item => (
+                    <option key={item.candidate_id} value={item.candidate_id}>
+                      {item.candidate_commit.slice(0, 12)} · {shortenId(item.candidate_id, 16, 6)} · {selectedTask?.work_items.find(w => w.work_item_id === item.binding.work_item_id)?.goal}
+                    </option>
+                  ))}
+                </select>
+                {view.has_more_candidates && (
+                  <span className="ch-field-hint">当前仅展示最近候选版本。</span>
+                )}
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">目标分支（选填）</span>
+                <input
+                  className="ch-input ch-input-sm ch-input-mono"
+                  value={targetBranch}
+                  maxLength={200}
+                  disabled={submitting}
+                  placeholder="留空则合入源码默认分支"
+                  onChange={e => setTargetBranch(e.target.value)}
+                />
+                <span className="ch-field-hint">不同目标分支各自独立排队与计算队首。</span>
+              </label>
+            </>
           )}
           {candidate && (
             <KeyValueGrid items={[

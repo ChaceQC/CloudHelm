@@ -1,4 +1,4 @@
-"""Domain autopilot handlers for Stage 1.5: automatic read-only operator investigation on incident open."""
+"""运维自治处理器：新故障建单时自动触发只读调查任务（兼容无探针故障与多探针环境）。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _short_hash(value: str) -> str:
 
 
 def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
-    """Start one read-only operator Agent run when a new incident has a live release, budget, and default model."""
+    """当新故障存在线上版本、项目启用了调查预算且已配置默认模型时，自动启动一轮只读调查。"""
     runtime = ctx.runtime
     if runtime is None:
         raise RuntimeError("autopilot_runtime_missing")
@@ -34,17 +34,21 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
         item = read_incident(uow.connection, ctx.project_id, ctx.subject_id)
         if item.status not in {"investigating", "observing"}:
             return AutopilotOutcome("skipped", "incident_not_active")
-        link = uow.connection.execute(select(incident_investigations).where(
-            incident_investigations.c.incident_id == ctx.subject_id,
-        )).mappings().one_or_none()
-        if link is None or not link["report_json"].get("release_id"):
+        link = uow.connection.execute(
+            select(incident_investigations).where(
+                incident_investigations.c.incident_id == ctx.subject_id,
+            )
+        ).mappings().one_or_none()
+        if link is None or not (link["report_json"] or {}).get("release_id"):
             return AutopilotOutcome("skipped", "investigation_release_missing")
         if link["task_id"]:
             return AutopilotOutcome("skipped", "investigation_already_started")
-        project = uow.connection.execute(select(
-            projects.c.incident_investigation_budget_amount,
-            projects.c.default_budget_currency,
-        ).where(projects.c.project_id == ctx.project_id)).mappings().one_or_none()
+        project = uow.connection.execute(
+            select(
+                projects.c.incident_investigation_budget_amount,
+                projects.c.default_budget_currency,
+            ).where(projects.c.project_id == ctx.project_id)
+        ).mappings().one_or_none()
         if project is None:
             return AutopilotOutcome("skipped", "project_not_found")
         budget_amount = project["incident_investigation_budget_amount"]
@@ -60,7 +64,11 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
 
     starter = _agent_starter(ctx)
     start_investigation(
-        starter, ctx.actor, ctx.project_id, ctx.subject_id, body,
+        starter,
+        ctx.actor,
+        ctx.project_id,
+        ctx.subject_id,
+        body,
         key=f"auto-investigate-{_short_hash(ctx.subject_id)}",
     )
     return AutopilotOutcome("succeeded", "incident_investigation_queued")

@@ -85,7 +85,7 @@ Remote Agent 取得 `artifact_prepare` 许可后先按批准的单平台清单�
 | `backend.environment`、`frontend.environment` | 后端使用 `DATABASE_URL`，前端使用 `NGINX_WORKER_PROCESSES`，值为 `1` 或 `2`。 |
 | `frontend.ports[]` | `host_ip=127.0.0.1`、`published=58080`、`target=80`，协议默认为 TCP。 |
 | 各服务 `healthcheck.test` | 分别执行 `pg_isready`、请求后端 `/ready` 和请求前端首页。节点设置间隔 5 秒、超时 3 秒、重试 3 次、启动宽限期 5 秒。 |
-| `x-cloudhelm.contract`、`parameters`、`secret_refs` | 使用 `cloudhelm.p1.compose-r1`。通过 `service` 和 `target` 指定环境变量位置，参数用 `kind` 和 `allowed_values` 限定取值，数据库口令和连接串使用带版本的引用。 |
+| `x-cloudhelm.contract`、`parameters`、`secret_refs`、`config_files` | 使用 `cloudhelm.p1.compose-r2`。通过 `service` 和 `target` 指定参数、环境变量密钥（`kind: env`）、只读机密文件（`kind: file`）或环境配置文件槽位，参数用 `kind` 和 `allowed_values` 限定取值，密钥统一使用 Hub 托管的版本化引用。 |
 
 节点直接调用 Docker Engine，资源上限来自环境配置，日志使用 `json-file`，每份最多 `1m`、保留 `2` 份。两个计划步骤 `artifact_prepare` 和 `service_update` 均设置 `pull=never`、`build=false`。迁移容器使用 `--pull=never`。这些是执行规则，不能在项目 Compose 中开启自动拉取或构建。
 

@@ -13,7 +13,7 @@ from packages.contracts.p0.permit_contracts import PermitBinding
 
 class ServiceArtifact(Contract):
     service_key: Identifier
-    platform: Literal["linux/amd64"]
+    platform: Literal["linux/amd64", "linux/arm64"]
     artifact_ref: EngineeringRef
 
     @model_validator(mode="after")

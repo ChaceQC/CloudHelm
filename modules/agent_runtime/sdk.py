@@ -45,11 +45,12 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from packages.contracts.p1.investigation import OperatorHandoff
 from packages.contracts.p2.deployment import DeploymentHandoff
-from packages.contracts.p2.model_configs import ApiProtocol, ModelRequestOptions
+from packages.contracts.p2.model_configs import ApiProtocol, AuthMode, ModelRequestOptions
 from packages.contracts.p2.review_agent import ReviewHandoff
 from packages.contracts.p2.runtime import CoordinatorHandoff, DevelopmentHandoff
 from packages.contracts.p2.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
 from packages.contracts.p2.verification_agent import VerificationHandoff
+from .anthropic_model import AnthropicMessagesModel
 from .sse_parser import (
     SSEFrameNormalizer,
     SSEUsageAccumulator,
@@ -62,7 +63,10 @@ from .task_run_detail import _tool_return_summary
 RequestAdmission = Callable[[str, int], Awaitable[str]]
 ResponseRecorder = Callable[[str, dict[str, Any]], Awaitable[None]]
 StreamEventCallback = Callable[[dict[str, Any]], Awaitable[None]]
-MAX_REQUEST_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+_NO_AUTH_PLACEHOLDER = "cloudhelm-no-auth"
+# 流式空闲分块超时：只要模型持续返回字节/思考/工具调用就不会超时，仅在连接彻底静默超过 10 分钟时中断。
+_MODEL_STREAM_TIMEOUT = httpx.Timeout(connect=30.0, read=600.0, write=60.0, pool=30.0)
 
 
 @dataclass(frozen=True)
@@ -183,6 +187,15 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
             raise asyncio.CancelledError
 
 
+def _is_allowed_function_tool(tool: Any) -> bool:
+    if not isinstance(tool, dict):
+        return False
+    tool_type = tool.get("type")
+    if tool_type == "function":
+        return True
+    return tool_type in (None, "custom") and isinstance(tool.get("name"), str) and isinstance(tool.get("input_schema"), dict)
+
+
 class _AdmittedTransport(httpx.AsyncBaseTransport):
     def __init__(
         self,
@@ -197,6 +210,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         self._stop_reason = stop_reason
         self._last_stream: _ObservedSSEStream | None = None
         self._last_http_status: int | None = None
+        self._turn_state: str | None = None
 
     def last_diagnostics(self) -> dict[str, Any]:
         summary: dict[str, Any] = {"http_status": self._last_http_status}
@@ -207,6 +221,8 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._stop_reason is not None and (reason := self._stop_reason()):
             raise _RuntimeStop(reason)
+        if self._turn_state and "x-codex-turn-state" not in request.headers:
+            request.headers["x-codex-turn-state"] = self._turn_state
         raw = await request.aread()
         if len(raw) > MAX_REQUEST_BYTES:
             raise RuntimeFailure("request_body_too_large")
@@ -217,7 +233,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         # lifetimes stay outside the versioned price basis used for reservation and cost.
         if (body.get("stream") is not True or body.get("background")
                 or any(body.get(name) is not None for name in ("prompt_cache_options", "prompt_cache_retention"))
-                or any(tool.get("type") != "function" for tool in body.get("tools", []))):
+                or any(not _is_allowed_function_tool(tool) for tool in body.get("tools", []))):
             raise RuntimeFailure("unsupported_model_request")
         digest = "sha256:" + hashlib.sha256(rfc8785.dumps(body)).hexdigest()
         try:
@@ -227,6 +243,10 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
         except Exception:
             raise _RuntimeStop("request_admission_denied") from None
         response = await self._inner.handle_async_request(request)
+        if turn_state := response.headers.get("x-codex-turn-state"):
+            trimmed_state = turn_state.strip()
+            if trimmed_state and len(trimmed_state) <= 4096 and not any(ch in "\r\n\x00" for ch in trimmed_state):
+                self._turn_state = trimmed_state
         self._last_http_status = response.status_code
         self._last_stream = None
         if response.status_code >= 400 or not is_sse_content_type(response.headers):
@@ -380,7 +400,8 @@ async def run_turn(
     *,
     model_name: str,
     base_url: str,
-    api_key: SecretStr,
+    api_key: SecretStr | None,
+    auth_mode: AuthMode | None = None,
     api_protocol: ApiProtocol = "openai_responses",
     request_options: ModelRequestOptions | None = None,
     prompt: str | None,
@@ -397,6 +418,7 @@ async def run_turn(
     stop_reason: Callable[[], str | None] | None = None,
     cancel_event: asyncio.Event | None = None,
     on_stream_event: StreamEventCallback | None = None,
+    prompt_cache_key: str | None = None,
 ) -> TurnOutput:
     """Inputs and history live only in memory; persistence belongs to the caller."""
     captured: list[ModelMessage] = []
@@ -419,39 +441,73 @@ async def run_turn(
         async with asyncio.timeout(max_seconds):
             admitted = _AdmittedTransport(transport or httpx.AsyncHTTPTransport(), admit_request,
                                            record_response, stop_reason)
-            async with httpx.AsyncClient(transport=admitted, follow_redirects=False) as http_client:
+            async with httpx.AsyncClient(
+                transport=admitted,
+                timeout=_MODEL_STREAM_TIMEOUT,
+                follow_redirects=False,
+            ) as http_client:
                 options = request_options or ModelRequestOptions()
-                client_kwargs: dict[str, Any] = {
-                    "api_key": api_key.get_secret_value(),
-                    "base_url": base_url,
-                    "http_client": http_client,
-                    "max_retries": 2,
-                    "timeout": None,
-                }
-                if options.extra_headers:
-                    client_kwargs["default_headers"] = dict(options.extra_headers)
-                client = AsyncOpenAI(**client_kwargs)
-                # DeepSeek 在连续工具调用中要求回传上一轮的 reasoning_content。
-                provider = (DeepSeekProvider(openai_client=client) if client.base_url.host == "api.deepseek.com"
-                            else OpenAIProvider(openai_client=client))
                 model_settings: dict[str, Any] = {
                     "max_tokens": max_output_tokens,
                     "parallel_tool_calls": gateway is not None,
                 }
                 if options.temperature is not None:
                     model_settings["temperature"] = options.temperature
-                if options.reasoning_effort is not None:
-                    model_settings["openai_reasoning_effort"] = options.reasoning_effort
-                if options.service_tier is not None:
-                    model_settings["openai_service_tier"] = options.service_tier
-                if api_protocol == "openai_chat_completions":
-                    model = OpenAIChatModel(model_name, provider=provider)
+                if api_protocol == "anthropic_messages":
+                    raw_api_key = api_key.get_secret_value().strip() if api_key is not None else ""
+                    anthropic_api_key = (
+                        None
+                        if auth_mode == "none" or not raw_api_key or raw_api_key == _NO_AUTH_PLACEHOLDER
+                        else raw_api_key
+                    )
+                    # CloudHelm 结构化输出使用强制 tool_choice（any/tool），Anthropic API 禁止与
+                    # extended thinking 共存，且非 thinking 模型/兼容代理会拒绝 thinking 字段，故不映射 reasoning_effort。
+                    model = AnthropicMessagesModel(
+                        model_name,
+                        base_url=base_url,
+                        api_key=anthropic_api_key,
+                        http_client=http_client,
+                        default_headers=options.extra_headers or None,
+                    )
                 else:
-                    model = OpenAIResponsesModel(model_name, provider=provider)
-                    if options.reasoning_effort is not None and options.reasoning_effort != "none":
-                        model_settings["openai_reasoning_summary"] = "auto"
-                    if options.send_openai_store is not None:
-                        model_settings["openai_store"] = options.send_openai_store
+                    openai_api_key = api_key.get_secret_value() if api_key is not None else _NO_AUTH_PLACEHOLDER
+                    if not openai_api_key:
+                        openai_api_key = _NO_AUTH_PLACEHOLDER
+                    client_kwargs: dict[str, Any] = {
+                        "api_key": openai_api_key,
+                        "base_url": base_url,
+                        "http_client": http_client,
+                        "max_retries": 2,
+                        "timeout": _MODEL_STREAM_TIMEOUT,
+                    }
+                    merged_headers = dict(options.extra_headers) if options.extra_headers else {}
+                    cache_key = prompt_cache_key.strip() if isinstance(prompt_cache_key, str) else ""
+                    if api_protocol == "openai_responses" and cache_key:
+                        lower_keys = {k.lower() for k in merged_headers}
+                        if "session_id" not in lower_keys:
+                            merged_headers["session_id"] = cache_key
+                        if "conversation_id" not in lower_keys:
+                            merged_headers["conversation_id"] = cache_key
+                    if merged_headers:
+                        client_kwargs["default_headers"] = merged_headers
+                    client = AsyncOpenAI(**client_kwargs)
+                    # DeepSeek 在连续工具调用中要求回传上一轮的 reasoning_content。
+                    provider = (DeepSeekProvider(openai_client=client) if client.base_url.host == "api.deepseek.com"
+                                else OpenAIProvider(openai_client=client))
+                    if options.reasoning_effort is not None:
+                        model_settings["openai_reasoning_effort"] = options.reasoning_effort
+                    if options.service_tier is not None:
+                        model_settings["openai_service_tier"] = options.service_tier
+                    if api_protocol == "openai_chat_completions":
+                        model = OpenAIChatModel(model_name, provider=provider)
+                    else:
+                        model = OpenAIResponsesModel(model_name, provider=provider)
+                        if cache_key:
+                            model_settings["openai_prompt_cache_key"] = cache_key
+                        if options.reasoning_effort is not None and options.reasoning_effort != "none":
+                            model_settings["openai_reasoning_summary"] = "auto"
+                        if options.send_openai_store is not None:
+                            model_settings["openai_store"] = options.send_openai_store
                 handoff_type = {
                     "developer": DevelopmentHandoff,
                     "verifier": VerificationHandoff,
@@ -480,7 +536,7 @@ async def run_turn(
                         message_history=message_history,
                         deferred_tool_results=deferred_results,
                         model_settings=model_settings,
-                        usage_limits=UsageLimits(request_limit=None, output_tokens_limit=max_output_tokens),
+                        usage_limits=UsageLimits(request_limit=None, output_tokens_limit=None),
                         event_stream_handler=_handle_stream_events,
                     )
                     if cancel_event is None:

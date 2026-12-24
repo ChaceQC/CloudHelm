@@ -75,6 +75,9 @@ def verify_build_content(record: BuildRunRecord, store: ArtifactStore,
         raise BuildBoundaryError("build_artifact_roles_incomplete") from None
     content = tuple(build_artifact_record(item.role, store.query(item.storage_id))
                     for item in sorted(locators, key=lambda item: item.role))
+    expected_platform = record.fixed_inputs.definition.platform
+    if any(item.platform != expected_platform for item in content):
+        raise BuildBoundaryError("build_artifact_platform_mismatch")
     return _VerifiedBuildContent(record.operation_id, record.build_input_digest, content, datetime.now(UTC), _CONTENT_PROOF)
 
 
@@ -103,6 +106,9 @@ def verify_node_content(record: BuildRunRecord, producer) -> _VerifiedBuildConte
     artifacts = producer.read_node_artifacts(record.operation_id)
     if not record.fixed_inputs.definition.matches_services(artifacts):
         raise BuildBoundaryError("build_artifact_roles_incomplete")
+    expected_platform = record.fixed_inputs.definition.platform
+    if any(item.platform != expected_platform for item in artifacts):
+        raise BuildBoundaryError("build_artifact_platform_mismatch")
     return _VerifiedBuildContent(record.operation_id, record.build_input_digest,
                                  tuple(sorted(artifacts, key=lambda item: item.role)), datetime.now(UTC), _CONTENT_PROOF)
 

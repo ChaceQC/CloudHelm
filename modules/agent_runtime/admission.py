@@ -198,10 +198,20 @@ class RuntimeAdmission:
         return record_id
 
     async def tool(self, name: str) -> None:
+        from modules.tool_gateway.web_tools import (
+            read_project_web_policy_in_uow,
+            task_has_web_read_capability_in_uow,
+        )
+        from packages.contracts.p2.web_tools import WEB_TOOL_ACTIONS
+
         with UnitOfWork(self.engine) as uow:
-            _, _, _, request, _ = current_run(uow, self.run_id)
+            task, _, _, request, _ = current_run(uow, self.run_id)
             if name not in request.context.tool_names:
                 raise TaskBoundaryError("agent_tool_not_allowed")
+            if name in WEB_TOOL_ACTIONS:
+                web_enabled, _ = read_project_web_policy_in_uow(uow.connection, task["project_id"])
+                if not web_enabled or not task_has_web_read_capability_in_uow(uow.connection, task):
+                    raise TaskBoundaryError("agent_tool_not_allowed")
 
     def begin(self):
         with UnitOfWork(self.engine) as uow:

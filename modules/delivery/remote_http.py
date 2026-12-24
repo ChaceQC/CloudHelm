@@ -11,15 +11,20 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr
 
 from modules.collaboration.errors import TaskBoundaryError
+from packages.contracts.p1.backups import RemoteBackupResult, RemoteRestoreResult
 from packages.contracts.p1.cancel_contracts import RemoteStopQuery, RemoteStopReceipt
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
 from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReceipt, EmergencyReport
 from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
 from packages.contracts.p1.restart import RestartPermit, RestartPermitRequest, RestartResult
 from packages.contracts.p1.remote_delivery import (
-    RemoteBindings, RemoteHello, RemoteObservationRequest, RemotePermit, RemotePermitRequest, RemotePoll,
+    RemoteBindings, RemoteBundleInputs, RemoteBundleInputsRequest, RemoteHello,
+    RemoteObservationRequest, RemotePermit, RemotePermitRequest, RemotePoll,
     RemotePollResult, RemoteStepResult, RemoteTimeSample,
 )
+
+BUNDLE_RESPONSE_LIMIT = 4 * 1024 * 1024
+REQUEST_BODY_LIMIT = 524_288
 
 
 def _unique_object(pairs):
@@ -73,12 +78,12 @@ def create_app(application=None):
         if request.url.scheme != "https" and request.client.host not in {"127.0.0.1", "::1", "testclient"}:
             return JSONResponse({"code": "remote_tls_required"}, status_code=403)
         length = request.headers.get("content-length", "0")
-        if not length.isdecimal() or int(length) > 131072:
+        if not length.isdecimal() or int(length) > REQUEST_BODY_LIMIT:
             return JSONResponse({"code": "remote_message_too_large"}, status_code=413)
         body = bytearray()
         async for block in request.stream():
             body.extend(block)
-            if len(body) > 131072:
+            if len(body) > REQUEST_BODY_LIMIT:
                 return JSONResponse({"code": "remote_message_too_large"}, status_code=413)
         request._body = bytes(body)
         if body:
@@ -130,6 +135,14 @@ def create_app(application=None):
     def permit(body: RemotePermitRequest, authorization: str | None = Header(default=None)):
         return app.state.remote.permit(token(authorization), body)
 
+    @app.post("/remote/v1/operations/{operation_id}/bundle-inputs", response_model=RemoteBundleInputs)
+    def bundle_inputs(operation_id: str, body: RemoteBundleInputsRequest, authorization: str | None = Header(default=None)):
+        bundle = app.state.remote.bundle_inputs(token(authorization), operation_id, body)
+        encoded = bundle.model_dump_json().encode("utf-8")
+        if len(encoded) > BUNDLE_RESPONSE_LIMIT:
+            return JSONResponse({"code": "remote_response_too_large"}, status_code=413)
+        return Response(content=encoded, media_type="application/json")
+
     @app.post("/remote/v1/results")
     def result(body: RemoteStepResult, authorization: str | None = Header(default=None)):
         return app.state.remote.report(token(authorization), body)
@@ -141,6 +154,14 @@ def create_app(application=None):
     @app.post("/remote/v1/restarts/results", response_model=dict[str, str])
     def restart_result(body: RestartResult, authorization: str | None = Header(default=None)):
         return app.state.remote.restart_result(token(authorization), body)
+
+    @app.post("/remote/v1/backups/results", response_model=dict[str, str])
+    def backup_result(body: RemoteBackupResult, authorization: str | None = Header(default=None)):
+        return app.state.remote.backup_result(token(authorization), body)
+
+    @app.post("/remote/v1/restores/results", response_model=dict[str, str])
+    def restore_result(body: RemoteRestoreResult, authorization: str | None = Header(default=None)):
+        return app.state.remote.restore_result(token(authorization), body)
 
     @app.post("/remote/v1/stop-requests", response_model=RemotePollResult)
     def stop_request(body: RemoteStopQuery, authorization: str | None = Header(default=None)):

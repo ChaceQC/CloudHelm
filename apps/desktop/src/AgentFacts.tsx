@@ -15,13 +15,13 @@ import type { Hub } from "./useHub";
 const formatRef = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${ref.object_id} (r${ref.revision})`;
 const gateLabels = { none: "无门槛", start: "启动要求", completion: "完成条件" };
 const toolLabels = { call: "调用", return: "返回", retry: "重试" };
-const unknownAmount = "unknown · 待核对";
+const unknownAmount = "金额待核对";
 
 export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][number] }) {
   const { capabilities } = item;
   const entries = [
     ["managed_source", "受管源码", "可用"],
-    ["build", "参照构建支持", "已登记"],
+    ["build", "构建支持", "已登记"],
     ["formal_preview", "正式预览", "可用"],
     ["human_test", "人工测试", "可用"],
   ] as const;
@@ -113,7 +113,7 @@ export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][n
       {mutablePaths.length > 0 && (
         <details className="ch-disclosure">
           <summary>
-            <span>参照构建允许候选修改的文件清单 ({mutablePaths.length} 项)</span>
+            <span>允许候选修改的文件清单 ({mutablePaths.length} 项)</span>
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -190,10 +190,10 @@ export function AgentWaitCard({
           {wait.required_for_completion && <span className="ch-code-tag">完成任务必需</span>}
         </div>
         {message && wait.timed_out_at && wait.state === "waiting" && (
-          <span className="ch-muted">等待已超时。请查看原问题和收件方进度，必要时补充说明。系统会保留等待。</span>
+          <span className="ch-muted">等待已超时，请查看原问题和收件方进度，必要时补充说明。</span>
         )}
         {waitingForBuild && (
-          <span className="ch-muted">工程队列一次只处理一项操作，忙时需要排队。点击构建操作 ID 查看进度。</span>
+          <span className="ch-muted">队列繁忙时会自动排队，点击构建操作 ID 查看进度。</span>
         )}
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <IdChip value={wait.wait_condition_id} label="等待" />

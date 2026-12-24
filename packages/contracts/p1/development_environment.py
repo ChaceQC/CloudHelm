@@ -6,106 +6,37 @@ import hashlib
 from typing import Annotated, Literal
 
 import rfc8785
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
-from packages.contracts.p1.build_artifacts import ArtifactContent
 from packages.contracts.p1.build_requests import BuildDefinition
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.migration_chain import (
-    NOTES_TITLE_HEAD, NOTES_TITLE_PATH, REFERENCE_CHAIN, REFERENCE_HEAD, REFERENCE_MIGRATION_FILES,
-)
+from packages.contracts.p1.migration_chain import is_revision_script, order_migration_chain
+from packages.contracts.p1.project_descriptor import ServiceKey
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 
-DATA_REVISION = "reference-synthetic-r1"
-MIGRATION_REVISION = REFERENCE_HEAD
-POSTGRES_REFERENCE = "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59"
-POSTGRES_MANIFEST = "sha256:3102b2114b39383b61fa194e5929734c72a56ce366dbb391509b1f07aef10f9f"
-ROLES = ("postgres", "backend", "frontend")
 EnvironmentState = Literal["preparing", "ready", "suspended", "failed", "disposed"]
 
 
 def candidate_migration_revision(definition: BuildDefinition) -> str | None:
-    """便签预览和验收只支持原迁移链，或在其后追加标题索引。"""
+    """校验候选构建定义中的线性迁移链并返回最新迁移版本，无迁移链时返回 None。"""
+    if definition.migration_chain is None:
+        return None
+    try:
+        ordered = order_migration_chain(definition.migration_chain)
+    except ValueError:
+        return None
     files = {item.path: item.digest for item in definition.migrations if item.origin == "candidate"}
     if len(files) != len(definition.migrations):
         return None
-    chain = definition.migration_chain or REFERENCE_CHAIN
-    if chain == REFERENCE_CHAIN:
-        return REFERENCE_HEAD if files == REFERENCE_MIGRATION_FILES else None
-    head = chain[-1]
-    if (chain[:-1] == REFERENCE_CHAIN and head.revision == NOTES_TITLE_HEAD and head.path == NOTES_TITLE_PATH
-            and files == REFERENCE_MIGRATION_FILES | {head.path: head.digest}):
-        return head.revision
-    return None
+    script_files = {path: digest for path, digest in files.items() if is_revision_script(path)}
+    if script_files != {item.path: item.digest for item in ordered}:
+        return None
+    return ordered[-1].revision
 
 
-class ArtifactEnvironmentSpec(Contract):
-    schema_revision: Literal["p1-artifact-environment-r1"] = "p1-artifact-environment-r1"
-    operation_id: Annotated[str, Field(pattern=r"^artifact-env-[0-9a-f]{32}$")]
-    source_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
-    input_set_ref: EngineeringRef
-    storage_ref: DevelopmentStorageRef
-    data_revision: Literal["reference-synthetic-r1"] = DATA_REVISION
-    migration_revision: Literal["0002_add_updated_at_index"] = MIGRATION_REVISION
-    acceptance_bundle_digest: Digest
-    deadline: UtcTimestamp
-
-    @model_validator(mode="after")
-    def fixed_scope(self):
-        expect_kind(self.input_set_ref, "input_set")
-        if self.storage_ref.purpose != "workspace":
-            raise ValueError("artifact_environment_requires_workspace_storage")
-        return self
-
-
-class EnvironmentArtifactSet(Contract):
-    postgres: ArtifactContent
-    backend: ArtifactContent
-    frontend: ArtifactContent
-
-    @model_validator(mode="after")
-    def separate_roles(self):
-        if len({getattr(self, role).image_id for role in ROLES}) != 3:
-            raise ValueError("artifact_environment_role_identity_collision")
-        return self
-
-
-class ArtifactEnvironmentObservation(Contract):
-    spec: ArtifactEnvironmentSpec
-    state: EnvironmentState
-    observed_at: UtcTimestamp
-    data_generation: Annotated[int, Field(strict=True, ge=0)]
-    artifacts: EnvironmentArtifactSet | None = None
-    entrance: Annotated[str, Field(pattern=r"^http://127\.0\.0\.1:[0-9]{1,5}$")] | None = None
-    running_roles: tuple[Literal["postgres", "backend", "frontend"], ...] = ()
-    migration_observed: Literal["0002_add_updated_at_index"] | None = None
-    process_and_readiness_verified: bool = False
-    retained_storage_accounting: Literal["whole_bounded_backing_remains_charged"] = (
-        "whole_bounded_backing_remains_charged"
-    )
-    human_acceptance: None = None
-
-    @model_validator(mode="after")
-    def observed_state(self):
-        if len(set(self.running_roles)) != len(self.running_roles):
-            raise ValueError("artifact_environment_duplicate_running_role")
-        if self.state == "ready" and (
-            self.artifacts is None or set(self.running_roles) != set(ROLES)
-            or self.entrance is None or self.migration_observed is None
-            or not self.process_and_readiness_verified or self.data_generation < 1
-        ):
-            raise ValueError("artifact_environment_ready_requires_physical_evidence")
-        if self.state in {"suspended", "disposed"} and (
-            self.running_roles or self.entrance is not None or self.process_and_readiness_verified
-        ):
-            raise ValueError("artifact_environment_stopped_state_has_live_resources")
-        return self
-
-
-# Mutable Workspace development environments are a separate lifecycle from the
-# fixed-input artifact environment above. Requests describe bounded intent only;
+# Mutable Workspace development environments: requests describe bounded intent;
 # process, readiness, and stop facts enter through the authenticated Runner path.
 WorkspaceDevelopmentState = Literal["preparing", "ready", "suspended", "failed", "disposed"]
 WorkspaceDevelopmentAction = Literal["prepare", "suspend", "resume", "reset_data", "dispose"]
@@ -116,8 +47,9 @@ DevelopmentOperationId = Annotated[
 ]
 DataRevision = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")]
 
-WORKSPACE_DEVELOPMENT_PROFILE = "notes-backend-dev-r1"
-WORKSPACE_DEVELOPMENT_PROBE_REVISION = "notes-backend-probes-r1"
+WORKSPACE_DEVELOPMENT_PROFILES = Literal["compose-dev-r1", "container-dev-r1"]
+WORKSPACE_DEVELOPMENT_PROFILE = "container-dev-r1"
+WORKSPACE_DEVELOPMENT_PROBE_REVISION = "generic-dev-probes-r1"
 
 
 def _operation_id(action: str, command_id: str) -> str:
@@ -125,7 +57,7 @@ def _operation_id(action: str, command_id: str) -> str:
 
 
 class WorkspaceDevelopmentToolchain(Contract):
-    """Pinned toolchain identity selected for the one supported dev profile."""
+    """Optional pinned toolchain identity for a workspace development profile."""
 
     artifact_ref: EngineeringRef
     artifact_digest: Digest
@@ -137,7 +69,7 @@ class WorkspaceDevelopmentToolchain(Contract):
 
 
 class WorkspaceDevelopmentEnvironmentSpec(Contract):
-    """Fixed service profile and immutable inputs for one mutable Workspace env."""
+    """Resolved service profile and inputs for one mutable Workspace environment."""
 
     schema_revision: Literal["p1-workspace-development-environment-r1"] = (
         "p1-workspace-development-environment-r1"
@@ -145,21 +77,37 @@ class WorkspaceDevelopmentEnvironmentSpec(Contract):
     environment_id: DevelopmentEnvironmentId
     binding: WorkspaceBinding
     storage_ref: DevelopmentStorageRef
-    profile_revision: Literal["notes-backend-dev-r1"] = WORKSPACE_DEVELOPMENT_PROFILE
-    toolchain: WorkspaceDevelopmentToolchain
+    profile_revision: WORKSPACE_DEVELOPMENT_PROFILES = "container-dev-r1"
+    toolchain: WorkspaceDevelopmentToolchain | None = None
     source_manifest_digest: Digest
-    original_lock_digest: Digest
-    dependency_cache_key: Digest
-    migration_revision: DataRevision
-    data_revision: DataRevision
+    original_lock_digest: Digest | None = None
+    dependency_cache_key: Digest | None = None
+    migration_revision: DataRevision | None = None
+    data_revision: DataRevision | None = None
     data_generation: Revision = 0
+    services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
+    dev_image: str | None = Field(default=None, min_length=1, max_length=255)
+    setup_commands: tuple[tuple[str, ...], ...] = Field(default=(), max_length=16)
     source_mount: Literal["workspace_read_only_dynamic"] = "workspace_read_only_dynamic"
     file_mutation_authority: Literal["controlled_workspace_service"] = "controlled_workspace_service"
+
+    @field_validator("setup_commands")
+    @classmethod
+    def check_setup_commands(cls, commands: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+        for command in commands:
+            if not command or len(command) > 64:
+                raise ValueError("workspace_development_setup_command_invalid")
+            for item in command:
+                if not item or len(item) > 1024 or any(ch in item for ch in "\x00\r\n"):
+                    raise ValueError("workspace_development_setup_command_arg_invalid")
+        return commands
 
     @model_validator(mode="after")
     def check_fixed_scope(self):
         if self.storage_ref.purpose != "workspace":
             raise ValueError("workspace_development_requires_workspace_storage")
+        if len(set(self.services)) != len(self.services):
+            raise ValueError("workspace_development_duplicate_service")
         return self
 
 
@@ -195,8 +143,8 @@ class PrepareWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
 class SuspendWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
     action: Literal["suspend"] = "suspend"
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
 
     @model_validator(mode="after")
     def check_identity_fields(self):
@@ -206,8 +154,8 @@ class SuspendWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
 class ResumeWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
     action: Literal["resume"] = "resume"
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
     spec: WorkspaceDevelopmentEnvironmentSpec
 
     @model_validator(mode="after")
@@ -215,8 +163,8 @@ class ResumeWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
         self.check_identity()
         if (self.spec.environment_id != self.environment_id or self.spec.binding != self.binding
                 or self.spec.source_manifest_digest != self.source_manifest_digest
-                or self.spec.data_revision != self.expected_data_revision
-                or self.spec.data_generation != self.expected_data_generation):
+                or (self.expected_data_revision is not None and self.spec.data_revision != self.expected_data_revision)
+                or (self.expected_data_generation is not None and self.spec.data_generation != self.expected_data_generation)):
             raise ValueError("workspace_development_resume_spec_mismatch")
         return self
 
@@ -224,8 +172,8 @@ class ResumeWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
 class ResetWorkspaceDevelopmentData(_EnvironmentOperationRequest):
     action: Literal["reset_data"] = "reset_data"
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
     target_data_revision: DataRevision
 
     @model_validator(mode="after")
@@ -236,8 +184,8 @@ class ResetWorkspaceDevelopmentData(_EnvironmentOperationRequest):
 class DisposeWorkspaceDevelopmentEnvironment(_EnvironmentOperationRequest):
     action: Literal["dispose"] = "dispose"
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision
-    expected_data_generation: Revision
+    expected_data_revision: DataRevision | None = None
+    expected_data_generation: Revision | None = None
 
     @model_validator(mode="after")
     def check_identity_fields(self):
@@ -301,8 +249,9 @@ class WorkspaceDevelopmentRuntimeFact(Contract):
 
 
 class WorkspaceDevelopmentProbeFact(Contract):
-    probe_revision: Literal["notes-backend-probes-r1"] = WORKSPACE_DEVELOPMENT_PROBE_REVISION
-    path: Literal["/health", "/ready"]
+    probe_revision: Literal["generic-dev-probes-r1"] = WORKSPACE_DEVELOPMENT_PROBE_REVISION
+    path: str = Field(default="", max_length=512)
+    service: ServiceKey | None = None
     outcome: Literal["passed", "failed", "unknown"]
     response_digest: Digest
     process_id: Identifier
@@ -310,6 +259,13 @@ class WorkspaceDevelopmentProbeFact(Contract):
     binding: WorkspaceBinding
     source_manifest_digest: Digest
     observed_migration_revision: DataRevision | None = None
+
+    @field_validator("path")
+    @classmethod
+    def check_probe_path(cls, value: str) -> str:
+        if value != "" and (not value.startswith("/") or any(ch in value for ch in "\r\n\x00")):
+            raise ValueError("workspace_development_probe_path_invalid")
+        return value
 
 
 class WorkspaceDevelopmentStopFact(Contract):
@@ -328,13 +284,16 @@ class WorkspaceDevelopmentEnvironmentObservation(Contract):
     environment_id: DevelopmentEnvironmentId
     operation_id: DevelopmentOperationId
     request_digest: Digest
-    profile_revision: Literal["notes-backend-dev-r1"] = WORKSPACE_DEVELOPMENT_PROFILE
+    profile_revision: WORKSPACE_DEVELOPMENT_PROFILES = "container-dev-r1"
     binding: WorkspaceBinding
     storage_ref: DevelopmentStorageRef
     source_manifest_digest: Digest
-    migration_revision: DataRevision
-    data_revision: DataRevision
-    data_generation: Revision
+    services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
+    dev_image: str | None = Field(default=None, min_length=1, max_length=255)
+    setup_commands: tuple[tuple[str, ...], ...] = Field(default=(), max_length=16)
+    migration_revision: DataRevision | None = None
+    data_revision: DataRevision | None = None
+    data_generation: Revision = 0
     state: WorkspaceDevelopmentState
     runtime_fact: WorkspaceDevelopmentRuntimeFact | None = None
     health_probe: WorkspaceDevelopmentProbeFact | None = None
@@ -346,9 +305,11 @@ class WorkspaceDevelopmentEnvironmentObservation(Contract):
     def check_controlled_facts(self):
         if self.storage_ref.purpose != "workspace":
             raise ValueError("workspace_development_observation_storage_mismatch")
-        for probe, path in ((self.health_probe, "/health"), (self.ready_probe, "/ready")):
+        if len(set(self.services)) != len(self.services):
+            raise ValueError("workspace_development_observation_duplicate_service")
+        for probe in (self.health_probe, self.ready_probe):
             if probe is not None and (
-                probe.path != path or probe.binding != self.binding
+                probe.binding != self.binding
                 or probe.source_manifest_digest != self.source_manifest_digest
             ):
                 raise ValueError("workspace_development_probe_binding_mismatch")
@@ -358,13 +319,21 @@ class WorkspaceDevelopmentEnvironmentObservation(Contract):
         ):
             raise ValueError("workspace_development_runtime_binding_mismatch")
         if self.state == "ready":
-            if (runtime is None or runtime.status != "running" or self.health_probe is None
-                    or self.health_probe.outcome != "passed" or self.ready_probe is None
-                    or self.ready_probe.outcome != "passed" or self.ready_probe.process_id != runtime.process_id
-                    or self.health_probe.process_id != runtime.process_id
-                    or self.health_probe.runner != runtime.runner or self.ready_probe.runner != runtime.runner
-                    or self.ready_probe.observed_migration_revision != self.migration_revision
-                    or self.data_generation < 1):
+            if runtime is None or runtime.status != "running":
+                raise ValueError("workspace_development_ready_requires_verified_facts")
+            for probe in (self.health_probe, self.ready_probe):
+                if probe is not None and (
+                    probe.outcome != "passed"
+                    or probe.process_id != runtime.process_id
+                    or probe.runner != runtime.runner
+                ):
+                    raise ValueError("workspace_development_ready_requires_verified_facts")
+            if (
+                self.ready_probe is not None
+                and self.migration_revision is not None
+                and self.ready_probe.observed_migration_revision is not None
+                and self.ready_probe.observed_migration_revision != self.migration_revision
+            ):
                 raise ValueError("workspace_development_ready_requires_verified_facts")
         if self.state in {"suspended", "disposed"}:
             if (self.stop_fact is None or self.stop_fact.outcome != "confirmed_stopped"

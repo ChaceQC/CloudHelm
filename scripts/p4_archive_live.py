@@ -172,8 +172,6 @@ def run(root):
             target = Target(mount, instance.binding)
             print("归档演练", instance.binding.namespace)
             backend = LocalBackend(book, target.docker, target.resources, instance.channel)
-            target.config["secret_files"] = {ref: private(root / f"slot-{i}", value.encode("utf-8"))
-                for i, (ref, value) in enumerate(backend._values.items())}
             agent = Agent(book, instance.channel, ExecutorClock(), backend, instance.target)
             scenario(instance, store, agent, target)
 

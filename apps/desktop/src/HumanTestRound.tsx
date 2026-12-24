@@ -1,9 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
+import { ArtifactReviewCard } from "./components/ArtifactReviewCard";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { HumanTestConclusionForm } from "./components/HumanTestConclusionForm";
-import { IconChevronDown, IconEye, IconRefresh } from "./components/Icons";
+import { IconChevronDown, IconClose, IconEye, IconRefresh } from "./components/Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import { PreviewEntriesSection } from "./components/StandalonePreviewCard";
+import type { AppNavigation } from "./lib/navigation";
+import {
+  PREVIEW_ACCESS_HINTS, PREVIEW_MODE_LABELS, PREVIEW_REVOCATION_STATES,
+  previewOpenLabel, stopPreviewEnvironment,
+} from "./lib/preview";
 import type { HumanTestEnvironment, HumanTestSession, Task } from "./types";
 import type { Hub } from "./useHub";
 
@@ -16,25 +23,19 @@ const stateDescriptions: Record<HumanTestSession["state"], string> = {
   cancelled: "已取消",
 };
 
+const artifactReviewDescriptions: Record<HumanTestSession["state"], string> = {
+  preparing: "正在准备产物核验",
+  awaiting_human: "产物与验证报告已就绪，等待指定测试者核验",
+  testing: "产物核验进行中",
+  completed: "已记录最终核验结论",
+  expired: "已到期",
+  cancelled: "已取消",
+};
+
 const conclusionLabels = {
   passed: "通过",
   changes_requested: "需要修改",
   skipped: "跳过 · 未完成人工验证",
-};
-
-const revocationStates: Record<string, string> = {
-  effective: "已确认",
-  effective_late: "已确认 · 超时后完成",
-  pending: "待确认",
-  pending_time_unknown: "待确认 · 时间未知",
-  timed_out: "待确认 · 已超时",
-};
-
-const accessHints = {
-  pending_redemption: "请在隔离窗口完成身份验证，然后刷新访问状态。",
-  redeemed: "已完成身份验证。请在隔离窗口点击「进入应用预览」。若窗口已关闭，请先撤销本次访问，再重新打开。",
-  expired: "本次访问已过期，请先撤销原授权，等代理确认断开后再重新打开。",
-  revoking: "已请求撤销。请刷新环境，等代理确认断开后再重新打开。",
 };
 
 const sessionPath = (id: string) => `/api/human-tests/${encodeURIComponent(id)}`;
@@ -49,21 +50,26 @@ const deadlineAfter = (ready: string | null, hours: number) =>
 export function HumanTestRound({
   hub,
   task,
+  nav,
   session,
   latest,
   fresh,
 }: {
   hub: Hub;
   task: Task;
+  nav: AppNavigation;
   session: HumanTestSession;
   latest: boolean;
   fresh: boolean;
 }) {
+  const isArtifactReview = session.verification_mode === "artifact_review";
   const [observedEnvironment, setEnvironment] = useState<{ scope: string; value: HumanTestEnvironment } | null>(null);
   const [environmentError, setEnvironmentError] = useState("");
   const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmStopEnv, setConfirmStopEnv] = useState(false);
+  const [stoppingEnv, setStoppingEnv] = useState(false);
   const query = useRef(0);
   const environmentId = session.environment_id;
   const scope = JSON.stringify([
@@ -78,7 +84,7 @@ export function HumanTestRound({
   scopeRef.current = scope;
 
   const loadEnvironment = () => {
-    if (!environmentId) return;
+    if (!environmentId || isArtifactReview) return;
     const req = ++query.current;
     setLoading(true);
     void hub.query<HumanTestEnvironment>(
@@ -108,7 +114,7 @@ export function HumanTestRound({
   const current = latest && fresh && hub.writable && task.version >= session.task_version;
   const active = session.state === "awaiting_human" || session.state === "testing";
   const controllable = session.state === "preparing" || active;
-  const previewRound = latest && controllable;
+  const previewRound = !isArtifactReview && latest && controllable;
 
   // Strict security invariant: close preview windows whenever leaving or changing active preview round.
   useLayoutEffect(() => {
@@ -122,14 +128,49 @@ export function HumanTestRound({
     : !fresh ? "人测列表尚未刷新到当前快照版本"
       : !assigned ? "仅指定测试者可执行此操作"
         : hub.whyCannot("human_test.enter");
-  const authorized = environment?.state === "ready" && !environment.reason
-    && environment.my_access === "redeemed" && !environmentError;
+  const isLocalDev = environment?.client_route === "local_dev_browser";
+  const authorized = isArtifactReview
+    ? active
+    : environment?.state === "ready" && !environment.reason && !environmentError
+      && (environment.my_access === "redeemed"
+        || (isLocalDev && (!environment.my_access || environment.my_access === "pending_redemption")));
+  const openLabel = environment ? previewOpenLabel(environment.preview_mode) : "";
   const authorizationId = environment?.my_authorization_id;
   const canOpen = environment?.state === "ready" && !environment.reason && !authorizationId
     && environment.client_route === "tauri_windows_webview2";
 
+  const triggerOpen = () => {
+    if (!environmentId || !hub.generation || !canEnter || opening) return;
+    const expectedScope = scope;
+    setOpening(true);
+    void hub.openPreview(environmentId, hub.previewRevision)
+      .catch(reason => {
+        if (scopeRef.current === expectedScope && !sessionChanged(reason)) setEnvironmentError(codeOf(reason));
+      }).finally(() => {
+        if (scopeRef.current === expectedScope) setOpening(false);
+      });
+  };
+
   const revocations = environment?.revocation_status ? environment.revocation_status.split(",").filter(Boolean) : [];
   const proxiesClosed = revocations.length > 0 && revocations.every(v => v === "effective" || v === "effective_late");
+  const canStopEnv = !!environmentId && hub.writable && hub.can("operation.stop") && hub.can("resource.read");
+  const stopEnvDisabledReason = hub.whyCannot("operation.stop") ?? hub.whyCannot("resource.read");
+
+  const handleStopEnvironment = async () => {
+    if (!environmentId || stoppingEnv) return;
+    setConfirmStopEnv(false);
+    setStoppingEnv(true);
+    setEnvironmentError("");
+    const result = await stopPreviewEnvironment(hub, environmentId);
+    setStoppingEnv(false);
+    if (scopeRef.current !== scope) return;
+    if (result.ok) {
+      if (result.environment) setEnvironment({ scope, value: result.environment });
+      loadEnvironment();
+    } else if (result.error) {
+      setEnvironmentError(result.error);
+    }
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -143,8 +184,11 @@ export function HumanTestRound({
               {!latest && <span className="ch-code-tag">历史轮次 · 只读</span>}
               <span className="ch-code-tag">完成条件：{session.policy.is_completion_gate ? "必需" : "非必需"}</span>
               <span className="ch-code-tag">允许跳过：{session.policy.skip_allowed ? "是" : "否"}</span>
+              <span className="ch-code-tag">{isArtifactReview ? "方式：产物与报告核验" : "方式：在线预览"}</span>
             </div>
-            <span className="ch-muted">{stateDescriptions[session.state]}</span>
+            <span className="ch-muted">
+              {(isArtifactReview ? artifactReviewDescriptions : stateDescriptions)[session.state]}
+            </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <IdChip value={session.round_id} label="轮次" />
@@ -164,7 +208,7 @@ export function HumanTestRound({
             <span className="ch-stat-value" style={{ fontSize: 13 }}><TimeText value={session.ready_at} /></span>
           </div>
           <div className="ch-stat-tile">
-            <span className="ch-stat-label">最近人类活动</span>
+            <span className="ch-stat-label">最近操作时间</span>
             <span className="ch-stat-value" style={{ fontSize: 13 }}><TimeText value={session.last_human_activity_at} /></span>
           </div>
           <div className="ch-stat-tile">
@@ -185,34 +229,40 @@ export function HumanTestRound({
         />
 
         {!assigned && (
-          <Callout tone="info">仅指定测试者可以打开预览、记录活动、续期或提交结论。</Callout>
+          <Callout tone="info">
+            {isArtifactReview
+              ? "仅指定测试者可以记录活动、续期或提交核验结论。"
+              : "仅指定测试者可以打开预览、记录活动、续期或提交结论。"}
+          </Callout>
         )}
 
         <div className="ch-btn-group">
           <ActionButton
             size="sm"
             disabled={!canEnter || !active || !authorized}
-            disabledReason={enterReason ?? (!active ? "请先开始本轮测试" : !authorized ? "请先核对预览访问状态" : undefined)}
+            disabledReason={enterReason ?? (!active ? "当前轮次不在测试中" : !authorized ? "请先核对预览访问状态" : undefined)}
             onClick={() => { void hub.command(`${route}/activity`, guard); }}
           >
-            记录实际人类活动
+            {isArtifactReview ? "标记仍在核验" : "标记仍在测试"}
           </ActionButton>
           <ActionButton
             size="sm"
             disabled={!canEnter || !active || !authorized || !!session.renewed_at}
-            disabledReason={enterReason ?? (session.renewed_at ? "本轮已使用过续期机会" : !active ? "请先开始本轮测试" : !authorized ? "请先核对预览访问状态" : undefined)}
+            disabledReason={enterReason ?? (session.renewed_at ? "本轮已使用过续期机会" : !active ? "当前轮次不在测试中" : !authorized ? "请先核对预览访问状态" : undefined)}
             onClick={() => { void hub.command(`${route}/renew`, guard); }}
           >
             申请一次续期
           </ActionButton>
-          <ActionButton
-            size="sm"
-            disabled={!canEnter || !controllable}
-            disabledReason={enterReason ?? (!controllable ? "当前轮次已结束" : undefined)}
-            onClick={() => { void hub.command(`${route}/yield`, guard); }}
-          >
-            让出资源
-          </ActionButton>
+          {!isArtifactReview && (
+            <ActionButton
+              size="sm"
+              disabled={!canEnter || !controllable}
+              disabledReason={enterReason ?? (!controllable ? "当前轮次已结束" : undefined)}
+              onClick={() => { void hub.command(`${route}/yield`, guard); }}
+            >
+              让出资源
+            </ActionButton>
+          )}
           <ActionButton
             size="sm"
             variant="danger"
@@ -225,16 +275,19 @@ export function HumanTestRound({
         </div>
 
         <p className="ch-muted">
-          连续 30 分钟无有效人类活动将触发提醒（宽限 5 分钟，自动探测不计入活动）。让出或取消后，请再查询确认访问已撤销、容器已停止。
+          连续 30 分钟无操作将超时提醒。
         </p>
       </div>
 
-      {/* Layer 2: Environment & Revocation Checklist */}
-      {environmentId ? <div className="ch-card">
+      {/* Layer 2: Artifact Review OR Live Preview Environment */}
+      {isArtifactReview ? (
+        <ArtifactReviewCard hub={hub} task={task} session={session} nav={nav} />
+      ) : environmentId ? <div className="ch-card">
         <div className="ch-section-head">
           <div>
-            <h4 className="ch-section-title">隔离预览与访问状态</h4>
-            <span className="ch-muted">本机窗口关闭和临时目录清理结果显示在顶部。代理断开情况需单独核对。</span>
+            <h4 className="ch-section-title">
+              {environment?.preview_mode === "api_http" ? "API 接口预览与访问状态" : "隔离预览与访问状态"}
+            </h4>
           </div>
           <div className="ch-btn-group">
             <ActionButton
@@ -252,19 +305,10 @@ export function HumanTestRound({
                 variant="primary"
                 disabled={!hub.generation || !canEnter || opening}
                 disabledReason={enterReason}
-                onClick={() => {
-                  const expectedScope = scope;
-                  setOpening(true);
-                  void hub.openPreview(environmentId, hub.previewRevision)
-                    .catch(reason => {
-                      if (scopeRef.current === expectedScope && !sessionChanged(reason)) setEnvironmentError(codeOf(reason));
-                    }).finally(() => {
-                      if (scopeRef.current === expectedScope) setOpening(false);
-                    });
-                }}
+                onClick={triggerOpen}
               >
                 <IconEye size={13} />
-                <span>{opening ? "正在打开预览…" : "打开隔离预览"}</span>
+                <span>{opening ? "正在打开预览…" : openLabel}</span>
               </ActionButton>
             )}
             {previewRound && session.state === "preparing" && authorized && (
@@ -284,6 +328,18 @@ export function HumanTestRound({
                 撤销本次访问
               </ActionButton>
             )}
+            {environment?.state !== "stopped" && environment?.state !== "stopping" && (
+              <ActionButton
+                size="sm"
+                variant="danger"
+                disabled={!canStopEnv || stoppingEnv}
+                disabledReason={stopEnvDisabledReason}
+                onClick={() => setConfirmStopEnv(true)}
+              >
+                <IconClose size={12} />
+                <span>{stoppingEnv ? "正在停止…" : "停止预览环境"}</span>
+              </ActionButton>
+            )}
           </div>
         </div>
 
@@ -291,9 +347,10 @@ export function HumanTestRound({
         {previewRound && assigned && environment?.state === "ready" && (
           <Callout tone={environment.reason ? "warn" : "info"}>
             {environment.reason ? "预览入口当前不可用，请核对下方原因。"
-              : environment.my_access ? accessHints[environment.my_access]
-                : canOpen ? "打开隔离预览，在新窗口验证身份并进入应用。然后返回此处刷新访问状态。"
-                  : "当前安装未启用 Windows 独立预览窗口。请使用已登记的客户端访问下方管理地址。"}
+              : isLocalDev ? "本机开发预览已就绪，可直接点击下方入口链接在浏览器中测试应用。"
+                : environment.my_access ? PREVIEW_ACCESS_HINTS[environment.my_access]
+                  : canOpen ? `点击「${openLabel}」，在新窗口验证身份并进入应用。然后返回此处刷新访问状态。`
+                    : "当前安装未启用 Windows 独立预览窗口。请使用已登记的客户端访问下方管理地址。"}
             {session.state === "preparing" && authorized && " 确认开始后，本轮测试将在 4 小时后到期。"}
           </Callout>
         )}
@@ -304,11 +361,31 @@ export function HumanTestRound({
           </Callout>
         ) : (
           <>
+            <PreviewEntriesSection
+              environment={environment}
+              canOpen={previewRound && canOpen}
+              opening={opening}
+              onOpen={triggerOpen}
+              openDisabledReason={enterReason}
+            />
             <div className="ch-checklist">
               <div className="ch-check-row">
                 <span className="ch-muted">环境运行状态</span>
                 <StatusBadge value={environment.state} />
               </div>
+              <div className="ch-check-row">
+                <span className="ch-muted">预览类型</span>
+                <span>{PREVIEW_MODE_LABELS[environment.preview_mode]} · 入口 {environment.entry_service}</span>
+              </div>
+              {environment.preview_mode === "api_http" && (
+                <div className="ch-check-row">
+                  <span className="ch-muted">接口入口路径</span>
+                  <span>
+                    {environment.docs_path ? "文档" : "调试页"} <span className="ch-code-inline">{environment.docs_path ?? "/"}</span>
+                    {" · "}健康检查 <span className="ch-code-inline">{environment.health_path}</span>
+                  </span>
+                </div>
+              )}
               <div className="ch-check-row">
                 <span className="ch-muted">实际运行修订</span>
                 <span>
@@ -340,7 +417,7 @@ export function HumanTestRound({
                     <span className="ch-muted">尚未取得</span>
                   ) : (
                     revocations.map((val, idx) => (
-                      <StatusBadge key={`${val}-${idx}`} value={val} label={revocationStates[val] ?? `待确认 · ${val}`} />
+                      <StatusBadge key={`${val}-${idx}`} value={val} label={PREVIEW_REVOCATION_STATES[val] ?? `待确认 · ${val}`} />
                     ))
                   )}
                 </div>
@@ -376,12 +453,14 @@ export function HumanTestRound({
             items={[
               { label: "测试 Session", value: <IdChip value={session.session_id} /> },
               { label: "候选版本", value: <IdChip value={session.candidate_id} /> },
-              { label: "候选修订", value: session.candidate_ref.revision },
+              { label: "候选记录版本", value: session.candidate_ref.revision },
+              ...(session.verification_report_id ? [{ label: "验收报告", value: <IdChip value={session.verification_report_id} /> }] : []),
+              ...(session.build_operation_id ? [{ label: "构建操作", value: <IdChip value={session.build_operation_id} /> }] : []),
               { label: "输入集修订", value: session.final_input_set_ref.revision },
               { label: "测试配置修订", value: session.test_config_ref.revision },
               { label: "数据集修订", value: session.dataset_ref.revision },
               { label: "策略修订", value: session.policy_ref.revision },
-              { label: "环境实例", value: <IdChip value={session.environment_id} /> },
+              ...(!isArtifactReview ? [{ label: "环境实例", value: <IdChip value={session.environment_id} /> }] : []),
               { label: "会话修订", value: `r${session.revision}` },
               { label: "绑定 Task 版本", value: `v${session.task_version}` },
               { label: "绑定控制修订", value: `r${session.control_revision}` },
@@ -422,16 +501,27 @@ export function HumanTestRound({
         confirmLabel="确认取消人测"
         busy={hub.busy}
         description={
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <p style={{ margin: 0 }}>即将向服务端提交取消轮次 <span className="ch-code-inline">{session.round_id}</span> 的请求。</p>
-            <p className="ch-muted">提交取消后，请再手动查询确认预览环境已停止、代理访问已撤销。</p>
-          </div>
+          <p style={{ margin: 0 }}>确定取消本轮人工测试（<span className="ch-code-inline">{session.round_id}</span>）？</p>
         }
         onCancel={() => setConfirmCancel(false)}
         onConfirm={() => {
           setConfirmCancel(false);
           void hub.command(`${route}/cancel`, guard);
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmStopEnv}
+        title="确认手动停止该预览环境？"
+        confirmLabel="确认停止预览环境"
+        busy={stoppingEnv}
+        description={
+          <p style={{ margin: 0 }}>
+            确定停止预览环境 <span className="ch-code-inline">{environmentId}</span>？将关闭预览窗口并释放资源。
+          </p>
+        }
+        onCancel={() => setConfirmStopEnv(false)}
+        onConfirm={() => void handleStopEnvironment()}
       />
     </div>
   );

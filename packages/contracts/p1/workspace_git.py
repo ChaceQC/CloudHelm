@@ -12,9 +12,9 @@ from packages.contracts.p0.engineering_contracts import UtcTimestamp
 
 GitObjectId = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 StorageId = Annotated[str, Field(pattern=r"^[a-z]+-[0-9a-f]{64}$")]
-MAX_FILES = 4096
-MAX_FILE_BYTES = 16 * 1024 * 1024
-MAX_SOURCE_BYTES = 64 * 1024 * 1024
+MAX_FILES = 20000
+MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_SOURCE_BYTES = 256 * 1024 * 1024
 _WINDOWS_DEVICES = {"con", "prn", "aux", "nul", *(f"{kind}{n}" for kind in ("com", "lpt") for n in range(1, 10))}
 
 
@@ -45,6 +45,35 @@ def git_branch_ref(value: str) -> str:
                    for part in value.split("/"))):
         raise ValueError("git_target_branch_invalid")
     return value
+
+
+def safe_symlink_target(path: str, target: str, *, root_prefix: str = "") -> str:
+    """校验仓内相对软链目标不逃出根目录且不指向 .git。"""
+    if (
+        not isinstance(target, str)
+        or not target
+        or len(target.encode("utf-8")) > 4096
+        or "\x00" in target
+        or target.startswith(("/", "\\"))
+        or "\\" in target
+        or re.match(r"^[A-Za-z]:", target)
+        or any(ord(char) < 32 or ord(char) == 127 for char in target)
+    ):
+        raise ValueError("git_entry_type_unsupported")
+    full_path = f"{root_prefix}/{path}" if root_prefix else path
+    parts = full_path.split("/")[:-1]
+    for segment in target.split("/"):
+        if segment in {"", "."}:
+            continue
+        if segment == "..":
+            if not parts:
+                raise ValueError("git_entry_type_unsupported")
+            parts.pop()
+            continue
+        if segment.casefold() == ".git":
+            raise ValueError("git_entry_type_unsupported")
+        parts.append(segment)
+    return target
 
 
 class RegisteredGitSource(Contract):
@@ -125,15 +154,19 @@ class GitFile(WorkspaceFile):
     blob_id: GitObjectId
 
 
-def _check_file_paths(files: tuple[WorkspaceFile, ...]) -> None:
+def _check_unique_paths(paths) -> None:
     seen, directories = set(), set()
-    for item in files:
-        path = item.path.casefold()
+    for raw_path in paths:
+        path = raw_path.casefold()
         parents = {path[:index] for index, char in enumerate(path) if char == "/"}
         if path in seen or path in directories or parents.intersection(seen):
             raise ValueError("duplicate_source_path")
         seen.add(path)
         directories.update(parents)
+
+
+def _check_file_paths(files: tuple[WorkspaceFile, ...]) -> None:
+    _check_unique_paths(item.path for item in files)
     if sum(item.size_bytes for item in files) > MAX_SOURCE_BYTES:
         raise ValueError("source_bytes_exceeded")
 
@@ -164,13 +197,35 @@ class SourceTree(Contract):
     tree_id: GitObjectId
     files: tuple[GitFile, ...] = Field(max_length=MAX_FILES)
     manifest_digest: Digest
+    submodules: dict[str, GitObjectId] = Field(default_factory=dict, max_length=1024)
+    symlinks: dict[str, str] = Field(default_factory=dict, max_length=1024)
+
+    @field_validator("submodules")
+    @classmethod
+    def check_submodules(cls, value: dict[str, str]) -> dict[str, str]:
+        return {workspace_path(path): oid for path, oid in sorted(value.items())}
+
+    @field_validator("symlinks")
+    @classmethod
+    def check_symlinks(cls, value: dict[str, str]) -> dict[str, str]:
+        return {workspace_path(path): target for path, target in sorted(value.items())}
 
     @model_validator(mode="after")
     def check_tree(self):
         expected = 40 if self.source.object_format == "sha1" else 64
-        if any(len(oid) != expected for oid in (self.commit, self.tree_id, *(f.blob_id for f in self.files))):
+        if any(len(oid) != expected for oid in (
+            self.commit, self.tree_id, *(f.blob_id for f in self.files), *self.submodules.values(),
+        )):
             raise ValueError("git_object_format_mismatch")
+        for path, target in self.symlinks.items():
+            safe_symlink_target(path, target, root_prefix=self.source.source_prefix)
         _check_file_paths(self.files)
+        if self.submodules or self.symlinks:
+            _check_unique_paths((
+                *(item.path for item in self.files),
+                *self.submodules.keys(),
+                *self.symlinks.keys(),
+            ))
         if self.manifest_digest != content_digest(manifest_bytes(self.files)):
             raise ValueError("source_manifest_mismatch")
         return self

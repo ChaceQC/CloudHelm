@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "./api";
-import { IconCheck, IconCopy, IconFileCheck, IconRefresh, IconSearch } from "./components/Icons";
+import { IconCheck, IconChevronDown, IconChevronRight, IconCopy, IconFileCheck, IconRefresh, IconSearch } from "./components/Icons";
 import { MarkdownView } from "./components/MarkdownView";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { VerificationEnvSection } from "./components/VerificationEnvSection";
@@ -13,12 +13,21 @@ import type { FixedCandidateView, Task, VerificationListView, VerificationSummar
 import type { Hub } from "./useHub";
 
 const PHASE_LABELS: Record<string, string> = {
-  site: "静态站点页面检查",
-  "node-pair": "Node 双服务检查",
-  baseline: "基线校验 (baseline)",
-  seed: "数据写入 (seed)",
-  "verify-persisted": "重启持久校验 (verify-persisted)",
-  "not-ready": "故障探针校验 (not-ready)",
+  commands: "命令检查",
+  http_checks: "HTTP 检查",
+  build: "镜像构建",
+  migrate: "数据库迁移",
+  e2e: "端到端测试",
+  smoke: "冒烟测试",
+  unit: "单元测试",
+  integration: "集成测试",
+  lint: "静态检查",
+};
+
+const CHECK_KIND_LABELS: Record<string, string> = {
+  command: "命令",
+  http: "HTTP",
+  custom: "自定义",
 };
 
 export function VerificationPanel({
@@ -48,6 +57,7 @@ export function VerificationPanel({
   const [reportList, setReportList] = useState<VerificationSummaryItem[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [acceptTarget, setAcceptTarget] = useState<WorkItem | null>(null);
+  const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
   const lastNonce = useRef(0);
 
   const canRead = !!hub.snapshot?.available_actions.includes("resource.read")
@@ -86,6 +96,7 @@ export function VerificationPanel({
     setView(null);
     setMarkdown(null);
     setCandidate(null);
+    setExpandedPhases({});
     setViewMode("structured");
     void hub.query<VerificationView>(`${taskPath(task.task_id)}/verifications/${encodeURIComponent(clean)}`).then(data => {
       setView(data);
@@ -131,15 +142,15 @@ export function VerificationPanel({
   }, [copiedMd]);
 
   const selectDisabledReason = hub.whyCannot("task.command")
-    ?? (closed ? "当前任务已关闭普通推进或已请求取消"
+    ?? (closed ? "当前任务已暂停或正在取消"
       : !view ? "请先查询正式验收报告"
         : !view.usable ? `当前报告不可用 (${view.reason_code})`
-          : view.report.evidence.result !== "passed" ? "仅全部通过 (passed) 的适用报告可选用" : undefined);
+          : view.report.evidence.result !== "passed" ? "仅全部通过的适用报告可选用" : undefined);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {!canRead && (
-        <Callout tone="warn">查询正式验收报告需要同时具备 `resource.read` 与构建的 `operation.query` 权限。</Callout>
+        <Callout tone="warn">当前账号需要同时具备读取项目资源和查询操作权限，才能查看正式验收报告。</Callout>
       )}
 
       <VerificationEnvSection hub={hub} projectId={task.project_id} />
@@ -148,7 +159,7 @@ export function VerificationPanel({
         <div className="ch-section-head">
           <div>
             <strong style={{ fontSize: 13 }}>当前任务已登记验收报告 ({reportList.length})</strong>
-            <p className="ch-muted">点击任意报告即可查看阶段结果与可读 Markdown 报告，无需手动复制 Report ID。</p>
+            <p className="ch-muted">点击报告查看阶段结果与详细内容。</p>
           </div>
           <button type="button" className="ch-btn ch-btn-sm" disabled={!canRead || loadingList} onClick={loadReportList}>
             <IconRefresh size={12} />
@@ -300,8 +311,8 @@ export function VerificationPanel({
 
             {queueError && <ErrorNotice code={queueError} prefix="核对报告对应的工作项失败" />}
             {!view.usable && (
-              <Callout tone="warn" title={`当前报告不可用于选用或完成：${view.reason_code}`}>
-                报告原始结论与历史证据保持不变；输入失效、上游变更或未覆盖全部必需检查时须重新完成正式验收。
+              <Callout tone="warn" title={`当前报告已失效：${explainCode(view.reason_code).title}`}>
+                请基于最新代码或环境重新验收。
               </Callout>
             )}
 
@@ -409,24 +420,105 @@ export function VerificationPanel({
                         </tr>
                       </thead>
                       <tbody>
-                        {view.report.phases.map(phase => (
-                          <tr key={phase.phase_id}>
-                            <td style={{ fontWeight: 500 }}>{PHASE_LABELS[phase.phase] ?? phase.phase}
-                              {phase.failure_detail && <div className="ch-mono">{phase.failure_detail}</div>}
-                            </td>
-                            <td className="num" style={{ color: "var(--success-fg)" }}>{phase.passed_check_ids.length}</td>
-                            <td className="num" style={{ color: phase.failed_check_ids.length ? "var(--danger-fg)" : undefined }}>
-                              {phase.failed_check_ids.length}
-                            </td>
-                            <td className="num">{phase.exit_code ?? "—"}</td>
-                            <td>
-                              {phase.integrity_errors.length > 0
-                                ? phase.integrity_errors.map(e => <span className="ch-code-tag" key={e}>{e}</span>)
-                                : <span className="ch-muted">无</span>}
-                            </td>
-                            <td><TimeText value={phase.observed_at} /></td>
-                          </tr>
-                        ))}
+                        {view.report.phases.map(phase => {
+                          const checks = phase.checks ?? [];
+                          const hasDetails = checks.length > 0 || Boolean(phase.stdout_tail || phase.stderr_tail);
+                          const isExpanded = !!expandedPhases[phase.phase_id];
+                          const phaseLabel = PHASE_LABELS[phase.phase]
+                            ? `${PHASE_LABELS[phase.phase]} (${phase.phase})`
+                            : phase.phase;
+                          return (
+                            <Fragment key={phase.phase_id}>
+                              <tr>
+                                <td style={{ fontWeight: 500 }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                    {hasDetails && (
+                                      <button
+                                        type="button"
+                                        className="ch-btn ch-btn-ghost ch-btn-sm"
+                                        style={{ padding: "2px 6px" }}
+                                        aria-expanded={isExpanded}
+                                        onClick={() => setExpandedPhases(prev => ({
+                                          ...prev,
+                                          [phase.phase_id]: !prev[phase.phase_id],
+                                        }))}
+                                      >
+                                        {isExpanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                                        <span>{checks.length > 0 ? `${checks.length} 项明细` : "输出日志"}</span>
+                                      </button>
+                                    )}
+                                    <span>{phaseLabel}</span>
+                                  </div>
+                                  {phase.failure_detail && <div className="ch-mono">{phase.failure_detail}</div>}
+                                </td>
+                                <td className="num" style={{ color: "var(--success-fg)" }}>{phase.passed_check_ids.length}</td>
+                                <td className="num" style={{ color: phase.failed_check_ids.length ? "var(--danger-fg)" : undefined }}>
+                                  {phase.failed_check_ids.length}
+                                </td>
+                                <td className="num">{phase.exit_code ?? "—"}</td>
+                                <td>
+                                  {phase.integrity_errors.length > 0
+                                    ? phase.integrity_errors.map(e => <span className="ch-code-tag" key={e}>{e}</span>)
+                                    : <span className="ch-muted">无</span>}
+                                </td>
+                                <td><TimeText value={phase.observed_at} /></td>
+                              </tr>
+                              {hasDetails && isExpanded && (
+                                <tr>
+                                  <td colSpan={6} style={{ background: "var(--surface-subtle, transparent)", padding: 10 }}>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                                      {checks.length > 0 && (
+                                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                          {checks.map(chk => (
+                                            <div key={chk.check_id} className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                                  <StatusBadge value={chk.status === "error" ? "failed" : chk.status} label={chk.status === "error" ? "异常" : undefined} />
+                                                  <span className="ch-code-tag">{CHECK_KIND_LABELS[chk.kind] ?? chk.kind}</span>
+                                                  <strong className="ch-mono" style={{ fontSize: 12 }}>{chk.check_id}</strong>
+                                                </div>
+                                                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }} className="ch-muted">
+                                                  {chk.exit_code !== null && <span>退出码 {chk.exit_code}</span>}
+                                                  {chk.http_status !== null && <span>HTTP {chk.http_status}</span>}
+                                                  {chk.duration_ms !== null && <span>{chk.duration_ms} ms</span>}
+                                                </div>
+                                              </div>
+                                              <div style={{ fontSize: 12, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{chk.summary}</div>
+                                              {chk.stdout_tail && (
+                                                <div>
+                                                  <span className="ch-muted" style={{ fontSize: 11 }}>stdout（末尾截断）</span>
+                                                  <pre className="ch-pre" style={{ maxHeight: 160, overflow: "auto", margin: "4px 0 0" }}>{chk.stdout_tail}</pre>
+                                                </div>
+                                              )}
+                                              {chk.stderr_tail && (
+                                                <div>
+                                                  <span className="ch-muted" style={{ fontSize: 11 }}>stderr（末尾截断）</span>
+                                                  <pre className="ch-pre" style={{ maxHeight: 160, overflow: "auto", margin: "4px 0 0" }}>{chk.stderr_tail}</pre>
+                                                </div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                      {phase.stdout_tail && (
+                                        <div>
+                                          <span className="ch-muted" style={{ fontSize: 11 }}>阶段 stdout（末尾截断）</span>
+                                          <pre className="ch-pre" style={{ maxHeight: 180, overflow: "auto", margin: "4px 0 0" }}>{phase.stdout_tail}</pre>
+                                        </div>
+                                      )}
+                                      {phase.stderr_tail && (
+                                        <div>
+                                          <span className="ch-muted" style={{ fontSize: 11 }}>阶段 stderr（末尾截断）</span>
+                                          <pre className="ch-pre" style={{ maxHeight: 180, overflow: "auto", margin: "4px 0 0" }}>{phase.stderr_tail}</pre>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

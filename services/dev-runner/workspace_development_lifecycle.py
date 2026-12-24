@@ -35,8 +35,9 @@ from .workspace_development_journal import (
     observation as _observation, observation_digest as _observation_digest,
     operation_intent as _operation_intent, validated_intent as _validated_intent,
 )
-from .workspace_development_recipe import DATASET_REVISIONS
 from .workspace_development_source import observe_workspace_source
+
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 _TARGET_STATE = {"prepare": "ready", "suspend": "suspended", "resume": "ready",
                  "reset_data": "ready", "dispose": "disposed"}
@@ -71,7 +72,8 @@ def _current_spec(base: WorkspaceDevelopmentEnvironmentSpec,
         values.update(request.spec.model_dump(mode="python"))
     elif type(request) is ResetWorkspaceDevelopmentData:
         values["data_revision"] = request.target_data_revision
-        values["data_generation"] = request.expected_data_generation + 1
+        base_gen = base.data_generation if request.expected_data_generation is None else request.expected_data_generation
+        values["data_generation"] = base_gen + 1
     elif target_generation is not None:
         values["data_generation"] = target_generation
     try:
@@ -150,19 +152,21 @@ def _private_directory(parent: int, name: str, device: int) -> int:
 
 
 def _clear_database_directory(runtime, storage, operation_id: str, gate: Callable[[str], None]) -> None:
-    expected = storage.workspace_root / "runtime-environments" / runtime.spec.environment_id / "database"
-    path = Path(runtime.database_directory) if runtime.database_directory is not None else None
-    if path != expected:
-        raise ProbeFailure("workspace_development_database_path_mismatch")
+    expected = storage.workspace_root / "runtime-environments" / runtime.spec.environment_id / "data"
+    path = Path(runtime.data_directory) if getattr(runtime, "data_directory", None) is not None else None
+    if path is None or path != expected:
+        return
+    if not expected.exists():
+        return
     try:
         root = PrivateRoot(storage.workspace_root)
         try:
             device = os.fstat(root.fd).st_dev
             with _open_child(root.fd, "runtime-environments", device) as envs:
                 with _open_child(envs, runtime.spec.environment_id, device) as environment:
-                    with _open_child(environment, "database", device) as database:
+                    with _open_child(environment, "data", device) as data_dir:
                         gate(operation_id)
-                        with _remove_contents(database, gate=gate, operation_id=operation_id,
+                        with _remove_contents(data_dir, gate=gate, operation_id=operation_id,
                                               device=device, counter=[0]):
                             pass
         finally:
@@ -357,8 +361,11 @@ class WorkspaceDevelopmentController:
                 raise ProbeFailure("workspace_development_environment_scope_mismatch")
             if request.expected_environment_revision != environment.get("environment_revision"):
                 raise ProbeFailure("workspace_development_environment_revision_conflict")
-            if (request.expected_data_revision != environment.get("data_revision")
-                    or request.expected_data_generation != environment.get("data_generation")):
+            if (request.expected_data_revision is not None
+                    and request.expected_data_revision != environment.get("data_revision")):
+                raise ProbeFailure("workspace_development_data_revision_conflict")
+            if (request.expected_data_generation is not None
+                    and request.expected_data_generation != environment.get("data_generation")):
                 raise ProbeFailure("workspace_development_data_revision_conflict")
             if environment.get("state") not in _ALLOWED_STATE.get(request.action, set()):
                 raise ProbeFailure("workspace_development_state_conflict")
@@ -448,24 +455,29 @@ class WorkspaceDevelopmentController:
             raise ProbeFailure("workspace_development_observation_binding_mismatch")
         if type(request) is PrepareWorkspaceDevelopmentEnvironment:
             if (value.storage_ref != request.spec.storage_ref or value.migration_revision != request.spec.migration_revision
-                    or value.data_revision != request.spec.data_revision):
+                    or value.data_revision != request.spec.data_revision
+                    or value.profile_revision != request.spec.profile_revision):
                 raise ProbeFailure("workspace_development_observation_input_mismatch")
         elif type(request) is ResumeWorkspaceDevelopmentEnvironment:
-            if (value.data_revision != request.expected_data_revision
-                    or value.data_generation != request.expected_data_generation
+            if ((request.expected_data_revision is not None and value.data_revision != request.expected_data_revision)
+                    or (request.expected_data_generation is not None and value.data_generation != request.expected_data_generation)
                     or value.migration_revision != request.spec.migration_revision
+                    or value.profile_revision != request.spec.profile_revision
                     or value.storage_ref != request.spec.storage_ref):
                 raise ProbeFailure("workspace_development_observation_input_mismatch")
         elif type(request) is ResetWorkspaceDevelopmentData:
-            if (value.data_generation != request.expected_data_generation + 1
+            if ((request.expected_data_generation is not None
+                 and value.data_generation != request.expected_data_generation + 1)
                     or (value.state == "ready" and value.data_revision != request.target_data_revision)):
                 raise ProbeFailure("workspace_development_observation_reset_mismatch")
-        elif value.data_generation != request.expected_data_generation or value.data_revision != request.expected_data_revision:
-            raise ProbeFailure("workspace_development_observation_data_mismatch")
+        else:
+            if ((request.expected_data_generation is not None and value.data_generation != request.expected_data_generation)
+                    or (request.expected_data_revision is not None and value.data_revision != request.expected_data_revision)):
+                raise ProbeFailure("workspace_development_observation_data_mismatch")
         return value
 
     def _stop_observation(self, intent, spec, stop_fact: WorkspaceDevelopmentStopFact,
-                          state: str, data_generation: int, data_revision: str,
+                          state: str, data_generation: int, data_revision: str | None,
                           source_manifest_digest: str) -> WorkspaceDevelopmentEnvironmentObservation:
         request = intent.request
         if (type(stop_fact) is not WorkspaceDevelopmentStopFact or stop_fact.outcome != "confirmed_stopped"
@@ -478,8 +490,10 @@ class WorkspaceDevelopmentController:
         try:
             return WorkspaceDevelopmentEnvironmentObservation(
                 environment_id=request.environment_id, operation_id=request.operation_id,
-                request_digest=intent.request_digest, binding=request.binding,
-                storage_ref=spec.storage_ref, source_manifest_digest=source_manifest_digest,
+                request_digest=intent.request_digest, profile_revision=spec.profile_revision,
+                binding=request.binding, storage_ref=spec.storage_ref,
+                source_manifest_digest=source_manifest_digest,
+                services=spec.services, dev_image=spec.dev_image, setup_commands=spec.setup_commands,
                 migration_revision=spec.migration_revision, data_revision=data_revision,
                 data_generation=data_generation, state=state, runtime_fact=runtime_fact,
                 stop_fact=stop_fact,
@@ -526,27 +540,24 @@ class WorkspaceDevelopmentController:
             raw = runtime.dependency_evidence()
         except Exception:
             return None
-        fields = ("reused", "environment_key", "lock_digest", "dependency_cache_key",
-                  "toolchain_digest", "snapshot_digest", "snapshot_bytes")
-        evidence = {key: raw[key] for key in fields if key in raw}
-        if (type(evidence.get("reused")) is not bool
-                or any(not isinstance(evidence.get(key), str) or not re.fullmatch(
-                    r"[A-Za-z0-9_.:-]{1,128}", evidence[key])
-                       for key in ("environment_key",))
-                or any(not isinstance(evidence.get(key), str) or not re.fullmatch(
-                    r"sha256:[0-9a-f]{64}", evidence[key])
-                       for key in ("lock_digest", "dependency_cache_key", "toolchain_digest", "snapshot_digest"))
-                or type(evidence.get("snapshot_bytes")) is not int or evidence["snapshot_bytes"] < 0):
+        if type(raw.get("reused")) is not bool:
             return None
+        evidence: dict = {"reused": raw["reused"]}
+        for key in ("lock_digest", "dependency_cache_key"):
+            val = raw.get(key)
+            if val is not None:
+                if not isinstance(val, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", val):
+                    return None
+                evidence[key] = val
+        mounts = raw.get("cache_mounts")
+        if isinstance(mounts, list) and all(isinstance(item, str) and item.startswith("/") for item in mounts):
+            evidence["cache_mounts"] = mounts[:16]
         return evidence
 
     def _new_spec_for(self, intent, environment) -> WorkspaceDevelopmentEnvironmentSpec:
         request = intent.request
         if type(request) is PrepareWorkspaceDevelopmentEnvironment:
             return request.spec
-        if (type(request) is ResetWorkspaceDevelopmentData
-                and request.target_data_revision not in DATASET_REVISIONS):
-            raise ProbeFailure("workspace_development_data_revision_unsupported")
         if environment is None:
             raise ProbeFailure("workspace_development_environment_not_found")
         try:
@@ -571,11 +582,21 @@ class WorkspaceDevelopmentController:
                 raise ProbeFailure("workspace_development_stop_unconfirmed")
             self._clear_database(runtime, storage, intent, stop_fact, session, environment)
             return runtime.start_existing(request, storage, current_spec=spec, gate=self.gate)
+        data_gen = (
+            request.expected_data_generation
+            if request.expected_data_generation is not None
+            else environment.get("data_generation", 0)
+        )
+        data_rev = (
+            request.expected_data_revision
+            if request.expected_data_revision is not None
+            else environment.get("data_revision")
+        )
         if action == "suspend":
             stop_fact = runtime.stop_services(storage, gate=self.gate)
             source = observe_workspace_source(storage, request.binding)
             return self._stop_observation(intent, spec, stop_fact, "suspended",
-                request.expected_data_generation, request.expected_data_revision, source.manifest_digest)
+                data_gen, data_rev, source.manifest_digest)
         if action == "dispose":
             low_level = runtime.stop(request, storage, gate=self.gate)
             if type(low_level) is not WorkspaceDevelopmentEnvironmentObservation or low_level.stop_fact is None:
@@ -586,8 +607,7 @@ class WorkspaceDevelopmentController:
             session.write_environment(environment)
             _remove_environment_data(runtime, storage, request.operation_id, self.gate)
             return self._stop_observation(intent, spec, low_level.stop_fact, "disposed",
-                request.expected_data_generation, request.expected_data_revision,
-                low_level.source_manifest_digest)
+                data_gen, data_rev, low_level.source_manifest_digest)
         raise ProbeFailure("workspace_development_action_unsupported")
 
     def _clear_database(self, runtime, storage, intent, stop_fact, session, environment):
@@ -729,8 +749,10 @@ class WorkspaceDevelopmentController:
                 or environment.get("latest_request_digest") != intent.request_digest
                 or environment.get("binding") != request.binding.model_dump(mode="json")
                 or environment.get("storage_ref") != spec.storage_ref.model_dump(mode="json")
-                or environment.get("data_generation") != request.expected_data_generation
-                or environment.get("data_revision") != request.expected_data_revision):
+                or (request.expected_data_generation is not None
+                    and environment.get("data_generation") != request.expected_data_generation)
+                or (request.expected_data_revision is not None
+                    and environment.get("data_revision") != request.expected_data_revision)):
             raise ProbeFailure("workspace_development_suspend_journal_mismatch")
         prepare_id = "workspace-dev-env-prepare-" + request.environment_id.removeprefix("dev-env-")
         if (self.gate(operation_id) != intent or environment.get("prepare_operation_id") != prepare_id
@@ -758,8 +780,18 @@ class WorkspaceDevelopmentController:
             }),
         )
         stop = WorkspaceDevelopmentStopFact(outcome="confirmed_stopped", process_id=None, runner=runner, binding=request.binding)
+        data_gen = (
+            request.expected_data_generation
+            if request.expected_data_generation is not None
+            else environment.get("data_generation", 0)
+        )
+        data_rev = (
+            request.expected_data_revision
+            if request.expected_data_revision is not None
+            else environment.get("data_revision")
+        )
         value = self._validate_observation(intent, self._stop_observation(intent, spec, stop, "suspended",
-            request.expected_data_generation, request.expected_data_revision, source.manifest_digest))
+            data_gen, data_rev, source.manifest_digest))
         with self._mutex:
             runtime = self._runtimes.get(request.environment_id)
             if runtime is not None:
@@ -831,10 +863,11 @@ class WorkspaceDevelopmentController:
             raise ProbeFailure("workspace_development_observation_unavailable")
         return value
 
-    def read_logs(self, environment_id: str, *, service: str = "backend",
+    def read_logs(self, environment_id: str, *, service: str = "",
                   max_lines: int = 80, max_bytes: int = 8192) -> dict:
-        if (service not in ("backend", "postgres") or type(max_lines) is not int
-                or not 1 <= max_lines <= 160 or type(max_bytes) is not int or not 1 <= max_bytes <= 8192):
+        if (not isinstance(service, str) or (service != "" and not _SERVICE_NAME_RE.fullmatch(service))
+                or type(max_lines) is not int or not 1 <= max_lines <= 160
+                or type(max_bytes) is not int or not 1 <= max_bytes <= 8192):
             raise ProbeFailure("workspace_development_log_request_invalid")
         with self._storage() as storage:
             self._check_storage(storage)
@@ -864,7 +897,8 @@ class WorkspaceDevelopmentController:
 
                 records = WorkspaceDevelopmentDocker.discover_owned(
                     environment_id, workspace_runtime_scope_id(spec.binding), operation_id=prepare_id)
-                matches = [item for item in records if item["role"] == service]
+                target_service = service or (spec.services[0] if spec.services else (records[0]["service"] if records else ""))
+                matches = [item for item in records if item.get("service", item["role"]) == target_service]
                 if not matches:
                     raise ProbeFailure("workspace_development_log_container_unavailable")
                 container = matches[0]
@@ -872,8 +906,50 @@ class WorkspaceDevelopmentController:
                         or container["tty"] is not False):
                     raise ProbeFailure("workspace_development_log_container_unavailable")
                 result = read_live_logs(container["container_id"], max_lines=max_lines, max_bytes=max_bytes)
-                return {"environment_id": environment_id, "service": service,
+                return {"environment_id": environment_id, "service": target_service,
                         "container_id": container["container_id"], **result}
+
+    def service_containers(self, binding: WorkspaceBinding, environment_id: str) -> dict[str, dict]:
+        """返回指定工作区开发环境下所有已发现服务容器的映射（含容器 ID、IP 和挂载信息）。"""
+        if type(binding) is not WorkspaceBinding:
+            raise ProbeFailure("workspace_development_binding_required")
+        with self._storage() as storage:
+            self._check_storage(storage)
+            with WorkspaceDevelopmentJournal(storage).environment(environment_id) as session:
+                environment = session.read_environment()
+                if environment is None or environment.get("state") == "disposed":
+                    raise ProbeFailure("workspace_development_environment_not_found")
+                spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(environment["spec"])
+                if spec.binding != binding:
+                    raise ProbeFailure("workspace_development_binding_stale")
+                prepare_id = environment.get("prepare_operation_id")
+                if not isinstance(prepare_id, str):
+                    raise ProbeFailure("workspace_development_prepare_identity_missing")
+            from .workspace_development_docker import WorkspaceDevelopmentDocker
+
+            scope = workspace_runtime_scope_id(binding)
+            expected = str(storage.workspace_root / workspace_storage_id(binding) / "files")
+            mapping: dict[str, dict] = {}
+            for record in WorkspaceDevelopmentDocker.discover_owned(
+                    environment_id, scope, operation_id=prepare_id):
+                ws_mounts = [mount for mount in record["mounts"] if mount["destination"] == "/workspace"]
+                mount_workspace = False
+                if ws_mounts:
+                    if (len(ws_mounts) != 1 or ws_mounts[0]["type"] != "bind"
+                            or ws_mounts[0]["source"] != expected or not ws_mounts[0]["readonly"]):
+                        raise ProbeFailure("workspace_development_reader_mount_mismatch")
+                    mount_workspace = True
+                svc_name = record.get("service") or record["role"]
+                mapping[svc_name] = {
+                    "container_id": record["container_id"],
+                    "service": svc_name,
+                    "operation_id": prepare_id,
+                    "running": bool(record["running"]),
+                    "ip_address": record.get("ip_address"),
+                    "network_id": record.get("network_id"),
+                    "mount_workspace": mount_workspace,
+                }
+            return mapping
 
     def registered_readers(self, binding: WorkspaceBinding) -> tuple[RegisteredWorkspaceReader, ...]:
         if type(binding) is not WorkspaceBinding:
@@ -915,9 +991,9 @@ class WorkspaceDevelopmentController:
                 readers = []
                 for record in WorkspaceDevelopmentDocker.discover_owned(
                         spec.environment_id, scope, operation_id=prepare_operation_id):
-                    if record["role"] != "backend":
-                        continue
                     source = [mount for mount in record["mounts"] if mount["destination"] == "/workspace"]
+                    if not source:
+                        continue
                     if (len(source) != 1 or source[0]["type"] != "bind"
                             or source[0]["source"] != expected or not source[0]["readonly"]):
                         raise ProbeFailure("workspace_development_reader_mount_mismatch")
@@ -1050,58 +1126,6 @@ class WorkspaceDevelopmentController:
         if not isinstance(evidence, dict) or intent.request.action not in {"prepare", "resume", "reset_data"}:
             raise ProbeFailure("workspace_development_dependency_evidence_unavailable")
         return dict(evidence)
-
-    def _probe_registered(self, storage, binding: WorkspaceBinding, *, kind: str) -> dict:
-        if type(binding) is not WorkspaceBinding or kind not in {"devmarker", "notes"}:
-            raise ProbeFailure("workspace_development_probe_request_invalid")
-        self._check_storage(storage)
-        journal = WorkspaceDevelopmentJournal(storage)
-        environments = [journal.read_environment(item) for item in journal.environment_ids()]
-        matches = []
-        for environment in environments:
-            if not environment or environment.get("state") == "disposed":
-                continue
-            try:
-                spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(environment["spec"])
-            except (KeyError, TypeError, ValueError):
-                raise ProbeFailure("workspace_development_journal_spec_invalid") from None
-            if spec.binding.workspace_id != binding.workspace_id:
-                continue
-            if spec.binding != binding:
-                raise ProbeFailure("workspace_development_binding_stale")
-            matches.append((environment, spec))
-        if len(matches) != 1:
-            raise ProbeFailure("workspace_development_environment_scope_ambiguous")
-        environment, spec = matches[0]
-        prepare_operation_id = environment.get("prepare_operation_id")
-        if not isinstance(prepare_operation_id, str):
-            raise ProbeFailure("workspace_development_prepare_identity_missing")
-        try:
-            runtime_type = _runtime_type()
-            result = runtime_type.probe_registered_environment(
-                spec, prepare_operation_id, storage, binding, kind=kind)
-        except ProbeFailure:
-            raise
-        except Exception:
-            raise ProbeFailure("workspace_development_probe_observation_unavailable") from None
-        evidence = dict(environment.get("method_probe_evidence") or {})
-        evidence[kind] = result
-        environment["method_probe_evidence"] = evidence
-        environment["updated_at"] = _now()
-        with journal.environment(environment["environment_id"]) as session:
-            current = session.read_environment()
-            if current is None or current.get("binding") != binding.model_dump(mode="json"):
-                raise ProbeFailure("workspace_development_binding_stale")
-            current["method_probe_evidence"] = evidence
-            current["updated_at"] = _now()
-            session.write_environment(current)
-        return result
-
-    def probe_devmarker(self, storage, binding: WorkspaceBinding) -> dict:
-        return self._probe_registered(storage, binding, kind="devmarker")
-
-    def probe_notes(self, storage, binding: WorkspaceBinding) -> dict:
-        return self._probe_registered(storage, binding, kind="notes")
 
 
 _OPERATION_RE = re.compile(r"^workspace-dev-env-(prepare|suspend|resume|reset_data|dispose)-[0-9a-f]{32}$")

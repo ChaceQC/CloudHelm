@@ -1,6 +1,50 @@
 {
+  "schema_revision": "p2-project-descriptor-r2",
   "project_kind": "static-site",
   "compose_path": "compose.yaml",
+  "entry_service": "site",
+  "services": {
+    "site": {
+      "build": {
+        "context": "site",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [8080],
+      "healthcheck": {
+        "kind": "http",
+        "path": "/"
+      }
+    }
+  },
+  "preview": {
+    "mode": "web_http",
+    "entry_service": "site",
+    "container_port": 8080,
+    "health_path": "/"
+  },
+  "acceptance": {
+    "mode": "http_checks",
+    "http_checks": [
+      {
+        "id": "site.home",
+        "service": "site",
+        "path": "/",
+        "expected_statuses": [200]
+      },
+      {
+        "id": "site.entry_asset",
+        "service": "site",
+        "path": "/app.js",
+        "expected_statuses": [200]
+      },
+      {
+        "id": "site.help_route",
+        "service": "site",
+        "path": "/help",
+        "expected_statuses": [200]
+      }
+    ]
+  },
   "mutable_path_globs": ["site/**", "compose.yaml", "cloudhelm.project.json"],
   "dependency_manifests": [
     {
@@ -8,14 +52,5 @@
       "manifest_path": "site/package.json",
       "lock_path": "site/package-lock.json"
     }
-  ],
-  "delivery": {
-    "entry_service": "site",
-    "database": { "mode": "none" },
-    "checks": [
-      { "service": "site", "check_id": "site.home" },
-      { "service": "site", "check_id": "site.entry_asset" },
-      { "service": "site", "check_id": "site.help_route" }
-    ]
-  }
+  ]
 }

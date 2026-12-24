@@ -1,17 +1,72 @@
 {
+  "schema_revision": "p2-project-descriptor-r2",
   "project_kind": "node-pair",
   "compose_path": "compose.yaml",
-  "delivery": {
+  "entry_service": "web",
+  "services": {
+    "web": {
+      "build": {
+        "context": "web",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [8080],
+      "healthcheck": {
+        "kind": "http",
+        "path": "/"
+      },
+      "depends_on": ["api"],
+      "environment": {
+        "API_HOST": "api"
+      }
+    },
+    "api": {
+      "build": {
+        "context": "api",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [3000],
+      "healthcheck": {
+        "kind": "exec",
+        "command": ["node", "health.mjs"],
+        "interval_seconds": 2,
+        "timeout_seconds": 2
+      }
+    }
+  },
+  "preview": {
+    "mode": "web_http",
     "entry_service": "web",
-    "database": {"mode": "none"},
-    "checks": [
-      {"service": "web", "check_id": "web.home"},
-      {"service": "api", "check_id": "api.status"}
+    "container_port": 8080,
+    "health_path": "/"
+  },
+  "acceptance": {
+    "mode": "http_checks",
+    "http_checks": [
+      {
+        "id": "web.home",
+        "service": "web",
+        "path": "/",
+        "expected_statuses": [200]
+      },
+      {
+        "id": "api.status",
+        "service": "api",
+        "path": "/status",
+        "expected_statuses": [200]
+      }
     ]
   },
   "dependency_manifests": [
-    {"ecosystem": "node-npm", "manifest_path": "web/package.json", "lock_path": "web/package-lock.json"},
-    {"ecosystem": "node-npm", "manifest_path": "api/package.json", "lock_path": "api/package-lock.json"}
+    {
+      "ecosystem": "node-npm",
+      "manifest_path": "web/package.json",
+      "lock_path": "web/package-lock.json"
+    },
+    {
+      "ecosystem": "node-npm",
+      "manifest_path": "api/package.json",
+      "lock_path": "api/package-lock.json"
+    }
   ],
   "mutable_path_globs": ["web/version.txt", "web/server.mjs", "api/server.mjs"]
 }

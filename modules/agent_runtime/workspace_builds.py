@@ -15,7 +15,6 @@ from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
-from modules.workspaces.development_tables import workspace_development_environments as development_environments
 from modules.workspaces.operations import REQUEST_SCHEMAS, read_workspace_row
 from modules.workspaces.queries import query_workspace_operation_in_uow, read_physical_candidate_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -139,13 +138,6 @@ class WorkspaceBuildGateway:
                             or binding.project_id != task["project_id"] or binding.task_id != task["task_id"]
                             or binding.work_item_id != request.context.work_item_id):
                         raise TaskBoundaryError("agent_workspace_candidate_not_found", status_code=404)
-                    if previous is None:
-                        active_env = uow.connection.scalar(select(development_environments.c.environment_id).where(
-                            development_environments.c.workspace_id == query.workspace_id,
-                            development_environments.c.state != "disposed",
-                        ).limit(1))
-                        if active_env is not None:
-                            raise TaskBoundaryError("workspace_development_environment_must_be_disposed_before_build")
                 if previous is not None:
                     return previous
                 if name == "workspace.submit_candidate":
@@ -201,8 +193,12 @@ class WorkspaceBuildGateway:
                 view = build_view(uow.connection, record).model_dump(mode="json")
                 if self.result_reader is None:
                     raise TaskBoundaryError("agent_build_result_unavailable")
+                definition = record.fixed_inputs.definition
+                log_role = query.log_role or definition.entry_service or definition.output_roles[0]
+                if log_role not in definition.output_roles:
+                    raise TaskBoundaryError("build_log_role_not_found", status_code=422)
             try:
-                diagnostics = self.result_reader(record, log_role=query.log_role,
+                diagnostics = self.result_reader(record, log_role=log_role,
                     log_offset=query.log_offset, max_bytes=query.max_bytes)
             finally:
                 with UnitOfWork(self.engine) as uow:

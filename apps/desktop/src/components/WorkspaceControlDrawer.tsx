@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import type { AgentSummary } from "../agent-contract.generated";
 import { codeOf, sessionChanged } from "../api";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
-import type { DevelopmentEnvironmentView, Task, WorkspaceHandoffRecord, WorkspaceView } from "../types";
+import type {
+  DevelopmentEnvironmentListView,
+  DevelopmentEnvironmentView,
+  Task,
+  WorkspaceHandoffRecord,
+  WorkspaceView,
+} from "../types";
 import type { Hub } from "../useHub";
 import { HandoffDiff } from "./HandoffDiff";
 import { HumanWorkspaceEditor, type WorkspaceEditorView } from "./HumanWorkspaceEditor";
@@ -23,10 +29,15 @@ type DrawerProps = {
 };
 
 const changeLabels = { added: "新增", modified: "修改", deleted: "删除" };
+const profileLabels: Record<string, string> = {
+  "compose-dev-r1": "多服务 Compose",
+  "container-dev-r1": "单开发容器",
+};
 
 export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefresh }: DrawerProps) {
   const workspaceId = item.workspace_id;
   const route = `/api/workspaces/${encodeURIComponent(workspaceId ?? "")}`;
+  const devEnvListRoute = `/api/projects/${encodeURIComponent(task.project_id)}/tasks/${encodeURIComponent(task.task_id)}/development-environments`;
   const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
   const actions = hub.snapshot?.available_actions;
   const canQuery = !!workspaceId && !!hub.generation && !!actions?.includes("operation.query")
@@ -41,9 +52,12 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   const [handoffReason, setHandoffReason] = useState("");
   const [handoff, setHandoff] = useState<WorkspaceHandoffRecord | null>(null);
   const [handoffError, setHandoffError] = useState("");
+  const [envList, setEnvList] = useState<DevelopmentEnvironmentView[]>([]);
   const [envId, setEnvId] = useState("");
   const [devEnv, setDevEnv] = useState<DevelopmentEnvironmentView | null>(null);
-  const [resetDataRev, setResetDataRev] = useState("reference-synthetic-r1");
+  const [resetDataRev, setResetDataRev] = useState("");
+  const [previewEnabled, setPreviewEnabled] = useState(false);
+  const [lastPrepareOpId, setLastPrepareOpId] = useState("");
   const [envError, setEnvError] = useState("");
   const cursor = hub.events.find(event => event.aggregate_kind === "workspace" && event.aggregate_id === workspaceId)?.cursor;
 
@@ -142,34 +156,74 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
     refresh();
   };
 
-  const envCursor = hub.events.find(event => event.aggregate_kind === "workspace_development_environment"
-    && event.aggregate_id === devEnv?.environment_id)?.cursor;
+  const envCursor = hub.events.find(event => event.aggregate_kind === "workspace_development_environment")?.cursor;
+  const openDevOperation = (operationId: string) => nav.openOperation(
+    buildOperationJump(operationId, {
+      taskId: task.task_id,
+      workspaceId: workspaceId ?? undefined,
+      environmentId: devEnv?.environment_id ?? (envId.trim() || undefined),
+      fallback: "development",
+    }),
+  );
   const loadDevEnv = (target = envId.trim()) => {
     if (!canQuery || !target) return;
     setEnvError("");
     void hub.query<DevelopmentEnvironmentView>(`/api/development-environments/${encodeURIComponent(target)}`).then(
       value => {
-        if (value.workspace_id === workspaceId) setDevEnv(value);
-        else setEnvError("该环境不属于当前工作区");
+        if (value.workspace_id === workspaceId) {
+          setDevEnv(value);
+          setEnvId(value.environment_id);
+        } else {
+          setEnvError("该环境不属于当前工作区");
+        }
       },
       reason => { if (!sessionChanged(reason)) setEnvError(codeOf(reason)); },
     );
   };
 
   useEffect(() => {
-    if (devEnv) loadDevEnv(devEnv.environment_id);
-  }, [envCursor, reload]);
+    if (!canQuery || !workspaceId) return;
+    let active = true;
+    void hub.query<DevelopmentEnvironmentListView>(devEnvListRoute, () => active).then(
+      response => {
+        if (!active) return;
+        const matched = (response.items ?? []).filter(entry => entry.workspace_id === workspaceId);
+        setEnvList(matched);
+        const preferred = matched.find(entry => entry.environment_id === envId)
+          ?? matched.find(entry => entry.state !== "disposed")
+          ?? matched[0]
+          ?? null;
+        if (preferred) {
+          setEnvId(preferred.environment_id);
+          setDevEnv(preferred);
+        } else {
+          setEnvId("");
+          setDevEnv(null);
+        }
+      },
+      reason => { if (active && !sessionChanged(reason)) setEnvError(codeOf(reason)); },
+    );
+    return () => { active = false; };
+  }, [canQuery, workspaceId, devEnvListRoute, envCursor, reload, hub.generation]);
 
   const prepareDevEnv = async () => {
     if (!guardFields) return;
     setEnvError("");
-    const outcome = await hub.command(`${route}/development-environments`, { ...guardFields, action: "prepare" });
+    const body = previewEnabled
+      ? { ...guardFields, action: "prepare", preview: true }
+      : { ...guardFields, action: "prepare" };
+    const outcome = await hub.command(`${route}/development-environments`, body);
     if (outcome.ok) {
       const createdId = outcome.receipt?.result.environment_id;
+      const prepareOpId = outcome.receipt?.result.operation_id;
+      if (typeof prepareOpId === "string" && previewEnabled) {
+        setLastPrepareOpId(prepareOpId);
+      }
       if (typeof createdId === "string") {
         setEnvId(createdId);
         loadDevEnv(createdId);
       }
+      refresh();
     } else if (outcome.error) setEnvError(outcome.error);
   };
 
@@ -177,19 +231,27 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
     if (!guardFields || !devEnv) return;
     setEnvError("");
     const obs = devEnv.latest_observation;
+    const dataRev = obs?.data_revision ?? devEnv.data_revision ?? null;
+    const dataGen = obs?.data_generation ?? devEnv.data_generation;
     const body: Record<string, unknown> = {
-      ...guardFields, action,
+      ...guardFields,
+      action,
       expected_environment_revision: devEnv.environment_revision,
-      expected_data_revision: obs?.data_revision ?? "reference-synthetic-r1",
-      expected_data_generation: obs?.data_generation ?? 0,
     };
-    if (action === "reset_data") body.target_data_revision = resetDataRev.trim() || "reference-synthetic-r1";
+    if (dataRev !== null) body.expected_data_revision = dataRev;
+    if (typeof dataGen === "number") body.expected_data_generation = dataGen;
+    if (action === "reset_data") {
+      const targetRev = resetDataRev.trim() || dataRev || "dev-data-r1";
+      body.target_data_revision = targetRev;
+    }
     const routeSuffix = action === "reset_data" ? "reset-data" : action;
     const outcome = await hub.command(
       `/api/development-environments/${encodeURIComponent(devEnv.environment_id)}/${routeSuffix}`, body,
     );
-    if (outcome.ok) loadDevEnv(devEnv.environment_id);
-    else if (outcome.error) setEnvError(outcome.error);
+    if (outcome.ok) {
+      loadDevEnv(devEnv.environment_id);
+      refresh();
+    } else if (outcome.error) setEnvError(outcome.error);
   };
 
   if (!workspaceId) return <Callout>该工作项还没有工作区。</Callout>;
@@ -222,7 +284,17 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
             <div className="ch-btn-group">
               <span>以下操作还未结束，请等待执行器确认。</span>
               {pending.map(id => (
-                <IdChip key={id} value={id} onClick={() => nav.openOperation(buildOperationJump(id, { taskId: task.task_id }))} />
+                <IdChip
+                  key={id}
+                  value={id}
+                  onClick={() => nav.openOperation(
+                    buildOperationJump(id, {
+                      taskId: task.task_id,
+                      workspaceId,
+                      environmentId: devEnv?.environment_id,
+                    }),
+                  )}
+                />
               ))}
             </div>
           </Callout>
@@ -231,7 +303,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
         {handoff?.state === "return_pending" && <Callout>已申请交还，正在保存交还快照。此时不能再改文件。</Callout>}
         {workspace && handoff?.state === "human_owned" && (owner ? (
           <HumanWorkspaceEditor key={handoff.handoff_id} hub={hub} route={route} editor={editor}
-            version={version} workspace={workspace} paths={work?.assignment?.writable_paths}
+            version={version} workspace={workspace} paths={work?.assignment?.writable_globs}
             writeDisabled={writeDisabled ?? progressBlocked} returnDisabled={writeDisabled}
             onRefresh={refresh} onReturn={() => void requestHandoff("return")} />
         ) : <Callout>只有接管人可以修改文件和交还工作区。</Callout>)}
@@ -269,7 +341,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
             <div className="ch-btn-group">
               <ActionButton variant="primary" size="sm" disabled={!!takeoverDisabled} disabledReason={takeoverDisabled}
                 onClick={() => void requestHandoff("takeover")}>申请接手此工作区</ActionButton>
-              <span className="ch-muted">{takeoverDisabled ?? "其他工作区可以继续。关窗或断网不会自动交还。"}</span>
+              {takeoverDisabled && <span className="ch-muted">{takeoverDisabled}</span>}
             </div>
           </>
         )}
@@ -285,21 +357,53 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
           {devEnv && <StatusBadge value={devEnv.state} />}
         </div>
 
+        {envList.length > 1 && (
+          <label className="ch-field">
+            <span className="ch-field-label">已有开发环境</span>
+            <select
+              className="ch-input ch-input-mono"
+              value={envId}
+              onChange={e => {
+                const nextId = e.target.value;
+                setEnvId(nextId);
+                const found = envList.find(entry => entry.environment_id === nextId) ?? null;
+                setDevEnv(found);
+              }}
+            >
+              {envList.map(entry => (
+                <option key={entry.environment_id} value={entry.environment_id}>
+                  {entry.environment_id} ({entry.state} · r{entry.environment_revision})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <div className="ch-form-row">
           <label className="ch-field">
             <span className="ch-field-label">开发环境 ID</span>
             <div style={{ display: "flex", gap: 6 }}>
-              <input className="ch-input ch-input-mono" value={envId} onChange={e => { setEnvId(e.target.value); setDevEnv(null); }} placeholder="dev-env-..." />
+              <input className="ch-input ch-input-mono" value={envId} onChange={e => { setEnvId(e.target.value); setDevEnv(null); }} placeholder="自动加载或输入 dev-env-..." />
               <ActionButton size="sm" disabled={!canQuery || !envId.trim()} onClick={() => loadDevEnv()}>
                 <span>查询</span>
               </ActionButton>
             </div>
           </label>
           <label className="ch-field">
-            <span className="ch-field-label">重置后的数据版本</span>
-            <input className="ch-input ch-input-mono" value={resetDataRev} onChange={e => setResetDataRev(e.target.value)} />
+            <span className="ch-field-label">重置数据版本（选填）</span>
+            <input className="ch-input ch-input-mono" value={resetDataRev} onChange={e => setResetDataRev(e.target.value)} placeholder="例如 dev-data-r1" />
           </label>
         </div>
+
+        <label className="ch-check">
+          <input
+            type="checkbox"
+            disabled={!!environmentDisabled}
+            checked={previewEnabled}
+            onChange={e => setPreviewEnabled(e.target.checked)}
+          />
+          <span>同时开启预览支持（就绪后可在「人工测试 → 预览环境」绑定开发预览）</span>
+        </label>
 
         <div className="ch-btn-group">
           <ActionButton
@@ -326,10 +430,19 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
           </ActionButton>
         </div>
 
+        {lastPrepareOpId && (
+          <Callout tone="info" title="已提交开发环境准备">
+            <div className="ch-btn-group">
+              <IdChip value={lastPrepareOpId} label="准备操作" onClick={() => openDevOperation(lastPrepareOpId)} />
+              <span className="ch-muted">就绪后可用此操作 ID 启动开发预览。</span>
+            </div>
+          </Callout>
+        )}
+
         {devEnv && devEnv.state !== "disposed" && (
           <Callout
             tone="warn"
-            title="开发环境还在占用构建资源"
+            title="开发环境运行中"
             action={
               <ActionButton
                 size="sm"
@@ -342,7 +455,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
               </ActionButton>
             }
           >
-            暂停不会释放资源。构建候选前，请先销毁开发环境。
+            不需要调试时可以销毁开发环境以释放主机资源。
           </Callout>
         )}
 
@@ -351,15 +464,63 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
         {devEnv && (
           <KeyValueGrid
             items={[
-              { label: "环境版本", value: <span className="ch-mono">r{devEnv.environment_revision}</span> },
-              { label: "数据版本", value: devEnv.latest_observation ? `${devEnv.latest_observation.data_revision} (版本 ${devEnv.latest_observation.data_generation})` : "尚未观测" },
-              { label: "迁移修订", value: devEnv.latest_observation?.migration_revision ?? "—" },
-              { label: "探针状态", value: devEnv.latest_observation ? `health:${devEnv.latest_observation.health_probe?.outcome ?? "—"} / ready:${devEnv.latest_observation.ready_probe?.outcome ?? "—"}` : "—" },
+              {
+                label: "环境模式",
+                value: profileLabels[devEnv.profile_revision] ?? devEnv.profile_revision,
+              },
+              {
+                label: "环境版本",
+                value: <span className="ch-mono">r{devEnv.environment_revision}</span>,
+              },
+              {
+                label: "运行服务",
+                value: devEnv.services.length > 0
+                  ? devEnv.services.join("、")
+                  : (devEnv.latest_observation?.runtime_fact?.status === "running" ? "主开发容器" : "—"),
+              },
+              {
+                label: "容器状态",
+                value: devEnv.latest_observation?.runtime_fact?.status ?? "尚未检查",
+              },
+              ...(devEnv.pending_operation_ids.length > 0 ? [{
+                label: "进行中操作",
+                value: (
+                  <div className="ch-btn-group">
+                    {devEnv.pending_operation_ids.map(id => (
+                      <IdChip key={id} value={id} onClick={() => openDevOperation(id)} />
+                    ))}
+                  </div>
+                ),
+              }] : []),
+              ...(devEnv.latest_observation?.operation_id ? [{
+                label: "最近操作记录",
+                value: (
+                  <IdChip
+                    value={devEnv.latest_observation.operation_id}
+                    onClick={() => openDevOperation(devEnv.latest_observation!.operation_id)}
+                  />
+                ),
+              }] : []),
+              ...(devEnv.latest_observation?.data_revision || devEnv.data_revision ? [{
+                label: "数据版本",
+                value: `${devEnv.latest_observation?.data_revision ?? devEnv.data_revision} · v${devEnv.latest_observation?.data_generation ?? devEnv.data_generation}`,
+              }] : []),
+              ...(devEnv.latest_observation?.migration_revision ? [{
+                label: "迁移版本",
+                value: devEnv.latest_observation.migration_revision,
+              }] : []),
+              ...(devEnv.latest_observation?.health_probe || devEnv.latest_observation?.ready_probe ? [{
+                label: "健康探针",
+                value: [
+                  devEnv.latest_observation.health_probe && `${devEnv.latest_observation.health_probe.path || "health"}:${devEnv.latest_observation.health_probe.outcome}`,
+                  devEnv.latest_observation.ready_probe && `${devEnv.latest_observation.ready_probe.path || "ready"}:${devEnv.latest_observation.ready_probe.outcome}`,
+                ].filter(Boolean).join(" / "),
+              }] : []),
             ]}
           />
         )}
         {devEnv?.latest_observation?.failure_code && (
-          <Callout tone="warn">最近观测失败码：{devEnv.latest_observation.failure_code}</Callout>
+          <Callout tone="warn">最近失败原因：{devEnv.latest_observation.failure_code}</Callout>
         )}
       </div>
     </div>

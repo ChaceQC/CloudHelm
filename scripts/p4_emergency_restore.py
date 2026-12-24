@@ -46,7 +46,7 @@ def check_restored(root, agent, result, decision, backup, stopped):
     request = TargetRequest.model_validate(first["target_requests"][target.installation_id])
     assert request.hub_incarnation == restored["recovery_id"]
     config = dict(state_directory=agent.ledger.directory, registration=target.model_dump(mode="json"),
-                  docker_socket=root / "unused.sock", secret_files={}, resources=dict(
+                  docker_socket=root / "unused.sock", resources=dict(
                       mount_root=root, cgroup_path=root, cgroup_parent="drill", daemon_pid_file=root / "unused.pid"))
     # 与首装和恢复动作一样，只模拟业务容器现场。盘点程序从原 SQLite 账本读取维护锁和操作。
     backend = import_module("services.remote-agent.backend").Backend

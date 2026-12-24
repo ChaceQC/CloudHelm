@@ -72,6 +72,10 @@ AUTOPILOT_ACTIONS: dict[str, AutopilotActionRule] = {
         "release", ("project.manage", "resource.read"),
         check_input_valid=False, check_handoff=False,
     ),
+    "release.deployment_rework": AutopilotActionRule(
+        "release", ("project.manage", "resource.read"),
+        check_input_valid=False, check_handoff=False,
+    ),
     "incident.auto_investigate": AutopilotActionRule(
         "incident", ("incident.respond", "resource.read"),
         check_input_valid=False, check_handoff=False,

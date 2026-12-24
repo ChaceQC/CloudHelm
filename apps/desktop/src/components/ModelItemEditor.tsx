@@ -387,7 +387,7 @@ export function ModelItemEditor({
                 onChange={e => update({ missing_cache_policy: e.target.value as MissingCachePolicy })}
               >
                 <option value="flat_input_rate">按普通输入单价计费（推荐，适配兼容接口）</option>
-                <option value="strict">严格模式（缺缓存分项时保持 unknown）</option>
+                <option value="strict">严格模式（缺缓存分项时标记为待核对）</option>
               </select>
             </label>
           </div>

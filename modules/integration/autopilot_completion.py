@@ -1,4 +1,4 @@
-"""Domain autopilot handlers for Stage 1.4: auto-merge after final check and auto-complete after merge/human test."""
+"""自动推进最终构建/验收后的合入、工作项接受与任务完成。"""
 
 from __future__ import annotations
 
@@ -12,13 +12,17 @@ from database.uow import UnitOfWork, require_transaction
 from modules.agent_runtime.autopilot_handlers import _has_active_handoff, _task_app, _task_is_current
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import project_task_control_facts, read_control_head, read_declaration
+from modules.collaboration.records import read_registered_reference
 from modules.collaboration.rework_records import read_rework_issues
 from modules.collaboration.tables import tasks, work_items
 from modules.integration.autopilot_rework import merge_app, short_hash, trigger_auto_rework
 from modules.integration.human_test_records import read_session
 from modules.integration.merge_records import entry_for_attempt, queue_head
 from modules.integration.merge_tables import merge_queue
-from modules.integration.merge_validity import current_merge_candidates, verified_final
+from modules.integration.merge_validity import (
+    build_completion_projection, current_merge_candidates, require_merged_build,
+    verified_final, verified_final_build,
+)
 from modules.integration.rework_sources import human_rework_composition
 from modules.integration.validity import require_verified_report, selected_verification
 from modules.integration.verification import VerificationApplication
@@ -34,9 +38,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 def trigger_auto_merge_after_final_check(
     ctx: AutopilotContext,
     entry: MergeQueueEntry,
-    report_id: str,
+    report_id: str | None = None,
+    *,
+    build_operation_id: str | None = None,
 ) -> AutopilotOutcome:
-    """Enqueue merge apply when the head attempt has a usable zero-failure final verification report."""
+    """队首具备通过的正式验收报告，或在 acceptance_mode=='none' 下具备有效构建时，自动发起合入。"""
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
@@ -45,28 +51,48 @@ def trigger_auto_merge_after_final_check(
             return AutopilotOutcome("skipped", "task_not_current")
         if _has_active_handoff(uow.connection, ctx.subject_id):
             return AutopilotOutcome("skipped", "workspace_handoff_active")
-        head = queue_head(uow.connection, task["project_id"])
+        head = queue_head(
+            uow.connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
+        )
         if (head is None or head.entry_id != entry.entry_id
                 or head.attempt_id != entry.attempt_id or head.state != "awaiting_evidence"):
             return AutopilotOutcome("skipped", "merge_entry_not_head")
-        try:
-            _, view = verified_final(uow.connection, task, head, report_id)
-        except TaskBoundaryError as error:
-            return AutopilotOutcome("skipped", error.code)
-        if not view.usable or len(view.report.failed_check_ids) != 0:
-            return AutopilotOutcome("skipped", "verification_not_applicable")
-        request = AdvanceMergeRequest(
-            expected_version=task["version"],
-            expected_control_revision=task["control_revision"],
-            expected_input_validity_revision=task["input_validity_revision"],
-            attempt_id=head.attempt_id,
-            action="merge",
-            verification_report_id=report_id,
-        )
+        if report_id is not None:
+            try:
+                _, view = verified_final(uow.connection, task, head, report_id)
+            except TaskBoundaryError as error:
+                return AutopilotOutcome("skipped", error.code)
+            if not view.usable or len(view.report.failed_check_ids) != 0:
+                return AutopilotOutcome("skipped", "verification_not_applicable")
+            evidence_tag = report_id
+            request = AdvanceMergeRequest(
+                expected_version=task["version"],
+                expected_control_revision=task["control_revision"],
+                expected_input_validity_revision=task["input_validity_revision"],
+                attempt_id=head.attempt_id,
+                action="merge",
+                verification_report_id=report_id,
+            )
+        elif head.acceptance_mode == "none" and build_operation_id is not None:
+            try:
+                verified_final_build(uow.connection, task, head, build_operation_id)
+            except TaskBoundaryError as error:
+                return AutopilotOutcome("skipped", error.code)
+            evidence_tag = build_operation_id
+            request = AdvanceMergeRequest(
+                expected_version=task["version"],
+                expected_control_revision=task["control_revision"],
+                expected_input_validity_revision=task["input_validity_revision"],
+                attempt_id=head.attempt_id,
+                action="merge",
+                build_operation_id=build_operation_id,
+            )
+        else:
+            return AutopilotOutcome("skipped", "integration_final_evidence_required")
 
     merge_app(ctx).advance(
         ctx.actor, head.entry_id, request,
-        idempotency_key=f"auto-merge-{short_hash(head.attempt_id + ':' + report_id)}",
+        idempotency_key=f"auto-merge-{short_hash(head.attempt_id + ':' + evidence_tag)}",
     )
     return AutopilotOutcome("succeeded", "merge_apply_queued")
 
@@ -114,7 +140,9 @@ def _select_report_if_needed(
 def _accept_required_work_items(
     ctx: AutopilotContext,
     entry: MergeQueueEntry,
-    report_id: str,
+    report_id: str | None = None,
+    *,
+    build_operation_id: str | None = None,
 ) -> AutopilotOutcome | None:
     runtime = ctx.runtime
     app = _task_app(ctx)
@@ -128,7 +156,19 @@ def _accept_required_work_items(
                 return AutopilotOutcome("skipped", "task_not_current")
             if _has_active_handoff(uow.connection, ctx.subject_id):
                 return AutopilotOutcome("skipped", "workspace_handoff_active")
-            view = require_verified_report(uow.connection, task, report_id)
+            if report_id is not None:
+                view = require_verified_report(uow.connection, task, report_id)
+                input_set_ref = view.report.evidence.input_set_ref
+            elif build_operation_id is not None:
+                merged_entry = require_merged_build(uow.connection, task, build_operation_id)
+                bview = verified_final_build(uow.connection, task, merged_entry, build_operation_id)
+                declaration = read_declaration(uow.connection, task)
+                acceptance = read_registered_reference(
+                    uow.connection, task["project_id"], declaration.acceptance_assets_ref,
+                )
+                input_set_ref = build_completion_projection(bview, merged_entry, acceptance).input_set_ref
+            else:
+                return AutopilotOutcome("skipped", "merge_not_completed")
             by_item = current_merge_candidates(uow.connection, task, entry.candidate)
             rows = uow.connection.execute(select(work_items).where(
                 work_items.c.task_id == ctx.subject_id,
@@ -150,7 +190,8 @@ def _accept_required_work_items(
                 expected_work_item_revision=item["revision"],
                 expected_candidate_id=candidate.candidate_id,
                 report_id=report_id,
-                input_set_ref=view.report.evidence.input_set_ref,
+                build_operation_id=None if report_id is not None else build_operation_id,
+                input_set_ref=input_set_ref,
             )
             key = f"auto-accept-wi-{short_hash(entry.attempt_id + ':' + item['work_item_id'] + ':r' + str(item['revision']))}"
             next_request = (req, key)
@@ -185,16 +226,19 @@ def _complete_after_merge(
             if attempt_id is not None
             else _latest_merged_entry(uow.connection, ctx.subject_id)
         )
-        if (entry is None or entry.task_id != ctx.subject_id or entry.state != "merged"
-                or not entry.verification_report_id):
+        has_report = bool(entry and entry.verification_report_id)
+        has_build = bool(entry and entry.acceptance_mode == "none" and entry.build_operation_id)
+        if entry is None or entry.task_id != ctx.subject_id or entry.state != "merged" or not (has_report or has_build):
             return AutopilotOutcome("skipped", "merge_not_completed")
         report_id = entry.verification_report_id
+        build_op_id = entry.build_operation_id
 
-    stopped = _select_report_if_needed(ctx, entry, report_id)
-    if stopped is not None:
-        return stopped
+    if report_id is not None:
+        stopped = _select_report_if_needed(ctx, entry, report_id)
+        if stopped is not None:
+            return stopped
 
-    stopped = _accept_required_work_items(ctx, entry, report_id)
+    stopped = _accept_required_work_items(ctx, entry, report_id, build_operation_id=build_op_id)
     if stopped is not None:
         return stopped
 
@@ -311,14 +355,17 @@ def enqueue_after_human_test_in_uow(
     session_command_id: str | None,
     dedupe_key: str,
 ) -> str | None:
-    """Enqueue task.after_human_test using an authorized task-scoped command from the same task."""
+    """使用同一任务已授权的任务级命令入队 task.after_human_test。"""
     require_transaction(uow.connection)
     if (client is None or task is None or task["deleted_at"] is not None
             or task["is_internal"] or task["state"] != "active"
             or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None):
         return None
     merged = _latest_merged_entry(uow.connection, task["task_id"])
-    if merged is None or not merged.verification_report_id:
+    has_evidence = bool(
+        merged and (merged.verification_report_id or (merged.acceptance_mode == "none" and merged.build_operation_id))
+    )
+    if not has_evidence:
         return None
 
     source_command_id = None

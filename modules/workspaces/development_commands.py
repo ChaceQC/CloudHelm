@@ -121,13 +121,14 @@ def prepared_development_spec(callback, binding, request, command_id, environmen
             raise ValueError
         spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(spec.model_dump(mode="python"))
         if (spec.environment_id != environment_id or spec.binding != binding
-                or spec.profile_revision != "notes-backend-dev-r1"):
+                or spec.profile_revision not in {"compose-dev-r1", "container-dev-r1"}):
             raise ValueError
+        toolchain_json = None if spec.toolchain is None else spec.toolchain.model_dump(mode="json")
         if environment is None:
             if spec.data_generation != 0:
                 raise ValueError
         elif (spec.storage_ref.model_dump(mode="json") != environment["storage_ref_json"]
-              or spec.toolchain.model_dump(mode="json") != environment["toolchain_json"]
+              or toolchain_json != environment["toolchain_json"]
               or spec.migration_revision != environment["migration_revision"]
               or spec.data_generation != environment["data_generation"]):
             raise ValueError
@@ -189,7 +190,8 @@ def store_development_operation(context, client_request, internal_request, bindi
             workspace_revision=binding.workspace_revision, write_generation=binding.write_generation,
             binding_json=binding.model_dump(mode="json"), binding_digest=workspace_metadata_digest(binding),
             profile_revision=spec.profile_revision, storage_ref_json=spec.storage_ref.model_dump(mode="json"),
-            toolchain_json=spec.toolchain.model_dump(mode="json"), toolchain_digest=spec.toolchain.artifact_digest,
+            toolchain_json=(None if spec.toolchain is None else spec.toolchain.model_dump(mode="json")),
+            toolchain_digest=(None if spec.toolchain is None else spec.toolchain.artifact_digest),
             source_manifest_digest=spec.source_manifest_digest, original_lock_digest=spec.original_lock_digest,
             dependency_cache_key=spec.dependency_cache_key, migration_revision=spec.migration_revision,
             data_revision=spec.data_revision, data_generation=spec.data_generation,

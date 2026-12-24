@@ -23,7 +23,7 @@ const COLLAPSED_PATH_COUNT = 6;
 export function ApprovalDiffButton({ hub, nav, taskId }: { hub: Hub; nav: AppNavigation; taskId: string }) {
   const canRead = hub.snapshot?.available_actions.includes("operation.query");
   const hasTask = hub.tasks.some(task => task.task_id === taskId);
-  const reason = !canRead ? "查看代码差异需要查询操作权限（operation.query）"
+  const reason = !canRead ? "当前账号没有查询操作权限，无法查看代码差异"
     : !hasTask ? "关联任务不在当前项目的任务列表中" : undefined;
   return (
     <ActionButton
@@ -114,7 +114,7 @@ export function ApprovalInboxCard({
   const disabledReason = !item.can_approve
     ? "当前账号没有批准部署的权限"
     : hub.whyCannot("deployment.approve")
-      ?? (!item.readiness_ready ? "L3 部署预检未通过或尚未完成，请先查看计划详情" : undefined);
+      ?? (!item.readiness_ready ? "部署前预检未通过或尚未完成，请先查看计划详情" : undefined);
 
   const approve = async () => {
     setError("");
@@ -182,7 +182,7 @@ export function ApprovalInboxCard({
         <details className="ch-disclosure">
           <summary>
             <span>
-              L3 预检明细（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 项通过）
+              部署前预检明细（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 项通过）
             </span>
             <IconChevronDown size={13} />
           </summary>
@@ -230,7 +230,7 @@ export function ApprovalInboxCard({
                   </button>
                 ))}
               </div>
-              <span className="ch-field-hint">批准后将立即入队，由目标节点按步骤在线校验许可并执行部署。</span>
+              <span className="ch-field-hint">批准后立即下发到目标节点执行。</span>
             </div>
           </div>
         }
@@ -255,6 +255,11 @@ export function ConfigNeededInboxCard({
   const disabledReason = !item.can_manage
     ? "补充环境配置需要项目管理权限"
     : hub.whyCannot("project.manage");
+  const affectedServices = [...new Set([
+    ...(item.missing_parameters ?? []).flatMap(slot => slot.services),
+    ...(item.missing_secret_slots ?? []).flatMap(slot => slot.services),
+    ...(item.missing_config_files ?? []).flatMap(slot => slot.services),
+  ])];
 
   return (
     <article className="ch-inbox-card accent-warn">
@@ -272,6 +277,9 @@ export function ConfigNeededInboxCard({
       <p className="ch-inbox-summary">{item.summary}</p>
       <div className="ch-inbox-meta-row">
         <span>目标节点 <strong>{item.target_id}</strong></span>
+        {affectedServices.length > 0 && (
+          <span>涉及服务：{affectedServices.join("、")}</span>
+        )}
         <IdChip value={item.release_id} label="新版本" onClick={() => nav.openObject(item.release_id)} />
       </div>
 
@@ -282,7 +290,7 @@ export function ConfigNeededInboxCard({
         releaseId={item.release_id}
         missingParameters={item.missing_parameters ?? []}
         missingSecretSlots={item.missing_secret_slots ?? []}
-        availableSecretRefs={item.available_secret_refs ?? []}
+        missingConfigFiles={item.missing_config_files ?? []}
         disabledReason={disabledReason}
       />
     </article>

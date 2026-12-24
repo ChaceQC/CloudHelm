@@ -48,7 +48,6 @@ model_config_revisions = Table(
     Column("base_url", String(512), nullable=False),
     Column("auth_mode", String(16), nullable=False),
     Column("secret_version_id", String(160), ForeignKey("cloudhelm.model_config_secrets.secret_version_id")),
-    Column("key_file_path", String(512)),
     Column("request_options_json", JSONB, nullable=False),
     Column("models_json", JSONB, nullable=False),
     Column("default_model_name", String(160), nullable=False),
@@ -64,12 +63,11 @@ model_config_revisions = Table(
         "(scope_kind = 'global' AND project_id IS NULL) OR (scope_kind = 'project' AND project_id IS NOT NULL)",
         name="scope_project_binding",
     ),
-    CheckConstraint("api_protocol IN ('openai_responses', 'openai_chat_completions')", name="api_protocol"),
-    CheckConstraint("auth_mode IN ('secret_store', 'key_file', 'none')", name="auth_mode"),
+    CheckConstraint("api_protocol IN ('openai_responses', 'openai_chat_completions', 'anthropic_messages')", name="api_protocol"),
+    CheckConstraint("auth_mode IN ('secret_store', 'none')", name="auth_mode"),
     CheckConstraint(
-        "(auth_mode = 'secret_store' AND secret_version_id IS NOT NULL AND key_file_path IS NULL) "
-        "OR (auth_mode = 'key_file' AND key_file_path IS NOT NULL AND secret_version_id IS NULL) "
-        "OR (auth_mode = 'none' AND secret_version_id IS NULL AND key_file_path IS NULL)",
+        "(auth_mode = 'secret_store' AND secret_version_id IS NOT NULL) "
+        "OR (auth_mode = 'none' AND secret_version_id IS NULL)",
         name="auth_binding",
     ),
     CheckConstraint("octet_length(request_options_json::text) <= 4096", name="request_options_bounded"),

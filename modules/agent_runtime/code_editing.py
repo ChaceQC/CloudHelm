@@ -1,6 +1,6 @@
 """Prepare bounded text edits and deletions under the caller's workspace authorization."""
 
-from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.agent_runtime.source_context import has_high_entropy_secret, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError, exists_at, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
 from packages.contracts.p1.workspace_git import WorkspaceBinding, WorkspaceFile, content_digest
@@ -22,7 +22,7 @@ def prepare_workspace_edit(
         raise WorkspaceFileError("workspace_write_generation_conflict")
     if secret_context_path(request.path):
         raise WorkspaceFileError("workspace_code_secret_path")
-    if request.path.split("/")[-1].casefold() in {".gitmodules", ".lfsconfig"}:
+    if request.path.split("/")[-1].casefold() == ".lfsconfig":
         raise WorkspaceFileError("git_extension_unsupported")
     observed = observe(files)
     if request.expected_manifest_digest != observed.digest:
@@ -81,7 +81,7 @@ def prepare_workspace_edit(
             raise WorkspaceFileError("workspace_code_not_text") from None
         if "\x00" in text:
             raise WorkspaceFileError("workspace_code_not_text")
-        if safe_context_text(text) != text:
+        if has_high_entropy_secret(text):
             raise WorkspaceFileError("workspace_edit_secret_content")
         for hunk in request.hunks():
             start = text.find(hunk.old_text)
@@ -92,7 +92,7 @@ def prepare_workspace_edit(
             text = text[:start] + hunk.new_text + text[start + len(hunk.old_text):]
         mode = entry.mode
         max_result_bytes = 262144
-    if safe_context_text(text) != text:
+    if has_high_entropy_secret(text):
         raise WorkspaceFileError("workspace_edit_secret_content")
     data = text.encode("utf-8")
     if len(data) > max_result_bytes:

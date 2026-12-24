@@ -1,10 +1,12 @@
 """仅供隔离演练，用同版模型构造原部署及其运行状态。"""
 
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import SUPPORTED_STEPS, plan_steps
-from modules.delivery.release_recipe import archive_runtime, delivery_digest, parameter_contract_digest
+from modules.delivery.release_recipe import compile_release_runtime, delivery_digest, parameter_contract_digest
+from modules.delivery.release_validation import VALIDATION_DATABASE_REFS
 from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.build_records import BuildArtifactRecord
@@ -14,9 +16,12 @@ from packages.contracts.p1.delivery_records import (
     DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentConfigRevision, EnvironmentState,
     ObservedService, ReleaseManifest, TargetRegistration,
 )
-from packages.contracts.p1.migration_chain import REFERENCE_MIGRATION_FILES
-from packages.contracts.p1.remote_bootstrap import REFERENCE_DATABASE_REFS
+from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_MIGRATION_FILES
+from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
 from packages.contracts.p1.remote_delivery import RemotePlan
+from packages.contracts.p1.workspace_git import content_digest
+
+_BUILTIN_NOTES_COMPOSE = import_module("services.dev-runner.engineering_definition")._BUILTIN_NOTES_COMPOSE
 
 
 def target():
@@ -33,10 +38,21 @@ def _ref(kind):
 
 def _release(version, config):
     file = BuildFileInput(path="application", digest=delivery_digest("application"))
+    file2 = BuildFileInput(path="application-frontend", digest=delivery_digest("application-frontend"))
+    compose_digest = content_digest(_BUILTIN_NOTES_COMPOSE.encode("utf-8"))
+    compose_input = BuildFileInput(origin="controlled_recipe", path="compose.yaml", digest=compose_digest)
+    runtime_ref = EngineeringRef(
+        kind="runtime", object_id="drill-runtime", revision="1", digest=compose_digest, digest_algorithm="sha256",
+    )
     migrations = tuple(BuildFileInput(path=path, digest=digest) for path, digest in REFERENCE_MIGRATION_FILES.items())
-    definition = BuildDefinition(recipes=(file,), locks=(file,), descriptor=file, compose=file, config_schema=file,
-        toolchain_refs=(_ref("artifact"),), base_image_refs=(_ref("artifact"),), runtime_contract_ref=_ref("runtime"),
-        migrations=migrations, acceptance_assets_ref=_ref("acceptance_assets"))
+    definition = BuildDefinition(
+        recipes=(file, file2), locks=(file, file2), descriptor=file, compose=compose_input, compose_source=_BUILTIN_NOTES_COMPOSE,
+        delivery=REFERENCE_NOTES_DESCRIPTOR.delivery, preview=REFERENCE_NOTES_DESCRIPTOR.preview,
+        output_roles=("frontend", "backend", "postgres"), database_mode="postgres_alembic",
+        config_schema=file, toolchain_refs=(_ref("artifact"),), base_image_refs=(_ref("artifact"),),
+        runtime_contract_ref=runtime_ref, migrations=migrations, migration_chain=REFERENCE_CHAIN,
+        acceptance_assets_ref=_ref("acceptance_assets"),
+    )
     refs = (_ref("candidate"),)
     artifacts = []
     for role in definition.output_roles:
@@ -50,14 +66,16 @@ def _release(version, config):
         build_run_id="drill-build", build_operation_id="drill-build-op", build_input_digest=delivery_digest(definition),
         source_commit="a" * 40, input_set=InputSet(input_set_id="drill-input", references=refs,
             set_digest=input_set_digest(refs)), definition=definition, variant_digest=delivery_digest(version),
-        artifacts=tuple(artifacts), runtime=archive_runtime(artifacts), build_observation_id="drill-observation",
+        artifacts=tuple(artifacts),
+        runtime=compile_release_runtime(_BUILTIN_NOTES_COMPOSE, artifacts, delivery=REFERENCE_NOTES_DESCRIPTOR.delivery),
+        build_observation_id="drill-observation",
         build_method_ref=_ref("method"), verification_refs=(_ref("evidence"),), verification_configuration=config)
 
 
 def deployment(version=1, baseline=None):
     registration = target()
     configuration = ComposeEnvironmentConfig(config_revision_id="drill-config",
-        parameters={"NGINX_WORKER_PROCESSES": "1"}, secret_refs=REFERENCE_DATABASE_REFS)
+        parameters={"NGINX_WORKER_PROCESSES": "1"}, secret_refs=VALIDATION_DATABASE_REFS)
     manifest = _release(version, configuration)
     binding = EnvironmentBinding(binding_id="drill-binding", project_id=manifest.project_id,
         environment_id="drill-environment", target_id=registration.target_id, installation_id=registration.installation_id,

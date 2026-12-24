@@ -25,20 +25,20 @@ workspace_development_environments = Table(
     Column("binding_digest", String(71), nullable=False),
     Column("profile_revision", String(64), nullable=False),
     Column("storage_ref_json", JSONB, nullable=False),
-    Column("toolchain_json", JSONB, nullable=False),
-    Column("toolchain_digest", String(71), nullable=False),
+    Column("toolchain_json", JSONB(none_as_null=True), nullable=True),
+    Column("toolchain_digest", String(71), nullable=True),
     Column("source_manifest_digest", String(71), nullable=False),
-    Column("original_lock_digest", String(71), nullable=False),
-    Column("dependency_cache_key", String(71), nullable=False),
-    Column("migration_revision", String(96), nullable=False),
-    Column("data_revision", String(96), nullable=False),
+    Column("original_lock_digest", String(71), nullable=True),
+    Column("dependency_cache_key", String(71), nullable=True),
+    Column("migration_revision", String(96), nullable=True),
+    Column("data_revision", String(96), nullable=True),
     Column("data_generation", BigInteger, nullable=False),
     Column("environment_revision", BigInteger, nullable=False),
     Column("state", String(16), nullable=False),
-    Column("runtime_fact_json", JSONB),
-    Column("health_probe_json", JSONB),
-    Column("ready_probe_json", JSONB),
-    Column("stop_fact_json", JSONB),
+    Column("runtime_fact_json", JSONB(none_as_null=True)),
+    Column("health_probe_json", JSONB(none_as_null=True)),
+    Column("ready_probe_json", JSONB(none_as_null=True)),
+    Column("stop_fact_json", JSONB(none_as_null=True)),
     Column("created_by_command_id", String(160), ForeignKey(
         "cloudhelm.commands.command_id", name="fk_workspace_development_environments_command",
         deferrable=True, initially="DEFERRED",
@@ -58,17 +58,17 @@ workspace_development_environments = Table(
                      name="uq_workspace_development_environment_scope"),
     CheckConstraint("environment_id ~ '^dev-env-[0-9a-f]{32}$'", name="environment_id"),
     CheckConstraint("state IN ('preparing', 'ready', 'suspended', 'failed', 'disposed')", name="state"),
-    CheckConstraint("profile_revision = 'notes-backend-dev-r1'", name="profile_revision"),
+    CheckConstraint("profile_revision IN ('compose-dev-r1', 'container-dev-r1')", name="profile_revision"),
     CheckConstraint("source_revision BETWEEN 0 AND 9007199254740991", name="source_revision"),
     CheckConstraint("workspace_revision BETWEEN 0 AND 9007199254740991", name="workspace_revision"),
     CheckConstraint("write_generation BETWEEN 0 AND 9007199254740991", name="write_gen"),
     CheckConstraint("environment_revision BETWEEN 1 AND 9007199254740991", name="environment_revision"),
     CheckConstraint("data_generation BETWEEN 0 AND 9007199254740991", name="data_generation"),
     CheckConstraint("binding_digest ~ '^sha256:[0-9a-f]{64}$'", name="binding_digest"),
-    CheckConstraint("toolchain_digest ~ '^sha256:[0-9a-f]{64}$'", name="toolchain_digest"),
+    CheckConstraint("toolchain_digest IS NULL OR toolchain_digest ~ '^sha256:[0-9a-f]{64}$'", name="toolchain_digest"),
     CheckConstraint("source_manifest_digest ~ '^sha256:[0-9a-f]{64}$'", name="source_digest"),
-    CheckConstraint("original_lock_digest ~ '^sha256:[0-9a-f]{64}$'", name="original_lock_digest"),
-    CheckConstraint("dependency_cache_key ~ '^sha256:[0-9a-f]{64}$'", name="dependency_cache_key"),
+    CheckConstraint("original_lock_digest IS NULL OR original_lock_digest ~ '^sha256:[0-9a-f]{64}$'", name="original_lock_digest"),
+    CheckConstraint("dependency_cache_key IS NULL OR dependency_cache_key ~ '^sha256:[0-9a-f]{64}$'", name="dependency_cache_key"),
     CheckConstraint(
         "jsonb_typeof(binding_json) = 'object' AND octet_length(binding_json::text) <= 16384 "
         "AND (binding_json ->> 'workspace_id') IS NOT DISTINCT FROM workspace_id "
@@ -89,9 +89,11 @@ workspace_development_environments = Table(
         name="storage_ref_bounded",
     ),
     CheckConstraint(
-        "jsonb_typeof(toolchain_json) = 'object' AND octet_length(toolchain_json::text) <= 8192 "
+        "(toolchain_json IS NULL AND toolchain_digest IS NULL) OR ("
+        "toolchain_json IS NOT NULL AND toolchain_digest IS NOT NULL "
+        "AND jsonb_typeof(toolchain_json) = 'object' AND octet_length(toolchain_json::text) <= 8192 "
         "AND (toolchain_json ->> 'artifact_digest') IS NOT DISTINCT FROM toolchain_digest "
-        "AND (toolchain_json #>> '{artifact_ref,kind}') IS NOT DISTINCT FROM 'artifact'",
+        "AND (toolchain_json #>> '{artifact_ref,kind}') IS NOT DISTINCT FROM 'artifact')",
         name="toolchain_identity",
     ),
     CheckConstraint(
@@ -100,23 +102,24 @@ workspace_development_environments = Table(
         "AND (runtime_fact_json -> 'binding') IS NOT DISTINCT FROM binding_json "
         "AND (runtime_fact_json ->> 'source_manifest_digest') IS NOT DISTINCT FROM source_manifest_digest "
         "AND (runtime_fact_json #>> '{runner,trust_source}') IS NOT DISTINCT FROM 'authenticated_dev_runner' "
-        "AND health_probe_json IS NOT NULL AND (health_probe_json ->> 'path') IS NOT DISTINCT FROM '/health' "
-        "AND (health_probe_json ->> 'outcome') IS NOT DISTINCT FROM 'passed' "
+        "AND (health_probe_json IS NULL OR ("
+        "(health_probe_json ->> 'outcome') IS NOT DISTINCT FROM 'passed' "
         "AND (health_probe_json ->> 'process_id') IS NOT DISTINCT FROM (runtime_fact_json ->> 'process_id') "
         "AND (health_probe_json -> 'binding') IS NOT DISTINCT FROM binding_json "
         "AND (health_probe_json ->> 'source_manifest_digest') IS NOT DISTINCT FROM source_manifest_digest "
         "AND (health_probe_json #>> '{runner,trust_source}') IS NOT DISTINCT FROM 'authenticated_dev_runner' "
-        "AND ready_probe_json IS NOT NULL AND (ready_probe_json ->> 'path') IS NOT DISTINCT FROM '/ready' "
-        "AND (ready_probe_json ->> 'outcome') IS NOT DISTINCT FROM 'passed' "
+        "AND (health_probe_json #>> '{runner,runner_id}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}') "
+        "AND (health_probe_json #>> '{runner,runner_generation}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'))) "
+        "AND (ready_probe_json IS NULL OR ("
+        "(ready_probe_json ->> 'outcome') IS NOT DISTINCT FROM 'passed' "
         "AND (ready_probe_json ->> 'process_id') IS NOT DISTINCT FROM (runtime_fact_json ->> 'process_id') "
         "AND (ready_probe_json -> 'binding') IS NOT DISTINCT FROM binding_json "
         "AND (ready_probe_json ->> 'source_manifest_digest') IS NOT DISTINCT FROM source_manifest_digest "
-        "AND (ready_probe_json ->> 'observed_migration_revision') IS NOT DISTINCT FROM migration_revision "
+        "AND (migration_revision IS NULL OR (ready_probe_json ->> 'observed_migration_revision') IS NULL "
+        "OR (ready_probe_json ->> 'observed_migration_revision') IS NOT DISTINCT FROM migration_revision) "
         "AND (ready_probe_json #>> '{runner,trust_source}') IS NOT DISTINCT FROM 'authenticated_dev_runner' "
-        "AND (health_probe_json #>> '{runner,runner_id}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}') "
         "AND (ready_probe_json #>> '{runner,runner_id}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_id}') "
-        "AND (health_probe_json #>> '{runner,runner_generation}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}') "
-        "AND (ready_probe_json #>> '{runner,runner_generation}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'))) AND "
+        "AND (ready_probe_json #>> '{runner,runner_generation}') IS NOT DISTINCT FROM (runtime_fact_json #>> '{runner,runner_generation}'))))) AND "
         "(state NOT IN ('suspended', 'disposed') OR (stop_fact_json IS NOT NULL "
         "AND (stop_fact_json ->> 'outcome') IS NOT DISTINCT FROM 'confirmed_stopped' "
         "AND (stop_fact_json -> 'binding') IS NOT DISTINCT FROM binding_json "
@@ -149,12 +152,12 @@ workspace_development_environment_operations = Table(
     Column("binding_json", JSONB, nullable=False),
     Column("binding_digest", String(71), nullable=False),
     Column("source_manifest_digest", String(71), nullable=False),
-    Column("data_revision", String(96), nullable=False),
+    Column("data_revision", String(96), nullable=True),
     Column("data_generation", BigInteger, nullable=False),
     Column("request_json", JSONB, nullable=False),
     Column("command_request_digest", String(71), nullable=False),
     Column("request_digest", String(71), nullable=False),
-    Column("observation_json", JSONB),
+    Column("observation_json", JSONB(none_as_null=True)),
     Column("observation_digest", String(71)),
     Column("command_id", String(160), ForeignKey(
         "cloudhelm.commands.command_id", name="fk_workspace_development_environment_operations_command",

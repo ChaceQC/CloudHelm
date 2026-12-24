@@ -2,8 +2,15 @@
 
 from collections import deque
 
+from sqlalchemy import select
+
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.guards import read_task
+from modules.collaboration.tables import work_items
+from modules.collaboration.work_dependencies import submit_work_item_candidate
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
+from modules.workspaces.tables import workspace_candidates, workspaces
+from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceBinding
 from .operations import _digest, _result_in_uow
 from .source_context import safe_context_text
 
@@ -19,11 +26,27 @@ class DevelopmentLoop:
     def observe(self, name, arguments, tool_call_id, result):
         digest = _digest(result)
         feedback = result
-        if name in {"workspace.check", "workspace.run_test", "workspace.run_lint", "workspace.http_probe", "sandbox.exec"}:
+        if name in {"workspace.run_test", "workspace.run_lint", "workspace.http_probe", "sandbox.exec"}:
             feedback = {key: value for key, value in result.items()
                         if key not in {"started_at", "finished_at", "evidence_digest"}}
         elif name == "query_operation":
             feedback = {key: result[key] for key in ("operation_id", "state", "execution_state", "result")}
+        elif name == "web.search" and isinstance(result, dict):
+            feedback = {
+                "status": result.get("status"),
+                "code": result.get("code"),
+                "query": result.get("query"),
+                "urls": [item.get("url") for item in (result.get("results") or ()) if isinstance(item, dict)],
+            }
+        elif name == "web.fetch" and isinstance(result, dict):
+            feedback = {
+                "status": result.get("status"),
+                "code": result.get("code"),
+                "final_url": result.get("final_url") or result.get("url"),
+                "status_code": result.get("status_code"),
+                "truncated": result.get("truncated"),
+                "text_digest": _digest(result.get("text", "")),
+            }
         fingerprint = _digest([name, arguments, feedback])
         self.repeated = self.repeated + 1 if fingerprint in self.seen else 0
         self.seen.add(fingerprint)
@@ -47,10 +70,19 @@ class DevelopmentLoop:
         }
 
 
-def resolve_candidate_handoff_in_uow(uow, run, request, handoff):
+def _has_blocking_rework_for_candidate(connection, task, work_item_id: str, candidate_id: str) -> bool:
+    from modules.collaboration.rework_records import unresolved_rework
+
+    return any(
+        issue.get("severity") == "blocking" and issue.get("candidate_id") == candidate_id
+        for issue in unresolved_rework(connection, task, work_item_id=work_item_id)
+    )
+
+
+def resolve_candidate_handoff_in_uow(uow, run, request, handoff, *, task=None) -> bool:
     """Model explanations cannot promote an accepted or stale freeze to a delivery."""
     if handoff["reason"] != "agent_candidate_ready":
-        return
+        return False
     operation_id = handoff["candidate_operation_id"]
     intent, _ = read_workspace_operation(uow.connection, operation_id)
     if intent.result.kind != "candidate":
@@ -65,5 +97,67 @@ def resolve_candidate_handoff_in_uow(uow, run, request, handoff):
             or intent.request.expected_control_revision != request.runtime_input.expected_task_control_revision
             or intent.request.expected_input_validity_revision != request.runtime_input.expected_input_validity_revision):
         raise TaskBoundaryError("agent_candidate_not_current")
+    snapshot = CandidateSnapshot.model_validate(registration["receipt"]["snapshot"])
+    item = uow.connection.execute(select(
+        work_items.c.state, work_items.c.run_requirements_json,
+    ).where(
+        work_items.c.task_id == snapshot.binding.task_id,
+        work_items.c.work_item_id == snapshot.binding.work_item_id,
+    ).with_for_update()).mappings().one_or_none()
+    if item is None:
+        raise TaskBoundaryError("agent_candidate_not_current")
+    current_submitted = (item["run_requirements_json"] or {}).get("submitted_candidate_id")
+    restored = False
+    if item["state"] != "submitted" or current_submitted != snapshot.candidate_id:
+        task_row = task if task is not None else read_task(uow.connection, snapshot.binding.task_id)
+        if _has_blocking_rework_for_candidate(
+            uow.connection, task_row, snapshot.binding.work_item_id, snapshot.candidate_id,
+        ):
+            raise TaskBoundaryError("agent_candidate_not_current")
+        if not submit_work_item_candidate(uow.connection, snapshot):
+            raise TaskBoundaryError("agent_candidate_not_current")
+        restored = True
     handoff["candidate"] = registration["receipt"]["snapshot"]
     handoff["input_set"] = request.context.input_set_ref.model_dump(mode="json")
+    return restored
+
+
+def restore_untouched_candidate_in_uow(uow, task, request) -> bool:
+    """Restore submitted state if a follow-up developer run ended without modifying the workspace."""
+    if request.policy.role != "developer":
+        return False
+    item = uow.connection.execute(select(
+        work_items.c.work_item_id, work_items.c.state, work_items.c.run_requirements_json,
+    ).where(
+        work_items.c.task_id == task["task_id"],
+        work_items.c.work_item_id == request.context.work_item_id,
+    ).with_for_update()).mappings().one_or_none()
+    if item is None or item["state"] != "running":
+        return False
+    submitted_id = (item["run_requirements_json"] or {}).get("submitted_candidate_id")
+    if not isinstance(submitted_id, str) or not submitted_id:
+        return False
+    workspace = uow.connection.execute(select(workspaces).where(
+        workspaces.c.task_id == task["task_id"],
+        workspaces.c.work_item_id == item["work_item_id"],
+    ).with_for_update()).mappings().one_or_none()
+    if workspace is None:
+        return False
+    from modules.workspaces.handoff_gates import active_handoff
+
+    if active_handoff(uow.connection, workspace["workspace_id"]) is not None:
+        return False
+    cand = uow.connection.execute(select(workspace_candidates.c.snapshot_json).where(
+        workspace_candidates.c.candidate_id == submitted_id,
+        workspace_candidates.c.task_id == task["task_id"],
+        workspace_candidates.c.work_item_id == item["work_item_id"],
+        workspace_candidates.c.workspace_id == workspace["workspace_id"],
+    )).mappings().one_or_none()
+    if cand is None or not cand["snapshot_json"]:
+        return False
+    snapshot = CandidateSnapshot.model_validate(cand["snapshot_json"])
+    if snapshot.binding != WorkspaceBinding.model_validate(workspace["binding_json"]):
+        return False
+    if _has_blocking_rework_for_candidate(uow.connection, task, item["work_item_id"], snapshot.candidate_id):
+        return False
+    return submit_work_item_candidate(uow.connection, snapshot)

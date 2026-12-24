@@ -1,4 +1,6 @@
-"""独立 Runner 在一个开发资源组内完成一轮候选验收或发布前验证。"""
+"""独立 Runner 在单个开发资源组内完成通用候选验收或发布前验证。"""
+
+from __future__ import annotations
 
 from contextlib import closing
 from datetime import UTC, datetime
@@ -10,16 +12,16 @@ from types import SimpleNamespace
 from modules.artifacts.content_store import ArtifactStore
 from modules.delivery.release_recipe import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
-from modules.integration.verification import verification_assets, verification_phases
+from modules.integration.verification import verification_phases, verification_spec
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
 from packages.contracts.p1.resource_protocol import canonical_digest, match_runner
+from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES
 from packages.contracts.p1.runner_checks import (
     NodeCheckJob, NodeCheckReport, NodeClosed, NodeFailure, NodePhase, NodeReady, NodeRuntime, NodeSetup,
 )
 
 from .candidate_verification import CandidateVerification
 from .engineering_build_attempt import MAX_JOURNAL_BYTES, confirmed_stop, write_journal
-from .engineering_registry import REPOSITORY
 from .resource_context import BoundGroup
 from .resource_development import ENVELOPE
 from .runner_host_channel import HostDispatcher
@@ -28,6 +30,53 @@ from .runner_sessions import RunnerHost, failure_code
 from .toolchain import private_directory
 
 _INTENT, _RESULT = "intent.json", "result.json"
+_SAFE_REPORT_BYTES = MAX_MESSAGE_BYTES - 4096
+
+
+def _trim_tail(text: str | None, limit: int) -> str | None:
+    if text is None or len(text) <= limit:
+        return text
+    if limit <= 16:
+        return text[-limit:]
+    marker = "[...截断]\n"
+    return marker + text[-(limit - len(marker)):]
+
+
+def _bounded_node_phase(step, outcome: NodePhase) -> NodePhase:
+    """在通道消息上限内保留完整检查项与尽可能多的日志尾部。"""
+    if len(NodeCheckReport(step=step, outcome=outcome).model_dump_json().encode("utf-8")) <= _SAFE_REPORT_BYTES:
+        return outcome
+    for limit in (1024, 256, 0):
+        trimmed_checks = tuple(
+            item.model_copy(update={
+                "stdout_tail": _trim_tail(item.stdout_tail, limit) if limit else None,
+                "stderr_tail": _trim_tail(item.stderr_tail, limit) if limit else None,
+            })
+            for item in outcome.checks
+        )
+        candidate = outcome.model_copy(update={
+            "checks": trimmed_checks,
+            "stdout_tail": _trim_tail(outcome.stdout_tail, limit) if limit else None,
+            "stderr_tail": _trim_tail(outcome.stderr_tail, limit) if limit else None,
+        })
+        if len(NodeCheckReport(step=step, outcome=candidate).model_dump_json().encode("utf-8")) <= _SAFE_REPORT_BYTES:
+            return candidate
+    return outcome.model_copy(update={"checks": (), "stdout_tail": None, "stderr_tail": None})
+
+
+def _node_ready_origin(runtime_info: dict, definition) -> str:
+    targets = runtime_info.get("targets") or {}
+    entry = definition.entry_service or (next(iter(targets)) if targets else None)
+    port = None
+    if entry and entry in targets and targets[entry].get("port"):
+        port = int(targets[entry]["port"])
+    else:
+        for info in targets.values():
+            if info.get("port"):
+                port = int(info["port"])
+                break
+    resolved_port = port if port and 1 <= port <= 65535 else 80
+    return f"http://127.0.0.1:{resolved_port}"
 
 
 def _group(host, job):
@@ -85,6 +134,7 @@ class _Session:
     def __init__(self, host, job):
         self.host, self.step = host, job.step
         self.reservation = job.step.reservation_id
+        self.spec = None
 
     def gate(self, *_):
         if self.host.hub.check_gate(self.host.binding(), self.reservation) is False:
@@ -114,28 +164,41 @@ class _Session:
         if step.action == "prepare":
             return NodeSetup(facts_digest=delivery_digest(instance.prepare_phase(step.phase)))
         self.gate()
-        result = collect_candidate_phase(REPOSITORY, self.assets, base_url=origin, phase=step.phase,
-                                         timeout_seconds=300, instance=instance)
-        return NodePhase(phase=result.phase, asset_bundle_digest=result.assets.bundle_digest,
-            passed_check_ids=result.passed_check_ids, failed_check_ids=result.failed_check_ids,
-            integrity_errors=result.integrity_errors, exit_code=result.exit_code,
-            output_digest=result.output_digest or None, observed_at=result.observed_at,
-            failure_detail=result.failure_detail)
+        result = collect_candidate_phase(
+            self.spec, phase=step.phase, base_url=origin, timeout_seconds=300, instance=instance,
+        )
+        raw = NodePhase(
+            phase=result.phase,
+            asset_bundle_digest=result.spec.bundle_digest,
+            passed_check_ids=result.passed_check_ids,
+            failed_check_ids=result.failed_check_ids,
+            checks=result.checks,
+            failure_detail=result.failure_detail,
+            integrity_errors=result.integrity_errors,
+            exit_code=result.exit_code,
+            output_digest=result.output_digest or None,
+            stdout_tail=result.stdout_tail,
+            stderr_tail=result.stderr_tail,
+            observed_at=result.observed_at,
+        )
+        return _bounded_node_phase(step, raw)
 
     def _serve(self, storage, *, interrupted):
         with self.group.context(), ArtifactStore(storage.archive_root / "artifacts") as store:
-            instance = CandidateVerification(operation_id=CandidateVerification.operation_prefix + self.step.run_id,
+            instance = CandidateVerification(
+                operation_id=CandidateVerification.operation_prefix + self.step.run_id,
                 candidate=self.first.candidate, build=self.first.build, store=store,
-                admission=storage.admission, start_gate=self.gate)
+                admission=storage.admission, start_gate=self.gate,
+            )
             if interrupted:
                 if instance.directory.exists():
                     instance.stop()
                 return
-            with instance.serve() as origin:
-                self._commands(instance, origin)
+            with instance.serve() as runtime_info:
+                self._commands(instance, runtime_info)
 
     def _next(self, report):
-        # 结果可能已经写入 Hub。断线后先查待办，只补报相同步骤，不再执行它。
+        # 结果可能已经写入 Hub。断线后先查待办，只补报相同步骤，不再重复执行。
         self.step = None
         hub, binding = self.host.hub, self.host.binding()
         submit = True
@@ -158,12 +221,13 @@ class _Session:
             sleep(1)
         raise ValueError("runner_check_unconfirmed")
 
-    def _commands(self, instance, origin):
-        ref = self.first.build.record.fixed_inputs.definition.acceptance_assets_ref
-        self.assets = verification_assets(REPOSITORY, ref)
-        if self.assets.bundle_digest != self.step.asset_digest:
+    def _commands(self, instance, runtime_info):
+        definition = self.first.build.record.fixed_inputs.definition
+        self.spec = verification_spec(definition)
+        if self.spec.bundle_digest != self.step.asset_digest:
             raise ValueError("runner_check_assets_mismatch")
-        commands = ((action, phase) for phase in verification_phases(self.assets) for action in ("prepare", "collect"))
+        commands = ((action, phase) for phase in verification_phases(self.spec) for action in ("prepare", "collect"))
+        origin = _node_ready_origin(runtime_info, definition)
         report = NodeCheckReport(step=self.step, outcome=NodeReady(origin=origin))
         while True:
             self.step = self._next(report)
@@ -180,13 +244,14 @@ class _Session:
             receipt = self._receipt(dispatcher.deliver(self.reservation))
         if receipt is None:
             raise ValueError("runner_check_acceptance_unconfirmed")
-        # 只有尚未启动的预留可以启动。丢失会话后只清理原实例，不重复重启后端、写样本或迁移。
+        # 只有尚未启动的预留可以启动。丢失会话后只清理原实例，不重复执行步骤。
         if receipt.state != "accepted" or previous:
             if receipt.state == "running" and self.first.step.action == "open":
                 self._serve(storage, interrupted=True)
             return NodeFailure(code="runner_check_unconfirmed")
-        receipt = self._receipt(dispatcher.start(self.reservation,
-            lambda: self.host.hub.gate(self.host.binding(), self.reservation)))
+        receipt = self._receipt(dispatcher.start(
+            self.reservation, lambda: self.host.hub.gate(self.host.binding(), self.reservation),
+        ))
         if receipt is None or receipt.state != "running":
             raise ValueError("runner_check_start_unconfirmed")
         self.gate()
@@ -195,8 +260,10 @@ class _Session:
             return None
         executor = import_module("services.remote-agent.release_validation")
         resources = SimpleNamespace(application=SimpleNamespace(check_start=self.gate))
-        facts = executor.run(resources, storage, self.group, self.step.run_id, self.first.build,
-                             self.step.configuration, self.gate)
+        facts = executor.run(
+            resources, storage, self.group, self.step.run_id, self.first.build,
+            self.step.configuration, self.gate,
+        )
         return NodeRuntime(**facts)
 
     def run(self, storage, journal, job):
@@ -224,7 +291,7 @@ class _Session:
         finally:
             receipt = self._stop()
         if self.step is None:
-            return  # 已回报的步骤不能改成失败。Hub 仍有待办时会按原预留再来核对。
+            return  # 已回报的步骤不能改成失败。Hub 仍有待办时会按原预留核对。
         if receipt.state == "closed_unstarted":
             outcome = NodeFailure(code="runner_check_failed")
         if outcome is None:
@@ -246,7 +313,7 @@ def run_check(host: RunnerHost, job: NodeCheckJob) -> None:
             with closing(PrivateRoot(directory)) as root, root.exclusive() as journal:
                 report = session.run(storage, journal, job)
     except Exception as error:
-        # 本地记录或停止状态暂时查不到时保留待办，不能把已经落盘的结果改报为失败。
+        # 本地记录或停止状态暂时查不到时保留待办，不把已落盘结果改报为失败。
         logging.warning("节点验证待核对 run=%s code=%s", job.step.run_id, failure_code(error))
         return
     if report is None:
@@ -254,4 +321,4 @@ def run_check(host: RunnerHost, job: NodeCheckJob) -> None:
     try:
         host.hub.check_report(report)
     except OSError:
-        pass  # Hub 未确认时会继续下发原命令，不能据此重启本轮验证。
+        pass  # Hub 未确认时会继续下发原命令，不据此重启本轮验证。

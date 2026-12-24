@@ -9,9 +9,8 @@ from modules.collaboration.completion_facts import AcceptanceFacts
 from modules.collaboration.control_commands import complete_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
-from modules.collaboration.project_inputs import ANALYSIS_CHECKS
+from modules.collaboration.project_inputs import ANALYSIS_CHECKS, _archive, _ref
 from modules.collaboration.records import contract_digest, read_registered_reference, reference_key
-from modules.collaboration.reference_inputs import _archive, _ref
 from modules.collaboration.tables import work_items
 from modules.identity.authorization import authorize_current
 from modules.projects.deployment_tables import deployment_analyses

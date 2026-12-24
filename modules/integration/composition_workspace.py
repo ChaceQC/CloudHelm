@@ -3,6 +3,7 @@
 from contextlib import closing
 
 from database.uow import UnitOfWork
+from modules.collaboration.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.integration.combine_files import CombinedFiles
 from modules.workspaces.file_operations import WorkspaceFileService
@@ -44,8 +45,8 @@ def apply_files(
     existing = {item.path: item for item in current.manifest.files}
     target = {item.path: item for item in combined.files}
     changed = {path for path in existing.keys() | target.keys() if existing.get(path) != target.get(path)}
-    writable = {path for item in plan.sources for path in item.writable_paths}
-    if changed.difference(writable):
+    writable_globs = tuple(pattern for item in plan.sources for pattern in item.writable_globs)
+    if any(not is_path_allowed(path, writable_globs) for path in changed):
         raise WorkspaceFileError("workspace_path_not_assigned")
 
     # 复用集成工作区时，上次改过、本次已撤销的文件要从共同起点取回原文。

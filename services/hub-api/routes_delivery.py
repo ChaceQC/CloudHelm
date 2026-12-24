@@ -19,15 +19,24 @@ from packages.contracts.p1.delivery_records import (
 )
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CheckDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest,
-    CreateEnvironmentConfigRequest, CreateEnvironmentRequest, CreateReleaseRequest, DeliveryCommandResult,
+    CreateDeploymentReworkRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest, CreateReleaseRequest,
+    DeliveryCommandResult, DeploymentReworkResult,
 )
 from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest, PrepareDeploymentResult
+from packages.contracts.p1.environment_secrets import (
+    CreateEnvironmentConfigFileRequest, CreateEnvironmentSecretRequest,
+    EnvironmentConfigFileListView, EnvironmentConfigFileView,
+    EnvironmentSecretListView, EnvironmentSecretView,
+)
+from packages.contracts.p1.registry import (
+    CreateRegistryCredentialRequest, RegistryCredentialListView, RegistryCredentialView,
+)
 from packages.contracts.p1.remote_bootstrap import (
     RemoteBootstrapRequest, RemoteBootstrapResult, RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
     SshProbeRequest, SshProbeResult, TargetListView,
 )
 from .auth import get_runtime
-from .requests import strict_body
+from .requests import MAX_CONFIG_FILE_BODY_BYTES, MAX_SECRET_BODY_BYTES, strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["delivery"])
@@ -37,6 +46,34 @@ def _command(request, actor, project_id, body, idempotency_key, target_id=None):
     result = get_runtime(request).delivery.command(actor, project_id, body,
         idempotency_key=idempotency_key, target_id=target_id)
     return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
+
+
+@router.get("/registry-credentials", response_model=RegistryCredentialListView,
+            name="delivery.registry_credentials.list")
+def list_registry_credentials(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_registry_credentials(actor, project_id)
+
+
+@router.post("/registry-credentials", response_model=RegistryCredentialView, status_code=201,
+             name="delivery.registry_credentials.create")
+def create_registry_credential(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    body: CreateRegistryCredentialRequest = Depends(strict_body(CreateRegistryCredentialRequest)),
+):
+    return get_runtime(request).delivery.create_registry_credential(actor, project_id, body)
+
+
+@router.post("/registry-credentials/{credential_id}/revoke", response_model=RegistryCredentialView,
+             name="delivery.registry_credentials.revoke")
+def revoke_registry_credential(
+    request: Request,
+    project_id: Identifier,
+    credential_id: Identifier,
+    actor: NormalActor,
+):
+    return get_runtime(request).delivery.revoke_registry_credential(actor, project_id, credential_id)
 
 
 @router.get("/targets", response_model=TargetListView, name="delivery.targets.list")
@@ -114,6 +151,52 @@ def create_environment(request: Request, project_id: Identifier, actor: NormalAc
 @router.get("/environments/{binding_id}", response_model=EnvironmentView, name="delivery.environment.query")
 def environment(request: Request, project_id: Identifier, binding_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.query(actor, project_id, "environment", binding_id)
+
+
+@router.post("/environments/{binding_id}/secrets", response_model=EnvironmentSecretView, status_code=201,
+             name="delivery.environment.secret.create")
+def create_environment_secret(
+    request: Request,
+    project_id: Identifier,
+    binding_id: Identifier,
+    actor: NormalActor,
+    body: CreateEnvironmentSecretRequest = Depends(strict_body(CreateEnvironmentSecretRequest, max_bytes=MAX_SECRET_BODY_BYTES)),
+):
+    return get_runtime(request).delivery.create_secret(actor, project_id, binding_id, body)
+
+
+@router.get("/environments/{binding_id}/secrets", response_model=EnvironmentSecretListView,
+            name="delivery.environment.secret.list")
+def list_environment_secrets(request: Request, project_id: Identifier, binding_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_secrets(actor, project_id, binding_id)
+
+
+@router.post("/environments/{binding_id}/secrets/{secret_version_id}/revoke", response_model=EnvironmentSecretView,
+             name="delivery.environment.secret.revoke")
+def revoke_environment_secret(
+    request: Request, project_id: Identifier, binding_id: Identifier, secret_version_id: Identifier, actor: NormalActor,
+):
+    return get_runtime(request).delivery.revoke_secret(actor, project_id, binding_id, secret_version_id)
+
+
+@router.post("/environments/{binding_id}/config-files", response_model=EnvironmentConfigFileView, status_code=201,
+             name="delivery.environment.config_file.create")
+def create_environment_config_file(
+    request: Request,
+    project_id: Identifier,
+    binding_id: Identifier,
+    actor: NormalActor,
+    body: CreateEnvironmentConfigFileRequest = Depends(
+        strict_body(CreateEnvironmentConfigFileRequest, max_bytes=MAX_CONFIG_FILE_BODY_BYTES),
+    ),
+):
+    return get_runtime(request).delivery.create_config_file(actor, project_id, binding_id, body)
+
+
+@router.get("/environments/{binding_id}/config-files", response_model=EnvironmentConfigFileListView,
+            name="delivery.environment.config_file.list")
+def list_environment_config_files(request: Request, project_id: Identifier, binding_id: Identifier, actor: ControlActor):
+    return get_runtime(request).delivery.list_config_files(actor, project_id, binding_id)
 
 
 @router.post("/environments/{binding_id}/configurations", response_model=DeliveryCommandResult, status_code=201,
@@ -195,3 +278,26 @@ def closeout(request: Request, project_id: Identifier, plan_id: Identifier, acto
              idempotency_key: IdempotencyKey,
              body: CloseDeploymentRequest = Depends(strict_body(CloseDeploymentRequest))):
     return _command(request, actor, project_id, body, idempotency_key, plan_id)
+
+
+@router.post("/deployment-plans/{plan_id}/rework", response_model=DeploymentReworkResult, status_code=201,
+             name="delivery.plan.rework")
+def rework_deployment(
+    request: Request,
+    project_id: Identifier,
+    plan_id: Identifier,
+    actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: CreateDeploymentReworkRequest = Depends(strict_body(CreateDeploymentReworkRequest)),
+):
+    from modules.delivery.deployment_rework import create_deployment_rework
+
+    return create_deployment_rework(
+        get_runtime(request).agents,
+        actor,
+        project_id,
+        plan_id,
+        body,
+        idempotency_key=idempotency_key,
+        trigger="manual",
+    )

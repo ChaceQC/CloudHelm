@@ -269,14 +269,12 @@ def _prior_result(command: TaskControlCommand, facts: TaskControlFacts,
             return _refuse("idempotency_digest_conflict")
         if existing.result_ref is None:
             return _refuse("idempotency_result_missing", blocked=True)
-        if existing.report_id is not None and (report is None or report.report_id != existing.report_id):
-            return _refuse("legacy_completion_report_missing", blocked=True)
         return TaskControlDecision(outcome="replay", code="original_command_result",
                                    original_command_id=existing.command_id, original_result_ref=existing.result_ref,
                                    report=report if existing.report_id is not None else None)
     if facts.state == "completed":
         if report is None:
-            return _refuse("legacy_completion_report_missing", blocked=True)
+            raise ValueError("completion_report_required")
         return TaskControlDecision(outcome="already_completed", code="task_already_completed",
                                    original_command_id=report.completion_command.envelope.command_id, report=report)
     return None

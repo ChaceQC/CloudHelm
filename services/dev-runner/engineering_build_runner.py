@@ -1,20 +1,23 @@
-"""执行离线构建，按原操作核对构建进程、归档和实际加载的镜像。"""
+"""执行通用容器构建与镜像导出，按原操作核对构建进程、归档和实际加载的镜像。"""
 
 from __future__ import annotations
 
+import copy
 import json
 import os
+from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
+from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular, write_new_file
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.build_artifacts import ArtifactContent
 from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
 from packages.contracts.p1.workspace_git import content_digest
 
 from .artifact_environment_docker import engine
-from .artifact_environment_images import export_postgres, load
+from .buildkit_container import build_service_image
 from .engineering_build_attempt import (
     BuildAttemptInspection, BuildAttemptIntent, build_resource, confirmed_stop, query_resource,
     read_attempt_intent, try_lock_intent, write_journal,
@@ -23,27 +26,28 @@ from .engineering_build_observation import (
     FINAL_OBSERVATION, UNKNOWN_OBSERVATION, build_method, build_steps,
     check_previous_builds, read_observations, read_result, verify_build_artifacts,
 )
-from .engineering_definition import PreparedBuild, PreparedNodeBuild, PreparedSiteBuild
-from .engineering_seeds import prepare_build_seeds
-from .frontend_build_runtime import build_frontend
+from .engineering_definition import PreparedBuild, PreparedServiceBuild
+from .oci_image_io import export_image_as_oci, load_oci_archive
 from .resource_context import current_group
 from .toolchain import DockerClient, ProbeFailure, private_directory
 
-STOP_RECONCILIATION_METHOD = EngineeringRef(kind="method", object_id="controlled-reference-build-stop",
+STOP_RECONCILIATION_METHOD = EngineeringRef(
+    kind="method", object_id="controlled-reference-build-stop",
     revision="p1-build-stop-reconciliation-r2", authority="runner", digest_algorithm="sha256",
-    digest=content_digest(b"p1-build-stop-reconciliation-r2: bound Runner stop, start fence, and tmpfs reclamation"))
+    digest=content_digest(b"p1-build-stop-reconciliation-r2: bound Runner stop, start fence, and tmpfs reclamation"),
+)
 
 
 class _GatedDockerClient:
     def __init__(self, client, gate, *, offline: bool):
-        self._client, self._gate = client, gate
-        self._offline = offline
+        self._client, self._gate, self._offline = client, gate, offline
         self.config_directory = client.config_directory
+        self.endpoint = client.endpoint
 
     def run(self, *arguments, **kwargs):
-        if self._offline and arguments[0] == "pull":
+        if self._offline and arguments and arguments[0] == "pull":
             raise ProbeFailure("engineering_offline_toolchain_missing")
-        if arguments[0] in {"create", "start", "pull", "build", "cp", "exec", "manifest"}:
+        if arguments and arguments[0] in {"create", "start", "pull", "build", "cp", "exec", "manifest"}:
             self._gate()
         return self._client.run(*arguments, **kwargs)
 
@@ -130,8 +134,8 @@ class ControlledBuildRunner:
             raise ProbeFailure("engineering_build_stop_requested")
 
     def _operation_ids(self):
-        return tuple("engineering-" + step + "-" + self.record.command_id
-                     for step, _ in build_steps(self.record.fixed_inputs.definition) if step != "postgres")
+        definition = self.record.fixed_inputs.definition
+        return tuple(f"engineering-{role}-{self.record.command_id}" for role in definition.output_roles)
 
     def _containers(self):
         group = current_group()
@@ -141,8 +145,7 @@ class ControlledBuildRunner:
         operations = set(self._operation_ids())
         return [item for item in values if (item.get("Labels") or {}).get("cloudhelm.operation_id") in operations]
 
-    def submit(self, prepared: PreparedBuild | PreparedSiteBuild | PreparedNodeBuild | None,
-               frontend_bases: dict | None, *, start_resource):
+    def submit(self, prepared: PreparedBuild | None, *, start_resource):
         """Accept only once, then execute synchronously on the admitted group."""
         self._open(create=True)
         lease = None
@@ -168,7 +171,7 @@ class ControlledBuildRunner:
                 # A lost response is reconciled against this attempt, never retried.
                 pass
             else:
-                self._execute(prepared, frontend_bases)
+                self._execute(prepared)
             finally:
                 os.close(lease)
         return self.inspect()
@@ -208,71 +211,114 @@ class ControlledBuildRunner:
                 pass  # The intent is durable. Only an original physical receipt settles it.
         return self.inspect()
 
-    def _execute(self, prepared: PreparedBuild | PreparedSiteBuild | PreparedNodeBuild, frontend_bases: dict):
+    def _copy_build_log(self, first_role: str, target_role: str) -> None:
+        with closing(PrivateRoot(self.directory / first_role)) as src:
+            if not exists_at(src.fd, "build-output.json"):
+                return
+            raw = read_regular(src.fd, "build-output.json", 512 * 1024)
+        with closing(PrivateRoot(self.directory / target_role)) as dst:
+            if not exists_at(dst.fd, "build-output.json"):
+                write_new_file(dst.fd, "build-output.json", raw)
+
+    def _write_image_export_log(self, directory: Path, role: str, image_ref: str, receipt: ArtifactContent) -> None:
+        text = (
+            f"exported image {image_ref} for service {role} "
+            f"(platform={receipt.platform}, storage_id={receipt.storage_id}, "
+            f"manifest={receipt.manifest.digest})\n"
+        )
+        payload = {
+            "text": text, "exit_code": 0, "truncated": False, "source_bytes": len(text.encode("utf-8")),
+            "captured_at": datetime.now(UTC).isoformat(), "stream_order": "stdout_then_stderr",
+        }
+        with closing(PrivateRoot(directory)) as target_root:
+            if not exists_at(target_root.fd, "build-output.json"):
+                write_new_file(target_root.fd, "build-output.json", json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _run_service(
+        self, prepared: PreparedBuild, service: PreparedServiceBuild, *,
+        client: _GatedDockerClient, content: _GatedContentStore, offline: bool,
+        directory: Path, invoked: list[str], reports: dict[str, dict],
+    ) -> dict:
+        if service.kind == "image":
+            receipt = export_image_as_oci(
+                client, service.image_ref, platform=prepared.definition.platform,
+                store=content, directory=directory, before_side_effect=self.gate, offline=offline,
+            )
+            report = {
+                "kind": "image", "role": service.role, "image_ref": service.image_ref,
+                "artifact": receipt.model_dump(mode="json"),
+            }
+            reports[service.role] = report
+            self._write(f"{service.role}.json", report)
+            self._write_image_export_log(directory, service.role, service.image_ref, receipt)
+            return report
+        if service.kind == "build":
+            invoked.append(service.role)
+            operation = f"engineering-{service.role}-{self.record.command_id}"
+            report = build_service_image(
+                client, operation, service.role, directory, context_files=prepared.files,
+                build_spec=service.build_spec, compose_dir=prepared.compose_dir,
+                platform=prepared.definition.platform, network_mode=prepared.definition.network_mode,
+                content_store=content, gate=self.gate,
+                stop_check=lambda: exists_at(self.root.fd, "stop-request.json"),
+            )
+            reports[service.role] = report
+            self._write(f"{service.role}.json", report)
+            if not report.get("all_required_verified"):
+                raise ProbeFailure(f"engineering_{service.role.replace('-', '_')}_build_unverified")
+            return report
+        raise ProbeFailure("engineering_service_kind_unsupported")
+
+    def _load_archives(self, reports: dict[str, dict]) -> dict[str, dict]:
+        images, loaded = {}, {}
+        for role, report in reports.items():
+            storage_id = report["artifact"]["storage_id"]
+            if storage_id not in images:
+                receipt = self.store.query(storage_id)
+                self.gate()
+                images[storage_id] = load_oci_archive(self.store, receipt)
+            loaded[role] = images[storage_id]
+        return loaded
+
+    def _execute(self, prepared: PreparedBuild):
         reports, loaded, invoked = {}, {}, []
-        closure, exit_code = "closed_unstarted", None
-        failure = None
+        closure, exit_code, failure = "closed_unstarted", None, None
         try:
             self.gate()
             private_directory(self.storage.archive_root / "artifacts")
-            seeds = (prepare_build_seeds(self.storage, backend_source=prepared.backend.inputs)
-                     if isinstance(prepared, PreparedBuild) else {})
             client_directory = self.directory / "client"
             private_directory(client_directory)
-            client = _GatedDockerClient(DockerClient.create(client_directory), self.gate,
-                                        offline=not isinstance(prepared, PreparedBuild))
+            offline = prepared.definition.network_mode == "strict_offline"
+            client = _GatedDockerClient(DockerClient.create(client_directory), self.gate, offline=offline)
             content = _GatedContentStore(self.store, self.gate)
-            built = {}
-            for step, role in build_steps(prepared.definition):
+            dedup_reports: dict[str, tuple[str, dict]] = {}
+            for service in prepared.services:
                 self.gate()
-                if step in built:
-                    reports[role] = built[step]
-                    continue
-                directory = self.directory / step
+                directory = self.directory / service.role
                 private_directory(directory)
-                if step == "postgres":
-                    receipt = export_postgres(content, directory, before_side_effect=self.gate)
-                    reports[role] = {"artifact": receipt.model_dump(mode="json")}
-                    self._write("postgres.json", reports[role])
+                if service.dedup_key in dedup_reports:
+                    first_role, first_report = dedup_reports[service.dedup_key]
+                    report = copy.deepcopy(first_report)
+                    report["role"] = service.role
+                    reports[service.role] = report
+                    self._write(f"{service.role}.json", report)
+                    self._copy_build_log(first_role, service.role)
                     continue
-                operation = "engineering-" + step + "-" + self.record.command_id
-                invoked.append(role)
-                if step == "backend":
-                    from .backend_build_runtime import build_backend
-
-                    report = build_backend(client, operation, directory, seeds["python_root"],
-                        seeds["python_manifest"], source=prepared.backend, recipe=prepared.backend_recipe,
-                        source_ref=self.record.fixed_inputs.candidate.candidate_commit, content_store=content,
-                        expected_migration_head=prepared.definition.deployment_migrations()[-1].revision)
-                else:
-                    if isinstance(prepared, PreparedNodeBuild):
-                        source = prepared.sources[role]
-                        recipe = source.inputs["Dockerfile"]
-                    else:
-                        source, recipe = prepared.frontend, prepared.frontend_recipe
-                    report = build_frontend(client, operation, directory, seeds.get("npm_root"),
-                        seeds.get("npm_manifest"), source_inputs=source, recipe=recipe,
-                        expected_source_manifest_digest=source.receipt["manifest_digest"],
-                        content_store=content, seed_spec=seeds.get("npm_spec"), bases=frontend_bases)
-                reports[role] = built[step] = report
-                self._write(step + ".json", report)
-                if not report.get("all_required_verified"):
-                    raise ProbeFailure("engineering_" + step.replace("-", "_") + "_build_unverified")
-            images = {}
-            for role, report in reports.items():
-                storage_id = report["artifact"]["storage_id"]
-                if storage_id not in images:
-                    receipt = self.store.query(storage_id)
-                    self.gate()
-                    images[storage_id] = load(self.store, receipt)
-                loaded[role] = images[storage_id]
+                report = self._run_service(
+                    prepared, service, client=client, content=content, offline=offline,
+                    directory=directory, invoked=invoked, reports=reports,
+                )
+                dedup_reports[service.dedup_key] = (service.role, report)
+            loaded = self._load_archives(reports)
             closure, exit_code = "ended_reconciled", 0
         except Exception as error:
             failure = error.category if isinstance(error, ProbeFailure) else "engineering_build_" + type(error).__name__
             if invoked:
                 closure = "unknown"
-                stopped = all(reports.get(role, {}).get("stop", {}).get("confirmation", {}).get("status") == "verified"
-                              for role in invoked)
+                stopped = all(
+                    reports.get(role, {}).get("stop", {}).get("confirmation", {}).get("status") == "verified"
+                    for role in invoked
+                )
                 if stopped and not exists_at(self.root.fd, "stop-request.json"):
                     try:
                         if not self._containers():

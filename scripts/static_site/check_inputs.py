@@ -37,36 +37,103 @@ def check():
                          revision="v1", digest_algorithm="sha256", digest=content_digest(b"sample"))
     definition = prepare(site, ref)
     assert definition.output_roles == ("site",) and definition.deployment_migrations() == ()
-    assert {f.path for f in definition.context_files} == {name for name in site if name.startswith("site/")}
+    assert definition.platform == "linux/amd64" and definition.network_mode == "online_cached"
+    assert [f.path for f in definition.recipes] == ["site/Dockerfile"]
+    assert any(f.path == "site/package-lock.json" for f in definition.locks)
     assert definition == prepare(site | {"README.md": b"docs"}, ref)
-    for path in ("site/package-lock.json", "site/src/app.js", "compose.yaml", DESCRIPTOR_FILENAME):
+    arm_definition = prepare(site, ref, platform="linux/arm64", network_mode="strict_offline")
+    assert arm_definition.platform == "linux/arm64" and arm_definition.network_mode == "strict_offline"
+    assert build_digest(arm_definition) != build_digest(definition)
+    for path in ("site/package-lock.json", "site/Dockerfile", "compose.yaml", DESCRIPTOR_FILENAME):
         changed = prepare(site | {path: site[path] + b"\n"}, ref)
         assert build_digest(changed) != build_digest(definition)
     compose = site["compose.yaml"]
     _, issues = inspect_compose("compose.yaml", compose, set(site))
     assert not [issue for issue in issues if issue.source in {"runner", "compose"}]
-    for change in ({DESCRIPTOR_FILENAME: b"{}"}, {"compose.yaml": b"services: {site: {}}"},
-                   {"compose.yaml": compose.replace(b"  site:", b"  site: {}\n  site:")},
-                   {"site/Dockerfile": b"FROM other"}, {"site/nginx.conf": b"listen 80;"}):
+    for change in (
+        {DESCRIPTOR_FILENAME: b'{"unknown_field": 1}'},
+        {"compose.yaml": b"services: {site: {}}"},
+        {"compose.yaml": compose.replace(b"  site:", b"  site: {}\n  site:")},
+        {"compose.yaml": b"services:\n  site:\n    image: \"bad image!\"\n    restart: unless-stopped\n    networks: [application]\n"},
+    ):
         with reject(ValueError):
             prepare(site | change, ref)
-    for change in ({"output_roles": ("site", "site")}, {"platform": "linux/arm64"}, {"database_mode": None}):
+    with reject(ValueError):
+        prepare({name: raw for name, raw in site.items() if name != "site/Dockerfile"}, ref)
+    for change in (
+        {"output_roles": ("site", "site")},
+        {"platform": "windows/amd64"},
+        {"network_mode": "arbitrary"},
+        {"entry_service": "missing"},
+    ):
         with reject(ValueError):
             BuildDefinition.model_validate(definition.model_dump() | change)
     with reject(ValueError):
         verification_assets(Path.cwd(), ref.model_copy(update={"object_id": "unregistered"}))
 
     notes_ref = ref.model_copy(update={"object_id": "reference-acceptance-r1"})
-    notes = files(SOURCE.parent / "standalone-project")
-    notes[DESCRIPTOR_FILENAME] = json.dumps({"delivery": {"entry_service": "frontend",
-        "database": {"mode": "postgres_alembic", "service": "postgres", "migration_service": "backend"},
-        "checks": [{"service": "frontend", "check_id": "notes.home"}]}}).encode()
+    notes = {f"{folder}/{name}": raw for folder in ("backend", "frontend")
+             for name, raw in files(SOURCE.parent / "standalone-project" / folder).items()}
+    notes_compose = (SOURCE.parent / "renamed-notes" / "compose.yaml").read_text(encoding="utf-8")
+    notes_compose = (
+        notes_compose
+        .replace("  web:", "  frontend:")
+        .replace("  api:", "  backend:")
+        .replace("  store:", "  postgres:")
+        .replace("      api:", "      backend:")
+        .replace("      store:", "      postgres:")
+        .replace("service: web", "service: frontend")
+        .replace("service: api", "service: backend")
+        .replace("service: store", "service: postgres")
+    ).encode("utf-8")
+    notes["compose.yaml"] = notes_compose
+    notes[DESCRIPTOR_FILENAME] = json.dumps({
+        "schema_revision": "p2-project-descriptor-r2",
+        "project_kind": "standalone-notes",
+        "compose_path": "compose.yaml",
+        "entry_service": "frontend",
+        "services": {
+            "frontend": {
+                "build": {"context": "frontend", "dockerfile": "Dockerfile"},
+                "ports": [80],
+                "depends_on": ["backend"],
+            },
+            "backend": {
+                "build": {"context": "backend", "dockerfile": "Dockerfile"},
+                "ports": [8000],
+                "healthcheck": {"kind": "http", "path": "/ready"},
+                "depends_on": ["postgres"],
+            },
+            "postgres": {
+                "image": "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59",
+                "ports": [5432],
+                "volumes": ["database:/var/lib/postgresql/data"],
+            },
+        },
+        "preview": {"mode": "web_http", "entry_service": "frontend", "container_port": 80, "health_path": "/"},
+        "acceptance": {
+            "mode": "http_checks",
+            "http_checks": [{"id": "notes.home", "service": "frontend", "path": "/"}],
+        },
+        "migrations": {
+            "service": "backend",
+            "command": ["alembic", "upgrade", "head"],
+            "version_command": ["alembic", "current"],
+            "database_service": "postgres",
+        },
+    }).encode()
     built = prepare(notes, notes_ref)
-    assert set(built.output_roles) == {"frontend", "backend", "postgres"} and built.deployment_migrations()
-    assert verification_phases(verification_assets(Path.cwd(), notes_ref)) == (
-        "baseline", "seed", "verify-persisted", "not-ready")
+    assert built.output_roles == ("frontend", "backend", "postgres") and built.deployment_migrations()
+    assert verification_phases(verification_assets(Path.cwd(), ref)) == ("site",)
+    assert verification_phases(verification_assets(Path.cwd(), ref.model_copy(update={"object_id": "node-pair-v1-checks"}))) == ("node-pair",)
+    # 干跑校验放行不带 @sha256 的合法第三方镜像，并拒绝非法镜像名。
+    unpinned_compose = notes_compose.replace(
+        b"postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59",
+        b"postgres:17-alpine",
+    )
+    assert prepare(notes | {"compose.yaml": unpinned_compose}, notes_ref).output_roles == ("frontend", "backend", "postgres")
     with reject(ValueError):
-        prepare(notes | {"compose.yaml": notes["compose.yaml"].replace(b"image: postgres:", b"image: other:")}, notes_ref)
+        prepare(notes | {"compose.yaml": notes_compose.replace(b"image: postgres:", b"image: bad image:")}, notes_ref)
 
     with TemporaryDirectory() as temp:
         root = Path(temp)
@@ -74,7 +141,7 @@ def check():
         source = root / "sample.tar"
         source.write_bytes(archive(image()))
         with ArtifactStore(root / "store") as store:
-            record = build_artifact_record("site", store.publish(source))
+            record = build_artifact_record("site", store.publish(source, expected_platform="linux/amd64"))
     assert build_runtime(definition, (record,)).services["site"].ports[0].target == 8080
     for records in ((), (record, record), (record.model_copy(update={"role": "backend"}),)):
         with reject(ValueError):
@@ -88,8 +155,10 @@ def check():
     assert observed.matches_artifacts((record,))
     wrong = loaded.model_copy(update={"loaded_image_id": content_digest(b"other")})
     assert not observed.model_copy(update={"artifacts": (wrong,)}).matches_artifacts((record,))
+    arm_loaded = loaded.model_copy(update={"platform": "linux/arm64"})
+    assert not observed.model_copy(update={"artifacts": (arm_loaded,)}).matches_artifacts((record,))
     with reject(ValueError):
-        BuildExecutionArtifact.model_validate(loaded.model_dump() | {"platform": "linux/arm64"})
+        BuildExecutionArtifact.model_validate(loaded.model_dump() | {"platform": "windows/amd64"})
     print("站点、便签、输入变更以及错误声明、验收包、归档、平台和加载镜像检查通过。")
 
 

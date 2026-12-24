@@ -11,9 +11,12 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from database.commands import get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.command_support import lock_task_access
+from modules.collaboration.command_support import (
+    TaskCommandContext, command_result, lock_task_access, update_task,
+)
 from modules.collaboration.guards import read_task
 from modules.collaboration.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
@@ -21,6 +24,7 @@ from modules.identity.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
+from modules.tool_gateway.web_tools import WebToolGateway
 from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import workspaces
@@ -34,11 +38,10 @@ from packages.contracts.p2.tool_protocol import (
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
 )
-from packages.contracts.p2.workspace_tools import WORKSPACE_TOOL_SCHEMAS
+from packages.contracts.p2.workspace_tools import CODE_TOOL_SCHEMAS, WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
 from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS, WORKSPACE_ENVIRONMENT_WRITES
 from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS, WORKSPACE_BUILD_WRITES
-from packages.contracts.p2.workspace_checks import WORKSPACE_CHECK_SCHEMAS
 from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
 from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
@@ -47,7 +50,9 @@ from .billing import RuntimeBilling
 from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
 from .compose_tools import WorkspaceInspectGateway
 from .context import assemble_context, read_context_spec_in_uow, safe_context_value
-from .development import DevelopmentLoop, resolve_candidate_handoff_in_uow
+from .development import (
+    DevelopmentLoop, resolve_candidate_handoff_in_uow, restore_untouched_candidate_in_uow,
+)
 from .inbox import InboxGateway
 from .input_scope import continued_work_item, request_for_current_input
 from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
@@ -65,7 +70,6 @@ from .workspace_tools import WorkspaceCodeGateway
 from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
 from .workspace_builds import WorkspaceBuildGateway
-from .workspace_checks import WorkspaceCheckGateway
 from .workspace_sandbox import WorkspaceSandboxGateway
 from .verification import (
     VerificationGateway, resolve_verification_handoff_in_uow, verification_handoff,
@@ -77,24 +81,25 @@ EMPTY_HISTORY = "sha256:" + hashlib.sha256(b"[]").hexdigest()
 
 class AgentRuntimeApplication:
     def __init__(self, engine, client, *, control_engine=None, source_loader=None, handoff_loader=None,
-                 workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
+                 code_reader=None, workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
                  development_application=None, environment_log_reader=None,
-                 build_definition_loader=None, build_result_reader=None, workspace_check_runner=None,
+                 build_definition_loader=None, build_result_reader=None,
                  workspace_sandbox_runner=None, candidate_reader=None, deployment_loader=None,
-                 engineering_registration=None, preview_installation=None):
+                 engineering_registration=None, preview_installation=None, web_tool_gateway=None):
         self.engine, self.client = engine, client
         self.control_engine = control_engine or engine
         self.source_loader = source_loader
+        self.code_reader = code_reader
         self.deployment_loader = deployment_loader
         self.handoff_loader = handoff_loader
         self.workspace_reader = workspace_reader
         self.workspace_editor, self.stage_workspace_content = workspace_editor, stage_workspace_content
         self.development_application, self.environment_log_reader = development_application, environment_log_reader
         self.build_definition_loader, self.build_result_reader = build_definition_loader, build_result_reader
-        self.workspace_check_runner = workspace_check_runner
         self.workspace_sandbox_runner = workspace_sandbox_runner
         self.candidate_reader = candidate_reader
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
+        self.web_tool_gateway = web_tool_gateway
 
     def start(self, source_command_id, request: RuntimeStartRequest):
         self._require_named_tools(request.policy.tool_protocol_revision)
@@ -118,7 +123,11 @@ class AgentRuntimeApplication:
             if self.deployment_loader is None:
                 raise TaskBoundaryError("deployment_materials_unavailable")
             return
-        if protocol in {NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION}:
+        if protocol == OPERATOR_TOOL_PROTOCOL_REVISION:
+            return
+        if protocol == NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION:
+            if self.code_reader is None:
+                raise TaskBoundaryError("agent_code_reader_unavailable")
             return
         if protocol == NAMED_FULL_TOOL_PROTOCOL_REVISION:
             if self.workspace_reader is None:
@@ -235,9 +244,11 @@ class AgentRuntimeApplication:
         if request.policy.role == "deployment_planner":
             materials = self.deployment_loader(spec.source, request.context.baseline_commit, spec.app_directory)
         context, prompt, instructions = assemble_context(
-            spec, self.source_loader, self.handoff_loader, self.candidate_reader, materials=materials)
+            spec, self.source_loader, self.handoff_loader, self.candidate_reader,
+            materials=materials, code_reader=self.code_reader,
+        )
         work_item = {key: context[key] for key in (
-            "work_item", "work_item_goal", "assignment", "writable_paths", "dependency_candidates")}
+            "work_item", "work_item_goal", "assignment", "writable_globs", "dependency_candidates")}
         if spec.contacts is not None:
             work_item["collaboration"] = spec.contacts
         if resume_sdk_call:
@@ -276,8 +287,30 @@ class AgentRuntimeApplication:
         async def await_operation(arguments, tool_call_id):
             return operations.await_operation(run_id, tool_call_id, arguments.operation_id)
 
+        web_tools = self.web_tool_gateway if self.web_tool_gateway is not None else WebToolGateway(self.engine)
+
+        async def web_search(arguments, tool_call_id):
+            return await asyncio.to_thread(web_tools.search, run_id, arguments)
+
+        async def web_fetch(arguments, tool_call_id):
+            return await asyncio.to_thread(web_tools.fetch, run_id, arguments)
+
         routes = {"task.read": task_read, "submit_operation": submit_operation,
-                  "query_operation": query_operation, "await_operation": await_operation}
+                  "query_operation": query_operation, "await_operation": await_operation,
+                  "web.search": web_search, "web.fetch": web_fetch}
+        if request.policy.role == "coordinator":
+            for name in CODE_TOOL_SCHEMAS:
+                async def read_repo_code(arguments, tool_call_id, route=name):
+                    if self.code_reader is None:
+                        raise TaskBoundaryError("agent_code_reader_unavailable")
+                    try:
+                        return await asyncio.to_thread(
+                            self.code_reader, spec.source, request.context.baseline_commit, route, arguments,
+                        )
+                    except WorkspaceFileError as error:
+                        return {"status": "rejected", "code": error.code}
+
+                routes[name] = read_repo_code
         if spec.contacts is not None:
             inbox = InboxGateway(self.engine, self.client, engineering_registration=self.engineering_registration,
                                  preview_installation=self.preview_installation)
@@ -331,13 +364,9 @@ class AgentRuntimeApplication:
                 return builds.query(run_id, arguments)
 
             routes[name] = build_tool
-        checks = WorkspaceCheckGateway(self.engine, self.workspace_check_runner)
-        for name in WORKSPACE_CHECK_SCHEMAS:
-            async def check_workspace(arguments, tool_call_id):
-                return checks.query(run_id, arguments)
-
-            routes[name] = check_workspace
-        sandbox = WorkspaceSandboxGateway(self.engine, self.workspace_sandbox_runner)
+        sandbox = WorkspaceSandboxGateway(
+            self.engine, self.workspace_sandbox_runner, workspace_reader=self.workspace_reader,
+        )
         for name in WORKSPACE_SANDBOX_SCHEMAS:
             async def sandbox_tool(arguments, tool_call_id, route=name):
                 return sandbox.execute(run_id, route, arguments)
@@ -378,6 +407,13 @@ class AgentRuntimeApplication:
 
             routes = {}
             for name in request.context.tool_names:
+                if name == "web.search":
+                    routes[name] = web_search
+                    continue
+                if name == "web.fetch":
+                    routes[name] = web_fetch
+                    continue
+
                 async def analyze(arguments, tool_call_id, route=name):
                     if route in {"deployment.read_target", "deployment.read_result"}:
                         with UnitOfWork(self.engine) as uow:
@@ -443,8 +479,13 @@ class AgentRuntimeApplication:
         try:
             with UnitOfWork(self.engine) as uow:
                 api_key = resolve_worker_api_key(uow.connection, binding)
+            turn_api_key = (
+                None
+                if binding.auth_mode == "none" and binding.api_protocol == "anthropic_messages"
+                else api_key
+            )
             output = await run_turn(model_name=binding.model.model_id, base_url=binding.base_url,
-                api_key=api_key, api_protocol=binding.api_protocol,
+                api_key=turn_api_key, auth_mode=binding.auth_mode, api_protocol=binding.api_protocol,
                 request_options=eff_opts,
                 prompt=prompt, message_history=history,
                 max_seconds=None,
@@ -456,7 +497,8 @@ class AgentRuntimeApplication:
                 stop_reason=combined_stop_reason,
                 cancel_event=cancel_event,
                 deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
-                on_stream_event=stream_writer.emit if materials is None else None)
+                on_stream_event=stream_writer.emit if materials is None else None,
+                prompt_cache_key=request.runtime_input.session_id)
         except RuntimeFailure as error:
             failure = error.code
             output = TurnOutput(error.messages, None, stop_reason=error.code)
@@ -505,7 +547,7 @@ class AgentRuntimeApplication:
             if output.coordination is not None:
                 handoff = safe_context_value(output.coordination.model_dump(mode="json", exclude_none=True))
                 handoff["reason"] = "agent_" + handoff["reason"]
-                if len(json.dumps(handoff, ensure_ascii=False).encode("utf-8")) > 12000:
+                if len(json.dumps(handoff, ensure_ascii=False).encode("utf-8")) > 65536:
                     failure, handoff = "work_plan_too_large", None
             elif not failure:
                 failure = output.stop_reason or "agent_coordinator_output_missing"
@@ -584,16 +626,55 @@ class AgentRuntimeApplication:
                 }
             elif not current and handoff is not None:
                 handoff = {**handoff, "reason": "agent_result_requires_review"}
+            candidate_state_restored = False
             if current and handoff is not None and request.policy.role not in {"coordinator", "operator", "deployment_planner"}:
                 try:
                     with uow.connection.begin_nested():
-                        resolve_candidate_handoff_in_uow(uow, run, request, handoff)
+                        candidate_state_restored = bool(
+                            resolve_candidate_handoff_in_uow(uow, run, request, handoff, task=task)
+                        )
                         resolve_verification_handoff_in_uow(uow, run, request, handoff)
                         resolve_review_handoff_in_uow(uow, run, request, handoff)
                 except (TaskBoundaryError, IdentityError) as error:
                     handoff = {**handoff, "reason": error.code,
                                **({"report_id": None} if request.context.verification else
                                   {"review": None} if request.context.review else {"candidate_operation_id": None})}
+            elif (
+                (run_cancelled or failure is not None)
+                and authorized
+                and request.policy.role == "developer"
+                and task["state"] == "active"
+                and not task["ordinary_progress_closed"]
+                and task["cancel_requested_at"] is None
+                and task["input_status"] == "valid"
+                and task["control_revision"] == request.runtime_input.expected_task_control_revision
+            ):
+                try:
+                    with uow.connection.begin_nested():
+                        candidate_state_restored = restore_untouched_candidate_in_uow(uow, task, request)
+                except (TaskBoundaryError, IdentityError):
+                    candidate_state_restored = False
+            if candidate_state_restored and authorized:
+                from packages.contracts.p1.task_internal import TaskChangedEvent
+
+                envelope = get_by_id(uow.connection, stored["source_command_id"]).envelope
+                task_ctx = TaskCommandContext(uow, actor, task, authorization, envelope)
+                update_task(task_ctx)
+                task = task_ctx.task
+                append_event(
+                    uow.connection,
+                    command_id=stored["source_command_id"],
+                    project_id=task["project_id"],
+                    aggregate_kind="task",
+                    aggregate_id=task["task_id"],
+                    aggregate_version=task["version"],
+                    event_id="agent-run-submitted-" + run_id,
+                    event_type="task.work_item_submitted",
+                    schema_version="p1-task-event-r1",
+                    payload=TaskChangedEvent(
+                        result=command_result(task_ctx, "ready", "work_item_candidate_submitted"),
+                    ),
+                )
             delivery_refs = ()
             if current and checked is not None:
                 from modules.collaboration.records import contract_digest
@@ -679,7 +760,7 @@ class AgentRuntimeApplication:
                 should_autopilot = (
                     (request.policy.role == "coordinator" and reason == "agent_plan_ready")
                     or (request.policy.role == "developer" and reason == "agent_candidate_ready")
-                    or (request.policy.role == "developer" and resumed_run_id is None and reason in {
+                    or (request.policy.role in {"developer", "coordinator"} and resumed_run_id is None and reason in {
                         "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
                     })
                 )

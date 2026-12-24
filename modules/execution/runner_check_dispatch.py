@@ -7,7 +7,9 @@ from modules.execution.runner_auth import RunnerChannelError
 from modules.execution.tables import resource_reservations, runner_check_steps as steps
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.integration.merge_validity import require_merged_report
+from modules.integration.merge_validity import (
+    require_merged_build, require_merged_report, task_acceptance_mode,
+)
 from modules.integration.product_checks import last_check
 from modules.integration.validity import require_verified_report
 from modules.sync.tables import event_log
@@ -50,9 +52,13 @@ def check_authority(uow, reference, *, required):
     task, _ = lock_task_access(uow, actor, run.task_id, "operation.query")
     if isinstance(run.request, FinalCheckRequest):
         _head_revisions(uow.connection, job.build.record, run.request.entry_id)
-    else:
+    elif run.report_id is not None:
         view = require_verified_report(uow.connection, task, run.report_id, build_operation_id=step.build_operation_id)
         require_merged_report(uow.connection, task, view)
+    elif task_acceptance_mode(uow.connection, task) == "none":
+        require_merged_build(uow.connection, task, step.build_operation_id)
+    else:
+        raise RunnerChannelError("runner_gate_closed")
 
 
 def record_report(connection, report):

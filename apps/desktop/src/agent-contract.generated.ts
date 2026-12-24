@@ -34,7 +34,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "task_id": string;
@@ -199,6 +199,11 @@ type ActionsTarget = {
   "repository": string;
   "workflow_id": number;
   "commit": string;
+  "api_base_url"?: string;
+  "ref"?: string | null;
+  "correlation_input"?: string | null;
+  "title_prefix"?: string | null;
+  "inputs"?: Record<string, string>;
 };
 
 type ActionsOperation = {
@@ -266,7 +271,7 @@ type InboxConfigNeeded = {
   "task_title": string;
   "missing_parameters"?: Array<MissingParameterSlot>;
   "missing_secret_slots"?: Array<MissingSecretSlot>;
-  "available_secret_refs"?: Array<string>;
+  "missing_config_files"?: Array<MissingConfigFileSlot>;
   "summary": string;
   "can_manage": boolean;
 };
@@ -281,6 +286,8 @@ type InboxIncidentAction = {
   "opened_at": string;
   "owner_id"?: string | null;
   "release_id"?: string | null;
+  "services"?: Array<string>;
+  "affected_services"?: Array<string>;
   "diagnosis_recommendation"?: "inspect_entry" | "request_restart" | "request_repair" | "inspect" | null;
   "diagnosis_summary": string;
   "investigation_state"?: "queued" | "running" | "succeeded" | "failed" | "interrupted" | null;
@@ -330,7 +337,7 @@ type TaskAgentPolicySummary = {
   "model_config_id": string;
   "model_config_revision": string;
   "model_name": string;
-  "api_protocol": "openai_responses" | "openai_chat_completions";
+  "api_protocol": "openai_responses" | "openai_chat_completions" | "anthropic_messages";
   "pricing_basis": "custom" | "official_snapshot" | "free" | "unpriced";
   "pricing_currency": "USD" | "CNY" | null;
   "reasoning_effort": "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
@@ -348,7 +355,7 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r4" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r1" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
 };
@@ -370,7 +377,7 @@ type TaskAgentHandoffFinding = {
 
 type ActionsResult = {
   "state": "matched" | "unverified" | "rejected" | "manual_review";
-  "reason": "matched" | "read_credential" | "dispatch_credential" | "tag_unavailable" | "tag_mismatch" | "dispatch_refused" | "lookup_failed" | "lookup_limit" | "multiple_runs" | "missing_run" | "run_unavailable" | "run_mismatch";
+  "reason": "matched" | "read_credential" | "dispatch_credential" | "tag_unavailable" | "tag_mismatch" | "ref_unavailable" | "ref_mismatch" | "dispatch_refused" | "lookup_failed" | "lookup_limit" | "multiple_runs" | "missing_run" | "run_unavailable" | "run_mismatch";
   "run_id"?: number | null;
   "status"?: "queued" | "in_progress" | "completed" | "waiting" | "requested" | "pending" | null;
   "conclusion"?: "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "startup_failure" | null;
@@ -386,7 +393,7 @@ type DeploymentReadiness = {
 
 type MissingParameterSlot = {
   "name": string;
-  "service": string;
+  "services": Array<string>;
   "kind": "enum" | "string" | "integer" | "boolean" | "url";
   "allowed_values"?: Array<string> | null;
   "pattern"?: string | null;
@@ -400,8 +407,19 @@ type MissingParameterSlot = {
 
 type MissingSecretSlot = {
   "name": string;
-  "service": string;
+  "services": Array<string>;
+  "kind": "env" | "file";
+  "target": string;
   "available_secret_refs"?: Array<string>;
+  "reason": string;
+};
+
+type MissingConfigFileSlot = {
+  "name": string;
+  "services": Array<string>;
+  "target": string;
+  "mode"?: "0400" | "0440" | "0444";
+  "available_file_version_ids"?: Array<string>;
   "reason": string;
 };
 
@@ -431,7 +449,7 @@ type DeveloperAssignment = {
   "key": string;
   "goal": string;
   "deliverable": string;
-  "writable_paths": Array<string>;
+  "writable_globs": Array<string>;
   "depends_on"?: Array<string>;
   "budget_limit"?: string | null;
 };

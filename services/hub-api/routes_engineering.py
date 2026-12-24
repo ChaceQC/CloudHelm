@@ -7,8 +7,7 @@ from starlette.responses import JSONResponse, Response
 
 from modules.agent_runtime.deployment import safe_deployment_text
 from modules.agent_runtime.task_files import read_returned_diff
-from modules.delivery.deployment_requirements import inspect_compose, site_compose
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.delivery.deployment_requirements import inspect_compose
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
@@ -25,10 +24,12 @@ from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.build_records import BuildView
 from packages.contracts.p1.build_requests import BuildCommandResult, RequestBuildRequest
 from packages.contracts.p1.deployment_requirements import DeploymentRequirements, DeploymentRequirementsRequest
-from packages.contracts.p1.reference_requests import CreateReferenceTaskRequest, ReferenceTaskResult
+from packages.contracts.p1.engineering_commands import ProjectTaskResult
 from packages.contracts.p1.source_requests import (
-    ImportGitSourceRequest, ImportReferenceSourceRequest, SourceImportCommandResult, SourceImportListView,
-    SourceImportView,
+    CreateGitCredentialRequest, FetchGitSourceRequest, GitCredentialListView, GitCredentialView,
+    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceImportCommandResult,
+    SourceImportListView, SourceImportView, SourcePushCommandResult, SourcePushListView,
+    UpdateGitPushConfigRequest,
 )
 from packages.contracts.p1.workspace_records import PhysicalCandidateRecord
 from packages.contracts.p1.workspace_uploads import WorkspaceMutationUpload
@@ -75,20 +76,60 @@ def list_source_imports(request: Request, project_id: Identifier, actor: Control
     return get_runtime(request).sources.list_imports(actor, project_id)
 
 
-@router.post("/projects/{project_id}/source-imports", response_model=SourceImportCommandResult, status_code=202,
-             responses=_command_errors(SourceImportCommandResult))
-def import_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                  body: ImportReferenceSourceRequest = Depends(strict_body(ImportReferenceSourceRequest))):
-    return _response(get_runtime(request).sources.import_reference(actor, project_id, body,
-                                                                  idempotency_key=idempotency_key))
-
-
 @router.post("/projects/{project_id}/git-source-imports", response_model=SourceImportCommandResult, status_code=202,
              responses=_command_errors(SourceImportCommandResult))
 def import_git_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                       body: ImportGitSourceRequest = Depends(strict_body(ImportGitSourceRequest))):
     return _response(get_runtime(request).sources.import_git_repository(actor, project_id, body,
                                                                        idempotency_key=idempotency_key))
+
+
+@router.post("/projects/{project_id}/git-source-fetches", response_model=SourceImportCommandResult, status_code=202,
+             responses=_command_errors(SourceImportCommandResult))
+def fetch_git_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                     body: FetchGitSourceRequest = Depends(strict_body(FetchGitSourceRequest))):
+    return _response(get_runtime(request).sources.fetch_git_repository(actor, project_id, body,
+                                                                      idempotency_key=idempotency_key))
+
+
+@router.get("/projects/{project_id}/git-source-pushes", response_model=SourcePushListView)
+def list_git_source_pushes(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).sources.list_pushes(actor, project_id)
+
+
+@router.post("/projects/{project_id}/git-source-pushes", response_model=SourcePushCommandResult, status_code=202,
+             responses=_command_errors(SourcePushCommandResult))
+def push_git_source(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                    body: PushGitSourceRequest = Depends(strict_body(PushGitSourceRequest))):
+    return _response(get_runtime(request).sources.push_git_repository(actor, project_id, body,
+                                                                     idempotency_key=idempotency_key))
+
+
+@router.get("/projects/{project_id}/git-push-config", response_model=GitPushConfigView)
+def get_git_push_config(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).sources.get_push_config(actor, project_id)
+
+
+@router.post("/projects/{project_id}/git-push-config", response_model=GitPushConfigView)
+def update_git_push_config(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+                           body: UpdateGitPushConfigRequest = Depends(strict_body(UpdateGitPushConfigRequest))):
+    return get_runtime(request).sources.update_push_config(actor, project_id, body, idempotency_key=idempotency_key)
+
+
+@router.post("/projects/{project_id}/git-credentials", response_model=GitCredentialView, status_code=201)
+def create_git_credential(request: Request, project_id: Identifier, actor: NormalActor,
+                          body: CreateGitCredentialRequest = Depends(strict_body(CreateGitCredentialRequest))):
+    return get_runtime(request).sources.create_git_credential(actor, project_id, body)
+
+
+@router.get("/projects/{project_id}/git-credentials", response_model=GitCredentialListView)
+def list_git_credentials(request: Request, project_id: Identifier, actor: ControlActor):
+    return get_runtime(request).sources.list_git_credentials(actor, project_id)
+
+
+@router.post("/projects/{project_id}/git-credentials/{credential_id}/revoke", response_model=GitCredentialView)
+def revoke_git_credential(request: Request, project_id: Identifier, credential_id: Identifier, actor: NormalActor):
+    return get_runtime(request).sources.revoke_git_credential(actor, project_id, credential_id)
 
 
 @router.get("/projects/{project_id}/source-imports/{operation_id}", response_model=SourceImportView)
@@ -131,7 +172,7 @@ def adopt_deployment(request: Request, project_id: Identifier, analysis_id: Iden
     return adopt_analysis(get_runtime(request).agents, actor, project_id, analysis_id, body, idempotency_key)
 
 
-@router.post("/projects/{project_id}/project-tasks", response_model=ReferenceTaskResult, status_code=201)
+@router.post("/projects/{project_id}/project-tasks", response_model=ProjectTaskResult, status_code=201)
 def project_task(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                  body: CreateProjectTask = Depends(strict_body(CreateProjectTask))):
     return create_project_task(get_runtime(request).agents, actor, project_id, body, idempotency_key)
@@ -148,24 +189,6 @@ def register_verification_environment(
     body: RegisterVerificationEnvironmentRequest = Depends(strict_body(RegisterVerificationEnvironmentRequest)),
 ):
     return get_runtime(request).candidates.register_environment(actor, project_id, body, idempotency_key=idempotency_key)
-
-
-@router.post("/projects/{project_id}/reference-tasks", response_model=ReferenceTaskResult, status_code=201)
-def reference_task(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                   body: CreateReferenceTaskRequest = Depends(strict_body(CreateReferenceTaskRequest))):
-    runtime = get_runtime(request)
-    registration = None
-    if body.source_operation_id is not None:
-        source = runtime.sources.query(actor, project_id, body.source_operation_id)
-        if source.registration is None:
-            raise ApiRequestError("source_import_not_registered", 409)
-        registration = source.registration
-    result = runtime.reference_tasks.create(
-        actor, project_id, registration, expected_project_revision=body.expected_project_revision,
-        idempotency_key=idempotency_key, title=body.title, goal=body.goal,
-        budget=body.budget, collaboration_mode=body.collaboration_mode,
-    )
-    return ReferenceTaskResult(task=result.task_result.body, input_set_ref=result.inputs.input_set_ref)
 
 
 @router.post("/tasks/{task_id}/workspaces", response_model=WorkspaceCommandResult, status_code=201,
@@ -253,22 +276,14 @@ def request_build(request: Request, task_id: Identifier, actor: NormalActor, ide
                   body: RequestBuildRequest = Depends(strict_body(RequestBuildRequest))):
     definition = body.definition
     source = definition.compose_source
-    if source is not None and definition.delivery:
-        # 与 Runner 一样，脱敏检查识别两种密码引用写法，Compose 解析仍使用原文。
-        public_source = source.replace("__CH_SECRET_REF:POSTGRES_PASSWORD__", "${POSTGRES_PASSWORD}")
-        if safe_deployment_text(public_source) != public_source:
+    if source is not None:
+        if safe_deployment_text(source) != source:
             raise ApiRequestError("build_candidate_compose_sensitive_value")
         _, issues = inspect_compose(
             definition.compose.path, source.encode("utf-8"), {item.path for item in definition.context_files},
-            delivery=definition.delivery,
         )
         if issues:
             raise ApiRequestError(issues[0].code)
-    elif source is not None:
-        try:
-            site_compose(source, definition.output_roles[0])
-        except WorkspaceFileError as error:
-            raise ApiRequestError(error.code, 422) from None
     return _response(get_runtime(request).builds.request(actor, task_id, body, idempotency_key=idempotency_key))
 
 

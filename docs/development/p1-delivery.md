@@ -6,13 +6,9 @@
 
 ## 1. 当前支持范围
 
-导入项目后先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。目前 Linux amd64 归档交付支持下列三类项目。单服务站点的[第三批实测记录](../acceptance/static-site-release.md)只覆盖隔离验收和创建 Release。目标机首装和升级的操作见[观星手册](../../examples/static-site/README.md#首装检查错误候选和升级)。
+导入项目后先[检查部署要求](p1-engineering.md#检查已登记提交的部署要求)。Linux amd64 归档交付统一使用单一变体 `compose-archive-linux-amd64-r1`、Compose 契约 `cloudhelm.p1.compose-r2` 和构建定义 `p1-build-definition-r5`，覆盖单服务静态站点、多服务无库项目（含 Node 双服务、纯 API）和带线性 Alembic 迁移的 PostgreSQL 项目。
 
-- `static-site-archive-linux-amd64-r1` 用于单服务静态站点。项目描述声明 `delivery.database.mode = none`。正式验收、发布前试跑和 Release 都按构建时的源 Compose 把唯一的 `build` 换成本次归档的镜像摘要。试跑持续检查首页至少 30 秒，结束后停止实例并确认资源回收。
-- `node-pair-archive-linux-amd64-r1` 用于[Node 双服务](../../examples/node-pair/README.md)。两份源码可以分别构建，也可以让两个服务引用同一目录。共享归档只计一次空间，仍需按服务核对镜像和检查结果。
-- `reference-notes-archive-linux-amd64-r1` 用于内置便签和[改名便签](../../examples/renamed-notes/README.md)。后者通过 `delivery` 指定入口、数据库和迁移服务。应用目录仍为 `frontend/`、`backend/`，数据库镜像来自已批准的 PostgreSQL 16.13。
-
-每个服务都记录归档 SHA-256、OCI manifest digest 和 config digest / image ID。部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁止现场 `build`。一台执行器同一时间只支持一个应用入口。认证通道、目标账本和逐步许可见 [Remote Agent 说明](p1-remote-agent.md)。
+每个服务记录归档 SHA-256、OCI manifest digest 和 config digest / image ID。部署使用由 `installation_id` 生成的命名空间和专属本地标签，强制 `pull: never` 且禁止现场 `build`。一台执行器同一时间只支持一个应用入口。认证通道、目标账本和逐步许可见 [Remote Agent 说明](p1-remote-agent.md)。
 
 远端交付按[独立 Runner 说明](p1-independent-runner.md)配置目标机构建。Release 带有 `node_runner_id` 时，审批前检查显示原构建节点和已登记的归档大小。Hub 不读取节点文件。获批后 Remote Agent 核对同机归档和实际加载的镜像。若原镜像丢失，先按[备份说明](p4-backup.md)找回同一摘要的副本。新构建需要重新验收并创建新的 Release。
 
@@ -43,6 +39,11 @@
 | `GET /environments/{binding_id}` | 查环境绑定、命名空间、期望与配置修订号、当前 active Operation、最近节点观测和起始状态摘要 |
 | `POST /environments/{binding_id}/configurations` | 建新配置版本，验 `expected_config_revision`，不覆写旧版本 |
 | `GET /environment-configurations/{config_id}` | 查单条配置版本 |
+| `POST /environments/{binding_id}/secrets` | 新增或轮换环境密钥版本（`kind: "env"` 传 `value`，`kind: "file"` 传 `content_base64`，≤ 256 KiB，不回显明文） |
+| `GET /environments/{binding_id}/secrets` | 列出该环境在 Hub 托管的密钥元数据与版本号 |
+| `POST /environments/{binding_id}/secrets/{secret_version_id}/revoke` | 撤销指定版本的环境密钥 |
+| `POST /environments/{binding_id}/config-files` | 上传或更新非机密环境配置文件版本（UTF-8 ≤ 64 KiB） |
+| `GET /environments/{binding_id}/config-files` | 列出该环境的配置文件版本及内容 |
 | `POST /environments/{binding_id}/prepare-deployment` | 根据 Release 和节点上报准备配置、生成或复用计划，返回审批前检查结果 |
 | `POST /environments/{binding_id}/deployment-plans` | 绑定 Release、配置与目标起始状态，建只读部署计划 |
 | `GET /deployment-plans/{plan_id}` | 查完整计划、批准记录、Operation 和等待状态 |
@@ -53,6 +54,8 @@
 | `POST /deployment-operations/{operation_id}/cancel` | 需要 `deployment.approve` 权限，提交原 `plan_digest` 和 `expected_control_revision`。收到 202 后按原操作 ID 查询停止进度 |
 | `POST /deployment-plans/{plan_id}/closeout` | 核对原计划和执行器清理记录，确认保留原状态并解除占用 |
 | `GET /releases/{release_id}` | 查完整的只读 Release Manifest |
+
+Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`cloudhelm.sh up` 自动在实例 `secrets/delivery_secret_key` 生成 `0600` 文件并传给 `hub-api`、`hub-worker` 和 `remote-http`）。部署期间，Remote Agent 凭有效步级许可调用 `POST /remote/v1/operations/{operation_id}/bundle-inputs` 拉取本次计划绑定的密钥和配置文件，核对 SHA-256 后以 `0400` 原子落盘并只读挂进容器。
 
 建 Release、环境、配置和计划需 `project.manage`，查看交付记录需 `resource.read`。批准部署必须由当前会话中有 `deployment.approve` 权限的用户提交（项目所有者可自批，也可单授 `deployment_approver` 角色，`developer`/`reviewer` 和 Agent 都没有此权限）。
 

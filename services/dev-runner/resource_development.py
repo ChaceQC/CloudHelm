@@ -1,7 +1,7 @@
 """A fixed engineering envelope including its private Docker daemon and content store."""
 
+import json
 import os
-import re
 import stat
 import time
 from pathlib import Path
@@ -33,51 +33,36 @@ def runtime_directory(binding):
     return Path("/run") / ("cloudhelm-engine-" + binding[9:41])
 
 
-def _requires_reconciliation(item):
-    mounts = item.get("Mounts") or []
-    if any(Path(m.get("Source") or "").is_relative_to(storage.ROOT) for m in mounts):
-        return True
-    labels = {k.removeprefix("cloudhelm."): v for k, v in (item.get("Labels") or {}).items()
-              if k.startswith("cloudhelm.")}
-    if not labels:
-        return False
+def _safe_registry_mirrors() -> list[str]:
+    """Read strictly validated HTTPS registry mirrors from env or host /etc/docker/daemon.json."""
+    raw_items: list[str] = []
+    env_mirrors = os.environ.get("CLOUDHELM_DOCKER_REGISTRY_MIRRORS", "").strip()
+    if env_mirrors:
+        raw_items.extend(part.strip() for part in env_mirrors.split(",") if part.strip())
+    else:
+        host_cfg = Path("/etc/docker/daemon.json")
+        if host_cfg.is_file():
+            try:
+                parsed = json.loads(host_cfg.read_text(encoding="utf-8"))
+                mirrors = parsed.get("registry-mirrors") if isinstance(parsed, dict) else None
+                if isinstance(mirrors, list):
+                    raw_items.extend(item.strip() for item in mirrors if isinstance(item, str) and item.strip())
+            except (OSError, ValueError):
+                pass
+    valid: list[str] = []
+    for url in raw_items:
+        if (url.startswith("https://") and len(url) <= 256 and "@" not in url
+                and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)):
+            if url not in valid:
+                valid.append(url)
+    return valid[:8]
 
-    site = labels.pop("site", None)
-    service = labels.pop("service", None)
-    database = labels.pop("database", None)
-    role = service or site
-    if ((service and site) or (database and database != service)
-            or (role is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", role))):
-        return True
-    # Remote Agent 升级时可能沿用原部署的数据库，逐个核对服务归属。
-    if (labels.keys() != {"namespace", "installation", "operation", "plan", "release", "configuration",
-                          "environment_revision"} or not all(labels.values())
-            or not re.fullmatch(r"ch-[0-9a-f]{32}", labels["namespace"])
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", labels["plan"])
-            or not re.fullmatch(r"[1-9][0-9]*", labels["environment_revision"])):
-        return True
-    namespace = labels["namespace"]
-    roles = (role,) if role else ("frontend", "backend", "postgres")
-    role = next((role for role in roles
-                 if item["Names"] == [f"/{namespace}-{role}"]), None)
-    if (not role or item["HostConfig"]["NetworkMode"] != namespace + "-application"
-            or not re.fullmatch(rf"cloudhelm/{namespace}/{role}:[0-9a-f]{{64}}", item["Image"])
-            and item["Image"] != item["ImageID"]):
-        return True
-    if database or (not site and not service and role == "postgres"):
-        if (len(mounts) != 1 or mounts[0].get("Type") != "volume"
-                or mounts[0].get("Name") != namespace + "-database"
-                or mounts[0].get("Destination") != "/var/lib/postgresql/data"):
-            return True
-    elif mounts:
-        return True
 
-    # 仅取父资源组，避免读取包含应用凭据的容器配置。
-    result = command([str(ENGINE_BIN / "docker"), "--config", "/var/empty", "--host", "unix:///var/run/docker.sock",
-                      "container", "inspect", "--format", "{{.HostConfig.CgroupParent}}", item["Id"]])
-    parent = result.stdout.decode("utf-8").strip()
-    return parent.startswith("cloudhelmresource") or not (
-        parent.endswith(labels["installation"] + ".slice") or re.fullmatch(r"cloudhelm-remote-[a-z0-9-]+\.slice", parent))
+def _daemon_config_bytes() -> bytes:
+    mirrors = _safe_registry_mirrors()
+    if not mirrors:
+        return b"{}"
+    return json.dumps({"registry-mirrors": mirrors}, separators=(",", ":")).encode("utf-8")
 
 
 class DevelopmentBoundary(DockerScratchBoundary):
@@ -151,12 +136,6 @@ class DevelopmentBoundary(DockerScratchBoundary):
                     or allocation.accounted_vector.disk_bytes != backing.backing_file_bytes
                     or receipt.state not in {"running", "stopped"}):
                 raise ValueError("resource_development_storage_owner_unsettled")
-        # Legacy daemon workloads are outside this envelope. Unknown old writers
-        # must be reconciled before any new managed daemon can be started.
-        with use_socket("/var/run/docker.sock"):
-            legacy = engine("GET", "/containers/json?all=1")
-        if any(_requires_reconciliation(item) for item in legacy):
-            raise ValueError("resource_legacy_execution_requires_reconciliation")
 
     def _runtime(self, request):
         path = runtime_directory(self.binding(request))
@@ -186,7 +165,7 @@ class DevelopmentBoundary(DockerScratchBoundary):
         config = runtime / "daemon.json"
         descriptor = os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
-            os.write(descriptor, b"{}")
+            os.write(descriptor, _daemon_config_bytes())
             os.fsync(descriptor)
         finally:
             os.close(descriptor)

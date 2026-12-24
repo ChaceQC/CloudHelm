@@ -1,216 +1,395 @@
-"""Fixed dependency inputs for the mutable P1.2 Workspace runtime."""
+"""从 cloudhelm.project.json、compose.yaml 和工作区文件解析通用开发环境计划。"""
 
 from __future__ import annotations
 
 import hashlib
-import json
-import tomllib
-from dataclasses import dataclass, field
-from typing import Mapping
+import os
+import re
+import shlex
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from pathlib import PurePosixPath
+from typing import Literal
 
 import rfc8785
+import yaml
 
-from modules.workspaces.safe_paths import PrivateRoot, read_regular
+from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
+from modules.workspaces.workspace_views import observe
+from packages.contracts.p1.project_descriptor import (
+    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, ProjectServiceSpec,
+    parse_project_descriptor_bytes,
+)
 from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
 
-from . import python_dependencies
-from .offline_images import SOURCE_DIGEST, SOURCE_REFERENCE
 from .toolchain import ProbeFailure
+from .workspace_development_recipe import (
+    DEFAULT_DEV_IMAGE, DEFAULT_ECOSYSTEM, GENERIC_DEV_SERVICE, LANGUAGE_DETECTION_RULES,
+    LOCKFILE_ECOSYSTEMS, PROFILE_COMPOSE, PROFILE_CONTAINER,
+)
 
-METHOD = "p1-workspace-python-dependencies-r1"
-PLATFORM = "linux/amd64"
-PYTHON_VERSION = "3.12.13"
-UV_VERSION = "0.11.29"
-INSTALL_RECIPE = "linux-amd64-wheelhouse-r3"
-MAX_CONTROL_FILE_BYTES = 128 * 1024
-BACKEND_ROOT = "backend"
-LOCK_COMMENT_VARIANT = b"# CloudHelm fixed dependency lock comment variant: p1-workspace-python-r1\n"
-WORKSPACE_INSTALL_ENVIRONMENT = tuple(sorted({
-    "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "LANG": "C.UTF-8",
-    "LC_ALL": "C.UTF-8",
-    "HOME": "/tmp",
-    "TMPDIR": "/tmp",
-    "UV_CACHE_DIR": "/private-cache/cache",
-    "UV_PROJECT_ENVIRONMENT": "/environment",
-    "UV_PYTHON_DOWNLOADS": "never",
-    "UV_KEYRING_PROVIDER": "disabled",
-    "PYTHONDONTWRITEBYTECODE": "1",
-}.items()))
-WORKSPACE_INSTALL_WORKDIR = "/snapshot"
+MAX_COMPOSE_BYTES = 128 * 1024
+MAX_LOCKFILE_BYTES = 8 * 1024 * 1024
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 
 
 @dataclass(frozen=True)
-class WorkspacePythonToolchain:
-    """The only Python toolchain this slice can prepare."""
-
-    platform: str = PLATFORM
-    python: str = PYTHON_VERSION
-    uv: str = UV_VERSION
-    python_image_reference: str = SOURCE_REFERENCE
-    python_image_digest: str = SOURCE_DIGEST
-    uv_wheel_digest: str = python_dependencies.UV_WHEEL["hash"]
-
-    @property
-    def digest(self) -> str:
-        payload = json.dumps(self.identity(), sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return "sha256:" + hashlib.sha256(payload).hexdigest()
-
-    def identity(self) -> dict[str, str]:
-        return {"platform": self.platform, "python": self.python, "uv": self.uv,
-                "python_image_reference": self.python_image_reference,
-                "python_image_digest": self.python_image_digest, "uv_wheel_digest": self.uv_wheel_digest}
-
-    def require_supported(self) -> None:
-        if self != WorkspacePythonToolchain():
-            raise ProbeFailure("workspace_python_toolchain_unsupported")
-
-
-WORKSPACE_PYTHON_TOOLCHAIN = WorkspacePythonToolchain()
+class ResolvedDevService:
+    name: str
+    image: str | None
+    dockerfile: str | None = None
+    build_context: str = "."
+    command: tuple[str, ...] = ()
+    working_dir: str = "/workspace"
+    environment: tuple[tuple[str, str], ...] = ()
+    ports: tuple[int, ...] = ()
+    mount_workspace: bool = True
+    depends_on: tuple[str, ...] = ()
+    healthcheck_kind: Literal["http", "tcp", "exec", "none"] = "none"
+    healthcheck_path: str | None = None
+    healthcheck_port: int | None = None
+    healthcheck_status_min: int = 200
+    healthcheck_status_max: int = 399
+    healthcheck_command: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
-class WorkspaceDependencyInputs:
-    """Byte-verified input snapshot; Workspace revisions do not poison lock reuse."""
-
-    project_id: str
-    workspace_id: str
-    workspace_key: str
-    project_name: str
-    project_version: str
-    pyproject_bytes: bytes = field(repr=False)
-    lock_bytes: bytes = field(repr=False)
-    python_pin_bytes: bytes = field(repr=False)
-    project_digest: str
-    lock_digest: str
-    python_pin_digest: str
-    dependency_cache_key: str
-    seed_manifest_digest: str
-    seed_path: str
-    toolchain: WorkspacePythonToolchain
-    distributions: tuple[tuple[str, str], ...]
-    install_arguments: tuple[str, ...]
-    install_environment: tuple[tuple[str, str], ...]
-    install_workdir: str
-    environment_key: str
-
-    def identity(self) -> dict:
-        return {"schema_revision": "p1-workspace-python-dependencies-r1", "installation_recipe": INSTALL_RECIPE,
-            "project_id": self.project_id, "workspace_id": self.workspace_id,
-            "workspace_key": self.workspace_key, "trust_domain": "p0-controlled-reference",
-            "dependency_project": "cloudhelm-reference-notes", "project_name": self.project_name,
-            "project_version": self.project_version, "project_digest": self.project_digest,
-            "lock_digest": self.lock_digest, "python_pin_digest": self.python_pin_digest,
-            "dependency_cache_key": self.dependency_cache_key,
-            "seed_manifest_digest": self.seed_manifest_digest,
-            "toolchain": self.toolchain.identity(), "toolchain_digest": self.toolchain.digest,
-            "platform": self.toolchain.platform, "install_arguments": list(self.install_arguments),
-            "install_environment": dict(self.install_environment), "install_workdir": self.install_workdir,
-            "distributions": dict(self.distributions)}
+class WorkspaceDevelopmentPlan:
+    profile_revision: Literal["compose-dev-r1", "container-dev-r1"]
+    services: tuple[ResolvedDevService, ...]
+    primary_service: str
+    dev_image: str | None
+    setup_commands: tuple[tuple[str, ...], ...]
+    original_lock_digest: str | None
+    dependency_cache_key: str | None
+    cache_ecosystems: tuple[str, ...]
+    data_revision: str | None = None
 
 
 def workspace_storage_id(binding: WorkspaceBinding) -> str:
-    """Match WorkfileStore's stable physical namespace for one project/workspace pair."""
+    """与 WorkfileStore 保持一致的物理工作区目录命名。"""
     if type(binding) is not WorkspaceBinding:
-        raise ProbeFailure("workspace_python_binding_invalid")
+        raise ProbeFailure("workspace_development_binding_invalid")
     canonical = rfc8785.dumps([binding.project_id, binding.workspace_id])
     return "workspace-" + hashlib.sha256(canonical).hexdigest()
 
 
-def read_workspace_backend_inputs(storage, binding: WorkspaceBinding) -> dict[str, bytes]:
-    """Capture only dependency control files under the common Workspace write lock."""
-    if type(binding) is not WorkspaceBinding:
-        raise ProbeFailure("workspace_python_binding_invalid")
+def _read_optional_descriptor(files_fd: int) -> ProjectDescriptor | None:
+    if not exists_at(files_fd, DESCRIPTOR_FILENAME):
+        return None
+    try:
+        raw = read_regular(files_fd, DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES)
+        return parse_project_descriptor_bytes(raw)
+    except (OSError, ValueError, WorkspaceFileError):
+        raise ProbeFailure("workspace_development_descriptor_invalid") from None
+
+
+def _file_exists(files_fd: int, rel_path: str) -> bool:
+    parts = PurePosixPath(rel_path).parts
+    if not parts:
+        return False
+    if len(parts) == 1:
+        return exists_at(files_fd, parts[0])
+    try:
+        with directory_at(files_fd, "/".join(parts[:-1])) as parent_fd:
+            return exists_at(parent_fd, parts[-1])
+    except WorkspaceFileError:
+        return False
+
+
+def _read_optional_compose(files_fd: int, compose_path: str) -> dict | None:
+    if not _file_exists(files_fd, compose_path):
+        return None
+    try:
+        raw = read_regular(files_fd, compose_path, MAX_COMPOSE_BYTES)
+        parsed = yaml.safe_load(raw.decode("utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError, WorkspaceFileError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def detect_language_image(file_paths: tuple[str, ...]) -> tuple[str, str]:
+    """按项目根目录或一级子目录的特征文件推断默认开发基础镜像。"""
+    by_depth: list[tuple[int, str, str]] = []
+    for rel in file_paths:
+        parts = PurePosixPath(rel).parts
+        if len(parts) <= 2:
+            by_depth.append((len(parts), parts[-1], rel))
+    by_depth.sort(key=lambda item: (item[0], item[2]))
+    names_by_depth = [name for _, name, _ in by_depth]
+    for markers, ecosystem, image in LANGUAGE_DETECTION_RULES:
+        if any(marker in names_by_depth for marker in markers):
+            return ecosystem, image
+    return DEFAULT_ECOSYSTEM, DEFAULT_DEV_IMAGE
+
+
+def _detect_lockfiles(
+    files_fd: int,
+    descriptor: ProjectDescriptor | None,
+    file_paths: tuple[str, ...],
+    fallback_ecosystem: str,
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    entries: list[tuple[str, str, str]] = []
+    ecosystems: list[str] = []
+
+    if descriptor is not None and descriptor.dependency_manifests:
+        for manifest in descriptor.dependency_manifests:
+            eco = manifest.ecosystem.lower()
+            if eco not in ecosystems:
+                ecosystems.append(eco)
+            target = manifest.lock_path or manifest.manifest_path
+            if _file_exists(files_fd, target):
+                raw = read_regular(files_fd, target, MAX_LOCKFILE_BYTES)
+                entries.append((eco, target, content_digest(raw)))
+    else:
+        for rel in sorted(file_paths):
+            parts = PurePosixPath(rel).parts
+            if len(parts) > 2:
+                continue
+            eco = LOCKFILE_ECOSYSTEMS.get(parts[-1])
+            if eco is None:
+                continue
+            if eco not in ecosystems:
+                ecosystems.append(eco)
+            raw = read_regular(files_fd, rel, MAX_LOCKFILE_BYTES)
+            entries.append((eco, rel, content_digest(raw)))
+
+    if not ecosystems:
+        ecosystems = [fallback_ecosystem]
+    if not entries:
+        return None, None, tuple(ecosystems)
+
+    entries.sort()
+    lock_digest = "sha256:" + hashlib.sha256(rfc8785.dumps(entries)).hexdigest()
+    cache_key = "sha256:" + hashlib.sha256(
+        rfc8785.dumps({"ecosystems": sorted(ecosystems), "locks": entries})
+    ).hexdigest()
+    return lock_digest, cache_key, tuple(ecosystems)
+
+
+def _parse_compose_command(raw_command) -> tuple[str, ...]:
+    if isinstance(raw_command, list) and all(isinstance(item, str) for item in raw_command):
+        return tuple(raw_command)
+    if isinstance(raw_command, str) and raw_command.strip():
+        return tuple(shlex.split(raw_command))
+    return ()
+
+
+def _parse_compose_env(raw_env) -> tuple[tuple[str, str], ...]:
+    items: list[tuple[str, str]] = []
+    if isinstance(raw_env, dict):
+        for key, value in sorted(raw_env.items()):
+            if isinstance(key, str) and value is not None:
+                items.append((key, str(value)))
+    elif isinstance(raw_env, list):
+        for entry in raw_env:
+            if isinstance(entry, str) and "=" in entry:
+                key, value = entry.split("=", 1)
+                items.append((key, value))
+    return tuple(items)
+
+
+def _parse_compose_ports(raw_ports) -> tuple[int, ...]:
+    result: list[int] = []
+    if not isinstance(raw_ports, list):
+        return ()
+    for item in raw_ports:
+        port_value = None
+        if isinstance(item, int):
+            port_value = item
+        elif isinstance(item, str):
+            target = item.split("/")[-2] if "/" in item else item
+            target = target.rsplit(":", 1)[-1]
+            if target.isdigit():
+                port_value = int(target)
+        elif isinstance(item, dict) and isinstance(item.get("target"), int):
+            port_value = item["target"]
+        if port_value is not None and 1 <= port_value <= 65535 and port_value not in result:
+            result.append(port_value)
+    return tuple(result)
+
+
+def _parse_compose_depends(raw_depends) -> tuple[str, ...]:
+    if isinstance(raw_depends, list):
+        return tuple(str(item) for item in raw_depends if isinstance(item, str) and _SERVICE_NAME_RE.fullmatch(item))
+    if isinstance(raw_depends, dict):
+        return tuple(str(key) for key in raw_depends if isinstance(key, str) and _SERVICE_NAME_RE.fullmatch(key))
+    return ()
+
+
+def _service_from_descriptor(name: str, spec: ProjectServiceSpec, fallback_image: str) -> ResolvedDevService:
+    is_build = spec.build is not None
+    image = spec.image or (None if is_build else fallback_image)
+    context = (spec.build.context.strip("/") or ".") if is_build else "."
+    raw_df = spec.build.dockerfile.lstrip("/") if is_build else None
+    dockerfile = (
+        None
+        if raw_df is None
+        else (raw_df if (context == "." or raw_df.startswith(context + "/")) else f"{context}/{raw_df}")
+    )
+    working_dir = "/workspace" if context == "." else "/workspace/" + context.strip("/")
+    hc = spec.healthcheck
+    # 构建型业务服务在开发容器中以待机命令行方式运行，供沙箱执行测试/检查，不运行生产监听进程；
+    # 仅对中间件/预构建镜像服务启用声明的健康探针。
+    use_healthcheck = not is_build
+    return ResolvedDevService(
+        name=name,
+        image=image,
+        dockerfile=dockerfile,
+        build_context=context,
+        working_dir=working_dir if is_build else "/",
+        environment=tuple(sorted(spec.environment.items())),
+        ports=spec.ports,
+        mount_workspace=is_build,
+        depends_on=spec.depends_on,
+        healthcheck_kind=hc.kind if use_healthcheck else "none",
+        healthcheck_path=hc.path if use_healthcheck else None,
+        healthcheck_port=(hc.port or (spec.ports[0] if spec.ports else None)) if use_healthcheck else None,
+        healthcheck_status_min=hc.status_min,
+        healthcheck_status_max=hc.status_max,
+        healthcheck_command=hc.command if use_healthcheck else (),
+    )
+
+
+def _service_from_compose(name: str, raw: dict, fallback_image: str) -> ResolvedDevService:
+    build = raw.get("build")
+    is_build = build is not None
+    dockerfile = None
+    context = "."
+    if isinstance(build, str):
+        context = build.strip("/") or "."
+        dockerfile = f"{context}/Dockerfile" if context != "." else "Dockerfile"
+    elif isinstance(build, dict):
+        raw_ctx = str(build.get("context", ".")).strip("/") or "."
+        raw_df = str(build.get("dockerfile", "Dockerfile")).lstrip("/")
+        context = raw_ctx
+        dockerfile = raw_df if (raw_ctx == "." or raw_df.startswith(raw_ctx + "/")) else f"{raw_ctx}/{raw_df}"
+    raw_image = raw.get("image")
+    image = raw_image if isinstance(raw_image, str) and _IMAGE_REF_RE.fullmatch(raw_image) else None
+    if image is None and not is_build:
+        image = fallback_image
+    working_dir = "/workspace" if context == "." else "/workspace/" + context.strip("/")
+    return ResolvedDevService(
+        name=name,
+        image=image,
+        dockerfile=dockerfile,
+        build_context=context,
+        command=_parse_compose_command(raw.get("command")),
+        working_dir=working_dir if is_build else "/",
+        environment=_parse_compose_env(raw.get("environment")),
+        ports=_parse_compose_ports(raw.get("ports")),
+        mount_workspace=is_build,
+        depends_on=_parse_compose_depends(raw.get("depends_on")),
+    )
+
+
+def _order_services(services: dict[str, ResolvedDevService]) -> tuple[ResolvedDevService, ...]:
+    graph = {name: tuple(dep for dep in svc.depends_on if dep in services) for name, svc in services.items()}
+    try:
+        ordered_names = tuple(TopologicalSorter(graph).static_order())
+    except CycleError:
+        raise ProbeFailure("workspace_development_service_dependency_cycle") from None
+    return tuple(services[name] for name in ordered_names)
+
+
+def resolve_workspace_development_plan(storage, binding: WorkspaceBinding) -> WorkspaceDevelopmentPlan:
+    """在工作区只读视图下解析开发容器计划，不执行任何安装或构建。"""
+    root = None
     try:
         storage.observe()
         root = PrivateRoot(storage.workspace_root)
-        try:
-            with root.exclusive() as directory:
-                workspace_id = workspace_storage_id(binding)
-                prefix = workspace_id + "/files/" + BACKEND_ROOT + "/"
-                return {name: read_regular(directory, prefix + name, MAX_CONTROL_FILE_BYTES)
-                    for name in ("pyproject.toml", "uv.lock", ".python-version")}
-        finally:
-            root.close()
+        workspace_id = workspace_storage_id(binding)
+        with root.exclusive() as root_fd, directory_at(root_fd, workspace_id) as ws_fd:
+            with directory_at(ws_fd, "files") as files_fd:
+                current = observe(files_fd)
+                file_paths = tuple(item.path for item in current.manifest.files)
+                descriptor = _read_optional_descriptor(files_fd)
+                compose_path = descriptor.compose_path if descriptor is not None else "compose.yaml"
+                compose = _read_optional_compose(files_fd, compose_path)
+                ecosystem, detected_image = detect_language_image(file_paths)
+                lock_digest, cache_key, cache_ecosystems = _detect_lockfiles(
+                    files_fd, descriptor, file_paths, ecosystem,
+                )
     except ProbeFailure:
         raise
-    except (OSError, ValueError, AttributeError):
-        raise ProbeFailure("workspace_python_source_snapshot_unavailable") from None
+    except (OSError, ValueError, WorkspaceFileError):
+        raise ProbeFailure("workspace_development_plan_resolution_failed") from None
+    finally:
+        if root is not None:
+            root.close()
 
+    dev_env = descriptor.dev_environment if descriptor is not None else None
+    setup_commands = dev_env.setup_commands if dev_env is not None else ()
+    dev_image = (dev_env.image if dev_env and dev_env.image else None) or detected_image
+    dev_dockerfile = dev_env.dockerfile if dev_env else None
+    declared_services: dict[str, ResolvedDevService] = {}
 
-def validate_workspace_dependency_inputs(binding: WorkspaceBinding, source_files: Mapping[str, bytes], *,
-        dependency_input: python_dependencies.PythonDependencyInput,
-        seed_receipt: Mapping[str, object], toolchain: WorkspacePythonToolchain = WORKSPACE_PYTHON_TOOLCHAIN
-        ) -> WorkspaceDependencyInputs:
-    """Reject every project/lock shape outside the original lock or one fixed comment variant."""
-    if type(binding) is not WorkspaceBinding or not isinstance(source_files, Mapping):
-        raise ProbeFailure("workspace_python_inputs_invalid")
-    dependency_input.require_supported()
-    toolchain.require_supported()
-    if set(source_files) != {"pyproject.toml", "uv.lock", ".python-version"} or any(
-            type(raw) is not bytes or len(raw) > MAX_CONTROL_FILE_BYTES for raw in source_files.values()):
-        raise ProbeFailure("workspace_python_source_members_or_bounds_mismatch")
+    if descriptor is not None and descriptor.services:
+        for name, svc in descriptor.services.items():
+            declared_services[name] = _service_from_descriptor(name, svc, dev_image)
+    elif compose is not None and isinstance(compose.get("services"), dict):
+        for name, raw in compose["services"].items():
+            if isinstance(name, str) and _SERVICE_NAME_RE.fullmatch(name) and isinstance(raw, dict):
+                declared_services[name] = _service_from_compose(name, raw, dev_image)
 
-    expected = python_dependencies.reference_inputs()
-    pyproject_bytes, lock_bytes, python_pin_bytes = (
-        source_files["pyproject.toml"], source_files["uv.lock"], source_files[".python-version"])
-    if pyproject_bytes != expected["pyproject.toml"] or python_pin_bytes != expected[".python-version"]:
-        raise ProbeFailure("workspace_python_project_or_pin_unsupported")
-    if lock_bytes not in (expected["uv.lock"], expected["uv.lock"] + LOCK_COMMENT_VARIANT):
-        raise ProbeFailure("workspace_python_lock_unsupported")
+    selected: dict[str, ResolvedDevService] = {}
+    if dev_env is not None and dev_env.start_services:
+        for svc_name in dev_env.start_services:
+            if svc_name in declared_services:
+                selected[svc_name] = declared_services[svc_name]
+        # 补齐被选服务的 depends_on 依赖
+        queue = list(selected.values())
+        while queue:
+            current_svc = queue.pop()
+            for dep in current_svc.depends_on:
+                if dep in declared_services and dep not in selected:
+                    selected[dep] = declared_services[dep]
+                    queue.append(declared_services[dep])
+    elif len(declared_services) > 1:
+        selected = dict(declared_services)
+    elif len(declared_services) == 1 and dev_env is None:
+        selected = dict(declared_services)
 
-    try:
-        project = tomllib.loads(pyproject_bytes.decode("utf-8"))
-        lock = tomllib.loads(lock_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise ProbeFailure("workspace_python_lock_parse_failed") from None
-    project_fields = project.get("project")
-    if (not isinstance(project_fields, dict) or project_fields.get("name") != "cloudhelm-reference-notes-backend"
-            or project_fields.get("version") != "0.0.0"):
-        raise ProbeFailure("workspace_python_project_identity_mismatch")
-    roots = [item for item in lock.get("package", []) if item.get("source") == {"virtual": "."}]
-    if (len(roots) != 1 or roots[0].get("name") != project_fields["name"]
-            or roots[0].get("version") != project_fields["version"]):
-        raise ProbeFailure("workspace_python_lock_project_identity_mismatch")
+    has_workspace_service = any(svc.mount_workspace for svc in selected.values())
+    if not selected or (dev_env is not None and (dev_env.image or dev_env.dockerfile) and not has_workspace_service):
+        primary_name = (
+            descriptor.effective_entry_service()
+            if descriptor is not None and descriptor.effective_entry_service()
+            and descriptor.effective_entry_service() not in selected
+            else GENERIC_DEV_SERVICE
+        )
+        if primary_name in selected:
+            primary_name = GENERIC_DEV_SERVICE
+        selected[primary_name] = ResolvedDevService(
+            name=primary_name,
+            image=None if dev_dockerfile else dev_image,
+            dockerfile=dev_dockerfile,
+            build_context=".",
+            working_dir="/workspace",
+            mount_workspace=True,
+            depends_on=tuple(sorted(selected)),
+        )
 
-    # Both accepted lock variants have the same dependencies; their bytes still
-    # produce distinct snapshot keys below. Only the fixed manifest selects wheels.
-    wheels = python_dependencies.wheel_plan()
-    distributions = tuple((item["name"], item["version"]) for item in wheels)
-    expected_distributions = seed_receipt.get("distributions")
-    if (not isinstance(expected_distributions, dict)
-            or dict(distributions) != expected_distributions
-            or seed_receipt.get("cache_key") != dependency_input.cache_key
-            or not isinstance(seed_receipt.get("manifest_digest"), str)
-            or not seed_receipt["manifest_digest"].startswith("sha256:")):
-        raise ProbeFailure("workspace_python_seed_lock_distribution_mismatch")
+    ordered = _order_services(selected)
+    profile_revision: Literal["compose-dev-r1", "container-dev-r1"] = (
+        PROFILE_COMPOSE if len(ordered) > 1 else PROFILE_CONTAINER
+    )
+    entry = descriptor.effective_entry_service() if descriptor is not None else None
+    if entry and any(svc.name == entry and svc.mount_workspace for svc in ordered):
+        primary_service = entry
+    else:
+        workspace_svcs = [svc.name for svc in ordered if svc.mount_workspace]
+        primary_service = workspace_svcs[0] if workspace_svcs else ordered[0].name
 
-    project_digest = content_digest(pyproject_bytes)
-    lock_digest = content_digest(lock_bytes)
-    python_pin_digest = content_digest(python_pin_bytes)
-    workspace_key = hashlib.sha256(rfc8785.dumps([binding.project_id, binding.workspace_id])).hexdigest()
-    install_arguments = tuple(dependency_input.install_arguments)
-    install_environment = WORKSPACE_INSTALL_ENVIRONMENT
-    install_workdir = WORKSPACE_INSTALL_WORKDIR
-    identity = {"schema_revision": "p1-workspace-python-dependencies-r1", "installation_recipe": INSTALL_RECIPE,
-        "project_id": binding.project_id, "workspace_id": binding.workspace_id,
-        "workspace_key": workspace_key, "trust_domain": dependency_input.trust_domain,
-        "dependency_project": dependency_input.project,
-        "project_name": project_fields["name"], "project_version": project_fields["version"],
-        "project_digest": project_digest, "lock_digest": lock_digest,
-        "python_pin_digest": python_pin_digest, "dependency_cache_key": dependency_input.cache_key,
-        "seed_manifest_digest": seed_receipt["manifest_digest"], "toolchain": toolchain.identity(),
-        "toolchain_digest": toolchain.digest, "platform": toolchain.platform,
-        "install_arguments": list(install_arguments), "install_environment": dict(install_environment),
-        "install_workdir": install_workdir, "distributions": dict(distributions)}
-    key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return WorkspaceDependencyInputs(
-        project_id=binding.project_id, workspace_id=binding.workspace_id, workspace_key=workspace_key,
-        project_name=project_fields["name"], project_version=project_fields["version"],
-        pyproject_bytes=pyproject_bytes, lock_bytes=lock_bytes, python_pin_bytes=python_pin_bytes,
-        project_digest=project_digest, lock_digest=lock_digest, python_pin_digest=python_pin_digest,
-        dependency_cache_key=dependency_input.cache_key,
-        seed_manifest_digest=seed_receipt["manifest_digest"], seed_path=str(seed_receipt["path"]),
-        toolchain=toolchain, distributions=distributions, install_arguments=install_arguments,
-        install_environment=install_environment, install_workdir=install_workdir,
-        environment_key=key)
+    return WorkspaceDevelopmentPlan(
+        profile_revision=profile_revision,
+        services=ordered,
+        primary_service=primary_service,
+        dev_image=dev_image,
+        setup_commands=setup_commands,
+        original_lock_digest=lock_digest,
+        dependency_cache_key=cache_key,
+        cache_ecosystems=cache_ecosystems,
+        data_revision=None,
+    )

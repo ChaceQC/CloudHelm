@@ -31,6 +31,27 @@ export const SERVICE_TIER_OPTIONS: ReadonlyArray<{
 
 export const KNOWN_SERVICE_TIER_VALUES = new Set(SERVICE_TIER_OPTIONS.map(item => item.value));
 
+export function apiProtocolLabel(protocol?: string | null): string {
+  if (protocol === "anthropic_messages") return "Anthropic Messages API";
+  if (protocol === "openai_responses") return "Responses API";
+  if (protocol === "openai_chat_completions") return "Chat Completions 兼容";
+  return protocol ?? "未知协议";
+}
+
+export function apiProtocolShortLabel(protocol?: string | null): string {
+  if (protocol === "anthropic_messages") return "Anthropic";
+  if (protocol === "openai_responses") return "Responses";
+  if (protocol === "openai_chat_completions") return "Chat";
+  return protocol ?? "未知";
+}
+
+export function apiProtocolStreamLabel(protocol?: string | null): string {
+  if (protocol === "anthropic_messages") return "Anthropic SSE";
+  if (protocol === "openai_responses") return "Responses SSE";
+  if (protocol === "openai_chat_completions") return "Chat SSE";
+  return protocol ? `${protocol} SSE` : "SSE";
+}
+
 export function reasoningEffortLabel(value?: string | null): string {
   if (!value) return "模型默认";
   return REASONING_EFFORT_OPTIONS.find(item => item.value === value)?.shortLabel ?? value;
@@ -77,7 +98,7 @@ export function describeEffectiveTierPricing(
     return {
       multiplier: null,
       isUnpricedTier: true,
-      note: "该模型启用了分档位倍率但未定义 standard 档位，未指定服务档位时计算费用会保持 unknown。",
+      note: "该模型启用了分档位倍率但未定义 standard 档位，未指定服务档位时费用将标记为待核对。",
     };
   }
   if (req === "auto") {
@@ -98,6 +119,6 @@ export function describeEffectiveTierPricing(
   return {
     multiplier: null,
     isUnpricedTier: true,
-    note: `所选服务档位「${requestedTier}」未在该模型定价倍率表中配置，计算费用会保持 unknown。`,
+    note: `所选服务档位「${requestedTier}」未在定价倍率表中配置，费用将标记为待核对。`,
   };
 }

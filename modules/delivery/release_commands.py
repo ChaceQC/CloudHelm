@@ -1,4 +1,4 @@
-"""Publish only successful, source-bound builds with current independent evidence."""
+"""仅允许已成功且具备有效独立验收或构建证据的集成构建发布 Release。"""
 
 from sqlalchemy import select
 
@@ -6,13 +6,17 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_fact_source, read_registered_reference
 from modules.collaboration.tables import task_inputs
+from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_store import write_object
 from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.compose import bind_environment_config
-from modules.delivery.release_recipe import build_runtime, build_variant, delivery_digest, runtime_verification_digest, variant_digest
+from modules.delivery.release_recipe import (
+    build_runtime, build_variant, delivery_digest, runtime_verification_digest, variant_digest,
+)
 from modules.delivery.runner_dispatch import node_executor
+from modules.integration.merge_validity import (
+    build_completion_projection, require_merged_build, require_merged_report, verified_final_build,
+)
 from modules.integration.validity import require_verification_evidence
-from modules.integration.merge_validity import require_merged_report
 from packages.contracts.p1.delivery_records import ReleaseManifest
 from packages.contracts.p1.task_facts import AcceptanceMetadata, EvidenceMetadata
 
@@ -32,10 +36,13 @@ def _verification(connection, row, record, references, runtime_digest):
     if (not isinstance(acceptance.metadata, AcceptanceMetadata)
             or read_fact_source(connection, record.project_id, acceptance.source_id).purpose != "product"):
         raise TaskBoundaryError("release_acceptance_assets_invalid")
-    verified, evidence = [], []
+    verified_basis = None
+    evidence = []
     expected, covered = set(acceptance.metadata.required_check_ids), set()
     if len({ref.model_dump_json() for ref in references}) != len(references):
         raise TaskBoundaryError("release_duplicate_evidence", status_code=422)
+    is_none_mode = acceptance.metadata.acceptance_mode == "none"
+    build_proj = None
     for ref in references:
         registered = read_registered_reference(connection, record.project_id, ref)
         if read_fact_source(connection, record.project_id, registered.source_id).purpose != "product":
@@ -46,13 +53,27 @@ def _verification(connection, row, record, references, runtime_digest):
             raise TaskBoundaryError("release_evidence_not_applicable")
         evidence.append(data)
         if expected.intersection(data.check_ids):
-            view = require_verification_evidence(connection, task, ref, data, build_operation_id=record.operation_id)
-            require_merged_report(connection, task, view)
-            verified.append(view.report)
-            covered.update(view.report.passed_check_ids)
-    if not verified or not expected <= covered:
+            try:
+                view = require_verification_evidence(connection, task, ref, data, build_operation_id=record.operation_id)
+                require_merged_report(connection, task, view)
+                if verified_basis is None:
+                    verified_basis = view.report.evidence
+                covered.update(view.report.passed_check_ids)
+            except TaskBoundaryError:
+                if not is_none_mode:
+                    raise
+                if build_proj is None:
+                    entry = require_merged_build(connection, task, record.operation_id)
+                    bview = verified_final_build(connection, task, entry, record.operation_id)
+                    build_proj = build_completion_projection(bview, entry, acceptance)
+                if ref != build_proj.evidence_ref or data != build_proj.evidence_metadata:
+                    raise TaskBoundaryError("release_evidence_not_applicable") from None
+                if verified_basis is None:
+                    verified_basis = data.evidence
+                covered.update(data.check_ids)
+    if verified_basis is None or not expected <= covered:
         raise TaskBoundaryError("release_verification_incomplete")
-    basis = verified[0].evidence
+    basis = verified_basis
     runtime_verified = False
     for data in evidence:
         environment = read_registered_reference(connection, record.project_id, data.evidence.environment_ref)
@@ -66,7 +87,7 @@ def _verification(connection, row, record, references, runtime_digest):
         runtime_verified |= data.fact_digest == runtime_digest and "artifact_runtime" in data.check_ids
     if not runtime_verified:
         raise TaskBoundaryError("release_verification_incomplete")
-    # Optional human testing remains owned by the Task policy and its registered facts.
+    # 可选人工测试仍由任务策略和其已登记的结论事实决定。
     from modules.collaboration.facts import read_declaration
     declaration = read_declaration(connection, task)
     from modules.delivery.release_human import check_release_human

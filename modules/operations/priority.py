@@ -13,7 +13,7 @@ from modules.delivery.deployment_application import delivery_context
 from modules.delivery.tables import build_runs
 from modules.execution.tables import resource_reservations
 from modules.identity.tables import project_policies, role_bindings
-from modules.integration.merge_options import eligible_report_ids
+from modules.integration.merge_options import eligible_build_operation_ids, eligible_report_ids
 from modules.integration.merge_records import queue_head, read_attempt
 from modules.operations.application import read_incident
 from modules.operations.priority_tables import priority_decisions, priority_grants
@@ -138,13 +138,25 @@ def priority_overview(engine, actor, project_id, incident_id):
         auth = delivery_context(uow, actor, project_id, "resource.read").authorization.envelope
         db = uow.connection
         read_incident(db, project_id, incident_id)
-        task_id = db.scalar(select(incident_repairs.c.task_id).where(incident_repairs.c.incident_id == incident_id))
+        repair = db.execute(select(
+            incident_repairs.c.task_id,
+            incident_repairs.c.repository_id,
+            incident_repairs.c.maintenance_branch,
+        ).where(incident_repairs.c.incident_id == incident_id)).one_or_none()
+        task_id = repair.task_id if repair is not None else None
         grant = _grant(db, task_id) if task_id else None
-        head = queue_head(db, project_id)
+        if repair is not None:
+            head = queue_head(db, project_id, repair.repository_id, repair.maintenance_branch)
+        else:
+            head = queue_head(db, project_id)
         waiting = False
         if head and head.state == "awaiting_evidence" and not head.review_id:
             task = db.execute(select(tasks).where(tasks.c.task_id == head.task_id)).mappings().one()
-            waiting = bool(eligible_report_ids(db, task, head, read_attempt(db, head.attempt_id)))
+            attempt = read_attempt(db, head.attempt_id)
+            waiting = bool(
+                eligible_report_ids(db, task, head, attempt)
+                or (head.acceptance_mode == "none" and eligible_build_operation_ids(db, task, head, attempt))
+            )
         decision = priority_decisions.c
         latest = db.scalar(select(decision.decision).where(decision.command_id == grant.command_id)
                            .order_by(decision.decided_at.desc()).limit(1)) if grant else None

@@ -283,6 +283,71 @@
         }
       }
     },
+    "/remote/v1/operations/{operation_id}/bundle-inputs": {
+      "post": {
+        "summary": "Bundle Inputs",
+        "operationId": "bundle_inputs_remote_v1_operations__operation_id__bundle_inputs_post",
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteBundleInputsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteBundleInputs"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/remote/v1/results": {
       "post": {
         "summary": "Result",
@@ -436,6 +501,126 @@
                     "type": "string"
                   },
                   "title": "Response Restart Result Remote V1 Restarts Results Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/backups/results": {
+      "post": {
+        "summary": "Backup Result",
+        "operationId": "backup_result_remote_v1_backups_results_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteBackupResult"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Backup Result Remote V1 Backups Results Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/restores/results": {
+      "post": {
+        "summary": "Restore Result",
+        "operationId": "restore_result_remote_v1_restores_results_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteRestoreResult"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Restore Result Remote V1 Restores Results Post"
                 }
               }
             }
@@ -886,6 +1071,43 @@
   },
   "components": {
     "schemas": {
+      "BackupArtifactEntry": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "database_dump",
+              "volume_archive"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "size_bytes",
+          "sha256"
+        ],
+        "title": "BackupArtifactEntry"
+      },
       "BuildArtifactRecord": {
         "properties": {
           "role": {
@@ -914,7 +1136,10 @@
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
           },
@@ -952,14 +1177,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "enum": [
-              "p1-build-definition-r1",
-              "p1-build-definition-r2",
-              "p1-build-definition-r3",
-              "p1-build-definition-r4"
-            ],
+            "const": "p1-build-definition-r6",
             "title": "Schema Revision",
-            "default": "p1-build-definition-r1"
+            "default": "p1-build-definition-r6"
           },
           "recipes": {
             "items": {
@@ -967,8 +1187,8 @@
             },
             "type": "array",
             "maxItems": 16,
-            "minItems": 1,
-            "title": "Recipes"
+            "title": "Recipes",
+            "default": []
           },
           "locks": {
             "items": {
@@ -976,8 +1196,8 @@
             },
             "type": "array",
             "maxItems": 32,
-            "minItems": 1,
-            "title": "Locks"
+            "title": "Locks",
+            "default": []
           },
           "toolchain_refs": {
             "items": {
@@ -985,8 +1205,8 @@
             },
             "type": "array",
             "maxItems": 8,
-            "minItems": 1,
-            "title": "Toolchain Refs"
+            "title": "Toolchain Refs",
+            "default": []
           },
           "base_image_refs": {
             "items": {
@@ -994,14 +1214,26 @@
             },
             "type": "array",
             "maxItems": 16,
-            "minItems": 1,
-            "title": "Base Image Refs"
+            "title": "Base Image Refs",
+            "default": []
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
+          },
+          "network_mode": {
+            "type": "string",
+            "enum": [
+              "online_cached",
+              "strict_offline"
+            ],
+            "title": "Network Mode",
+            "default": "online_cached"
           },
           "descriptor": {
             "$ref": "#/components/schemas/BuildFileInput"
@@ -1028,17 +1260,28 @@
             },
             "type": "array",
             "maxItems": 128,
-            "title": "Migrations"
+            "title": "Migrations",
+            "default": []
           },
-          "database_mode": {
-            "type": "string",
-            "enum": [
-              "none",
-              "postgres_no_change",
-              "postgres_alembic"
-            ],
-            "title": "Database Mode",
-            "default": "postgres_alembic"
+          "migration_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectMigrationConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectBackupConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context_files": {
             "items": {
@@ -1050,26 +1293,38 @@
             "default": []
           },
           "compose_source": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Compose Source"
+          },
+          "entry_service": {
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 32768
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Compose Source"
+            "title": "Entry Service"
           },
-          "delivery": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProjectDelivery"
-              },
-              {
-                "type": "null"
+          "services": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/ProjectServiceSpec"
               }
-            ]
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Services"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ProjectPreviewConfig"
+          },
+          "acceptance": {
+            "$ref": "#/components/schemas/ProjectAcceptanceConfig"
           },
           "migration_chain": {
             "anyOf": [
@@ -1108,27 +1363,18 @@
             "type": "array",
             "maxItems": 16,
             "minItems": 1,
-            "title": "Output Roles",
-            "default": [
-              "frontend",
-              "backend",
-              "postgres"
-            ]
+            "title": "Output Roles"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "recipes",
-          "locks",
-          "toolchain_refs",
-          "base_image_refs",
           "descriptor",
           "compose",
           "runtime_contract_ref",
-          "config_schema",
-          "migrations",
-          "acceptance_assets_ref"
+          "compose_source",
+          "acceptance_assets_ref",
+          "output_roles"
         ],
         "title": "BuildDefinition"
       },
@@ -1160,7 +1406,7 @@
           "digest"
         ],
         "title": "BuildFileInput",
-        "description": "A relative file in the candidate or the controlled recipe bundle."
+        "description": "候选提交或内置构建配方中的相对文件引用。"
       },
       "ComposeConfigMount": {
         "properties": {
@@ -1234,7 +1480,8 @@
             "type": "string",
             "enum": [
               "service_started",
-              "service_healthy"
+              "service_healthy",
+              "service_completed_successfully"
             ],
             "title": "Condition",
             "default": "service_started"
@@ -1254,21 +1501,15 @@
           },
           "contract": {
             "type": "string",
-            "enum": [
-              "cloudhelm.p1.compose-r1",
-              "cloudhelm.p1.compose-r2"
-            ],
+            "const": "cloudhelm.p1.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r1"
+            "default": "cloudhelm.p1.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "enum": [
-              "p1-compose-parser-r1",
-              "p1-compose-parser-r2"
-            ],
+            "const": "p1-compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r1"
+            "default": "p1-compose-parser-r3"
           },
           "plan_id": {
             "type": "string",
@@ -1342,6 +1583,28 @@
               }
             ],
             "title": "Configs"
+          },
+          "secret_file_mounts": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ComposeSecretFileMount"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Secret File Mounts"
+          },
+          "config_file_mounts": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ComposeEnvConfigFileMount"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Config File Mounts"
           }
         },
         "additionalProperties": false,
@@ -1358,6 +1621,95 @@
           "volumes"
         ],
         "title": "ComposeDeploymentPlan"
+      },
+      "ComposeEnvConfigFileMount": {
+        "properties": {
+          "slot": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Slot"
+          },
+          "file_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "File Version Id"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 2,
+            "title": "Target"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "0400",
+              "0440",
+              "0444"
+            ],
+            "title": "Mode",
+            "default": "0444"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot",
+          "file_version_id",
+          "content_sha256",
+          "target"
+        ],
+        "title": "ComposeEnvConfigFileMount"
+      },
+      "ComposeEnvConfigFileSlot": {
+        "properties": {
+          "services": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Services"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 2,
+            "title": "Target"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "0400",
+              "0440",
+              "0444"
+            ],
+            "title": "Mode",
+            "default": "0444"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "services",
+          "target"
+        ],
+        "title": "ComposeEnvConfigFileSlot"
       },
       "ComposeEnvironmentConfig": {
         "properties": {
@@ -1382,6 +1734,14 @@
             "type": "object",
             "maxProperties": 64,
             "title": "Secret Refs"
+          },
+          "config_files": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EnvironmentConfigFileRef"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Config Files"
           }
         },
         "additionalProperties": false,
@@ -1497,9 +1857,17 @@
             "title": "Driver",
             "default": "bridge"
           },
+          "egress": {
+            "type": "string",
+            "enum": [
+              "restricted",
+              "allowed"
+            ],
+            "title": "Egress",
+            "default": "restricted"
+          },
           "internal": {
             "type": "boolean",
-            "const": true,
             "title": "Internal",
             "default": true
           }
@@ -1510,11 +1878,16 @@
       },
       "ComposeParameterSlot": {
         "properties": {
-          "service": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Service"
+          "services": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Services"
           },
           "target": {
             "type": "string",
@@ -1646,7 +2019,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "service",
+          "services",
           "target"
         ],
         "title": "ComposeParameterSlot"
@@ -1696,21 +2069,15 @@
           },
           "contract": {
             "type": "string",
-            "enum": [
-              "cloudhelm.p1.compose-r1",
-              "cloudhelm.p1.compose-r2"
-            ],
+            "const": "cloudhelm.p1.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r1"
+            "default": "cloudhelm.p1.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "enum": [
-              "p1-compose-parser-r1",
-              "p1-compose-parser-r2"
-            ],
+            "const": "p1-compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r1"
+            "default": "p1-compose-parser-r3"
           },
           "release_id": {
             "type": "string",
@@ -1789,6 +2156,14 @@
             "type": "object",
             "maxProperties": 64,
             "title": "Secret Reference Contract"
+          },
+          "config_file_contract": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComposeEnvConfigFileSlot"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Config File Contract"
           }
         },
         "additionalProperties": false,
@@ -1806,24 +2181,86 @@
         ],
         "title": "ComposeReleaseSpec"
       },
-      "ComposeSecretSlot": {
+      "ComposeSecretFileMount": {
         "properties": {
-          "service": {
+          "slot": {
             "type": "string",
             "maxLength": 160,
             "minLength": 1,
-            "title": "Service"
+            "title": "Slot"
+          },
+          "secret_ref": {
+            "type": "string",
+            "pattern": "^secret://[A-Za-z0-9._/-]+@v[0-9]+$",
+            "title": "Secret Ref"
           },
           "target": {
             "type": "string",
-            "pattern": "^environment\\.[A-Z][A-Z0-9_]{0,63}$",
+            "maxLength": 256,
+            "minLength": 2,
             "title": "Target"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "0400",
+              "0440"
+            ],
+            "title": "Mode",
+            "default": "0400"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "service",
+          "slot",
+          "secret_ref",
+          "target"
+        ],
+        "title": "ComposeSecretFileMount"
+      },
+      "ComposeSecretSlot": {
+        "properties": {
+          "services": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Services"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "env",
+              "file"
+            ],
+            "title": "Kind"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 2,
+            "title": "Target"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "0400",
+              "0440"
+            ],
+            "title": "Mode",
+            "default": "0400"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "services",
+          "kind",
           "target"
         ],
         "title": "ComposeSecretSlot"
@@ -1865,6 +2302,22 @@
             "type": "array",
             "title": "Ports",
             "default": []
+          },
+          "expose": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose"
           },
           "command": {
             "anyOf": [
@@ -1979,11 +2432,24 @@
             ],
             "title": "Pids Limit"
           },
+          "shm_size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 17179869184.0,
+                "minimum": 65536.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shm Size Bytes"
+          },
           "user": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[1-9][0-9]{0,9}(?::[1-9][0-9]{0,9})?$"
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -2034,6 +2500,63 @@
               }
             ],
             "title": "Dns Opt"
+          },
+          "extra_hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Hosts"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object",
+                "maxProperties": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labels"
+          },
+          "init": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Init"
+          },
+          "ulimits": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ComposeUlimit"
+                },
+                "type": "object",
+                "maxProperties": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ulimits"
           },
           "stop_grace_period": {
             "anyOf": [
@@ -2109,6 +2632,18 @@
             "maximum": 1073741824.0,
             "minimum": 65536.0,
             "title": "Size Bytes"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^0?[0-7]{3,4}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
           }
         },
         "additionalProperties": false,
@@ -2118,6 +2653,27 @@
           "size_bytes"
         ],
         "title": "ComposeTmpfsMount"
+      },
+      "ComposeUlimit": {
+        "properties": {
+          "soft": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Soft"
+          },
+          "hard": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Hard"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "soft",
+          "hard"
+        ],
+        "title": "ComposeUlimit"
       },
       "ComposeVolume": {
         "properties": {
@@ -2164,71 +2720,6 @@
           "target"
         ],
         "title": "ComposeVolumeMount"
-      },
-      "DeliveryCheck": {
-        "properties": {
-          "service": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
-            "title": "Service"
-          },
-          "check_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Check Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "service",
-          "check_id"
-        ],
-        "title": "DeliveryCheck"
-      },
-      "DeliveryDatabase": {
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "none",
-              "postgres_no_change",
-              "postgres_alembic"
-            ],
-            "title": "Mode"
-          },
-          "service": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service"
-          },
-          "migration_service": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Migration Service"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "mode"
-        ],
-        "title": "DeliveryDatabase"
       },
       "DeploymentApproval": {
         "properties": {
@@ -2366,7 +2857,10 @@
           },
           "platform": {
             "type": "string",
-            "const": "linux/amd64",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
             "title": "Platform",
             "default": "linux/amd64"
           },
@@ -2411,15 +2905,19 @@
             "minProperties": 1,
             "title": "Step Inputs"
           },
-          "ghcr_approval": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/GhcrUploadApproval"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "registry_sources": {
+            "items": {
+              "$ref": "#/components/schemas/RegistryImageSource"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Registry Sources",
+            "default": []
+          },
+          "allow_database_restart": {
+            "type": "boolean",
+            "title": "Allow Database Restart",
+            "default": false
           },
           "start_before": {
             "type": "string",
@@ -2866,6 +3364,28 @@
         ],
         "title": "EnvironmentBinding"
       },
+      "EnvironmentConfigFileRef": {
+        "properties": {
+          "file_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "File Version Id"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_version_id",
+          "content_sha256"
+        ],
+        "title": "EnvironmentConfigFileRef"
+      },
       "EnvironmentConfigRevision": {
         "properties": {
           "schema_revision": {
@@ -2888,6 +3408,15 @@
           },
           "configuration": {
             "$ref": "#/components/schemas/ComposeEnvironmentConfig"
+          },
+          "secret_digests": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Secret Digests"
           },
           "parameter_contract_digest": {
             "type": "string",
@@ -2955,8 +3484,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 160,
-                "minLength": 1
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
               },
               {
                 "type": "null"
@@ -2994,13 +3522,27 @@
             "type": "string",
             "enum": [
               "stdout",
-              "stderr"
+              "stderr",
+              "tty"
             ],
             "title": "Stream"
           },
+          "level": {
+            "type": "string",
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARN",
+              "ERROR",
+              "FATAL",
+              "OTHER"
+            ],
+            "title": "Level",
+            "default": "INFO"
+          },
           "message": {
             "type": "string",
-            "pattern": "^(?:HTTP (?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) (?:/|/health|/ready|/api/notes|/api/notes/:id|other) [1-5][0-9]{2}|INFO|WARN|ERROR|FATAL|PANIC|STARTUP|SHUTDOWN|OTHER)$",
+            "maxLength": 2048,
             "title": "Message"
           }
         },
@@ -3012,77 +3554,6 @@
           "message"
         ],
         "title": "EvidenceLine"
-      },
-      "GhcrImage": {
-        "properties": {
-          "project_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Project Id"
-          },
-          "repository": {
-            "type": "string",
-            "maxLength": 240,
-            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$",
-            "title": "Repository"
-          },
-          "artifact": {
-            "$ref": "#/components/schemas/BuildArtifactRecord"
-          },
-          "pull_identity": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-            "title": "Pull Identity"
-          },
-          "max_bytes": {
-            "type": "integer",
-            "maximum": 1073741824.0,
-            "minimum": 1024.0,
-            "title": "Max Bytes"
-          },
-          "archive_layout": {
-            "type": "string",
-            "maxLength": 16384,
-            "minLength": 1,
-            "title": "Archive Layout"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "project_id",
-          "repository",
-          "artifact",
-          "pull_identity",
-          "max_bytes",
-          "archive_layout"
-        ],
-        "title": "GhcrImage"
-      },
-      "GhcrUploadApproval": {
-        "properties": {
-          "image": {
-            "$ref": "#/components/schemas/GhcrImage"
-          },
-          "push_identity": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-            "title": "Push Identity"
-          },
-          "approved_for_upload": {
-            "type": "boolean",
-            "title": "Approved For Upload"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "image",
-          "push_identity",
-          "approved_for_upload"
-        ],
-        "title": "GhcrUploadApproval"
       },
       "HTTPValidationError": {
         "properties": {
@@ -3310,14 +3781,14 @@
           },
           "revision": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_]{1,32}$",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
             "title": "Revision"
           },
           "down_revision": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_]{1,32}$"
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
               },
               {
                 "type": "null"
@@ -3379,7 +3850,8 @@
             "type": "string",
             "enum": [
               "running",
-              "stopped"
+              "stopped",
+              "completed"
             ],
             "title": "State"
           },
@@ -3657,6 +4129,13 @@
             "minLength": 1,
             "title": "Binding Id"
           },
+          "probe_key": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Probe Key",
+            "default": "default"
+          },
           "plan_id": {
             "anyOf": [
               {
@@ -3771,7 +4250,8 @@
               "timeout",
               "unreachable",
               "too_large",
-              "invalid_response"
+              "invalid_response",
+              "tcp_refused"
             ],
             "title": "Reason"
           }
@@ -3779,7 +4259,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "status_code",
           "duration_ms",
           "passed",
           "reason"
@@ -3788,130 +4267,938 @@
       },
       "ProbeSettings": {
         "properties": {
+          "probe_key": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Probe Key",
+            "default": "default"
+          },
           "source": {
             "type": "string",
             "enum": [
               "internal_http",
-              "external_http"
+              "external_http",
+              "internal_tcp",
+              "external_tcp"
             ],
             "title": "Source"
           },
-          "check": {
+          "kind": {
             "type": "string",
             "enum": [
-              "note_id",
-              "search_ids",
-              "health",
-              "ready",
-              "site"
+              "http",
+              "tcp"
             ],
-            "title": "Check"
+            "title": "Kind",
+            "default": "http"
           },
-          "note_id": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "port": {
+            "type": "integer",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Port"
+          },
+          "path": {
             "anyOf": [
               {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "exclusiveMinimum": 0.0
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Note Id"
+            "title": "Path",
+            "default": "/"
           },
-          "expected_ids": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "HEAD"
+            ],
+            "title": "Method",
+            "default": "GET"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Headers"
+          },
+          "expected_statuses": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Expected Statuses",
+            "default": [
+              200
+            ]
+          },
+          "body_contains": {
             "anyOf": [
               {
-                "prefixItems": [
-                  {
-                    "type": "integer",
-                    "maximum": 9007199254740991.0,
-                    "exclusiveMinimum": 0.0
-                  },
-                  {
-                    "type": "integer",
-                    "maximum": 9007199254740991.0,
-                    "exclusiveMinimum": 0.0
-                  }
-                ],
-                "type": "array",
-                "maxItems": 2,
-                "minItems": 2
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Expected Ids"
+            "title": "Body Contains"
+          },
+          "json_assertions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Assertions"
+          },
+          "external_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Url"
           },
           "interval_seconds": {
             "type": "integer",
-            "multipleOf": 60.0,
             "maximum": 3600.0,
-            "minimum": 60.0,
-            "title": "Interval Seconds"
+            "minimum": 15.0,
+            "title": "Interval Seconds",
+            "default": 60
           },
           "timeout_seconds": {
             "type": "integer",
-            "maximum": 5.0,
+            "maximum": 30.0,
             "minimum": 1.0,
-            "title": "Timeout Seconds"
+            "title": "Timeout Seconds",
+            "default": 5
           },
           "failure_threshold": {
             "type": "integer",
             "maximum": 10.0,
             "minimum": 1.0,
-            "title": "Failure Threshold"
+            "title": "Failure Threshold",
+            "default": 3
           },
           "recovery_seconds": {
             "type": "integer",
-            "multipleOf": 60.0,
             "maximum": 3600.0,
-            "minimum": 60.0,
-            "title": "Recovery Seconds"
+            "minimum": 15.0,
+            "title": "Recovery Seconds",
+            "default": 60
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "source",
-          "check",
-          "interval_seconds",
-          "timeout_seconds",
-          "failure_threshold",
-          "recovery_seconds"
+          "service",
+          "port"
         ],
         "title": "ProbeSettings"
       },
-      "ProjectDelivery": {
+      "ProjectAcceptanceConfig": {
         "properties": {
-          "entry_service": {
+          "mode": {
             "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
-            "title": "Entry Service"
+            "enum": [
+              "none",
+              "commands",
+              "http_checks"
+            ],
+            "title": "Mode",
+            "default": "none"
           },
-          "database": {
-            "$ref": "#/components/schemas/DeliveryDatabase"
-          },
-          "checks": {
+          "commands": {
             "items": {
-              "$ref": "#/components/schemas/DeliveryCheck"
+              "$ref": "#/components/schemas/ProjectCommandSpec"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Commands",
+            "default": []
+          },
+          "http_checks": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectHttpCheck"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Http Checks",
+            "default": []
+          },
+          "protected_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Protected Paths",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectAcceptanceConfig"
+      },
+      "ProjectBackupConfig": {
+        "properties": {
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "dump_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Dump Command",
+            "default": []
+          },
+          "restore_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Restore Command",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "retention_count": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Retention Count",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectBackupConfig"
+      },
+      "ProjectCommandSpec": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "command": {
+            "items": {
+              "type": "string"
             },
             "type": "array",
             "maxItems": 64,
             "minItems": 1,
-            "title": "Checks"
+            "title": "Command"
+          },
+          "working_dir": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Working Dir",
+            "default": "."
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Paths",
+            "default": []
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 60
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "entry_service",
-          "database",
-          "checks"
+          "id",
+          "command"
         ],
-        "title": "ProjectDelivery"
+        "title": "ProjectCommandSpec"
+      },
+      "ProjectHttpCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Path",
+            "default": "/"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "HEAD"
+            ],
+            "title": "Method",
+            "default": "GET"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Headers"
+          },
+          "expected_statuses": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Expected Statuses",
+            "default": [
+              200
+            ]
+          },
+          "body_contains": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Contains"
+          },
+          "json_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Path"
+          },
+          "json_equals": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Equals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "ProjectHttpCheck"
+      },
+      "ProjectMigrationConfig": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Command"
+          },
+          "version_command": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 64,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Command"
+          },
+          "database_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Service"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "command"
+        ],
+        "title": "ProjectMigrationConfig"
+      },
+      "ProjectPreviewConfig": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "web_http",
+              "api_http",
+              "none"
+            ],
+            "title": "Mode"
+          },
+          "entry_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Service"
+          },
+          "container_port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Port"
+          },
+          "health_path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Health Path",
+            "default": "/"
+          },
+          "docs_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docs Path"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectPreviewEntry"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Entries",
+            "default": []
+          },
+          "resources": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/ProjectPreviewResourceLimit"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Resources"
+          },
+          "default_resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectPreviewResourceLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "env_binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env Binding Id"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Parameters"
+          },
+          "seed_command": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectCommandSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "ProjectPreviewConfig"
+      },
+      "ProjectPreviewEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Name"
+          },
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "container_port": {
+            "type": "integer",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Container Port"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "web_http",
+              "api_http"
+            ],
+            "title": "Mode",
+            "default": "web_http"
+          },
+          "health_path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Health Path",
+            "default": "/"
+          },
+          "docs_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docs Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "service",
+          "container_port"
+        ],
+        "title": "ProjectPreviewEntry"
+      },
+      "ProjectPreviewResourceLimit": {
+        "properties": {
+          "memory_mib": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 64.0,
+            "title": "Memory Mib",
+            "default": 1024
+          },
+          "cpu_millicores": {
+            "type": "integer",
+            "maximum": 8000.0,
+            "minimum": 100.0,
+            "title": "Cpu Millicores",
+            "default": 1000
+          },
+          "pids_limit": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 32.0,
+            "title": "Pids Limit",
+            "default": 256
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectPreviewResourceLimit"
+      },
+      "ProjectServiceBuild": {
+        "properties": {
+          "context": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Context",
+            "default": "."
+          },
+          "dockerfile": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Dockerfile",
+            "default": "Dockerfile"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Args"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceBuild"
+      },
+      "ProjectServiceHealthcheck": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "tcp",
+              "exec",
+              "none"
+            ],
+            "title": "Kind",
+            "default": "none"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "status_min": {
+            "type": "integer",
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status Min",
+            "default": 200
+          },
+          "status_max": {
+            "type": "integer",
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status Max",
+            "default": 399
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Command",
+            "default": []
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Interval Seconds",
+            "default": 10
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceHealthcheck"
+      },
+      "ProjectServiceSpec": {
+        "properties": {
+          "build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectServiceBuild"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          },
+          "ports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Ports",
+            "default": []
+          },
+          "healthcheck": {
+            "$ref": "#/components/schemas/ProjectServiceHealthcheck"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Depends On",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 128,
+            "title": "Environment"
+          },
+          "secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Secrets",
+            "default": []
+          },
+          "config_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Config Files",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectServiceSpec"
       },
       "RecoveryPlan": {
         "properties": {
@@ -3925,10 +5212,7 @@
           },
           "service": {
             "type": "string",
-            "enum": [
-              "backend",
-              "frontend"
-            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Service"
           },
           "source_operation_id": {
@@ -4009,6 +5293,92 @@
         ],
         "title": "RecoveryPlan"
       },
+      "RegistryImageSource": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Role"
+          },
+          "registry_host": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?$",
+            "title": "Registry Host"
+          },
+          "repository": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "pattern": "^[a-z0-9]+(?:[._/-][a-z0-9]+)*$",
+            "title": "Repository"
+          },
+          "manifest_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Digest"
+          },
+          "config_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Config Digest"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "title": "Platform",
+            "default": "linux/amd64"
+          },
+          "credential_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Id"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "maximum": 1073741824.0,
+            "minimum": 1024.0,
+            "title": "Max Bytes"
+          },
+          "archive_layout": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Layout"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "registry_host",
+          "repository",
+          "manifest_digest",
+          "config_digest"
+        ],
+        "title": "RegistryImageSource",
+        "description": "单个服务通过容器 Registry 拉取的不可变镜像来源声明。"
+      },
       "ReleaseManifest": {
         "properties": {
           "schema_revision": {
@@ -4066,12 +5436,11 @@
           "variant": {
             "type": "string",
             "enum": [
-              "reference-notes-archive-linux-amd64-r1",
-              "static-site-archive-linux-amd64-r1",
-              "node-pair-archive-linux-amd64-r1"
+              "compose-archive-linux-amd64-r1",
+              "compose-archive-linux-arm64-r1"
             ],
             "title": "Variant",
-            "default": "reference-notes-archive-linux-amd64-r1"
+            "default": "compose-archive-linux-amd64-r1"
           },
           "variant_digest": {
             "type": "string",
@@ -4147,6 +5516,221 @@
         ],
         "title": "ReleaseManifest"
       },
+      "RemoteBackupJob": {
+        "properties": {
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "pattern": "^backup-[0-9a-f]{32}$",
+            "title": "Operation Id"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/EnvironmentBinding"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "database_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Revision"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "dump_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Dump Command",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "include_database": {
+            "type": "boolean",
+            "title": "Include Database",
+            "default": true
+          },
+          "include_volumes": {
+            "type": "boolean",
+            "title": "Include Volumes",
+            "default": true
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backup_id",
+          "operation_id",
+          "binding",
+          "executor_instance",
+          "generation",
+          "expires_at"
+        ],
+        "title": "RemoteBackupJob"
+      },
+      "RemoteBackupResult": {
+        "properties": {
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "sha256_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256 Digest"
+          },
+          "encrypted": {
+            "type": "boolean",
+            "title": "Encrypted",
+            "default": true
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/BackupArtifactEntry"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Entries",
+            "default": []
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backup_id",
+          "operation_id",
+          "executor_instance",
+          "generation",
+          "status",
+          "observed_at"
+        ],
+        "title": "RemoteBackupResult"
+      },
       "RemoteBindings": {
         "properties": {
           "hub_time": {
@@ -4168,7 +5752,7 @@
               "$ref": "#/components/schemas/ProbeJob"
             },
             "type": "array",
-            "maxItems": 16,
+            "maxItems": 64,
             "title": "Probes",
             "default": []
           }
@@ -4179,6 +5763,85 @@
           "hub_time"
         ],
         "title": "RemoteBindings"
+      },
+      "RemoteBundleInputs": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteSecretBundleItem"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Secrets",
+            "default": []
+          },
+          "config_files": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteConfigFileBundleItem"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Config Files",
+            "default": []
+          },
+          "registry_credentials": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteRegistryCredentialItem"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Registry Credentials",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "plan_digest"
+        ],
+        "title": "RemoteBundleInputs"
+      },
+      "RemoteBundleInputsRequest": {
+        "properties": {
+          "permit_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Permit Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "permit_id",
+          "executor_instance",
+          "generation"
+        ],
+        "title": "RemoteBundleInputsRequest"
       },
       "RemoteCloseoutReceipt": {
         "properties": {
@@ -4343,6 +6006,41 @@
         ],
         "title": "RemoteCloseoutReceipt"
       },
+      "RemoteConfigFileBundleItem": {
+        "properties": {
+          "slot": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Slot"
+          },
+          "file_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "File Version Id"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256"
+          },
+          "content_utf8": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Content Utf8"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot",
+          "file_version_id",
+          "content_sha256",
+          "content_utf8"
+        ],
+        "title": "RemoteConfigFileBundleItem"
+      },
       "RemoteHello": {
         "properties": {
           "executor_instance": {
@@ -4391,22 +6089,21 @@
           "observation": {
             "$ref": "#/components/schemas/TargetObservation"
           },
-          "probe": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProbeReport"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/ProbeReport"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Probes",
+            "default": []
           },
           "evidence": {
             "items": {
               "$ref": "#/components/schemas/ServiceSample"
             },
             "type": "array",
-            "maxItems": 3,
+            "maxItems": 16,
             "title": "Evidence",
             "default": []
           }
@@ -4573,6 +6270,26 @@
               }
             ]
           },
+          "backup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteBackupJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteRestoreJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -4620,6 +6337,287 @@
           "code"
         ],
         "title": "RemotePollResult"
+      },
+      "RemoteRegistryCredentialItem": {
+        "properties": {
+          "credential_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Credential Id"
+          },
+          "registry_host": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Registry Host"
+          },
+          "auth_kind": {
+            "type": "string",
+            "enum": [
+              "basic",
+              "bearer"
+            ],
+            "title": "Auth Kind"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          },
+          "secret_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Secret Sha256"
+          },
+          "secret_base64": {
+            "type": "string",
+            "maxLength": 32768,
+            "minLength": 1,
+            "title": "Secret Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "credential_id",
+          "registry_host",
+          "auth_kind",
+          "secret_sha256",
+          "secret_base64"
+        ],
+        "title": "RemoteRegistryCredentialItem"
+      },
+      "RemoteRestoreJob": {
+        "properties": {
+          "restore_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Restore Id"
+          },
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "pattern": "^restore-[0-9a-f]{32}$",
+            "title": "Operation Id"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/EnvironmentBinding"
+          },
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Expected Sha256"
+          },
+          "expected_environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Environment Revision"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "restore_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Restore Command",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "restore_id",
+          "backup_id",
+          "operation_id",
+          "binding",
+          "expected_sha256",
+          "expected_environment_revision",
+          "executor_instance",
+          "generation",
+          "expires_at"
+        ],
+        "title": "RemoteRestoreJob"
+      },
+      "RemoteRestoreResult": {
+        "properties": {
+          "restore_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Restore Id"
+          },
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "verified_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified Sha256"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "restore_id",
+          "backup_id",
+          "operation_id",
+          "executor_instance",
+          "generation",
+          "status",
+          "observed_at"
+        ],
+        "title": "RemoteRestoreResult"
+      },
+      "RemoteSecretBundleItem": {
+        "properties": {
+          "slot": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Slot"
+          },
+          "secret_ref": {
+            "type": "string",
+            "pattern": "^secret://[A-Za-z0-9._/-]+@v[0-9]+$",
+            "title": "Secret Ref"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "env",
+              "file"
+            ],
+            "title": "Kind"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256"
+          },
+          "content_base64": {
+            "type": "string",
+            "maxLength": 360000,
+            "minLength": 1,
+            "title": "Content Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot",
+          "secret_ref",
+          "kind",
+          "content_sha256",
+          "content_base64"
+        ],
+        "title": "RemoteSecretBundleItem"
       },
       "RemoteStepResult": {
         "properties": {
@@ -4690,9 +6688,11 @@
                   "remote_archive_bound_exceeded",
                   "remote_archive_space_insufficient",
                   "remote_loaded_image_identity_mismatch",
-                  "remote_ghcr_access_denied",
+                  "remote_registry_access_denied",
                   "remote_database_secret_scope_invalid",
                   "remote_database_secret_rotation_requires_plan",
+                  "remote_database_secret_rotation_failed",
+                  "remote_migration_command_failed",
                   "remote_database_readiness_unresolved",
                   "remote_network_ownership_conflict",
                   "remote_volume_ownership_conflict",
@@ -4756,14 +6756,10 @@
           },
           "database_postchecks": {
             "items": {
-              "type": "string",
-              "enum": [
-                "schema_integrity",
-                "data_integrity",
-                "application_probe"
-              ]
+              "type": "string"
             },
             "type": "array",
+            "maxItems": 16,
             "title": "Database Postchecks",
             "default": []
           },
@@ -5155,29 +7151,54 @@
             "title": "Config Revision Id"
           },
           "database_revision": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Database Revision"
           },
-          "service": {
-            "type": "string",
-            "const": "backend",
-            "title": "Service",
-            "default": "backend"
+          "services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Services"
           },
-          "loaded_image_id": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Loaded Image Id"
+          "loaded_image_ids": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "title": "Loaded Image Ids"
           },
-          "backend_state": {
-            "type": "string",
-            "enum": [
-              "running",
-              "stopped"
-            ],
-            "title": "Backend State"
+          "service_states": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "stopped",
+                  "completed"
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "title": "Service States"
           },
           "observation_id": {
             "type": "string",
@@ -5221,8 +7242,7 @@
           },
           "impact": {
             "type": "string",
-            "title": "Impact",
-            "default": "重启期间便签读写会短暂中断。沿用原容器和镜像，前端和数据库保持运行。"
+            "title": "Impact"
           }
         },
         "additionalProperties": false,
@@ -5235,16 +7255,17 @@
           "environment_revision",
           "release_id",
           "config_revision_id",
-          "database_revision",
-          "loaded_image_id",
-          "backend_state",
+          "services",
+          "loaded_image_ids",
+          "service_states",
           "observation_id",
           "state_digest",
           "executor_instance",
           "generation",
           "policy_revision",
           "authorization_revision",
-          "expires_at"
+          "expires_at",
+          "impact"
         ],
         "title": "RestartPlan"
       },
@@ -5336,17 +7357,16 @@
             ],
             "title": "After Digest"
           },
-          "loaded_image_id": {
-            "anyOf": [
-              {
+          "loaded_image_ids": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
                 "type": "string",
                 "pattern": "^sha256:[0-9a-f]{64}$"
-              },
-              {
-                "type": "null"
               }
-            ],
-            "title": "Loaded Image Id"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Loaded Image Ids"
           }
         },
         "additionalProperties": false,
@@ -5400,7 +7420,7 @@
               "$ref": "#/components/schemas/EvidenceLine"
             },
             "type": "array",
-            "maxItems": 128,
+            "maxItems": 256,
             "title": "Logs"
           },
           "truncated": {
@@ -5543,16 +7563,6 @@
           "state": {
             "$ref": "#/components/schemas/EnvironmentState"
           },
-          "available_secret_refs": {
-            "items": {
-              "type": "string",
-              "pattern": "^secret://[A-Za-z0-9._/-]+@v[0-9]+$"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Available Secret Refs",
-            "default": []
-          },
           "conflicting_loopback_ports": {
             "items": {
               "type": "integer",
@@ -5561,6 +7571,16 @@
             },
             "type": "array",
             "title": "Conflicting Loopback Ports",
+            "default": []
+          },
+          "active_loopback_ports": {
+            "items": {
+              "type": "integer",
+              "maximum": 65535.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "title": "Active Loopback Ports",
             "default": []
           },
           "observed_at": {

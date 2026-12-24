@@ -25,7 +25,7 @@ def _projection(name):
         Column("step_id", String(160)),
         Column("digest", String(71), nullable=False),
         Column("value_json", JSONB, nullable=False),
-        CheckConstraint("octet_length(value_json::text) <= 65536", name="bounded_payload"),
+        CheckConstraint("octet_length(value_json::text) <= 262144", name="bounded_payload"),
     )
 
 

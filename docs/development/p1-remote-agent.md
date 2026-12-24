@@ -23,6 +23,7 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 | `POST /remote/v1/stop-requests` | 维护进程用原操作 ID 和计划摘要查询已有停止请求。只能查原安装的操作，不能申请取消、领取新任务或获取新许可 |
 | `POST /remote/v1/stops` | 按原操作上报已执行步骤、关闭的许可和实际停止状态。停止后仍需按现场决定清理或恢复 |
 | `POST /remote/v1/closeouts` | 首装或升级在归档阶段中断，或已确认停止且只执行到参数检查时，上报清理结果和保留的磁盘额度。审批人确认前仍占用环境 |
+| `POST /remote/v1/operations/{operation_id}/bundle-inputs` | 凭 `artifact_prepare` 或 `runtime_input_check` 的有效步级许可，拉取本次计划绑定的 Hub 托管密钥和环境配置文件（响应上限 512 KiB） |
 | `GET /remote/v1/artifacts/{operation}/{storage_id}` | 流式下载计划内已验归档，支持 HTTP `Range` 续传（`206`，越界 `416`），不接宿主路径参数 |
 
 执行器用独立 `chra1_` 不透明 token，不与用户 `DeviceSession` 混用。维护角色通过 `enroll_remote` 存 token 哈希和范围，明文只留在目标机私有文件。通道强制 HTTPS 和证书校验（仅 loopback 允许 HTTP 调试），禁重定向、URL 带凭据和跳证书，错误响应不回显输入或内部栈。
@@ -54,15 +55,11 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 有 `project.manage` 权限的用户可以在 Windows Desktop「远端节点」页或调 `POST /api/projects/{id}/targets/ssh-probe`、`/bootstrap-ssh` 引导新节点。Hub 会打包 `remote-agent`、核对主机 SHA-256 指纹，通过 `ssh`/`scp` 配好限额存储、systemd slice、专属 `dockerd` 和 `0600` 配置文件，支持直连 HTTPS 和 SSH 反向隧道。装完以后，日常全走 `/remote/v1`。
 
-一台执行器同一时间只支持一个应用入口。即使端口不同，要同时运行两个环境也请分别使用独立执行器。安装时按应用选择引导参数。
+一台执行器同一时间只支持一个应用入口。要同时运行多个环境时，分别接入独立执行器。SSH 引导只负责安装和登记通用节点，不再按应用类型填写端口或预写应用密钥。
 
-| 应用 | `bootstrap-ssh` 请求 | 目标机入口 |
-|---|---|---|
-| 静态站点或 Node 双服务 | `site_port` 填 Compose 中的宿主端口，取 1～65535 的整数。省略 `application_secrets`，安装时不生成数据库凭据 | 观星手册用 `127.0.0.1:58120`，Node 示例用 `127.0.0.1:58130`，容器内为 `8080` |
-| 原便签 | 省略 `site_port` 或传 `null`，按便签配置数据库凭据 | `127.0.0.1:58080`，容器内为 `80` |
-| 改名便签 | 手动配置独立执行器和两个版本化凭据引用。数据库连接的主机名必须与声明的数据库服务一致，示例用 `store`。默认的便签引导会生成指向 `postgres` 的连接 | 示例为 `127.0.0.1:58140`，容器内为 `80` |
+应用所需的环境变量密钥、机密文件和环境配置文件统一在 Hub 录入和版本化托管。部署时 Remote Agent 凭有效步级许可调用 `bundle-inputs` 拉取本次计划绑定的内容，校验 SHA-256 后以 `0400` 原子落盘到节点私有目录，并以只读 bind 挂载进容器；节点断网重启直接复用本地已落盘版本。
 
-目标机回环地址只能在本机直接访问。要在 Desktop「打开已部署应用」，安装时选 SSH 反向隧道。引导程序把应用的回环地址和宿主端口写入 SSH 的 `permitopen`。`site_port` 与 Agent 回连 Hub 用的隧道端口分开设置，也不会改写 Release 里的端口。
+目标机回环地址只能在本机直接访问。要在 Desktop「打开已部署应用」，安装时选择 SSH 反向隧道，引导程序会在目标机 `authorized_keys` 中写入 `permitopen="127.0.0.1:*"` 转发到部署计划声明的回环端口。
 
 Remote Agent 每次启动都会生成新的 `executor_instance`。如果启动后看到 `remote_executor_stale`，先核实原安装、账本、部署进度和维护记录。所有组件须使用同版代码。请按以下顺序处理。
 
@@ -98,15 +95,11 @@ uv run --locked --offline --no-sync uvicorn modules.delivery.remote_http:create_
     "cgroup_path": "/sys/fs/cgroup/cloudhelm-target.slice",
     "cgroup_parent": "cloudhelm-target.slice",
     "daemon_pid_file": "/run/cloudhelm-target/docker.pid"
-  },
-  "secret_files": {
-    "secret://test/database-url@v1": "/etc/cloudhelm/secrets/database-url-v1",
-    "secret://test/postgres-password@v1": "/etc/cloudhelm/secrets/postgres-password-v1"
   }
 }
 ```
 
-上例的 `secret_files` 用于便签。手动安装观星手册时改为 `{}`，保留执行器认证用的 `token_file`。Agent、执行命令、专属 `dockerd` 和业务容器都在同一个限额 cgroup 里。本地账本、暂存、Docker root、业务卷和日志都在同一个限额挂载点里，启动前会实测核对内核硬限和归属。
+`remote.json` 只保留执行器认证用的 `token_file`、CA 证书、目录与容量配置，不再配置静态 `secret_files`。Agent、执行命令、专属 `dockerd` 和业务容器都在同一个限额 cgroup 里；本地账本、暂存、托管密钥目录、Docker root、业务卷和日志都在同一个限额挂载点里，启动前会实测核对内核硬限和归属。
 
 首次安装加 `--initialize-ledger` 建本地账本，之后正常启动不再带这个参数：
 

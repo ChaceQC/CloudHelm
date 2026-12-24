@@ -108,7 +108,9 @@ def _guard(context, request, workspace):
         require_composition_workspace(context.uow.connection, context.task, binding, grant,
                                       path=request.path if request.kind == "mutate" else None)
     elif request.kind == "mutate":
-        require_assigned_path(registration.writable_paths, item["run_requirements_json"], request.path)
+        require_assigned_path(
+            (registration.writable_globs, registration.protected_globs), item["run_requirements_json"], request.path,
+        )
     if item["state"] not in {"ready", "running", "submitted"}:
         raise WorkspaceError("workspace_work_item_closed")
     if max(item["revision"], binding.workspace_revision, binding.write_generation) == MAX_REVISION:

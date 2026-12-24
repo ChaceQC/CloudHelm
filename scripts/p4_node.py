@@ -89,7 +89,7 @@ def serve(root, binding, docker):
                         docker.api("POST", "/containers/" + name + "/stop?t=2", expected=(204,))
                     return super()._wait_dependencies(deployment, role, replaced=replaced)
 
-            backend = SiteBackend(book, docker, resources, remote, secret_files={})
+            backend = SiteBackend(book, docker, resources, remote)
         else:
             if scenario == "renamed":
                 from scripts.multi_service.faults import UpgradeBackend

@@ -3,17 +3,15 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
-from fastapi.responses import JSONResponse
 
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p0.resource_contracts import ResourceAdjustment, ResourceAllocation
+from packages.contracts.p0.resource_contracts import ResourceAllocation
 from packages.contracts.p1.resource_protocol import (
-    ReservationResult, ReserveResourcesRequest, ResourceAdjustmentResult, ResourceReservationView,
+    ReservationResult, ReserveResourcesRequest, ResourceReservationView,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body
-from .contracts import ApiErrorResponse
 
 router = APIRouter(tags=["resources"])
 NormalActor = Annotated[AuthenticatedActor, Depends(normal_actor)]
@@ -38,12 +36,3 @@ def list_reservations(request: Request, task_id: Identifier, actor: ControlActor
             name="resources.query")
 def query(request: Request, reservation_id: Identifier, actor: ControlActor):
     return get_runtime(request).resources.query(actor, reservation_id)
-
-
-@router.post("/api/resource-reservations/{reservation_id}/adjustments", response_model=ResourceAdjustmentResult,
-             name="resources.adjust", responses={409: {"model": ResourceAdjustmentResult | ApiErrorResponse}})
-def adjust(request: Request, reservation_id: Identifier, actor: NormalActor,
-           body: ResourceAdjustment = Depends(strict_body(ResourceAdjustment))):
-    result = get_runtime(request).resources.adjust(actor, reservation_id, body)
-    return JSONResponse(status_code=409 if result.status == "rejected" else 200,
-                        content=result.model_dump(mode="json"))

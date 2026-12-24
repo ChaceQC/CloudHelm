@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.writable_paths import project_writable_paths
 from modules.delivery.deployment_requirements import inspect_compose
-from modules.projects.deployment_inventory import _COMPOSE, _discover, restricted_path
+from modules.projects.deployment_inventory import _COMPOSE, _discover, restricted_path, suggest_project_descriptor
 from packages.contracts.p1.project_descriptor import (
     DESCRIPTOR_FILENAME, diagnose_project_descriptor_bytes, parse_project_descriptor_bytes,
 )
@@ -15,7 +15,7 @@ from packages.contracts.p1.workspace_git import RegisteredGitSource
 from packages.contracts.p2.deployment import (
     DeploymentCheckSpec, DeploymentHandoff, DeploymentReadSource, VerifiedDeploymentChange, VerifiedDeploymentHandoff,
 )
-from .source_context import _SECRET_PART, safe_context_text
+from .source_context import safe_context_text, secret_context_path
 
 
 DEPLOYMENT_INSTRUCTIONS = (
@@ -29,6 +29,7 @@ DEPLOYMENT_INSTRUCTIONS = (
     "至少列出一条发现或不支持的能力，每条都要引用本轮实际读到的文件、起止行号。用简体中文说明服务、依赖和影响。"
     "逐项说明 missing_files 中的缺项，列出需要用户提供的参数和仍待确认的问题。不要索取或输出密钥值。"
     "可用 deployment_check_spec 检查 Compose 和项目描述草稿。按检查结果说明当前构建和部署能力的限制。"
+    "若缺少 cloudhelm.project.json 且输入中提供了 suggested_descriptor，可将其作为自动探测草稿参考生成或修正配置。"
     "只能为本应用的 Dockerfile、Containerfile、.dockerignore、源 Compose 和应用根目录的 "
     "cloudhelm.project.json 提出完整文件内容，不能改动验收资产。无法安全修改的文件请列为待确认问题。"
     "返回 DeploymentHandoff。建议不能替代测试、审批或执行结果。禁止写入、执行命令、构建或部署。"
@@ -39,7 +40,7 @@ _CREDENTIAL = re.compile(
     r"""(?ix)(?:\b(?:ENV|ARG)\s+\w*(?:PASSWORD|TOKEN|SECRET|KEY)\s+"""
     r"""|(?<![\w.-])["']?[\w.-]*(?:password|passwd|tokens?|secrets?|credentials?|authorization|"""
     r"""(?:api|private|access)[_-]?key)["']?[ \t]*[:=][ \t]*)"""
-    r"""["']?(?!\$\{[A-Z_][A-Z0-9_]*\}|__CH_SECRET_REF:[A-Z_][A-Z0-9_]*__)(?P<value>[^\s"'])"""
+    r"""["']?(?!\$\{[A-Z_][A-Z0-9_]*\}|\[\s*(?:"[A-Z][A-Z0-9_]{0,63}"(?:\s*,\s*"[A-Z][A-Z0-9_]{0,63}")*\s*)?\]|\{\s*\})(?P<value>[^\s"'])"""
 )
 
 
@@ -61,8 +62,27 @@ def _check_output(value):
             _check_output(item)
 
 
+_SCRIPT_EXTENSIONS = (
+    ".py", ".ts", ".tsx", ".mjs", ".js", ".cjs", ".jsx",
+    ".go", ".rs", ".java", ".kt", ".cs", ".rb", ".php", ".sh",
+)
+_SCRIPT_FILENAMES = frozenset({"makefile", "dockerfile", "containerfile"})
+
+
+def _is_script_file(path: str) -> bool:
+    lowered = path.casefold()
+    if lowered.endswith(_SCRIPT_EXTENSIONS):
+        return True
+    name = PurePosixPath(path).name.casefold()
+    return (
+        name in _SCRIPT_FILENAMES
+        or name.startswith(("dockerfile.", "containerfile."))
+        or name.endswith((".dockerfile", ".containerfile"))
+    )
+
+
 def _public_path(path: str) -> bool:
-    return not (restricted_path(path) or _SECRET_PART.search(PurePosixPath(path).name.casefold())
+    return not (restricted_path(path) or secret_context_path(path)
                 or re.search(r"(?i)(?:^|[/._-])(?:api|access)[_-]?keys?(?:[/._-]|$)", path))
 
 
@@ -77,6 +97,7 @@ class DeploymentMaterials:
         self._redacted: set[str] = set()
         self._reads: list[dict] = []
         self.observed_refs: set[str] = set()
+        self.suggested_descriptor: dict[str, object] | None = None
         descriptor = None
         with git.open_commit(source, commit) as (tree, read_file):
             self.manifest_digest = tree.manifest_digest
@@ -113,6 +134,13 @@ class DeploymentMaterials:
                 self._texts[path] = safe_deployment_text(text)
                 if self._texts[path] != text:
                     self._redacted.add(path)
+            if self._descriptor not in self._files:
+                scoped_files = (
+                    {path[len(self._prefix):]: entry for path, entry in self._files.items()}
+                    if self._prefix
+                    else self._files
+                )
+                self.suggested_descriptor = suggest_project_descriptor(scoped_files, read_file)
         self._truncated = len(paths) > len(self._texts)
         required = [self._descriptor]
         self._project = descriptor
@@ -125,11 +153,19 @@ class DeploymentMaterials:
         self._missing = tuple(path for path in required if path not in self._files)
 
     def prompt(self) -> dict:
-        return {
+        data = {
             "commit": self.commit, "manifest_digest": self.manifest_digest, "application_dir": self.application_dir,
             "paths": list(self._texts), "paths_truncated": self._truncated, "missing_files": self._missing,
-            "script_files": sorted(p for p in self._files if p.endswith((".mjs", ".js")))[:128],
+            "script_files": sorted(p for p in self._files if _is_script_file(p))[:128],
         }
+        if self._project is not None:
+            data["project_kind"] = self._project.project_kind
+            data["entry_service"] = self._project.effective_entry_service()
+            data["declared_services"] = sorted(self._project.services)
+            data["has_migrations"] = self._project.migrations is not None
+        elif self.suggested_descriptor is not None:
+            data["suggested_descriptor"] = self.suggested_descriptor
+        return data
 
     def evidence(self) -> dict:
         return {
@@ -172,7 +208,7 @@ class DeploymentMaterials:
         if not _COMPOSE.fullmatch(PurePosixPath(query.path).name.casefold()):
             return {"status": "rejected", "code": "deployment_spec_path_invalid"}
         services, issues = inspect_compose(
-            query.path, raw, set(self._files), delivery=self._project.delivery if self._project else None,
+            query.path, raw, set(self._files), descriptor=self._project,
             application_dir=self.application_dir,
         )
         return {"path": query.path, "services": [s.model_dump(mode="json") for s in services],

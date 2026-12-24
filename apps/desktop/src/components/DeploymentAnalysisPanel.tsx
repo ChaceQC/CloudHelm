@@ -1,15 +1,17 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { codeOf, objectPath, sessionChanged, taskPath } from "../api";
 import { formatLocalTime, shortenId } from "../lib/format";
-import { serviceTierLabel } from "../lib/modelOptions";
+import { apiProtocolLabel, serviceTierLabel } from "../lib/modelOptions";
 import { statusInfo } from "../lib/status";
-import type { EngineeringRef } from "../types";
+import type {
+  EngineeringRef, EnvironmentListView, EnvironmentView, ModelConfigCatalogView, ModelConfigView,
+} from "../types";
 import type { Hub } from "../useHub";
 import type { AnalysisDetail, AnalysisList, AnalysisStarted } from "./deploymentAnalysis";
 import { BudgetFields, validAmount, type DeploymentBudget } from "./DeploymentFields";
 import { DeploymentReview } from "./DeploymentReview";
 import { IconChevronDown, IconRefresh } from "./Icons";
-import { ActionButton, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
 
 export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit, directories }: {
   hub: Hub;
@@ -23,6 +25,12 @@ export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit
   const [revision, setRevision] = useState(0);
   const [list, setList] = useState<AnalysisList>();
   const [error, setError] = useState("");
+  const [catalog, setCatalog] = useState<ModelConfigCatalogView | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [environments, setEnvironments] = useState<EnvironmentView[]>([]);
+  const [envLoading, setEnvLoading] = useState(false);
+  const [envError, setEnvError] = useState("");
   const [selected, setSelected] = useState("");
   const refresh = () => setRevision(n => n + 1);
 
@@ -33,8 +41,45 @@ export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit
     void hub.query<AnalysisList>(route, () => active).then(setList, reason => {
       if (!sessionChanged(reason)) setError(codeOf(reason));
     });
+
+    setCatalogLoading(true);
+    setCatalogError("");
+    void hub.query<ModelConfigCatalogView>(
+      `/api/projects/${encodeURIComponent(projectId)}/model-configs`,
+      () => active,
+    ).then(
+      value => {
+        if (!active) return;
+        setCatalog(value);
+        setCatalogLoading(false);
+      },
+      reason => {
+        if (!active) return;
+        setCatalogLoading(false);
+        if (!sessionChanged(reason)) setCatalogError(codeOf(reason));
+      },
+    );
+
+    setEnvLoading(true);
+    setEnvError("");
+    void hub.query<EnvironmentListView>(
+      `/api/projects/${encodeURIComponent(projectId)}/environments`,
+      () => active,
+    ).then(
+      value => {
+        if (!active) return;
+        setEnvironments(value.items ?? []);
+        setEnvLoading(false);
+      },
+      reason => {
+        if (!active) return;
+        setEnvLoading(false);
+        if (!sessionChanged(reason)) setEnvError(codeOf(reason));
+      },
+    );
+
     return () => { active = false; };
-  }, [open, route, revision]);
+  }, [open, projectId, route, revision]);
 
   const source = list?.sources.find(ref => ref.object_id === sourceObjectId && ref.revision === commit);
   const history = list?.items.filter(item => item.source_ref.object_id === sourceObjectId) ?? [];
@@ -71,19 +116,48 @@ export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit
           <AnalysisRecord key={selected} hub={hub} route={route + "/" + encodeURIComponent(selected)}
             open={open} revision={revision} source={source} refresh={refresh} />
         ) : source ? (
-          <StartAnalysis hub={hub} route={route} source={source} directories={directories}
-            onStarted={id => { setSelected(id); refresh(); }} />
+          <StartAnalysis
+            hub={hub}
+            route={route}
+            source={source}
+            directories={directories}
+            catalog={catalog}
+            catalogLoading={catalogLoading}
+            catalogError={catalogError}
+            environments={environments}
+            envLoading={envLoading}
+            envError={envError}
+            onStarted={id => { setSelected(id); refresh(); }}
+          />
         ) : list && <span className="ch-muted">未找到该提交的源码登记，请刷新或重新选择。</span>}
       </div>
     </details>
   );
 }
 
-function StartAnalysis({ hub, route, source, directories, onStarted }: {
+function StartAnalysis({
+  hub,
+  route,
+  source,
+  directories,
+  catalog,
+  catalogLoading,
+  catalogError,
+  environments,
+  envLoading,
+  envError,
+  onStarted,
+}: {
   hub: Hub;
   route: string;
   source: EngineeringRef;
   directories: string[];
+  catalog: ModelConfigCatalogView | null;
+  catalogLoading: boolean;
+  catalogError: string;
+  environments: EnvironmentView[];
+  envLoading: boolean;
+  envError: string;
   onStarted: (id: string) => void;
 }) {
   const directoryId = useId();
@@ -91,22 +165,75 @@ function StartAnalysis({ hub, route, source, directories, onStarted }: {
   const [reason, setReason] = useState("");
   const [binding, setBinding] = useState("");
   const [resultId, setResultId] = useState("");
+  const [selectedConfigId, setSelectedConfigId] = useState("");
+  const [selectedModelName, setSelectedModelName] = useState("");
   const [maxTokens, setMaxTokens] = useState("4096");
   const [budget, setBudget] = useState<DeploymentBudget>({
     amount: "", currency: hub.snapshot?.project.automation?.default_budget_currency ?? "USD",
   });
   const [error, setError] = useState("");
+
+  const availableConfigs = useMemo<ModelConfigView[]>(() => {
+    if (!catalog) return [];
+    return [
+      ...catalog.project_configs.filter(item => item.enabled),
+      ...catalog.global_configs.filter(item => item.enabled),
+    ];
+  }, [catalog]);
+
+  useEffect(() => {
+    if (!catalog) return;
+    if (selectedConfigId && availableConfigs.some(item => item.config_id === selectedConfigId)) return;
+    if (catalog.effective_default && availableConfigs.some(item => item.config_id === catalog.effective_default?.config_id)) {
+      setSelectedConfigId(catalog.effective_default.config_id);
+      setSelectedModelName(catalog.effective_default.model_name);
+    } else if (availableConfigs[0]) {
+      setSelectedConfigId(availableConfigs[0].config_id);
+      setSelectedModelName(availableConfigs[0].default_model_name);
+    }
+  }, [catalog, availableConfigs, selectedConfigId]);
+
+  const selectedConfig = useMemo(
+    () => availableConfigs.find(item => item.config_id === selectedConfigId) ?? availableConfigs[0] ?? null,
+    [availableConfigs, selectedConfigId],
+  );
+
+  const selectedModel = useMemo(
+    () => selectedConfig?.models.find(item => item.model_id === selectedModelName) ?? selectedConfig?.models[0] ?? null,
+    [selectedConfig, selectedModelName],
+  );
+
+  useEffect(() => {
+    if (!selectedModel) return;
+    const numeric = Number(maxTokens);
+    if (Number.isFinite(numeric) && numeric > selectedModel.max_output_tokens) {
+      setMaxTokens(String(selectedModel.max_output_tokens));
+    }
+  }, [selectedModel?.model_id, selectedModel?.max_output_tokens]);
+
+  const maxOutputLimit = selectedModel?.max_output_tokens ?? 1000000;
+  const currencyMismatch = Boolean(
+    selectedModel
+    && (selectedModel.pricing.basis === "custom" || selectedModel.pricing.basis === "official_snapshot")
+    && selectedModel.pricing.currency !== budget.currency,
+  );
+
   const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
-    ?? (!Number.isInteger(+maxTokens) || +maxTokens < 1 || +maxTokens > 1000000 ? "请填写有效的输出上限" : undefined)
+    ?? (catalogLoading ? "正在加载模型配置…" : undefined)
+    ?? (!selectedConfig || !selectedModel ? "请先在「模型配置」中启用至少一个模型" : undefined)
+    ?? (currencyMismatch ? "所选模型计价币种与分析预算币种不一致" : undefined)
+    ?? (!Number.isInteger(+maxTokens) || +maxTokens < 1 || +maxTokens > maxOutputLimit ? "请填写有效的输出上限" : undefined)
     ?? (!directory.trim() || !reason.trim() || !validAmount(budget.amount) ? "请填写应用目录、分析原因和预算" : undefined);
 
   async function start() {
+    if (!selectedConfig || !selectedModel) return;
     setError("");
     const result = await hub.command(route, {
       source_ref: source, app_directory: directory.trim(), reason: reason.trim(), budget,
-      binding_id: binding.trim() || null, result_id: resultId.trim() || null,
+      binding_id: binding || null, result_id: resultId.trim() || null,
       max_output_tokens: Number(maxTokens),
-      model_config_id: null, model_name: null,
+      model_config_id: selectedConfig.config_id,
+      model_name: selectedModel.model_id,
     });
     if (result.ok && result.receipt) onStarted((result.receipt.result as AnalysisStarted).analysis_id);
     else if (result.error) setError(result.error);
@@ -125,12 +252,95 @@ function StartAnalysis({ hub, route, source, directories, onStarted }: {
       <label className="ch-field">
         <span className="ch-field-label">分析原因</span>
         <textarea className="ch-textarea" rows={2} value={reason} maxLength={1024}
-          placeholder="希望确认哪些部署要求或缺失文件？请勿填写凭据。" onChange={e => setReason(e.target.value)} />
+          placeholder="希望确认哪些部署要求或缺失文件？" onChange={e => setReason(e.target.value)} />
       </label>
+
+      <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <strong style={{ fontSize: 12 }}>分析所用模型（默认跟随项目生效默认模型）</strong>
+        {catalogLoading ? (
+          <span className="ch-muted">正在加载项目与全局模型配置…</span>
+        ) : catalogError ? (
+          <ErrorNotice code={catalogError} prefix="读取模型配置失败" />
+        ) : availableConfigs.length === 0 ? (
+          <Callout tone="warn">
+            当前尚无已启用的项目级或全局模型配置，请先在「模型配置」中添加并启用后再发起分析。
+          </Callout>
+        ) : (
+          <>
+            <div className="ch-form-row">
+              <label className="ch-field">
+                <span className="ch-field-label">模型配置</span>
+                <select
+                  aria-label="部署分析模型配置"
+                  className="ch-select ch-select-sm"
+                  value={selectedConfig?.config_id ?? ""}
+                  onChange={e => {
+                    const nextCfg = availableConfigs.find(item => item.config_id === e.target.value);
+                    setSelectedConfigId(e.target.value);
+                    if (nextCfg) setSelectedModelName(nextCfg.default_model_name);
+                  }}
+                >
+                  {availableConfigs.map(cfg => (
+                    <option key={cfg.config_id} value={cfg.config_id}>
+                      [{cfg.scope_kind === "project" ? "项目级" : "全局"}] {cfg.display_name} ({cfg.config_id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">选用模型</span>
+                <select
+                  aria-label="部署分析选用模型"
+                  className="ch-select ch-select-sm"
+                  value={selectedModel?.model_id ?? ""}
+                  onChange={e => setSelectedModelName(e.target.value)}
+                >
+                  {(selectedConfig?.models ?? []).map(model => (
+                    <option key={model.model_id} value={model.model_id}>
+                      {model.display_name ? `${model.display_name} (${model.model_id})` : model.model_id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {selectedConfig && selectedModel && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 11 }}>
+                <span className="ch-code-tag">{apiProtocolLabel(selectedConfig.api_protocol)}</span>
+                <span className="ch-code-tag">上限 {selectedModel.max_output_tokens.toLocaleString()} tok</span>
+              </div>
+            )}
+            {currencyMismatch && selectedModel && (
+              <Callout tone="warn">
+                所选模型按 <strong>{selectedModel.pricing.currency}</strong> 计价，但分析预算币种为 <strong>{budget.currency}</strong>，请调整预算币种或改选模型。
+              </Callout>
+            )}
+          </>
+        )}
+      </div>
+
       <label className="ch-field">
-        <span className="ch-field-label">环境绑定编号（可选）</span>
-        <input className="ch-input ch-input-sm" value={binding} onChange={e => setBinding(e.target.value.trim())}
-          placeholder="仅在需要核对目标机时填写" />
+        <span className="ch-field-label">核对目标环境（可选）</span>
+        <select
+          aria-label="核对目标环境"
+          className="ch-select ch-select-sm"
+          value={binding}
+          disabled={envLoading}
+          onChange={e => setBinding(e.target.value)}
+        >
+          <option value="">不核对目标环境</option>
+          {environments.map(env => {
+            const id = env.value?.binding_id || env.object_id;
+            const envName = env.value?.environment_id || shortenId(id);
+            const ns = env.value?.namespace ? ` / ${env.value.namespace}` : "";
+            const target = env.value?.target_id ? ` · 节点 ${shortenId(env.value.target_id)}` : "";
+            return (
+              <option key={id} value={id}>
+                {envName}{ns}{target}（{shortenId(id)}）
+              </option>
+            );
+          })}
+        </select>
+        {envError && <span className="ch-field-hint">读取环境列表失败（{envError}），可刷新重试或选择不核对目标环境。</span>}
       </label>
       <label className="ch-field">
         <span className="ch-field-label">构建操作、验收报告、部署计划或部署操作编号（可选）</span>
@@ -139,11 +349,10 @@ function StartAnalysis({ hub, route, source, directories, onStarted }: {
       </label>
       <BudgetFields label="分析预算上限" value={budget} onChange={setBudget} />
       <label className="ch-field">
-        <span className="ch-field-label">本轮输出上限（含推理和多次工具调用，单位为 token）</span>
-        <input className="ch-input ch-input-sm" type="number" min={1} max={1000000} value={maxTokens}
+        <span className="ch-field-label">本轮输出上限（含推理和多次工具调用，上限 {maxOutputLimit.toLocaleString()} token）</span>
+        <input className="ch-input ch-input-sm" type="number" min={1} max={maxOutputLimit} value={maxTokens}
           onChange={e => setMaxTokens(e.target.value)} />
       </label>
-      <span className="ch-field-hint">默认模型可以读取选定的提交和上述记录。分析不会改动仓库或开始部署。</span>
       {error && <ErrorNotice code={error} prefix="发起分析失败" />}
       <div>
         <ActionButton type="button" variant="primary" size="sm" disabled={!!disabled} disabledReason={disabled}

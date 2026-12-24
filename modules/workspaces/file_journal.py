@@ -2,13 +2,16 @@
 
 import ctypes
 import os
+import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import rfc8785
 from pydantic import Field
 
-from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file
+from modules.workspaces.safe_paths import (
+    WorkspaceFileError, directory_at, exists_at, read_regular, remove_staging, write_new_file,
+)
 from modules.workspaces.workspace_views import Fingerprint, file_parent, file_state, fingerprint, observe, project_change
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
@@ -17,6 +20,8 @@ from packages.contracts.p1.workspace_git import (
 )
 
 JOURNAL_LIMIT = 256
+RETAINED_RECEIPT_LIMIT = 64
+_WORKSPACE_DIR_RE = re.compile(r"^workspace-[0-9a-f]{64}$")
 
 
 class FileIntent(Contract):
@@ -90,26 +95,87 @@ def read_receipt(operation: int, intent: FileIntent) -> WorkspaceMutationReceipt
         raise WorkspaceFileError("workspace_journal_invalid") from None
 
 
-def records(root: int):
+def _read_operations_dir(operations: int):
     result = []
-    with directory_at(root, "file-operations") as operations:
-        names = os.listdir(operations)
-        if len(names) > JOURNAL_LIMIT:
-            raise WorkspaceFileError("workspace_journal_limit_exceeded")
-        for name in names:
+    names = os.listdir(operations)
+    if len(names) > JOURNAL_LIMIT:
+        raise WorkspaceFileError("workspace_journal_limit_exceeded")
+    for name in names:
+        try:
+            with directory_at(operations, name) as operation:
+                intent = read_intent(operation)
+                if operation_name(intent.operation_id) != name:
+                    raise WorkspaceFileError("workspace_journal_invalid")
+                result.append((intent, read_receipt(operation, intent)))
+        except WorkspaceFileError:
+            result.append((None, None))
+    return result
+
+
+def records(parent: int):
+    """Read file-operation journals from one workspace directory or across storage root."""
+    result = []
+    if exists_at(parent, "file-operations"):
+        with directory_at(parent, "file-operations") as operations:
+            result.extend(_read_operations_dir(operations))
+    if not exists_at(parent, "receipt.json"):
+        for entry in os.listdir(parent):
+            if _WORKSPACE_DIR_RE.fullmatch(entry):
+                with directory_at(parent, entry) as stored:
+                    if exists_at(stored, "file-operations"):
+                        with directory_at(stored, "file-operations") as operations:
+                            result.extend(_read_operations_dir(operations))
+    return result
+
+
+def prune_confirmed(stored: int, current_revision: int, *, retain: int = RETAINED_RECEIPT_LIMIT) -> int:
+    """Remove oldest confirmed historical journals strictly below current_revision."""
+    if not exists_at(stored, "file-operations"):
+        return 0
+    eligible = []
+    latest_applied = None
+    with directory_at(stored, "file-operations") as operations:
+        for name in os.listdir(operations):
             try:
                 with directory_at(operations, name) as operation:
                     intent = read_intent(operation)
                     if operation_name(intent.operation_id) != name:
-                        raise WorkspaceFileError("workspace_journal_invalid")
-                    result.append((intent, read_receipt(operation, intent)))
+                        continue
+                    receipt = read_receipt(operation, intent)
             except WorkspaceFileError:
-                result.append((None, None))
-    return result
+                continue
+            if receipt is None:
+                continue
+            key = (
+                receipt.binding.workspace_revision,
+                receipt.binding.write_generation,
+                receipt.observed_at,
+                intent.prepared_at,
+                name,
+            )
+            if receipt.outcome == "applied" and (latest_applied is None or key > latest_applied[0]):
+                latest_applied = (key, name)
+            if receipt.binding.workspace_revision < current_revision:
+                eligible.append((key, name))
+        if len(eligible) <= retain:
+            return 0
+        eligible.sort(key=lambda item: item[0])
+        protected = latest_applied[1] if latest_applied is not None else None
+        candidates = [name for _, name in eligible if name != protected]
+        removed = 0
+        for name in candidates[:len(eligible) - retain]:
+            trash = "stage-prune-" + uuid4().hex
+            os.rename(name, trash, src_dir_fd=operations, dst_dir_fd=stored)
+            os.fsync(operations)
+            remove_staging(stored, trash)
+            removed += 1
+        if removed:
+            os.fsync(stored)
+        return removed
 
 
-def prepare(root: int, operation_id: str, spec, observation) -> FileIntent:
-    with directory_at(root, "file-operations/" + operation_name(operation_id), create=True) as operation:
+def prepare(stored: int, operation_id: str, spec, observation) -> FileIntent:
+    with directory_at(stored, "file-operations/" + operation_name(operation_id), create=True) as operation:
         staged = None
         if spec.action == "write":
             write_new_file(operation, "payload", spec.content, executable=spec.replacement.mode == "100755")

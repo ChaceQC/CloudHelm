@@ -42,8 +42,48 @@ def read_human_fact(
                   and target.get("resource_kind") in {"human_test", "human_test_session"}
                   and target.get("resource_id") == conclusion.session_id)
     proof = evidence.metadata if evidence else None
+    from modules.integration.human_test_tables import human_test_sessions
+    from packages.contracts.p2.human_tests import HumanTestSession
+
+    session_row = reader.connection.scalar(select(human_test_sessions.c.record_json).where(
+        human_test_sessions.c.session_id == conclusion.session_id,
+        human_test_sessions.c.project_id == reader.project_id,
+        human_test_sessions.c.task_id == reader.task_id,
+    ))
+    session = HumanTestSession.model_validate(session_row) if session_row is not None else None
+    mode_bound = False
+    if session is not None and isinstance(proof, EvidenceMetadata):
+        if session.verification_mode == "artifact_review":
+            expected_artifacts = (
+                tuple(ref for ref in inputs.input_set.metadata.input_set.references
+                      if ref.kind == "artifact" and ref.authority == "artifacts")
+                if inputs.input_set is not None else ()
+            )
+            expected_scope = ("human_test_not_run",) if conclusion.conclusion == "skipped" else ("human_test_artifact_review",)
+            evidence_bound = (
+                (inputs.verification is not None and session.verification_report_ref == inputs.verification.evidence_ref)
+                or (inputs.build_evidence is not None
+                    and session.verification_report_ref is None
+                    and session.build_operation_id == inputs.build_evidence.build_operation_id
+                    and session.build_evidence_ref == inputs.build_evidence.evidence_ref)
+            )
+            mode_bound = (
+                session.environment_ref is None
+                and evidence_bound
+                and bool(expected_artifacts) and session.artifact_refs == expected_artifacts
+                and proof.evidence.support_scope == expected_scope
+            )
+        elif session.verification_mode == "live_preview":
+            if session.environment_ref is None:
+                mode_bound = (conclusion.conclusion == "skipped"
+                              and proof.evidence.support_scope == ("human_test_not_run",))
+            else:
+                mode_bound = (proof.evidence.environment_ref == session.environment_ref
+                              and proof.evidence.support_scope == ("human_test",))
     bound = (isinstance(proof, EvidenceMetadata) and proof.role == "human_test"
+             and session is not None and session.conclusion == conclusion
              and proof.evidence.input_set_ref == conclusion.input_set_ref
+             and mode_bound
              and (proof.evidence.result == {"passed": "passed", "changes_requested": "failed"}.get(conclusion.conclusion)
                   or conclusion.conclusion == "skipped" and proof.evidence.result in {"not_run", "failed"}))
     if not authorized or not bound:

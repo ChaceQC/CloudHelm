@@ -14,6 +14,7 @@ from modules.delivery.closeout_application import (
 from modules.delivery.deployment_control import approved_preflight, check_approval_current
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.environment_secrets import decrypt_plan_bundle_inputs
 from modules.delivery.permit_clock import PermitClock
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_auth import authenticate_remote
@@ -25,9 +26,10 @@ from modules.delivery.remote_tables import remote_grants, remote_results, remote
 from modules.delivery.target_facts import (
     collect_target_observation, lock_target_execution, read_target, register_observation, target_reconciliation_pending,
 )
+from modules.operations.backups import poll_backup_or_restore, record_backup_result, record_restore_result
 from modules.operations.restart_remote import issue_restart, pending_restarts, report_restart
 from modules.operations.evidence_store import record_services
-from modules.operations.sampling import internal_jobs, record_internal
+from modules.operations.sampling import next_remote_probes, record_remote_probes
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.permit_contracts import MAX_UNCERTAINTY_US
@@ -43,11 +45,15 @@ class _ChannelProducer:
 
 
 class RemoteApplication:
-    def __init__(self, engine, *, clock=None, artifact_store=None, emergency_drill=False, client=None):
+    def __init__(self, engine, *, clock=None, artifact_store=None, emergency_drill=False,
+                 emergency_installations=None, client=None):
         self.engine = engine
         self.clock = clock if clock is not None else PermitClock()
         self.artifact_store = artifact_store
         self.emergency_drill = emergency_drill
+        self.emergency_installations = (
+            frozenset(emergency_installations) if emergency_installations is not None else None
+        )
         self.client = client
         self._reconciliation_turn = count()
 
@@ -67,7 +73,9 @@ class RemoteApplication:
             if len(rows) > 16:
                 raise TaskBoundaryError("remote_bindings_scope_exceeded")
             bindings = tuple(EnvironmentBinding.model_validate(row) for row in rows)
-            probes = internal_jobs(uow.connection, bindings, target.executor_instance, target.generation)
+            probes = next_remote_probes(
+                uow.connection, bindings, executor_instance=target.executor_instance, generation=target.generation,
+            )
             return RemoteBindings(bindings=bindings, probes=probes,
                 hub_time=uow.connection.scalar(select(func.clock_timestamp())))
 
@@ -140,17 +148,33 @@ class RemoteApplication:
                 except TaskBoundaryError as error:
                     if error.code != "remote_target_scope_mismatch" and not operation_closed(uow.connection, operation):
                         blocked = error.code
-            # 停止核对可能持续多轮，给其他环境的部署也保留轮询机会。
+            # 停止核对可能持续多轮，给其他环境的部署、重启、备份和还原也保留轮询机会。
             choices = stopping + pending
             restarts = pending_restarts(uow.connection, credential)
-            if choices or restarts:
-                turn = next(self._reconciliation_turn) % (len(choices) + len(restarts))
-                if turn >= len(choices):
-                    return RemotePollResult(status="ready", code="restart_backend", restart=restarts[turn - len(choices)])
+            binding_ids = tuple(uow.connection.scalars(select(environment_bindings.c.binding_id).where(
+                environment_bindings.c.project_id == credential["project_id"],
+                environment_bindings.c.value_json["target_id"].astext == credential["target_id"],
+                environment_bindings.c.value_json["installation_id"].astext == credential["installation_id"],
+            )))
+            backup_job, restore_job = poll_backup_or_restore(uow.connection, binding_ids, target)
+            work_items: list[tuple[str, object]] = [("deployment", item) for item in choices]
+            work_items.extend(("restart", job) for job in restarts)
+            if restore_job is not None:
+                work_items.append(("restore", restore_job))
+            if backup_job is not None:
+                work_items.append(("backup", backup_job))
+            if work_items:
+                kind, payload = work_items[next(self._reconciliation_turn) % len(work_items)]
+                if kind == "restart":
+                    return RemotePollResult(status="ready", code="restart_service", restart=payload)
+                if kind == "backup":
+                    return RemotePollResult(status="ready", code="backup_environment", backup=payload)
+                if kind == "restore":
+                    return RemotePollResult(status="ready", code="restore_environment", restore=payload)
                 lock_target_execution(uow.connection, target.installation_id)
                 if target_reconciliation_pending(uow.connection, target.installation_id):
                     return RemotePollResult(status="waiting_authorization", code="target_executor_reconciliation_pending")
-                code, plan, approval = choices[turn]
+                code, plan, approval = payload
                 issued = ()
                 if code in {"original_operation", "stop_requested"}:
                     issued = tuple(uow.connection.scalars(select(remote_grants.c.id).where(
@@ -176,13 +200,53 @@ class RemoteApplication:
                 collect_target_observation(_ChannelProducer(value), value), received_at=now, client=self.client)
             if request.evidence:
                 record_services(uow.connection, value, request.evidence, now)
-            if request.probe is not None:
-                record_internal(uow.connection, value, request.probe, client=self.client)
+            if request.probes:
+                record_remote_probes(uow.connection, value.binding_id, value, request.probes, client=self.client)
             return {"digest": digest}
 
     def permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
             return issue_permit(uow, authenticate_remote(uow, token), request, self.clock)
+
+    def bundle_inputs(self, token, operation_id, request):
+        with UnitOfWork(self.engine) as uow:
+            credential = authenticate_remote(uow, token)
+            context, plan, approval = approved_operation(uow, credential, operation_id)
+            lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
+            require_open_operation(uow.connection, operation_id)
+            now = uow.connection.scalar(select(func.clock_timestamp()))
+            check_approval_current(context, plan, approval, now)
+            if (
+                request.executor_instance != plan.value.executor_instance
+                or request.generation != plan.value.generation
+            ):
+                raise TaskBoundaryError("remote_executor_stale")
+            grant_row = uow.connection.execute(select(remote_grants).where(
+                remote_grants.c.id == request.permit_id,
+                remote_grants.c.credential_id == credential["credential_id"],
+                remote_grants.c.operation_id == operation_id,
+            )).mappings().one_or_none()
+            if grant_row is None or grant_row["digest"] != delivery_digest(grant_row["value_json"]):
+                raise TaskBoundaryError("remote_bundle_permit_invalid", status_code=403)
+            stored_grant = grant_row["value_json"]["permit"]["grant"]
+            binding = stored_grant["binding"]
+            if (
+                stored_grant["grant_id"] != request.permit_id
+                or binding["operation_id"] != operation_id
+                or binding["plan_digest"] != plan.digest
+                or binding["executor_instance"] != request.executor_instance
+                or binding["generation"] != request.generation
+                or binding["step_id"] not in {"artifact_prepare", "runtime_input_check", "database_migrate", "service_update"}
+                or binding["hub_incarnation"] != self.clock.incarnation
+                or self.clock.now() >= stored_grant["expires_at"]
+            ):
+                raise TaskBoundaryError("remote_bundle_permit_invalid", status_code=403)
+            return decrypt_plan_bundle_inputs(
+                uow.connection,
+                plan=plan.value,
+                operation_id=operation_id,
+                plan_digest=plan.digest,
+            )
 
     def restart_permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
@@ -191,6 +255,22 @@ class RemoteApplication:
     def restart_result(self, token, result):
         with UnitOfWork(self.engine) as uow:
             return report_restart(uow.connection, authenticate_remote(uow, token), result)
+
+    def backup_result(self, token, result):
+        with UnitOfWork(self.engine) as uow:
+            credential = authenticate_remote(uow, token)
+            target = read_target(
+                uow.connection, credential["project_id"], credential["target_id"], credential["installation_id"],
+            )
+            return record_backup_result(uow.connection, target, result)
+
+    def restore_result(self, token, result):
+        with UnitOfWork(self.engine) as uow:
+            credential = authenticate_remote(uow, token)
+            target = read_target(
+                uow.connection, credential["project_id"], credential["target_id"], credential["installation_id"],
+            )
+            return record_restore_result(uow.connection, target, result)
 
     def closeout(self, token, receipt):
         with UnitOfWork(self.engine) as uow:
@@ -223,11 +303,15 @@ class RemoteApplication:
 
     @contextmanager
     def _emergency(self, token):
-        if not self.emergency_drill:
-            raise TaskBoundaryError("emergency_disabled", status_code=403)
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
-            if not credential["installation_id"].startswith("p4-drill-"):
+            target = read_target(
+                uow.connection, credential["project_id"], credential["target_id"], credential["installation_id"],
+            )
+            if not (target.emergency_enabled or self.emergency_drill):
+                raise TaskBoundaryError("emergency_disabled", status_code=403)
+            if (self.emergency_installations is not None
+                    and credential["installation_id"] not in self.emergency_installations):
                 raise TaskBoundaryError("emergency_disabled", status_code=403)
             lock_target_execution(uow.connection, credential["installation_id"])
             yield uow.connection, credential
@@ -302,6 +386,20 @@ class RemoteApplication:
                     environment_bindings.c.binding_id == binding.binding_id,
                     environment_bindings.c.active_operation_id == result.operation_id,
                 ).values(active_operation_id=None))
+            elif not closed and not cancellation and result.status == "failed_known" and self.client is not None:
+                from modules.workflow.autopilot import enqueue_autopilot
+
+                try:
+                    enqueue_autopilot(
+                        uow,
+                        self.client,
+                        "release.deployment_rework",
+                        plan.value.release_id,
+                        command_id,
+                        f"auto-deploy-failed-{plan.object_id}",
+                    )
+                except TaskBoundaryError:
+                    pass
             return {"digest": digest, "status": result.status}
 
     def open_artifact(self, token, operation, storage_id):
@@ -313,9 +411,11 @@ class RemoteApplication:
             deployment = package_plan(uow.connection, plan, approval)
             if deployment.manifest.node_runner_id is not None:
                 raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
-            ghcr = deployment.plan.ghcr_approval
-            if storage_id not in {item.storage_id for item in deployment.manifest.artifacts
-                    if ghcr is None or item.role != ghcr.image.role}:
+            registry_roles = {item.role for item in deployment.plan.registry_sources}
+            if storage_id not in {
+                item.storage_id for item in deployment.manifest.artifacts
+                if item.role not in registry_roles
+            }:
                 raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
             project_id, binding_id = context.project_id, plan.value.binding.binding_id
         if self.artifact_store is None:
@@ -345,36 +445,77 @@ def validate_result(plan, result, grant):
     if result.state.unregistered_resources:
         raise TaskBoundaryError("remote_result_unreconciled_resources")
     health = plan.value.step_inputs["health_verify"]
-    expected_db_revision = health["database_revision"]
-    if expected_db_revision is None and (result.state.database_revision is not None
-            or result.database_operation_id or result.database_input_digest or result.database_postchecks):
-        raise TaskBoundaryError("remote_database_evidence_incomplete")
-    if step.kind == "database_migrate" and (
-        result.database_operation_id != result.operation_id or result.database_input_digest != step.input_digest
-        or set(result.database_postchecks) != {"schema_integrity", "data_integrity", "application_probe"}
-        or result.state.database_revision != expected_db_revision
+    expected_db_revision = health.get("database_revision")
+    has_migrate_step = "database_migrate" in plan.value.step_inputs
+    no_migration_plan = (
+        not has_migrate_step
+        and expected_db_revision is None
+        and plan.value.expected_state.database_revision is None
+    )
+    if no_migration_plan and (
+        result.state.database_revision is not None
+        or result.database_operation_id
+        or result.database_input_digest
+        or result.database_postchecks
     ):
         raise TaskBoundaryError("remote_database_evidence_incomplete")
+    if step.kind == "database_migrate":
+        if (
+            result.database_operation_id != result.operation_id
+            or result.database_input_digest != step.input_digest
+            or any(not isinstance(item, str) or not item.strip() for item in result.database_postchecks)
+            or (expected_db_revision is not None and result.state.database_revision != expected_db_revision)
+        ):
+            raise TaskBoundaryError("remote_database_evidence_incomplete")
     if step.kind == "health_verify":
-        if (result.health_started_at is None or result.health_finished_at is None or result.health_samples < 2
-                or (result.health_finished_at - result.health_started_at).total_seconds() < plan.value.health_window_seconds
-                or result.observed_at < result.health_finished_at
-                or result.state.environment_revision != plan.value.expected_state.environment_revision + 1
-                or result.state.release_id != plan.value.release_id
-                or result.state.config_revision_id != plan.value.configuration.configuration.config_revision_id
-                or result.state.database_revision != expected_db_revision
-                or set(result.state.services) != set(health["required_services"])
-                or any(service.state != "running" for service in result.state.services.values())):
+        required_services = set(health.get("required_services", ()))
+        init_services = set(health.get("init_services", ()))
+        expected_services = required_services | init_services
+        observed_roles = set(result.state.services)
+        db_revision_ok = (
+            result.state.database_revision == expected_db_revision
+            if expected_db_revision is not None
+            else (result.state.database_revision is None if no_migration_plan else True)
+        )
+        services_state_ok = (
+            required_services <= observed_roles <= expected_services
+            and all(
+                (service.state in {"completed", "running"} if role in init_services else service.state == "running")
+                for role, service in result.state.services.items()
+            )
+        )
+        if (
+            result.health_started_at is None
+            or result.health_finished_at is None
+            or result.health_samples < 2
+            or (result.health_finished_at - result.health_started_at).total_seconds() < plan.value.health_window_seconds
+            or result.observed_at < result.health_finished_at
+            or result.state.environment_revision != plan.value.expected_state.environment_revision + 1
+            or result.state.release_id != plan.value.release_id
+            or result.state.config_revision_id != plan.value.configuration.configuration.config_revision_id
+            or not db_revision_ok
+            or not services_state_ok
+        ):
             raise TaskBoundaryError("remote_health_window_incomplete")
         inputs = plan.value.step_inputs["service_update"]
         for role, service in result.state.services.items():
-            if (service.loaded_image_id != inputs["expected_loaded_image_ids"][role]
-                    or service.config_digest != inputs["expected_config_digests"][role]
-                    or service.manifest_digest != plan.value.normalized_spec.services[role].image.partition("@")[2]
-                    or (role in inputs["downtime_services"] and (
-                        service.operation_id != result.operation_id or service.release_id != result.state.release_id
-                        or service.config_revision_id != result.state.config_revision_id))
-                    or (role not in inputs["downtime_services"] and role in plan.value.expected_state.services
-                        and service != plan.value.expected_state.services[role])
-                    or service.docker_identity_kind != plan.value.docker_identity_kind):
+            if (
+                service.loaded_image_id != inputs["expected_loaded_image_ids"][role]
+                or service.config_digest != inputs["expected_config_digests"][role]
+                or service.manifest_digest != plan.value.normalized_spec.services[role].image.partition("@")[2]
+                or (
+                    role in inputs["downtime_services"]
+                    and (
+                        service.operation_id != result.operation_id
+                        or service.release_id != result.state.release_id
+                        or service.config_revision_id != result.state.config_revision_id
+                    )
+                )
+                or (
+                    role not in inputs["downtime_services"]
+                    and role in plan.value.expected_state.services
+                    and service != plan.value.expected_state.services[role]
+                )
+                or service.docker_identity_kind != plan.value.docker_identity_kind
+            ):
                 raise TaskBoundaryError("remote_service_identity_mismatch")

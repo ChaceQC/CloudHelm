@@ -17,6 +17,7 @@ from modules.collaboration.work_item_run import build_work_item_run_spec, read_w
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
+from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input
 from modules.workspaces.queries import workspace_read_spec_in_uow
@@ -245,7 +246,9 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
                 and request.session_id is None):
             raise TaskBoundaryError("agent_session_work_item_mismatch")
         write_access = authorize_current(uow, context.actor, task_resource(task), "workspace.write")
-    session_id, version, history_key, policy, tools, binding = _session_for_run(context, request, item)
+    session_id, version, history_key, policy, tools, binding = _session_for_run(
+        context, request, item, declaration=inputs.declaration,
+    )
     input_ref, declaration = inputs.input_set_ref, inputs.declaration
     check_new_run_budget(uow.connection, task, declaration.budget, policy,
                          item=item, assignment=inputs.requirements.assignment, binding=binding)
@@ -296,7 +299,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     return RuntimeStartRequest(runtime_input=incoming, context=package, policy=policy)
 
 
-def _session_for_run(context, request, item):
+def _session_for_run(context, request, item, *, declaration):
     uow, task = context.uow, context.task
     if request.session_id is not None:
         session = uow.connection.execute(select(agent_sessions).where(
@@ -321,11 +324,14 @@ def _session_for_run(context, request, item):
             request.service_tier is not None and request.service_tier != old.policy.service_tier
         ):
             raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_output_tokens"} & request.model_fields_set:
+        if {"max_output_tokens"} & request.model_fields_set and request.max_output_tokens is not None:
             raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
         policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
         binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
-        return session["session_id"], session["version"], session["history_key"], policy, old.context.tool_names, binding
+        tools = filter_protocol_tools_in_uow(
+            uow.connection, task, policy.tool_protocol_revision, declaration=declaration,
+        )
+        return session["session_id"], session["version"], session["history_key"], policy, tools, binding
     if request.expected_session_version != 0:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
     binding = resolve_selection_in_uow(
@@ -334,7 +340,12 @@ def _session_for_run(context, request, item):
         model_config_id=request.model_config_id,
         model_name=request.model_name,
     )
-    if request.max_output_tokens > binding.model.max_output_tokens:
+    resolved_max_output = (
+        min(32_768, binding.model.max_output_tokens)
+        if request.max_output_tokens is None
+        else request.max_output_tokens
+    )
+    if resolved_max_output > binding.model.max_output_tokens:
         raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
     secret_ref = (
         EngineeringRef(
@@ -354,7 +365,7 @@ def _session_for_run(context, request, item):
     if request.role == "deployment_planner":
         epoch_id, protocol = "agent-deployment-r1", DEPLOYMENT_TOOL_PROTOCOL_REVISION
     elif request.role == "coordinator":
-        epoch_id, protocol = "agent-coordinator-r1", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
+        epoch_id, protocol = "agent-coordinator-r2", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
     elif request.role == "operator":
         epoch_id, protocol = "agent-operator-r1", OPERATOR_TOOL_PROTOCOL_REVISION
     else:
@@ -369,7 +380,7 @@ def _session_for_run(context, request, item):
         epoch_id=epoch_id,
         role=request.role,
         tool_protocol_revision=protocol,
-        max_output_tokens=request.max_output_tokens,
+        max_output_tokens=resolved_max_output,
     )
-    tools = tuple(tool.action for tool in NAMED_TOOL_PROTOCOLS[protocol])
+    tools = filter_protocol_tools_in_uow(uow.connection, task, protocol, declaration=declaration)
     return "agent-session-" + context.envelope.command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding

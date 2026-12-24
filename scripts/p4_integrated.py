@@ -41,10 +41,12 @@ from packages.contracts.p1.delivery_requests import (
 )
 from packages.contracts.p1.identity_requests import RevokeSessionRequest
 from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
-from scripts.p4_delivery_check import LocalResources, database_facts, local, loopback, request
+from scripts.p4_delivery_check import LocalResources, database_facts, local, request
 from scripts.p4_executor_restart import restart
 from scripts.p4_permits_fixture import CONFIG, TARGET, new_session
 from scripts.stack_runtime_io import ensure_remote_tls, write_private_file
+
+_LOOPBACK = ("127.0.0.1", 58080)
 
 channel = import_module("services.remote-agent.channel")
 runtime = import_module("services.remote-agent.runtime")
@@ -89,10 +91,7 @@ class TargetBackend(local._LocalBackend):
     fault = False
     check_current = local.Backend.check_current
 
-    def available_secret_refs(self):
-        return tuple(self._values)
-
-    def _artifacts(self, deployment, step):
+    def _artifacts(self, deployment, step, *, grant_id=None):
         directory = ledger.private_directory(self.directory / deployment.operation_id)
         facts = local.archives.prepare(self.channel, self.docker, deployment, directory,
             check_resources=lambda: self.resources.verify(deployment.plan.configuration.resources),
@@ -214,7 +213,7 @@ def check_frontend(title, heading):
     assert f"<title>{title}</title>" in page
     script = re.search(r'src="(/assets/[A-Za-z0-9_-]+\.js)"', page)
     assert script
-    with closing(HTTPConnection(*loopback._LOOPBACK, timeout=5)) as connection:
+    with closing(HTTPConnection(*_LOOPBACK, timeout=5)) as connection:
         connection.request("GET", script[1])
         response = connection.getresponse()
         assert response.status == 200
@@ -376,7 +375,7 @@ def run(*, pools, worker, actor, manifests, store, client, project_id, task_id, 
     delivery = DeliveryApplication(pools.normal, pools.control,
                                    enqueue_deployment=engineering_enqueuer(client, "deployment"))
     with socket.socket() as check:
-        check.bind(loopback._LOOPBACK)
+        check.bind(_LOOPBACK)
     with TemporaryDirectory(prefix="p4-integrated-", dir=directory) as work:
         root = Path(work)
         with https(root, worker, store) as address:

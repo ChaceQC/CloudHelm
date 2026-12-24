@@ -1,9 +1,11 @@
-"""采纳只创建开发输入和工作项，不写 Git 或用户接管的工作区。"""
+"""采纳部署分析或直接创建项目开发任务，按项目描述生成通用验收配置。"""
+
+from __future__ import annotations
 
 from contextlib import closing
 from importlib import import_module
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from database.commands import save_result
 from database.uow import UnitOfWork
@@ -11,8 +13,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.project_inputs import create_bound_task, project_checks
 from modules.collaboration.tables import work_items
-from modules.collaboration.writable_paths import project_writable_paths
+from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, project_writable_globs
 from modules.integration.git_merge import MergeGitStore
+from modules.operations.repair_source import register_task_commit
 from modules.projects.deployment_analysis import project_command, read_adoption, registered_source
 from modules.projects.deployment_inventory import _read_descriptor
 from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
@@ -20,8 +23,9 @@ from modules.sync.events import append_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME
-from packages.contracts.p1.reference_requests import ReferenceTaskResult
+from packages.contracts.p1.engineering_commands import ProjectTaskResult
+from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
+from packages.contracts.p1.source_requests import normalize_target_branch
 from packages.contracts.p2.deployment_analysis import AdoptDeployment, DeploymentAdoption
 
 
@@ -30,66 +34,134 @@ class _AdoptionCommand(Contract):
     selection: AdoptDeployment
 
 
-def _check_head(registration, source, commit, paths, directory="."):
-    registry = import_module("services.dev-runner.engineering_registry")
+def _validate_target_branch(value: str | None) -> str | None:
+    if value is None:
+        return None
     try:
-        with (registry.EngineeringRegistry(registration).admit(0) as storage,
-              closing(GitObjectStore(storage.git_root)) as git):
-            git.register_source(source)
-            if MergeGitStore(git).current_tip(source) != commit:
-                raise TaskBoundaryError("deployment_source_changed")
-            if not paths:
-                return
-            with git.open_commit(source, commit) as (tree, read_file):
+        return normalize_target_branch(value)
+    except ValueError:
+        raise TaskBoundaryError("git_target_branch_invalid", status_code=422) from None
+
+
+def _check_head(
+    registration,
+    source,
+    commit,
+    globs,
+    directory=".",
+    *,
+    allow_default: bool = False,
+    allow_advance: bool = False,
+    target_branch: str | None = None,
+) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
+    registry = import_module("services.dev-runner.engineering_registry")
+    effective_source = source.model_copy(update={"target_branch": target_branch}) if target_branch else source
+    try:
+        with (
+            registry.EngineeringRegistry(registration).admit(0) as storage,
+            closing(GitObjectStore(storage.git_root)) as git,
+        ):
+            git.register_source(effective_source)
+            current_tip = MergeGitStore(git).current_tip(effective_source)
+            if current_tip != commit:
+                if not allow_advance:
+                    raise TaskBoundaryError("deployment_source_changed")
+                commit = current_tip
+            if not globs and not allow_default:
+                return commit, (), DEFAULT_PROTECTED_GLOBS, None
+            resolved_globs: tuple[str, ...] = ()
+            merged_protected: list[str] = list(DEFAULT_PROTECTED_GLOBS)
+            seen_protected = {item.casefold() for item in merged_protected}
+            effective_descriptor: ProjectDescriptor | None = None
+            with git.open_commit(effective_source, commit) as (tree, read_file):
                 files = {entry.path: entry for entry in tree.files}
                 for folder in dict.fromkeys((".", directory)):
                     path = DESCRIPTOR_FILENAME if folder == "." else folder + "/" + DESCRIPTOR_FILENAME
                     state, descriptor = _read_descriptor(files.get(path), read_file, [])
                     if state in ("invalid", "restricted"):
                         raise TaskBoundaryError("project_descriptor_unavailable")
+                    if descriptor is not None:
+                        effective_descriptor = descriptor
                     try:
-                        project_writable_paths(paths, descriptor, app_directory=folder)
+                        resolved, protected = project_writable_globs(
+                            descriptor, globs if globs else None, app_directory=folder,
+                        )
                     except ValueError:
                         raise TaskBoundaryError("project_writable_path_not_allowed", status_code=422) from None
-    except WorkspaceFileError:
+                    resolved_globs = resolved
+                    for item in protected:
+                        key = item.casefold()
+                        if key not in seen_protected:
+                            seen_protected.add(key)
+                            merged_protected.append(item)
+            return commit, resolved_globs, tuple(merged_protected), effective_descriptor
+    except WorkspaceFileError as error:
+        if error.code in {"git_target_branch_unavailable", "git_target_branch_symbolic"}:
+            raise TaskBoundaryError(error.code, status_code=422) from None
         raise TaskBoundaryError("source_commit_unavailable") from None
     except (OSError, registry.DevelopmentStorageError, registry.EngineeringRegistryError):
         raise TaskBoundaryError("source_storage_unavailable", status_code=503) from None
 
 
-def _start_development(uow, agents, actor, project_id, revision, command, ref, checks, paths, development):
-    return create_bound_task(uow, actor, project_id, revision, command.command_id, ref, checks,
-        title=development.title, goal=development.goal, budget=development.budget, paths=paths,
-        human_test=development.human_test, mode=development.collaboration_mode, client=agents.client)
+def _start_development(
+    uow, agents, actor, project_id, revision, command, ref, checks, globs, protected_globs,
+    development, *, descriptor: ProjectDescriptor | None = None, target_branch: str | None = None,
+):
+    return create_bound_task(
+        uow, actor, project_id, revision, command.command_id, ref, checks,
+        title=development.title, goal=development.goal, budget=development.budget,
+        paths=globs, protected_globs=protected_globs, descriptor=descriptor,
+        target_branch=target_branch, human_test=development.human_test,
+        skip_allowed=development.skip_allowed, mode=development.collaboration_mode,
+        client=agents.client,
+    )
 
 
 def create_project_task(agents, actor, project_id, body, key):
+    normalized_branch = _validate_target_branch(body.target_branch)
     with UnitOfWork(agents.engine) as uow:
         _, _, previous = project_command(uow, actor, project_id, body, key, "project-development-r1", write=True)
         if previous:
-            return ReferenceTaskResult.model_validate(previous.result)
+            return ProjectTaskResult.model_validate(previous.result)
         source, _ = registered_source(uow.connection, project_id, body.source_ref)
-    _check_head(agents.engineering_registration, source, body.source_ref.revision, body.writable_paths)
-    checks = project_checks(body.acceptance)
+    requested = body.writable_globs if "writable_globs" in body.model_fields_set else ()
+    resolved_commit, writable_globs, protected_globs, descriptor = _check_head(
+        agents.engineering_registration, source, body.source_ref.revision,
+        requested, allow_default=True, allow_advance=True, target_branch=normalized_branch,
+    )
+    checks = project_checks(descriptor)
     with UnitOfWork(agents.engine) as uow:
-        auth, command, previous = project_command(uow, actor, project_id, body, key, "project-development-r1", write=True)
+        auth, command, previous = project_command(
+            uow, actor, project_id, body, key, "project-development-r1", write=True,
+        )
         if previous:
-            return ReferenceTaskResult.model_validate(previous.result)
-        result = _start_development(uow, agents, actor, project_id, body.expected_project_revision, command,
-                                    body.source_ref, checks, body.writable_paths, body)
+            return ProjectTaskResult.model_validate(previous.result)
+        effective_ref = body.source_ref
+        if resolved_commit != body.source_ref.revision:
+            observed_at = uow.connection.scalar(select(func.clock_timestamp()))
+            effective_ref = register_task_commit(
+                uow.connection, project_id, source.source_id, resolved_commit, observed_at, auth,
+            )
+        result = _start_development(
+            uow, agents, actor, project_id, body.expected_project_revision, command,
+            effective_ref, checks, writable_globs, protected_globs, body,
+            descriptor=descriptor, target_branch=normalized_branch,
+        )
         save_result(uow.connection, command, result, status_code=201, authorization=auth)
         return result
 
 
 def _selection(uow, actor, project_id, scoped, key):
     db, body = uow.connection, scoped.selection
-    auth, command, previous = project_command(uow, actor, project_id, scoped, key, "deployment-adoption-r1",
-                                                write=bool(body.selected_paths))
+    auth, command, previous = project_command(
+        uow, actor, project_id, scoped, key, "deployment-adoption-r1", write=bool(body.selected_paths),
+    )
     if previous:
         return auth, command, None, DeploymentAdoption.model_validate(previous.result)
     a = deployment_analyses.c
     row = db.execute(select(deployment_analyses).where(
-        a.project_id == project_id, a.analysis_id == scoped.analysis_id).with_for_update()).one_or_none()
+        a.project_id == project_id, a.analysis_id == scoped.analysis_id,
+    ).with_for_update()).one_or_none()
     if row is None:
         raise TaskBoundaryError("deployment_analysis_not_found", status_code=404)
     if row.source_ref_json != body.expected_source_ref.model_dump(mode="json"):
@@ -110,9 +182,11 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         if previous:
             return previous
         source, _ = registered_source(uow.connection, project_id, body.expected_source_ref)
-    _check_head(agents.engineering_registration, source, body.expected_source_ref.revision,
-                body.selected_paths, row.app_directory)
-    checks = project_checks(body.development.acceptance) if body.development else None
+    _, writable_globs, protected_globs, descriptor = _check_head(
+        agents.engineering_registration, source, body.expected_source_ref.revision,
+        body.selected_paths, row.app_directory,
+    )
+    checks = project_checks(descriptor) if body.development else None
     with UnitOfWork(agents.engine) as uow:
         db = uow.connection
         auth, command, row, previous = _selection(uow, actor, project_id, scoped, key)
@@ -120,19 +194,31 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
             return previous
         task_id = work_item_id = None
         if body.development:
-            result = _start_development(uow, agents, actor, project_id, auth.resource_revision, command,
-                body.expected_source_ref, checks, body.selected_paths, body.development)
+            result = _start_development(
+                uow, agents, actor, project_id, auth.resource_revision, command,
+                body.expected_source_ref, checks, writable_globs, protected_globs, body.development,
+                descriptor=descriptor,
+            )
             task_id = result.task.task_id
             work_item_id = db.execute(select(work_items.c.work_item_id).where(
-                work_items.c.task_id == task_id)).scalar_one()
-        adoption = DeploymentAdoption(adoption_id="adoption-" + command.command_id, analysis_id=analysis_id,
-            decision=body.decision, selected_paths=body.selected_paths, task_id=task_id, work_item_id=work_item_id)
-        db.execute(insert(deployment_adoptions).values(adoption_id=adoption.adoption_id, analysis_id=analysis_id,
-            project_id=project_id, expected_source_ref_json=row.source_ref_json, decision=body.decision,
-            selected_paths_json=list(body.selected_paths), task_id=task_id, work_item_id=work_item_id,
-            created_by=actor.principal.subject_id))
+                work_items.c.task_id == task_id,
+            )).scalar_one()
+        adoption = DeploymentAdoption(
+            adoption_id="adoption-" + command.command_id, analysis_id=analysis_id,
+            decision=body.decision, selected_paths=body.selected_paths,
+            task_id=task_id, work_item_id=work_item_id,
+        )
+        db.execute(insert(deployment_adoptions).values(
+            adoption_id=adoption.adoption_id, analysis_id=analysis_id,
+            project_id=project_id, expected_source_ref_json=row.source_ref_json,
+            decision=body.decision, selected_paths_json=list(body.selected_paths),
+            task_id=task_id, work_item_id=work_item_id, created_by=actor.principal.subject_id,
+        ))
         save_result(db, command, adoption, status_code=201, authorization=auth)
-        append_event(db, command_id=command.command_id, project_id=project_id, aggregate_kind="deployment_analysis",
-            aggregate_id=analysis_id, aggregate_version=2, event_type="project.deployment_analysis_adopted",
-            schema_version="deployment-adoption-r1", payload=adoption)
+        append_event(
+            db, command_id=command.command_id, project_id=project_id,
+            aggregate_kind="deployment_analysis", aggregate_id=analysis_id, aggregate_version=2,
+            event_type="project.deployment_analysis_adopted", schema_version="deployment-adoption-r1",
+            payload=adoption,
+        )
         return adoption

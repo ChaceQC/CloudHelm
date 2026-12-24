@@ -78,6 +78,7 @@ export function useHub() {
     snapshotReady.current = false;
     setHubTimeOrigin(null);
     void invoke("hub_unsubscribe_agent_run").catch(() => {});
+    void invoke("hub_unsubscribe_service_logs").catch(() => {});
     void invoke("deployed_app_close_all").catch(() => {});
     closePreviews();
     setSnapshot(null); setInbox(null); setInboxError(""); setTaskViews(new Map()); setEvents([]); setDisplayedReceipt(null); setDisplayedRejection(null); setReceiptHistory([]);
@@ -168,7 +169,7 @@ export function useHub() {
     const applies = () => selected() && sequence === revision.current;
     clearTimeout(timer.current);
     snapshotReady.current = false;
-    setConnection("syncing");
+    if (!scope.current?.live) setConnection("syncing");
     try {
       const sentAt = performance.now();
       const next = await read<Snapshot>(generation, objectPath(id, "snapshot", "").replace(/\/$/, ""));
@@ -193,6 +194,9 @@ export function useHub() {
       snapshotReady.current = true;
       setTaskViews(previous => new Map([...previous].filter(([, item]) => item.cursor > next.cursor)));
       setSnapshot(next); setError("");
+      setProjects(previous => previous.map(item =>
+        item.project_id === next.project.project_id ? next.project : item,
+      ));
       void refreshInbox(id, generation);
       if (value.live) setConnection("live");
       if (!value.subscriptionId) subscribe(value, generation);
@@ -554,16 +558,16 @@ export function useHub() {
       if (matches(generation, expected)) { running.current = false; setBusy(false); }
     }
   };
-  const command = (route: string, body: Record<string, unknown>): Promise<CommandOutcome> => {
+  const command = (route: string, body: Record<string, unknown>, method: "POST" | "PATCH" = "POST"): Promise<CommandOutcome> => {
     if (!renderedGeneration || renderedGeneration !== active.current) return Promise.resolve({ ok: false, error: "session_changed" });
     if (connection !== "live") return Promise.resolve({ ok: false, error: "离线只读状态，重连后恢复写入" });
     if (busy || running.current) return Promise.resolve({ ok: false, error: "当前有命令正在执行" });
-    if (pending.some(p => p.route === route)) {
+    if (pending.some(p => p.route === route && p.method === method)) {
       const msg = "该接口有上次未确认的操作，请先核对结果";
       setError(msg);
       return Promise.resolve({ ok: false, error: msg });
     }
-    return execute({ method: "POST", route, body, idempotency_key: crypto.randomUUID() });
+    return execute({ method, route, body, idempotency_key: crypto.randomUUID() });
   };
   const postRead = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
     const generation = renderedGeneration;
@@ -598,20 +602,41 @@ export function useHub() {
     const latest = taskViews.get(task.task_id)?.task;
     return latest && latest.version >= task.version ? latest : task;
   }) ?? [];
+  const subscribeServiceLogs = async (params: {
+    projectId: string;
+    bindingId: string;
+    service: string;
+    tail: number;
+    subscriptionId: string;
+  }) => {
+    const generation = renderedGeneration;
+    if (!generation || generation !== active.current) throw new HubError("session_changed");
+    return invoke<string>("hub_subscribe_service_logs", {
+      generation,
+      projectId: params.projectId,
+      bindingId: params.bindingId,
+      service: params.service,
+      tail: params.tail,
+      subscriptionId: params.subscriptionId,
+    });
+  };
+  const unsubscribeServiceLogs = () => {
+    void invoke("hub_unsubscribe_service_logs").catch(() => {});
+  };
   const whyCannot = (action?: string): string | undefined => {
     if (connection !== "live") return "需保持实时连接状态才能写入";
     if (busy) return "当前有操作正在提交，请等待响应";
     if (!snapshot) return "尚未加载项目快照";
     if (action && !snapshot.available_actions.includes(action)) {
       const label = ACTION_META[action]?.label ?? action;
-      return `缺少「${label}」权限 (${action})`;
+      return `当前账号没有「${label}」权限`;
     }
     return undefined;
   };
   return { identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, reloadProjects, snapshot, inbox, inboxError, tasks, connection, error, events, previewRevision,
     now, stackHealth, refreshStackHealth,
     receipt: displayedReceipt?.receipt ?? null, receiptHistory, pending, busy,
-    connect, disconnect, selectProject, refresh, refreshInbox, query, postRead, command, submitSecret, openPreview, closePreviews, generation: renderedGeneration,
+    connect, disconnect, selectProject, refresh, refreshInbox, query, postRead, command, submitSecret, openPreview, closePreviews, subscribeServiceLogs, unsubscribeServiceLogs, generation: renderedGeneration,
     clearError: () => setError(""),
     retry: (original: PendingCommand) => {
       if (!busy && connection === "live") void execute(original, true, original.generation);

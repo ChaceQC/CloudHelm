@@ -28,10 +28,12 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_application import RemoteApplication
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
+from packages.contracts.p1.compose_contracts import ComposeEnvironmentConfig
 from packages.contracts.p1.delivery_records import EnvironmentState, TargetObservation
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest,
 )
+from packages.contracts.p1.environment_secrets import CreateEnvironmentSecretRequest
 from packages.contracts.p1.identity_requests import DisableUserRequest
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEAD
 from packages.contracts.p1.remote_delivery import RemoteObservationRequest, RemotePoll
@@ -65,12 +67,32 @@ def prepare_plan(hub, token):
         release = command(RELEASE)
         binding = command(CreateEnvironmentRequest(environment_id="compare-" + uuid4().hex,
             target_id=TARGET.target_id, installation_id=TARGET.installation_id)).object_id
+        key_file = hub.directory / "delivery_secret.key"
+        key_file.write_bytes(secrets.token_bytes(32))
+        os.chmod(key_file, 0o600)
+        os.environ["CLOUDHELM_DELIVERY_SECRET_KEY_FILE"] = str(key_file)
+        pw_sec = delivery.create_secret(
+            hub.actor, PROJECT, binding,
+            CreateEnvironmentSecretRequest(name="POSTGRES_PASSWORD", kind="env", value=SecretStr("owner-compare-secret")),
+        )
+        url_sec = delivery.create_secret(
+            hub.actor, PROJECT, binding,
+            CreateEnvironmentSecretRequest(
+                name="DATABASE_URL", kind="env",
+                value=SecretStr("postgresql+psycopg://reference_app:app-compare-secret@postgres:5432/reference_notes"),
+            ),
+        )
+        config = ComposeEnvironmentConfig(
+            config_revision_id=CONFIG.config_revision_id,
+            parameters=CONFIG.parameters,
+            secret_refs={"POSTGRES_PASSWORD": pw_sec.secret_ref, "DATABASE_URL": url_sec.secret_ref},
+        )
         command(CreateEnvironmentConfigRequest(release_id=release.object_id, expected_config_revision=0,
-            configuration=CONFIG, resources=TARGET.capacity), binding)
+            configuration=config, resources=TARGET.capacity), binding)
         state = EnvironmentState(environment_revision=0)
         observation = TargetObservation(observation_id="empty", binding_id=binding, target_id=TARGET.target_id,
             installation_id=TARGET.installation_id, generation=TARGET.generation, executor_instance=TARGET.executor_instance,
-            reconciled=True, state=state, observed_at=datetime.now(UTC), available_secret_refs=tuple(CONFIG.secret_refs.values()))
+            reconciled=True, state=state, observed_at=datetime.now(UTC))
         remote.observe(token, RemoteObservationRequest(observation=observation))
         plan = command(CreateDeploymentPlanRequest(release_id=release.object_id,
             config_revision_id=CONFIG.config_revision_id, expected_environment_revision=0,
@@ -142,7 +164,8 @@ def project_database(root, deployment):
         request = dict(operation_id=deployment.operation_id, installation_id=TARGET.installation_id,
             database_instance_id=name, input_digest=step.input_digest, target_database_revision=REFERENCE_HEAD,
             expected_revision=None, migration_chain=[item.model_dump() for item in REFERENCE_CHAIN],
-            application_password=secrets.token_urlsafe(32), reference_schema=True, query_only=False)
+            application_identity="reference_app", application_password=secrets.token_urlsafe(32),
+            reference_schema=True, query_only=False)
         url = URL.create("postgresql+psycopg", username="reference_owner", database="reference_notes",
                          query={"host": str(socket)})
         migration = import_module("services.remote-agent.migration")
@@ -190,7 +213,7 @@ def compare(root, task_id, deployment):
     with closing(Ledger(root / "remote", TARGET.installation_id, initialize=True)):
         pass
     config = dict(state_directory=str(root / "remote"), registration=TARGET.model_dump(mode="json"),
-        docker_socket="/var/run/docker.sock", secret_files={}, resources=dict(mount_root=str(root),
+        docker_socket="/var/run/docker.sock", resources=dict(mount_root=str(root),
             cgroup_path=str(root), cgroup_parent="drill", daemon_pid_file=str(root / "unused")))
     (root / "remote.json").write_text(json.dumps(config), encoding="utf-8")
     first = cli(p4_recovery, "inspect", expected=1)

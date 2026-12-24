@@ -1,4 +1,4 @@
-"""申请与审批都锁住环境，重读故障和线上版本。重启结果不改变故障状态。"""
+"""申请与审批都锁住环境，重读故障和线上版本。支持环境内任意已部署服务的单选或多选重启。"""
 
 from datetime import timedelta
 from uuid import uuid4
@@ -11,6 +11,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import environment_revisions
+from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor
@@ -24,7 +25,60 @@ from packages.contracts.p1.delivery_requests import DeliveryCommandBody
 from packages.contracts.p1.restart import RestartList, RestartOperation, RestartPlan
 
 
-def current_plan(db, project_id, incident_id, revision, auth, *, previous=None):
+def _init_services(release, deployed_plan) -> set[str]:
+    init_set: set[str] = set()
+    if deployed_plan is not None:
+        init_set.update(deployed_plan.step_inputs.get("health_verify", {}).get("init_services") or ())
+    for svc in release.runtime.services.values():
+        for dep_role, dep in (svc.depends_on or {}).items():
+            if dep.condition == "service_completed_successfully":
+                init_set.add(dep_role)
+    return init_set
+
+
+def _ordered_eligible_services(release, state, init_services: set[str]) -> list[str]:
+    ordered: list[str] = []
+    for role in release.definition.output_roles:
+        if role in state.services and role not in init_services and role not in ordered:
+            ordered.append(role)
+    for role in sorted(state.services):
+        if role not in init_services and role not in ordered:
+            ordered.append(role)
+    return ordered
+
+
+def _resolve_default_services(incident, release, state, init_services: set[str]) -> tuple[str, ...]:
+    eligible = _ordered_eligible_services(release, state, init_services)
+    if not eligible:
+        raise TaskBoundaryError("restart_state_changed")
+    eligible_set = set(eligible)
+    affected = tuple(svc for svc in incident.affected_services if svc in eligible_set)
+    if affected:
+        return affected
+    for role in eligible:
+        if state.services[role].state != "running":
+            return (role,)
+    definition = release.definition
+    entry = definition.entry_service or (
+        definition.preview.entry_service if definition.preview.mode != "none" else None
+    )
+    if entry and entry in eligible_set:
+        return (entry,)
+    db_role = definition.migration_config.database_service if definition.migration_config else None
+    for role in eligible:
+        if role != db_role:
+            return (role,)
+    return (eligible[0],)
+
+
+def _restart_impact(services: tuple[str, ...]) -> str:
+    joined = "、".join(services)
+    if len(services) == 1:
+        return f"重启服务 {joined}（保留原镜像与当前环境配置，期间该服务会短暂中断）"
+    return f"重启服务 {joined}（保留原镜像与当前环境配置，期间这些服务会短暂中断）"
+
+
+def current_plan(db, project_id, incident_id, revision, auth, *, services=None, previous=None):
     binding_id = (previous.binding.binding_id if previous else read_incident(db, project_id, incident_id).binding_id)
     row, binding = lock_binding(db, project_id, binding_id)
     item = read_incident(db, project_id, incident_id)
@@ -36,28 +90,69 @@ def current_plan(db, project_id, incident_id, revision, auth, *, previous=None):
         raise TaskBoundaryError("restart_environment_busy")
     target, observation, now = fresh_target(db, binding)
     state, drift = observation.state, latest_drift(db, binding.binding_id)
-    # 后端已停机时汇总的 release_id、config_revision_id 为空，按实际服务标签核对。
     history = environment_revisions.c
-    deployment = db.scalar(select(history.operation_id).where(history.binding_id == binding.binding_id,
-        history.environment_revision == row["environment_revision"]))
+    rev_row = db.execute(select(history.operation_id, history.plan_id).where(
+        history.binding_id == binding.binding_id,
+        history.environment_revision == row["environment_revision"],
+    )).one_or_none()
+    deployment = rev_row.operation_id if rev_row else None
     if (not deployment or not drift or drift.kind != "matched" or state.unregistered_resources
-            or state.environment_revision != row["environment_revision"]
-            or set(state.services) != {"backend", "frontend", "postgres"}
-            or any(state.services[role].state != "running" for role in ("frontend", "postgres"))
-            or state.services["backend"].operation_id != deployment or not state.database_revision):
+            or state.environment_revision != row["environment_revision"] or not state.services):
         raise TaskBoundaryError("restart_state_changed")
-    config = read_object(db, project_id, "configuration", row["config_revision_id"]).value.configuration
-    if not set(config.secret_refs.values()) <= set(observation.available_secret_refs):
-        raise TaskBoundaryError("deployment_secret_reference_unavailable")
-    backend = state.services["backend"]
-    plan = RestartPlan(incident_id=incident_id, incident_revision=revision, binding=binding,
-        deployment_id=deployment, environment_revision=state.environment_revision, release_id=row["release_id"],
-        config_revision_id=row["config_revision_id"], database_revision=state.database_revision,
-        loaded_image_id=backend.loaded_image_id, backend_state=backend.state, state_digest=delivery_digest(state),
+    release = read_object(db, project_id, "release", row["release_id"]).value
+    config_rev = read_object(db, project_id, "configuration", row["config_revision_id"]).value
+    deployed_plan = read_object(db, project_id, "plan", rev_row.plan_id).value if rev_row and rev_row.plan_id else None
+    init_services = _init_services(release, deployed_plan)
+
+    if previous is not None:
+        selected = previous.services
+    elif services is not None:
+        selected = tuple(services)
+    else:
+        selected = _resolve_default_services(item, release, state, init_services)
+
+    invalid = [role for role in selected if role not in state.services or role in init_services]
+    if not selected or invalid:
+        if previous is not None:
+            raise TaskBoundaryError("restart_state_changed")
+        raise TaskBoundaryError("restart_service_invalid", status_code=422, object_ids=tuple(invalid))
+
+    known_ops = set(db.scalars(select(history.operation_id).where(
+        history.binding_id == binding.binding_id,
+        history.environment_revision <= row["environment_revision"],
+    )))
+    if any(state.services[role].operation_id not in known_ops for role in selected):
+        raise TaskBoundaryError("restart_state_changed")
+
+    validate_binding_references(
+        db,
+        project_id,
+        binding.binding_id,
+        release.runtime,
+        config_rev.configuration,
+        expected_secret_digests=config_rev.secret_digests,
+    )
+    plan = RestartPlan(
+        incident_id=incident_id,
+        incident_revision=revision,
+        binding=binding,
+        deployment_id=deployment,
+        environment_revision=state.environment_revision,
+        release_id=row["release_id"],
+        config_revision_id=row["config_revision_id"],
+        database_revision=state.database_revision,
+        services=selected,
+        loaded_image_ids={role: state.services[role].loaded_image_id for role in selected},
+        service_states={role: state.services[role].state for role in selected},
+        state_digest=delivery_digest(state),
         observation_id=previous.observation_id if previous else observation.observation_id,
-        executor_instance=target.executor_instance, generation=target.generation,
-        policy_revision=auth.policy_revision, authorization_revision=auth.permission_revision,
-        expires_at=previous.expires_at if previous else now + timedelta(minutes=10))
+        executor_instance=target.executor_instance,
+        generation=target.generation,
+        policy_revision=auth.policy_revision,
+        authorization_revision=auth.permission_revision,
+        expires_at=previous.expires_at if previous else now + timedelta(minutes=10),
+        impact=previous.impact if previous else _restart_impact(selected),
+    )
     if previous and (plan != previous or now >= previous.expires_at):
         raise TaskBoundaryError("restart_plan_expired_or_changed")
     return plan, now
@@ -87,8 +182,8 @@ def _get(db, incident_id, operation_id, *, lock=False):
     return RestartOperation.model_validate(value)
 
 
-def _request(db, auth, project_id, incident_id, command_id, revision):
-    plan, now = current_plan(db, project_id, incident_id, revision, auth)
+def _request(db, auth, project_id, incident_id, command_id, revision, services):
+    plan, now = current_plan(db, project_id, incident_id, revision, auth, services=services)
     rows = incident_restarts.c
     pending = select(rows.operation_id).where(rows.binding_id == plan.binding.binding_id,
         rows.status.in_(("pending", "approved")),
@@ -128,21 +223,21 @@ def change_restart(engine, actor, project_id, incident_id, key, body, *, operati
         if operation_id:
             value = _approve(db, auth, project_id, incident_id, envelope.command_id, operation_id, body.plan_digest)
         else:
-            value = _request(db, auth, project_id, incident_id, envelope.command_id, body.incident_revision)
+            value = _request(db, auth, project_id, incident_id, envelope.command_id, body.incident_revision, body.services)
         save_result(db, envelope, value, status_code=200 if operation_id else 201, authorization=auth)
         return value
 
 
 def quick_approve_restart(engine, actor, project_id, incident_id, key, body):
-    """单事务补齐故障认领与通知确认，并直接创建和批准后端重启请求。"""
+    """单事务补齐故障认领与通知确认，并直接创建和批准服务重启请求。"""
     if not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("restart_requires_human", status_code=403)
     with UnitOfWork(engine) as uow:
         db = uow.connection
         delivery_context(uow, actor, project_id, "incident.respond")
-        auth = delivery_context(uow, actor, project_id, "deployment.approve").authorization.envelope
+        auth = delivery_context(uow, actor, project_id, "incident.approve").authorization.envelope
         intent = CommandIntent(request_schema_revision="p5-restart-quick-approve-r1", caller=actor.principal,
-            scope=auth.scope, target=auth.target, action="deployment.approve", expected_resource_revision=0)
+            scope=auth.scope, target=auth.target, action="incident.approve", expected_resource_revision=0)
         request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
         envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
             request_digest=request_digest(intent, request))
@@ -159,7 +254,7 @@ def quick_approve_restart(engine, actor, project_id, incident_id, key, body):
         item = ensure_claimed_and_acknowledged_in_uow(
             db, item, user_id=auth.caller.subject_id, command_id=envelope.command_id, now=now,
         )
-        plan, now = current_plan(db, project_id, incident_id, item.revision, auth)
+        plan, now = current_plan(db, project_id, incident_id, item.revision, auth, services=body.services)
         rows = incident_restarts.c
         pending = select(rows.operation_id).where(rows.binding_id == plan.binding.binding_id,
             rows.status.in_(("pending", "approved")),

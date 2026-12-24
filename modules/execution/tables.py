@@ -43,14 +43,6 @@ Index(
     postgresql_where=text("(allocation_json ->> 'state') IS DISTINCT FROM 'released'"),
 )
 
-resource_adjustments = Table(
-    "resource_adjustments", metadata,
-    Column("resource_adjustment_id", String(160), primary_key=True),
-    Column("reservation_id", String(160), ForeignKey("cloudhelm.resource_reservations.reservation_id"), nullable=False),
-    Column("request_digest", String(71), nullable=False),
-    Column("request_json", JSONB, nullable=False),
-    Column("result_json", JSONB, nullable=False),
-)
 # Maintenance-owned enrollment of an independent Runner host; one credential serves one pool.
 resource_runner_credentials = Table(
     "resource_runner_credentials", metadata,
@@ -66,7 +58,7 @@ resource_runner_credentials = Table(
 runner_check_steps = Table(
     "runner_check_steps", metadata,
     Column("reservation_id", String(160), ForeignKey("cloudhelm.resource_reservations.reservation_id"), primary_key=True),
-    Column("step_key", String(48), primary_key=True),
+    Column("step_key", String(160), primary_key=True),
     Column("run_id", String(160), ForeignKey("cloudhelm.commands.command_id"), nullable=False),
     Column("job_json", JSONB, nullable=False),
     Column("report_json", JSONB(none_as_null=True)),

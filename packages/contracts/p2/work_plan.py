@@ -6,6 +6,7 @@ from pydantic import AfterValidator, Field, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.p1.task_facts import WritableGlob
 from packages.contracts.p1.task_requests import BudgetAmount, PublicGoal
 from packages.contracts.p1.workspace_git import GitObjectId, workspace_path
 
@@ -18,13 +19,13 @@ class DeveloperAssignment(Contract):
     key: AssignmentKey
     goal: PublicGoal = Field(pattern=r"\S")
     deliverable: NonBlankText
-    writable_paths: tuple[WritablePath, ...] = Field(min_length=1)
+    writable_globs: tuple[WritableGlob, ...] = Field(min_length=1, max_length=128)
     depends_on: tuple[AssignmentKey, ...] = ()
     budget_limit: BudgetAmount | None = None
 
 
 class CollaborationSettings(Contract):
-    reply_timeout_minutes: int = Field(default=30, strict=True, ge=1, le=525600)
+    reply_timeout_minutes: int = Field(default=120, strict=True, ge=1, le=525600)
     rework_limit: int = Field(default=3, strict=True, ge=2, le=128)
 
 
@@ -59,11 +60,10 @@ class WorkItemChange(Contract):
 
 
 class RequirementRevision(Contract):
-    profile: Literal[
-        "title", "body", "keyword", "copy-initial", "copy-revised", "migration-initial", "migration-revised",
-    ]
     goal: NonBlankText
     contract: NonBlankText
+    summary: str | None = Field(default=None, min_length=1, max_length=2048)
+    affected_paths: tuple[WritableGlob, ...] = Field(default=(), max_length=64)
     changes: tuple[WorkItemChange, ...] = Field(min_length=1, max_length=8)
 
 
@@ -88,14 +88,14 @@ class TransferPathRequest(Contract):
     expected_input_validity_revision: Revision
     from_key: AssignmentKey
     to_key: AssignmentKey
-    path: WritablePath
+    path: WritableGlob
 
 
 class Assignment(CollaborationSettings):
     key: AssignmentKey
     transferred_to: AssignmentKey | None = None
     deliverable: NonBlankText
-    writable_paths: tuple[WritablePath, ...]
+    writable_globs: tuple[WritableGlob, ...]
     depends_on: tuple[AssignmentKey, ...]
     budget_limit: BudgetAmount | None = None
     base_commit: GitObjectId
@@ -106,7 +106,7 @@ class Assignment(CollaborationSettings):
     command_id: Identifier
 
     @model_validator(mode="after")
-    def check_writable_paths(self):
-        if (self.key == "integration" or self.transferred_to is not None) != (not self.writable_paths):
-            raise ValueError("assignment_writable_paths_invalid")
+    def check_writable_globs(self):
+        if (self.key == "integration" or self.transferred_to is not None) != (not self.writable_globs):
+            raise ValueError("assignment_writable_globs_invalid")
         return self

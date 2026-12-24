@@ -15,7 +15,8 @@ from pydantic import Field, SecretStr, model_validator
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_records import SecretVersionReference, TargetRegistration
+from packages.contracts.p1.build_requests import BuildPlatform
+from packages.contracts.p1.delivery_records import TargetRegistration
 
 SshAuthMode = Literal["private_key", "password"]
 RemoteConnectionMode = Literal["direct_https", "ssh_reverse_tunnel"]
@@ -28,7 +29,7 @@ class TargetListItemView(Contract):
     installation_id: Identifier
     executor_instance: Identifier
     generation: Revision
-    platform: Literal["linux/amd64"]
+    platform: BuildPlatform
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     supported_steps: tuple[str, ...] = Field(min_length=1, max_length=16)
     capacity: ResourceVector
@@ -40,12 +41,6 @@ class TargetListItemView(Contract):
 
 class TargetListView(Contract):
     items: tuple[TargetListItemView, ...] = Field(default=(), max_length=128)
-
-
-REFERENCE_DATABASE_REFS = {
-    "POSTGRES_PASSWORD": "secret://reference/db-owner-password@v1",
-    "DATABASE_URL": "secret://reference/db-app-url@v1",
-}
 
 
 class SshAccess(Contract):
@@ -162,13 +157,11 @@ class SshProbeResult(Contract):
 
 
 class RemoteBootstrapRequest(SshConnectionSecretInput, SshInstallOptions):
-    site_port: int | None = Field(default=None, strict=True, ge=1, le=65535)
     target_id: Identifier
     expected_host_key_sha256: str = Field(pattern=r"^SHA256:[A-Za-z0-9+/=]{43,44}$")
     connection_mode: RemoteConnectionMode = "direct_https"
     resources: ResourceVector
     credential_lifetime_days: int = Field(default=90, strict=True, ge=1, le=365)
-    application_secrets: dict[SecretVersionReference, SecretStr] = Field(default_factory=dict, max_length=32)
 
 
 class RemoteBootstrapStepStatus(Contract):
@@ -188,7 +181,6 @@ class RemoteBootstrapResult(Contract):
     docker_unit: str
     slice_unit: str
     tunnel_pid: int | None = None
-    secret_refs: dict[str, SecretVersionReference] = Field(max_length=32)
     steps: tuple[RemoteBootstrapStepStatus, ...] = Field(max_length=32)
     registration: TargetRegistration
 

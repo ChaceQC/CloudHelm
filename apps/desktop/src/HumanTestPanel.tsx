@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "./api";
 import { IconEye, IconPlus, IconRefresh } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, StatusBadge } from "./components/Primitives";
+import { StandalonePreviewCard } from "./components/StandalonePreviewCard";
 import { HumanTestRound } from "./HumanTestRound";
 import { shortenId } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
+import { formatPreviewEntrySummary, PREVIEW_MODE_LABELS, PREVIEW_START_HINTS, useProjectPreview } from "./lib/preview";
 import type { HumanTestOptions, HumanTestSession, Task } from "./types";
 import type { Hub } from "./useHub";
 
@@ -14,18 +16,7 @@ const taskGuard = (task: Task) => ({
   expected_input_validity_revision: task.input_validity_revision,
 });
 
-const preparationHints: Record<string, string> = {
-  human_test_verification_required: "请先通过正式验收，并在任务中采用当前候选的验收报告。",
-  project_integration_required: "请先将候选提交到项目合并队列，完成最终验收和合入。",
-  project_integration_not_accepted: "最终候选尚未获批并合入。请先查看合并队列。",
-  preview_profile_not_supported: "当前候选没有可用的预览配方。目前支持示例便签项目。",
-  formal_preview_not_registered: "当前 Hub 未启用正式预览。请连接已登记隔离路线和 HTTPS 入口的 Hub。",
-  formal_preview_runner_not_registered: "请联系管理员核对预览 Runner 和存储登记。",
-  formal_preview_runner_limits_unsupported: "预览配额不足。请联系管理员核对 Runner 和共享资源池的预览槽与资源上限。",
-  preview_clock_unavailable: "Hub 本机单调时钟不可用或出现异常，已暂停开放预览。请检查运行环境并重启 Hub。",
-};
-
-export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNavigation }) {
+export function HumanTestPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppNavigation }) {
   const identity = hub.identity?.session_id ?? "";
   const project = hub.snapshot?.project.project_id ?? "";
   const captured = hub.snapshot?.captured_at ?? "";
@@ -55,10 +46,19 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
   const selectedSession = current?.find(session => session.session_id === selectedSessionId);
   const currentOptions = options?.scope === optionScope ? options.value : null;
   const selectedCandidate = currentOptions?.candidates.find(item => item.candidate_id === candidate);
+  const selectedIsArtifactReview = selectedCandidate?.verification_mode === "artifact_review";
+  const selectedIsApiPreview = selectedCandidate?.preview_mode === "api_http";
   const blocker = currentOptions?.unavailable_reason;
-  const skipOnly = !!blocker && !!currentOptions?.skip_allowed;
+  const skipOnly = !!blocker && !!currentOptions?.skip_allowed && !!currentOptions.candidates.length;
   const prepareDisabled = hub.whyCannot("operation.query")
-    ?? (blocker ? (skipOnly ? undefined : "当前无法开启预览") : hub.whyCannot("operation.request"));
+    ?? (blocker && !skipOnly ? PREVIEW_START_HINTS[blocker] ?? "当前无法发起人工测试"
+      : !skipOnly && selectedCandidate && !selectedIsArtifactReview ? hub.whyCannot("operation.request") : undefined);
+  const sourcePreview = useProjectPreview(hub, currentOptions?.candidates.length === 0
+    && task.declaration.source_ref.authority === "projects" ? task.declaration.source_ref : undefined);
+  const noPreview = currentOptions?.candidates.length
+    ? currentOptions.candidates.every(item => item.preview_mode === "none")
+    : sourcePreview.preview?.mode === "none" || (current?.[0]?.verification_mode === "artifact_review"
+      && current[0].input_validity_revision === task.input_validity_revision);
   const active = current?.some(item => ["preparing", "awaiting_human", "testing"].includes(item.state));
   const freshSessions = sessions?.scope === scope && sessions.captured === captured && sessions.task === task && !loading && !error;
   const canStart = hub.can("task.command") && !!current && freshSessions && !active
@@ -90,7 +90,8 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
   const loadOptions = () => {
     const req = ++optionsQuery.current;
     setOptionsLoading(true);
-    void hub.query<HumanTestOptions>(`${route}/human-test-options`).then(value => {
+    void hub.query<HumanTestOptions>(`${route}/human-test-options`,
+      () => optionScopeRef.current === optionScope && optionsQuery.current === req).then(value => {
       if (optionScopeRef.current === optionScope && optionsQuery.current === req) {
         setOptions({ scope: optionScope, value });
         setTesterIdInput(prev => prev.trim() || value.tester_id || "");
@@ -117,8 +118,10 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
   }, [scope, captured, task, canRead]);
 
   useEffect(() => {
-    ++optionsQuery.current; setOptionsLoading(false); setOptionsError(""); setCandidate("");
-  }, [optionScope]);
+    setOptionsLoading(false); setOptionsError(""); setCandidate("");
+    if (canRead && hub.connection === "live") loadOptions();
+    return () => { ++optionsQuery.current; };
+  }, [optionScope, canRead, hub.connection]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -126,9 +129,13 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
         <div>
           <h3 className="ch-section-title">
             <IconEye size={15} />
-            <span>可选人工测试</span>
+            <span>人工测试</span>
           </h3>
-          <span className="ch-muted">在隔离窗口中测试已合入的候选，再回来提交结论。切换轮次或离开本页会关闭预览窗口。</span>
+          <span className="ch-muted">
+            {noPreview
+              ? "核对已合入候选的自动验证报告、构建产物与代码变更，再提交测试结论。"
+              : "选择已合入的候选版本，按项目配置进行在线预览测试或核验产物与报告。"}
+          </span>
         </div>
         <div className="ch-btn-group">
           <ActionButton
@@ -144,7 +151,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           <ActionButton
             size="sm"
             disabled={!identity || !project || !canRead || loading}
-            disabledReason={!canRead ? "缺少 resource.read 权限" : undefined}
+            disabledReason={!canRead ? "当前账号没有读取项目与资源信息的权限" : undefined}
             onClick={loadSessions}
           >
             <IconRefresh size={12} />
@@ -153,7 +160,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
         </div>
       </div>
 
-      {!canRead && <Callout tone="warn">当前权限不能读取人工测试记录 (`resource.read`)。</Callout>}
+      {!canRead && <Callout tone="warn">当前账号没有读取项目与资源信息的权限，无法查看人工测试记录。</Callout>}
       {error && <ErrorNotice code={error} prefix="人工测试查询失败" />}
 
       {/* Explicit Start Human Test Form */}
@@ -191,7 +198,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           {currentOptions && (
             <>
               {blocker && (
-                <Callout tone="warn" title={preparationHints[blocker] ?? "当前候选未满足最终合入与验收要求。"}>
+                <Callout tone="warn" title={PREVIEW_START_HINTS[blocker] ?? "当前候选未满足最终合入与验收要求。"}>
                   {skipOnly && "当前策略允许创建未部署的轮次，由指定测试者另行填写跳过原因。"}
                   <span className="ch-code-tag">{blocker}</span>
                 </Callout>
@@ -199,7 +206,7 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
               {!blocker && prepareDisabled && <Callout tone="warn">{prepareDisabled}</Callout>}
               <label className="ch-field">
                 <div className="ch-field-label">
-                  <span>指定测试者用户 ID (`tester_id`)</span>
+                  <span>指定测试者用户 ID</span>
                   {currentOptions.tester_id && testerIdInput.trim() !== currentOptions.tester_id && (
                     <button
                       type="button"
@@ -221,20 +228,37 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
                 <span className="ch-field-hint">
                   {currentOptions.tester_id
                     ? "默认填入当前具备测试权限的账户；也可指定本项目其他活跃测试者 ID。"
-                    : "当前账户无 human_test.enter 权限，可作为任务发起人为其他活跃测试者指定本轮人测。"}
+                    : "当前账号没有进入人工测试的权限，但可作为任务发起人为其他测试人员指定本轮测试。"}
                 </span>
               </label>
               <label className="ch-field">
                 <span className="ch-field-label">选择已合入的候选版本</span>
                 <select className="ch-select" value={candidate} onChange={e => setCandidate(e.target.value)} required>
                   <option value="">请选择候选版本</option>
-                  {currentOptions.candidates.map(item => (
-                    <option key={item.candidate_id} value={item.candidate_id}>
-                      {shortenId(item.label, 12, 6)}（{shortenId(item.candidate_id, 12, 6)}）
-                    </option>
-                  ))}
+                  {currentOptions.candidates.map(item => {
+                    const modeTag = item.entries && item.entries.length > 1
+                      ? `${PREVIEW_MODE_LABELS[item.preview_mode]} · ${item.entries.length} 个入口`
+                      : PREVIEW_MODE_LABELS[item.preview_mode];
+                    const basisTag = !item.verification_report_ref && item.build_operation_id ? " · 构建核验" : "";
+                    return (
+                      <option key={item.candidate_id} value={item.candidate_id}>
+                        {shortenId(item.label, 12, 6)}（{shortenId(item.candidate_id, 12, 6)} · {modeTag}{basisTag}）
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
+              {selectedCandidate && !blocker && (
+                <Callout tone="info">
+                  {selectedIsArtifactReview
+                    ? "该候选无在线预览，发起后直接进入产物与验证核验，无需启动运行环境。"
+                    : selectedCandidate.entries && selectedCandidate.entries.length > 1
+                      ? `本候选提供 ${selectedCandidate.entries.length} 个在线预览入口：${selectedCandidate.entries.map(formatPreviewEntrySummary).join("、")}。`
+                      : selectedIsApiPreview
+                        ? `API 服务入口 ${selectedCandidate.entry_service}，健康检查 ${selectedCandidate.health_path}。就绪后可打开${selectedCandidate.docs_path ? `接口文档 ${selectedCandidate.docs_path}` : "调试页 /"}。`
+                        : "预览就绪后，请在隔离窗口中测试网页应用。"}
+                </Callout>
+              )}
             </>
           )}
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -245,7 +269,9 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
               disabled={!canStart || !!prepareDisabled || optionsLoading || !!optionsError || !selectedCandidate || !testerIdInput.trim()}
               disabledReason={startDisabledReason ?? prepareDisabled ?? (!selectedCandidate ? "请选择候选版本" : !testerIdInput.trim() ? "请输入指定测试者用户 ID" : undefined)}
             >
-              {skipOnly ? "创建未部署的轮次" : "准备隔离预览"}
+              {skipOnly ? "创建未部署的轮次"
+                : selectedIsArtifactReview ? "发起产物核验"
+                  : selectedIsApiPreview ? "准备接口预览" : "准备隔离预览"}
             </ActionButton>
           </div>
         </form>
@@ -291,13 +317,16 @@ export function HumanTestPanel({ hub, task }: { hub: Hub; task: Task; nav: AppNa
           key={selectedSession.session_id}
           hub={hub}
           task={task}
+          nav={nav}
           session={selectedSession}
           latest={selectedSession === current?.[0]}
           fresh={freshSessions}
         />
       ) : current && current.length > 0 && (
-        <Callout tone="info">请在上方点击一个轮次，展开查看其进度、倒计时、预览环境与访问撤销状态。</Callout>
+        <Callout tone="info">请在上方点击一个轮次，展开查看其进度、倒计时、预览环境或核验内容。</Callout>
       )}
+
+      <StandalonePreviewCard hub={hub} task={task} options={currentOptions} hideStart={noPreview} />
     </div>
   );
 }

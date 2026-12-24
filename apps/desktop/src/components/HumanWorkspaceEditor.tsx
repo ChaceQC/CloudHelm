@@ -140,7 +140,7 @@ export function HumanWorkspaceEditor({
 
   return (
     <div className="ch-form-stack">
-      <Callout>你已接手这个工作区。请先保存改动，再核对并交还。离开页面会丢失未保存的草稿，已接手的工作区不会自动交还。</Callout>
+      <Callout>你已接手此工作区，修改完成后请保存并交还。</Callout>
       {paths ? (
         <label className="ch-field">
           <span className="ch-field-label">本项可修改的文件</span>
@@ -192,15 +192,11 @@ export function HumanWorkspaceEditor({
       </div>
       {reviewError && <ErrorNotice code={reviewError} prefix="差异查询失败" />}
       {review && review.digest === editor?.manifest_digest && (
-        <>
-          <span className="ch-muted">以下差异与工作区起始提交对比，也包括接手前的改动。交还后可以单独查看本次接手的差异。</span>
-          <DiffViewer diff={review.diff} onClose={() => setReview(null)} />
-        </>
+        <DiffViewer diff={review.diff} onClose={() => setReview(null)} />
       )}
       <div className="ch-btn-group">
         <ActionButton size="sm" disabled={reviewing || !!reviewDisabled} disabledReason={reviewDisabled}
           onClick={onReturn}>交还工作区</ActionButton>
-        <span className="ch-muted">交还会停止人工编辑。核对并确认输入后，原会话才能继续开发。</span>
       </div>
     </div>
   );

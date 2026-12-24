@@ -4,7 +4,7 @@ from sqlalchemy import and_, func, select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
-from packages.contracts.p1.reference_build_scope import REFERENCE_BUILD_PREFLIGHT_CODES
+from modules.tool_gateway.url_safety import sanitize_url_for_display
 from packages.contracts.p2.task_agent import (
     TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
 )
@@ -36,6 +36,16 @@ _RESULT_SUMMARIES = {
 _WORKSPACE_REJECTIONS = frozenset({
     "workspace_not_materialized", "workspace_operation_pending", "workspace_already_materialized",
     "agent_workspace_environment_not_ready", "workspace_development_environment_must_be_disposed_before_build",
+})
+_BUILD_PREFLIGHT_REJECTIONS = frozenset({
+    "project_descriptor_required", "workspace_project_descriptor_invalid",
+    "build_project_delivery_required", "build_acceptance_unsupported",
+    "build_candidate_compose_missing", "build_candidate_file_missing",
+    "build_migration_chain_unsupported", "build_frontend_source_metadata_mismatch",
+    "backend_source_members_or_bounds_mismatch", "backend_fixed_source_digest_mismatch",
+    "backend_source_file_unsupported", "backend_source_changed_during_read",
+    "frontend_source_members_or_bounds_mismatch", "frontend_fixed_source_digest_mismatch",
+    "frontend_recipe_seed_install_options_mismatch",
 })
 
 
@@ -160,6 +170,28 @@ def _tool_return_summary(tool, value):
                 status = registration.get("state")
             elif operation_id.startswith("workspace-candidate-"):
                 status = "succeeded" if registration.get("applicable") else "unknown"
+    if tool == "web.search":
+        status = value.get("status")
+        query = safe_context_text(str(value.get("query") or ""))[:120]
+        if status == "ok":
+            count = value.get("result_count")
+            count_text = f"results={count}" if type(count) is int else "ok"
+            summary = f"web_search_ok ({count_text}): {query}" if query else f"web_search_ok ({count_text})"
+            return summary[:240], None
+        code = value.get("code") if isinstance(value.get("code"), str) else "web_search_rejected"
+        summary = f"{code}: {query}" if query else code
+        return summary[:240], None
+    if tool == "web.fetch":
+        status = value.get("status")
+        target = sanitize_url_for_display(str(value.get("final_url") or value.get("url") or ""))
+        if status == "ok":
+            http_status = value.get("status_code")
+            http_part = f"HTTP {http_status}" if type(http_status) is int else "ok"
+            summary = f"web_fetch_ok ({http_part}): {target}" if target else f"web_fetch_ok ({http_part})"
+            return summary[:240], None
+        code = value.get("code") if isinstance(value.get("code"), str) else "web_fetch_rejected"
+        summary = f"{code}: {target}" if target else code
+        return summary[:240], None
     if tool in {"verification.finalize", "verification.result"} and "usable" in value:
         if value["usable"] and value.get("result") == "passed":
             return "verification_passed", None
@@ -167,7 +199,7 @@ def _tool_return_summary(tool, value):
     summary = _RESULT_SUMMARIES.get(status, "tool_result_recorded") if isinstance(status, str) else "tool_result_recorded"
     code = value.get("code")
     if status == "rejected" and isinstance(code, str) and (
-            code in _WORKSPACE_REJECTIONS or tool == "build.request" and code in REFERENCE_BUILD_PREFLIGHT_CODES):
+            code in _WORKSPACE_REJECTIONS or tool == "build.request" and code in _BUILD_PREFLIGHT_REJECTIONS):
         summary = code
     return summary, operation_id if isinstance(operation_id, str) and 1 <= len(operation_id) <= 160 else None
 

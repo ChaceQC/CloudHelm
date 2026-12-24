@@ -1,7 +1,6 @@
-use super::Target;
-use reqwest::Url;
+use super::{allow_navigation, allow_resource, NavState, Target};
 use serde::Serialize;
-use std::{cell::{Cell, RefCell}, collections::HashMap, fs, path::PathBuf, rc::Rc,
+use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc,
     sync::{atomic::{AtomicU64, Ordering}, Mutex}, thread, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent, window::WindowBuilder};
 use wry::{NewWindowResponse, PermissionResponse, WebContext, WebView, WebViewBuilder,
@@ -110,25 +109,16 @@ pub fn open(app: &AppHandle, target: Target) -> Result<String, String> {
 }
 
 fn build(window: &tauri::Window, target: Target, directory: PathBuf) -> Result<Container, String> {
-    let entered = Rc::new(Cell::new(false));
-    let navigation_entered = entered.clone();
+    let nav_state = Rc::new(RefCell::new(NavState::default()));
+    let navigation_state = nav_state.clone();
     let navigation_target = target.clone();
     let mut context = WebContext::new(Some(directory.clone()));
     let start = target.management.clone();
     // This is a raw Wry WebView: no Tauri protocols, scripts, capabilities or IPC handler.
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(move |value| {
-            let Ok(url) = Url::parse(&value) else { return false; };
-            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-                return false;
-            }
-            if navigation_entered.get() { return url.origin() == navigation_target.instance.origin(); }
-            if url == navigation_target.management { return true; }
-            if url.origin() == navigation_target.instance.origin() && url.path() == "/__cloudhelm/redeem"
-                && url.query().is_none() && url.fragment().is_none() {
-                return true;
-            }
-            false
+            let mut state = navigation_state.borrow_mut();
+            allow_navigation(&navigation_target, &mut state, &value)
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_permission_handler(|_| PermissionResponse::Deny)
@@ -148,12 +138,12 @@ fn build(window: &tauri::Window, target: Target, directory: PathBuf) -> Result<C
         settings.IsWebMessageEnabled(&mut enabled).map_err(|_| "preview_isolation_unavailable")?;
         if enabled.as_bool() { return Err("preview_isolation_unavailable".into()); }
     }
-    request_guard(&view, target, entered)?;
+    request_guard(&view, target, nav_state)?;
     view.load_url(start.as_str()).map_err(|_| "preview_window_unavailable")?;
     Ok(Container { view, _context: context, directory })
 }
 
-fn request_guard(view: &WebView, target: Target, entered: Rc<Cell<bool>>) -> Result<(), String> {
+fn request_guard(view: &WebView, target: Target, nav_state: Rc<RefCell<NavState>>) -> Result<(), String> {
     // NavigationStarting alone can cancel a commit after Chromium has sent its GET.
     // Stop disallowed requests before they reach any origin, including management after exchange.
     let wildcard = CoTaskMemPWSTR::from("*");
@@ -172,28 +162,10 @@ fn request_guard(view: &WebView, target: Target, entered: Rc<Cell<bool>>) -> Res
             request.Method(&mut method)?;
             let uri = take_pwstr(uri);
             let method = take_pwstr(method);
-            let allowed = Url::parse(&uri).ok().is_some_and(|url| {
-                if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-                    return false;
-                }
-                if entered.get() { return url.origin() == target.instance.origin(); }
-                if url.origin() == target.instance.origin() && url.path() == "/__cloudhelm/redeem"
-                    && url.query().is_none() && url.fragment().is_none() && method == "POST" {
-                    // Even a failed or lost exchange requires closing and authenticating in a new container.
-                    entered.set(true);
-                    return true;
-                }
-                if url.origin() != target.management.origin() || url.query().is_some() || url.fragment().is_some() {
-                    return false;
-                }
-                let id = target.management.path().trim_start_matches("/preview/start/");
-                let revoke = url.path().strip_prefix("/api/preview-authorizations/")
-                    .and_then(|path| path.strip_suffix("/revoke"))
-                    .is_some_and(|id| !id.is_empty() && !id.contains('/'));
-                (method == "GET" && (url == target.management
-                    || url.path() == format!("/api/preview-environments/{id}/access-request")))
-                    || (method == "POST" && (url.path() == format!("/api/preview-environments/{id}/access") || revoke))
-            });
+            let allowed = {
+                let mut state = nav_state.borrow_mut();
+                allow_resource(&target, &mut state, &uri, &method)
+            };
             if !allowed {
                 let reason = CoTaskMemPWSTR::from("Forbidden");
                 let headers = CoTaskMemPWSTR::from("Cache-Control: no-store\r\nContent-Type: text/plain\r\n");

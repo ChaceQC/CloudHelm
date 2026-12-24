@@ -20,6 +20,7 @@ from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.deployment_requirements import (
     DeploymentIssue, DeploymentRequirements, DeploymentRequirementsRequest,
 )
+from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME
 from packages.contracts.p1.task_facts import SourceMetadata
 
 
@@ -35,9 +36,10 @@ def _registered_source(uow, actor, project_id, operation_id, commit):
     if event.receipt.source != spec.source:
         raise SourceImportError("source_registration_fact_invalid")
 
+    producer_id = source_import_producer_id(event.registration.source_record.registered_by_command_id)
     refs = task_reference_records.c
     records = dict(db.execute(select(refs.revision, refs.reference_key).where(
-        refs.project_id == project_id, refs.source_id == source_import_producer_id(row["command_id"]),
+        refs.project_id == project_id, refs.source_id == producer_id,
         refs.reference_kind == "source", refs.object_id == spec.source.source_id, refs.authority == "projects",
     ).order_by(refs.registered_at.desc())).all())
     if commit and commit != event.receipt.import_commit:
@@ -63,7 +65,7 @@ def read_deployment_requirements(engine, registration, actor, project_id, operat
                 if commit == receipt.import_commit and tree.manifest_digest != receipt.manifest_digest:
                     raise SourceImportError("source_registration_fact_invalid")
                 files = {entry.path: entry for entry in tree.files if not restricted_path(entry.path)}
-                inventory, delivery = inspect_inventory(
+                inventory, descriptor = inspect_inventory(
                     files, read_file, request.compose_path, draft=request.compose_draft is not None,
                 )
                 path = inventory.compose_path
@@ -83,8 +85,16 @@ def read_deployment_requirements(engine, registration, actor, project_id, operat
 
     services = ()
     if raw is not None:
-        services, diagnostics = inspect_compose(path, raw, set(files), delivery=delivery)
+        services, diagnostics = inspect_compose(path, raw, set(files), descriptor=descriptor)
         issues.extend(diagnostics)
+        if inventory.preview is not None and services:
+            try:
+                inventory.preview.check_services({service.name for service in services})
+            except ValueError:
+                issues.append(DeploymentIssue(
+                    source="project", path=DESCRIPTOR_FILENAME, field="preview.entry_service",
+                    code="preview_service_missing", message="预览入口服务未在 Compose 的 services 中声明。",
+                ))
     return DeploymentRequirements(
         project_id=project_id, operation_id=operation_id, commit=commit, registered_commits=commits,
         manifest_digest=tree.manifest_digest, services=services, issues=tuple(issues),

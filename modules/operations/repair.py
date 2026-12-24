@@ -81,9 +81,14 @@ def _create(context, incident, source, criteria, *, budget=None, collaboration_m
     project = db.execute(select(projects).where(projects.c.project_id == project_id).with_for_update()).mappings().one()
     original = read_declaration(db, read_task(db, source.original_task_id, include_deleted=True))
     reference = register_task_commit(db, project_id, source.repository_id, source.source_commit, source.observed_at, auth)
+    affected_line = (
+        f"受影响服务：{'、'.join(incident.affected_services)}。\n"
+        if incident.affected_services else ""
+    )
     declaration = linked_declaration(db, envelope, auth, original, reference,
         title="修复线上故障：" + incident.impact,
         goal=(f"修复故障 {incident.incident_id}。{incident.impact}。\n"
+              f"{affected_line}"
               f"从线上版本 {source.release_id} 的提交 {source.source_commit} 修复。\n验收要求：{criteria}"),
         budget=budget)
     create_request = CreateTaskRequest(

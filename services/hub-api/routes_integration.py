@@ -1,14 +1,14 @@
-"""Project queue commands expose fixed identities, never raw Git operations."""
+"""按项目分支分队列集成与审查 HTTP 路由，仅暴露固定标识，不暴露原始 Git 操作。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p2.merge_queue import (
-    AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry, MergeQueueView, ReviewMergeRequest,
-    TaskMergeQueueView,
+    AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry, MergeQueuePage,
+    MergeQueueView, ReviewMergeRequest, TaskMergeQueueView,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body
@@ -17,6 +17,9 @@ router = APIRouter(prefix="/api", tags=["integration"])
 NormalActor = Annotated[AuthenticatedActor, Depends(normal_actor)]
 ControlActor = Annotated[AuthenticatedActor, Depends(control_actor)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
+QueueStateFilter = Literal[
+    "queued", "preparing", "awaiting_evidence", "applying", "merged", "conflict", "withdrawn", "all",
+]
 
 
 @router.post("/tasks/{task_id}/merge-queue", response_model=MergeQueueEntry, status_code=202)
@@ -25,9 +28,26 @@ def enqueue(request: Request, task_id: Identifier, actor: NormalActor, idempoten
     return get_runtime(request).merges.enqueue(actor, task_id, body, idempotency_key=idempotency_key)
 
 
-@router.get("/projects/{project_id}/merge-queue", response_model=tuple[MergeQueueEntry, ...])
-def queue(request: Request, project_id: Identifier, actor: ControlActor):
-    return get_runtime(request).merges.list(actor, project_id)
+@router.get("/projects/{project_id}/merge-queue", response_model=MergeQueuePage)
+def queue(
+    request: Request,
+    project_id: Identifier,
+    actor: ControlActor,
+    source_id: Identifier | None = Query(default=None),
+    target_branch: str | None = Query(default=None, min_length=1, max_length=200),
+    state: QueueStateFilter | None = Query(default=None),
+    cursor: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=50, ge=1, le=128),
+):
+    return get_runtime(request).merges.list(
+        actor,
+        project_id,
+        source_id=source_id,
+        target_branch=target_branch,
+        state=state,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
 @router.get("/tasks/{task_id}/merge-queue", response_model=TaskMergeQueueView)

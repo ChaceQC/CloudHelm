@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
-import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
+import { isSelectedMergeEntry, mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
 import type { MergeQueueEntry, MergeQueueView, Task, WorkItem } from "../types";
 import type { Hub } from "../useHub";
 import { IconChevronDown } from "./Icons";
@@ -31,10 +31,19 @@ function QueueStep({ hub, entry, task, nav }: {
     message = "排队的候选已过期，请撤回条目并根据当前输入重新保存候选。";
   } else if (entry.state === "conflict") message = "集成遇到冲突，请查看冲突文件，返工后再提交候选。";
   else if (entry.state === "awaiting_evidence") {
-    if (!detail) message = "正在核对正式验收记录…";
-    else if (detail.review?.conclusion === "changes_requested") message = "审查人要求修改，请查看审查理由并安排返工。";
-    else if (!detail.eligible_report_ids.length) message = "集成候选已生成，后台正在队首执行构建和正式验收。";
-    else message = "正式验收已通过，后台将自动执行合入。";
+    if (!detail) message = "正在核对构建与验收记录…";
+    else if (task.attention?.kind === "blocked" && task.attention.code) {
+      message = `${task.attention.summary} ${task.attention.next_action}`;
+    } else if (detail.review?.conclusion === "changes_requested") message = "审查人要求修改，请查看审查理由并安排返工。";
+    else if ((detail.acceptance_mode ?? entry.acceptance_mode) === "none") {
+      message = !(detail.eligible_build_operation_ids?.length)
+        ? "集成候选已生成，正在当前分支队首执行构建。"
+        : "构建已完成，请核对审查状态并推进合入。";
+    } else if (!detail.eligible_report_ids.length) {
+      message = "集成候选已生成，后台正在队首执行构建和正式验收。";
+    } else {
+      message = "正式验收已通过，后台将自动执行合入。";
+    }
   }
   const action = <ActionButton size="sm" onClick={() => nav.openMergeQueue(entry.entry_id, entry.task_id)}>查看队列条目</ActionButton>;
   return error ? <ErrorNotice code={error} prefix="核对合入进度失败" action={action} />
@@ -51,8 +60,8 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
 
   const active = view.entries.filter(e => !["merged", "withdrawn"].includes(e.state)).at(-1);
   const pending = task.blockers.find(b => b.object_kind === "operation")?.object_id;
-  const selected = merged.find(entry => entry.verification_report_id === view.selected_report_id);
-  const toAccept = acceptances.filter(({ entry }) => entry.verification_report_id === view.selected_report_id);
+  const selected = merged.find(entry => isSelectedMergeEntry(entry, view));
+  const toAccept = acceptances.filter(({ entry }) => isSelectedMergeEntry(entry, view));
   const openAgent = () => nav.openTask(task.task_id, "agent");
   let step;
   if (task.state === "active" && !task.ordinary_progress_closed && !task.cancellation && task.blockers.length) {
@@ -73,8 +82,9 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
         有尚未解决的返工要求，请查看反馈并完成修改。
       </Callout>;
     } else if (toAccept.length) {
+      const hasReport = toAccept.some(({ entry }) => !!entry.verification_report_id);
       step = <Callout title="下一步">
-        正式报告已选用，请逐项核对本次合入的结果。
+        {hasReport ? "正式报告已选用，请逐项核对本次合入的结果。" : "构建合入已就绪，请逐项确认并接受工作项结果。"}
         <div className="ch-btn-group">
           {toAccept.map(({ item }) => (
             <ActionButton key={item.work_item_id} size="sm" title={item.goal} disabled={!hub.can("task.command")}
@@ -85,10 +95,18 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
         </div>
       </Callout>;
     } else if (!selected && merged.length) {
-      step = <Callout title="下一步" action={<ActionButton size="sm"
-        onClick={() => nav.openVerification(task.task_id, merged[0].verification_report_id!)}>查看合入报告</ActionButton>}>
-        候选已合入，请核对并选用本次合入的正式验收报告。
-      </Callout>;
+      const firstMerged = merged[0];
+      step = firstMerged.verification_report_id ? (
+        <Callout title="下一步" action={<ActionButton size="sm"
+          onClick={() => nav.openVerification(task.task_id, firstMerged.verification_report_id!)}>查看合入报告</ActionButton>}>
+          候选已合入，请核对并选用本次合入的正式验收报告。
+        </Callout>
+      ) : (
+        <Callout title="下一步" action={<ActionButton size="sm"
+          onClick={() => nav.openMergeQueue(firstMerged.entry_id, task.task_id)}>查看合入记录</ActionButton>}>
+          候选已基于构建记录合入，请核对合入记录并接受工作项。
+        </Callout>
+      );
     } else if (available.length) {
       step = <Callout title="下一步" action={<ActionButton size="sm" variant="primary"
         disabled={!hub.can("candidate.submit")} disabledReason={hub.whyCannot("candidate.submit")} onClick={() => setEnqueue(true)}>
@@ -115,15 +133,37 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
       {step}
       {view.entries.length > 0 && (
         <details className="ch-disclosure">
-          <summary><span>合入历史与当前队列（最近 {view.entries.length} 条）</span><IconChevronDown size={14} /></summary>
+          <summary>
+            <span>合入历史与当前队列（最近 {view.entries.length} 条{view.has_more_entries ? "，尚有更多记录" : ""}）</span>
+            <IconChevronDown size={14} />
+          </summary>
           {view.entries.map(entry => (
             <div key={entry.entry_id} className="ch-work-item-row">
               <div className="ch-btn-group">
                 <StatusBadge value={entry.state} />
+                {entry.source?.target_branch && <span className="ch-code-tag ch-mono">{entry.source.target_branch}</span>}
                 <TimeText value={entry.created_at} />
                 <IdChip value={entry.candidate.candidate_commit} label="原始提交" />
-                {entry.verification_report_id && <IdChip value={entry.verification_report_id} label="报告"
-                  onClick={() => nav.openVerification(task.task_id, entry.verification_report_id!)} jumpTitle="查看合入报告" />}
+                {entry.verification_report_id ? (
+                  <IdChip
+                    value={entry.verification_report_id}
+                    label="报告"
+                    onClick={() => nav.openVerification(task.task_id, entry.verification_report_id!)}
+                    jumpTitle="查看合入报告"
+                  />
+                ) : entry.build_operation_id ? (
+                  <IdChip
+                    value={entry.build_operation_id}
+                    label="构建"
+                    onClick={() => nav.openOperation({
+                      kind: "build",
+                      ownerId: task.task_id,
+                      operationId: entry.build_operation_id!,
+                      autoQuery: true,
+                    })}
+                    jumpTitle="查看构建记录"
+                  />
+                ) : null}
               </div>
               <ActionButton size="sm" onClick={() => nav.openMergeQueue(entry.entry_id, task.task_id)}>查看记录</ActionButton>
             </div>

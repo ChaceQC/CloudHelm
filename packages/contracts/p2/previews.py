@@ -1,4 +1,4 @@
-"""Preview instance and public authorization facts; credentials stay transient."""
+"""预览环境实例与授权记录；票据与会话凭据只停留在瞬时内存。"""
 
 from dataclasses import dataclass, field
 from ipaddress import ip_address
@@ -6,43 +6,107 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.p0.preview_contracts import (
     PreviewBinding, PreviewClientRoute, PreviewProxyIdentity, PreviewRevocation,
 )
+from packages.contracts.p1.project_descriptor import ServiceKey, check_preview_path
+
+_DNS_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 
 
-def _origin(value: str) -> str:
+def is_local_dev_host(hostname: str) -> bool:
+    lowered = hostname.lower()
+    return lowered == "localhost" or lowered.endswith(".localhost") or lowered == "127.0.0.1"
+
+
+def normalize_preview_origin(value: str) -> tuple[str, str, int | None]:
+    """校验预览入口 Origin：支持 HTTPS（可带自定义端口）与本机回环 HTTP（仅 localhost/*.localhost/127.0.0.1）。"""
     parsed = urlsplit(value)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-            or parsed.password is not None or parsed.path or parsed.query or parsed.fragment
-            or value != f"https://{parsed.hostname}" or parsed.port is not None
-            or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+",
-                            parsed.hostname) is None):
-        raise ValueError("preview_https_origin_required")
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("preview_origin_invalid")
+    hostname = parsed.hostname.lower()
     try:
-        ip_address(parsed.hostname)
+        port = parsed.port
     except ValueError:
-        return parsed.hostname
+        raise ValueError("preview_origin_invalid") from None
+    expected_netloc = hostname if port is None else f"{hostname}:{port}"
+    if value != f"{parsed.scheme}://{expected_netloc}":
+        raise ValueError("preview_origin_invalid")
+    if parsed.scheme == "http":
+        if not is_local_dev_host(hostname):
+            raise ValueError("preview_https_origin_required")
+        if hostname == "127.0.0.1" or hostname == "localhost":
+            return parsed.scheme, hostname, port
+        if _DNS_HOST_RE.fullmatch(hostname) is None:
+            raise ValueError("preview_dns_name_required")
+        return parsed.scheme, hostname, port
+    # https 模式
+    if _DNS_HOST_RE.fullmatch(hostname) is None:
+        raise ValueError("preview_dns_name_required")
+    try:
+        ip_address(hostname)
+    except ValueError:
+        return parsed.scheme, hostname, port
     raise ValueError("preview_dns_name_required")
 
 
-class PreviewUpstream(Contract):
-    """Runner-registered mapping, never supplied in a user access request."""
+def _origin(value: str) -> str:
+    scheme, host, port = normalize_preview_origin(value)
+    return f"{scheme}://{host}" if port is None else f"{scheme}://{host}:{port}"
 
-    service: Literal["frontend", "backend", "hmr"]
+
+class PreviewUpstream(Contract):
+    """Runner 登记的容器上游地址，绝不由用户访问请求提供。"""
+
+    service: ServiceKey
     host: str = Field(min_length=1, max_length=253)
     port: int = Field(strict=True, ge=1, le=65535)
     scheme: Literal["http"] = "http"
 
     @model_validator(mode="after")
     def check_mapping(self):
-        if (self.port != {"frontend": 80, "backend": 8000, "hmr": 5173}[self.service]
-                or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", self.host) is None):
-            raise ValueError("preview_upstream_port_not_allowed")
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", self.host) is None:
+            raise ValueError("preview_upstream_host_invalid")
+        return self
+
+
+class PreviewEntryEndpoint(Contract):
+    """单个可访问的预览入口（支持单环境暴露前端、API 文档等多个入口）。"""
+
+    name: ServiceKey
+    service: ServiceKey
+    port: int = Field(strict=True, ge=1, le=65535)
+    mode: Literal["web_http", "api_http"] = "web_http"
+    entry_origin: str = Field(min_length=1, max_length=512)
+    health_path: str = Field(default="/", min_length=1, max_length=256)
+    docs_path: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("entry_origin")
+    @classmethod
+    def check_entry_origin(cls, value: str) -> str:
+        return _origin(value)
+
+    @field_validator("health_path", "docs_path")
+    @classmethod
+    def check_paths(cls, value: str | None) -> str | None:
+        return None if value is None else check_preview_path(value)
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        if self.mode == "web_http" and self.docs_path is not None:
+            raise ValueError("preview_docs_path_api_only")
         return self
 
 
@@ -62,7 +126,12 @@ class PreviewEnvironmentRecord(Contract):
     management_origin: str | None = Field(default=None, max_length=512)
     client_route: PreviewClientRoute | None = None
     required_proxies: tuple[PreviewProxyIdentity, ...] = Field(default=(), max_length=32)
-    upstreams: tuple[PreviewUpstream, ...] = Field(default=(), max_length=3)
+    upstreams: tuple[PreviewUpstream, ...] = Field(default=(), max_length=16)
+    entries: tuple[PreviewEntryEndpoint, ...] = Field(default=(), max_length=8)
+    preview_mode: Literal["web_http", "api_http"]
+    entry_service: ServiceKey
+    health_path: str = Field(default="/", min_length=1, max_length=256)
+    docs_path: str | None = Field(default=None, min_length=1, max_length=256)
     workspace_id: Identifier | None = None
     candidate_id: Identifier | None = None
     candidate_ref: EngineeringRef | None = None
@@ -70,6 +139,35 @@ class PreviewEnvironmentRecord(Contract):
     artifact_ref: EngineeringRef | None = None
     human_test_session_id: Identifier | None = None
     test_round: Revision | None = None
+
+    @field_validator("health_path", "docs_path")
+    @classmethod
+    def check_paths(cls, value: str | None) -> str | None:
+        return None if value is None else check_preview_path(value)
+
+    def all_entries(self) -> tuple[PreviewEntryEndpoint, ...]:
+        if self.entries:
+            return self.entries
+        if self.entry_origin is None:
+            return ()
+        port = next((item.port for item in self.upstreams if item.service == self.entry_service), 80)
+        return (
+            PreviewEntryEndpoint(
+                name=self.entry_service,
+                service=self.entry_service,
+                port=port,
+                mode=self.preview_mode,
+                entry_origin=self.entry_origin,
+                health_path=self.health_path,
+                docs_path=self.docs_path,
+            ),
+        )
+
+    def entry_for_origin(self, origin: str) -> PreviewEntryEndpoint | None:
+        for entry in self.all_entries():
+            if entry.entry_origin == origin:
+                return entry
+        return None
 
     @model_validator(mode="after")
     def check_binding(self):
@@ -98,13 +196,25 @@ class PreviewEnvironmentRecord(Contract):
         elif self.management_origin is not None:
             _origin(self.management_origin)
         if (len(set(self.required_proxies)) != len(self.required_proxies)
-                or len({item.service for item in self.upstreams}) != len(self.upstreams)
-                or self.purpose != "development" and any(item.service == "hmr" for item in self.upstreams)):
+                or len({(item.service, item.port) for item in self.upstreams}) != len(self.upstreams)
+                or len({item.name for item in self.entries}) != len(self.entries)
+                or len({item.entry_origin for item in self.entries}) != len(self.entries)):
             raise ValueError("preview_mapping_invalid")
         if self.state == "ready" and (not self.actual_revision or not self.resource_reservation_id
                                       or not self.entry_origin or not self.management_origin
                                       or self.client_route is None or not self.required_proxies or not self.upstreams):
             raise ValueError("preview_ready_descriptor_incomplete")
+        if self.preview_mode == "web_http" and self.docs_path is not None:
+            raise ValueError("preview_docs_path_api_only")
+        if self.state == "ready":
+            upstream_services = {item.service for item in self.upstreams}
+            if self.entry_service not in upstream_services:
+                raise ValueError("preview_entry_service_missing")
+            for entry in self.entries:
+                if entry.service not in upstream_services:
+                    raise ValueError("preview_entry_service_missing")
+                if self.management_origin is not None and entry.entry_origin == _origin(self.management_origin):
+                    raise ValueError("preview_management_host_must_differ")
         return self
 
 

@@ -4,27 +4,32 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
 from packages.contracts.p1.development_environment import DevelopmentEnvironmentId
+from packages.contracts.p1.project_descriptor import ServiceKey
 from packages.contracts.p1.workspace_git import workspace_path
 
 
 _FILTER_EXPR = re.compile(r"^[A-Za-z0-9_ .:=/-]{1,96}$")
 _HTTP_PATH = re.compile(r"^/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{0,511}$")
 _HEADER_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
+_EXECUTABLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 _FORBIDDEN_HEADERS = {"host", "authorization", "cookie", "proxy-authorization", "x-forwarded-for", "x-real-ip"}
 
 SANDBOX_ALLOWED_EXECUTABLES = frozenset({
-    "python", "python3", "pytest", "ruff", "mypy", "alembic",
-    "node", "npm", "npx", "tsc",
-    "ls", "cat", "head", "tail", "grep", "find", "wc", "diff",
+    "python", "python3", "pytest", "ruff", "mypy", "uv", "alembic",
+    "node", "npm", "npx", "pnpm", "yarn", "bun", "tsc", "vitest", "eslint",
+    "go", "cargo", "rustc", "java", "javac", "mvn", "gradle", "make",
+    "dotnet", "php", "composer", "ruby", "bundle",
+    "ls", "cat", "head", "tail", "grep", "find", "wc", "diff", "sh",
 })
 SANDBOX_FORBIDDEN_EXECUTABLES = frozenset({
-    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "fish",
+    "bash", "zsh", "dash", "ash", "ksh", "csh", "fish",
     "curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp",
     "docker", "podman", "nerdctl", "kubectl", "sudo", "su",
     "chmod", "chown", "mount", "umount", "chroot", "nsenter", "env",
@@ -51,10 +56,11 @@ class _SandboxEnvironmentGuard(Contract):
 class WorkspaceRunTest(_SandboxEnvironmentGuard):
     """Run one project-declared test suite inside the isolated development sandbox container."""
 
-    suite_id: Identifier = "backend.pytest"
+    suite_id: Identifier
+    service: ServiceKey | None = None
     target_path: str | None = Field(default=None, max_length=256)
     filter_expr: str | None = Field(default=None, max_length=96)
-    timeout_seconds: int = Field(default=20, strict=True, ge=1, le=30)
+    timeout_seconds: int = Field(default=180, strict=True, ge=1, le=1800)
 
     @field_validator("target_path")
     @classmethod
@@ -72,9 +78,10 @@ class WorkspaceRunTest(_SandboxEnvironmentGuard):
 class WorkspaceRunLint(_SandboxEnvironmentGuard):
     """Run one project-declared static check / lint target inside the development sandbox."""
 
-    target_id: Identifier = "backend.syntax"
+    target_id: Identifier
+    service: ServiceKey | None = None
     paths: tuple[str, ...] = Field(default=(), max_length=16)
-    timeout_seconds: int = Field(default=15, strict=True, ge=1, le=30)
+    timeout_seconds: int = Field(default=180, strict=True, ge=1, le=1800)
 
     @field_validator("paths")
     @classmethod
@@ -85,13 +92,13 @@ class WorkspaceRunLint(_SandboxEnvironmentGuard):
 class WorkspaceHttpProbe(_SandboxEnvironmentGuard):
     """Send one bounded HTTP request to a declared service inside the isolated development sandbox."""
 
-    service: Identifier = "backend"
+    service: ServiceKey
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] = "GET"
     path: str = Field(default="/health", max_length=512)
     headers: dict[str, str] = Field(default_factory=dict, max_length=16)
     body_json: dict[str, Any] | list[Any] | None = None
     body_text: str | None = Field(default=None, max_length=16384)
-    timeout_seconds: int = Field(default=5, strict=True, ge=1, le=15)
+    timeout_seconds: int = Field(default=15, strict=True, ge=1, le=60)
 
     @field_validator("path")
     @classmethod
@@ -119,12 +126,65 @@ class WorkspaceHttpProbe(_SandboxEnvironmentGuard):
         return self
 
 
+def validate_sandbox_argv(
+    values: Sequence[str],
+    *,
+    extra_executables: Iterable[str] = (),
+    check_allowlist: bool = True,
+) -> tuple[str, ...]:
+    """Validate sandbox exec argv against forbidden patterns and allowed/extra executables."""
+    argv = tuple(values)
+    if not argv or len(argv) > 32:
+        raise ValueError("sandbox_exec_argument_invalid")
+    total = 0
+    for item in argv:
+        if not isinstance(item, str) or not item or any(ch in "\x00\r\n" for ch in item):
+            raise ValueError("sandbox_exec_argument_invalid")
+        total += len(item)
+        lowered = item.lower()
+        if any(marker in lowered for marker in SANDBOX_FORBIDDEN_ARG_PATTERNS):
+            raise ValueError("sandbox_exec_forbidden_path_or_syntax")
+        if ".." in item.replace("\\", "/").split("/"):
+            raise ValueError("sandbox_exec_path_traversal_denied")
+    if total > 2048:
+        raise ValueError("sandbox_exec_arguments_too_large")
+    exe = argv[0]
+    if (
+        "/" in exe
+        or "\\" in exe
+        or not _EXECUTABLE_NAME.fullmatch(exe)
+        or ".." in exe
+        or exe in SANDBOX_FORBIDDEN_EXECUTABLES
+    ):
+        raise ValueError("sandbox_exec_executable_not_allowed")
+    if check_allowlist:
+        allowed = SANDBOX_ALLOWED_EXECUTABLES
+        if extra_executables:
+            extras = {
+                name for name in extra_executables
+                if isinstance(name, str) and _EXECUTABLE_NAME.fullmatch(name) and ".." not in name
+                and name not in SANDBOX_FORBIDDEN_EXECUTABLES
+            }
+            if extras:
+                allowed = allowed | extras
+        if exe not in allowed:
+            raise ValueError("sandbox_exec_executable_not_allowed")
+    if exe in {"python", "python3"}:
+        _validate_python_argv(argv[1:])
+    elif exe in {"node", "npm", "npx"}:
+        _validate_node_argv(exe, argv[1:])
+    elif exe == "sh":
+        _validate_sh_argv(argv[1:])
+    return argv
+
+
 class SandboxExec(_SandboxEnvironmentGuard):
     """Run one bounded allowlisted argv command directly inside the isolated development container (no host shell)."""
 
     argv: tuple[str, ...] = Field(min_length=1, max_length=32)
+    service: ServiceKey | None = None
     working_dir: str = Field(default=".", max_length=256)
-    timeout_seconds: int = Field(default=10, strict=True, ge=1, le=30)
+    timeout_seconds: int = Field(default=180, strict=True, ge=1, le=1800)
 
     @field_validator("working_dir")
     @classmethod
@@ -133,27 +193,15 @@ class SandboxExec(_SandboxEnvironmentGuard):
 
     @field_validator("argv")
     @classmethod
-    def check_argv(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        total = 0
-        for item in values:
-            if not isinstance(item, str) or not item or any(ch in "\x00\r\n" for ch in item):
-                raise ValueError("sandbox_exec_argument_invalid")
-            total += len(item)
-            lowered = item.lower()
-            if any(marker in lowered for marker in SANDBOX_FORBIDDEN_ARG_PATTERNS):
-                raise ValueError("sandbox_exec_forbidden_path_or_syntax")
-            if ".." in item.replace("\\", "/").split("/"):
-                raise ValueError("sandbox_exec_path_traversal_denied")
-        if total > 2048:
-            raise ValueError("sandbox_exec_arguments_too_large")
-        exe = values[0]
-        if "/" in exe or "\\" in exe or exe in SANDBOX_FORBIDDEN_EXECUTABLES or exe not in SANDBOX_ALLOWED_EXECUTABLES:
-            raise ValueError("sandbox_exec_executable_not_allowed")
-        if exe in {"python", "python3"}:
-            _validate_python_argv(values[1:])
-        elif exe in {"node", "npm", "npx"}:
-            _validate_node_argv(exe, values[1:])
-        return values
+    def check_argv(cls, values: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        if isinstance(info.context, dict) and (
+            "extra_executables" in info.context or info.context.get("enforce_allowlist")
+        ):
+            extra = info.context.get("extra_executables", ())
+            return validate_sandbox_argv(values, extra_executables=extra, check_allowlist=True)
+        # 静态入参校验先强制执行黑名单、路径穿越、危险语法及解释器规则；
+        # 项目自定义 dev_environment.allowed_executables 由 Hub 网关与 Dev Runner 结合当前 cloudhelm.project.json 双重核验。
+        return validate_sandbox_argv(values, check_allowlist=False)
 
 
 _PYTHON_INLINE_FORBIDDEN_MODULES = frozenset({
@@ -244,8 +292,17 @@ def _validate_node_argv(exe: str, args: tuple[str, ...]) -> None:
         if args[0] not in {"run", "test", "ls", "list", "--version"}:
             raise ValueError("sandbox_exec_npm_subcommand_not_allowed")
     elif exe == "npx":
-        if args[0] not in {"tsc", "vitest", "eslint", "vite"}:
+        if args[0] not in {"tsc", "vitest", "eslint", "vite", "jest", "prettier"}:
             raise ValueError("sandbox_exec_npx_tool_not_allowed")
+
+
+def _validate_sh_argv(args: tuple[str, ...]) -> None:
+    if not args:
+        raise ValueError("sandbox_exec_sh_script_required")
+    first = args[0]
+    if first.startswith("-"):
+        raise ValueError("sandbox_exec_sh_flag_not_allowed")
+    workspace_path(first)
 
 
 class ComposeValidate(Contract):

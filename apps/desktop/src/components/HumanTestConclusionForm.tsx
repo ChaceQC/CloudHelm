@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { HumanTestSession } from "../types";
 import type { Hub } from "../useHub";
 import { IconCheck } from "./Icons";
-import { ActionButton, Callout } from "./Primitives";
+import { ActionButton } from "./Primitives";
 
 export function HumanTestConclusionForm({
   hub,
@@ -33,27 +33,27 @@ export function HumanTestConclusionForm({
     ? "human_test.pass"
     : choice === "changes_requested" ? "human_test.request_changes" : "human_test.skip";
 
-  const canConclude = current && assigned && !!choice && hub.can(conclusionAction)
-    && (active || (choice === "skipped" && ["preparing", "awaiting_human", "testing", "expired", "cancelled"].includes(session.state)))
-    && (choice !== "skipped" || (session.policy.skip_allowed && !!skipReason.trim()))
-    && (!summaryRequired || !!summary.trim());
-
+  const skipDisabled = !session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试"
+    : session.state === "completed" ? "本轮已提交结论" : hub.whyCannot("human_test.skip");
+  const inactiveReason = session.state === "expired" || session.state === "cancelled"
+    ? "本轮已经结束，不能再提交通过或需要修改。"
+    : session.verification_mode === "artifact_review" ? "本轮尚未就绪，暂不能提交通过或需要修改。"
+      : !session.environment_id ? "本轮未启动预览，无法提交通过或需要修改。"
+        : "进入应用后，请先刷新访问状态并确认开始测试，才能提交通过或需要修改。";
   const concludeReason = !choice ? "请先选择人工结论"
     : !assigned ? "仅指定测试者可提交人工结论"
-      : hub.whyCannot(conclusionAction)
-        ?? (choice === "skipped" && !session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试"
-          : choice === "skipped" && !skipReason.trim() ? "跳过人测必须填写跳过原因"
-            : summaryRequired && !summary.trim() ? "当前选项或已填详情要求填写反馈摘要"
-              : !active && choice !== "skipped" ? "请先进入预览、刷新访问状态并确认开始测试"
-                : choice === "skipped" && !["preparing", "awaiting_human", "testing", "expired", "cancelled"].includes(session.state)
-                  ? "当前轮次状态不支持跳过结论" : undefined);
+      : !current ? "请等待本轮测试状态刷新"
+        : (choice === "skipped" ? skipDisabled : hub.whyCannot(conclusionAction))
+          ?? (choice === "skipped" && !skipReason.trim() ? "请填写跳过原因"
+            : choice !== "skipped" && !active ? inactiveReason
+              : summaryRequired && !summary.trim() ? "请填写反馈摘要" : undefined);
 
   return (
     <form
       className="ch-card"
       onSubmit={e => {
         e.preventDefault();
-        if (!canConclude || !choice) return;
+        if (concludeReason || !choice) return;
         const feedback = summary.trim()
           ? {
             summary: summary.trim(),
@@ -73,19 +73,9 @@ export function HumanTestConclusionForm({
     >
       <div className="ch-section-head">
         <h4 className="ch-section-title">提交人工结论</h4>
-        <span className="ch-muted">由指定测试者按实际情况填写，Agent 不代填人类结论</span>
       </div>
 
-      <Callout tone="warn">
-        提交内容会写入本地操作日志并保存到 Hub，请勿在反馈文本中输入凭据、密钥或敏感生产数据。
-      </Callout>
-      {!active && assigned && (
-        <p className="ch-muted">
-          {session.state === "expired" || session.state === "cancelled"
-            ? "本轮已经结束，不能再提交通过或需要修改。"
-            : "进入应用后，请先刷新访问状态并确认开始测试，才能提交通过或需要修改。"}
-        </p>
-      )}
+      {!active && assigned && <p className="ch-muted">{inactiveReason}</p>}
 
       <div className="ch-choice-grid" role="radiogroup" aria-label="人工测试结论">
         <button
@@ -98,7 +88,7 @@ export function HumanTestConclusionForm({
         >
           <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {choice === "passed" && <IconCheck size={13} />}
-            <span>通过 (passed)</span>
+            <span>通过</span>
           </strong>
           <span className="ch-muted">当前候选经人工验证符合预期</span>
         </button>
@@ -122,17 +112,17 @@ export function HumanTestConclusionForm({
           type="button"
           role="radio"
           aria-checked={choice === "skipped"}
-          disabled={!assigned || !session.policy.skip_allowed || !hub.can("human_test.skip")}
-          title={!session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试" : undefined}
+          disabled={!assigned || !!skipDisabled}
+          title={skipDisabled}
           className={`ch-choice-card ${choice === "skipped" ? "selected skip" : ""}`}
           onClick={() => setChoice("skipped")}
         >
           <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {choice === "skipped" && <IconCheck size={13} />}
-            <span>跳过 (skipped)</span>
+            <span>跳过</span>
           </strong>
           <span className="ch-muted">
-            {session.policy.skip_allowed ? "未完成人工验证（须填跳过原因）" : "当前策略不允许跳过"}
+            {skipDisabled ?? "未完成人工验证（须填跳过原因）"}
           </span>
         </button>
       </div>
@@ -182,7 +172,7 @@ export function HumanTestConclusionForm({
       </div>
 
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <ActionButton type="submit" variant="primary" disabled={!canConclude} disabledReason={concludeReason}>
+        <ActionButton type="submit" variant="primary" disabled={!!concludeReason} disabledReason={concludeReason}>
           提交所选结论
         </ActionButton>
       </div>

@@ -10,7 +10,7 @@ from packages.contracts.p0.engineering_contracts import (
     EngineeringRef, InputSet, UtcTimestamp, expect_kind, input_set_digest,
 )
 from packages.contracts.p1.build_artifacts import ArtifactContent, ArtifactStorageId, artifact_content_ref
-from packages.contracts.p1.build_requests import BuildArtifactRole, BuildDefinition
+from packages.contracts.p1.build_requests import BuildArtifactRole, BuildDefinition, BuildPlatform
 from packages.contracts.p1.workspace_git import CandidateSnapshot, content_digest
 
 
@@ -22,7 +22,7 @@ def build_input_references(source: InputSet, candidate: CandidateSnapshot, defin
     definition_digest = build_digest(definition)
     refs = (*source.references, EngineeringRef(
         kind="candidate", object_id=candidate.candidate_id, revision=candidate.candidate_commit,
-        authority="integration" if candidate.candidate_id.startswith("integration-candidate-") else "workspaces",
+        authority="workspaces",
         digest=build_digest(candidate), digest_algorithm="sha256",
     ), EngineeringRef(
         kind="build", object_id="definition-" + definition_digest[7:],
@@ -90,7 +90,7 @@ class BuildArtifactRecord(BuildArtifactLocator):
     content_ref: EngineeringRef
     archive_digest: Digest
     archive_bytes: int = Field(strict=True, ge=1024, le=2 * 1024**3)
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
     manifest_digest: Digest
     config_digest: Digest
     image_id: Digest
@@ -135,7 +135,7 @@ class BuildExecutionArtifact(BuildArtifactLocator):
     config_digest: Digest
     loaded_image_id: Digest
     docker_identity_kind: Literal["oci_config", "oci_manifest"] = "oci_config"
-    platform: Literal["linux/amd64"] = "linux/amd64"
+    platform: BuildPlatform = "linux/amd64"
 
 
 class BuildExecutionObservation(Contract):

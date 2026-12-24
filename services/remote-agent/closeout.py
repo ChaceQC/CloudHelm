@@ -9,7 +9,7 @@ from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt, archive_closeout_scope
 from packages.contracts.p1.delivery_records import EnvironmentState
 from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
-from . import closeout_facts, closeout_ledger
+from . import closeout_facts
 from .backend import Backend
 from .docker_io import Docker
 from .ledger import RemoteError
@@ -88,8 +88,6 @@ def closeout(ledger, registration, operation_id, config):
         fence_digest = delivery_digest(fence)
         try:
             with ledger.transaction():
-                closeout_ledger.upgrade(ledger.db)
-                ledger.schema_version = 1
                 sealed = ledger.db.execute("SELECT * FROM closeouts WHERE operation=?", (operation_id,)).fetchone()
                 if sealed is not None and sealed["receipt"] is not None:
                     if sealed["fence_digest"] != fence_digest or current["status"] != "closed_retained":
@@ -114,19 +112,19 @@ def closeout(ledger, registration, operation_id, config):
             raise RemoteError("remote_closeout_ledger_facts_invalid") from None
 
         try:
-            resource_config = dict(config["resources"])
-            docker_root = resource_config.pop("closeout_docker_root")
-            unit = resource_config.pop("closeout_daemon_unit")
-            unrelated_socket = resource_config.pop("closeout_unrelated_docker_socket", None)
+            resource_config = config["resources"]
+            docker_root = resource_config["closeout_docker_root"]
+            unit = resource_config["closeout_daemon_unit"]
+            unrelated_socket = resource_config.get("closeout_unrelated_docker_socket")
             disk_bytes = plan.configuration.resources.disk_bytes
             if is_first_install:
                 physical = closeout_facts.collect(
-                    ledger, Resources(None, **resource_config), docker_root, unit, disk_bytes, unrelated_socket)
+                    ledger, Resources.from_config(None, resource_config), docker_root, unit, disk_bytes, unrelated_socket)
                 original = plan.expected_state
             else:
                 docker = Docker(ledger.directory / "docker-public", config["docker_socket"])
-                resources = Resources(docker, **resource_config)
-                backend = Backend(ledger, docker, resources, None, secret_files=config["secret_files"])
+                resources = Resources.from_config(docker, resource_config)
+                backend = Backend(ledger, docker, resources, None)
                 physical = closeout_facts.collect_upgrade(backend, docker_root, disk_bytes, plan)
                 previous, original = backend.observe_retained(binding, plan.expected_state)
                 if original != plan.expected_state:
