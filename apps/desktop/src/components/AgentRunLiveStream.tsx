@@ -6,7 +6,7 @@ import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
 import { explainCode } from "../lib/status";
 import type { AgentRunStreamChunk, AgentRunStreamNotice, AgentRunStreamStatus } from "../types";
-import { IconChevronDown } from "./Icons";
+import { IconChevronDown, IconRefresh } from "./Icons";
 import { Callout, IdChip, StatusBadge } from "./Primitives";
 
 export interface ReducedAgentStream {
@@ -77,6 +77,7 @@ export function AgentRunLiveStream({
   runState,
   nav,
   onTerminal,
+  onRefresh,
   initialChunks,
 }: {
   generation: string | null;
@@ -85,6 +86,7 @@ export function AgentRunLiveStream({
   runState: string;
   nav: AppNavigation;
   onTerminal?: () => void;
+  onRefresh?: () => void;
   initialChunks?: AgentRunStreamChunk[];
 }) {
   const [chunks, setChunks] = useState<AgentRunStreamChunk[]>(() => initialChunks ?? []);
@@ -255,17 +257,44 @@ export function AgentRunLiveStream({
           {reduced.handoffStarted && isActive && (
             <span className="ch-code-tag">正在生成结构化交接结论…</span>
           )}
+          {(onRefresh || onTerminal) && (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              style={{ marginLeft: "auto" }}
+              onClick={() => (onRefresh ?? onTerminal)?.()}
+            >
+              <IconRefresh size={11} />
+              <span>刷新详情</span>
+            </button>
+          )}
         </div>
       </div>
 
       {errorCode && (
-        <Callout tone="warn">
-          实时日志已断开（{explainCode(errorCode).title}），请刷新查看最新进度。
+        <Callout
+          tone="warn"
+          action={(onRefresh || onTerminal) ? (
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => (onRefresh ?? onTerminal)?.()}>
+              刷新详情
+            </button>
+          ) : undefined}
+        >
+          实时日志已断开（{explainCode(errorCode).title}），可点击右侧按钮刷新查看最新进度。
         </Callout>
       )}
 
       {reduced.truncated && (
-        <Callout tone="info">实时日志已达单轮显示上限（4096 条），后续内容请刷新详情查看。</Callout>
+        <Callout
+          tone="info"
+          action={(onRefresh || onTerminal) ? (
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => (onRefresh ?? onTerminal)?.()}>
+              刷新详情
+            </button>
+          ) : undefined}
+        >
+          实时日志已达单轮显示上限（4096 条），可点击右侧「刷新详情」查看最新工具事件与执行结果。
+        </Callout>
       )}
 
       {reduced.thinkingText && (

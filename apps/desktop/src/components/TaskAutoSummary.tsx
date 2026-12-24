@@ -391,6 +391,7 @@ export function TaskAutoSummary({
             runState={activeRun.run.state}
             nav={nav}
             onTerminal={() => { void hub.refresh(); }}
+            onRefresh={() => { void hub.refresh(); }}
           />
         </section>
       )}

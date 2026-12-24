@@ -11,7 +11,7 @@ import type { AgentReplyTarget } from "./AgentReplyModal";
 import { AgentMessages } from "./AgentMessages";
 import { AgentRunLiveStream } from "./AgentRunLiveStream";
 import {
-  IconChevronDown, IconClose, IconCode, IconCpu, IconPlay, IconTrash,
+  IconChevronDown, IconClose, IconCode, IconCpu, IconPlay, IconRefresh, IconTrash,
 } from "./Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
 
@@ -379,18 +379,31 @@ export function AgentSessionsSplit({
                       </span>
                     )}
                   </div>
-                  {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (
-                    <ActionButton
-                      size="sm"
-                      variant="danger"
-                      disabled={!canCancelRun}
-                      disabledReason={hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
-                      onClick={() => onCancelRun(activeEntry.run.run_id)}
-                    >
-                      <IconClose size={11} />
-                      <span>取消本轮</span>
-                    </ActionButton>
-                  )}
+                  <div className="ch-btn-group">
+                    {canQuery && (
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-sm"
+                        disabled={!!runDetail?.loading}
+                        onClick={() => onRunTerminal(activeEntry.run.run_id)}
+                      >
+                        <IconRefresh size={11} />
+                        <span>{runDetail?.loading ? "刷新中…" : "刷新详情"}</span>
+                      </button>
+                    )}
+                    {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (
+                      <ActionButton
+                        size="sm"
+                        variant="danger"
+                        disabled={!canCancelRun}
+                        disabledReason={hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
+                        onClick={() => onCancelRun(activeEntry.run.run_id)}
+                      >
+                        <IconClose size={11} />
+                        <span>取消本轮</span>
+                      </ActionButton>
+                    )}
+                  </div>
                 </div>
 
                 {activeEntry.session.policy && (
@@ -416,6 +429,7 @@ export function AgentSessionsSplit({
                   runState={activeEntry.run.state}
                   nav={nav}
                   onTerminal={() => onRunTerminal(activeEntry.run.run_id)}
+                  onRefresh={() => onRunTerminal(activeEntry.run.run_id)}
                 />
 
                 {runDetail?.loading && !runDetail.value && (
