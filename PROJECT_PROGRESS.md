@@ -2,6 +2,13 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-25 后端重构 PRE-01、PRE-02
+
+- 确定[权限、发布与验收规则](docs/decisions/2026-12-25-backend-phase-0.md)，总体设计更新至 v4.13，详细设计对齐 v4.13.0。按设计索引保留总体设计书原路径。[旧入口清单](docs/acceptance/backend-refactor/legacy.md)列出 14 处跨模块工作项写入和各自替代步骤。
+- WSL Ubuntu 用[样本脚本](docs/acceptance/backend-refactor/fixtures.md)重建两次，Git 引用一致，4 版 Compose、项目描述和迁移链检查通过。两个环境都只给 api 绑定证书，缺证书时绑定失败。未构建镜像或连接签章服务。
+- 在 b1413f7 的两个隔离空库运行[改前实测](docs/acceptance/backend-refactor/baseline.md)。首页 1 个任务和 8 个任务分别执行 68 和 404 条 SQL。空闲订阅每批执行 19 条 SQL，新增 2 条审计。空目标误选两个环境，均出现缺证书待办。
+- 下一步做 PRE-03 的事务与恢复检查，AUTO-01 修正空目标并验证预授权。阻塞项无。查询开销留到 QRY-03 复测。
+
 ## 2026-12-25 自动部署的运行配置审查
 
 - **已完成**　按 `dev / f17bdde` 核对 Desktop、Compose、Hub 和 Remote Agent。新增[部署配置专题](docs/implementation/backend-refactor/07-deployment-config.md)，同步[重构总计划](docs/implementation/backend-refactor/README.md)、自动交付、开发、发布、环境和联验章节，以及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 第 168 次修订。沿用 38 个工作项，补充代码写完后再确定配置的验收场景 J。

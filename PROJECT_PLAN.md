@@ -1,20 +1,20 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：168
+> 计划修订：169
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-25（Asia/Shanghai）
-> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.12 和[详细设计索引](docs/design/README.md#2-版本规则)。
+> 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.13 和[详细设计索引](docs/design/README.md#2-版本规则)。
 > 第 1 节列当前要做的事，后文保留原工作包和各轮安排供追溯。实际进展、验证结果与限制见[项目进度](PROJECT_PROGRESS.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 1. 当前入口与计划范围
 
-### 后端模块重构与全自动交付（待评审）
+### 后端模块重构与全自动交付
 
 从[重构总计划](docs/implementation/backend-refactor/README.md)进入，先读[一次提交需求到持续运维](docs/implementation/backend-refactor/00-automation.md)。用户先选交付目标和自动操作范围，提交一次需求后即可关闭 Desktop。Hub 在授权范围内自动开发、验证、合入、发布、部署和监测，遇到可自动修复的故障再完成一次交付。独立构建、部署与维护入口共用这套业务能力。
 
 [部署配置专题](docs/implementation/backend-refactor/07-deployment-config.md)说明如何在代码写完后确定每个服务需要哪些环境变量、密钥和文件。先用隔离输入验证，再按最终版本和目标环境选值。缺少外部凭据时保留原交付，补齐后自动继续。只换运行配置时复用原 Release。
 
-按 8 个阶段、38 个工作项推进。先执行 [PRE-01](docs/implementation/backend-refactor/README.md#pre-01)，评审模块写入权、环境预授权和验收要求。各批同时替换实现及调用方，不保留兼容旧架构的判断、转发层和双写。最终按[无人值守场景](docs/implementation/backend-refactor/00-automation.md#auto-06)与[联验清单](docs/implementation/backend-refactor/06-integration.md#cut-02)核对。本次只交付计划，不更改已记录的阶段验收结论。
+按 8 个阶段、38 个工作项推进。[阶段 0 决定](docs/decisions/2026-12-25-backend-phase-0.md)列出授权规则和验收方法。先按[旧入口清单](docs/acceptance/backend-refactor/legacy.md)核对改前实现，再用[两个隔离项目](docs/acceptance/backend-refactor/fixtures.md)检查启动和部署。最终按[无人值守场景](docs/implementation/backend-refactor/00-automation.md#auto-06)与[联验清单](docs/implementation/backend-refactor/06-integration.md#cut-02)验收。
 
 ### P5 持续运维
 
@@ -995,7 +995,7 @@ T-SIM-07 本轮仅承接 07a、07b，顺序为：核对同一 UoW 的锁与调�
 |简称|现有输入|用于本计划的范围|
 |---|---|---|
 |规范|[AGENTS.md](AGENTS.md)|UTF-8、文件修改、协作、Git、验证和交付约束|
-|总体|[云舵 CloudHelm 毕设设计书 v4.12](云舵%20CloudHelm%20毕设设计书%20v4.12.md)|完整产品目标、模块化单体、三端边界与核心决策|
+|总体|[云舵 CloudHelm 毕设设计书 v4.13](云舵%20CloudHelm%20毕设设计书%20v4.12.md)|完整产品目标、模块化单体、三端边界与核心决策|
 |索引|[详细设计索引](docs/design/README.md)|规则的唯一归属、设计版本和冲突处理|
 |D01|[领域模型与 Agent 协作](docs/design/01-domain-collaboration.md)|状态、命令事务、Task 完成/取消、Runtime 与证据适用性|
 |D02|[可靠执行与恢复协议](docs/design/02-execution-recovery.md)|DBOS、身份/摘要、实时门禁、停止核对及兼容|
@@ -1886,3 +1886,4 @@ D06 §16 为专项清单权威来源。执行时按具体入口和变更选择�
 |166|2026-12-22|第五批 T25～T29，总体设计 v4.12。Node 双服务、原便签和改名便签按服务声明交付，增加迁移响应丢失和部分更新恢复演练。|
 |167|2026-12-25|登记后端模块重构和全自动交付提案，按 8 个阶段、38 个工作项推进。|
 |168|2026-12-25|在原工作项中加入随代码发现配置、按环境补齐、继续原交付和逐服务核对的实施与验收安排。|
+|169|2026-12-25|启动阶段 0，确定环境预授权和验收规则，保存样本和改前实测。|
