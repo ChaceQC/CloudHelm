@@ -1,6 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { codeOf, sessionChanged } from "../api";
+import { useRef, useState, type FormEvent } from "react";
+import { formatDuration } from "../lib/format";
 import { PROBE_SOURCE_LABELS } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import "../styles/phase4-deploy.css";
 import type {
   NotificationOverviewView,
   ProbeEntryView,
@@ -20,15 +23,9 @@ import { IconChevronDown, IconPlus, IconTrash } from "./Icons";
 import { NotificationPolicy } from "./NotificationPolicy";
 import { ActionButton, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
-/** 兼容旧子组件（IncidentDetailsSubsections）的窄 source 视图；新代码请直接使用 types.ts 的 ProbeEntryView */
-export interface ProbeEntry extends Omit<ProbeEntryView, "source" | "policy" | "trial"> {
-  source: "internal_http" | "external_http";
-  policy: (Omit<ProbePolicyRevision, "settings"> & {
-    settings: Omit<ProbeSettings, "source"> & { source: "internal_http" | "external_http" };
-  }) | null;
-  trial: (Omit<ProbeTrial, "settings"> & {
-    settings: Omit<ProbeSettings, "source"> & { source: "internal_http" | "external_http" };
-  }) | null;
+function extractBindingId(route: string): string {
+  const match = /\/environments\/([^/]+)/.exec(route);
+  return match ? decodeURIComponent(match[1]) : "";
 }
 
 const PROBE_REASONS: Record<ProbeReason, string> = {
@@ -49,6 +46,21 @@ const SOURCE_OPTIONS: readonly ProbeSource[] = [
   "external_tcp",
 ];
 
+type JsonAssertionType = "string" | "number" | "boolean" | "null";
+
+interface HeaderRow {
+  id: number;
+  name: string;
+  value: string;
+}
+
+interface JsonAssertionRow {
+  id: number;
+  path: string;
+  type: JsonAssertionType;
+  value: string;
+}
+
 export function resultText(result: ProbeResult): string {
   const status = result.status_code === null ? "" : `HTTP ${result.status_code} · `;
   return `${status}${result.duration_ms} ms · ${PROBE_REASONS[result.reason] ?? result.reason}`;
@@ -65,27 +77,53 @@ export function settingsText(settings: ProbeSettings): string {
     : `${settings.service}:${settings.port}${settings.path ?? "/"}`;
   const extras: string[] = [];
   if (settings.body_contains) extras.push(`包含「${settings.body_contains}」`);
+  const headerCount = settings.headers ? Object.keys(settings.headers).length : 0;
+  if (headerCount > 0) extras.push(`${headerCount} 个自定义请求头`);
   const assertionCount = settings.json_assertions ? Object.keys(settings.json_assertions).length : 0;
   if (assertionCount > 0) extras.push(`${assertionCount} 项 JSON 断言`);
   return `${settings.method ?? "GET"} ${target} · 状态 ${statuses}${extras.length ? ` · ${extras.join(" · ")}` : ""}`;
 }
 
-function formatHeadersText(headers: Record<string, string> | undefined): string {
-  if (!headers) return "";
-  return Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\n");
+function initHeaderRows(headers: Record<string, string> | undefined, nextId: () => number): HeaderRow[] {
+  if (!headers) return [];
+  return Object.entries(headers).map(([name, value]) => ({
+    id: nextId(),
+    name,
+    value,
+  }));
 }
 
-function parseHeadersText(text: string): { value?: Record<string, string>; error?: string } {
+function initJsonAssertionRows(
+  assertions: Record<string, string | number | boolean | null> | null | undefined,
+  nextId: () => number,
+): JsonAssertionRow[] {
+  if (!assertions) return [];
+  return Object.entries(assertions).map(([path, rawValue]) => {
+    if (rawValue === null) {
+      return { id: nextId(), path, type: "null", value: "" };
+    }
+    if (typeof rawValue === "boolean") {
+      return { id: nextId(), path, type: "boolean", value: rawValue ? "true" : "false" };
+    }
+    if (typeof rawValue === "number") {
+      return { id: nextId(), path, type: "number", value: String(rawValue) };
+    }
+    return { id: nextId(), path, type: "string", value: String(rawValue) };
+  });
+}
+
+function buildHeadersPayload(rows: HeaderRow[]): { value?: Record<string, string>; error?: string } {
   const result: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const idx = line.indexOf(":");
-    if (idx <= 0) return { error: `请求头格式有误（需为 Name: Value）：${line}` };
-    const name = line.slice(0, idx).trim();
-    const val = line.slice(idx + 1).trim();
+  for (const row of rows) {
+    const name = row.name.trim();
+    const val = row.value.trim();
+    if (!name && !val) continue;
+    if (!name) return { error: "存在未填写名称的自定义请求头，请补全或删除该行。" };
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) {
-      return { error: `请求头名称不合法：${name}` };
+      return { error: `请求头名称不合法（仅允许字母、数字、下划线和短横线）：${name}` };
+    }
+    if (Object.prototype.hasOwnProperty.call(result, name)) {
+      return { error: `存在重复的请求头名称：${name}` };
     }
     result[name] = val;
   }
@@ -93,33 +131,39 @@ function parseHeadersText(text: string): { value?: Record<string, string>; error
   return { value: result };
 }
 
-function parseJsonAssertionsText(
-  text: string,
+function buildJsonAssertionsPayload(
+  rows: JsonAssertionRow[],
 ): { value?: Record<string, string | number | boolean | null> | null; error?: string } {
-  const trimmed = text.trim();
-  if (!trimmed) return { value: null };
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { error: "JSON 断言必须是一个对象，例如 {\"status\": \"ok\"}。" };
+  const result: Record<string, string | number | boolean | null> = {};
+  for (const row of rows) {
+    const fieldPath = row.path.trim();
+    const rawVal = row.value.trim();
+    if (!fieldPath && !rawVal && row.type === "string") continue;
+    if (!fieldPath) return { error: "存在未填写字段路径的 JSON 断言，请补全或删除该行。" };
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(fieldPath)) {
+      return { error: `JSON 断言字段路径无效（例如 status 或 data.ready）：${fieldPath}` };
     }
-    const obj = parsed as Record<string, unknown>;
-    const entries = Object.entries(obj);
-    if (entries.length > 16) return { error: "最多配置 16 项 JSON 断言。" };
-    const cleaned: Record<string, string | number | boolean | null> = {};
-    for (const [k, v] of entries) {
-      if (!/^[A-Za-z0-9_.-]{1,128}$/.test(k)) {
-        return { error: `JSON 断言路径无效：${k}` };
-      }
-      if (v !== null && !["string", "number", "boolean"].includes(typeof v)) {
-        return { error: `JSON 断言值只支持字符串、数字、布尔或 null（键：${k}）。` };
-      }
-      cleaned[k] = v as string | number | boolean | null;
+    if (Object.prototype.hasOwnProperty.call(result, fieldPath)) {
+      return { error: `存在重复的 JSON 断言路径：${fieldPath}` };
     }
-    return { value: entries.length ? cleaned : null };
-  } catch {
-    return { error: "JSON 断言格式有误，请输入合法 JSON 对象，例如 {\"status\": \"ok\"}。" };
+    if (row.type === "null") {
+      result[fieldPath] = null;
+    } else if (row.type === "boolean") {
+      result[fieldPath] = row.value === "true";
+    } else if (row.type === "number") {
+      if (!rawVal) return { error: `JSON 断言「${fieldPath}」请填写期望数字。` };
+      const parsed = Number(rawVal);
+      if (!Number.isFinite(parsed)) {
+        return { error: `JSON 断言「${fieldPath}」的数字格式无效：${rawVal}` };
+      }
+      result[fieldPath] = parsed;
+    } else {
+      result[fieldPath] = row.value;
+    }
   }
+  const keys = Object.keys(result);
+  if (keys.length > 16) return { error: "最多配置 16 项 JSON 断言。" };
+  return { value: keys.length > 0 ? result : null };
 }
 
 function parseStatusesText(text: string): { value?: number[]; error?: string } {
@@ -140,6 +184,7 @@ function parseStatusesText(text: string): { value?: number[]; error?: string } {
 function ProbeForm({
   hub,
   route,
+  bindingId,
   initial,
   lockKey,
   serviceOptions,
@@ -147,11 +192,15 @@ function ProbeForm({
 }: {
   hub: Hub;
   route: string;
+  bindingId: string;
   initial?: ProbeSettings;
   lockKey?: boolean;
   serviceOptions: string[];
   onSaved: () => void;
 }) {
+  const rowIdRef = useRef(1);
+  const nextRowId = () => rowIdRef.current++;
+
   const [probeKey, setProbeKey] = useState(initial?.probe_key ?? "");
   const [source, setSource] = useState<ProbeSource>(initial?.source ?? "internal_http");
   const [service, setService] = useState(initial?.service ?? serviceOptions[0] ?? "");
@@ -159,10 +208,10 @@ function ProbeForm({
   const [method, setMethod] = useState<ProbeHttpMethod>(initial?.method ?? "GET");
   const [path, setPath] = useState(initial?.path ?? "/health");
   const [statusesText, setStatusesText] = useState((initial?.expected_statuses ?? [200]).join(", "));
-  const [headersText, setHeadersText] = useState(formatHeadersText(initial?.headers));
   const [bodyContains, setBodyContains] = useState(initial?.body_contains ?? "");
-  const [jsonText, setJsonText] = useState(
-    initial?.json_assertions ? JSON.stringify(initial.json_assertions, null, 2) : "",
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>(() => initHeaderRows(initial?.headers, nextRowId));
+  const [jsonRows, setJsonRows] = useState<JsonAssertionRow[]>(() =>
+    initJsonAssertionRows(initial?.json_assertions, nextRowId),
   );
   const [externalUrl, setExternalUrl] = useState(initial?.external_url ?? "");
   const [intervalSec, setIntervalSec] = useState(String(initial?.interval_seconds ?? 60));
@@ -170,19 +219,26 @@ function ProbeForm({
   const [threshold, setThreshold] = useState(String(initial?.failure_threshold ?? 3));
   const [recoverySec, setRecoverySec] = useState(String(initial?.recovery_seconds ?? 60));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [error, setError] = useState("");
+  const [validationError, setValidationError] = useState("");
+  const submitAction = useCommandAction(hub);
 
   const isHttp = source.endsWith("_http");
   const isExternal = source.startsWith("external_");
   const listId = `probe-services-${probeKey || "new"}`;
+  const saving = submitAction.isRunning("save");
+  const trialing = submitAction.isRunning("trial");
+  const submitting = submitAction.running;
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const save = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "save";
+  const advancedCount =
+    (bodyContains.trim() ? 1 : 0)
+    + headerRows.filter(r => r.name.trim() || r.value.trim()).length
+    + jsonRows.filter(r => r.path.trim() || r.value.trim() || r.type === "null").length;
+
+  const buildPayload = (): { payload?: ProbeSettings; error?: string } => {
     const key = probeKey.trim();
     const svc = service.trim();
-    if (!key) { setError("请填写探针标识（probe_key）。"); return; }
-    if (!svc) { setError("请填写目标服务名。"); return; }
+    if (!key) return { error: "请填写探针标识（probe_key）。" };
+    if (!svc) return { error: "请填写目标服务名。" };
 
     const portNum = Number(port);
     const intNum = Number(intervalSec);
@@ -190,68 +246,126 @@ function ProbeForm({
     const failNum = Number(threshold);
     const recNum = Number(recoverySec);
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-      setError("端口必须为 1 至 65535 的整数。");
-      return;
+      return { error: "端口必须为 1 至 65535 的整数。" };
     }
-    if (recNum < intNum) {
-      setError("恢复观察窗口（秒）不能短于探测间隔（秒）。");
-      return;
+    if (!Number.isInteger(intNum) || intNum < 15 || intNum > 3600) {
+      return { error: "探测间隔必须为 15 至 3600 秒的整数。" };
+    }
+    if (!Number.isInteger(toNum) || toNum < 1 || toNum > 30) {
+      return { error: "超时时间必须为 1 至 30 秒的整数。" };
+    }
+    if (!Number.isInteger(failNum) || failNum < 1 || failNum > 10) {
+      return { error: "连续失败阈值必须为 1 至 10 的整数。" };
+    }
+    if (!Number.isInteger(recNum) || recNum < intNum || recNum > 3600) {
+      return { error: "恢复观察窗口（秒）不能短于探测间隔，且不超过 3600 秒。" };
     }
     if (isExternal && !externalUrl.trim()) {
-      setError(isHttp ? "机外 HTTP 探测请填写 http(s):// 地址。" : "机外 TCP 探测请填写 tcp://主机:端口 地址。");
-      return;
+      return {
+        error: isHttp
+          ? "机外 HTTP 探测请填写 http(s):// 地址。"
+          : "机外 TCP 探测请填写 tcp://主机:端口 地址。",
+      };
     }
 
     let expectedStatuses: number[] = [200];
     let headers: Record<string, string> = {};
     let jsonAssertions: Record<string, string | number | boolean | null> | null = null;
     if (isHttp) {
-      const parsedStatuses = parseStatusesText(statusesText);
-      if (parsedStatuses.error) { setError(parsedStatuses.error); return; }
-      expectedStatuses = parsedStatuses.value!;
-      const parsedHeaders = parseHeadersText(headersText);
-      if (parsedHeaders.error) { setError(parsedHeaders.error); return; }
-      headers = parsedHeaders.value!;
-      const parsedJson = parseJsonAssertionsText(jsonText);
-      if (parsedJson.error) { setError(parsedJson.error); return; }
-      jsonAssertions = parsedJson.value ?? null;
       if (!path.trim().startsWith("/")) {
-        setError("HTTP 探测路径必须以 / 开头。");
-        return;
+        return { error: "HTTP 探测路径必须以 / 开头。" };
       }
+      const parsedStatuses = parseStatusesText(statusesText);
+      if (parsedStatuses.error) return { error: parsedStatuses.error };
+      expectedStatuses = parsedStatuses.value!;
+
+      const parsedHeaders = buildHeadersPayload(headerRows);
+      if (parsedHeaders.error) return { error: parsedHeaders.error };
+      headers = parsedHeaders.value!;
+
+      const parsedJson = buildJsonAssertionsPayload(jsonRows);
+      if (parsedJson.error) return { error: parsedJson.error };
+      jsonAssertions = parsedJson.value ?? null;
     }
 
-    const payload: ProbeSettings = {
-      probe_key: key,
-      source,
-      kind: isHttp ? "http" : "tcp",
-      service: svc,
-      port: portNum,
-      path: isHttp ? path.trim() : null,
-      method: isHttp ? method : "GET",
-      headers: isHttp ? headers : {},
-      expected_statuses: expectedStatuses,
-      body_contains: isHttp && bodyContains.trim() ? bodyContains.trim() : null,
-      json_assertions: isHttp ? jsonAssertions : null,
-      external_url: isExternal ? externalUrl.trim() : null,
-      interval_seconds: intNum,
-      timeout_seconds: toNum,
-      failure_threshold: failNum,
-      recovery_seconds: recNum,
-      enabled,
+    return {
+      payload: {
+        probe_key: key,
+        source,
+        kind: isHttp ? "http" : "tcp",
+        service: svc,
+        port: portNum,
+        path: isHttp ? path.trim() : null,
+        method: isHttp ? method : "GET",
+        headers: isHttp ? headers : {},
+        expected_statuses: expectedStatuses,
+        body_contains: isHttp && bodyContains.trim() ? bodyContains.trim() : null,
+        json_assertions: isHttp ? jsonAssertions : null,
+        external_url: isExternal ? externalUrl.trim() : null,
+        interval_seconds: intNum,
+        timeout_seconds: toNum,
+        failure_threshold: failNum,
+        recovery_seconds: recNum,
+        enabled,
+      },
     };
+  };
 
-    setError("");
-    const outcome = await hub.command(save ? route : `${route}/trials`, payload as unknown as Record<string, unknown>);
+  const executeAction = async (actionKind: "save" | "trial") => {
+    if (submitting) return;
+    const built = buildPayload();
+    if (built.error || !built.payload) {
+      setValidationError(built.error ?? "探针配置不完整。");
+      return;
+    }
+    setValidationError("");
+    const cmdLockKey = `env:${bindingId || "unknown"}:probe:${built.payload.probe_key}:${actionKind}`;
+    const outcome = await submitAction.run(
+      actionKind === "save" ? route : `${route}/trials`,
+      built.payload as unknown as Record<string, unknown>,
+      "POST",
+      { lockKey: cmdLockKey, actionKey: actionKind },
+    );
     if (outcome.ok) {
       onSaved();
-    } else if (outcome.error) {
-      setError(outcome.error);
     }
   };
 
+  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void executeAction("save");
+  };
+
+  const addHeaderRow = () => {
+    if (headerRows.length >= 16) return;
+    setHeaderRows(prev => [...prev, { id: nextRowId(), name: "", value: "" }]);
+  };
+
+  const updateHeaderRow = (id: number, patch: Partial<Omit<HeaderRow, "id">>) => {
+    setHeaderRows(prev => prev.map(row => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const removeHeaderRow = (id: number) => {
+    setHeaderRows(prev => prev.filter(row => row.id !== id));
+  };
+
+  const addJsonRow = () => {
+    if (jsonRows.length >= 16) return;
+    setJsonRows(prev => [...prev, { id: nextRowId(), path: "", type: "string", value: "" }]);
+  };
+
+  const updateJsonRow = (id: number, patch: Partial<Omit<JsonAssertionRow, "id">>) => {
+    setJsonRows(prev => prev.map(row => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const removeJsonRow = (id: number) => {
+    setJsonRows(prev => prev.filter(row => row.id !== id));
+  };
+
+  const displayError = validationError || submitAction.error;
+
   return (
-    <form className="ch-form-stack" onSubmit={submit}>
+    <form className="ch-form-stack" onSubmit={handleFormSubmit}>
       <div className="ch-kv-grid">
         <label className="ch-field">
           <span className="ch-field-label">探针标识（probe_key）</span>
@@ -317,70 +431,36 @@ function ProbeForm({
       )}
 
       {isHttp && (
-        <>
-          <div className="ch-kv-grid">
-            <label className="ch-field">
-              <span className="ch-field-label">HTTP 方法</span>
-              <select className="ch-select" value={method} onChange={e => setMethod(e.target.value as ProbeHttpMethod)}>
-                <option value="GET">GET</option>
-                <option value="HEAD">HEAD</option>
-              </select>
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">请求路径</span>
-              <input
-                className="ch-input ch-input-mono"
-                required
-                maxLength={256}
-                value={path}
-                onChange={e => setPath(e.target.value)}
-                placeholder="/health"
-              />
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">预期状态码（逗号分隔）</span>
-              <input
-                className="ch-input ch-input-mono"
-                required
-                value={statusesText}
-                onChange={e => setStatusesText(e.target.value)}
-                placeholder="200, 204"
-              />
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">响应包含文本（可选）</span>
-              <input
-                className="ch-input"
-                maxLength={256}
-                value={bodyContains}
-                onChange={e => setBodyContains(e.target.value)}
-                placeholder="留空则不检查正文关键字"
-              />
-            </label>
-          </div>
-          <div className="ch-form-row">
-            <label className="ch-field">
-              <span className="ch-field-label">自定义请求头（可选，每行 Name: Value）</span>
-              <textarea
-                className="ch-textarea ch-input-mono"
-                rows={2}
-                value={headersText}
-                onChange={e => setHeadersText(e.target.value)}
-                placeholder="X-Probe-Source: cloudhelm"
-              />
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">JSON 字段断言（可选，JSON 对象）</span>
-              <textarea
-                className="ch-textarea ch-input-mono"
-                rows={2}
-                value={jsonText}
-                onChange={e => setJsonText(e.target.value)}
-                placeholder='{"status": "ok"}'
-              />
-            </label>
-          </div>
-        </>
+        <div className="ch-kv-grid">
+          <label className="ch-field">
+            <span className="ch-field-label">HTTP 方法</span>
+            <select className="ch-select" value={method} onChange={e => setMethod(e.target.value as ProbeHttpMethod)}>
+              <option value="GET">GET</option>
+              <option value="HEAD">HEAD</option>
+            </select>
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">请求路径</span>
+            <input
+              className="ch-input ch-input-mono"
+              required
+              maxLength={256}
+              value={path}
+              onChange={e => setPath(e.target.value)}
+              placeholder="/health"
+            />
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">预期状态码（逗号分隔）</span>
+            <input
+              className="ch-input ch-input-mono"
+              required
+              value={statusesText}
+              onChange={e => setStatusesText(e.target.value)}
+              placeholder="200, 204"
+            />
+          </label>
+        </div>
       )}
 
       <div className="ch-kv-grid">
@@ -402,19 +482,189 @@ function ProbeForm({
         </label>
       </div>
 
+      {isHttp && (
+        <details className="ch-disclosure" open={advancedCount > 0}>
+          <summary>
+            <span>
+              高级断言（{advancedCount > 0 ? `已配置 ${advancedCount} 项` : "可选：响应文本 / 请求头 / JSON 字段"}）
+            </span>
+            <IconChevronDown size={14} />
+          </summary>
+          <div className="ch-disclosure-body ch-form-stack">
+            <label className="ch-field">
+              <span className="ch-field-label">响应包含文本（可选）</span>
+              <input
+                className="ch-input"
+                maxLength={256}
+                value={bodyContains}
+                onChange={e => setBodyContains(e.target.value)}
+                placeholder="留空则不检查正文关键字"
+              />
+            </label>
+
+            <div className="ch-field">
+              <div className="ch-section-head">
+                <span className="ch-field-label">自定义请求头（{headerRows.length}/16）</span>
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  disabled={headerRows.length >= 16}
+                  onClick={addHeaderRow}
+                >
+                  <IconPlus size={12} />
+                  <span>添加请求头</span>
+                </button>
+              </div>
+              {headerRows.length === 0 ? (
+                <span className="ch-field-hint">未配置自定义请求头，可按需添加（如 X-Probe-Source）。</span>
+              ) : (
+                <div className="ch-p4d-kv-editor">
+                  {headerRows.map(row => (
+                    <div key={row.id} className="ch-p4d-kv-row">
+                      <input
+                        className="ch-input ch-input-mono"
+                        aria-label="请求头名称"
+                        maxLength={64}
+                        value={row.name}
+                        onChange={e => updateHeaderRow(row.id, { name: e.target.value })}
+                        placeholder="请求头名称，例如 X-Probe-Source"
+                      />
+                      <input
+                        className="ch-input ch-input-mono"
+                        aria-label="请求头值"
+                        maxLength={256}
+                        value={row.value}
+                        onChange={e => updateHeaderRow(row.id, { value: e.target.value })}
+                        placeholder="请求头值，例如 cloudhelm"
+                      />
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-sm ch-btn-ghost"
+                        title="删除该请求头"
+                        onClick={() => removeHeaderRow(row.id)}
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="ch-field">
+              <div className="ch-section-head">
+                <span className="ch-field-label">JSON 字段断言（{jsonRows.length}/16）</span>
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  disabled={jsonRows.length >= 16}
+                  onClick={addJsonRow}
+                >
+                  <IconPlus size={12} />
+                  <span>添加断言</span>
+                </button>
+              </div>
+              {jsonRows.length === 0 ? (
+                <span className="ch-field-hint">可按点号路径检查 JSON 响应字段，例如字段 status 等于文本 ok。</span>
+              ) : (
+                <div className="ch-p4d-kv-editor">
+                  {jsonRows.map(row => (
+                    <div key={row.id} className="ch-p4d-kv-row-typed">
+                      <input
+                        className="ch-input ch-input-mono"
+                        aria-label="JSON 字段路径"
+                        maxLength={128}
+                        value={row.path}
+                        onChange={e => updateJsonRow(row.id, { path: e.target.value })}
+                        placeholder="字段路径，如 status 或 data.ok"
+                      />
+                      <select
+                        className="ch-select"
+                        aria-label="期望值类型"
+                        value={row.type}
+                        onChange={e => {
+                          const nextType = e.target.value as JsonAssertionType;
+                          updateJsonRow(row.id, {
+                            type: nextType,
+                            value: nextType === "boolean" ? "true" : nextType === "null" ? "" : row.value,
+                          });
+                        }}
+                      >
+                        <option value="string">文本</option>
+                        <option value="number">数字</option>
+                        <option value="boolean">布尔</option>
+                        <option value="null">null</option>
+                      </select>
+                      {row.type === "null" ? (
+                        <input
+                          className="ch-input ch-input-mono"
+                          value="null"
+                          disabled
+                          aria-label="期望值"
+                        />
+                      ) : row.type === "boolean" ? (
+                        <select
+                          className="ch-select ch-input-mono"
+                          aria-label="期望布尔值"
+                          value={row.value === "false" ? "false" : "true"}
+                          onChange={e => updateJsonRow(row.id, { value: e.target.value })}
+                        >
+                          <option value="true">true</option>
+                          <option value="false">false</option>
+                        </select>
+                      ) : (
+                        <input
+                          className="ch-input ch-input-mono"
+                          type={row.type === "number" ? "number" : "text"}
+                          step={row.type === "number" ? "any" : undefined}
+                          aria-label="期望值"
+                          value={row.value}
+                          onChange={e => updateJsonRow(row.id, { value: e.target.value })}
+                          placeholder={row.type === "number" ? "期望数字，如 0" : "期望文本，如 ok"}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-sm ch-btn-ghost"
+                        title="删除该断言"
+                        onClick={() => removeJsonRow(row.id)}
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </details>
+      )}
+
       <label className="ch-check" style={{ fontSize: 13 }}>
         <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
         <span>启用此探针的定期巡检</span>
       </label>
 
-      {error && <ErrorNotice code={error} prefix="提交探针配置失败" />}
+      {displayError && <ErrorNotice code={displayError} prefix="提交探针配置失败" />}
 
       <div className="ch-btn-group">
-        <ActionButton size="sm" type="submit" value="trial" disabled={!hub.writable} disabledReason={hub.whyCannot()}>
-          试跑一次
+        <ActionButton
+          size="sm"
+          type="submit"
+          variant="primary"
+          disabled={!hub.writable || submitting}
+          disabledReason={hub.whyCannot()}
+        >
+          {saving ? "保存中…" : "保存探针策略"}
         </ActionButton>
-        <ActionButton size="sm" type="submit" value="save" variant="primary" disabled={!hub.writable} disabledReason={hub.whyCannot()}>
-          保存探针策略
+        <ActionButton
+          size="sm"
+          type="button"
+          disabled={!hub.writable || submitting}
+          disabledReason={hub.whyCannot()}
+          onClick={() => void executeAction("trial")}
+        >
+          {trialing ? "试跑中…" : "试跑一次"}
         </ActionButton>
       </div>
     </form>
@@ -424,6 +674,7 @@ function ProbeForm({
 function ProbeCard({
   hub,
   route,
+  bindingId,
   entry,
   canManage,
   serviceOptions,
@@ -431,6 +682,7 @@ function ProbeCard({
 }: {
   hub: Hub;
   route: string;
+  bindingId: string;
   entry: ProbeEntryView;
   canManage: boolean;
   serviceOptions: string[];
@@ -439,38 +691,53 @@ function ProbeCard({
   const { probe_key, source, policy, trial, latest, coverage, available } = entry;
   const settings = policy?.settings ?? trial?.settings;
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [busyAction, setBusyAction] = useState<"trial" | "toggle" | "delete" | null>(null);
-  const [actionError, setActionError] = useState("");
+  const cardAction = useCommandAction(hub);
+  const deleteAction = useCommandAction(hub);
+
+  const trialLockKey = `env:${bindingId || "unknown"}:probe:${probe_key}:trial`;
+  const toggleLockKey = `env:${bindingId || "unknown"}:probe:${probe_key}:toggle`;
+  const deleteLockKey = `env:${bindingId || "unknown"}:probe:${probe_key}:delete`;
+
+  const trialing = cardAction.isRunning(trialLockKey) || hub.isBusy(trialLockKey);
+  const toggling = cardAction.isRunning(toggleLockKey) || hub.isBusy(toggleLockKey);
+  const deleting = deleteAction.isRunning(deleteLockKey) || hub.isBusy(deleteLockKey);
+  const anyBusy = trialing || toggling || deleting;
 
   const quickTrial = async () => {
-    if (!settings) return;
-    setActionError("");
-    setBusyAction("trial");
-    const outcome = await hub.command(`${route}/trials`, settings as unknown as Record<string, unknown>);
-    setBusyAction(null);
+    if (!settings || anyBusy) return;
+    const outcome = await cardAction.run(
+      `${route}/trials`,
+      settings as unknown as Record<string, unknown>,
+      "POST",
+      { lockKey: trialLockKey, actionKey: trialLockKey },
+    );
     if (outcome.ok) onChanged();
-    else if (outcome.error) setActionError(outcome.error);
   };
 
   const toggleEnabled = async () => {
-    if (!policy) return;
-    setActionError("");
-    setBusyAction("toggle");
+    if (!policy || anyBusy) return;
     const next: ProbeSettings = { ...policy.settings, enabled: !policy.settings.enabled };
-    const outcome = await hub.command(route, next as unknown as Record<string, unknown>);
-    setBusyAction(null);
+    const outcome = await cardAction.run(
+      route,
+      next as unknown as Record<string, unknown>,
+      "POST",
+      { lockKey: toggleLockKey, actionKey: toggleLockKey },
+    );
     if (outcome.ok) onChanged();
-    else if (outcome.error) setActionError(outcome.error);
   };
 
   const deleteProbe = async () => {
-    setActionError("");
-    setBusyAction("delete");
-    const outcome = await hub.command(`${route}/${encodeURIComponent(probe_key)}/delete`, {});
-    setBusyAction(null);
-    setConfirmDelete(false);
-    if (outcome.ok) onChanged();
-    else if (outcome.error) setActionError(outcome.error);
+    if (deleting) return;
+    const outcome = await deleteAction.run(
+      `${route}/${encodeURIComponent(probe_key)}/delete`,
+      {},
+      "POST",
+      { lockKey: deleteLockKey, actionKey: deleteLockKey },
+    );
+    if (outcome.ok) {
+      setConfirmDelete(false);
+      onChanged();
+    }
   };
 
   return (
@@ -496,29 +763,32 @@ function ProbeCard({
             {settings && (
               <ActionButton
                 size="sm"
-                disabled={!hub.writable || busyAction !== null}
-                disabledReason={hub.whyCannot()}
+                disabled={!hub.writable || anyBusy}
+                disabledReason={hub.whyCannot(undefined, trialLockKey)}
                 onClick={() => void quickTrial()}
               >
-                {busyAction === "trial" ? "试跑中…" : "试跑一次"}
+                {trialing ? "试跑中…" : "试跑一次"}
               </ActionButton>
             )}
             {policy && (
               <ActionButton
                 size="sm"
-                disabled={!hub.writable || busyAction !== null}
-                disabledReason={hub.whyCannot()}
+                disabled={!hub.writable || anyBusy}
+                disabledReason={hub.whyCannot(undefined, toggleLockKey)}
                 onClick={() => void toggleEnabled()}
               >
-                {busyAction === "toggle" ? "处理中…" : policy.settings.enabled ? "停用" : "启用"}
+                {toggling ? "处理中…" : policy.settings.enabled ? "停用" : "启用"}
               </ActionButton>
             )}
             <ActionButton
               size="sm"
               variant="danger"
-              disabled={!hub.writable || busyAction !== null}
-              disabledReason={hub.whyCannot()}
-              onClick={() => setConfirmDelete(true)}
+              disabled={!hub.writable || anyBusy}
+              disabledReason={hub.whyCannot(undefined, deleteLockKey)}
+              onClick={() => {
+                deleteAction.clearError();
+                setConfirmDelete(true);
+              }}
             >
               <IconTrash size={12} />
               <span>删除</span>
@@ -531,8 +801,8 @@ function ProbeCard({
         <div>
           <strong>策略 r{policy.revision} · {settingsText(policy.settings)}</strong>
           <p className="ch-muted" style={{ margin: "4px 0 0" }}>
-            每 {policy.settings.interval_seconds} 秒一次 · 超时 {policy.settings.timeout_seconds} 秒 ·
-            连续失败 {policy.settings.failure_threshold} 次告警 · 恢复观察 {policy.settings.recovery_seconds} 秒
+            每 {formatDuration(policy.settings.interval_seconds)}一次 · 超时 {formatDuration(policy.settings.timeout_seconds)} ·
+            连续失败 {policy.settings.failure_threshold} 次告警 · 恢复观察 {formatDuration(policy.settings.recovery_seconds)}
           </p>
         </div>
       )}
@@ -549,12 +819,12 @@ function ProbeCard({
       {trial && (
         <div className="ch-card-subtle">
           <div className="ch-btn-group"><strong>上次试跑</strong><TimeText value={trial.created_at} /></div>
-          <p className="ch-muted" style={{ margin: "2px 0" }}>{settingsText(trial.settings)} · 超时 {trial.settings.timeout_seconds} 秒</p>
+          <p className="ch-muted" style={{ margin: "2px 0" }}>{settingsText(trial.settings)} · 超时 {formatDuration(trial.settings.timeout_seconds)}</p>
           {trial.result ? resultText(trial.result) : trial.expired ? "试跑已过期" : "已提交试跑，完成后会自动更新结果。"}
         </div>
       )}
 
-      {actionError && <ErrorNotice code={actionError} prefix="探针操作失败" />}
+      {cardAction.error && <ErrorNotice code={cardAction.error} prefix="探针操作失败" />}
 
       {canManage && (
         <details className="ch-disclosure" key={policy?.revision ?? trial?.trial_id}>
@@ -563,6 +833,7 @@ function ProbeCard({
             <ProbeForm
               hub={hub}
               route={route}
+              bindingId={bindingId}
               initial={settings}
               lockKey
               serviceOptions={serviceOptions}
@@ -576,61 +847,93 @@ function ProbeCard({
         open={confirmDelete}
         title={`删除探针「${probe_key}」？`}
         confirmLabel="确认删除"
-        busy={busyAction === "delete"}
-        description={<p style={{ margin: 0 }}>删除后将停止该探针的定期健康检查，历史探测记录仍保留供排查。</p>}
-        onCancel={() => { if (!busyAction) setConfirmDelete(false); }}
+        busy={deleting}
+        description={
+          <div className="ch-form-stack">
+            <p style={{ margin: 0 }}>删除后将停止该探针的定期健康检查，历史探测记录仍保留供排查。</p>
+            {deleteAction.error && <ErrorNotice code={deleteAction.error} prefix="删除探针失败" />}
+          </div>
+        }
+        onCancel={() => {
+          if (!deleting) {
+            setConfirmDelete(false);
+            deleteAction.clearError();
+          }
+        }}
         onConfirm={() => { void deleteProbe(); }}
       />
     </div>
   );
 }
 
-function useEnvironmentQuery<T>(hub: Hub, route: string, reload: number) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    setError("");
-    void hub.query<T>(route, () => active).then(setData).catch(reason => {
-      if (!sessionChanged(reason)) { setData(null); setError(codeOf(reason)); }
-    });
-    return () => { active = false; };
-  }, [route, hub.snapshot?.captured_at, reload]);
-
-  return { data, error };
-}
-
 export function EnvironmentProbes({
   hub,
   route,
+  bindingId,
   reload,
   services = [],
 }: {
   hub: Hub;
   route: string;
+  bindingId?: string;
   reload: number;
   services?: string[];
 }) {
-  const [localReload, setLocalReload] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
-  const effectiveReload = reload + localReload;
+  const effectiveBindingId = bindingId || extractBindingId(route);
+  const envRev = effectiveBindingId ? (hub.domainRevs.environments[effectiveBindingId] ?? 0) : 0;
+  const incidentRev = hub.domainRevs.incidents;
   const notificationRoute = route.replace(/\/probes$/, "/notification-policy");
-  const { data, error } = useEnvironmentQuery<ProbeOverviewView>(hub, route, effectiveReload);
-  const notifications = useEnvironmentQuery<NotificationOverviewView>(hub, notificationRoute, effectiveReload);
+
+  const probesQuery = useScopedQuery<ProbeOverviewView>({
+    hub,
+    route,
+    enabled: Boolean(route),
+    resetKey: `${hub.generation ?? ""}\0${route}`,
+    deps: [envRev, incidentRev, reload],
+  });
+  const notificationsQuery = useScopedQuery<NotificationOverviewView>({
+    hub,
+    route: notificationRoute,
+    enabled: Boolean(notificationRoute),
+    resetKey: `${hub.generation ?? ""}\0${notificationRoute}`,
+    deps: [envRev, incidentRev, reload],
+  });
+
+  const data = probesQuery.data ?? null;
+  const error = probesQuery.error;
+  const notificationsData = notificationsQuery.data ?? null;
 
   const serviceOptions = Array.from(new Set([
     ...services,
     ...(data?.entries.map(e => e.policy?.settings.service ?? e.trial?.settings.service).filter((s): s is string => !!s) ?? []),
   ]));
 
+  const reloadAll = () => {
+    probesQuery.reload();
+    notificationsQuery.reload();
+  };
+
   return (
     <div className="ch-form-stack">
       {error ? (
-        <ErrorNotice code={error} prefix="查询健康探针与版本核对结果失败" />
+        <ErrorNotice
+          code={error}
+          prefix="查询健康探针与版本核对结果失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={probesQuery.reload}>重试</button>}
+        />
       ) : !data ? (
         <p className="ch-muted">正在查询健康探针和版本核对结果…</p>
       ) : (
         <>
+          {probesQuery.refreshError && (
+            <ErrorNotice
+              tone="warn"
+              code={probesQuery.refreshError}
+              prefix="后台刷新健康探针失败（仍显示上次结果）"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={probesQuery.reload}>重试</button>}
+            />
+          )}
           <div className="ch-section-head">
             <strong>已配置健康探针（{data.entries.length}）</strong>
             {data.can_manage && (
@@ -653,10 +956,11 @@ export function EnvironmentProbes({
               <ProbeForm
                 hub={hub}
                 route={route}
+                bindingId={effectiveBindingId}
                 serviceOptions={serviceOptions}
                 onSaved={() => {
                   setCreateOpen(false);
-                  setLocalReload(n => n + 1);
+                  reloadAll();
                 }}
               />
             </section>
@@ -672,10 +976,11 @@ export function EnvironmentProbes({
                 key={entry.probe_key}
                 hub={hub}
                 route={route}
+                bindingId={effectiveBindingId}
                 entry={entry}
                 canManage={data.can_manage}
                 serviceOptions={serviceOptions}
-                onChanged={() => setLocalReload(n => n + 1)}
+                onChanged={reloadAll}
               />
             ))
           )}
@@ -684,17 +989,32 @@ export function EnvironmentProbes({
         </>
       )}
 
-      {notifications.error ? (
-        <ErrorNotice code={notifications.error} prefix="查询通知策略失败" />
-      ) : !notifications.data ? (
+      {notificationsQuery.error ? (
+        <ErrorNotice
+          code={notificationsQuery.error}
+          prefix="查询通知策略失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={notificationsQuery.reload}>重试</button>}
+        />
+      ) : !notificationsData ? (
         <p className="ch-muted">正在查询通知策略与告警渠道…</p>
       ) : (
-        <NotificationPolicy
-          hub={hub}
-          route={notificationRoute}
-          data={notifications.data}
-          onChanged={() => setLocalReload(n => n + 1)}
-        />
+        <>
+          {notificationsQuery.refreshError && (
+            <ErrorNotice
+              tone="warn"
+              code={notificationsQuery.refreshError}
+              prefix="后台刷新通知策略失败（仍显示上次结果）"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={notificationsQuery.reload}>重试</button>}
+            />
+          )}
+          <NotificationPolicy
+            hub={hub}
+            route={notificationRoute}
+            bindingId={effectiveBindingId}
+            data={notificationsData}
+            onChanged={reloadAll}
+          />
+        </>
       )}
     </div>
   );

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import time
+from typing import Any
 from uuid import uuid4
 
 import rfc8785
@@ -19,10 +22,13 @@ from modules.identity.errors import IdentityError
 from modules.identity.locking import check_request_session, lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects
+from modules.workflow.preflight import MODEL_PROBE_QUEUE, MODEL_PROBE_WORKFLOW
+from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from packages.contracts.p2.model_configs import (
     CreateModelSecretRequest, DeleteModelConfigRequest, ModelConfigCatalogView,
     ModelConfigCommandResult, ModelConfigTestResult, ModelSecretReceipt,
     SetDefaultModelConfigRequest, TestModelConfigRequest, UpsertModelConfigRequest,
+    canonical_base_url_for_compare,
 )
 from .model_config_probe import probe_model_endpoint
 from .model_config_store import (
@@ -123,9 +129,11 @@ def _save_command_result(
 
 
 class ModelConfigApplication:
-    def __init__(self, engine, control_engine):
+    def __init__(self, engine, control_engine, client=None, *, probe_executor=None):
         self.engine = engine
         self.control_engine = control_engine
+        self._client = client
+        self._probe_executor = probe_executor
 
     def get_global_catalog(self, actor: AuthenticatedActor) -> ModelConfigCatalogView:
         with UnitOfWork(self.control_engine) as uow:
@@ -512,17 +520,234 @@ class ModelConfigApplication:
                 )
                 return error.status_code, result
 
+    def _resolve_saved_probe_target_in_uow(
+        self,
+        uow: UnitOfWork,
+        request: TestModelConfigRequest,
+        *,
+        scope_kind: str,
+        project_id: str | None,
+    ) -> tuple[str, str, str] | ModelConfigTestResult:
+        """Read non-secret metadata only (cloudhelm_api safe) to validate saved config and secret."""
+        r = model_config_revisions.c
+        s = model_config_secrets.c
+
+        def _err(code: str, message: str) -> ModelConfigTestResult:
+            return ModelConfigTestResult(
+                ok=False,
+                code=code,
+                latency_ms=0,
+                api_protocol=request.api_protocol,
+                message=message,
+            )
+
+        if request.secret_version_id is not None:
+            secret_row = uow.connection.execute(
+                select(s.secret_version_id, s.scope_kind, s.project_id, s.config_id, s.status)
+                .where(s.secret_version_id == request.secret_version_id)
+            ).mappings().one_or_none()
+            if (
+                secret_row is None
+                or secret_row["status"] != "active"
+                or secret_row["scope_kind"] != scope_kind
+                or secret_row["project_id"] != project_id
+                or (request.config_id is not None and secret_row["config_id"] != request.config_id)
+            ):
+                return _err(
+                    "model_secret_not_active",
+                    "引用的模型密钥不存在、不属于当前配置或已撤销，请重新输入 API Key。",
+                )
+            resolved_config_id = secret_row["config_id"]
+            resolved_secret_version_id = secret_row["secret_version_id"]
+            latest = uow.connection.execute(
+                select(r.config_id, r.scope_kind, r.project_id, r.base_url, r.deleted_at)
+                .where(r.config_id == resolved_config_id)
+                .order_by(r.revision.desc())
+                .limit(1)
+            ).mappings().one_or_none()
+            if (
+                latest is None
+                or latest["deleted_at"] is not None
+                or latest["scope_kind"] != scope_kind
+                or latest["project_id"] != project_id
+            ):
+                return _err(
+                    "model_config_not_found",
+                    "未找到对应的有效模型配置，请先保存配置或直接输入 API Key 进行测试。",
+                )
+            return resolved_config_id, resolved_secret_version_id, latest["base_url"]
+
+        latest = uow.connection.execute(
+            select(r.config_id, r.scope_kind, r.project_id, r.base_url, r.secret_version_id, r.deleted_at)
+            .where(r.config_id == request.config_id)
+            .order_by(r.revision.desc())
+            .limit(1)
+        ).mappings().one_or_none()
+        if (
+            latest is None
+            or latest["deleted_at"] is not None
+            or latest["scope_kind"] != scope_kind
+            or latest["project_id"] != project_id
+        ):
+            return _err("model_config_not_found", "未找到对应的有效模型配置。")
+        resolved_secret_version_id = latest["secret_version_id"]
+        if not resolved_secret_version_id:
+            return _err("model_secret_not_active", "该配置当前没有可用的已存密钥，请先填写 API Key。")
+        secret_row = uow.connection.execute(
+            select(s.secret_version_id, s.scope_kind, s.project_id, s.config_id, s.status)
+            .where(s.secret_version_id == resolved_secret_version_id)
+        ).mappings().one_or_none()
+        if (
+            secret_row is None
+            or secret_row["status"] != "active"
+            or secret_row["scope_kind"] != scope_kind
+            or secret_row["project_id"] != project_id
+            or secret_row["config_id"] != latest["config_id"]
+        ):
+            return _err("model_secret_not_active", "该配置的已存密钥已撤销或不可用，请重新输入 API Key。")
+        return latest["config_id"], resolved_secret_version_id, latest["base_url"]
+
+    def _dispatch_worker_probe(
+        self, request: TestModelConfigRequest, payload: dict[str, Any],
+    ) -> ModelConfigTestResult:
+        if self._probe_executor is not None:
+            outcome = self._probe_executor(payload)
+            if isinstance(outcome, ModelConfigTestResult):
+                return outcome
+            return ModelConfigTestResult.model_validate(outcome)
+
+        if self._client is None:
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_worker_unavailable",
+                latency_ms=0,
+                api_protocol=request.api_protocol,
+                message="当前服务未连接后台工作流 Worker，无法复用已存密文执行探测；请直接填写 API Key 测试。",
+            )
+
+        from dbos import WorkflowSerializationFormat
+
+        workflow_id = "model-probe-" + uuid4().hex
+        started = time.perf_counter()
+        wait_budget = float(request.timeout_seconds + 15)
+        try:
+            handle = self._client.enqueue(
+                {
+                    "workflow_name": MODEL_PROBE_WORKFLOW,
+                    "queue_name": MODEL_PROBE_QUEUE,
+                    "workflow_id": workflow_id,
+                    "workflow_id_reuse_policy": "reject",
+                    "app_version": APPLICATION_VERSION,
+                    "application_name": APPLICATION_NAME,
+                    "serialization_type": WorkflowSerializationFormat.PORTABLE,
+                    "workflow_timeout": wait_budget,
+                },
+                payload,
+            )
+        except Exception:
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_probe_worker_unavailable",
+                latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                api_protocol=request.api_protocol,
+                message="无法向后台 Worker 派发模型连通性探测任务，请检查 Hub Worker 是否正在运行。",
+            )
+
+        deadline = started + wait_budget
+        while True:
+            try:
+                status = handle.get_status()
+            except Exception:
+                status = None
+            if status is not None:
+                if status.status == "SUCCESS":
+                    try:
+                        output = status.output if status.output is not None else handle.get_result()
+                        return ModelConfigTestResult.model_validate(output)
+                    except Exception:
+                        return ModelConfigTestResult(
+                            ok=False,
+                            code="model_probe_worker_unavailable",
+                            latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                            api_protocol=request.api_protocol,
+                            message="后台 Worker 返回了无效的探测结果，请稍后重试或直接填写 API Key 测试。",
+                        )
+                if status.status in {"ERROR", "CANCELLED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"}:
+                    return ModelConfigTestResult(
+                        ok=False,
+                        code="model_probe_worker_unavailable",
+                        latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                        api_protocol=request.api_protocol,
+                        message="后台 Worker 执行模型探测失败，请检查 Worker 状态或直接填写 API Key 测试。",
+                    )
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                try:
+                    self._client.cancel_workflow(workflow_id)
+                except Exception:
+                    pass
+                return ModelConfigTestResult(
+                    ok=False,
+                    code="model_probe_worker_unavailable",
+                    latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                    api_protocol=request.api_protocol,
+                    message="后台 Worker 未在限定时间内完成探测（可能未启动或队列繁忙），已取消本次探测。",
+                )
+            time.sleep(min(0.15, remaining))
+
     def test_connectivity(
         self, actor: AuthenticatedActor, request: TestModelConfigRequest, *, project_id: str | None = None,
     ) -> ModelConfigTestResult:
         """Verify management permission in a short transaction, then probe endpoint outside DB locks."""
-        import os
-
-        with UnitOfWork(self.control_engine) as uow:
-            _require_scope_manage(uow, actor, project_id)
         env_flag = os.environ.get("CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS")
         if project_id is not None:
             allow_private = env_flag == "1"
         else:
             allow_private = env_flag != "0"
-        return probe_model_endpoint(request, allow_private_endpoints=allow_private)
+
+        if request.auth_mode == "none" or request.api_key is not None or (
+            request.config_id is None and request.secret_version_id is None
+        ):
+            with UnitOfWork(self.control_engine) as uow:
+                _require_scope_manage(uow, actor, project_id)
+            return probe_model_endpoint(request, allow_private_endpoints=allow_private)
+
+        scope_kind = "global" if project_id is None else "project"
+        with UnitOfWork(self.control_engine) as uow:
+            _require_scope_manage(uow, actor, project_id)
+            resolved = self._resolve_saved_probe_target_in_uow(
+                uow, request, scope_kind=scope_kind, project_id=project_id,
+            )
+        if isinstance(resolved, ModelConfigTestResult):
+            return resolved
+        resolved_config_id, resolved_secret_version_id, saved_base_url = resolved
+        try:
+            url_matches = (
+                canonical_base_url_for_compare(request.base_url)
+                == canonical_base_url_for_compare(saved_base_url)
+            )
+        except ValueError:
+            url_matches = False
+        if not url_matches:
+            return ModelConfigTestResult(
+                ok=False,
+                code="model_test_base_url_changed_requires_api_key",
+                latency_ms=0,
+                api_protocol=request.api_protocol,
+                message="Base URL 已与已保存配置不同；为防止密钥外泄，修改端点地址后请重新输入 API Key 再测试。",
+            )
+
+        payload: dict[str, Any] = {
+            "scope_kind": scope_kind,
+            "project_id": project_id,
+            "config_id": resolved_config_id,
+            "secret_version_id": resolved_secret_version_id,
+            "api_protocol": request.api_protocol,
+            "base_url": request.base_url,
+            "model_name": request.model_name,
+            "request_options": request.request_options.model_dump(mode="json"),
+            "verify_inference": request.verify_inference,
+            "timeout_seconds": request.timeout_seconds,
+            "allow_private": allow_private,
+        }
+        return self._dispatch_worker_probe(request, payload)

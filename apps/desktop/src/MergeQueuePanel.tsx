@@ -6,11 +6,21 @@ import { MergeQueueDetail } from "./components/MergeQueueDetail";
 import { ActionButton, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, MergeQueueJumpTarget } from "./lib/navigation";
+import { useScopedQuery } from "./lib/useScopedQuery";
+import "./styles/phase4-merge-test.css";
 import type { MergeQueueEntry, MergeQueuePage } from "./types";
 import type { Hub } from "./useHub";
 
-type QueueFilter = "all" | "awaiting_evidence" | "conflict" | "active";
+type QueueFilter = "all" | "awaiting_evidence" | "conflict" | "active" | "merged" | "withdrawn";
 const PAGE_LIMIT = 50;
+
+interface ExtraPageState {
+  basePage: MergeQueuePage;
+  items: MergeQueueEntry[];
+  nextCursor: number | null;
+  hasMore: boolean;
+  total: number;
+}
 
 function branchOf(entry: MergeQueueEntry): string {
   return entry.source?.target_branch || "默认分支";
@@ -18,6 +28,22 @@ function branchOf(entry: MergeQueueEntry): string {
 
 function queueGroupKey(entry: MergeQueueEntry): string {
   return `${entry.source?.source_id ?? ""}::${branchOf(entry)}`;
+}
+
+function isTerminalMergeState(state: MergeQueueEntry["state"]): boolean {
+  return state === "merged" || state === "withdrawn";
+}
+
+function normalizePage(raw: MergeQueuePage | MergeQueueEntry[]): MergeQueuePage {
+  if (Array.isArray(raw)) {
+    return { items: raw, next_cursor: null, has_more: false, total: raw.length };
+  }
+  return {
+    items: Array.isArray(raw.items) ? raw.items : [],
+    next_cursor: raw.next_cursor ?? null,
+    has_more: Boolean(raw.has_more),
+    total: typeof raw.total === "number" ? raw.total : (raw.items?.length ?? 0),
+  };
 }
 
 export function MergeQueuePanel({
@@ -29,79 +55,109 @@ export function MergeQueuePanel({
   jumpTarget?: MergeQueueJumpTarget | null;
   nav: AppNavigation;
 }) {
-  const [entries, setEntries] = useState<MergeQueueEntry[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [manualId, setManualId] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [branchFilter, setBranchFilter] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [extraState, setExtraState] = useState<ExtraPageState | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
+  const [loadMoreError, setLoadMoreError] = useState("");
   const [enqueueOpen, setEnqueueOpen] = useState(false);
   const [enqueueTaskId, setEnqueueTaskId] = useState<string | undefined>(undefined);
   const lastNonce = useRef(0);
+  const loadMoreSeqRef = useRef(0);
   const projectId = hub.snapshot?.project.project_id ?? "";
+
+  // 后端不传 state 默认返回活跃队列；查看历史已合入/已撤回时按精确 state 查询
+  const queryState = filter === "merged" || filter === "withdrawn" ? filter : undefined;
 
   const buildRoute = (cursor?: number | null) => {
     const params = new URLSearchParams();
     params.set("limit", String(PAGE_LIMIT));
     if (branchFilter) params.set("target_branch", branchFilter);
+    if (queryState) params.set("state", queryState);
     if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
     return `/api/projects/${encodeURIComponent(projectId)}/merge-queue?${params.toString()}`;
   };
 
-  const normalizePage = (raw: MergeQueuePage | MergeQueueEntry[]): MergeQueuePage => {
-    if (Array.isArray(raw)) {
-      return { items: raw, next_cursor: null, has_more: false, total: raw.length };
-    }
-    return {
-      items: Array.isArray(raw.items) ? raw.items : [],
-      next_cursor: raw.next_cursor ?? null,
-      has_more: Boolean(raw.has_more),
-      total: typeof raw.total === "number" ? raw.total : (raw.items?.length ?? 0),
-    };
-  };
-
-  const loadList = () => {
-    if (!projectId) return;
-    setLoading(true);
-    setError("");
-    void hub.query<MergeQueuePage | MergeQueueEntry[]>(buildRoute()).then(raw => {
-      const page = normalizePage(raw);
-      setEntries(page.items);
-      setNextCursor(page.next_cursor);
-      setHasMore(page.has_more);
-      setTotal(page.total);
-    }).catch(reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    }).finally(() => setLoading(false));
-  };
-
-  const loadMore = () => {
-    if (!projectId || !hasMore || nextCursor === null || loadingMore) return;
-    setLoadingMore(true);
-    setError("");
-    void hub.query<MergeQueuePage | MergeQueueEntry[]>(buildRoute(nextCursor)).then(raw => {
-      const page = normalizePage(raw);
-      setEntries(prev => {
-        const seen = new Set(prev.map(item => item.entry_id));
-        return [...prev, ...page.items.filter(item => !seen.has(item.entry_id))];
-      });
-      setNextCursor(page.next_cursor);
-      setHasMore(page.has_more);
-      setTotal(page.total);
-    }).catch(reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    }).finally(() => setLoadingMore(false));
-  };
+  const firstPageRoute = buildRoute();
+  const {
+    data: firstPage,
+    loading,
+    refreshing,
+    error,
+    refreshError,
+    reload: reloadList,
+  } = useScopedQuery<MergeQueuePage>({
+    hub,
+    enabled: Boolean(projectId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${branchFilter}\0${queryState ?? ""}`,
+    deps: [hub.domainRevs.mergeQueue],
+    fetcher: async isCurrent => {
+      const raw = await hub.query<MergeQueuePage | MergeQueueEntry[]>(firstPageRoute, isCurrent);
+      return normalizePage(raw);
+    },
+  });
 
   useEffect(() => {
-    loadList();
-  }, [projectId, branchFilter, hub.snapshot?.cursor]);
+    loadMoreSeqRef.current += 1;
+    setLoadingMore(false);
+    setLoadMoreError("");
+    setExtraState(null);
+  }, [projectId, branchFilter, queryState, hub.generation]);
+
+  const activeExtra = firstPage && extraState?.basePage === firstPage ? extraState : null;
+  const entries = useMemo(() => {
+    if (!firstPage) return [];
+    if (!activeExtra || activeExtra.items.length === 0) return firstPage.items;
+    const seen = new Set(firstPage.items.map(item => item.entry_id));
+    return [...firstPage.items, ...activeExtra.items.filter(item => !seen.has(item.entry_id))];
+  }, [firstPage, activeExtra]);
+
+  const nextCursor = activeExtra ? activeExtra.nextCursor : (firstPage?.next_cursor ?? null);
+  const hasMore = activeExtra ? activeExtra.hasMore : Boolean(firstPage?.has_more);
+  const total = activeExtra ? activeExtra.total : (firstPage?.total ?? 0);
+
+  const taskTitleMap = useMemo(
+    () => new Map(hub.tasks.map(t => [t.task_id, t.declaration.title])),
+    [hub.tasks],
+  );
+
+  const loadMore = () => {
+    if (!projectId || !firstPage || !hasMore || nextCursor === null || loadingMore) return;
+    const seq = ++loadMoreSeqRef.current;
+    const snapshotBase = firstPage;
+    setLoadingMore(true);
+    setLoadMoreError("");
+    void hub.query<MergeQueuePage | MergeQueueEntry[]>(
+      buildRoute(nextCursor),
+      () => loadMoreSeqRef.current === seq,
+    ).then(raw => {
+      if (loadMoreSeqRef.current !== seq) return;
+      const page = normalizePage(raw);
+      setExtraState(prev => {
+        const priorItems = prev && prev.basePage === snapshotBase ? prev.items : [];
+        const seen = new Set([
+          ...snapshotBase.items.map(item => item.entry_id),
+          ...priorItems.map(item => item.entry_id),
+        ]);
+        return {
+          basePage: snapshotBase,
+          items: [...priorItems, ...page.items.filter(item => !seen.has(item.entry_id))],
+          nextCursor: page.next_cursor,
+          hasMore: page.has_more,
+          total: page.total,
+        };
+      });
+    }).catch(reason => {
+      if (loadMoreSeqRef.current === seq && !sessionChanged(reason)) {
+        setLoadMoreError(codeOf(reason));
+      }
+    }).finally(() => {
+      if (loadMoreSeqRef.current === seq) setLoadingMore(false);
+    });
+  };
 
   useEffect(() => {
     if (!jumpTarget || jumpTarget.nonce === lastNonce.current) return;
@@ -126,6 +182,7 @@ export function MergeQueuePanel({
     const counters = new Map<string, number>();
     const map = new Map<string, number>();
     for (const item of entries) {
+      if (isTerminalMergeState(item.state)) continue;
       const key = queueGroupKey(item);
       const next = (counters.get(key) ?? 0) + 1;
       counters.set(key, next);
@@ -140,10 +197,13 @@ export function MergeQueuePanel({
       if (filter === "awaiting_evidence" && item.state !== "awaiting_evidence") return false;
       if (filter === "conflict" && item.state !== "conflict") return false;
       if (filter === "active" && !["queued", "preparing", "applying"].includes(item.state)) return false;
-      const haystack = `${item.entry_id} ${item.task_id} ${item.candidate.candidate_id} ${item.state} ${item.source?.target_branch ?? ""} ${item.source?.source_prefix ?? ""}`.toLowerCase();
+      if (filter === "merged" && item.state !== "merged") return false;
+      if (filter === "withdrawn" && item.state !== "withdrawn") return false;
+      const taskTitle = taskTitleMap.get(item.task_id) ?? "";
+      const haystack = `${taskTitle} ${item.entry_id} ${item.task_id} ${item.candidate.candidate_id} ${item.state} ${item.source?.target_branch ?? ""} ${item.source?.source_prefix ?? ""}`.toLowerCase();
       return !q || haystack.includes(q);
     });
-  }, [entries, search, filter]);
+  }, [entries, search, filter, taskTitleMap]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, { branch: string; sourceId: string; prefix: string; items: MergeQueueEntry[] }>();
@@ -167,6 +227,14 @@ export function MergeQueuePanel({
   const activeEntryId = selectedId || filtered[0]?.entry_id || "";
   const queueRank = activeEntryId ? (rankByEntry.get(activeEntryId) ?? null) : null;
 
+  const emptyCopy = filter === "merged"
+    ? { title: "暂无已合入记录", description: "完成代码审查并合入目标分支后，历史记录会显示在这里。" }
+    : filter === "withdrawn"
+      ? { title: "暂无已撤回记录", description: "撤回的合并队列条目会保留在这里，便于随时查阅。" }
+      : entries.length === 0
+        ? { title: "当前无待处理合并条目", description: "点击「候选入队」提交候选版本，或切换「已合入 / 已撤回」查看历史记录。" }
+        : { title: "无匹配条目", description: "尝试清空搜索关键词或切换其他状态筛选。" };
+
   return (
     <div className="ch-split">
       <section className="ch-list-pane" aria-label="项目合并队列列表">
@@ -177,7 +245,13 @@ export function MergeQueuePanel({
               <span className="ch-list-count">{filtered.length}/{total || entries.length}</span>
             </div>
             <div className="ch-btn-group">
-              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={loadList} disabled={loading} title="刷新活跃队列">
+              <button
+                type="button"
+                className="ch-btn ch-btn-ghost ch-btn-icon"
+                onClick={reloadList}
+                disabled={loading || refreshing}
+                title={refreshing ? "正在刷新…" : "刷新列表"}
+              >
                 <IconRefresh size={13} />
               </button>
               <ActionButton
@@ -200,7 +274,7 @@ export function MergeQueuePanel({
               aria-label="搜索合并队列"
               value={search}
               onChange={e => { setSearch(e.target.value); setSelectedId(""); }}
-              placeholder="筛选 Entry / Task / Candidate / 分支…"
+              placeholder="搜索需求标题、分支或 ID…"
             />
           </div>
 
@@ -222,10 +296,12 @@ export function MergeQueuePanel({
 
           <div className="ch-filter-chips">
             {([
-              ["all", `活跃 ${entries.length}`],
+              ["all", queryState ? "待处理" : `待处理 ${entries.length}`],
               ["awaiting_evidence", "待审查"],
               ["conflict", "冲突"],
               ["active", "排队/执行"],
+              ["merged", "已合入"],
+              ["withdrawn", "已撤回"],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -239,8 +315,8 @@ export function MergeQueuePanel({
           </div>
 
           <details className="ch-disclosure">
-            <summary style={{ padding: "5px 8px", fontSize: 11 }}>
-              <span>按 Entry ID 查历史记录（已合入 / 撤回）</span>
+            <summary style={{ padding: "5px 8px", fontSize: 12 }}>
+              <span>按条目 ID 直接查找</span>
             </summary>
             <form
               className="ch-disclosure-body"
@@ -252,11 +328,11 @@ export function MergeQueuePanel({
             >
               <input
                 className="ch-input ch-input-mono"
-                style={{ height: 28, fontSize: 11 }}
-                aria-label="按历史 Entry ID 查询"
+                style={{ height: 28, fontSize: 12 }}
+                aria-label="按条目 ID 查询"
                 value={manualId}
                 onChange={e => setManualId(e.target.value)}
-                placeholder="输入历史 Entry ID…"
+                placeholder="输入 Entry ID…"
               />
               <button type="submit" className="ch-btn ch-btn-sm" disabled={!manualId.trim()}>查询</button>
             </form>
@@ -264,7 +340,33 @@ export function MergeQueuePanel({
         </div>
 
         <div className="ch-list-scroll">
-          {error && <div style={{ padding: 8 }}><ErrorNotice code={error} prefix="读取合并队列失败" /></div>}
+          {error && !firstPage && (
+            <div style={{ padding: 8 }}>
+              <ErrorNotice
+                code={error}
+                prefix="读取合并队列失败"
+                action={(
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={reloadList}>
+                    重试
+                  </button>
+                )}
+              />
+            </div>
+          )}
+          {refreshError && (
+            <div style={{ padding: "8px 8px 4px" }}>
+              <ErrorNotice
+                tone="warn"
+                code={refreshError}
+                prefix="刷新合并队列失败"
+                action={(
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={reloadList}>
+                    重试
+                  </button>
+                )}
+              />
+            </div>
+          )}
           {grouped.map(group => (
             <div key={`${group.sourceId}::${group.branch}`} style={{ display: "flex", flexDirection: "column" }}>
               <div
@@ -274,7 +376,7 @@ export function MergeQueuePanel({
                   justifyContent: "space-between",
                   gap: 6,
                   padding: "6px 12px 4px",
-                  fontSize: 11,
+                  fontSize: 12,
                   color: "var(--text-muted)",
                   borderBottom: "1px solid var(--border-subtle)",
                 }}
@@ -285,8 +387,9 @@ export function MergeQueuePanel({
                 <span>{group.items.length} 条</span>
               </div>
               {group.items.map(item => {
-                const rank = rankByEntry.get(item.entry_id) ?? 1;
-                const taskTitle = hub.tasks.find(t => t.task_id === item.task_id)?.declaration.title;
+                const rank = rankByEntry.get(item.entry_id);
+                const taskTitle = taskTitleMap.get(item.task_id);
+                const rankPrefix = rank === 1 ? "#1 队首 · " : rank ? `#${rank} · ` : "";
                 return (
                   <button
                     type="button"
@@ -295,21 +398,21 @@ export function MergeQueuePanel({
                     onClick={() => setSelectedId(item.entry_id)}
                   >
                     <div className="ch-row-top">
-                      <span className="ch-row-title">
-                        {rank === 1 ? "#1 队首 · " : `#${rank} · `}
-                        {taskTitle ?? shortenId(item.task_id, 10, 4)}
+                      <span className="ch-row-title" title={taskTitle ?? item.task_id}>
+                        {rankPrefix}
+                        {taskTitle ?? `任务 ${shortenId(item.task_id, 10, 4)}`}
                       </span>
-                      <StatusBadge value={item.state} />
+                      <StatusBadge value={item.state} domain="review" />
                     </div>
                     <div className="ch-row-meta">
-                      <span className="ch-mono">{shortenId(item.entry_id, 14, 5)}</span>
-                      <TimeText value={item.created_at} />
+                      <span className="ch-mono">{shortenId(item.entry_id, 12, 5)}</span>
+                      <TimeText value={item.created_at} relativeOnly />
                     </div>
                     <div className="ch-row-meta">
-                      <span className="ch-row-sub ch-mono">候选：{shortenId(item.candidate.candidate_id, 12, 5)}</span>
+                      <span className="ch-row-sub ch-mono">候选 {shortenId(item.candidate.candidate_id, 10, 4)}</span>
                       <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                         {item.acceptance_mode === "none" && <span className="ch-code-tag">构建核验</span>}
-                        {item.review_id && <span className="ch-code-tag">已有审查</span>}
+                        {item.review_id && <span className="ch-code-tag">已审查</span>}
                       </div>
                     </div>
                   </button>
@@ -317,6 +420,20 @@ export function MergeQueuePanel({
               })}
             </div>
           ))}
+          {loadMoreError && (
+            <div style={{ padding: "4px 8px" }}>
+              <ErrorNotice
+                tone="warn"
+                code={loadMoreError}
+                prefix="加载更多条目失败"
+                action={(
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={loadMore}>
+                    重试
+                  </button>
+                )}
+              />
+            </div>
+          )}
           {hasMore && (
             <div style={{ padding: 10, display: "flex", justifyContent: "center" }}>
               <ActionButton size="sm" disabled={loadingMore} onClick={loadMore}>
@@ -327,10 +444,8 @@ export function MergeQueuePanel({
           {filtered.length === 0 && !loading && !error && (
             <EmptyState
               icon={<IconGitMerge size={18} />}
-              title={entries.length === 0 ? "当前无活跃合并条目" : "无匹配条目"}
-              description={entries.length === 0
-                ? "点击「候选入队」选择工作区保存的候选。任务概览中可查看历史合入和撤回记录。"
-                : "尝试清空关键词或切换筛选状态。"}
+              title={emptyCopy.title}
+              description={emptyCopy.description}
             />
           )}
         </div>
@@ -343,7 +458,7 @@ export function MergeQueuePanel({
         queueRank={queueRank}
         tasks={hub.tasks}
         nav={nav}
-        onMutated={loadList}
+        onMutated={reloadList}
       />
 
       {enqueueOpen && (
@@ -356,7 +471,7 @@ export function MergeQueuePanel({
             setSelectedId(id);
             setSearch("");
             setFilter("all");
-            loadList();
+            reloadList();
           }}
         />
       )}

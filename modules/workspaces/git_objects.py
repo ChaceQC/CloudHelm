@@ -7,14 +7,17 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import NamedTuple
 
 import rfc8785
 
+from modules.agent_runtime.source_context import safe_context_text
 from modules.workspaces.git_process import run_git, validate_bare_metadata
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at
+from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, read_regular
 from packages.contracts.p1.workspace_git import (
     MAX_FILE_BYTES, MAX_FILES, MAX_SOURCE_BYTES, GitFile, RegisteredGitSource,
-    SourceTree, content_digest, manifest_bytes, safe_symlink_target, workspace_path,
+    SourceTree, content_digest, git_branch_ref, manifest_bytes, safe_symlink_target, workspace_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,8 @@ _SAFE_ATTRIBUTES = frozenset({
     "export-subst", "-export-subst", "!export-subst",
 })
 _SAFE_ATTRIBUTE_PREFIXES = ("eol=", "diff=", "merge=", "linguist-", "-linguist-", "!linguist-")
+_COMMIT_IDENTITY_TS_RE = re.compile(rb">\s+(-?\d+)\s+[+-]\d{4}\s*$")
+_EMPTY_COMMIT_SUBJECT = "（无提交说明）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +44,12 @@ class GitTreeEntry:
     path: str
     mode: str
     blob_id: str
+
+
+class GitCommitMetadata(NamedTuple):
+    sha: str
+    subject: str
+    authored_at: datetime
 
 
 def managed_repository_slot(source: RegisteredGitSource) -> str:
@@ -319,6 +330,90 @@ def _inspect(directory: int, source: RegisteredGitSource, base_commit: str, dead
         raise WorkspaceFileError("git_source_paths_unsupported") from None
 
 
+def _parse_identity_timestamp(line: bytes) -> datetime | None:
+    match = _COMMIT_IDENTITY_TS_RE.search(line)
+    if match is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(match.group(1)), tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _sanitize_commit_subject(body_bytes: bytes) -> str:
+    body = body_bytes.decode("utf-8", errors="replace")
+    first_line = ""
+    for line in body.splitlines():
+        if line.strip():
+            first_line = line
+            break
+    if not first_line:
+        return _EMPTY_COMMIT_SUBJECT
+    without_ctrl = "".join(
+        " " if ch == "\t" else ch
+        for ch in first_line
+        if ch == "\t" or (ord(ch) >= 32 and not (127 <= ord(ch) <= 159))
+    )
+    cleaned = safe_context_text(without_ctrl).strip()
+    if not cleaned:
+        return _EMPTY_COMMIT_SUBJECT
+    return cleaned if len(cleaned) <= 200 else cleaned[:199] + "…"
+
+
+def _parse_commit_metadata(oid: str, raw: bytes) -> GitCommitMetadata | None:
+    header_bytes, _, body_bytes = raw.partition(b"\n\n")
+    author_at: datetime | None = None
+    committer_at: datetime | None = None
+    for line in header_bytes.splitlines():
+        if line.startswith(b"author ") and author_at is None:
+            author_at = _parse_identity_timestamp(line)
+        elif line.startswith(b"committer ") and committer_at is None:
+            committer_at = _parse_identity_timestamp(line)
+    authored_at = author_at or committer_at
+    if authored_at is None:
+        return None
+    return GitCommitMetadata(
+        sha=oid,
+        subject=_sanitize_commit_subject(body_bytes),
+        authored_at=authored_at,
+    )
+
+
+def _resolve_commit_oid(
+    directory: int, source: RegisteredGitSource, commit: str | None, deadline: float,
+) -> str:
+    if commit is not None:
+        if commit.startswith("refs/heads/"):
+            git_branch_ref(commit)
+            _, target = run_git(
+                directory,
+                ("rev-parse", "--verify", "--end-of-options", commit + "^{commit}"),
+                limit=80, deadline=deadline,
+            )
+            return _object_id(target.decode("ascii").strip(), source.object_format)
+        return _object_id(commit, source.object_format)
+    try:
+        _, target = run_git(
+            directory,
+            ("rev-parse", "--verify", "--end-of-options", source.target_branch + "^{commit}"),
+            limit=80, deadline=deadline,
+        )
+        return _object_id(target.decode("ascii").strip(), source.object_format)
+    except (WorkspaceFileError, UnicodeError):
+        pass
+    head_raw = read_regular(directory, "HEAD", 256).decode("ascii").strip()
+    if head_raw.startswith("ref: "):
+        head_ref = head_raw[5:].strip()
+        git_branch_ref(head_ref)
+        _, target = run_git(
+            directory,
+            ("rev-parse", "--verify", "--end-of-options", head_ref + "^{commit}"),
+            limit=80, deadline=deadline,
+        )
+        return _object_id(target.decode("ascii").strip(), source.object_format)
+    return _object_id(head_raw, source.object_format)
+
+
 class GitObjectStore:
     """从 Hub 登记记录恢复的托管裸仓对象存储，支持单项目多源。"""
 
@@ -394,6 +489,26 @@ class GitObjectStore:
     def inspect_commit(self, source: RegisteredGitSource, base_commit: str) -> SourceTree:
         with self.open_commit(source, base_commit) as (tree, _):
             return tree
+
+    def read_commit_metadata(
+        self, source: RegisteredGitSource, commit: str | None = None,
+    ) -> GitCommitMetadata | None:
+        """只读解析分支顶端或指定提交的元数据；裸仓缺失或读取失败时返回 None。"""
+        if not isinstance(source, RegisteredGitSource) or source.kind != "managed_bare":
+            return None
+        existing = self._sources.get((source.project_id, source.source_id, source.source_revision))
+        if existing is not None and existing != source:
+            return None
+        try:
+            with self._root.exclusive() as root:
+                with directory_at(root, managed_repository_slot(source)) as directory:
+                    validate_bare_metadata(directory, source.object_format)
+                    deadline = time.monotonic() + _OPERATION_SECONDS
+                    oid = _resolve_commit_oid(directory, source, commit, deadline)
+                    raw = _read_object(directory, "commit", oid, 1024 * 1024, deadline)
+                    return _parse_commit_metadata(oid, raw)
+        except (OSError, ValueError, WorkspaceFileError):
+            return None
 
     @contextmanager
     def candidate_repository(self, source: RegisteredGitSource, base_commit: str):

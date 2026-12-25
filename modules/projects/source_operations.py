@@ -5,14 +5,18 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
+from modules.collaboration.tables import task_reference_records
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.projects.source_import_tables import project_source_imports
+from modules.projects.source_producer import source_import_producer_id
 from modules.workspaces.git_url_import import ExternalGitImportSpec, external_git_import_digest
+from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import CommandIntent, ResourceScope, request_digest
 from packages.contracts.p1.source_records import SourceImportRegistration
 from packages.contracts.p1.source_requests import (
-    FetchGitSourceRequest, ImportGitSourceRequest, SourceImportCommandResult, SourceImportView,
+    FetchGitSourceRequest, ImportGitSourceRequest, SourceCommitSummary,
+    SourceImportCommandResult, SourceImportView,
 )
 
 GIT_SOURCE_IMPORT_SCHEMA = "p1-source-git-url-import-r1"
@@ -88,8 +92,39 @@ def read_import_intent(connection, operation_id: str, *, lock: bool = False):
     return row, spec
 
 
-def import_view(row, spec: ExternalGitImportSpec,
-                registration: SourceImportRegistration | None) -> SourceImportView:
+def list_registered_source_refs(
+    connection,
+    project_id: str,
+    registration: SourceImportRegistration | None,
+    *,
+    limit: int = 20,
+) -> tuple[EngineeringRef, ...]:
+    if registration is None:
+        return ()
+    producer = source_import_producer_id(registration.source_record.registered_by_command_id)
+    refs = task_reference_records.c
+    rows = connection.scalars(
+        select(refs.record_json["reference"])
+        .where(
+            refs.project_id == project_id,
+            refs.source_id == producer,
+            refs.reference_kind == "source",
+            refs.object_id == registration.source_record.source.source_id,
+        )
+        .order_by(refs.registered_at.desc(), refs.reference_key.desc())
+        .limit(limit)
+    ).all()
+    return tuple(EngineeringRef.model_validate(item) for item in rows)
+
+
+def import_view(
+    row,
+    spec: ExternalGitImportSpec,
+    registration: SourceImportRegistration | None,
+    *,
+    latest_commit: SourceCommitSummary | None = None,
+    registered_source_refs: tuple[EngineeringRef, ...] = (),
+) -> SourceImportView:
     if registration is not None:
         state, code = "registered", "source_import_registered"
     elif row["failure_code"] is not None:
@@ -102,6 +137,7 @@ def import_view(row, spec: ExternalGitImportSpec,
         repository_url=spec.repository_url, git_ref=spec.git_ref, credential_id=spec.credential_id,
         request_digest=row["request_digest"], accepted_project_revision=row["accepted_project_revision"],
         accepted_at=row["accepted_at"], state=state, code=code, registration=registration,
+        latest_commit=latest_commit, registered_source_refs=registered_source_refs,
     )
 
 

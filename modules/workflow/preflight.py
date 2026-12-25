@@ -12,6 +12,11 @@ from modules.workflow.version import (
 
 EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
 NOTIFICATIONS_WORKFLOW = "operations.notifications.v1"
+MODEL_PROBE_WORKFLOW = "agent_runtime.model_probe.v1"
+MODEL_PROBE_QUEUE = "model_probe"
+UNBOUND_EPHEMERAL_WORKFLOWS = {
+    MODEL_PROBE_WORKFLOW: MODEL_PROBE_QUEUE,
+}
 MAINTENANCE_SCHEDULES = {
     "cloudhelm-preview-maintenance-v1": "workspaces.preview.maintenance.v1",
     "cloudhelm-reply-timeouts-v1": "agent_runtime.reply_timeouts.v1",
@@ -46,6 +51,8 @@ def workflow_inventory(connection: Connection, client: DBOSClient, installation_
         if item.schedule_name:
             compatible &= (binding is None and item.queue_name == "maintenance"
                            and MAINTENANCE_SCHEDULES.get(item.schedule_name) == item.name)
+        elif item.name in UNBOUND_EPHEMERAL_WORKFLOWS:
+            compatible &= (binding is None and item.queue_name == UNBOUND_EPHEMERAL_WORKFLOWS[item.name])
         else:
             queue = "models" if item.name == "agent_runtime.advance.v1" else WORKFLOW_QUEUES.get(item.name)
             compatible &= (binding is not None and queue is not None

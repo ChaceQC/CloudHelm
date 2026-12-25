@@ -16,6 +16,7 @@ from modules.collaboration.tables import task_wait_conditions
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import _current_role, authorize_current
 from modules.identity.errors import IdentityError
+from modules.identity.grants import user_display_names
 from modules.identity.tables import users
 from modules.integration.candidates import _operation_access, _read
 from modules.integration.human_test_conclusions import archive_conclusion
@@ -47,10 +48,40 @@ def _command(uow, actor, resource, action, request, key, suffix):
     return authorization, command, lock_and_get(uow.connection, command)
 
 
+def _enrich_sessions(connection, sessions):
+    items = tuple(sessions)
+    if not items:
+        return ()
+    user_ids = []
+    for item in items:
+        user_ids.append(item.tester.subject_id)
+        if item.conclusion is not None:
+            user_ids.append(item.conclusion.concluded_by.subject_id)
+    names = user_display_names(connection, user_ids)
+    return tuple(
+        item.model_copy(update={
+            "tester_display_name": names.get(item.tester.subject_id),
+            "concluded_by_display_name": (
+                names.get(item.conclusion.concluded_by.subject_id)
+                if item.conclusion is not None else None
+            ),
+        })
+        for item in items
+    )
+
+
+def _enrich_session(connection, session):
+    return _enrich_sessions(connection, (session,))[0]
+
+
+def _enrich_command_result(connection, result):
+    return result.model_copy(update={"session": _enrich_session(connection, result.session)})
+
+
 def _save_command(uow, command, authorization, session, status=200):
     result = HumanTestCommandResult(command_id=command.command_id, session=session)
     save_result(uow.connection, command, result, status_code=status, authorization=authorization.envelope)
-    return result
+    return _enrich_command_result(uow.connection, result)
 
 
 def _session_context(uow, actor, session_id, request, key, action, suffix):
@@ -65,7 +96,9 @@ def _session_context(uow, actor, session_id, request, key, action, suffix):
                                      revision=session.revision, task_id=task["task_id"])
     authorization, command, existing = _command(uow, actor, resource, action, request, key, suffix)
     if existing is not None:
-        return task, session, authorization, command, HumanTestCommandResult.model_validate(existing.result)
+        return task, session, authorization, command, _enrich_command_result(
+            uow.connection, HumanTestCommandResult.model_validate(existing.result),
+        )
     check_task_revisions(task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision)
@@ -115,7 +148,7 @@ class HumanTestApplication:
             authorization, command, existing = _command(uow, actor, task_resource(task), "task.command",
                                                          request, idempotency_key, "start")
             if existing is not None:
-                return HumanTestCommandResult.model_validate(existing.result)
+                return _enrich_command_result(uow.connection, HumanTestCommandResult.model_validate(existing.result))
             if task["state"] == "completed":
                 check_task_revisions(task, expected_version=request.expected_version,
                     expected_control_revision=request.expected_control_revision,
@@ -251,7 +284,7 @@ class HumanTestApplication:
             rows = uow.connection.scalars(select(human_test_sessions.c.record_json).where(
                 human_test_sessions.c.task_id == task_id, human_test_sessions.c.project_id == task["project_id"]
             ).order_by(human_test_sessions.c.created_at.desc(), human_test_sessions.c.session_id.desc()).limit(128))
-            return tuple(HumanTestSession.model_validate(row) for row in rows)
+            return _enrich_sessions(uow.connection, (HumanTestSession.model_validate(row) for row in rows))
 
     def query(self, actor, session_id):
         with UnitOfWork(self.control_engine) as uow:
@@ -259,7 +292,7 @@ class HumanTestApplication:
             task, _ = lock_task_access(uow, actor, session.task_id, "resource.read")
             if task["project_id"] != session.project_id:
                 raise TaskBoundaryError("human_test_not_found", status_code=404)
-            return session
+            return _enrich_session(uow.connection, session)
 
     def mark_ready(self, actor, session_id, request, *, idempotency_key):
         with UnitOfWork(self.engine) as uow:

@@ -1,6 +1,6 @@
 """Public preview lifecycle commands carry identities, never secret plaintext or target addresses."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -75,8 +75,14 @@ class HumanTestOption(Contract):
     artifact_refs: tuple[EngineeringRef, ...] = Field(default=(), max_length=64)
 
 
+class AvailableTester(Contract):
+    user_id: Identifier
+    display_name: Annotated[str, Field(min_length=1, max_length=160)]
+
+
 class HumanTestOptions(Contract):
     candidates: tuple[HumanTestOption, ...] = Field(default=(), max_length=128)
     tester_id: Identifier | None
+    available_testers: tuple[AvailableTester, ...] = Field(default=(), max_length=128)
     unavailable_reason: Identifier | None = None
     skip_allowed: bool = False

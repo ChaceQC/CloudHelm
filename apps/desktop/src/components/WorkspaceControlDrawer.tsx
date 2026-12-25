@@ -2,14 +2,17 @@ import { useEffect, useState } from "react";
 import type { AgentSummary } from "../agent-contract.generated";
 import { codeOf, sessionChanged } from "../api";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
+import { useCommandAction } from "../lib/useCommandAction";
 import type {
   DevelopmentEnvironmentListView,
   DevelopmentEnvironmentView,
+  PendingCommand,
   Task,
   WorkspaceHandoffRecord,
   WorkspaceView,
 } from "../types";
-import type { Hub } from "../useHub";
+import type { CommandOutcome, Hub } from "../useHub";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { HandoffDiff } from "./HandoffDiff";
 import { HumanWorkspaceEditor, type WorkspaceEditorView } from "./HumanWorkspaceEditor";
 import { IconFolder, IconPlay, IconRefresh, IconTerminal } from "./Icons";
@@ -34,6 +37,34 @@ const profileLabels: Record<string, string> = {
   "container-dev-r1": "单开发容器",
 };
 
+const isConcretePath = (value: string) => Boolean(value.trim()) && !/[*?[\]{]/.test(value);
+
+const devEnvCalloutMeta: Record<
+  Exclude<DevelopmentEnvironmentView["state"], "disposed">,
+  { tone: "info" | "warn" | "danger"; title: string; body: string }
+> = {
+  preparing: {
+    tone: "info",
+    title: "开发环境准备中",
+    body: "正在拉起托管开发环境，请等待准备完成。",
+  },
+  ready: {
+    tone: "info",
+    title: "开发环境运行中",
+    body: "不需要调试时，可点击上方「销毁」按钮释放主机资源。",
+  },
+  suspended: {
+    tone: "warn",
+    title: "开发环境已暂停",
+    body: "当前环境已暂停并保留工作区数据；需要继续时可点击「恢复」，不再使用时可点击「销毁」释放资源。",
+  },
+  failed: {
+    tone: "danger",
+    title: "开发环境异常",
+    body: "最近一次启动或操作失败，请查看下方原因，或点击「重置数据」「销毁」后重新准备。",
+  },
+};
+
 export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefresh }: DrawerProps) {
   const workspaceId = item.workspace_id;
   const route = `/api/workspaces/${encodeURIComponent(workspaceId ?? "")}`;
@@ -51,7 +82,6 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   const [handoffId, setHandoffId] = useState(item.handoff_id);
   const [handoffReason, setHandoffReason] = useState("");
   const [handoff, setHandoff] = useState<WorkspaceHandoffRecord | null>(null);
-  const [handoffError, setHandoffError] = useState("");
   const [envList, setEnvList] = useState<DevelopmentEnvironmentView[]>([]);
   const [envId, setEnvId] = useState("");
   const [devEnv, setDevEnv] = useState<DevelopmentEnvironmentView | null>(null);
@@ -59,7 +89,24 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [lastPrepareOpId, setLastPrepareOpId] = useState("");
   const [envError, setEnvError] = useState("");
+  const [confirmDisposeEnv, setConfirmDisposeEnv] = useState(false);
   const cursor = hub.events.find(event => event.aggregate_kind === "workspace" && event.aggregate_id === workspaceId)?.cursor;
+
+  const handoffAction = useCommandAction(hub);
+  const devEnvAction = useCommandAction(hub);
+
+  const takingOver = handoffAction.isRunning("takeover");
+  const confirmingInput = handoffAction.isRunning("confirm-input");
+  const preparingEnv = devEnvAction.isRunning("prepare");
+  const suspendingEnv = devEnvAction.isRunning("suspend");
+  const resumingEnv = devEnvAction.isRunning("resume");
+  const resettingData = devEnvAction.isRunning("reset_data");
+  const disposingEnv = devEnvAction.isRunning("dispose");
+
+  const activePending = (pendingCmd: PendingCommand | null) =>
+    pendingCmd && hub.pending.some(p => p.idempotency_key === pendingCmd.idempotency_key) ? pendingCmd : null;
+  const handoffPending = activePending(handoffAction.pendingConflict);
+  const devEnvPending = activePending(devEnvAction.pendingConflict);
 
   const refresh = () => {
     setReload(count => count + 1);
@@ -129,31 +176,35 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
     ?? (!owner ? "请由交还工作区的用户确认" : undefined);
 
   const requestHandoff = async (action: "takeover" | "return") => {
-    if (!guardFields || !editor) return;
-    setHandoffError("");
-    const outcome = await hub.command(`${route}/handoffs`, {
-      ...guardFields, action, expected_manifest_digest: editor.manifest_digest,
-      reason: action === "takeover" ? handoffReason.trim() || "接手修改工作区文件" : "交还工作区给 Agent",
-      ...(action === "return" ? { handoff_id: handoffId } : {}),
-    });
+    if (!guardFields || !editor || handoffAction.isRunning(action)) return;
+    const outcome = await handoffAction.run(
+      `${route}/handoffs`,
+      {
+        ...guardFields, action, expected_manifest_digest: editor.manifest_digest,
+        reason: action === "takeover" ? handoffReason.trim() || "接手修改工作区文件" : "交还工作区给 Agent",
+        ...(action === "return" ? { handoff_id: handoffId } : {}),
+      },
+      "POST",
+      { actionKey: action, lockKey: `workspace:${workspaceId ?? ""}:handoff` },
+    );
     if (outcome.ok) {
       const record = outcome.receipt?.result.handoff as WorkspaceHandoffRecord;
       setHandoffId(record.handoff_id);
       setHandoff(record);
       setHandoffReason("");
-    } else if (outcome.error) setHandoffError(outcome.error);
-    refresh();
+      refresh();
+    }
   };
 
   const confirmHandoffInput = async () => {
-    if (confirmDisabled || !handoff?.returned?.snapshot) return;
-    setHandoffError("");
-    const outcome = await hub.command(
+    if (confirmDisabled || !handoff?.returned?.snapshot || confirmingInput) return;
+    const outcome = await handoffAction.run(
       `${route}/handoffs/${encodeURIComponent(handoff.handoff_id)}/confirm-input`,
       { ...version, returned_snapshot: handoff.returned.snapshot },
+      "POST",
+      { actionKey: "confirm-input", lockKey: `workspace:${workspaceId ?? ""}:confirm-input` },
     );
-    if (outcome.error) setHandoffError(outcome.error);
-    refresh();
+    if (outcome.ok) refresh();
   };
 
   const envCursor = hub.events.find(event => event.aggregate_kind === "workspace_development_environment")?.cursor;
@@ -207,12 +258,17 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   }, [canQuery, workspaceId, devEnvListRoute, envCursor, reload, hub.generation]);
 
   const prepareDevEnv = async () => {
-    if (!guardFields) return;
+    if (!guardFields || preparingEnv) return;
     setEnvError("");
     const body = previewEnabled
       ? { ...guardFields, action: "prepare", preview: true }
       : { ...guardFields, action: "prepare" };
-    const outcome = await hub.command(`${route}/development-environments`, body);
+    const outcome = await devEnvAction.run(
+      `${route}/development-environments`,
+      body,
+      "POST",
+      { actionKey: "prepare", lockKey: `workspace:${workspaceId ?? ""}:dev-env:prepare` },
+    );
     if (outcome.ok) {
       const createdId = outcome.receipt?.result.environment_id;
       const prepareOpId = outcome.receipt?.result.operation_id;
@@ -224,11 +280,11 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
         loadDevEnv(createdId);
       }
       refresh();
-    } else if (outcome.error) setEnvError(outcome.error);
+    }
   };
 
-  const controlDevEnv = async (action: "suspend" | "resume" | "reset_data" | "dispose") => {
-    if (!guardFields || !devEnv) return;
+  const controlDevEnv = async (action: "suspend" | "resume" | "reset_data" | "dispose"): Promise<CommandOutcome> => {
+    if (!guardFields || !devEnv) return { ok: false };
     setEnvError("");
     const obs = devEnv.latest_observation;
     const dataRev = obs?.data_revision ?? devEnv.data_revision ?? null;
@@ -245,25 +301,96 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
       body.target_data_revision = targetRev;
     }
     const routeSuffix = action === "reset_data" ? "reset-data" : action;
-    const outcome = await hub.command(
-      `/api/development-environments/${encodeURIComponent(devEnv.environment_id)}/${routeSuffix}`, body,
+    const outcome = await devEnvAction.run(
+      `/api/development-environments/${encodeURIComponent(devEnv.environment_id)}/${routeSuffix}`,
+      body,
+      "POST",
+      { actionKey: action, lockKey: `dev-env:${devEnv.environment_id}:${action}` },
     );
     if (outcome.ok) {
       loadDevEnv(devEnv.environment_id);
       refresh();
-    } else if (outcome.error) setEnvError(outcome.error);
+    }
+    return outcome;
+  };
+
+  const handleConfirmDisposeEnv = async () => {
+    if (!devEnv || disposingEnv) return;
+    const outcome = await controlDevEnv("dispose");
+    if (outcome.ok) {
+      setConfirmDisposeEnv(false);
+    }
   };
 
   if (!workspaceId) return <Callout>该工作项还没有工作区。</Callout>;
   if (!canQuery) return <Callout tone="warn">查看工作区需要读取资源和查询操作的权限。</Callout>;
   const environmentDisabled = takeoverDisabled ?? (!agentOwned ? "请等待工作区交还" : undefined);
+  const knownPaths = [
+    ...new Set([
+      ...(handoff?.changes.map(change => change.path) ?? []),
+      ...(work?.assignment?.writable_globs?.filter(isConcretePath) ?? []),
+    ]),
+  ];
+  const devEnvState = devEnv?.state;
+  const suspendDisabledReason = !devEnv
+    ? "请先选择或准备开发环境"
+    : disposingEnv
+      ? "正在销毁开发环境"
+      : devEnvState === "disposed"
+        ? "开发环境已销毁"
+        : devEnvState === "suspended"
+          ? "开发环境已处于暂停状态"
+          : devEnvState === "preparing"
+            ? "开发环境正在准备中，暂不能暂停"
+            : devEnvState === "failed"
+              ? "开发环境异常，无法暂停"
+              : !guardFields
+                ? writeDisabled
+                : undefined;
+  const resumeDisabledReason = !devEnv
+    ? "请先选择或准备开发环境"
+    : disposingEnv
+      ? "正在销毁开发环境"
+      : devEnvState === "disposed"
+        ? "开发环境已销毁"
+        : devEnvState === "ready"
+          ? "开发环境已在运行中"
+          : devEnvState === "preparing"
+            ? "开发环境正在准备中"
+            : devEnvState === "failed"
+              ? "开发环境异常，请重置数据或重新准备"
+              : environmentDisabled;
+  const resetDataDisabledReason = !devEnv
+    ? "请先选择或准备开发环境"
+    : disposingEnv
+      ? "正在销毁开发环境"
+      : devEnvState === "disposed"
+        ? "开发环境已销毁"
+        : devEnvState === "preparing"
+          ? "开发环境正在准备中，暂不能重置数据"
+          : environmentDisabled;
+  const disposeDisabledReason = !devEnv
+    ? "请先选择或准备开发环境"
+    : disposingEnv
+      ? "正在销毁开发环境"
+      : devEnvState === "disposed"
+        ? "开发环境已销毁"
+        : !guardFields
+          ? writeDisabled
+          : undefined;
+  const devEnvCallout = devEnv && devEnv.state !== "disposed" ? devEnvCalloutMeta[devEnv.state] : null;
   return (
     <div className="ch-form-stack">
       <div className="ch-card">
         <div className="ch-section-head">
           <h3 className="ch-section-title"><IconFolder size={14} />工作区交接</h3>
           <div className="ch-btn-group">
-            {handoff && <StatusBadge value={handoff.state} />}
+            {handoff && (
+              <StatusBadge
+                value={handoff.state}
+                label={handoff.state === "agent_owned" && handoff.returned?.snapshot ? "已交还" : undefined}
+              />
+            )}
             <ActionButton size="sm" disabled={loading} onClick={() => { void hub.refresh(); refresh(); }}>
               <IconRefresh size={12} />{loading ? "正在核对…" : "刷新工作区"}
             </ActionButton>
@@ -302,10 +429,22 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
         {handoff?.state === "handoff_pending" && <Callout>已申请接手。等执行器确认 Agent 停止写入后才能编辑。</Callout>}
         {handoff?.state === "return_pending" && <Callout>已申请交还，正在保存交还快照。此时不能再改文件。</Callout>}
         {workspace && handoff?.state === "human_owned" && (owner ? (
-          <HumanWorkspaceEditor key={handoff.handoff_id} hub={hub} route={route} editor={editor}
-            version={version} workspace={workspace} paths={work?.assignment?.writable_globs}
-            writeDisabled={writeDisabled ?? progressBlocked} returnDisabled={writeDisabled}
-            onRefresh={refresh} onReturn={() => void requestHandoff("return")} />
+          <HumanWorkspaceEditor
+            key={handoff.handoff_id}
+            hub={hub}
+            route={route}
+            editor={editor}
+            version={version}
+            workspace={workspace}
+            taskId={task.task_id}
+            workItemId={item.work_item_id}
+            writableGlobs={work?.assignment?.writable_globs}
+            knownPaths={knownPaths}
+            writeDisabled={writeDisabled ?? progressBlocked}
+            returnDisabled={writeDisabled}
+            onRefresh={refresh}
+            onReturn={() => void requestHandoff("return")}
+          />
         ) : <Callout>只有接管人可以修改文件和交还工作区。</Callout>)}
 
         {handoff?.state === "agent_owned" && handoff.returned?.snapshot && (
@@ -321,8 +460,15 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
               <span role="status">正在同步交还后的任务输入…</span>
             ) : task.input_status === "needs_review" ? (
               <Callout tone="warn" action={(
-                <ActionButton size="sm" variant="primary" disabled={!!confirmDisabled} disabledReason={confirmDisabled}
-                  onClick={() => void confirmHandoffInput()}>确认交还输入</ActionButton>
+                <ActionButton
+                  size="sm"
+                  variant="primary"
+                  disabled={!!confirmDisabled || confirmingInput}
+                  disabledReason={confirmDisabled}
+                  onClick={() => void confirmHandoffInput()}
+                >
+                  {confirmingInput ? "确认中…" : "确认交还输入"}
+                </ActionButton>
               )}>
                 {owner ? "请核对接手前后的改动。确认后可从原会话继续开发，受影响的候选和验收需重新提交。"
                   : "请由交还工作区的用户核对改动并确认输入。"}
@@ -339,13 +485,40 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
                 placeholder="例如，修改搜索框提示文案" onChange={event => setHandoffReason(event.target.value)} />
             </label>
             <div className="ch-btn-group">
-              <ActionButton variant="primary" size="sm" disabled={!!takeoverDisabled} disabledReason={takeoverDisabled}
-                onClick={() => void requestHandoff("takeover")}>申请接手此工作区</ActionButton>
+              <ActionButton
+                variant="primary"
+                size="sm"
+                disabled={!!takeoverDisabled || takingOver}
+                disabledReason={takeoverDisabled}
+                onClick={() => void requestHandoff("takeover")}
+              >
+                {takingOver ? "申请中…" : "申请接手此工作区"}
+              </ActionButton>
               {takeoverDisabled && <span className="ch-muted">{takeoverDisabled}</span>}
             </div>
           </>
         )}
-        {handoffError && <ErrorNotice code={handoffError} prefix="交接操作失败" />}
+        {handoffAction.error && (
+          <ErrorNotice
+            code={handoffAction.error}
+            prefix="交接操作失败"
+            action={handoffPending ? (
+              <ActionButton
+                size="sm"
+                disabled={!hub.connectedLive || hub.isBusy(`retry:${handoffPending.idempotency_key}`)}
+                disabledReason={hub.whyCannot(undefined, `retry:${handoffPending.idempotency_key}`)}
+                onClick={() => {
+                  void hub.retry(handoffPending).then(res => {
+                    if (res.ok) { handoffAction.clearError(); refresh(); }
+                    else if (res.error) handoffAction.setError(res.error);
+                  });
+                }}
+              >
+                {hub.isBusy(`retry:${handoffPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+              </ActionButton>
+            ) : undefined}
+          />
+        )}
       </div>
 
       <div className="ch-card">
@@ -409,24 +582,45 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
           <ActionButton
             size="sm"
             variant="primary"
-            disabled={!!environmentDisabled}
+            disabled={!!environmentDisabled || preparingEnv || disposingEnv}
             disabledReason={environmentDisabled}
             onClick={() => void prepareDevEnv()}
           >
             <IconPlay size={11} />
-            <span>准备开发环境</span>
+            <span>{preparingEnv ? "准备中…" : "准备开发环境"}</span>
           </ActionButton>
-          <ActionButton size="sm" disabled={!guardFields || !devEnv} onClick={() => void controlDevEnv("suspend")}>
-            <span>暂停</span>
+          <ActionButton
+            size="sm"
+            disabled={!!suspendDisabledReason || suspendingEnv}
+            disabledReason={suspendDisabledReason}
+            onClick={() => void controlDevEnv("suspend")}
+          >
+            <span>{suspendingEnv ? "暂停中…" : "暂停"}</span>
           </ActionButton>
-          <ActionButton size="sm" disabled={!!environmentDisabled || !devEnv} onClick={() => void controlDevEnv("resume")}>
-            <span>恢复</span>
+          <ActionButton
+            size="sm"
+            disabled={!!resumeDisabledReason || resumingEnv}
+            disabledReason={resumeDisabledReason}
+            onClick={() => void controlDevEnv("resume")}
+          >
+            <span>{resumingEnv ? "恢复中…" : "恢复"}</span>
           </ActionButton>
-          <ActionButton size="sm" disabled={!!environmentDisabled || !devEnv} onClick={() => void controlDevEnv("reset_data")}>
-            <span>重置数据</span>
+          <ActionButton
+            size="sm"
+            disabled={!!resetDataDisabledReason || resettingData}
+            disabledReason={resetDataDisabledReason}
+            onClick={() => void controlDevEnv("reset_data")}
+          >
+            <span>{resettingData ? "重置中…" : "重置数据"}</span>
           </ActionButton>
-          <ActionButton size="sm" variant="danger" disabled={!guardFields || !devEnv} onClick={() => void controlDevEnv("dispose")}>
-            <span>销毁</span>
+          <ActionButton
+            size="sm"
+            variant="danger"
+            disabled={!!disposeDisabledReason}
+            disabledReason={disposeDisabledReason}
+            onClick={() => { devEnvAction.clearError(); setConfirmDisposeEnv(true); }}
+          >
+            <span>{disposingEnv ? "销毁中…" : "销毁"}</span>
           </ActionButton>
         </div>
 
@@ -439,27 +633,39 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
           </Callout>
         )}
 
-        {devEnv && devEnv.state !== "disposed" && (
-          <Callout
-            tone="warn"
-            title="开发环境运行中"
-            action={
-              <ActionButton
-                size="sm"
-                variant="danger"
-                disabled={!guardFields}
-                disabledReason={writeDisabled}
-                onClick={() => void controlDevEnv("dispose")}
-              >
-                销毁并释放资源
-              </ActionButton>
-            }
-          >
-            不需要调试时可以销毁开发环境以释放主机资源。
+        {devEnvCallout && (
+          <Callout tone={devEnvCallout.tone} title={devEnvCallout.title}>
+            {devEnvCallout.body}
           </Callout>
         )}
 
-        {envError && <ErrorNotice code={envError} prefix="开发环境操作失败" />}
+        {envError && <ErrorNotice code={envError} prefix="开发环境查询失败" />}
+        {!confirmDisposeEnv && devEnvAction.error && (
+          <ErrorNotice
+            code={devEnvAction.error}
+            prefix="开发环境操作失败"
+            action={devEnvPending ? (
+              <ActionButton
+                size="sm"
+                disabled={!hub.connectedLive || hub.isBusy(`retry:${devEnvPending.idempotency_key}`)}
+                disabledReason={hub.whyCannot(undefined, `retry:${devEnvPending.idempotency_key}`)}
+                onClick={() => {
+                  void hub.retry(devEnvPending).then(res => {
+                    if (res.ok) {
+                      devEnvAction.clearError();
+                      if (devEnv) loadDevEnv(devEnv.environment_id);
+                      refresh();
+                    } else if (res.error) {
+                      devEnvAction.setError(res.error);
+                    }
+                  });
+                }}
+              >
+                {hub.isBusy(`retry:${devEnvPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+              </ActionButton>
+            ) : undefined}
+          />
+        )}
 
         {devEnv && (
           <KeyValueGrid
@@ -523,6 +729,55 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
           <Callout tone="warn">最近失败原因：{devEnv.latest_observation.failure_code}</Callout>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmDisposeEnv && !!devEnv}
+        title="确认销毁开发环境？"
+        confirmLabel="确认销毁"
+        danger
+        busy={disposingEnv}
+        description={
+          <div className="ch-form-stack">
+            <p style={{ margin: 0 }}>
+              确定销毁开发环境 <span className="ch-code-inline">{devEnv?.environment_id}</span>？这将停止运行中的容器、清理环境数据并释放主机资源，后续需要调试时需重新准备。
+            </p>
+            {devEnvAction.error && (
+              <ErrorNotice
+                code={devEnvAction.error}
+                prefix="销毁开发环境失败"
+                action={devEnvPending ? (
+                  <ActionButton
+                    size="sm"
+                    disabled={!hub.connectedLive || hub.isBusy(`retry:${devEnvPending.idempotency_key}`)}
+                    disabledReason={hub.whyCannot(undefined, `retry:${devEnvPending.idempotency_key}`)}
+                    onClick={() => {
+                      void hub.retry(devEnvPending).then(res => {
+                        if (res.ok) {
+                          devEnvAction.clearError();
+                          setConfirmDisposeEnv(false);
+                          if (devEnv) loadDevEnv(devEnv.environment_id);
+                          refresh();
+                        } else if (res.error) {
+                          devEnvAction.setError(res.error);
+                        }
+                      });
+                    }}
+                  >
+                    {hub.isBusy(`retry:${devEnvPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+                  </ActionButton>
+                ) : undefined}
+              />
+            )}
+          </div>
+        }
+        onCancel={() => {
+          if (!disposingEnv) {
+            devEnvAction.clearError();
+            setConfirmDisposeEnv(false);
+          }
+        }}
+        onConfirm={() => { void handleConfirmDisposeEnv(); }}
+      />
     </div>
   );
 }

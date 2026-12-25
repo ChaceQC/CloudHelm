@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
-import { bodyOf, codeOf, objectPath, sessionChanged } from "./api";
-import type { AnalysisList } from "./components/deploymentAnalysis";
-import { BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection } from "./components/DeploymentFields";
-import { IconCheck, IconChevronDown, IconClose, IconCode, IconPlay } from "./components/Icons";
-import { ActionButton, ErrorNotice, SegmentedControl } from "./components/Primitives";
-import { SourceImportSelector } from "./components/SourceImportSelector";
+import { bodyOf, codeOf, objectPath } from "./api";
+import {
+  BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection,
+} from "./components/DeploymentFields";
+import {
+  IconArrowUpRight, IconCheck, IconChevronDown, IconCode, IconFolder, IconPlay, IconRefresh,
+} from "./components/Icons";
+import { ModalShell } from "./components/ModalShell";
+import { ActionButton, Callout, ErrorNotice, TimeText } from "./components/Primitives";
+import { formatLocalTime } from "./lib/format";
+import type { AppNavigation } from "./lib/navigation";
 import { useProjectPreview } from "./lib/preview";
-import type { CollaborationMode, EngineeringRef, SourceImportView } from "./types";
+import { useCommandAction } from "./lib/useCommandAction";
+import { useScopedQuery } from "./lib/useScopedQuery";
+import type {
+  BudgetCurrency, CollaborationMode, EngineeringRef, ModelConfigCatalogView,
+  SourceImportListView, SourceImportView,
+} from "./types";
 import type { Hub } from "./useHub";
+import "./styles/phase4-inbox-create.css";
 
 const DECLARATION_TEMPLATE = JSON.stringify({
   title: "示例任务标题",
@@ -27,81 +38,170 @@ const EXPECTED_REF_KINDS: Record<string, string> = {
   resource_scope_ref: "policy",
   human_test_policy_ref: "policy",
 };
+
 const COMMIT_SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const BUDGET_PRESETS = ["5", "10", "20", "50"];
 
+function shortBranch(ref?: string | null): string {
+  if (!ref) return "main";
+  return ref.replace(/^refs\/heads\//, "");
+}
+
+function sourceDisplayLabel(item: SourceImportView): string {
+  const branch = shortBranch(item.source.target_branch || item.git_ref);
+  const repo = item.repository_url
+    ? item.repository_url.replace(/\.git$/i, "").split("/").slice(-2).join("/")
+    : item.source_kind === "empty_repo"
+      ? "空白仓库"
+      : item.source.source_id;
+  const sha = item.latest_commit?.sha?.slice(0, 7)
+    ?? item.registration?.source_ref.revision.slice(0, 7)
+    ?? "";
+  return `${branch} · ${repo}${sha ? ` (${sha})` : ""}`;
+}
+
 export function CreateTaskModal({
   hub,
+  nav,
   close,
   onCreated,
 }: {
   hub: Hub;
+  nav?: AppNavigation;
   close: () => void;
   onCreated?: (taskId: string) => void;
 }) {
   const project = hub.snapshot?.project;
+  const projectId = project?.project_id ?? "";
+  const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
   const defaults = project?.automation;
+
+  const defaultCollab: CollaborationMode = defaults?.default_collaboration_mode ?? "single";
+  const defaultBudgetAmount = defaults?.default_budget_amount ?? "10";
+  const projectDefaultCurrency: BudgetCurrency = defaults?.default_budget_currency ?? "USD";
+  const defaultHumanTest: "disabled" | "required" =
+    defaults?.default_human_test === "required" ? "required" : "disabled";
+  const defaultSkipAllowed = defaultHumanTest === "required"
+    ? Boolean(defaults?.default_human_test_skip_allowed)
+    : false;
 
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [collaborationMode, setCollaborationMode] = useState<CollaborationMode>(
-    defaults?.default_collaboration_mode ?? "single",
-  );
-  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [collaborationMode, setCollaborationMode] = useState<CollaborationMode>(defaultCollab);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mode, setMode] = useState<"auto" | "declaration">("auto");
-  const [sourceId, setSourceId] = useState("");
-  const [source, setSource] = useState<SourceImportView>();
-  const [commits, setCommits] = useState<EngineeringRef[]>();
+  const [selectedSourceOpId, setSelectedSourceOpId] = useState("");
   const [commit, setCommit] = useState("");
-  const [commitError, setCommitError] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
   const [paths, setPaths] = useState("**/*");
-  const [policies, setPolicies] = useState<PolicySelection>({ human_test: "", skip_allowed: false });
-  const [budget, setBudget] = useState<DeploymentBudget>({
-    amount: defaults?.default_budget_amount ?? "10", currency: defaults?.default_budget_currency ?? "USD",
+  const [policies, setPolicies] = useState<PolicySelection>({
+    human_test: defaultHumanTest,
+    skip_allowed: defaultSkipAllowed,
   });
+  const [budget, setBudget] = useState<DeploymentBudget>({
+    amount: defaultBudgetAmount,
+    currency: projectDefaultCurrency,
+  });
+  const [currencyTouched, setCurrencyTouched] = useState(false);
   const [declaration, setDeclaration] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const createAction = useCommandAction(hub);
 
-  const sourceRef = commits?.find(ref =>
-    ref.object_id === source?.registration?.source_ref.object_id && ref.revision === commit);
-  const preview = useProjectPreview(hub, sourceRef, source?.operation_id);
-  const writableGlobs = paths.split("\n").map(path => path.trim()).filter(Boolean);
+  const sourcesQuery = useScopedQuery<SourceImportListView>({
+    hub,
+    route: projectBase ? `${projectBase}/source-imports` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0create-task-sources`,
+    deps: [hub.domainRevs.project],
+  });
+
+  const modelsQuery = useScopedQuery<ModelConfigCatalogView>({
+    hub,
+    route: projectBase ? `${projectBase}/model-configs` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0create-task-models`,
+    deps: [hub.domainRevs.project],
+  });
+
+  const registeredSources = useMemo(
+    () => (sourcesQuery.data?.items ?? []).filter(
+      item => item.state === "registered" && Boolean(item.registration?.source_ref),
+    ),
+    [sourcesQuery.data],
+  );
+
+  const selectedSource = useMemo(() => {
+    if (registeredSources.length === 0) return undefined;
+    if (selectedSourceOpId) {
+      const matched = registeredSources.find(item => item.operation_id === selectedSourceOpId);
+      if (matched) return matched;
+    }
+    return registeredSources[0];
+  }, [registeredSources, selectedSourceOpId]);
+
+  const selectedSourceKey = selectedSource?.operation_id ?? "";
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) close();
+    if (!selectedSourceKey) return;
+    setSelectedSourceOpId(prev => (
+      prev && registeredSources.some(item => item.operation_id === prev)
+        ? prev
+        : selectedSourceKey
+    ));
+  }, [selectedSourceKey, registeredSources]);
+
+  const availableRefs = useMemo<EngineeringRef[]>(() => {
+    if (!selectedSource) return [];
+    const list: EngineeringRef[] = [];
+    const seen = new Set<string>();
+    const push = (ref?: EngineeringRef | null) => {
+      if (!ref || seen.has(ref.revision)) return;
+      seen.add(ref.revision);
+      list.push(ref);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [submitting, close]);
+    for (const ref of selectedSource.registered_source_refs ?? []) {
+      push(ref);
+    }
+    push(selectedSource.registration?.source_ref);
+    return list;
+  }, [selectedSource]);
 
   useEffect(() => {
-    if (!project || !source?.registration) {
-      setCommits(undefined);
+    if (availableRefs.length === 0) {
       setCommit("");
       return;
     }
-    const { object_id } = source.registration.source_ref;
-    let active = true;
-    setCommitError("");
-    setCommits(undefined);
-    void hub.query<AnalysisList>(
-      objectPath(project.project_id, "deployment-analyses", "").slice(0, -1),
-      () => active,
-    ).then(
-      data => {
-        const refs = data.sources.filter(ref => ref.object_id === object_id);
-        setCommits(refs);
-        setCommit(refs[0]?.revision ?? "");
-      },
-      reason => {
-        if (!sessionChanged(reason)) setCommitError(codeOf(reason));
-      },
-    );
-    return () => { active = false; };
-  }, [project?.project_id, hub.generation, source]);
+    setCommit(prev => (
+      prev && availableRefs.some(ref => ref.revision === prev)
+        ? prev
+        : availableRefs[0].revision
+    ));
+  }, [selectedSourceKey, availableRefs]);
+
+  const effectiveModelInfo = useMemo(() => {
+    const catalog = modelsQuery.data;
+    const sel = catalog?.effective_default;
+    if (!catalog || !sel) return null;
+    const preferredPool = sel.scope_kind === "project" ? catalog.project_configs : catalog.global_configs;
+    const config = preferredPool.find(cfg => cfg.config_id === sel.config_id)
+      ?? [...catalog.project_configs, ...catalog.global_configs].find(cfg => cfg.config_id === sel.config_id)
+      ?? null;
+    const spec = config?.models.find(m => m.model_id === sel.model_name)
+      ?? config?.models[0]
+      ?? null;
+    return { selection: sel, config, spec };
+  }, [modelsQuery.data]);
+
+  const modelCurrency: BudgetCurrency | null = effectiveModelInfo?.spec?.pricing.currency ?? null;
+  const baselineCurrency: BudgetCurrency = modelCurrency ?? projectDefaultCurrency;
+  const activeCurrency: BudgetCurrency = currencyTouched ? budget.currency : baselineCurrency;
+  const effectiveBudget: DeploymentBudget = { amount: budget.amount, currency: activeCurrency };
+
+  const sourceRef = useMemo(
+    () => availableRefs.find(ref => ref.revision === commit) ?? availableRefs[0],
+    [availableRefs, commit],
+  );
+  const preview = useProjectPreview(hub, advancedOpen && mode === "auto" ? sourceRef : undefined, selectedSourceKey || undefined);
+  const writableGlobs = paths.split("\n").map(path => path.trim()).filter(Boolean);
 
   const jsonValidation = useMemo(() => {
     if (mode !== "declaration" || !declaration.trim()) return null;
@@ -124,8 +224,8 @@ export function CreateTaskModal({
           return { ok: false, message: `${field} 缺少有效的 object_id 或 revision` };
         }
       }
-      const sourceRef = parsed.source_ref as Record<string, unknown>;
-      if (!COMMIT_SHA_RE.test(String(sourceRef.revision))) {
+      const parsedSourceRef = parsed.source_ref as Record<string, unknown>;
+      if (!COMMIT_SHA_RE.test(String(parsedSourceRef.revision))) {
         return { ok: false, message: "源码提交版本号须为 40 或 64 位小写十六进制完整 commit SHA" };
       }
       const b = parsed.budget as Record<string, unknown> | null | undefined;
@@ -140,30 +240,47 @@ export function CreateTaskModal({
 
   if (!project) return null;
 
-  let disabledReason = hub.whyCannot("task.command");
+  const sourcesLoading = sourcesQuery.loading && !sourcesQuery.data;
+  const noRegisteredSource = Boolean(sourcesQuery.data) && registeredSources.length === 0;
+  const noAvailableModel = Boolean(modelsQuery.data) && !modelsQuery.data?.effective_default;
+  const workerOffline = hub.stackHealth?.worker.online === false;
+  const createLockKey = `project:${project.project_id}:create-task`;
+  const submitting = createAction.isRunning(createLockKey) || hub.isBusy(createLockKey);
+  const liveCreatePending = createAction.pendingConflict
+    ? hub.pending.find(item => item.idempotency_key === createAction.pendingConflict!.idempotency_key) ?? null
+    : null;
+
+  let disabledReason = hub.whyCannot("task.command", createLockKey);
   if (mode === "declaration") {
-    if (!jsonValidation?.ok) disabledReason ??= jsonValidation?.message ?? "请填写任务声明";
+    if (!jsonValidation?.ok) disabledReason ??= jsonValidation?.message ?? "请填写任务声明 JSON";
   } else {
-    disabledReason ??= hub.whyCannot("project.manage") ?? hub.whyCannot("fact.archive")
-      ?? hub.whyCannot("operation.query") ?? hub.whyCannot("workspace.write");
-    if (!source) disabledReason ??= "请先选择已登记的源码";
+    disabledReason ??= hub.whyCannot("project.manage", createLockKey)
+      ?? hub.whyCannot("fact.archive", createLockKey)
+      ?? hub.whyCannot("operation.query", createLockKey)
+      ?? hub.whyCannot("workspace.write", createLockKey);
+    if (sourcesLoading) disabledReason ??= "正在读取项目代码仓库…";
+    if (!selectedSource || !sourceRef) disabledReason ??= "请先为项目接入代码仓库";
     if (!validAmount(budget.amount)) disabledReason ??= "请填写有效的任务预算";
-    if (source && !sourceRef) disabledReason ??= "请选择已登记的开发提交";
-    if (!policies.human_test) disabledReason ??= "请选择人工测试要求";
-    if (!writableGlobs.length || writableGlobs.length > 128) disabledReason ??= "请填写 1 至 128 条允许修改的路径规则（默认 **/* 表示全仓可写）";
+    if (!policies.human_test) disabledReason ??= "请选择人工测试策略";
+    if (!writableGlobs.length || writableGlobs.length > 128) {
+      disabledReason ??= "请填写 1 至 128 条允许修改的路径规则（默认 **/* 表示全仓可写）";
+    }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (disabledReason) return;
-    setError("");
+    if (disabledReason || submitting) return;
     const endpoint = mode === "declaration" ? "tasks" : "project-tasks";
     const trimmedBranch = targetBranch.trim();
     const body = mode === "declaration" ? {
-      expected_project_revision: project.revision, declaration: jsonValidation?.declaration,
+      expected_project_revision: project.revision,
+      declaration: jsonValidation?.declaration,
     } : {
-      expected_project_revision: project.revision, title: title.trim(), goal: goal.trim(),
-      collaboration_mode: collaborationMode, budget,
+      expected_project_revision: project.revision,
+      title: title.trim(),
+      goal: goal.trim(),
+      collaboration_mode: collaborationMode,
+      budget: effectiveBudget,
       source_ref: sourceRef,
       human_test: policies.human_test,
       skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
@@ -172,253 +289,433 @@ export function CreateTaskModal({
       ...(trimmedBranch ? { target_branch: trimmedBranch } : {}),
     };
 
-    setSubmitting(true);
     const route = objectPath(project.project_id, endpoint, "").slice(0, -1);
-    const outcome = await hub.command(route, body);
-    setSubmitting(false);
+    const outcome = await createAction.run(route, body, "POST", {
+      lockKey: createLockKey,
+      actionKey: createLockKey,
+    });
     if (outcome.ok) {
       const result = outcome.receipt?.result;
       const taskObj = (result?.task as Record<string, unknown> | undefined) ?? result;
       const createdId = typeof taskObj?.task_id === "string" ? taskObj.task_id : "";
       close();
-      if (createdId && onCreated) onCreated(createdId);
-    } else if (outcome.error) {
-      setError(outcome.error);
+      if (createdId) {
+        if (onCreated) onCreated(createdId);
+        else nav?.openTask(createdId, "overview");
+      }
     }
   };
 
-  const defaultBudgetText = `${defaults?.default_budget_amount ?? "10"} ${defaults?.default_budget_currency ?? "USD"}`;
+  const isDirty = title.trim() !== ""
+    || goal.trim() !== ""
+    || declaration.trim() !== ""
+    || targetBranch.trim() !== ""
+    || paths !== "**/*"
+    || policies.human_test !== defaultHumanTest
+    || Boolean(policies.skip_allowed) !== defaultSkipAllowed
+    || collaborationMode !== defaultCollab
+    || budget.amount !== defaultBudgetAmount
+    || activeCurrency !== baselineCurrency;
+
+  const currentBranch = shortBranch(selectedSource?.source.target_branch || selectedSource?.git_ref);
+  const currentSha = sourceRef?.revision.slice(0, 7) ?? "";
+  const matchedLatestCommit = selectedSource?.latest_commit && sourceRef?.revision === selectedSource.latest_commit.sha
+    ? selectedSource.latest_commit
+    : null;
+  const branchSummary = targetBranch.trim()
+    ? `${currentBranch} → ${targetBranch.trim()}`
+    : currentBranch;
+  const humanTestSummary = policies.human_test === "required"
+    ? (policies.skip_allowed ? "需人工测试（可跳过）" : "需人工测试")
+    : "无需人工测试";
+  const writableSummary = writableGlobs.length === 1 && writableGlobs[0] === "**/*"
+    ? "全仓可写"
+    : `限定 ${writableGlobs.length} 条路径`;
+
+  const showSourceGate = mode === "auto" && noRegisteredSource;
+
+  const goSourceSettings = () => {
+    close();
+    nav?.openSettings("source");
+  };
+
+  const goModelSettings = () => {
+    close();
+    nav?.openSettings("models");
+  };
 
   return (
-    <div
-      className="ch-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ch-create-task-title"
-      onClick={e => { if (e.target === e.currentTarget && !submitting) close(); }}
-    >
-      <form className="ch-modal" onSubmit={handleSubmit}>
-        <div className="ch-modal-head">
-          <div>
-            <h2 id="ch-create-task-title" className="ch-modal-title">新建需求</h2>
-            <span className="ch-field-hint">
-              项目 · {project.name}　默认预算 {defaultBudgetText}
-            </span>
-          </div>
-          <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
-            <IconClose size={15} />
-          </button>
-        </div>
-
-        <div className="ch-modal-body">
-          {mode === "auto" && (
-            <>
-              <label className="ch-field">
-                <span className="ch-field-label">需求标题</span>
-                <input
-                  className="ch-input"
-                  value={title}
-                  onChange={e => setTitle(e.target.value)}
-                  required
-                  autoFocus
-                  maxLength={160}
-                  placeholder="例如，为帮助页增加搜索功能"
-                />
-              </label>
-
-              <label className="ch-field">
-                <span className="ch-field-label">目标说明</span>
-                <textarea
-                  className="ch-textarea"
-                  value={goal}
-                  onChange={e => setGoal(e.target.value)}
-                  required
-                  maxLength={4096}
-                  rows={4}
-                  placeholder="写清需要实现的功能、页面交互、接口变化或验收标准"
-                />
-              </label>
-
-              <div className="ch-field">
-                <span className="ch-field-label">协作方式</span>
-                <div className="ch-collab-choices">
-                  <button
-                    type="button"
-                    className={`ch-choice-card ${collaborationMode === "single" ? "selected skip" : ""}`}
-                    onClick={() => setCollaborationMode("single")}
-                  >
-                    <strong>单开发自动</strong>
-                    <span className="ch-muted" style={{ fontSize: 11 }}>
-                      直接用默认模型开工，适合中小型需求，速度更快
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`ch-choice-card ${collaborationMode === "multi" ? "selected skip" : ""}`}
-                    onClick={() => setCollaborationMode("multi")}
-                  >
-                    <strong>多 Agent 自动协作</strong>
-                    <span className="ch-muted" style={{ fontSize: 11 }}>
-                      协调 Agent 按允许修改的范围分工，再并行开发与组合
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-
-          <details
-            className="ch-disclosure"
-            open={advancedOpen || mode === "declaration"}
-            onToggle={e => setAdvancedOpen(e.currentTarget.open)}
-          >
-            <summary>
-              <span>高级选项（源码、开发范围、预算、JSON 声明）</span>
-              <IconChevronDown size={14} />
-            </summary>
-            <div className="ch-disclosure-body ch-form-stack">
-              <div className="ch-field">
-                <span className="ch-field-label">提交方式</span>
-                <div>
-                  <SegmentedControl
-                    value={mode}
-                    onChange={next => {
-                      setMode(next);
-                      if (next === "declaration") setSource(undefined);
-                      setError("");
-                    }}
-                    ariaLabel="提交方式"
-                    options={[
-                      { value: "auto", label: "自动模式（默认）" },
-                      { value: "declaration", label: "手动 JSON 声明" },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              {mode === "auto" ? (
-                <>
-                  <SourceImportSelector
-                    hub={hub}
-                    projectId={project.project_id}
-                    projectRevision={project.revision}
-                    sourceId={sourceId}
-                    onChangeSourceId={(id, selected) => {
-                      setSourceId(id);
-                      setSource(selected);
-                      if (selected) setAdvancedOpen(true);
-                    }}
-                  />
-                  {source && (
-                    <>
-                      <label className="ch-field">
-                        <span className="ch-field-label">开发提交</span>
-                        <select className="ch-select ch-input-mono" value={commit}
-                          onChange={e => setCommit(e.target.value)} disabled={!commits?.length}>
-                          {!commits?.length && (
-                            <option value="">{commits || commitError ? "暂无可选提交，请刷新源码列表" : "正在读取已登记的提交…"}</option>
-                          )}
-                          {commits?.map(ref => (
-                            <option key={ref.revision} value={ref.revision}>{ref.revision}</option>
-                          ))}
-                        </select>
-                        <span className="ch-field-hint">默认选择最近登记的提交。</span>
-                      </label>
-                      {commitError && <ErrorNotice code={commitError} prefix="读取开发提交失败" />}
-                      <label className="ch-field">
-                        <span className="ch-field-label">目标分支（选填）</span>
-                        <input
-                          className="ch-input ch-input-sm ch-input-mono"
-                          value={targetBranch}
-                          maxLength={200}
-                          placeholder={source.source.target_branch ? `留空则使用默认分支 ${source.source.target_branch}` : "留空则使用源码默认分支"}
-                          onChange={e => setTargetBranch(e.target.value)}
-                        />
-                        <span className="ch-field-hint">可指定合入到其他分支（如 release/v1），留空则使用源码登记的默认分支。</span>
-                      </label>
-                      <DevelopmentPolicies
-                        value={policies}
-                        onChange={setPolicies}
-                        preview={preview.preview}
-                        acceptance={preview.acceptance}
-                      />
-                      {preview.hint && <span className="ch-field-hint">{preview.hint}</span>}
-                      {preview.error && <ErrorNotice code={preview.error} prefix="读取项目配置失败" tone="warn" />}
-                      <label className="ch-field">
-                        <span className="ch-field-label">允许开发 Agent 修改的范围（Glob 规则）</span>
-                        <textarea className="ch-textarea ch-input-mono" value={paths} rows={3} spellCheck={false}
-                          onChange={e => setPaths(e.target.value)} placeholder={"**/*\nsrc/**\nbackend/**/*.py"} />
-                        <span className="ch-field-hint">
-                          默认 **/* 表示全仓可写（.git、.env 和私钥文件自动受保护）。可按需收窄为每行一条相对路径或 Glob 规则，例如 src/**、backend/**/*.py，最多 128 条。
-                        </span>
-                      </label>
-                    </>
-                  )}
-                  <BudgetFields label="任务预算上限" value={budget} onChange={setBudget} />
-                  <div className="ch-preset-row">
-                    {BUDGET_PRESETS.map(amount => (
-                      <button key={amount} type="button"
-                        className={`ch-preset-btn ${budget.amount === amount ? "active" : ""}`}
-                        onClick={() => setBudget({ ...budget, amount })}>
-                        {amount} {budget.currency}
-                      </button>
-                    ))}
-                  </div>
-                </>
+    <ModalShell
+      title="新建需求"
+      titleId="ch-create-task-title"
+      size={mode === "declaration" ? "lg" : "md"}
+      headerExtra={(
+        <span
+          className="ch-field-hint"
+          style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          项目 · {project.name}
+        </span>
+      )}
+      asForm={!showSourceGate}
+      onSubmit={showSourceGate ? undefined : handleSubmit}
+      dirty={isDirty}
+      busy={submitting}
+      onClose={close}
+      bodyClassName="ch-form-stack"
+      footer={requestClose => (
+        showSourceGate ? (
+          <button type="button" className="ch-btn" onClick={requestClose}>关闭</button>
+        ) : (
+          <>
+            <div style={{ marginRight: "auto", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {workerOffline ? (
+                <span className="ch-worker-pill">
+                  <span className="ch-worker-pill-dot" />
+                  Worker 离线，提交将排队
+                </span>
               ) : (
-                <div className="ch-field">
-                  <div className="ch-field-label">
-                    <span>TaskDeclaration JSON</span>
-                    <button
-                      type="button"
-                      className="ch-btn ch-btn-sm"
-                      onClick={() => setDeclaration(DECLARATION_TEMPLATE)}
-                    >
-                      <IconCode size={12} />
-                      <span>填入模板</span>
-                    </button>
-                  </div>
-                  <textarea
-                    className="ch-textarea ch-input-mono"
-                    value={declaration}
-                    onChange={e => setDeclaration(e.target.value)}
-                    required
-                    rows={12}
-                    spellCheck={false}
-                    placeholder="粘贴包含 requirement、acceptance_assets、source 和 policy 引用的 JSON 对象"
-                  />
-                  {jsonValidation && (
-                    <span className={`ch-valid-pill ${jsonValidation.ok ? "ok" : "bad"}`}>
-                      {jsonValidation.ok && <IconCheck size={12} />}
-                      <span>{jsonValidation.message}</span>
-                    </span>
-                  )}
-                </div>
+                <span className="ch-field-hint">
+                  {mode === "declaration" ? "JSON 声明将创建为草稿任务。" : "提交后会直接进入任务详情查看实时进度。"}
+                </span>
               )}
             </div>
-          </details>
-
-          {error && <ErrorNotice code={error} prefix="提交未完成" />}
+            <button type="button" className="ch-btn" onClick={requestClose} disabled={submitting}>取消</button>
+            <ActionButton
+              type="submit"
+              variant="primary"
+              disabled={submitting || !!disabledReason}
+              disabledReason={disabledReason}
+            >
+              <IconPlay size={12} />
+              <span>{submitting ? "正在提交…" : mode === "auto" ? "提交并开始开发" : "提交 JSON 声明"}</span>
+            </ActionButton>
+          </>
+        )
+      )}
+    >
+      {sourcesLoading && mode === "auto" ? (
+        <div className="ch-create-gate">
+          <p className="ch-muted" style={{ margin: 0 }}>正在检查项目代码仓库与默认模型…</p>
         </div>
-
-        <div className="ch-modal-foot">
-          <span className="ch-field-hint" style={{ marginRight: "auto" }}>
-            {mode === "declaration" ? "JSON 声明创建的任务为草稿状态。"
-              : !source ? "请先在高级选项中选择或导入 Git 源码。"
-              : "提交后开始开发，人工测试方式以最终候选版本为准。"}
-          </span>
-          <button type="button" className="ch-btn" onClick={close} disabled={submitting}>取消</button>
-          <ActionButton
-            type="submit"
-            variant="primary"
-            disabled={submitting || !!disabledReason}
-            disabledReason={disabledReason}
-          >
-            <IconPlay size={12} />
-            <span>{submitting ? "正在提交…" : mode === "auto" ? "提交并开始开发" : "提交 JSON 声明"}</span>
-          </ActionButton>
+      ) : sourcesQuery.error && !sourcesQuery.data && mode === "auto" ? (
+        <ErrorNotice
+          code={sourcesQuery.error}
+          prefix="读取项目代码仓库失败"
+          action={(
+            <button type="button" className="ch-btn ch-btn-sm" onClick={sourcesQuery.reload}>
+              <IconRefresh size={12} />
+              <span>重试</span>
+            </button>
+          )}
+        />
+      ) : showSourceGate ? (
+        <div className="ch-create-gate">
+          <div className="ch-create-gate-icon">
+            <IconFolder size={22} />
+          </div>
+          <h3 className="ch-create-gate-title">请先为项目接入代码仓库</h3>
+          <p className="ch-create-gate-desc">
+            当前项目还没有已登记的代码源码。先在设置中导入 Git 仓库或创建空白仓库，再回来提交研发需求。
+          </p>
+          <button type="button" className="ch-btn ch-btn-primary" onClick={goSourceSettings}>
+            <span>前往代码仓库设置</span>
+            <IconArrowUpRight size={13} />
+          </button>
         </div>
-      </form>
-    </div>
+      ) : mode === "auto" ? (
+        <>
+          {noAvailableModel && (
+            <Callout
+              tone="warn"
+              title="尚未配置可用 AI 模型"
+              action={(
+                <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={goModelSettings}>
+                  <span>前往配置模型</span>
+                  <IconArrowUpRight size={12} />
+                </button>
+              )}
+            >
+              当前项目和全局均没有生效的默认模型，请先配置模型再让 Agent 开始开发。
+            </Callout>
+          )}
+
+          <label className="ch-field">
+            <span className="ch-field-label">需求标题</span>
+            <input
+              className="ch-input"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              required
+              autoFocus
+              maxLength={160}
+              placeholder="例如：为帮助页增加关键词搜索"
+            />
+          </label>
+
+          <label className="ch-field">
+            <span className="ch-field-label">需求描述</span>
+            <textarea
+              className="ch-textarea"
+              value={goal}
+              onChange={e => setGoal(e.target.value)}
+              required
+              maxLength={4096}
+              rows={4}
+              placeholder="写清需要实现的功能、页面交互、接口调整或验收要求"
+            />
+          </label>
+
+          <div className="ch-field">
+            <span className="ch-field-label">开发方式</span>
+            <div className="ch-collab-choices">
+              <button
+                type="button"
+                className={`ch-choice-card ${collaborationMode === "single" ? "selected skip" : ""}`}
+                onClick={() => setCollaborationMode("single")}
+              >
+                <strong>单开发</strong>
+                <span className="ch-muted" style={{ fontSize: 12 }}>
+                  单 Agent 直接开发并验收，适合常规需求，推进更快
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`ch-choice-card ${collaborationMode === "multi" ? "selected skip" : ""}`}
+                onClick={() => setCollaborationMode("multi")}
+              >
+                <strong>多 Agent</strong>
+                <span className="ch-muted" style={{ fontSize: 12 }}>
+                  自动拆分子任务并分工并行开发，适合跨模块较大需求
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="ch-create-summary-bar">
+            <div className="ch-create-summary-items">
+              <span>
+                源码 <strong className="ch-mono">{branchSummary}</strong>
+                {currentSha ? <span className="ch-mono"> ({currentSha})</span> : null}
+              </span>
+              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
+              <span>预算 <strong>{effectiveBudget.amount || "—"} {effectiveBudget.currency}</strong></span>
+              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
+              <span>{humanTestSummary}</span>
+              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
+              <span>{writableSummary}</span>
+            </div>
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm ch-btn-ghost"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen(prev => !prev)}
+            >
+              <span>{advancedOpen ? "收起自定义" : "自定义"}</span>
+              <IconChevronDown
+                size={13}
+                style={{
+                  transform: advancedOpen ? "rotate(180deg)" : undefined,
+                  transition: "transform 120ms ease",
+                }}
+              />
+            </button>
+          </div>
+
+          {advancedOpen && (
+            <div className="ch-create-advanced-box">
+              {registeredSources.length > 1 && (
+                <label className="ch-field">
+                  <span className="ch-field-label">代码仓库来源</span>
+                  <select
+                    className="ch-select ch-select-sm"
+                    value={selectedSourceKey}
+                    onChange={e => setSelectedSourceOpId(e.target.value)}
+                  >
+                    {registeredSources.map(item => (
+                      <option key={item.operation_id} value={item.operation_id}>
+                        {sourceDisplayLabel(item)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="ch-field">
+                <span className="ch-field-label">开发起点提交</span>
+                <select
+                  className="ch-select ch-select-sm ch-input-mono"
+                  value={sourceRef?.revision ?? ""}
+                  onChange={e => setCommit(e.target.value)}
+                  disabled={availableRefs.length === 0}
+                >
+                  {availableRefs.map((ref, idx) => {
+                    const isLatest = selectedSource?.latest_commit?.sha === ref.revision;
+                    const label = isLatest && selectedSource?.latest_commit
+                      ? `${ref.revision.slice(0, 7)} · ${selectedSource.latest_commit.subject}（${formatLocalTime(selectedSource.latest_commit.authored_at)}）`
+                      : idx === 0
+                        ? `${ref.revision.slice(0, 7)}（最近提交）`
+                        : `${ref.revision.slice(0, 7)}（${ref.revision.slice(0, 12)}）`;
+                    return (
+                      <option key={ref.revision} value={ref.revision}>{label}</option>
+                    );
+                  })}
+                </select>
+                {matchedLatestCommit && (
+                  <div className="ch-create-commit-note">
+                    <span className="ch-code-inline">{matchedLatestCommit.sha.slice(0, 7)}</span>
+                    <span>{matchedLatestCommit.subject}</span>
+                    <span>·</span>
+                    <TimeText value={matchedLatestCommit.authored_at} />
+                  </div>
+                )}
+              </label>
+
+              <label className="ch-field">
+                <span className="ch-field-label">目标分支（选填）</span>
+                <input
+                  className="ch-input ch-input-sm ch-input-mono"
+                  value={targetBranch}
+                  maxLength={200}
+                  placeholder={`留空则合入默认分支 ${currentBranch}`}
+                  onChange={e => setTargetBranch(e.target.value)}
+                />
+              </label>
+
+              <DevelopmentPolicies
+                value={policies}
+                onChange={setPolicies}
+                preview={preview.preview}
+                acceptance={preview.acceptance}
+              />
+              {preview.hint && <span className="ch-field-hint">{preview.hint}</span>}
+              {preview.error && <ErrorNotice code={preview.error} prefix="读取项目配置失败" tone="warn" />}
+
+              <label className="ch-field">
+                <span className="ch-field-label">允许修改的路径范围（Glob 规则）</span>
+                <textarea
+                  className="ch-textarea ch-input-mono"
+                  value={paths}
+                  rows={3}
+                  spellCheck={false}
+                  onChange={e => setPaths(e.target.value)}
+                  placeholder={"**/*\nsrc/**\nbackend/**/*.py"}
+                />
+                <span className="ch-field-hint">
+                  默认 **/* 表示全仓可写（.git、.env 和私钥文件会自动保护），可按每行一条路径规则收窄范围。
+                </span>
+              </label>
+
+              <BudgetFields
+                label="任务预算上限"
+                value={effectiveBudget}
+                onChange={next => {
+                  if (next.currency !== activeCurrency) setCurrencyTouched(true);
+                  setBudget(next);
+                }}
+                currencyHint={
+                  modelCurrency
+                    ? effectiveBudget.currency === modelCurrency
+                      ? `已自动对齐默认模型（${effectiveModelInfo?.selection.model_name}）计价币种 ${modelCurrency}。`
+                      : `当前默认模型（${effectiveModelInfo?.selection.model_name}）按 ${modelCurrency} 计价，建议使用相同币种。`
+                    : undefined
+                }
+              />
+              <div className="ch-preset-row">
+                {BUDGET_PRESETS.map(amount => (
+                  <button
+                    key={amount}
+                    type="button"
+                    className={`ch-preset-btn ${effectiveBudget.amount === amount ? "active" : ""}`}
+                    onClick={() => setBudget(prev => ({ ...prev, amount }))}
+                  >
+                    {amount} {effectiveBudget.currency}
+                  </button>
+                ))}
+              </div>
+
+              <div className="ch-create-advanced-foot">
+                <span>需要自定义源码与策略引用？</span>
+                <button
+                  type="button"
+                  className="ch-create-text-link"
+                  onClick={() => {
+                    setMode("declaration");
+                    createAction.clearError();
+                  }}
+                >
+                  <IconCode size={12} />
+                  <span>使用 JSON 声明创建</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="ch-field">
+          <div className="ch-field-label">
+            <span>TaskDeclaration JSON</span>
+            <div className="ch-btn-group">
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => {
+                  setMode("auto");
+                  createAction.clearError();
+                }}
+              >
+                返回表单模式
+              </button>
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => setDeclaration(DECLARATION_TEMPLATE)}
+              >
+                <IconCode size={12} />
+                <span>填入模板</span>
+              </button>
+            </div>
+          </div>
+          <textarea
+            className="ch-textarea ch-input-mono"
+            value={declaration}
+            onChange={e => setDeclaration(e.target.value)}
+            required
+            autoFocus
+            rows={12}
+            spellCheck={false}
+            placeholder="粘贴包含 requirement、acceptance_assets、source 和 policy 引用的 JSON 对象"
+          />
+          {jsonValidation && (
+            <span className={`ch-valid-pill ${jsonValidation.ok ? "ok" : "bad"}`}>
+              {jsonValidation.ok && <IconCheck size={12} />}
+              <span>{jsonValidation.message}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {createAction.error && (
+        <ErrorNotice
+          code={createAction.error}
+          prefix="提交未完成"
+          action={liveCreatePending ? (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              disabled={hub.isBusy(`retry:${liveCreatePending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(liveCreatePending).then(outcome => {
+                  if (outcome.ok) createAction.clearError();
+                  else if (outcome.error) createAction.setError(outcome.error);
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${liveCreatePending.idempotency_key}`) ? "核对中…" : "核对结果"}
+            </button>
+          ) : undefined}
+        />
+      )}
+    </ModalShell>
   );
 }

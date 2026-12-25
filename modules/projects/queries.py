@@ -27,6 +27,8 @@ def project_automation_from_row(row: Mapping[str, Any]) -> ProjectAutomationSett
         default_deployment_binding_ids=tuple(row["default_deployment_binding_ids"] or ()),
         web_access_enabled=bool(row.get("web_access_enabled", False)),
         web_allowed_domains=tuple(row.get("web_allowed_domains") or ()),
+        default_human_test=row.get("default_human_test") or "disabled",
+        default_human_test_skip_allowed=bool(row.get("default_human_test_skip_allowed", False)),
     )
 
 

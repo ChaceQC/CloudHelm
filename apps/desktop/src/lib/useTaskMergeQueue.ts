@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { codeOf, sessionChanged, taskPath } from "../api";
+import { taskPath } from "../api";
 import { workItemName } from "./format";
+import { useScopedQuery } from "./useScopedQuery";
 import type { MergeQueueEntry, Task, TaskMergeQueueView } from "../types";
 import type { Hub } from "../useHub";
 
@@ -21,23 +21,14 @@ export function isSelectedMergeEntry(entry: MergeQueueEntry, view: TaskMergeQueu
 }
 
 export function useTaskMergeQueue(hub: Hub, task?: Task) {
-  const [view, setView] = useState<TaskMergeQueueView | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => { setView(null); }, [task?.task_id]);
-  useEffect(() => {
-    setError("");
-    if (!task) return;
-    let current = true;
-    void hub.query<TaskMergeQueueView>(`${taskPath(task.task_id)}/merge-queue`, () => current)
-      .then(setView)
-      .catch(reason => {
-        if (!sessionChanged(reason)) {
-          setView(null);
-          setError(codeOf(reason));
-        }
-      });
-    return () => { current = false; };
-  }, [task?.task_id, task?.version, hub.snapshot?.captured_at]);
+  const { data, error, refreshError, refreshing, reload } = useScopedQuery<TaskMergeQueueView>({
+    hub,
+    route: task ? `${taskPath(task.task_id)}/merge-queue` : undefined,
+    enabled: Boolean(task),
+    resetKey: `${hub.generation ?? ""}\0${task?.task_id ?? ""}`,
+    deps: [task?.version, hub.domainRevs.mergeQueue, hub.domainRevs.tasks],
+  });
+  const view = task ? (data ?? null) : null;
 
   const available = view?.candidates.filter(candidate => !view.entries.some(entry =>
     entry.candidate.candidate_id === candidate.candidate_id && entry.state !== "withdrawn")) ?? [];
@@ -60,5 +51,5 @@ export function useTaskMergeQueue(hub: Hub, task?: Task) {
       return [{ entry, item, source }];
     });
   });
-  return { view, error, available, merged, acceptances };
+  return { view, error, refreshError, refreshing, reload, available, merged, acceptances };
 }

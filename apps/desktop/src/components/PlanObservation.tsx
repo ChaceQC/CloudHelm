@@ -32,7 +32,7 @@ function ServiceTable({ deployment, state }: { deployment: Deployment; state: De
       <tr key={name}>
         <td className="ch-mono">{name}</td>
         <td>{service ? (service.state === "running" ? "运行中" : "已停止") : "未发现"}</td>
-        <td><StatusBadge value={difference ? "needs_review" : "current"} label={difference ?? (retained ? "按计划保留" : "符合计划")} /></td>
+        <td><StatusBadge value={difference ? "needs_review" : "current"} label={difference ?? (retained ? "按计划保留" : "符合计划")} domain="deployment" /></td>
         <td><IdChip value={service?.release_id} /></td>
         <td><IdChip value={service?.config_revision_id} /></td>
         <td><IdChip value={service?.loaded_image_id} /></td>
@@ -88,7 +88,7 @@ export function PlanObservation({ deployment, nav }: { deployment: Deployment; n
       <div className="ch-section-head">
         <h3 className="ch-section-title">节点上报的环境状态</h3>
         <div className="ch-btn-group">
-          <StatusBadge value={observation} />
+          <StatusBadge value={observation} domain="deployment" />
           <ActionButton size="sm" type="button" onClick={() => nav.openObject(plan.binding.binding_id)}>
             查看当前环境 <IconArrowUpRight size={12} />
           </ActionButton>

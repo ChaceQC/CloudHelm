@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { codeOf, sessionChanged } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { IconPlay, IconRefresh } from "./components/Icons";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
-import { formatLocalTime, shortenId } from "./lib/format";
+import { formatDuration, formatLocalTime, shortenId } from "./lib/format";
+import { useCommandAction } from "./lib/useCommandAction";
+import { useScopedQuery } from "./lib/useScopedQuery";
 import type {
   ActionsOperation, ActionsResultReason, ActionsRunConclusion, ActionsRunStatus,
-  ActionsTarget, Json, Project, ProjectActionsView,
+  ActionsTarget, Json, PendingCommand, Project, ProjectActionsView,
 } from "./types";
-import type { Hub } from "./useHub";
-
-type Submit = (route: string, body: Json) => Promise<void>;
+import type { CommandOutcome, Hub } from "./useHub";
 
 const states = { matched: "已关联", unverified: "缺少依据", rejected: "触发被拒绝", manual_review: "需人工核对" };
 const reasons: Record<ActionsResultReason, string> = {
@@ -85,56 +84,79 @@ function isValidRef(value: string): boolean {
   return value.length <= 255 && !/[\s\\]|\.\./.test(value);
 }
 
-export function GitHubActionsPanel({ hub, project, jump }: {
-  hub: Hub; project: Project; jump: { id: string; nonce: number } | null;
+function PendingRetryButton({
+  hub,
+  pendingCmd,
+  onDone,
+  onError,
+}: {
+  hub: Hub;
+  pendingCmd: PendingCommand | null;
+  onDone: (outcome: CommandOutcome) => void;
+  onError: (msg: string) => void;
+}) {
+  if (!pendingCmd || !hub.pending.some(p => p.idempotency_key === pendingCmd.idempotency_key)) return null;
+  const retryLock = `retry:${pendingCmd.idempotency_key}`;
+  const retrying = hub.isBusy(retryLock);
+  return (
+    <ActionButton
+      size="sm"
+      disabled={!hub.connectedLive || retrying}
+      disabledReason={hub.whyCannot(undefined, retryLock)}
+      onClick={() => {
+        void hub.retry(pendingCmd).then(outcome => {
+          if (outcome.ok) onDone(outcome);
+          else if (outcome.error) onError(outcome.error);
+        });
+      }}
+    >
+      {retrying ? "正在核对…" : "核对结果"}
+    </ActionButton>
+  );
+}
+
+export function GitHubActionsPanel({ hub, project, jump, embedded = false }: {
+  hub: Hub; project: Project; jump: { id: string; nonce: number } | null; embedded?: boolean;
 }) {
   const route = `/api/projects/${encodeURIComponent(project.project_id)}/github-actions`;
-  const [data, setData] = useState<ProjectActionsView>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
   const [id, select] = useState("");
+
+  const actionsQuery = useScopedQuery<ProjectActionsView>({
+    hub,
+    route,
+    enabled: Boolean(hub.generation),
+    resetKey: `${hub.generation ?? ""}\0${route}`,
+    deps: [hub.domainRevs.actions],
+  });
+
+  const data = actionsQuery.data;
+  const loading = actionsQuery.loading;
+  const refreshing = actionsQuery.refreshing;
+
   useEffect(() => {
     if (!jump) return;
-    select(jump.id);
-    if (data && !data.operations.some(item => item.operation_id === jump.id)) {
-      setLoading(true);
-      setReload(n => n + 1);
+    if (jump.id) select(jump.id);
+    if (data && jump.id && !data.operations.some(item => item.operation_id === jump.id)) {
+      actionsQuery.reload();
     }
   }, [jump]);
-  useEffect(() => {
-    let current = true;
-    setLoading(true);
-    setError("");
-    void hub.query<ProjectActionsView>(route, () => current).then(next => {
-      if (!current) return;
-      setData(next);
-      setLoading(false);
-    }).catch(reason => {
-      if (!current) return;
-      if (!sessionChanged(reason)) { setData(undefined); setError(codeOf(reason)); }
-      setLoading(false);
-    });
-    return () => { current = false; };
-  }, [route, hub.snapshot?.captured_at, reload]);
 
-  const submit: Submit = async (path, body) => {
-    const outcome = await hub.command(path, body);
+  const handleSubmitted = (outcome: CommandOutcome) => {
     if (outcome.ok && outcome.receipt && outcome.receipt.result.operation_id != null) {
       select(String(outcome.receipt.result.operation_id));
     }
-    setLoading(true);
-    setReload(n => n + 1);
+    actionsQuery.reload();
   };
+
   const selected = id ? data?.operations.find(item => item.operation_id === id) : data?.operations[0];
   return (
-    <div className="ch-split">
-      <section className="ch-list-pane" aria-label="GitHub Actions 操作记录">
+    <div className={embedded ? "ch-actions-embedded" : "ch-split"}>
+      <section className={embedded ? "ch-actions-embedded-list" : "ch-list-pane"} aria-label="GitHub Actions 操作记录">
         <div className="ch-list-header">
           <div className="ch-list-title-row">
             <h1 className="ch-list-title">GitHub Actions</h1>
-            <ActionButton size="sm" onClick={() => { setLoading(true); setReload(n => n + 1); }}>
-              <IconRefresh size={13} />刷新概览
+            <ActionButton size="sm" disabled={loading || refreshing} onClick={actionsQuery.reload}>
+              <IconRefresh size={13} />{loading || refreshing ? "刷新中…" : "刷新概览"}
             </ActionButton>
           </div>
           <span className="ch-muted">Hub 最多显示 50 条操作，未决触发优先</span>
@@ -162,16 +184,43 @@ export function GitHubActionsPanel({ hub, project, jump }: {
       </section>
       <section className="ch-single-pane" aria-label="GitHub Actions 项目概览">
         <h2 className="ch-detail-title">{project.name} · GitHub Actions</h2>
-        {error ? <ErrorNotice code={error} prefix="读取概览失败" /> : !data ? <EmptyState title="正在查询项目概览…" />
+        {actionsQuery.refreshError && (
+          <ErrorNotice
+            tone="warn"
+            code={actionsQuery.refreshError}
+            prefix="后台刷新概览失败（已保留上次结果）"
+            action={(
+              <button type="button" className="ch-btn ch-btn-sm" onClick={actionsQuery.reload}>
+                重试
+              </button>
+            )}
+          />
+        )}
+        {actionsQuery.error ? <ErrorNotice code={actionsQuery.error} prefix="读取概览失败" /> : !data ? <EmptyState title="正在查询项目概览…" />
           : <>
             {data.target
-              ? <ActionsForm key={JSON.stringify(data.target)} hub={hub} route={route} submit={submit}
-                  target={data.target} canDispatch={data.can_dispatch} />
+              ? <ActionsForm
+                  key={JSON.stringify(data.target)}
+                  hub={hub}
+                  projectId={project.project_id}
+                  route={route}
+                  onSubmitted={handleSubmitted}
+                  target={data.target}
+                  canDispatch={data.can_dispatch}
+                />
               : <ErrorNotice tone="warn" code={`actions_${data.reason}`} />}
-            {selected ? <OperationDetail hub={hub} route={route} submit={submit} item={selected} target={data.target} />
-              : id && (loading
-                ? <EmptyState title="正在刷新操作记录…" />
-                : <Callout tone="warn">当前概览中未找到操作 <IdChip value={id} />，请核对项目或刷新概览。</Callout>)}
+            {selected ? (
+              <OperationDetail
+                hub={hub}
+                projectId={project.project_id}
+                route={route}
+                onSubmitted={handleSubmitted}
+                item={selected}
+                target={data.target}
+              />
+            ) : id && (loading || refreshing
+              ? <EmptyState title="正在刷新操作记录…" />
+              : <Callout tone="warn">当前概览中未找到操作 <IdChip value={id} />，请核对项目或刷新概览。</Callout>)}
           </>}
       </section>
     </div>
@@ -202,8 +251,13 @@ function TargetDetails({ target }: { target: ActionsTarget }) {
   );
 }
 
-function ActionsForm({ hub, route, target, canDispatch, submit }: {
-  hub: Hub; route: string; target: ActionsTarget; canDispatch: boolean; submit: Submit;
+function ActionsForm({ hub, projectId, route, target, canDispatch, onSubmitted }: {
+  hub: Hub;
+  projectId: string;
+  route: string;
+  target: ActionsTarget;
+  canDispatch: boolean;
+  onSubmitted: (outcome: CommandOutcome) => void;
 }) {
   const [runId, setRunId] = useState("");
   const [customRef, setCustomRef] = useState(target.ref ?? "");
@@ -211,6 +265,9 @@ function ActionsForm({ hub, route, target, canDispatch, submit }: {
     target.inputs && Object.keys(target.inputs).length > 0 ? JSON.stringify(target.inputs, null, 2) : "",
   );
   const [confirm, setConfirm] = useState(false);
+
+  const linkAction = useCommandAction(hub);
+  const dispatchAction = useCommandAction(hub);
 
   const valid = /^[1-9][0-9]*$/.test(runId) && Number.isSafeInteger(Number(runId));
   const trimmedRef = customRef.trim();
@@ -225,22 +282,51 @@ function ActionsForm({ hub, route, target, canDispatch, submit }: {
 
   const link = route + "/link";
   const dispatch = route + "/dispatch";
-  const linkBlocked = hub.whyCannot("resource.read")
-    ?? (hub.pending.some(p => p.route === link) ? "请先核对上次关联请求" : !valid ? "请填写有效的 GitHub run ID" : undefined);
-  const dispatchBlocked = hub.whyCannot("actions.dispatch")
+  const linkLockKey = `actions:${projectId}:link`;
+  const dispatchLockKey = `actions:${projectId}:dispatch`;
+  const linking = linkAction.isRunning("link");
+  const dispatching = dispatchAction.isRunning("dispatch");
+
+  const linkBlocked = hub.whyCannot("resource.read", linkLockKey)
+    ?? (hub.pending.some(p => p.route === link) ? "请先核对上次关联请求" : !valid ? "请输入有效的正整数运行编号" : undefined);
+  const dispatchBlocked = hub.whyCannot("actions.dispatch", dispatchLockKey)
     ?? (hub.pending.some(p => p.route === dispatch) ? "请先核对上次触发请求"
       : !canDispatch ? "Hub 当前不允许触发"
         : !refValid ? "自定义 ref 格式无效（不能含空白、反斜杠或 ..）"
           : !parsedInputs.ok ? parsedInputs.message : undefined);
-  useEffect(() => {
-    if (confirm && dispatchBlocked) setConfirm(false);
-  }, [confirm, dispatchBlocked]);
+
+  const handleLinkSubmit = async () => {
+    if (linkBlocked || linking) return;
+    const outcome = await linkAction.run(link, { run_id: Number(runId) }, "POST", {
+      actionKey: "link",
+      lockKey: linkLockKey,
+    });
+    if (outcome.ok) setRunId("");
+    onSubmitted(outcome);
+  };
+
+  const handleConfirmDispatch = async () => {
+    if (dispatching || dispatchBlocked) return;
+    const outcome = await dispatchAction.run(dispatch, effectiveTarget as unknown as Json, "POST", {
+      actionKey: "dispatch",
+      lockKey: dispatchLockKey,
+    });
+    onSubmitted(outcome);
+    if (outcome.ok) {
+      setConfirm(false);
+    }
+  };
+
   return (
     <section className="ch-card">
       <div className="ch-section-head">
         <h3 className="ch-section-title">已批准的目标</h3>
-        <ActionButton disabled={!!dispatchBlocked} disabledReason={dispatchBlocked} onClick={() => setConfirm(true)}>
-          <IconPlay size={12} />触发工作流
+        <ActionButton
+          disabled={!!dispatchBlocked || dispatching}
+          disabledReason={dispatchBlocked}
+          onClick={() => { dispatchAction.clearError(); setConfirm(true); }}
+        >
+          <IconPlay size={12} />{dispatching ? "触发中…" : "触发工作流"}
         </ActionButton>
       </div>
       <TargetDetails target={target} />
@@ -278,18 +364,69 @@ function ActionsForm({ hub, route, target, canDispatch, submit }: {
       </p>}
       <form className="ch-btn-group" onSubmit={e => {
         e.preventDefault();
-        if (!linkBlocked) void submit(link, { run_id: Number(runId) });
+        void handleLinkSubmit();
       }}>
         <label htmlFor="actions-run-id">GitHub run ID</label>
         <input className="ch-input ch-input-mono" id="actions-run-id" style={{ width: 185 }} inputMode="numeric"
           placeholder="填写已有运行的数字 ID" value={runId} onChange={e => setRunId(e.target.value.trim())} />
-        <ActionButton type="submit" variant="primary" disabled={!!linkBlocked} disabledReason={linkBlocked}>只读关联</ActionButton>
+        <ActionButton type="submit" variant="primary" disabled={!!linkBlocked || linking} disabledReason={linkBlocked}>
+          {linking ? "关联中…" : "只读关联"}
+        </ActionButton>
       </form>
-      {runId && !valid && <span role="alert">请填写 1 至 9007199254740991 之间的整数，不带前导零。</span>}
-      <ConfirmDialog open={confirm && !dispatchBlocked} title="核对目标并触发 GitHub Actions" confirmLabel="确认触发"
-        description={<><TargetDetails target={effectiveTarget} /><p>确认触发该 GitHub Actions 工作流？</p></>}
-        onCancel={() => setConfirm(false)} busy={hub.busy}
-        onConfirm={() => { setConfirm(false); if (!dispatchBlocked) void submit(dispatch, effectiveTarget as unknown as Json); }} />
+      {runId && !valid && <span role="alert">请输入有效的正整数运行编号</span>}
+      {linkAction.error && (
+        <ErrorNotice
+          code={linkAction.error}
+          prefix="只读关联失败"
+          action={
+            <PendingRetryButton
+              hub={hub}
+              pendingCmd={linkAction.pendingConflict}
+              onDone={outcome => { linkAction.clearError(); onSubmitted(outcome); }}
+              onError={linkAction.setError}
+            />
+          }
+        />
+      )}
+      <ConfirmDialog
+        open={confirm}
+        title="核对目标并触发 GitHub Actions"
+        confirmLabel="确认触发"
+        busy={dispatching}
+        confirmDisabled={!dispatching && Boolean(dispatchBlocked)}
+        confirmDisabledReason={dispatchBlocked}
+        description={(
+          <div className="ch-form-stack">
+            <TargetDetails target={effectiveTarget} />
+            <p style={{ margin: 0 }}>确认触发该 GitHub Actions 工作流？</p>
+            {dispatchAction.error && (
+              <ErrorNotice
+                code={dispatchAction.error}
+                prefix="触发工作流失败"
+                action={
+                  <PendingRetryButton
+                    hub={hub}
+                    pendingCmd={dispatchAction.pendingConflict}
+                    onDone={outcome => {
+                      dispatchAction.clearError();
+                      setConfirm(false);
+                      onSubmitted(outcome);
+                    }}
+                    onError={dispatchAction.setError}
+                  />
+                }
+              />
+            )}
+          </div>
+        )}
+        onCancel={() => {
+          if (!dispatching) {
+            dispatchAction.clearError();
+            setConfirm(false);
+          }
+        }}
+        onConfirm={() => { void handleConfirmDispatch(); }}
+      />
     </section>
   );
 }
@@ -300,25 +437,63 @@ function MatchBadge({ result }: { result: ActionsOperation["result"] }) {
     label={states[result.state]} />;
 }
 
-function OperationDetail({ hub, route, item, target, submit }: {
-  hub: Hub; route: string; item: ActionsOperation; target: ActionsTarget | null; submit: Submit;
+function OperationDetail({ hub, projectId, route, item, target, onSubmitted }: {
+  hub: Hub;
+  projectId: string;
+  route: string;
+  item: ActionsOperation;
+  target: ActionsTarget | null;
+  onSubmitted: (outcome: CommandOutcome) => void;
 }) {
   const { result, operation_id, correlation_id } = item;
+  const refreshAction = useCommandAction(hub);
   const original = target?.repository === item.target.repository && target.workflow_id === item.target.workflow_id
     && target.commit === item.target.commit;
   const refresh = `${route}/${encodeURIComponent(operation_id)}/refresh`;
-  const blocked = hub.whyCannot("resource.read") ?? (!original ? "需恢复原操作的目标配置"
+  const refreshLockKey = `actions:${projectId}:refresh:${operation_id}`;
+  const refreshingOp = refreshAction.isRunning("refresh");
+  const blocked = hub.whyCannot("resource.read", refreshLockKey) ?? (!original ? "需恢复原操作的目标配置"
     : hub.pending.some(p => p.route === refresh) ? "请先核对上次刷新请求" : undefined);
   const titlePrefix = item.target.title_prefix ?? "";
   const correlationDisplay = correlation_id ? `${titlePrefix}${correlation_id}` : null;
+
+  useEffect(() => {
+    refreshAction.clearError();
+  }, [operation_id]);
+
+  const handleRefresh = async () => {
+    if (blocked || refreshingOp) return;
+    const outcome = await refreshAction.run(refresh, {}, "POST", {
+      actionKey: "refresh",
+      lockKey: refreshLockKey,
+    });
+    onSubmitted(outcome);
+  };
 
   return (
     <section className="ch-card">
       <div className="ch-section-head">
         <h3 className="ch-section-title">{item.action === "link" ? "只读关联记录" : "工作流触发记录"}</h3>
-        {result?.state !== "rejected" && <ActionButton disabled={!!blocked} disabledReason={blocked}
-          onClick={() => submit(refresh, {})}><IconRefresh size={13} />刷新原操作</ActionButton>}
+        {result?.state !== "rejected" && (
+          <ActionButton disabled={!!blocked || refreshingOp} disabledReason={blocked} onClick={() => { void handleRefresh(); }}>
+            <IconRefresh size={13} />{refreshingOp ? "刷新中…" : "刷新原操作"}
+          </ActionButton>
+        )}
       </div>
+      {refreshAction.error && (
+        <ErrorNotice
+          code={refreshAction.error}
+          prefix="刷新原操作失败"
+          action={
+            <PendingRetryButton
+              hub={hub}
+              pendingCmd={refreshAction.pendingConflict}
+              onDone={outcome => { refreshAction.clearError(); onSubmitted(outcome); }}
+              onError={refreshAction.setError}
+            />
+          }
+        />
+      )}
       {!original && <Callout tone="warn" title="当前配置与原目标不一致，暂时无法刷新"><TargetDetails target={item.target} /></Callout>}
       <TargetDetails target={item.target} />
       <KeyValueGrid items={[
@@ -347,8 +522,8 @@ function OperationDetail({ hub, route, item, target, submit }: {
         { label: "最近更新", value: <TimeText value={item.updated_at} /> },
         { label: "GitHub API 版本", value: item.api_version },
         { label: "同一工作流并发上限", value: item.dispatch_limit },
-        { label: "触发等待上限（秒）", value: item.dispatch_timeout_seconds },
-        { label: "恢复查询上限（秒）", value: item.lookup_timeout_seconds },
+        { label: "触发等待上限", value: formatDuration(item.dispatch_timeout_seconds) },
+        { label: "恢复查询上限", value: formatDuration(item.lookup_timeout_seconds) },
       ]} />
     </section>
   );

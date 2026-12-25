@@ -7,31 +7,36 @@ import { CreatePlanModal } from "./components/CreatePlanModal";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { DrawerHost } from "./components/DrawerHost";
 import { GlobalBanners, type PreviewCloseoutFact } from "./components/GlobalBanners";
-import { IconLink } from "./components/Icons";
-import { TaskListPane, type ObjectFilter, type PlanFilter, type TaskFilter } from "./components/ListPanes";
+import { IconGitMerge, IconLink, IconTasks } from "./components/Icons";
+import { TaskListPane, type TaskFilter } from "./components/ListPanes";
 import { EmptyState, TimeText } from "./components/Primitives";
 import { ReceiptCenter, ReceiptStatusPill, ReceiptToast } from "./components/ReceiptCenter";
 import { SettingsCenter } from "./components/SettingsCenter";
 import { ShellHeader } from "./components/ShellHeader";
 import { Sidebar } from "./components/Sidebar";
-import { ToolboxCenter } from "./components/ToolboxCenter";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { CreateTaskModal } from "./CreateTaskModal";
 import { InboxPanel } from "./InboxPanel";
 import { HubClock } from "./lib/hubTime";
 import type {
-  AppNavigation, AppPage, DeployJumpTarget, DrawerRequest, IncidentJumpTarget, MergeQueueJumpTarget,
-  OperationJumpTarget, SettingsTab, TaskDiffIntent, TaskTab, ToolboxTab, VerificationJumpTarget,
+  AppNavigation, AppPage, DeployJumpTarget, DeployViewTab, DrawerRequest, IncidentJumpTarget,
+  MergeQueueJumpTarget, SettingsTab, TaskDiffIntent, TaskTab, TasksViewTab, VerificationJumpTarget,
 } from "./lib/navigation";
-import { DELIVERY_KIND_LABELS } from "./lib/status";
+import { syncWindowTheme } from "./lib/windowTheme";
 import { useHub } from "./useHub";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/components.css";
 import "./styles/panels.css";
+import "./styles/phase4-inbox-create.css";
+import "./styles/phase4-task-agent.css";
+import "./styles/phase4-merge-test.css";
+import "./styles/phase4-deploy.css";
+import "./styles/phase4-ops-settings.css";
 
 const TaskPanel = lazy(() => import("./TaskPanel").then(m => ({ default: m.TaskPanel })));
+const MergeQueuePanel = lazy(() => import("./MergeQueuePanel").then(m => ({ default: m.MergeQueuePanel })));
 const DeployHubPanel = lazy(() => import("./DeployHubPanel").then(m => ({ default: m.DeployHubPanel })));
 const ProjectIncidents = lazy(() => import("./components/ProjectIncidents").then(m => ({ default: m.ProjectIncidents })));
 
@@ -46,9 +51,15 @@ function initialTheme(): Theme {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+const NARROW_SIDEBAR_QUERY = "(max-width: 1120px)";
+
 function initialCollapsed(): boolean {
-  try { return localStorage.getItem("cloudhelm-sidebar-collapsed") === "1"; }
-  catch { return false; }
+  try {
+    const saved = localStorage.getItem("cloudhelm-sidebar-collapsed");
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch { /* ignore storage errors */ }
+  return window.matchMedia?.(NARROW_SIDEBAR_QUERY).matches ?? false;
 }
 
 const LOADING_FALLBACK = (
@@ -62,8 +73,9 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialCollapsed);
   const [page, setPage] = useState<AppPage>("inbox");
+  const [tasksTab, setTasksTab] = useState<TasksViewTab>("tasks");
+  const [deployTab, setDeployTab] = useState<DeployViewTab>("environments");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
-  const [toolboxTab, setToolboxTab] = useState<ToolboxTab>("merge_queue");
   const [activeDrawer, setActiveDrawer] = useState<DrawerRequest | null>(null);
   const [taskId, setTaskId] = useState("");
   const [taskTabIntent, setTaskTabIntent] = useState<{ tab: TaskTab; nonce: number } | null>(null);
@@ -73,15 +85,8 @@ export default function App() {
   const [actionsJump, setActionsJump] = useState<{ id: string; nonce: number } | null>(null);
   const [deployJump, setDeployJump] = useState<DeployJumpTarget | null>(null);
   const [incidentJump, setIncidentJump] = useState<IncidentJumpTarget | null>(null);
-  const [planId, setPlanId] = useState("");
-  const [objectId, setObjectId] = useState("");
-  const [opJump, setOpJump] = useState<OperationJumpTarget | null>(null);
   const [taskSearch, setTaskSearch] = useState("");
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
-  const [planSearch, setPlanSearch] = useState("");
-  const [planFilter, setPlanFilter] = useState<PlanFilter>("all");
-  const [objSearch, setObjSearch] = useState("");
-  const [objFilter, setObjFilter] = useState<ObjectFilter>("all");
   const [creating, setCreating] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [deliveryModal, setDeliveryModal] = useState<{
@@ -94,14 +99,24 @@ export default function App() {
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);
   const [previewCleanup, setPreviewCleanup] = useState(() => new Map<string, PreviewCloseoutFact>());
-  const lastReceiptKey = useRef("");
+  const lastFeedbackSeq = useRef(0);
   const jumpNonce = useRef(0);
   const wasConnected = useRef(false);
+
+  const openDrawer = useCallback((next: DrawerRequest | null) => {
+    setActiveDrawer(next);
+    if (next) setReceiptOpen(false);
+  }, []);
+
+  const handleReceiptOpenChange = useCallback((next: boolean) => {
+    setReceiptOpen(next);
+    if (next) setActiveDrawer(null);
+  }, []);
 
   const snapshot = hub.snapshot;
   const inbox = hub.inbox;
   const scopeKey = snapshot
-    ? JSON.stringify([hub.generation, snapshot.project.project_id, snapshot.stream_id, snapshot.project.permission_revision])
+    ? JSON.stringify([hub.generation, snapshot.project.project_id])
     : "";
 
   const tasks = hub.tasks;
@@ -128,35 +143,33 @@ export default function App() {
     });
   }, [tasks, taskSearch, taskFilter]);
 
-  const filteredPlans = useMemo(() => {
-    const q = planSearch.trim().toLowerCase();
-    return plans.filter(p => {
-      if (planFilter === "pending" && p.approved) return false;
-      if (planFilter === "approved" && !p.approved) return false;
-      return !q || `${p.object_id} ${p.target_id ?? ""} ${p.operation_id ?? ""}`.toLowerCase().includes(q);
-    });
-  }, [plans, planSearch, planFilter]);
-
-  const filteredObjects = useMemo(() => {
-    const q = objSearch.trim().toLowerCase();
-    return objects.filter(o => {
-      if (objFilter !== "all" && o.kind !== objFilter) return false;
-      return !q || `${o.object_id} ${o.target_id ?? ""} ${o.release_id ?? ""} ${DELIVERY_KIND_LABELS[o.kind]}`.toLowerCase().includes(q);
-    });
-  }, [objects, objSearch, objFilter]);
-
   const selectedTask = tasks.find(t => t.task_id === taskId) ?? filteredTasks[0] ?? tasks[0];
-  const selectedPlanId = planId || filteredPlans[0]?.object_id || plans[0]?.object_id || "";
-  const selectedObject = objectId ? objects.find(o => o.object_id === objectId) : filteredObjects[0] ?? objects[0];
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    syncWindowTheme(theme);
     try { localStorage.setItem("cloudhelm-theme", theme); } catch { /* ignore */ }
   }, [theme]);
 
   useEffect(() => {
-    try { localStorage.setItem("cloudhelm-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* ignore */ }
-  }, [sidebarCollapsed]);
+    const mq = window.matchMedia?.(NARROW_SIDEBAR_QUERY);
+    if (!mq) return;
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setSidebarCollapsed(true);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed(prev => {
+      const next = !prev;
+      try { localStorage.setItem("cloudhelm-sidebar-collapsed", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!wasConnected.current && hub.identity) setPage("inbox");
@@ -165,9 +178,9 @@ export default function App() {
   }, [hub.identity]);
 
   useEffect(() => {
-    setTaskId(""); setPlanId(""); setObjectId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null);
+    setTaskId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null);
     setReceiptOpen(false); setToastOpen(false); setActiveDrawer(null);
-    lastReceiptKey.current = "";
+    lastFeedbackSeq.current = 0;
     setActionsJump(null);
     setDeployJump(null);
     setTaskDiffIntent(null);
@@ -180,17 +193,20 @@ export default function App() {
   }, [page, taskId, taskDiffIntent]);
 
   useEffect(() => {
-    // 在新建需求中导入源码、分析或采纳后，Hub 会短暂进入 syncing 并刷新项目。
-    if (hub.connection !== "live" && hub.connection !== "syncing") setCreating(false);
-    if (!hub.writable) { setDeliveryModal(null); setPlanModal(null); }
-  }, [hub.connection, hub.writable]);
+    if (!hub.identity) {
+      setCreating(false);
+      setCreateProjectOpen(false);
+      setDeliveryModal(null);
+      setPlanModal(null);
+    }
+  }, [hub.identity]);
 
   useEffect(() => {
-    if (hub.receipt && hub.receipt.idempotency_key !== lastReceiptKey.current) {
-      lastReceiptKey.current = hub.receipt.idempotency_key;
+    if (hub.lastFeedback && hub.lastFeedback.seq !== lastFeedbackSeq.current) {
+      lastFeedbackSeq.current = hub.lastFeedback.seq;
       setToastOpen(true);
     }
-  }, [hub.receipt]);
+  }, [hub.lastFeedback]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -224,61 +240,84 @@ export default function App() {
       setPage("settings");
       if (tab) setSettingsTab(tab);
     },
-    openToolbox: tab => {
-      setPage("toolbox");
-      if (tab) setToolboxTab(tab);
+    openTasksTab: tab => {
+      setPage("tasks");
+      setTasksTab(tab);
     },
     openTask: (id, tab, options) => {
-      setPage("tasks"); setTaskId(id); setTaskFilter("all"); setTaskSearch("");
+      setPage("tasks");
+      setTasksTab("tasks");
+      setTaskId(id);
+      setTaskFilter("all");
+      setTaskSearch("");
       const nonce = ++jumpNonce.current;
       setTaskTabIntent(tab ? { tab, nonce } : null);
       setTaskDiffIntent(options?.openDiff ? { taskId: id, nonce } : null);
     },
     openVerification: (id, reportId) => {
       const nonce = ++jumpNonce.current;
-      setPage("tasks"); setTaskId(id); setTaskFilter("all"); setTaskSearch("");
+      setPage("tasks");
+      setTasksTab("tasks");
+      setTaskId(id);
+      setTaskFilter("all");
+      setTaskSearch("");
       setTaskTabIntent({ tab: "verification", nonce });
       if (reportId) setVerificationIntent({ taskId: id, reportId, nonce });
     },
     openMergeQueue: (entryId, targetTaskId) => {
-      setPage("toolbox");
-      setToolboxTab("merge_queue");
+      setPage("tasks");
+      setTasksTab("merge_queue");
       setMergeJump({ entryId, taskId: targetTaskId, nonce: ++jumpNonce.current });
     },
     openActions: id => {
       setPage("settings");
-      setSettingsTab("github_actions");
-      setActionsJump({ id, nonce: ++jumpNonce.current });
+      setSettingsTab("source");
+      setActionsJump({ id: id ?? "", nonce: ++jumpNonce.current });
     },
-    openDeploy: bindingId => {
+    openDeploy: (bindingId, tab) => {
       setPage("deploy");
-      setDeployJump({ bindingId, nonce: ++jumpNonce.current });
+      const nextTab: DeployViewTab = tab ?? "environments";
+      setDeployTab(nextTab);
+      setDeployJump({ bindingId, tab: nextTab, nonce: ++jumpNonce.current });
+    },
+    openTargets: () => {
+      setPage("deploy");
+      setDeployTab("targets");
+      setDeployJump({ tab: "targets", nonce: ++jumpNonce.current });
     },
     openIncident: id => {
       setPage("incidents");
       setIncidentJump({ incidentId: id, nonce: ++jumpNonce.current });
     },
     openPlan: id => {
-      setPage("toolbox");
-      setToolboxTab("plans");
-      setPlanId(id); setPlanFilter("all"); setPlanSearch("");
+      openDrawer({ kind: "plan", planId: id });
+    },
+    openRelease: id => {
+      openDrawer({ kind: "release", releaseId: id });
     },
     openObject: id => {
-      setPage("toolbox");
-      setToolboxTab("delivery");
-      setObjectId(id); setObjFilter("all"); setObjSearch("");
-    },
-    openOperation: (target, options) => {
-      if (options?.fullPage) {
-        setPage("toolbox");
-        setToolboxTab("operations");
-        setOpJump({ ...target, nonce: ++jumpNonce.current });
-      } else {
-        setActiveDrawer({ kind: "operation", target });
+      const matched = snapshot?.objects.find(o => o.object_id === id);
+      if (matched?.kind === "plan") {
+        openDrawer({ kind: "plan", planId: id });
+        return;
       }
+      if (matched?.kind === "environment") {
+        setPage("deploy");
+        setDeployTab("environments");
+        setDeployJump({ bindingId: id, tab: "environments", nonce: ++jumpNonce.current });
+        return;
+      }
+      if (matched?.kind === "release" || id.startsWith("rel-") || id.startsWith("release-")) {
+        openDrawer({ kind: "release", releaseId: id });
+        return;
+      }
+      openDrawer({ kind: "object", objectId: id, objectKind: matched?.kind });
     },
-    openDrawer: drawer => setActiveDrawer(drawer),
-  }), []);
+    openOperation: target => {
+      openDrawer({ kind: "operation", target });
+    },
+    openDrawer,
+  }), [openDrawer, snapshot?.objects]);
 
   const toggleTheme = useCallback(() => setTheme(t => (t === "dark" ? "light" : "dark")), []);
   const effectivePage: AppPage = !hub.identity ? "settings" : page;
@@ -301,7 +340,7 @@ export default function App() {
           setPage(next);
         }}
         onOpenConnection={openConnection}
-        onToggleCollapse={() => setSidebarCollapsed(v => !v)}
+        onToggleCollapse={toggleSidebarCollapsed}
       />
 
       <div className="ch-main-column">
@@ -332,21 +371,22 @@ export default function App() {
                 tab={settingsTab}
                 onSelectTab={setSettingsTab}
                 actionsJump={actionsJump}
+                nav={nav}
                 onCreateProject={() => setCreateProjectOpen(true)}
                 onOpenInbox={() => setPage("inbox")}
-                onOpenPermissions={() => setActiveDrawer({ kind: "permissions" })}
+                onOpenPermissions={() => openDrawer({ kind: "permissions" })}
               />
             ) : !snapshot ? (
               <EmptyState
                 icon={<IconLink size={20} />}
                 title="选择或新建项目即可开始"
-                description="已连接 Hub。选择已有项目或新建项目后，即可在「待办总览」提交需求并自动完成开发、验收与发布准备。"
+                description="已连接 Hub。选择已有项目或新建一个项目，就能开始提需求、做开发和部署上线。"
                 action={
                   <div className="ch-btn-group">
                     <button
                       type="button"
                       className="ch-btn ch-btn-primary"
-                      disabled={hub.connection !== "live" || hub.busy}
+                      disabled={!hub.connectedLive}
                       onClick={() => setCreateProjectOpen(true)}
                     >
                       新建项目
@@ -355,7 +395,7 @@ export default function App() {
                       模型配置
                     </button>
                     <button type="button" className="ch-btn" onClick={openConnection}>
-                      连接与服务状态
+                      连接与诊断
                     </button>
                   </div>
                 }
@@ -363,68 +403,73 @@ export default function App() {
             ) : effectivePage === "inbox" ? (
               <InboxPanel key={scopeKey} hub={hub} nav={nav} onCreateTask={() => setCreating(true)} />
             ) : effectivePage === "tasks" ? (
-              <div className="ch-split">
-                <TaskListPane
-                  hub={hub} allCount={tasks.length} blockedCount={attentionTaskCount} tasks={filteredTasks}
-                  selectedId={selectedTask?.task_id} search={taskSearch} filter={taskFilter}
-                  onSearch={setTaskSearch} onFilter={setTaskFilter} onSelect={setTaskId} onCreate={() => setCreating(true)}
-                />
-                <TaskPanel
-                  key={JSON.stringify([scopeKey, selectedTask?.task_id])}
-                  hub={hub}
-                  task={selectedTask}
-                  tabIntent={taskTabIntent}
-                  diffIntent={taskDiffIntent}
-                  verificationIntent={verificationIntent}
-                  nav={nav}
-                />
+              <div className="ch-subpage-shell">
+                <div className="ch-subpage-bar" role="tablist" aria-label="任务视图切换">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksTab === "tasks"}
+                    className={`ch-subpage-tab ${tasksTab === "tasks" ? "active" : ""}`}
+                    onClick={() => setTasksTab("tasks")}
+                  >
+                    <IconTasks size={13} />
+                    <span>需求任务</span>
+                    <span className="ch-subpage-count">{tasks.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksTab === "merge_queue"}
+                    className={`ch-subpage-tab ${tasksTab === "merge_queue" ? "active" : ""}`}
+                    onClick={() => setTasksTab("merge_queue")}
+                  >
+                    <IconGitMerge size={13} />
+                    <span>合并队列</span>
+                  </button>
+                </div>
+
+                {tasksTab === "tasks" ? (
+                  <div className="ch-split">
+                    <TaskListPane
+                      hub={hub} allCount={tasks.length} blockedCount={attentionTaskCount} tasks={filteredTasks}
+                      selectedId={selectedTask?.task_id} search={taskSearch} filter={taskFilter}
+                      onSearch={setTaskSearch} onFilter={setTaskFilter} onSelect={setTaskId} onCreate={() => setCreating(true)}
+                    />
+                    <TaskPanel
+                      key={JSON.stringify([scopeKey, selectedTask?.task_id])}
+                      hub={hub}
+                      task={selectedTask}
+                      tabIntent={taskTabIntent}
+                      diffIntent={taskDiffIntent}
+                      verificationIntent={verificationIntent}
+                      nav={nav}
+                    />
+                  </div>
+                ) : (
+                  <MergeQueuePanel key={scopeKey} hub={hub} jumpTarget={mergeJump} nav={nav} />
+                )}
               </div>
             ) : effectivePage === "deploy" ? (
               <DeployHubPanel
                 key={scopeKey}
                 hub={hub}
                 nav={nav}
+                tab={deployTab}
+                onTabChange={setDeployTab}
                 jumpTarget={deployJump}
-                onBindEnvironment={() => setDeliveryModal({ kind: "environment" })}
+                onBindEnvironment={target => setDeliveryModal({
+                  kind: "environment",
+                  target: target ? { targetId: target.target_id, installationId: target.installation_id } : undefined,
+                })}
                 onDeployOther={bindingId => setPlanModal({ bindingId })}
               />
-            ) : effectivePage === "incidents" ? (
+            ) : (
               <ProjectIncidents
                 key={scopeKey}
                 hub={hub}
                 nav={nav}
                 project={snapshot.project}
                 initialId={incidentJump?.incidentId ?? ""}
-              />
-            ) : (
-              <ToolboxCenter
-                hub={hub}
-                scopeKey={scopeKey}
-                tab={toolboxTab}
-                onSelectTab={setToolboxTab}
-                nav={nav}
-                mergeJump={mergeJump}
-                plans={plans}
-                filteredPlans={filteredPlans}
-                pendingPlanCount={pendingPlanCount}
-                selectedPlanId={selectedPlanId}
-                planSearch={planSearch}
-                planFilter={planFilter}
-                onPlanSearch={setPlanSearch}
-                onPlanFilter={setPlanFilter}
-                onSelectPlan={setPlanId}
-                objects={objects}
-                filteredObjects={filteredObjects}
-                selectedObject={selectedObject}
-                objSearch={objSearch}
-                objFilter={objFilter}
-                onObjSearch={setObjSearch}
-                onObjFilter={setObjFilter}
-                onSelectObject={setObjectId}
-                selectedTaskId={selectedTask?.task_id ?? ""}
-                opJump={opJump}
-                onOpenDeliveryModal={setDeliveryModal}
-                onOpenPlanModal={setPlanModal}
               />
             )}
           </Suspense>
@@ -433,35 +478,46 @@ export default function App() {
         <footer className="ch-statusbar">
           <div className="ch-statusbar-group">
             {snapshot ? (
-              <>
-                <button
-                  type="button"
-                  className="ch-statusbar-btn ch-mono"
-                  title="点击从右侧滑出业务事件流抽屉"
-                  onClick={() => setActiveDrawer({ kind: "events" })}
-                >
-                  游标 #{snapshot.cursor}
-                  {hub.events.length > 0 && <span className="ch-statusbar-count">+{hub.events.length}</span>}
-                </button>
-                <span className="ch-statusbar-sep" />
-                <button
-                  type="button"
-                  className="ch-statusbar-btn"
-                  title="点击从右侧查看当前项目已获授权限明细"
-                  onClick={() => setActiveDrawer({ kind: "permissions" })}
-                >
-                  权限 r{snapshot.project.permission_revision}
-                </button>
-                <span className="ch-statusbar-sep" />
-                <span title="最近一次同步项目快照的时间">同步 <TimeText value={snapshot.captured_at} /></span>
-              </>
+              <button
+                type="button"
+                className="ch-statusbar-btn"
+                title="点击查看实时同步事件"
+                onClick={() => openDrawer({ kind: "events" })}
+              >
+                <span
+                  className={`ch-statusbar-dot ${
+                    hub.connection === "live"
+                      ? "live"
+                      : hub.connection === "offline" || hub.connection === "revoked"
+                        ? "danger"
+                        : "warn"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {hub.connection === "live"
+                    ? "实时同步"
+                    : hub.connection === "syncing"
+                      ? "正在同步…"
+                      : hub.connection === "offline"
+                        ? "离线只读"
+                        : "同步异常"}
+                </span>
+                <span aria-hidden="true">·</span>
+                <TimeText value={snapshot.captured_at} relativeOnly />
+              </button>
             ) : (
               <span>CloudHelm Desktop</span>
             )}
           </div>
           <div className="ch-statusbar-group">
-            <ReceiptStatusPill receipt={hub.receipt} count={hub.receiptHistory.length} onClick={() => setReceiptOpen(v => !v)} />
-            <span className="ch-mono">CloudHelm {version}</span>
+            <ReceiptStatusPill
+              receipt={hub.receipt}
+              count={hub.receiptHistory.length}
+              pendingCount={hub.pending.length}
+              onClick={() => handleReceiptOpenChange(!receiptOpen)}
+            />
+            <span className="ch-mono">v{version}</span>
           </div>
         </footer>
       </div>
@@ -469,10 +525,10 @@ export default function App() {
       {creating && (
         <CreateTaskModal
           hub={hub}
+          nav={nav}
           close={() => setCreating(false)}
           onCreated={createdId => {
-            setTaskId(createdId);
-            if (page === "tasks") setTaskFilter("all");
+            nav.openTask(createdId, "overview");
           }}
         />
       )}
@@ -493,26 +549,31 @@ export default function App() {
           objects={objects}
           initialBindingId={planModal.bindingId}
           onPlanned={newPlanId => {
-            if (page === "toolbox" && toolboxTab === "plans") setPlanId(newPlanId);
+            nav.openPlan(newPlanId);
           }}
           close={() => setPlanModal(null)}
         />
       )}
       <ReceiptToast
-        receipt={hub.receipt}
-        route={hub.receiptHistory[0]?.route}
+        feedback={hub.lastFeedback}
         open={toastOpen && !receiptOpen}
         onDismiss={() => setToastOpen(false)}
-        onOpenDrawer={() => setReceiptOpen(true)}
+        onOpenDrawer={() => handleReceiptOpenChange(true)}
         nav={nav}
       />
-      <ReceiptCenter activeReceipt={hub.receipt} history={hub.receiptHistory} open={receiptOpen} onOpenChange={setReceiptOpen} nav={nav} />
+      <ReceiptCenter
+        activeReceipt={hub.receipt}
+        history={hub.receiptHistory}
+        open={receiptOpen}
+        onOpenChange={handleReceiptOpenChange}
+        nav={nav}
+      />
       <DrawerHost
         drawer={activeDrawer}
         hub={hub}
         selectedTaskId={selectedTask?.task_id ?? ""}
         nav={nav}
-        onClose={() => setActiveDrawer(null)}
+        onClose={() => openDrawer(null)}
       />
       <CommandPalette
         open={paletteOpen}
@@ -523,10 +584,10 @@ export default function App() {
         selectedTaskId={selectedTask?.task_id ?? ""}
         hasProject={!!snapshot}
         canCreateTask={hub.can("task.command")}
-        canCreateProject={hub.connection === "live" && !hub.busy}
+        canCreateProject={hub.connectedLive}
         onCreateTask={() => setCreating(true)}
         onCreateProject={() => setCreateProjectOpen(true)}
-        onRefresh={() => { void hub.refresh(); void hub.refreshStackHealth(); }}
+        onRefresh={() => { void hub.refresh(undefined, undefined, { manual: true }); void hub.refreshStackHealth(); }}
         nav={nav}
       />
     </div>

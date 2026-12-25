@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import { statusInfo } from "../lib/status";
 import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
 import type { Task } from "../types";
 import type { Hub } from "../useHub";
-import { IconClose } from "./Icons";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./Primitives";
 
 export function MergeEnqueueModal({
@@ -23,24 +23,22 @@ export function MergeEnqueueModal({
   close: () => void;
   onSuccess: (entryId: string) => void;
 }) {
-  const activeTasks = tasks.filter(t => t.state === "active" && !t.ordinary_progress_closed && !t.cancellation);
-  const defaultTask = (initialTaskId && tasks.find(t => t.task_id === initialTaskId)?.task_id)
-    || activeTasks[0]?.task_id
-    || tasks[0]?.task_id
-    || "";
-  const [taskId, setTaskId] = useState(defaultTask);
+  const [initialDefaultTask] = useState(() => {
+    const activeTasks = tasks.filter(t => t.state === "active" && !t.ordinary_progress_closed && !t.cancellation);
+    return (initialTaskId && tasks.find(t => t.task_id === initialTaskId)?.task_id)
+      || activeTasks[0]?.task_id
+      || tasks[0]?.task_id
+      || "";
+  });
+  const [taskId, setTaskId] = useState(initialDefaultTask);
   const [candidateId, setCandidateId] = useState(initialCandidateId ?? "");
   const [targetBranch, setTargetBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [submitting, close]);
+  const dirty = taskId !== initialDefaultTask
+    || candidateId !== (initialCandidateId ?? "")
+    || targetBranch.trim() !== "";
 
   const selectedTask = tasks.find(t => t.task_id === taskId);
   const { view, available, error: loadError } = useTaskMergeQueue(hub, selectedTask);
@@ -90,106 +88,17 @@ export function MergeEnqueueModal({
   };
 
   return (
-    <div
-      className="ch-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ch-enqueue-title"
-      onClick={e => { if (e.target === e.currentTarget && !submitting) close(); }}
-    >
-      <form className="ch-modal" onSubmit={handleSubmit}>
-        <div className="ch-modal-head">
-          <div>
-            <h2 id="ch-enqueue-title" className="ch-modal-title">将候选版本加入合并队列</h2>
-            <span className="ch-field-hint">项目按入队顺序集成。提交后可在队列中查看进度。</span>
-          </div>
-          <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
-            <IconClose size={15} />
-          </button>
-        </div>
-
-        <div className="ch-modal-body">
-          <label className="ch-field">
-            <span className="ch-field-label">所属任务</span>
-            <select className="ch-select" value={taskId} disabled={!!initialCandidateId || submitting}
-              onChange={e => { setTaskId(e.target.value); setCandidateId(""); setError(""); }} required>
-              {tasks.length === 0 && <option value="">当前项目暂无任务</option>}
-              {tasks.map(t => (
-                <option key={t.task_id} value={t.task_id}>
-                  {t.declaration.title} ({shortenId(t.task_id, 8, 4)} · {statusInfo(t.state).label})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {selectedTask && (
-            <div className="ch-card-subtle" style={{ flexDirection: "row", gap: 14, flexWrap: "wrap", fontSize: 12 }}>
-              <span className="ch-tabular">业务版本：v{selectedTask.version}</span>
-              <span className="ch-tabular">控制修订：r{selectedTask.control_revision}</span>
-              <span className="ch-tabular">输入修订：r{selectedTask.input_validity_revision} ({statusInfo(selectedTask.input_status).label})</span>
-            </div>
-          )}
-
-          {loadError && <ErrorNotice code={loadError} prefix="读取候选失败" />}
-          {unavailable && <Callout tone="info">{unavailable}</Callout>}
-          {!view && !loadError && !unavailable && <p className="ch-muted">正在核对当前任务和工作区的候选…</p>}
-          {view && !unavailable && (
-            <>
-              <label className="ch-field">
-                <span className="ch-field-label">{hasIntegration ? "本次组合候选" : "工作区保存的原始候选"}</span>
-                <select className="ch-select" value={candidate?.candidate_id ?? ""}
-                  disabled={!!initialCandidateId || submitting} onChange={e => setCandidateId(e.target.value)} required>
-                  <option value="" disabled>选择要集成的候选</option>
-                  {available.map(item => (
-                    <option key={item.candidate_id} value={item.candidate_id}>
-                      {item.candidate_commit.slice(0, 12)} · {shortenId(item.candidate_id, 16, 6)} · {selectedTask?.work_items.find(w => w.work_item_id === item.binding.work_item_id)?.goal}
-                    </option>
-                  ))}
-                </select>
-                {view.has_more_candidates && (
-                  <span className="ch-field-hint">当前仅展示最近候选版本。</span>
-                )}
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">目标分支（选填）</span>
-                <input
-                  className="ch-input ch-input-sm ch-input-mono"
-                  value={targetBranch}
-                  maxLength={200}
-                  disabled={submitting}
-                  placeholder="留空则合入源码默认分支"
-                  onChange={e => setTargetBranch(e.target.value)}
-                />
-                <span className="ch-field-hint">不同目标分支各自独立排队与计算队首。</span>
-              </label>
-            </>
-          )}
-          {candidate && (
-            <KeyValueGrid items={[
-              { label: hasIntegration ? "组合候选" : "原始候选", value: <IdChip value={candidate.candidate_id} /> },
-              { label: "提交", value: <IdChip value={candidate.candidate_commit} /> },
-              { label: "工作项", value: <IdChip value={candidate.binding.work_item_id} /> },
-              { label: "工作区", value: <IdChip value={candidate.binding.workspace_id} /> },
-            ]} />
-          )}
-          {candidate && composition?.candidate_id === candidate.candidate_id && (
-            <div className="ch-card-subtle">
-              <strong>以下版本随组合候选一起入队</strong>
-              {composition.sources.map(source => (
-                <div className="ch-btn-group" key={source.work_item_id}>
-                  {mergeItemName(source.key)}
-                  <IdChip label="候选" value={source.candidate_id} />
-                  <IdChip label="原始提交" value={source.candidate_commit} />
-                </div>
-              ))}
-            </div>
-          )}
-
-          {error && <ErrorNotice code={error} prefix="加入合并队列失败" />}
-        </div>
-
-        <div className="ch-modal-foot">
-          <button type="button" className="ch-btn" onClick={close} disabled={submitting}>取消</button>
+    <ModalShell
+      size="md"
+      title="将候选版本加入合并队列"
+      asForm
+      onSubmit={handleSubmit}
+      busy={submitting}
+      dirty={dirty}
+      onClose={close}
+      footer={requestClose => (
+        <>
+          <button type="button" className="ch-btn" onClick={requestClose} disabled={submitting}>取消</button>
           <ActionButton
             type="submit"
             variant="primary"
@@ -198,8 +107,88 @@ export function MergeEnqueueModal({
           >
             {submitting ? "正在入队…" : "加入合并队列"}
           </ActionButton>
+        </>
+      )}
+    >
+      <p className="ch-field-hint" style={{ margin: 0 }}>项目按入队顺序集成。提交后可在队列中查看进度。</p>
+
+      <label className="ch-field">
+        <span className="ch-field-label">所属任务</span>
+        <select className="ch-select" value={taskId} disabled={!!initialCandidateId || submitting}
+          onChange={e => { setTaskId(e.target.value); setCandidateId(""); setError(""); }} required>
+          {tasks.length === 0 && <option value="">当前项目暂无任务</option>}
+          {tasks.map(t => (
+            <option key={t.task_id} value={t.task_id}>
+              {t.declaration.title} ({shortenId(t.task_id, 8, 4)} · {statusInfo(t.state).label})
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {selectedTask && (
+        <div className="ch-card-subtle" style={{ flexDirection: "row", gap: 14, flexWrap: "wrap", fontSize: 12 }}>
+          <span className="ch-tabular">业务版本：v{selectedTask.version}</span>
+          <span className="ch-tabular">控制修订：r{selectedTask.control_revision}</span>
+          <span className="ch-tabular">输入修订：r{selectedTask.input_validity_revision} ({statusInfo(selectedTask.input_status).label})</span>
         </div>
-      </form>
-    </div>
+      )}
+
+      {loadError && <ErrorNotice code={loadError} prefix="读取候选失败" />}
+      {unavailable && <Callout tone="info">{unavailable}</Callout>}
+      {!view && !loadError && !unavailable && <p className="ch-muted">正在核对当前任务和工作区的候选…</p>}
+      {view && !unavailable && (
+        <>
+          <label className="ch-field">
+            <span className="ch-field-label">{hasIntegration ? "本次组合候选" : "工作区保存的原始候选"}</span>
+            <select className="ch-select" value={candidate?.candidate_id ?? ""}
+              disabled={!!initialCandidateId || submitting} onChange={e => setCandidateId(e.target.value)} required>
+              <option value="" disabled>选择要集成的候选</option>
+              {available.map(item => (
+                <option key={item.candidate_id} value={item.candidate_id}>
+                  {item.candidate_commit.slice(0, 12)} · {shortenId(item.candidate_id, 16, 6)} · {selectedTask?.work_items.find(w => w.work_item_id === item.binding.work_item_id)?.goal}
+                </option>
+              ))}
+            </select>
+            {view.has_more_candidates && (
+              <span className="ch-field-hint">当前仅展示最近候选版本。</span>
+            )}
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">目标分支（选填）</span>
+            <input
+              className="ch-input ch-input-sm ch-input-mono"
+              value={targetBranch}
+              maxLength={200}
+              disabled={submitting}
+              placeholder="留空则合入源码默认分支"
+              onChange={e => setTargetBranch(e.target.value)}
+            />
+            <span className="ch-field-hint">不同目标分支各自独立排队与计算队首。</span>
+          </label>
+        </>
+      )}
+      {candidate && (
+        <KeyValueGrid items={[
+          { label: hasIntegration ? "组合候选" : "原始候选", value: <IdChip value={candidate.candidate_id} /> },
+          { label: "提交", value: <IdChip value={candidate.candidate_commit} /> },
+          { label: "工作项", value: <IdChip value={candidate.binding.work_item_id} /> },
+          { label: "工作区", value: <IdChip value={candidate.binding.workspace_id} /> },
+        ]} />
+      )}
+      {candidate && composition?.candidate_id === candidate.candidate_id && (
+        <div className="ch-card-subtle">
+          <strong>以下版本随组合候选一起入队</strong>
+          {composition.sources.map(source => (
+            <div className="ch-btn-group" key={source.work_item_id}>
+              {mergeItemName(source.key)}
+              <IdChip label="候选" value={source.candidate_id} />
+              <IdChip label="原始提交" value={source.candidate_commit} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {error && <ErrorNotice code={error} prefix="加入合并队列失败" />}
+    </ModalShell>
   );
 }

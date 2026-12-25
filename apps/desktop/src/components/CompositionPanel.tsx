@@ -13,30 +13,74 @@ type CompositionProps = {
   onInspect?: (workItemId: string) => void;
 };
 
+function buildDefaultSelection(choices: Choice[]): Record<string, string> {
+  const initial: Record<string, string> = {};
+  for (const { key, candidateId } of choices) {
+    if (candidateId) initial[key] = candidateId;
+  }
+  return initial;
+}
+
 function CandidateSelection({ choices, disabledReason, onSave }: Pick<CompositionProps, "disabledReason" | "onSave"> & {
   choices: Choice[];
 }) {
-  const [selected, setSelected] = useState<Record<string, string>>({});
+  // 每个工作项对应唯一有效候选时默认预选，换版后由父组件 key 重置
+  const [selected, setSelected] = useState<Record<string, string>>(() => buildDefaultSelection(choices));
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState(false);
   const [error, setError] = useState("");
+  const [dialogError, setDialogError] = useState("");
+
+  const readyChoices = choices.filter(choice => Boolean(choice.candidateId));
+  const selectedCount = choices.filter(({ key, candidateId }) => Boolean(candidateId && selected[key] === candidateId)).length;
+  const allReadySelected = readyChoices.length > 0 && selectedCount === readyChoices.length;
   const missing = choices.filter(choice => !choice.candidateId).map(choice => itemName(choice.key));
   const reason = disabledReason ?? (missing.length ? `请等${missing.join("、")}提交有效候选`
     : choices.some(({ key, candidateId }) => selected[key] !== candidateId) ? "请逐项勾选本次使用的候选版本" : undefined);
+
   if (queued) return <Callout>组合请求已排队，请刷新查看结果。</Callout>;
+
   return (
     <div className="ch-card">
+      <div className="ch-btn-group" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <span style={{ fontSize: 12, fontWeight: 600 }}>
+          联调候选版本（已选 {selectedCount} / {choices.length} 项）
+        </span>
+        <div className="ch-btn-group">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={!!disabledReason || readyChoices.length === 0 || allReadySelected}
+            onClick={() => setSelected(buildDefaultSelection(choices))}
+          >
+            全选
+          </button>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={!!disabledReason || selectedCount === 0}
+            onClick={() => setSelected({})}
+          >
+            清空
+          </button>
+        </div>
+      </div>
+
       {choices.map(({ key, item, candidateId }) => (
         <div className="ch-btn-group" key={key}>
           <label className="ch-check">
-            <input type="checkbox" checked={selected[key] === candidateId} disabled={!!disabledReason || !candidateId}
+            <input
+              type="checkbox"
+              checked={Boolean(candidateId && selected[key] === candidateId)}
+              disabled={!!disabledReason || !candidateId}
               onChange={event => {
                 const next = { ...selected };
                 if (event.target.checked && candidateId) next[key] = candidateId;
                 else delete next[key];
                 setSelected(next);
-              }} />
+              }}
+            />
             <strong>{itemName(key)}</strong>
             {candidateId ? <span className="ch-mono">{candidateId}</span>
               : <span>{item?.submitted_candidate_id
@@ -49,29 +93,60 @@ function CandidateSelection({ choices, disabledReason, onSave }: Pick<Compositio
           {!!item?.waiting_for.length && <span className="ch-muted">还在等{item.waiting_for.map(itemName).join("、")}</span>}
         </div>
       ))}
+
       <div className="ch-btn-group">
-        <ActionButton variant="primary" disabled={!!reason} disabledReason={reason}
-          onClick={() => { setError(""); setConfirming(true); }}>核对联调版本</ActionButton>
-        <span className="ch-muted">{reason ?? "组合后将在集成工作区保存一份新候选。"}</span>
+        <ActionButton
+          variant="primary"
+          disabled={!!reason}
+          disabledReason={reason}
+          onClick={() => { setError(""); setDialogError(""); setConfirming(true); }}
+        >
+          核对联调版本
+        </ActionButton>
+        <span className="ch-muted">{reason ?? "已默认预选各工作项最新有效候选，组合后将在集成工作区保存新候选。"}</span>
       </div>
       {error && <ErrorNotice code={error} prefix="组合候选" />}
-      <ConfirmDialog open={confirming} title="确认用这些版本联调？" confirmLabel="确认组合" danger={false} busy={busy}
+
+      <ConfirmDialog
+        open={confirming}
+        title="确认用这些版本联调？"
+        confirmLabel="确认组合"
+        danger={false}
+        busy={busy}
+        confirmDisabled={!busy && Boolean(reason)}
+        confirmDisabledReason={reason}
         description={(
           <div className="ch-form-stack" style={{ overflowWrap: "anywhere" }}>
             {choices.map(({ key }) => <div key={key}><strong>{itemName(key)}</strong>　<code>{selected[key]}</code></div>)}
+            {dialogError && <ErrorNotice code={dialogError} prefix="组合候选失败" />}
           </div>
         )}
-        onCancel={() => setConfirming(false)}
-        onConfirm={async () => {
-          if (reason) return setConfirming(false);
+        onCancel={() => {
+          if (!busy) {
+            setDialogError("");
+            setConfirming(false);
+          }
+        }}
+        onConfirm={() => {
+          if (busy || reason) return;
+          setDialogError("");
+          setError("");
           setBusy(true);
-          const result = await onSave(selected);
-          setBusy(false);
-          setConfirming(false);
-          setSelected({});
-          if (result.ok) setQueued(result.receipt?.status === 202);
-          else if (result.error) setError(result.error);
-        }} />
+          void onSave(selected).then(result => {
+            if (result.ok) {
+              setConfirming(false);
+              setSelected({});
+              setQueued(result.receipt?.status === 202);
+            } else {
+              const msg = result.error || "组合候选提交失败，请重试";
+              setDialogError(msg);
+              setError(msg);
+            }
+          }).finally(() => {
+            setBusy(false);
+          });
+        }}
+      />
     </div>
   );
 }
@@ -146,7 +221,7 @@ export function CompositionPanel({ task, disabledReason, onSave, onRefresh, onIn
   const reason = disabledReason ?? (task.state !== "active" || task.cancellation || task.ordinary_progress_closed
     ? "只能在任务进行中发起组合" : task.input_status !== "valid" ? "请先确认任务输入有效"
       : integration.state === "accepted" ? "集成工作项已接收" : undefined);
-  // 任何一项换版后都清空整组勾选和确认框，避免沿用上一次选择。
+  // 任何一项换版后都清空并按新候选重新预选，避免沿用上一次选择。
   const selectionKey = JSON.stringify([task.input_validity_revision, task.control_revision, plan.plan_revision, latest?.operation_id,
     choices.map(({ key, item, candidateId }) => [key, item?.work_item_id, item?.assignment?.plan_revision, candidateId])]);
   return (

@@ -5,6 +5,7 @@ import { buildOperationJump } from "../lib/navigation";
 import type {
   ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView, Json,
 } from "../types";
+import { IconChevronDown } from "./Icons";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavigation }) {
@@ -140,32 +141,36 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
           <h3 className="ch-section-title">内联配置 ({configs.length})</h3>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {configs.map(([name, item]) => (
-              <details
-                key={name}
-                style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)" }}
-              >
-                <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span className="ch-mono" style={{ fontWeight: 600 }}>{name}</span>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{formatBytes(item.size_bytes)}</span>
-                  <IdChip value={item.content_digest} />
+              <details key={name} className="ch-disclosure">
+                <summary>
+                  <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+                    <span className="ch-mono" style={{ fontWeight: 600, color: "var(--text-primary)" }}>{name}</span>
+                    <span className="ch-muted" style={{ fontSize: 12 }}>{formatBytes(item.size_bytes)}</span>
+                    <IdChip value={item.content_digest} />
+                  </span>
+                  <IconChevronDown size={14} style={{ flexShrink: 0 }} />
                 </summary>
-                {item.content_utf8 != null && (
-                  <pre
-                    className="ch-mono"
-                    style={{
-                      margin: "8px 0 0",
-                      padding: 8,
-                      borderRadius: 6,
-                      background: "var(--surface-0)",
-                      fontSize: 11,
-                      maxHeight: 200,
-                      overflow: "auto",
-                      whiteSpace: "pre-wrap",
-                    }}
-                  >
-                    {item.content_utf8}
-                  </pre>
-                )}
+                <div className="ch-disclosure-body">
+                  {item.content_utf8 != null ? (
+                    <pre
+                      className="ch-mono"
+                      style={{
+                        margin: 0,
+                        padding: 8,
+                        borderRadius: 6,
+                        background: "var(--bg-subtle)",
+                        fontSize: 12,
+                        maxHeight: 200,
+                        overflow: "auto",
+                        whiteSpace: "pre-wrap",
+                      }}
+                    >
+                      {item.content_utf8}
+                    </pre>
+                  ) : (
+                    <span className="ch-muted">无内联文本内容</span>
+                  )}
+                </div>
               </details>
             ))}
           </div>

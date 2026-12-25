@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ROLE_LABELS } from "../lib/status";
-import { IconClose, IconPlay } from "./Icons";
+import { IconPlay } from "./Icons";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, IdChip } from "./Primitives";
+
+const MAX_REPLY_LENGTH = 4096;
 
 export interface AgentReplyTarget {
   sessionId: string;
@@ -15,12 +18,14 @@ export function AgentReplyModal({
   target,
   busy,
   disabled,
+  disabledReason,
   onClose,
   onSubmit,
 }: {
   target: AgentReplyTarget | null;
   busy: boolean;
   disabled: boolean;
+  disabledReason?: string;
   onClose: () => void;
   onSubmit: (message: string) => Promise<boolean>;
 }) {
@@ -30,21 +35,23 @@ export function AgentReplyModal({
     setMessage("");
   }, [target?.sessionId]);
 
-  useEffect(() => {
-    if (!target) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [target, busy, onClose]);
-
   if (!target) return null;
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = message.trim();
-    if (!trimmed || busy || disabled) return;
+  const trimmed = message.trim();
+  const isTooLong = message.length > MAX_REPLY_LENGTH;
+  const submitDisabledReason = busy
+    ? "正在提交，请稍候"
+    : disabled
+      ? (disabledReason ?? "当前状态不可推进，暂时无法发送")
+      : !trimmed
+        ? "请输入补充意见"
+        : isTooLong
+          ? `内容已超出 ${MAX_REPLY_LENGTH} 字上限，请精简后再发送`
+          : undefined;
+  const canSubmit = !submitDisabledReason;
+
+  const triggerSubmit = async () => {
+    if (!canSubmit) return;
     const ok = await onSubmit(trimmed);
     if (ok) {
       setMessage("");
@@ -52,58 +59,68 @@ export function AgentReplyModal({
     }
   };
 
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void triggerSubmit();
+  };
+
   return (
-    <div
-      className="ch-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="补充意见并继续"
-      onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}
-    >
-      <form className="ch-modal ch-modal-sm" onSubmit={e => void submit(e)}>
-        <div className="ch-modal-head">
-          <h2 className="ch-modal-title">补充意见并继续</h2>
-          <button
-            type="button"
-            className="ch-btn ch-btn-ghost ch-btn-icon"
-            aria-label="关闭"
-            disabled={busy}
-            onClick={onClose}
+    <ModalShell
+      title="补充意见并继续"
+      size="md"
+      asForm
+      onSubmit={handleSubmit}
+      dirty={trimmed.length > 0}
+      busy={busy}
+      onClose={onClose}
+      footer={requestClose => (
+        <>
+          <button type="button" className="ch-btn" disabled={busy} onClick={requestClose}>取消</button>
+          <ActionButton
+            type="submit"
+            variant="primary"
+            disabled={!canSubmit}
+            disabledReason={submitDisabledReason}
           >
-            <IconClose size={15} />
-          </button>
-        </div>
-
-        <div className="ch-modal-body">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <IdChip value={target.sessionId} label="会话" />
-            {target.role && <span className="ch-code-tag">{ROLE_LABELS[target.role] ?? target.role}</span>}
-            {target.modelName && <span className="ch-code-inline">{target.modelName}</span>}
-          </div>
-
-          <label className="ch-field">
-            <span className="ch-field-label">补充说明（最多 4096 字）</span>
-            <textarea
-              className="ch-textarea"
-              rows={4}
-              maxLength={4096}
-              autoFocus
-              required
-              placeholder="输入修改要求、边界说明或下一步指示…"
-              value={message}
-              onChange={e => setMessage(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <div className="ch-modal-foot">
-          <button type="button" className="ch-btn" disabled={busy} onClick={onClose}>取消</button>
-          <ActionButton type="submit" variant="primary" disabled={disabled || busy || !message.trim()}>
             <IconPlay size={12} />
             <span>{busy ? "提交中…" : "发送并继续"}</span>
           </ActionButton>
+        </>
+      )}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <IdChip value={target.sessionId} label="会话" />
+        {target.role && <span className="ch-code-tag">{ROLE_LABELS[target.role] ?? target.role}</span>}
+        {target.modelName && <span className="ch-code-inline">{target.modelName}</span>}
+      </div>
+
+      <label className="ch-field">
+        <span className="ch-field-label">补充说明</span>
+        <textarea
+          className="ch-textarea"
+          rows={7}
+          autoFocus
+          required
+          placeholder="输入修改要求、边界说明或下一步指示…"
+          value={message}
+          onChange={e => setMessage(e.target.value)}
+          onKeyDown={e => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void triggerSubmit();
+            }
+          }}
+        />
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span className="ch-field-hint">按 Ctrl+Enter 或 Cmd+Enter 快捷发送</span>
+          <span
+            className="ch-field-hint ch-mono"
+            style={isTooLong ? { color: "var(--danger-fg)", fontWeight: 600 } : undefined}
+          >
+            {message.length} / {MAX_REPLY_LENGTH}
+          </span>
         </div>
-      </form>
-    </div>
+      </label>
+    </ModalShell>
   );
 }

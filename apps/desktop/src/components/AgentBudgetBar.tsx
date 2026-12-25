@@ -9,6 +9,7 @@ export function AgentBudgetBar({
   task,
   agent,
   resumable,
+  resumableLabel,
   canAdvance,
   advanceDisabledReason,
   canLaunch,
@@ -24,6 +25,7 @@ export function AgentBudgetBar({
   task: Task;
   agent: AgentSummary | undefined;
   resumable: boolean;
+  resumableLabel?: string;
   canAdvance: boolean;
   advanceDisabledReason?: string;
   canLaunch: boolean;
@@ -68,6 +70,7 @@ export function AgentBudgetBar({
   const usedLabel = !agent
     ? `上限 ${task.declaration.budget.amount} ${currency}`
     : `${agent.budget.known_calculated_cost ?? "0"} / ${task.declaration.budget.amount} ${currency}`;
+  const continueText = resumableLabel ? `继续推进 · ${resumableLabel}` : "继续推进";
 
   return (
     <div className="ch-budget-strip" ref={stripRef}>
@@ -76,7 +79,7 @@ export function AgentBudgetBar({
         className="ch-budget-summary-btn"
         aria-expanded={popoverOpen}
         onClick={() => setPopoverOpen(v => !v)}
-        title="点击查看费用明细"
+        title="点击查看费用与预算图例"
       >
         <div className="ch-budget-mini-bar" aria-hidden="true">
           <div className="ch-budget-seg-known" style={{ width: `${knownPct}%` }} />
@@ -98,10 +101,11 @@ export function AgentBudgetBar({
             variant="primary"
             disabled={!canAdvance}
             disabledReason={advanceDisabledReason}
+            title={resumableLabel ? `继续推进工作项「${resumableLabel}」` : "继续推进当前会话"}
             onClick={onContinue}
           >
             <IconPlay size={12} />
-            <span>继续推进</span>
+            <span>{continueText}</span>
           </ActionButton>
         )}
         <ActionButton
@@ -144,9 +148,23 @@ export function AgentBudgetBar({
               上限 {task.declaration.budget.amount} {currency}
             </span>
           </div>
-          <div className="ch-budget-bar">
+          <div className="ch-budget-bar" aria-label="预算占用比例">
             <div className="ch-budget-seg-known" style={{ width: `${knownPct}%` }} />
             <div className="ch-budget-seg-unknown" style={{ width: `${unknownPct}%` }} />
+          </div>
+          <div className="ch-budget-legend">
+            <span>
+              <span className="ch-legend-dot" style={{ background: "var(--accent)" }} />
+              蓝色：已确认计算费用
+            </span>
+            <span>
+              <span className="ch-legend-dot" style={{ background: "var(--warn-dot)" }} />
+              黄色：待核对预留额度
+            </span>
+            <span>
+              <span className="ch-legend-dot" style={{ background: "var(--border-strong)" }} />
+              灰色：剩余可用预算
+            </span>
           </div>
           <KeyValueGrid
             items={[
@@ -179,7 +197,7 @@ export function AgentBudgetBar({
             ]}
           />
           {agent?.truncated && (
-            <span className="ch-muted" style={{ fontSize: 11 }}>
+            <span className="ch-muted" style={{ fontSize: 12 }}>
               会话列表有截断，以上费用仍按整个任务统计。
             </span>
           )}

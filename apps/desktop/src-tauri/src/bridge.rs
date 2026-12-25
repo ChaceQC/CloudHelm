@@ -20,8 +20,8 @@ pub struct SessionState { pub generation: u64, pub current: Option<Session> }
 pub struct HubState {
     pub session: Mutex<SessionState>,
     pub stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    pub agent_stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    pub service_logs_stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    pub agent_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
+    pub service_logs_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -83,41 +83,131 @@ pub fn replace_stream(state: &HubState, generation: &str,
     Ok(())
 }
 
-pub fn replace_agent_stream(state: &HubState, generation: &str,
-                            handle: tauri::async_runtime::JoinHandle<()>) -> Result<(), String> {
+fn clear_named_stream(
+    slot: &Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
+    subscription_id: Option<&str>,
+) -> Result<(), String> {
+    let mut stream = slot.lock().map_err(|_| "session_unavailable")?;
+    let should_clear = match (subscription_id, stream.as_ref()) {
+        (None, Some(_)) => true,
+        (Some(target), Some((current_id, _))) => current_id == target,
+        _ => false,
+    };
+    if should_clear {
+        if let Some((_, previous)) = stream.take() {
+            previous.abort();
+        }
+    }
+    Ok(())
+}
+
+pub fn replace_agent_stream(
+    state: &HubState,
+    generation: &str,
+    subscription_id: String,
+    handle: tauri::async_runtime::JoinHandle<()>,
+) -> Result<(), String> {
     let guard = state.session.lock().map_err(|_| "session_unavailable")?;
     if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
         handle.abort();
         return Err("session_changed".into());
     }
     let mut stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(previous) = stream.replace(handle) { previous.abort(); }
+    if let Some((_, previous)) = stream.replace((subscription_id, handle)) { previous.abort(); }
     Ok(())
 }
 
-pub fn clear_agent_stream(state: &HubState) -> Result<(), String> {
+pub fn clear_agent_stream(state: &HubState, subscription_id: Option<&str>) -> Result<(), String> {
     let _guard = state.session.lock().map_err(|_| "session_unavailable")?;
-    let mut stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(previous) = stream.take() { previous.abort(); }
-    Ok(())
+    clear_named_stream(&state.agent_stream, subscription_id)
 }
 
-pub fn replace_service_logs_stream(state: &HubState, generation: &str,
-                                   handle: tauri::async_runtime::JoinHandle<()>) -> Result<(), String> {
+pub fn replace_service_logs_stream(
+    state: &HubState,
+    generation: &str,
+    subscription_id: String,
+    handle: tauri::async_runtime::JoinHandle<()>,
+) -> Result<(), String> {
     let guard = state.session.lock().map_err(|_| "session_unavailable")?;
     if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
         handle.abort();
         return Err("session_changed".into());
     }
     let mut stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(previous) = stream.replace(handle) { previous.abort(); }
+    if let Some((_, previous)) = stream.replace((subscription_id, handle)) { previous.abort(); }
     Ok(())
 }
 
-pub fn clear_service_logs_stream(state: &HubState) -> Result<(), String> {
+pub fn clear_service_logs_stream(state: &HubState, subscription_id: Option<&str>) -> Result<(), String> {
     let _guard = state.session.lock().map_err(|_| "session_unavailable")?;
-    let mut stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(previous) = stream.take() { previous.abort(); }
+    clear_named_stream(&state.service_logs_stream, subscription_id)
+}
+
+fn validate_external_url(url: &str) -> Result<reqwest::Url, String> {
+    if url.is_empty()
+        || url.len() > 4096
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("external_url_invalid".into());
+    }
+    let Some((scheme_raw, after_scheme)) = url.split_once("://") else {
+        return Err("external_url_scheme_not_allowed".into());
+    };
+    if !scheme_raw.eq_ignore_ascii_case("http") && !scheme_raw.eq_ignore_ascii_case("https") {
+        return Err("external_url_scheme_not_allowed".into());
+    }
+    if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\', '?', '#']) {
+        return Err("external_url_invalid".into());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| "external_url_invalid")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("external_url_scheme_not_allowed".into());
+    }
+    match parsed.host_str() {
+        Some(host) if !host.is_empty() => Ok(parsed),
+        _ => Err("external_url_invalid".into()),
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(window: WebviewWindow, url: String) -> Result<(), String> {
+    security::trusted(&window)?;
+    let parsed = validate_external_url(&url)?;
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", parsed.as_str()]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(parsed.as_str());
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(parsed.as_str());
+        c
+    };
+    cmd.spawn().map_err(|_| "external_url_open_failed".to_owned())?;
+    Ok(())
+}
+
+fn parse_window_theme(theme: &str) -> Result<tauri::Theme, String> {
+    match theme {
+        "dark" => Ok(tauri::Theme::Dark),
+        "light" => Ok(tauri::Theme::Light),
+        _ => Err("invalid_theme".into()),
+    }
+}
+
+#[tauri::command]
+pub fn set_window_theme(window: WebviewWindow, theme: String) -> Result<(), String> {
+    security::trusted(&window)?;
+    let parsed = parse_window_theme(&theme)?;
+    window.set_theme(Some(parsed)).map_err(|_| "window_theme_update_failed".to_owned())?;
     Ok(())
 }
 
@@ -164,9 +254,9 @@ pub fn hub_transition(window: WebviewWindow, state: State<'_, HubState>, forget:
     let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
     if let Some(handle) = stream.take() { handle.abort(); }
     let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(handle) = agent_stream.take() { handle.abort(); }
+    if let Some((_, handle)) = agent_stream.take() { handle.abort(); }
     let mut service_logs_stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(handle) = service_logs_stream.take() { handle.abort(); }
+    if let Some((_, handle)) = service_logs_stream.take() { handle.abort(); }
     if forget {
         if let Some(current) = current {
             security::entry(&current.base)?.delete_credential().map_err(|_| "credential_delete_failed")?;
@@ -565,8 +655,18 @@ pub fn hub_ack(window: WebviewWindow, app: AppHandle, state: State<'_, HubState>
 
 #[cfg(test)]
 mod tests {
-    use super::{confirmed_rejection_code, registered_command_id, validate, HubRequest, Reply, ValidatedPost};
+    use super::{
+        clear_agent_stream, clear_service_logs_stream, confirmed_rejection_code,
+        parse_window_theme, registered_command_id, replace_agent_stream,
+        replace_service_logs_stream, validate, validate_external_url, HubRequest, HubState, Reply,
+        Session, ValidatedPost,
+    };
     use serde_json::json;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::Duration;
 
     #[test]
     fn github_actions_journals_every_command_and_refresh_keeps_its_own_id() {
@@ -780,5 +880,153 @@ mod tests {
             }),
             Some("api-health")
         );
+    }
+
+    struct AbortTracker {
+        dropped: Arc<AtomicBool>,
+        notify: mpsc::Sender<()>,
+    }
+
+    impl Drop for AbortTracker {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+            let _ = self.notify.send(());
+        }
+    }
+
+    fn state_with_generation(generation: &str) -> HubState {
+        let state = HubState::default();
+        let mut guard = state.session.lock().unwrap();
+        guard.generation = 1;
+        guard.current = Some(Session {
+            base: "https://hub.example.test".into(),
+            client: reqwest::Client::new(),
+            generation: generation.into(),
+            account: "https://hub.example.test|u1".into(),
+            token: "test-token".into(),
+        });
+        drop(guard);
+        state
+    }
+
+    fn spawn_tracked_task() -> (tauri::async_runtime::JoinHandle<()>, Arc<AtomicBool>, mpsc::Receiver<()>) {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let tracker = AbortTracker { dropped: Arc::clone(&dropped), notify: tx };
+        let handle = tauri::async_runtime::spawn(async move {
+            let _tracker = tracker;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        (handle, dropped, rx)
+    }
+
+    #[test]
+    fn clear_agent_stream_respects_subscription_id() {
+        let state = state_with_generation("1");
+
+        let (h1, _d1, rx1) = spawn_tracked_task();
+        replace_agent_stream(&state, "1", "sub-1".into(), h1).unwrap();
+
+        // 替换为新订阅时，旧流会被取消。
+        let (h2, d2, rx2) = spawn_tracked_task();
+        replace_agent_stream(&state, "1", "sub-2".into(), h2).unwrap();
+        rx1.recv_timeout(Duration::from_secs(2)).expect("旧流应被取消");
+
+        // 用旧 ID 退订不能影响已建立的新流。
+        clear_agent_stream(&state, Some("sub-1")).unwrap();
+        assert_eq!(
+            state.agent_stream.lock().unwrap().as_ref().map(|(id, _)| id.as_str()),
+            Some("sub-2")
+        );
+        assert!(!d2.load(Ordering::SeqCst));
+
+        // 匹配当前 ID 退订会清空并取消该流。
+        clear_agent_stream(&state, Some("sub-2")).unwrap();
+        assert!(state.agent_stream.lock().unwrap().is_none());
+        rx2.recv_timeout(Duration::from_secs(2)).expect("匹配 ID 退订后应取消当前流");
+
+        // 传入 None 无条件取消当前流。
+        let (h3, _d3, rx3) = spawn_tracked_task();
+        replace_agent_stream(&state, "1", "sub-3".into(), h3).unwrap();
+        clear_agent_stream(&state, None).unwrap();
+        assert!(state.agent_stream.lock().unwrap().is_none());
+        rx3.recv_timeout(Duration::from_secs(2)).expect("传 None 退订后应无条件取消当前流");
+    }
+
+    #[test]
+    fn clear_service_logs_stream_respects_subscription_id() {
+        let state = state_with_generation("1");
+
+        let (h1, _d1, rx1) = spawn_tracked_task();
+        replace_service_logs_stream(&state, "1", "log-1".into(), h1).unwrap();
+
+        let (h2, d2, rx2) = spawn_tracked_task();
+        replace_service_logs_stream(&state, "1", "log-2".into(), h2).unwrap();
+        rx1.recv_timeout(Duration::from_secs(2)).expect("旧日志流应被取消");
+
+        clear_service_logs_stream(&state, Some("log-1")).unwrap();
+        assert_eq!(
+            state.service_logs_stream.lock().unwrap().as_ref().map(|(id, _)| id.as_str()),
+            Some("log-2")
+        );
+        assert!(!d2.load(Ordering::SeqCst));
+
+        clear_service_logs_stream(&state, Some("log-2")).unwrap();
+        assert!(state.service_logs_stream.lock().unwrap().is_none());
+        rx2.recv_timeout(Duration::from_secs(2)).expect("匹配 ID 退订后应取消日志流");
+
+        let (h3, _d3, rx3) = spawn_tracked_task();
+        replace_service_logs_stream(&state, "1", "log-3".into(), h3).unwrap();
+        clear_service_logs_stream(&state, None).unwrap();
+        assert!(state.service_logs_stream.lock().unwrap().is_none());
+        rx3.recv_timeout(Duration::from_secs(2)).expect("传 None 退订后应无条件取消日志流");
+    }
+
+    #[test]
+    fn validate_external_url_allows_only_safe_http_and_https() {
+        for valid in [
+            "https://example.com",
+            "https://docs.example.com/guide?tab=1#top",
+            "http://127.0.0.1:8080/health",
+        ] {
+            let parsed = validate_external_url(valid).expect("应放行合法 http/https 链接");
+            assert!(matches!(parsed.scheme(), "http" | "https"));
+        }
+
+        for invalid in [
+            "",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "file:///C:/Windows/System32/calc.exe",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "mailto:user@example.com",
+            "ftp://example.com/file",
+            "https://example.com/a b",
+            "https://example.com/\nfoo",
+            "https://example.com/\tbar",
+            " https://example.com",
+            "https:///no-host",
+            "http://",
+        ] {
+            assert!(
+                validate_external_url(invalid).is_err(),
+                "应拒绝不安全或格式错误的链接: {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_window_theme_accepts_only_light_and_dark() {
+        assert_eq!(parse_window_theme("dark"), Ok(tauri::Theme::Dark));
+        assert_eq!(parse_window_theme("light"), Ok(tauri::Theme::Light));
+        for invalid in ["", "DARK", "Light", "system", "auto", " dark "] {
+            assert_eq!(
+                parse_window_theme(invalid),
+                Err("invalid_theme".into()),
+                "应拒绝非法主题值: {invalid:?}"
+            );
+        }
     }
 }

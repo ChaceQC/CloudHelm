@@ -19038,7 +19038,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeliveryObjectListView"
+                  "$ref": "#/components/schemas/ReleaseListView"
                 }
               }
             }
@@ -19346,7 +19346,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeliveryObject"
+                  "$ref": "#/components/schemas/ReleaseView"
                 }
               }
             }
@@ -24745,6 +24745,335 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IncidentActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/operations": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Operations.Project.List",
+        "operationId": "operations_project_list_api_projects__project_id__operations_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "build",
+                    "workspace",
+                    "development",
+                    "source",
+                    "deployment",
+                    "source_push",
+                    "github_actions",
+                    "restart",
+                    "backup",
+                    "restore"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectOperationListView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/operations/{operation_id}": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Operations.Project.Query",
+        "operationId": "operations_project_query_api_projects__project_id__operations__operation_id__get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectOperationDetailView"
                 }
               }
             }
@@ -38509,6 +38838,29 @@
         ],
         "title": "AttachDevelopmentPreviewRequest"
       },
+      "AvailableTester": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "User Id"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Display Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "display_name"
+        ],
+        "title": "AvailableTester"
+      },
       "BackupArtifactEntry": {
         "properties": {
           "kind": {
@@ -43336,22 +43688,6 @@
         ],
         "title": "DeliveryObject"
       },
-      "DeliveryObjectListView": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/DeliveryObject"
-            },
-            "type": "array",
-            "maxItems": 128,
-            "title": "Items",
-            "default": []
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "DeliveryObjectListView"
-      },
       "DependencyImpactRequest": {
         "properties": {
           "producer_ref": {
@@ -43596,6 +43932,101 @@
           "operation_id"
         ],
         "title": "DeploymentApproval"
+      },
+      "DeploymentApprovalView": {
+        "properties": {
+          "approval_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Approval Id"
+          },
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Plan Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "config_revision_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Config Revision Id"
+          },
+          "approver_user_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Approver User Id"
+          },
+          "authorization_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Authorization Revision"
+          },
+          "policy_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Policy Revision"
+          },
+          "approved_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Approved At"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "approver_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver Display Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "approval_id",
+          "plan_id",
+          "plan_digest",
+          "binding_id",
+          "config_revision_id",
+          "approver_user_id",
+          "authorization_revision",
+          "policy_revision",
+          "approved_at",
+          "expires_at",
+          "operation_id"
+        ],
+        "title": "DeploymentApprovalView"
       },
       "DeploymentCancellation": {
         "properties": {
@@ -44715,7 +45146,7 @@
           "approval": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/DeploymentApproval"
+                "$ref": "#/components/schemas/DeploymentApprovalView"
               },
               {
                 "type": "null"
@@ -48191,6 +48622,15 @@
             ],
             "title": "Tester Id"
           },
+          "available_testers": {
+            "items": {
+              "$ref": "#/components/schemas/AvailableTester"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Available Testers",
+            "default": []
+          },
           "unavailable_reason": {
             "anyOf": [
               {
@@ -48392,6 +48832,18 @@
           "tester": {
             "$ref": "#/components/schemas/Principal"
           },
+          "tester_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tester Display Name"
+          },
           "environment_id": {
             "anyOf": [
               {
@@ -48568,6 +49020,18 @@
                 "type": "null"
               }
             ]
+          },
+          "concluded_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concluded By Display Name"
           },
           "conclusion_ref": {
             "anyOf": [
@@ -49543,6 +50007,18 @@
               }
             ],
             "title": "Owner Id"
+          },
+          "owner_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Display Name"
           },
           "previous_id": {
             "anyOf": [
@@ -52634,6 +53110,18 @@
             "minLength": 1,
             "title": "Recipient Id"
           },
+          "recipient_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient Display Name"
+          },
           "change": {
             "type": "string",
             "enum": [
@@ -52696,6 +53184,18 @@
               }
             ],
             "title": "Acknowledged By"
+          },
+          "acknowledged_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged By Display Name"
           },
           "attempts": {
             "type": "integer",
@@ -55194,6 +55694,20 @@
             "maxItems": 32,
             "title": "Web Allowed Domains",
             "default": []
+          },
+          "default_human_test": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "required"
+            ],
+            "title": "Default Human Test",
+            "default": "disabled"
+          },
+          "default_human_test_skip_allowed": {
+            "type": "boolean",
+            "title": "Default Human Test Skip Allowed",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -55721,6 +56235,204 @@
           "command"
         ],
         "title": "ProjectMigrationConfig"
+      },
+      "ProjectOperationDetailView": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/ProjectOperationSummary"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "detail"
+        ],
+        "title": "ProjectOperationDetailView"
+      },
+      "ProjectOperationListView": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectOperationSummary"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Items",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectOperationListView"
+      },
+      "ProjectOperationSummary": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "build",
+              "workspace",
+              "development",
+              "source",
+              "deployment",
+              "source_push",
+              "github_actions",
+              "restart",
+              "backup",
+              "restore"
+            ],
+            "title": "Kind"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "workspace",
+              "development_environment",
+              "environment",
+              "incident",
+              "project"
+            ],
+            "title": "Owner Kind"
+          },
+          "owner_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Owner Id"
+          },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
+          "object_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
+          "object_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Name"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "State"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "kind",
+          "owner_kind",
+          "owner_id",
+          "state",
+          "created_at"
+        ],
+        "title": "ProjectOperationSummary"
       },
       "ProjectPage": {
         "properties": {
@@ -56983,6 +57695,22 @@
         ],
         "title": "ReleaseCheckRequest"
       },
+      "ReleaseListView": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseView"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Items",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReleaseListView"
+      },
       "ReleaseManifest": {
         "properties": {
           "schema_revision": {
@@ -57119,6 +57847,68 @@
           "verification_configuration"
         ],
         "title": "ReleaseManifest"
+      },
+      "ReleaseView": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Object Id"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ReleaseManifest"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "sequence_number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Sequence Number"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "change_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "object_id",
+          "digest",
+          "value",
+          "created_at",
+          "sequence_number"
+        ],
+        "title": "ReleaseView"
       },
       "RemoteBootstrapRequest": {
         "properties": {
@@ -59958,6 +60748,18 @@
             "minLength": 1,
             "title": "User Id"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "role": {
             "type": "string",
             "enum": [
@@ -60266,6 +61068,33 @@
         ],
         "title": "SetWorkPlanRequest"
       },
+      "SourceCommitSummary": {
+        "properties": {
+          "sha": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+            "title": "Sha"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Subject"
+          },
+          "authored_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Authored At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sha",
+          "subject",
+          "authored_at"
+        ],
+        "title": "SourceCommitSummary"
+      },
       "SourceImportCommandResult": {
         "properties": {
           "command_id": {
@@ -60505,6 +61334,25 @@
                 "type": "null"
               }
             ]
+          },
+          "latest_commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceCommitSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "registered_source_refs": {
+            "items": {
+              "$ref": "#/components/schemas/EngineeringRef"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Registered Source Refs",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -62212,6 +63060,43 @@
               }
             ],
             "title": "Status"
+          },
+          "environment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Id"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
           }
         },
         "additionalProperties": false,
@@ -62379,6 +63264,51 @@
           },
           "capacity": {
             "$ref": "#/components/schemas/ResourceVector"
+          },
+          "allocated_capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available_capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display_host": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Host"
+          },
+          "ssh_port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ssh Port"
           },
           "binding_count": {
             "type": "integer",
@@ -63288,6 +64218,81 @@
               }
             ],
             "title": "Reconciliation Evidence Ref"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
           }
         },
         "additionalProperties": false,
@@ -63933,6 +64938,54 @@
             ],
             "title": "Summary",
             "description": "Redacted display text, without tool arguments or raw tool results."
+          },
+          "arguments_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arguments Summary"
+          },
+          "output_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Summary"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok"
           }
         },
         "additionalProperties": false,
@@ -64987,6 +66040,33 @@
               }
             ],
             "title": "Api Key"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Id"
+          },
+          "secret_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Version Id"
           },
           "model_name": {
             "anyOf": [

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { codeOf, sessionChanged, taskPath } from "../api";
+import { useState } from "react";
+import { taskPath } from "../api";
 import { formatBytes, formatCpu } from "../lib/format";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import type { ResourceVector } from "../types";
 import type { Hub } from "../useHub";
 import { IconChevronDown, IconRefresh } from "./Icons";
@@ -80,20 +81,14 @@ function ReservationCard({ row }: { row: Reservation }) {
 
 export function TaskResources({ hub, taskId }: { hub: Hub; taskId: string }) {
   const [open, setOpen] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const [rows, setRows] = useState<Reservation[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    setRows(null);
-    setError("");
-    void hub.query<Reservation[]>(`${taskPath(taskId)}/resource-reservations`, () => current)
-      .then(setRows)
-      .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
-    return () => { current = false; };
-  }, [taskId, open, refresh, hub.snapshot?.captured_at]);
-  const loading = !rows && !error;
+  const { data: rows, loading, refreshing, error, refreshError, reload } = useScopedQuery<Reservation[]>({
+    hub,
+    route: `${taskPath(taskId)}/resource-reservations`,
+    enabled: open,
+    resetKey: `${hub.generation ?? ""}\0${taskId}`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const busy = loading || refreshing;
   const held = rows?.filter(row => row.allocation.state !== "released") ?? [];
   const released = rows?.filter(row => row.allocation.state === "released") ?? [];
 
@@ -103,11 +98,12 @@ export function TaskResources({ hub, taskId }: { hub: Hub; taskId: string }) {
       {open && <div className="ch-disclosure-body ch-form-stack">
         <div className="ch-section-head">
           <span className="ch-muted">资源预留记录</span>
-          <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => setRefresh(n => n + 1)}>
-            <IconRefresh size={12} />{loading ? "读取中…" : "刷新占用"}
+          <button type="button" className="ch-btn ch-btn-sm" disabled={busy} onClick={reload}>
+            <IconRefresh size={12} />{busy ? "读取中…" : "刷新占用"}
           </button>
         </div>
         {error && <ErrorNotice code={error} prefix="读取资源占用失败" />}
+        {!error && refreshError && <ErrorNotice code={refreshError} prefix="后台刷新资源占用失败（仍显示上次结果）" tone="warn" />}
         {rows?.length === 128 && <span className="ch-muted">最多显示 128 条，优先列出尚未释放的预留。</span>}
         {rows && !held.length && <span>当前任务没有尚未释放的资源预留。</span>}
         {held.map(row => <ReservationCard key={row.allocation.identity.reservation_id} row={row} />)}

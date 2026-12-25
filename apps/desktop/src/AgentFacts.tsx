@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
+import { formatDurationMs } from "./components/AgentRunLiveStream";
 import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
+import { MarkdownView } from "./components/MarkdownView";
 import { MergeEnqueueModal } from "./components/MergeEnqueueModal";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import { parseNumberSafe } from "./lib/format";
@@ -16,6 +18,11 @@ const formatRef = (ref: AgentRunDetail["input_set_ref"]) => `${ref.kind} · ${re
 const gateLabels = { none: "无门槛", start: "启动要求", completion: "完成条件" };
 const toolLabels = { call: "调用", return: "返回", retry: "重试" };
 const unknownAmount = "金额待核对";
+
+function formatTokenCount(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  return n.toLocaleString("zh-CN");
+}
 
 export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][number] }) {
   const { capabilities } = item;
@@ -221,15 +228,21 @@ export function AgentRunDetailView({
   run,
   currency,
   nav,
+  embeddedInFeed = false,
+  fallbackModelName,
+  workItem,
 }: {
   hub: Hub;
   task: Task;
   run: AgentRunDetail;
   currency: string;
   nav: AppNavigation;
+  embeddedInFeed?: boolean;
+  fallbackModelName?: string | null;
+  workItem?: AgentSummary["work_items"][number] | null;
 }) {
   const [enqueue, setEnqueue] = useState(false);
-  const candidateOp = run.handoff?.candidate_operation_id;
+  const candidateOp = !embeddedInFeed ? run.handoff?.candidate_operation_id : undefined;
   const { view, error } = useTaskMergeQueue(hub, candidateOp ? task : undefined);
   const candidate = view?.candidates.find(item => item.freeze_operation_id === candidateOp
     && item.binding.work_item_id === run.work_item_id);
@@ -238,8 +251,9 @@ export function AgentRunDetailView({
   const workspaceId = candidate?.binding.workspace_id ?? entry?.candidate.binding.workspace_id ?? run.workspace_id ?? undefined;
   const jumpToOperation = (id: string) => nav.openOperation(buildOperationJump(id, { taskId: run.task_id, workspaceId }));
 
-  // Group tool events by tool_call_id preserving chronological first-seen order
+  // 仅在独立模式（非对话流嵌入）下保留工具时间线渲染
   const groupedCalls = useMemo(() => {
+    if (embeddedInFeed) return [];
     const map = new Map<string, {
       tool_call_id: string;
       tool_name: string;
@@ -255,42 +269,18 @@ export function AgentRunDetailView({
       group.events.push(ev);
     }
     return [...map.values()];
-  }, [run.tool_timeline]);
+  }, [embeddedInFeed, run.tool_timeline]);
+
+  const hasReserved = run.requests.some(req => parseNumberSafe(req.reserved_cost) > 0);
+  const hasTechnicalLinks = run.operation_ids.length > 0 || run.evidence_refs.length > 0 || Boolean(run.verification_report_id);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       {run.truncated && (
-        <Callout tone="warn">Run 详情已截断，仅显示服务端返回范围内的工具事件与模型请求。</Callout>
+        <Callout tone="warn">本轮详情已截断，仅显示服务端返回范围内的工具事件与模型请求。</Callout>
       )}
 
-      <KeyValueGrid
-        items={[
-          { label: "推进结果", value: run.outcome ? (RUN_OUTCOME_LABELS[run.outcome] ?? run.outcome) : "—" },
-          {
-            label: "结果原因码",
-            value: run.reason_code ? (
-              <span title={run.reason_code}>
-                {explainCode(run.reason_code).title}
-                {explainCode(run.reason_code).title !== run.reason_code && (
-                  <> <span className="ch-code-tag">{run.reason_code}</span></>
-                )}
-              </span>
-            ) : "—",
-          },
-          { label: "工具协议", value: <span className="ch-code-inline">{run.tool_protocol_revision}</span> },
-          { label: "模型请求次数", value: <span className="ch-mono">{run.request_count}</span> },
-          ...(parseNumberSafe(run.reserved_cost) > 0
-            ? [{ label: "本轮预留金额", value: <span className="ch-mono">{run.reserved_cost} {currency}</span> }]
-            : []),
-          { label: "创建时间", value: <TimeText value={run.created_at} /> },
-          { label: "开始时间", value: <TimeText value={run.started_at} /> },
-          ...(run.deadline_at ? [{ label: "截止时间", value: <TimeText value={run.deadline_at} mode="countdown" /> }] : []),
-          { label: "输入集", value: <span className="ch-code-inline">{formatRef(run.input_set_ref)}</span> },
-        ]}
-      />
-
-      {/* Structured Agent Handoff / Summary / Review Findings */}
-      {run.handoff && (
+      {!embeddedInFeed && run.handoff && (
         <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
             <strong style={{ fontSize: 12 }}>Agent 汇报与交接说明</strong>
@@ -310,14 +300,14 @@ export function AgentRunDetailView({
             </div>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13, lineHeight: 1.55 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div>
-              <span className="ch-muted" style={{ fontSize: 12 }}>结论摘要：</span>
-              <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{run.handoff.summary}</span>
+              <div className="ch-muted" style={{ fontSize: 12, marginBottom: 4 }}>结论摘要</div>
+              <MarkdownView content={run.handoff.summary} />
             </div>
             <div>
-              <span className="ch-muted" style={{ fontSize: 12 }}>建议下一步：</span>
-              <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{run.handoff.next_action}</span>
+              <div className="ch-muted" style={{ fontSize: 12, marginBottom: 4 }}>建议下一步</div>
+              <MarkdownView content={run.handoff.next_action} />
             </div>
           </div>
 
@@ -384,9 +374,7 @@ export function AgentRunDetailView({
                     <span className="ch-code-inline">{finding.path}:{finding.line}</span>
                     <strong style={{ fontSize: 12 }}>{finding.title}</strong>
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
-                    {finding.reason}
-                  </div>
+                  <MarkdownView content={finding.reason} />
                 </div>
               ))}
             </div>
@@ -395,161 +383,279 @@ export function AgentRunDetailView({
           {run.handoff.uncovered && run.handoff.uncovered.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <strong style={{ fontSize: 12 }}>未覆盖说明 ({run.handoff.uncovered.length})</strong>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--text-secondary)" }}>
-                {run.handoff.uncovered.map((item, idx) => <li key={idx}>{item}</li>)}
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 4 }}>
+                {run.handoff.uncovered.map((item, idx) => (
+                  <li key={idx}><MarkdownView content={item} /></li>
+                ))}
               </ul>
             </div>
           )}
         </div>
       )}
 
-      {/* Vertical Tool Timeline grouped by tool_call_id */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <div className="ch-section-head">
-          <strong style={{ fontSize: 12 }}>工具调用时间线 ({groupedCalls.length} 次调用 / {run.tool_timeline.length} 条记录)</strong>
-        </div>
-        {groupedCalls.length === 0 ? (
-          <p className="ch-muted">本轮无工具调用事件。</p>
-        ) : (
-          <div className="ch-timeline">
-            {groupedCalls.map(group => {
-              const lastKind = group.events.at(-1)?.kind ?? "call";
-              const opId = group.events.find(e => e.operation_id)?.operation_id ?? null;
-              return (
-                <div className="ch-timeline-item" key={group.tool_call_id}>
-                  <span className={`ch-timeline-dot ${lastKind}`} />
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      <span className="ch-code-inline" style={{ fontWeight: 600 }}>{group.tool_name}</span>
-                      {group.events.map((ev, i) => (
-                        <span key={i} className="ch-code-tag">{toolLabels[ev.kind]}</span>
-                      ))}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <IdChip value={group.tool_call_id} label="Call" />
-                      {opId && (
-                        <IdChip
-                          value={opId}
-                          label="Op"
-                          onClick={() => jumpToOperation(opId)}
-                          jumpTitle="前往操作状态查询核对该工具操作"
-                        />
-                      )}
-                    </div>
-                  </div>
-                  {group.events.filter(ev => ev.summary).map((ev, i) => (
-                    <div key={i} style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-                      <span className="ch-muted">[{toolLabels[ev.kind]}] </span>
-                      {explainCode(ev.summary!).title}
-                      {explainCode(ev.summary!).title !== ev.summary && (
-                        <> <span className="ch-code-tag">{ev.summary}</span></>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
+      {!embeddedInFeed && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="ch-section-head">
+            <strong style={{ fontSize: 12 }}>工具调用时间线 ({groupedCalls.length} 次调用 / {run.tool_timeline.length} 条记录)</strong>
           </div>
-        )}
-      </div>
+          {groupedCalls.length === 0 ? (
+            <p className="ch-muted">本轮无工具调用事件。</p>
+          ) : (
+            <div className="ch-timeline">
+              {groupedCalls.map(group => {
+                const lastKind = group.events.at(-1)?.kind ?? "call";
+                const opId = group.events.find(e => e.operation_id)?.operation_id ?? null;
+                return (
+                  <div className="ch-timeline-item" key={group.tool_call_id}>
+                    <span className={`ch-timeline-dot ${lastKind}`} />
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span className="ch-code-inline" style={{ fontWeight: 600 }}>{group.tool_name}</span>
+                        {group.events.map((ev, i) => (
+                          <span key={i} className="ch-code-tag">{toolLabels[ev.kind]}</span>
+                        ))}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <IdChip value={group.tool_call_id} label="Call" />
+                        {opId && (
+                          <IdChip
+                            value={opId}
+                            label="Op"
+                            onClick={() => jumpToOperation(opId)}
+                            jumpTitle="前往操作状态查询核对该工具操作"
+                          />
+                        )}
+                      </div>
+                    </div>
+                    {group.events.filter(ev => ev.summary).map((ev, i) => (
+                      <div key={i} style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                        <span className="ch-muted">[{toolLabels[ev.kind]}] </span>
+                        {explainCode(ev.summary!).title}
+                        {explainCode(ev.summary!).title !== ev.summary && (
+                          <> <span className="ch-code-tag">{ev.summary}</span></>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
-      {/* Model Requests Compact Table */}
+      {/* 精简 5 列模型请求表 */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <strong style={{ fontSize: 12 }}>模型请求与费用明细 ({run.requests.length})</strong>
+        <strong style={{ fontSize: 12 }}>模型请求 ({run.requests.length})</strong>
         {run.requests.length === 0 ? (
           <p className="ch-muted">本轮无模型请求记录。</p>
-        ) : (() => {
-          const hasReserved = run.requests.some(req => parseNumberSafe(req.reserved_cost) > 0);
-          return (
-            <div className="ch-table-wrap">
-              <table className="ch-table">
-                <thead>
-                  <tr>
-                    <th>请求记录</th>
-                    <th>状态</th>
-                    <th>实测档位</th>
-                    {hasReserved && <th className="num">预留金额</th>}
-                    <th className="num">计算费用</th>
-                    <th className="num">账单金额</th>
-                    <th>观察与核对</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {run.requests.map(req => (
+        ) : (
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>模型名</th>
+                  <th className="num">输入 / 输出 Token</th>
+                  <th className="num">耗时</th>
+                  <th className="num">费用</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {run.requests.map(req => {
+                  const modelName = req.model_name ?? fallbackModelName ?? null;
+                  const hasTokens = req.input_tokens != null || req.output_tokens != null;
+                  const cached = req.cached_input_tokens ?? 0;
+                  const cachePct = cached > 0 && req.input_tokens && req.input_tokens > 0
+                    ? Math.round((cached / req.input_tokens) * 100)
+                    : null;
+                  return (
                     <tr key={req.request_record_id}>
-                      <td><IdChip value={req.request_record_id} /></td>
-                      <td><StatusBadge value={req.state} /></td>
                       <td>
-                        {req.service_tier
-                          ? <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>
+                        {modelName
+                          ? <span className="ch-code-inline">{modelName}</span>
                           : <span className="ch-muted">—</span>}
                       </td>
-                      {hasReserved && <td className="num">{req.reserved_cost} {currency}</td>}
                       <td className="num">
-                        {req.calculated_cost === null
-                          ? <span style={{ color: "var(--warn-fg)" }}>{unknownAmount}</span>
-                          : `${req.calculated_cost} ${currency}`}
+                        {hasTokens ? (
+                          <div className="ch-req-tokens">
+                            <span className="ch-mono">
+                              {formatTokenCount(req.input_tokens)} / {formatTokenCount(req.output_tokens)}
+                            </span>
+                            {cached > 0 && (
+                              <span className="ch-req-cache-hint">
+                                缓存命中 {formatTokenCount(cached)}{cachePct != null ? ` (${cachePct}%)` : ""}
+                              </span>
+                            )}
+                          </div>
+                        ) : <span className="ch-muted">—</span>}
+                      </td>
+                      <td className="num ch-mono">
+                        {req.latency_ms != null ? formatDurationMs(req.latency_ms) : <span className="ch-muted">—</span>}
                       </td>
                       <td className="num">
-                        {req.billed_amount === null
-                          ? <span className="ch-muted">{unknownAmount}</span>
-                          : `${req.billed_amount} ${req.billed_currency ?? "（币种待核对）"}`}
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          {req.observation_revision != null && <span className="ch-code-tag">r{req.observation_revision}</span>}
-                          {req.reconciliation_evidence_ref
-                            ? <IdChip value={req.reconciliation_evidence_ref} />
-                            : <span className="ch-muted">—</span>}
+                        <div className="ch-req-tokens">
+                          {req.calculated_cost === null
+                            ? <span style={{ color: "var(--warn-fg)" }}>{unknownAmount}</span>
+                            : <span className="ch-mono">{req.calculated_cost} {currency}</span>}
+                          {req.billed_amount !== null && (
+                            <span className="ch-req-cache-hint">
+                              账单 {req.billed_amount} {req.billed_currency ?? ""}
+                            </span>
+                          )}
                         </div>
                       </td>
+                      <td><StatusBadge value={req.state} /></td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        })()}
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {run.waits.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <strong style={{ fontSize: 12 }}>本轮产生的等待 ({run.waits.length})</strong>
-          {run.waits.map(wait => <AgentWaitCard key={wait.wait_condition_id} wait={wait} taskId={run.task_id} workspaceId={workspaceId} nav={nav} />)}
+          {run.waits.map(wait => (
+            <AgentWaitCard
+              key={wait.wait_condition_id}
+              wait={wait}
+              taskId={run.task_id}
+              workspaceId={workspaceId}
+              nav={nav}
+            />
+          ))}
         </div>
       )}
 
-      {(run.operation_ids.length > 0 || run.evidence_refs.length > 0 || run.verification_report_id) && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <strong style={{ fontSize: 12 }}>关联操作与证据</strong>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {run.operation_ids.map(opId => (
-              <IdChip
-                key={opId}
-                value={opId}
-                label="Op"
-                onClick={() => jumpToOperation(opId)}
-                jumpTitle="前往操作状态查询"
-              />
-            ))}
-            {run.verification_report_id && (
-              <IdChip
-                value={run.verification_report_id}
-                label="验证报告"
-                onClick={() => nav.openVerification(run.task_id, run.verification_report_id!)}
-                jumpTitle="跳转到验证报告标签查看正式验收结果"
-              />
-            )}
-            {run.evidence_refs.map(ref => (
-              <span className="ch-code-inline" key={`${ref.kind}:${ref.object_id}:${ref.revision}`}>{formatRef(ref)}</span>
-            ))}
-          </div>
+      {/* 费用与技术明细（默认折叠） */}
+      <details className="ch-disclosure">
+        <summary>
+          <span>费用与技术明细</span>
+          <IconChevronDown size={13} />
+        </summary>
+        <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <KeyValueGrid
+            items={[
+              { label: "推进结果", value: run.outcome ? (RUN_OUTCOME_LABELS[run.outcome] ?? run.outcome) : "—" },
+              {
+                label: "结果原因码",
+                value: run.reason_code ? (
+                  <span title={run.reason_code}>
+                    {explainCode(run.reason_code).title}
+                    {explainCode(run.reason_code).title !== run.reason_code && (
+                      <> <span className="ch-code-tag">{run.reason_code}</span></>
+                    )}
+                  </span>
+                ) : "—",
+              },
+              { label: "工具协议", value: <span className="ch-code-inline">{run.tool_protocol_revision}</span> },
+              { label: "模型请求次数", value: <span className="ch-mono">{run.request_count}</span> },
+              ...(parseNumberSafe(run.reserved_cost) > 0
+                ? [{ label: "本轮预留金额", value: <span className="ch-mono">{run.reserved_cost} {currency}</span> }]
+                : []),
+              { label: "创建时间", value: <TimeText value={run.created_at} /> },
+              { label: "开始时间", value: <TimeText value={run.started_at} /> },
+              ...(run.deadline_at ? [{ label: "截止时间", value: <TimeText value={run.deadline_at} mode="countdown" /> }] : []),
+              { label: "输入集", value: <span className="ch-code-inline">{formatRef(run.input_set_ref)}</span> },
+            ]}
+          />
+
+          {run.requests.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <strong style={{ fontSize: 12 }}>请求记录与对账字段 ({run.requests.length})</strong>
+              <div className="ch-table-wrap">
+                <table className="ch-table">
+                  <thead>
+                    <tr>
+                      <th>请求记录</th>
+                      <th>实测档位</th>
+                      {hasReserved && <th className="num">预留金额</th>}
+                      <th className="num">账单金额</th>
+                      <th>观察与核对</th>
+                      <th>记录时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {run.requests.map(req => (
+                      <tr key={req.request_record_id}>
+                        <td><IdChip value={req.request_record_id} /></td>
+                        <td>
+                          {req.service_tier
+                            ? <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>
+                            : <span className="ch-muted">—</span>}
+                        </td>
+                        {hasReserved && <td className="num ch-mono">{req.reserved_cost} {currency}</td>}
+                        <td className="num">
+                          {req.billed_amount === null
+                            ? <span className="ch-muted">{unknownAmount}</span>
+                            : `${req.billed_amount} ${req.billed_currency ?? "（币种待核对）"}`}
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            {req.observation_revision != null && <span className="ch-code-tag">r{req.observation_revision}</span>}
+                            {req.reconciliation_evidence_ref
+                              ? <IdChip value={req.reconciliation_evidence_ref} />
+                              : <span className="ch-muted">—</span>}
+                          </div>
+                        </td>
+                        <td>{req.created_at ? <TimeText value={req.created_at} /> : <span className="ch-muted">—</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {hasTechnicalLinks && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <strong style={{ fontSize: 12 }}>关联操作与证据</strong>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {run.operation_ids.map(opId => (
+                  <IdChip
+                    key={opId}
+                    value={opId}
+                    label="Op"
+                    onClick={() => jumpToOperation(opId)}
+                    jumpTitle="前往操作状态查询"
+                  />
+                ))}
+                {run.verification_report_id && (
+                  <IdChip
+                    value={run.verification_report_id}
+                    label="验证报告"
+                    onClick={() => nav.openVerification(run.task_id, run.verification_report_id!)}
+                    jumpTitle="跳转到验证报告标签查看正式验收结果"
+                  />
+                )}
+                {run.evidence_refs.map(ref => (
+                  <span className="ch-code-inline" key={`${ref.kind}:${ref.object_id}:${ref.revision}`}>{formatRef(ref)}</span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {workItem && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <strong style={{ fontSize: 12 }}>工作项能力矩阵与前置条件</strong>
+              <AgentWorkItemCard item={workItem} />
+            </div>
+          )}
         </div>
-      )}
+      </details>
+
       {enqueue && candidate && (
-        <MergeEnqueueModal hub={hub} tasks={[task]} initialTaskId={task.task_id}
-          initialCandidateId={candidate.candidate_id} close={() => setEnqueue(false)}
-          onSuccess={id => nav.openMergeQueue(id, task.task_id)} />
+        <MergeEnqueueModal
+          hub={hub}
+          tasks={[task]}
+          initialTaskId={task.task_id}
+          initialCandidateId={candidate.candidate_id}
+          close={() => setEnqueue(false)}
+          onSuccess={id => nav.openMergeQueue(id, task.task_id)}
+        />
       )}
     </div>
   );

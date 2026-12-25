@@ -64,7 +64,7 @@ def _tool_call_events(run_id, messages, previous_count, permitted, continuation_
                 pending[part.tool_call_id] = (part.tool_name, action, origin)
                 if not in_prefix:
                     results.append({"kind": "call", "tool_call_id": part.tool_call_id,
-                                    "tool_name": action, "call_run_id": origin, "result": None})
+                                    "tool_name": action, "call_run_id": origin, "result": None, "args": part.args})
             elif isinstance(part, (ToolReturnPart, RetryPromptPart)):
                 call = pending.get(part.tool_call_id)
                 if call is None or call[0] != part.tool_name:
@@ -76,7 +76,7 @@ def _tool_call_events(run_id, messages, previous_count, permitted, continuation_
                 entry = {"tool_call_id": part.tool_call_id, "tool_name": action, "call_run_id": origin}
                 if isinstance(part, RetryPromptPart):
                     code = "tool_arguments_invalid" if isinstance(part.content, list) else "tool_retry_requested"
-                    entry.update(kind="retry", result=code)
+                    entry.update(kind="retry", result=code, raw_content=part.content)
                 else:
                     entry.update(kind="return", result=part.content)
                 results.append(entry)

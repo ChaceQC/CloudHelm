@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 
 from modules.operations.application import (
     create_notification_channel,
@@ -16,6 +16,7 @@ from modules.operations.application import (
     save_policy,
     test_notification_channel,
 )
+from modules.operations.project_operations import get_project_operation, list_project_operations
 from modules.operations.queries import environment_view, incident_detail, list_incidents
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.incidents import (
@@ -33,6 +34,11 @@ from packages.contracts.p1.incidents import (
 )
 from packages.contracts.p1.probe_records import ProbeOverview, ProbePolicyRevision, ProbeTrial
 from packages.contracts.p1.probes import ProbeSettings
+from packages.contracts.p1.project_operations import (
+    ProjectOperationDetailView,
+    ProjectOperationKind,
+    ProjectOperationListView,
+)
 from .auth import get_runtime
 from .requests import MAX_NOTIFICATION_CHANNEL_BODY_BYTES, strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
@@ -232,3 +238,30 @@ def action(
     body: IncidentAction = Depends(strict_body(IncidentAction)),
 ):
     return respond(get_runtime(request).pools.normal, actor, project_id, incident_id, body, idempotency_key)
+
+
+@router.get("/operations", response_model=ProjectOperationListView, name="operations.project.list")
+def project_operations(
+    request: Request,
+    project_id: Identifier,
+    actor: ControlActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    kind: ProjectOperationKind | None = None,
+):
+    return list_project_operations(
+        get_runtime(request).pools.control,
+        actor,
+        project_id,
+        limit=limit,
+        kind=kind,
+    )
+
+
+@router.get("/operations/{operation_id}", response_model=ProjectOperationDetailView, name="operations.project.query")
+def project_operation(
+    request: Request,
+    project_id: Identifier,
+    operation_id: Identifier,
+    actor: ControlActor,
+):
+    return get_project_operation(get_runtime(request).pools.control, actor, project_id, operation_id)

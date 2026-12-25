@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { describeRouteAction } from "../lib/routeLabels";
 import { explainCode } from "../lib/status";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconAlert, IconBell, IconChevronDown, IconClose, IconInfo } from "./Icons";
-import { ActionButton, IdChip } from "./Primitives";
+import { ActionButton } from "./Primitives";
 
 export interface PreviewCloseoutFact {
   closed?: true;
@@ -14,6 +15,7 @@ interface BannerEntry {
   key: string;
   tone: "danger" | "warn" | "info";
   role: "alert" | "status";
+  pinned: boolean;
   title: string;
   content: ReactNode;
   actions?: ReactNode;
@@ -38,6 +40,7 @@ export function GlobalBanners({
 }) {
   const explainedError = hub.error ? explainCode(hub.error) : null;
   const [dispatchKey, setDispatchKey] = useState<string>();
+  const [retryingDispatch, setRetryingDispatch] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const dispatch = dispatchKey && hub.pending.find(item => item.idempotency_key === dispatchKey);
 
@@ -48,11 +51,12 @@ export function GlobalBanners({
       key: "conn:revoked",
       tone: "danger",
       role: "alert",
+      pinned: true,
       title: "登录已失效",
-      content: <span>会话权限已撤销或失效，本地缓存状态与预览窗口已清理，请重新连接。</span>,
+      content: <span>当前会话已失效，本地缓存与预览窗口已清理，请重新连接。</span>,
       actions: (
         <button type="button" className="ch-btn ch-btn-sm" onClick={onOpenConnection}>
-          前往连接
+          重新连接
         </button>
       ),
     });
@@ -63,8 +67,39 @@ export function GlobalBanners({
       key: "conn:incompatible",
       tone: "danger",
       role: "alert",
-      title: "协议版本不兼容",
-      content: <span>当前桌面端与 Hub 服务端版本不兼容，请升级到同一版本。</span>,
+      pinned: true,
+      title: "版本不兼容",
+      content: <span>当前桌面端与 Hub 服务端协议版本不一致，请更新到同一版本。</span>,
+    });
+  }
+
+  for (const original of hub.pending) {
+    const actionName = describeRouteAction(original.route, original.method);
+    const retryLock = `retry:${original.idempotency_key}`;
+    const retrying = hub.isBusy(retryLock);
+    items.push({
+      key: `pending:${original.idempotency_key}`,
+      tone: "warn",
+      role: "status",
+      pinned: true,
+      title: `上次「${actionName}」未收到明确响应`,
+      content: <span>可核对服务端是否已处理该操作，避免重复提交。</span>,
+      actions: (
+        <ActionButton
+          size="sm"
+          disabled={!hub.connectedLive || retrying}
+          disabledReason={hub.whyCannot(undefined, retryLock)}
+          onClick={() => {
+            if (original.route.endsWith("/github-actions/dispatch")) {
+              setDispatchKey(original.idempotency_key);
+            } else {
+              void hub.retry(original);
+            }
+          }}
+        >
+          {retrying ? "正在核对…" : "核对结果"}
+        </ActionButton>
+      ),
     });
   }
 
@@ -73,8 +108,9 @@ export function GlobalBanners({
       key: "conn:offline",
       tone: "warn",
       role: "status",
+      pinned: false,
       title: "离线只读模式",
-      content: <span>当前显示上次同步的数据，重连后恢复编辑。</span>,
+      content: <span>当前显示上次同步的数据，重连后自动恢复操作。</span>,
       actions: (
         <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refresh(); }}>
           立即重连
@@ -88,10 +124,10 @@ export function GlobalBanners({
       key: `error:${hub.error}`,
       tone: "danger",
       role: "alert",
+      pinned: false,
       title: explainedError.title,
       content: (
         <>
-          {explainedError.title !== hub.error && <span className="ch-code-tag">{hub.error}</span>}
           {explainedError.hint && <span>{explainedError.hint}</span>}
         </>
       ),
@@ -108,13 +144,9 @@ export function GlobalBanners({
       key: "worker:offline",
       tone: "warn",
       role: "status",
-      title: "后台 Hub Worker 当前未在线",
-      content: (
-        <>
-          <span className="ch-code-tag">{hub.stackHealth.worker.detail}</span>
-          <span>后台 Worker 未在线，源码导入、Agent 推进和构建任务会暂时排队；请检查服务端 Worker 是否已启动。</span>
-        </>
-      ),
+      pinned: false,
+      title: "后台 Worker 当前未在线",
+      content: <span>源码导入、Agent 推进和构建任务会暂时排队，请检查服务端 Worker。</span>,
       actions: (
         <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
           重新检查
@@ -123,46 +155,19 @@ export function GlobalBanners({
     });
   }
 
-  for (const original of hub.pending) {
-    items.push({
-      key: `pending:${original.idempotency_key}`,
-      tone: "warn",
-      role: "status",
-      title: "上次操作结果待确认",
-      content: (
-        <>
-          <IdChip value={original.idempotency_key} />
-          <span className="ch-code-tag">{original.route}</span>
-        </>
-      ),
-      actions: (
-        <ActionButton
-          size="sm"
-          disabled={hub.connection !== "live" || hub.busy}
-          disabledReason={hub.whyCannot()}
-          onClick={() => original.route.endsWith("/github-actions/dispatch")
-            ? setDispatchKey(original.idempotency_key)
-            : hub.retry(original)}
-        >
-          按原请求核对 / 重试
-        </ActionButton>
-      ),
-    });
-  }
-
+  // 预览窗口正常关闭并清理成功时不再出横幅，仅在清理失败时报警。
   for (const [label, facts] of previewCleanup) {
+    if (facts.removed !== false) continue;
     items.push({
       key: `preview:${label}`,
-      tone: facts.removed === false ? "danger" : "info",
-      role: facts.removed === false ? "alert" : "status",
-      title: "预览本地清理",
+      tone: "danger",
+      role: "alert",
+      pinned: false,
+      title: "预览临时目录清理失败",
       content: (
         <>
           <span className="ch-code-tag">{label}</span>
-          <span>
-            本机预览窗口：{facts.closed ? "已关闭" : "待确认"}；本地临时目录：
-            {facts.removed === undefined ? "待确认" : facts.removed ? "已清理" : "清理失败"}。
-          </span>
+          <span>预览窗口已关闭，但本机临时目录未能自动清理。</span>
         </>
       ),
       actions: (
@@ -172,52 +177,57 @@ export function GlobalBanners({
           aria-label={`关闭提示：${label}`}
           onClick={() => onDismissPreview(label)}
         >
-          关闭提示
+          知道了
         </button>
       ),
     });
   }
 
+  const pinnedItems = items.filter(item => item.pinned);
+  const normalItems = items.filter(item => !item.pinned);
+
+  // 高风险提醒全部置顶显示，不被折叠；普通提醒在已有置顶提醒或超过 1 条时收入展开抽屉。
+  const visibleNormal = pinnedItems.length === 0 ? normalItems.slice(0, 1) : [];
+  const collapsible = pinnedItems.length === 0 ? normalItems.slice(1) : normalItems;
+  const visibleItems = [...pinnedItems, ...visibleNormal];
+
   useEffect(() => {
-    if (items.length <= 1 && expanded) setExpanded(false);
-  }, [items.length, expanded]);
+    if (collapsible.length === 0 && expanded) setExpanded(false);
+  }, [collapsible.length, expanded]);
 
   if (items.length === 0 && !dispatch) return null;
 
-  const primary = items[0];
-  const rest = items.slice(1);
-
   return (
     <div className="ch-banners">
-      {primary && (
-        <div className={`ch-banner ${primary.tone}`} key={primary.key}>
-          <div className="ch-banner-body" role={primary.role}>
-            {primary.tone === "info" ? <IconInfo size={14} /> : <IconAlert size={14} />}
-            <strong>{primary.title}</strong>
-            {primary.content}
+      {visibleItems.map((item, idx) => (
+        <div className={`ch-banner ${item.tone}`} key={item.key}>
+          <div className="ch-banner-body" role={item.role}>
+            {item.tone === "info" ? <IconInfo size={14} /> : <IconAlert size={14} />}
+            <strong>{item.title}</strong>
+            {item.content}
           </div>
           <div className="ch-banner-actions">
-            {primary.actions}
-            {rest.length > 0 && (
+            {item.actions}
+            {idx === visibleItems.length - 1 && collapsible.length > 0 && (
               <button
                 type="button"
                 className="ch-btn ch-btn-sm ch-banner-more-btn"
                 aria-expanded={expanded}
                 onClick={() => setExpanded(v => !v)}
-                title={expanded ? "收起其余系统提醒" : `展开查看另外 ${rest.length} 条系统提醒`}
+                title={expanded ? "收起其余提醒" : `展开查看另外 ${collapsible.length} 条提醒`}
               >
                 <IconBell size={12} />
-                <span>系统提醒 ({items.length})</span>
+                <span>更多提醒 ({collapsible.length})</span>
                 <IconChevronDown size={12} style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 120ms ease" }} />
               </button>
             )}
           </div>
         </div>
-      )}
+      ))}
 
-      {expanded && rest.length > 0 && (
+      {expanded && collapsible.length > 0 && (
         <div className="ch-banner-tray" role="region" aria-label="更多系统提醒">
-          {rest.map(item => (
+          {collapsible.map(item => (
             <div className={`ch-banner ${item.tone}`} key={item.key}>
               <div className="ch-banner-body" role={item.role}>
                 {item.tone === "info" ? <IconInfo size={14} /> : <IconAlert size={14} />}
@@ -232,22 +242,30 @@ export function GlobalBanners({
 
       {dispatch && (
         <ConfirmDialog
-          open={hub.writable}
-          title="核对原 GitHub Actions 触发请求"
-          confirmLabel="按原请求继续"
+          open={Boolean(dispatch)}
+          title="核对 GitHub Actions 触发结果"
+          confirmLabel="核对结果"
+          busy={retryingDispatch}
+          confirmDisabled={!hub.connectedLive}
+          confirmDisabledReason={hub.whyCannot()}
           description={
             <div className="ch-section" style={{ overflowWrap: "anywhere" }}>
-              <div>原请求 <span className="ch-mono">{dispatch.route}</span></div>
               <div>
                 仓库 <strong>{formatDispatchField(dispatch.body?.repository)}</strong>　工作流 ID{" "}
                 <strong>{formatDispatchField(dispatch.body?.workflow_id)}</strong>
               </div>
               <div>提交 SHA <span className="ch-mono">{formatDispatchField(dispatch.body?.commit)}</span></div>
-              <div>点击继续将核对上次请求进度。</div>
+              <div>点击「核对结果」将按原请求查询服务端处理进度，不会重复触发。</div>
             </div>
           }
-          onCancel={() => setDispatchKey(undefined)}
-          onConfirm={() => { setDispatchKey(undefined); hub.retry(dispatch); }}
+          onCancel={() => { if (!retryingDispatch) setDispatchKey(undefined); }}
+          onConfirm={() => {
+            setRetryingDispatch(true);
+            void hub.retry(dispatch).then(outcome => {
+              setRetryingDispatch(false);
+              if (outcome.ok) setDispatchKey(undefined);
+            });
+          }}
         />
       )}
     </div>

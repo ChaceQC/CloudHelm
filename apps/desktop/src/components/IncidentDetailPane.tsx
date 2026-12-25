@@ -1,19 +1,31 @@
-import { useEffect, useState } from "react";
-import { formatLocalTime } from "../lib/format";
-import { incidentStates as states, type Incident as LegacyIncident, useIncidentQuery } from "../lib/incidents";
+import { useEffect, useMemo, useState } from "react";
+import { objectPath } from "../api";
+import { formatDuration, formatLocalTime } from "../lib/format";
+import { type Incident as LegacyIncident, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { INCIDENT_SOURCE_LABELS, PROBE_SOURCE_LABELS } from "../lib/status";
-import type { IncidentDetailView, IncidentView, NotificationDeliveryView } from "../types";
+import { useCommandAction } from "../lib/useCommandAction";
+import "../styles/phase4-ops-settings.css";
+import type {
+  IncidentDetailView,
+  IncidentRepairView,
+  IncidentView,
+  NotificationChannelListView,
+  NotificationDeliveryView,
+  PendingCommand,
+  ProbeEntryView,
+  RestartListView,
+} from "../types";
 import type { Hub } from "../useHub";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { DriftSummary } from "./DriftSummary";
 import { resultText, settingsText } from "./EnvironmentProbes";
-import { IconAlert, IconClose } from "./Icons";
+import { IconAlert, IconChevronDown } from "./Icons";
 import { IncidentEvidenceWindow } from "./IncidentEvidenceWindow";
-import { IncidentInvestigation } from "./IncidentInvestigation";
+import { IncidentInvestigation, type Investigation } from "./IncidentInvestigation";
 import { IncidentRepair, RepairProgress, type Progress } from "./IncidentRepair";
 import { IncidentResources } from "./IncidentResources";
 import { IncidentRestarts } from "./IncidentRestarts";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 const actionErrors: Record<string, string> = {
@@ -47,21 +59,48 @@ export interface IncidentListData {
   webhook_configured?: boolean;
 }
 
-interface InvestigationSummary {
-  report: {
-    release_id: string | null;
-    recommendation: "request_restart" | "request_repair" | "inspect" | "inspect_entry";
-  };
-  run_state: string | null;
-  agent_requested_action: "request_restart" | "request_repair" | null;
-}
-
-type IncidentTab = "diagnosis" | "evidence" | "probes" | "remediation" | "resources";
+type IncidentTab = "diagnosis" | "evidence" | "probes" | "resources";
 
 function pickDefaultServices(services: string[], affected?: string[]): string[] {
   const fromAffected = (affected ?? []).filter(s => services.includes(s));
   if (fromAffected.length > 0) return fromAffected;
   return services.slice(0, 1);
+}
+
+function summarizeProbes(probes: ProbeEntryView[]): {
+  label: string;
+  tone: "ok" | "warn" | "danger" | "neutral";
+} {
+  if (probes.length === 0) return { label: "探针：暂无", tone: "neutral" };
+  let ok = 0;
+  let abnormal = 0;
+  let pending = 0;
+  for (const probe of probes) {
+    if (!probe.available || !probe.policy || !probe.latest) {
+      pending += 1;
+    } else if (probe.coverage === "stale" || !probe.latest.result.passed) {
+      abnormal += 1;
+    } else {
+      ok += 1;
+    }
+  }
+  const parts: string[] = [];
+  if (ok > 0) parts.push(`${ok} 正常`);
+  if (abnormal > 0) parts.push(`${abnormal} 异常`);
+  if (pending > 0) parts.push(`${pending} 待定`);
+  const tone = abnormal > 0 ? "danger" : ok > 0 && pending > 0 ? "warn" : ok > 0 ? "ok" : "neutral";
+  return { label: `探针：${parts.join(" / ")}`, tone };
+}
+
+function probeStatusLine(probe: ProbeEntryView): { text: string; tone: "passed" | "failed" | "stale" | "pending" } {
+  if (!probe.available) return { text: "入口不可用", tone: "pending" };
+  if (!probe.policy) return { text: "未配置策略", tone: "pending" };
+  if (!probe.latest) return { text: "等待首次探测", tone: "pending" };
+  if (probe.coverage === "stale") return { text: "结果已过期", tone: "stale" };
+  return {
+    text: resultText(probe.latest.result),
+    tone: probe.latest.result.passed ? "passed" : "failed",
+  };
 }
 
 function toLegacyIncident(incident: IncidentView): LegacyIncident {
@@ -80,6 +119,7 @@ function toLegacyIncident(incident: IncidentView): LegacyIncident {
     status: incident.status,
     impact: incident.impact,
     owner_id: incident.owner_id,
+    owner_display_name: incident.owner_display_name,
     first_failed_at: incident.first_failed_at,
     opened_at: incident.opened_at,
     resolved_at: incident.resolved_at,
@@ -105,27 +145,63 @@ export function IncidentDetailPane({
   route: string;
   reload: number;
 }) {
-  const { data, error } = useIncidentQuery<IncidentDetailView>(hub, route, reload);
-  const progress = useIncidentQuery<Progress>(hub, `${route}/repair-progress`, reload);
-  const investigation = useIncidentQuery<InvestigationSummary>(hub, `${route}/investigation`, reload);
+  const [progressReload, setProgressReload] = useState(0);
+  const detail = useIncidentQuery<IncidentDetailView>(hub, route, reload);
+  const progress = useIncidentQuery<Progress>(hub, `${route}/repair-progress`, reload + progressReload);
+  const investigation = useIncidentQuery<Investigation>(hub, `${route}/investigation`, reload);
+  const restarts = useIncidentQuery<RestartListView>(hub, `${route}/restarts`, reload);
+  const repair = useIncidentQuery<IncidentRepairView | null>(hub, `${route}/repair`, reload);
+
+  const channelsRoute = detail.data
+    ? `${objectPath(detail.data.incident.project_id, "environments", detail.data.incident.binding_id)}/notification-channels`
+    : "";
+  const channelsQuery = useIncidentQuery<NotificationChannelListView>(
+    hub,
+    channelsRoute,
+    reload,
+    Boolean(channelsRoute),
+  );
 
   const [tab, setTab] = useState<IncidentTab>("diagnosis");
-  const [actionError, setActionError] = useState("");
+  const [probesOpen, setProbesOpen] = useState(false);
   const [restartOpen, setRestartOpen] = useState(false);
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [repairOpen, setRepairOpen] = useState(false);
   const [criteria, setCriteria] = useState("");
-  const [busyAction, setBusyAction] = useState<"restart" | "repair" | null>(null);
+
+  const respondAction = useCommandAction(hub);
+  const restartAction = useCommandAction(hub);
+  const repairAction = useCommandAction(hub);
+
+  const { data, error, refreshError, reload: reloadDetail } = detail;
+
+  const channelNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ch of channelsQuery.data?.items ?? []) {
+      map.set(ch.channel_id, ch.name);
+    }
+    return map;
+  }, [channelsQuery.data]);
 
   useEffect(() => {
     if (!restartOpen || !data) return;
     setSelectedServices(pickDefaultServices(data.services, data.incident.affected_services));
   }, [restartOpen, data?.incident.incident_id]);
 
-  if (error) {
+  if (error && !data) {
     return (
       <div className="ch-detail-pane">
-        <div className="ch-detail-scroll"><ErrorNotice code={error} prefix="读取故障详情失败" /></div>
+        <div className="ch-detail-scroll">
+          <ErrorNotice
+            code={error}
+            prefix="读取故障详情失败"
+            action={(
+              <button type="button" className="ch-btn ch-btn-sm" onClick={reloadDetail}>
+                重试
+              </button>
+            )}
+          />
+        </div>
       </div>
     );
   }
@@ -139,137 +215,231 @@ export function IncidentDetailPane({
 
   const { incident, recovery, notifications, services } = data;
   const scope = { incident, hub, nav, route, reload };
-  const respondDisabledReason = list.can_respond ? hub.whyCannot() : "没有故障处理权限";
+  const incidentId = incident.incident_id;
   const isOpen = incident.status === "investigating" || incident.status === "observing";
   const inv = investigation.data;
   const releaseId = inv?.report.release_id ?? null;
+  const releaseMissing = Boolean(inv && !inv.report.release_id && !data.deployment_id);
   const suggested = inv?.agent_requested_action ?? inv?.report.recommendation;
 
-  const canQuickRestart = incident.status === "investigating" && !!releaseId && services.length > 0
-    && hub.can("incident.respond") && hub.can("deployment.approve");
-  const quickRestartDisabled = incident.status === "observing"
+  const claimLockKey = `incident:${incidentId}:claim`;
+  const closeLockKey = `incident:${incidentId}:close`;
+  const quickRestartLockKey = `incident:${incidentId}:quick-restart`;
+  const quickRepairLockKey = `incident:${incidentId}:quick-repair`;
+
+  const claiming = respondAction.isRunning(claimLockKey);
+  const closing = respondAction.isRunning(closeLockKey);
+  const restarting = restartAction.isRunning(quickRestartLockKey);
+  const startingRepair = repairAction.isRunning(quickRepairLockKey);
+
+  const claimDisabledReason = list.can_respond ? hub.whyCannot(undefined, claimLockKey) : "没有故障处理权限";
+  const closeDisabledReason = list.can_respond ? hub.whyCannot(undefined, closeLockKey) : "没有故障处理权限";
+
+  // 统一顶部快捷操作与 Tab 内部重启权限与条件校验
+  const hasPendingRestart = Boolean(
+    restarts.data?.items.some(item => ["pending", "approved", "issued", "unknown"].includes(item.status)),
+  );
+  const canQuickApproveRestart = Boolean(list.can_respond && list.can_approve)
+    && hub.can("incident.respond", quickRestartLockKey)
+    && hub.can("incident.approve", quickRestartLockKey);
+  const canRequestOnlyRestart = !canQuickApproveRestart
+    && Boolean(list.can_request)
+    && hub.can("incident.request", quickRestartLockKey);
+  const canAnyRestart = incident.status === "investigating"
+    && !releaseMissing
+    && !hasPendingRestart
+    && services.length > 0
+    && (canQuickApproveRestart || canRequestOnlyRestart);
+  const restartDisabledReason = incident.status === "observing"
     ? "服务已进入恢复观察期，暂无需重启"
     : incident.status !== "investigating"
-      ? "只有排查中的故障可重启"
-      : !releaseId
-        ? "未关联线上版本"
-        : services.length === 0
-          ? "当前环境暂无可重启的服务"
-          : hub.whyCannot("incident.respond") ?? hub.whyCannot("deployment.approve");
+      ? "只有排查中的故障可重启服务"
+      : releaseMissing
+        ? "未关联线上版本，无法按原镜像重启"
+        : hasPendingRestart
+          ? "已有重启申请待处理，请先核对原操作"
+          : services.length === 0
+            ? "当前环境暂无可重启的服务"
+            : (!list.can_approve && !list.can_request)
+              ? "当前账号没有重启申请或批准权限"
+              : (hub.whyCannot("incident.approve", quickRestartLockKey)
+                ?? hub.whyCannot("incident.respond", quickRestartLockKey)
+                ?? hub.whyCannot("incident.request", quickRestartLockKey));
 
-  const hasRepair = Boolean(progress.data?.repair_task_id);
-  const canQuickRepair = isOpen && !!releaseId && !hasRepair
-    && hub.can("incident.respond")
-    && hub.can("incident.request")
-    && hub.can("task.command")
-    && hub.can("project.manage")
-    && hub.can("fact.archive");
-  const quickRepairDisabled = hasRepair
+  // 统一顶部快捷操作与 Tab 内部修复权限与验收要求规则
+  const hasRepair = Boolean(progress.data?.repair_task_id || repair.data);
+  const canQuickStartRepair = Boolean(list.can_respond && list.can_request)
+    && hub.can("incident.respond", quickRepairLockKey)
+    && hub.can("incident.request", quickRepairLockKey)
+    && hub.can("task.command", quickRepairLockKey)
+    && hub.can("project.manage", quickRepairLockKey)
+    && hub.can("fact.archive", quickRepairLockKey);
+  const canManualRepair = !canQuickStartRepair
+    && Boolean(list.can_request)
+    && hub.can("incident.request", quickRepairLockKey);
+  const canAnyRepair = isOpen && !releaseMissing && !hasRepair && (canQuickStartRepair || canManualRepair);
+  const repairDisabledReason = hasRepair
     ? "已有进行中的修复任务"
     : !isOpen
       ? "只有未关闭的故障可发起修复"
-      : !releaseId
+      : releaseMissing
         ? "未关联线上版本"
-        : hub.whyCannot("incident.respond")
-          ?? hub.whyCannot("incident.request")
-          ?? hub.whyCannot("task.command")
-          ?? hub.whyCannot("project.manage")
-          ?? hub.whyCannot("fact.archive");
+        : !list.can_request
+          ? "当前账号没有创建修复任务的权限"
+          : hub.whyCannot("incident.request", quickRepairLockKey);
 
   const unackedCount = notifications.filter(
     n => (n.change === "opened" || n.change === "escalated") && n.status === "delivered" && !n.acknowledged_at,
   ).length;
 
-  const respond = async (body: { action: "claim" | "close" } | { action: "acknowledge"; notification_id: string }) => {
-    setActionError("");
-    const outcome = await hub.command(`${route}/actions`, body);
+  const probeSummary = summarizeProbes(data.probes);
+
+  const findPending = (conflict: PendingCommand | null): PendingCommand | null => (
+    conflict ? hub.pending.find(p => p.idempotency_key === conflict.idempotency_key) ?? null : null
+  );
+
+  const respondPending = findPending(respondAction.pendingConflict);
+  const restartPending = findPending(restartAction.pendingConflict);
+  const repairPending = findPending(repairAction.pendingConflict);
+
+  const retryPending = async (
+    target: PendingCommand,
+    actionHook: ReturnType<typeof useCommandAction>,
+    onOk?: () => void,
+  ) => {
+    const outcome = await hub.retry(target);
     if (outcome.ok) {
+      actionHook.clearError();
       onRefresh();
       void hub.refreshInbox();
+      onOk?.();
     } else if (outcome.error) {
-      setActionError(actionErrors[outcome.error] ?? outcome.error);
+      actionHook.setError(outcome.error);
     }
   };
 
-  const quickApproveRestart = async () => {
-    if (selectedServices.length === 0) return;
-    setActionError("");
-    setBusyAction("restart");
-    const outcome = await hub.command(`${route}/restarts/quick-approve`, {
-      incident_revision: incident.revision,
-      services: selectedServices,
-    });
-    setBusyAction(null);
-    setRestartOpen(false);
+  const renderPendingButton = (
+    target: PendingCommand | null,
+    actionHook: ReturnType<typeof useCommandAction>,
+    onOk?: () => void,
+  ) => {
+    if (!target) return undefined;
+    const busy = hub.isBusy(`retry:${target.idempotency_key}`);
+    return (
+      <ActionButton
+        type="button"
+        size="sm"
+        disabled={busy}
+        onClick={() => { void retryPending(target, actionHook, onOk); }}
+      >
+        {busy ? "核对中…" : "核对结果"}
+      </ActionButton>
+    );
+  };
+
+  const respond = async (body: { action: "claim" | "close" } | { action: "acknowledge"; notification_id: string }) => {
+    const lockKey = body.action === "acknowledge"
+      ? `incident:${incidentId}:ack:${body.notification_id}`
+      : `incident:${incidentId}:${body.action}`;
+    const outcome = await respondAction.run(`${route}/actions`, body, "POST", { lockKey, actionKey: lockKey });
     if (outcome.ok) {
       onRefresh();
       void hub.refreshInbox();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
+    }
+  };
+
+  const submitRestartModal = async () => {
+    if (selectedServices.length === 0 || restarting) return;
+    const endpoint = canQuickApproveRestart ? `${route}/restarts/quick-approve` : `${route}/restarts`;
+    const outcome = await restartAction.run(
+      endpoint,
+      {
+        incident_revision: incident.revision,
+        services: selectedServices,
+      },
+      "POST",
+      { lockKey: quickRestartLockKey },
+    );
+    if (outcome.ok) {
+      setRestartOpen(false);
+      restarts.reload();
+      onRefresh();
+      void hub.refreshInbox();
     }
   };
 
   const quickStartRepair = async () => {
-    setActionError("");
-    setBusyAction("repair");
+    if (startingRepair) return;
     const body: Record<string, unknown> = {};
     if (criteria.trim()) body.acceptance_criteria = criteria.trim();
-    const outcome = await hub.command(`${route}/repair/quick-start`, body);
-    setBusyAction(null);
-    setRepairOpen(false);
+    const outcome = await repairAction.run(
+      `${route}/repair/quick-start`,
+      body,
+      "POST",
+      { lockKey: quickRepairLockKey },
+    );
     if (outcome.ok) {
+      setRepairOpen(false);
       setCriteria("");
+      repair.reload();
+      progress.reload();
       onRefresh();
       void hub.refreshInbox();
       const taskId = outcome.receipt?.result?.task_id;
       if (typeof taskId === "string" && taskId) nav.openTask(taskId);
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
+  };
+
+  const scrollToRemediation = (sectionId: "incident-restarts" | "incident-repair") => {
+    setTab("diagnosis");
+    requestAnimationFrame(() => {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const handleInvestigationJump = (target: "restarts" | "repair" | "evidence" | "probes") => {
+    if (target === "evidence") {
+      setTab("evidence");
+      return;
+    }
+    if (target === "probes") {
+      setTab("probes");
+      return;
+    }
+    scrollToRemediation(target === "restarts" ? "incident-restarts" : "incident-repair");
   };
 
   const toggleRestartService = (name: string) => {
     setSelectedServices(prev => prev.includes(name) ? prev.filter(s => s !== name) : [...prev, name]);
   };
 
+  const defaultRestartServices = pickDefaultServices(services, incident.affected_services);
+  const restartDirty = restartOpen && (
+    selectedServices.length !== defaultRestartServices.length
+    || selectedServices.some(s => !defaultRestartServices.includes(s))
+  );
+  const repairDirty = repairOpen && criteria.trim() !== "";
+
   const nextIncident = list.items.find(item => item.previous_id === incident.incident_id);
   const operationChip = (id: string) => (
     <IdChip value={id} onClick={() => nav.openOperation({ kind: "deployment", operationId: id, autoQuery: true })} />
   );
 
+  const respondErrorMessage = respondAction.error ? (actionErrors[respondAction.error] ?? respondAction.error) : "";
+  const ownerDisplay = incident.owner_display_name ?? incident.owner_id ?? "未认领";
+
   return (
     <article className="ch-detail-pane" aria-label="故障详情与处置">
       <div className="ch-detail-header">
+        {/* 第 1 行：严重级别 + 标题 + 统一快捷操作 */}
         <div className="ch-detail-title-bar">
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
-              <StatusBadge
-                value={incident.severity === "critical" ? "failed" : "blocked"}
-                label={incident.severity === "critical" ? "严重" : "告警"}
-              />
+              <span className={`ch-p4-sev-badge ${incident.severity}`}>
+                {incident.severity === "critical" ? "严重" : "告警"}
+              </span>
               <span>{incident.impact}</span>
             </h2>
-            <div className="ch-detail-subtitle">
-              <span>环境 <strong>{incident.environment_id}</strong></span>
-              <span>·</span>
-              <StatusBadge value={incident.status} label={states[incident.status]} />
-              <span>·</span>
-              <span>来源 {INCIDENT_SOURCE_LABELS[incident.source] ?? incident.source}</span>
-              {incident.affected_services && incident.affected_services.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span>受影响服务 <strong className="ch-mono">{incident.affected_services.join("、")}</strong></span>
-                </>
-              )}
-              <span>·</span>
-              <span>发现于 <TimeText value={incident.opened_at} /></span>
-              {releaseId && (
-                <>
-                  <span>·</span>
-                  <IdChip value={releaseId} label="版本" onClick={() => nav.openObject(releaseId)} />
-                </>
-              )}
-            </div>
           </div>
 
           <div className="ch-btn-group">
@@ -277,43 +447,53 @@ export function IncidentDetailPane({
               <>
                 <ActionButton
                   size="sm"
-                  variant={canQuickRestart && suggested === "request_restart" ? "danger" : "default"}
-                  disabled={!canQuickRestart || busyAction !== null}
-                  disabledReason={quickRestartDisabled}
-                  onClick={() => setRestartOpen(true)}
+                  variant={canAnyRestart && suggested === "request_restart" ? "danger" : "default"}
+                  disabled={!canAnyRestart || restarting}
+                  disabledReason={restartDisabledReason}
+                  onClick={() => {
+                    restartAction.clearError();
+                    setRestartOpen(true);
+                  }}
                 >
-                  {busyAction === "restart" ? "重启中…" : "批准重启服务"}
+                  {restarting ? "提交中…" : canQuickApproveRestart ? "批准重启服务" : "申请重启服务"}
                 </ActionButton>
                 <ActionButton
                   size="sm"
                   variant={suggested === "request_repair" ? "primary" : "default"}
-                  disabled={!canQuickRepair || busyAction !== null}
-                  disabledReason={quickRepairDisabled}
-                  onClick={() => setRepairOpen(true)}
+                  disabled={!canAnyRepair || startingRepair}
+                  disabledReason={repairDisabledReason}
+                  onClick={() => {
+                    if (canQuickStartRepair) {
+                      repairAction.clearError();
+                      setRepairOpen(true);
+                    } else {
+                      scrollToRemediation("incident-repair");
+                    }
+                  }}
                 >
-                  {busyAction === "repair" ? "启动中…" : "发起修复"}
+                  {startingRepair ? "启动中…" : canQuickStartRepair ? "发起修复" : "创建修复任务"}
                 </ActionButton>
               </>
             )}
             {isOpen && !incident.owner_id && (
               <ActionButton
                 size="sm"
-                disabled={!!respondDisabledReason}
-                disabledReason={respondDisabledReason}
-                onClick={() => void respond({ action: "claim" })}
+                disabled={!!claimDisabledReason || claiming}
+                disabledReason={claimDisabledReason}
+                onClick={() => { void respond({ action: "claim" }); }}
               >
-                认领
+                {claiming ? "认领中…" : "认领"}
               </ActionButton>
             )}
             {incident.status === "resolved" && (
               <ActionButton
                 size="sm"
                 variant="primary"
-                disabled={!!respondDisabledReason || recovery.length > 0}
-                disabledReason={respondDisabledReason ?? "还没满足持续恢复条件"}
-                onClick={() => void respond({ action: "close" })}
+                disabled={!!closeDisabledReason || recovery.length > 0 || closing}
+                disabledReason={closeDisabledReason ?? "还没满足持续恢复条件"}
+                onClick={() => { void respond({ action: "close" }); }}
               >
-                关闭故障
+                {closing ? "关闭中…" : "关闭故障"}
               </ActionButton>
             )}
             <ActionButton size="sm" onClick={() => nav.openDeploy(incident.binding_id)}>
@@ -322,46 +502,87 @@ export function IncidentDetailPane({
           </div>
         </div>
 
-        <div className="ch-incident-sticky-bar">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            {incident.status === "closed" ? (
-              <StatusBadge value="passed" label="已关闭" />
-            ) : recovery.length === 0 ? (
-              <StatusBadge value="passed" label="已满足持续恢复" />
-            ) : (
-              <StatusBadge value="warn" label={`待满足 ${recovery.length} 项恢复条件`} />
+        {/* 第 2 行：核心元信息 + 恢复摘要 + 单行可展开探针胶囊 */}
+        <div className="ch-p4-incident-subbar">
+          <div className="ch-p4-incident-meta">
+            <span>环境 <strong>{incident.environment_id}</strong></span>
+            <span>·</span>
+            <StatusBadge value={incident.status} domain="incident" />
+            <span>·</span>
+            <span>{INCIDENT_SOURCE_LABELS[incident.source] ?? incident.source}</span>
+            {incident.affected_services && incident.affected_services.length > 0 && (
+              <>
+                <span>·</span>
+                <span className="ch-mono">{incident.affected_services.join("、")}</span>
+              </>
+            )}
+            <span>·</span>
+            <span>处理人 <strong title={incident.owner_id ?? undefined}>{ownerDisplay}</strong></span>
+            <span>·</span>
+            <TimeText value={incident.opened_at} relativeOnly />
+            {releaseId && (
+              <>
+                <span>·</span>
+                <IdChip value={releaseId} label="版本" onClick={() => nav.openRelease(releaseId)} />
+              </>
+            )}
+          </div>
+
+          <div className="ch-p4-incident-pills">
+            {incident.status !== "closed" && (
+              recovery.length === 0
+                ? <StatusBadge value="resolved" domain="incident" label="已满足持续恢复" />
+                : <StatusBadge value="investigating" domain="incident" label={`待满足 ${recovery.length} 项恢复条件`} />
             )}
             {progress.data?.repair_task_id && (
               <button
                 type="button"
                 className="ch-id-chip-jump"
                 style={{ fontSize: 12 }}
-                onClick={() => setTab("remediation")}
+                onClick={() => nav.openTask(progress.data!.repair_task_id!)}
               >
-                修复任务进行中
+                查看修复任务
               </button>
             )}
-          </div>
-          <div className="ch-incident-probe-pills">
-            {data.probes.map(({ probe_key, source, available, coverage, latest, policy }) => {
-              const summary = !available
-                ? "入口不可用"
-                : !policy
-                  ? "未配置"
-                  : !latest
-                    ? "等待探测"
-                    : coverage === "stale"
-                      ? "结果过期"
-                      : resultText(latest.result);
-              return (
-                <span key={probe_key}>
-                  <strong>{probe_key}</strong>（{PROBE_SOURCE_LABELS[source] ?? source}）：{summary}
-                </span>
-              );
-            })}
+            <button
+              type="button"
+              className={`ch-p4-probe-capsule ${probeSummary.tone}`}
+              aria-expanded={probesOpen}
+              onClick={() => setProbesOpen(v => !v)}
+              title="点击展开或收起各探针明细"
+            >
+              <span>{probeSummary.label}</span>
+              <IconChevronDown
+                size={12}
+                style={{ transform: probesOpen ? "rotate(180deg)" : undefined, transition: "transform 140ms ease" }}
+              />
+            </button>
           </div>
         </div>
 
+        {probesOpen && (
+          <div className="ch-p4-probe-drawer">
+            {data.probes.length === 0 ? (
+              <span className="ch-muted" style={{ fontSize: 12 }}>当前环境暂无已配置的探针。</span>
+            ) : (
+              data.probes.map(probe => {
+                const st = probeStatusLine(probe);
+                return (
+                  <div className="ch-p4-probe-item" key={probe.probe_key}>
+                    <div className="ch-p4-probe-item-head">
+                      <strong className="ch-mono">{probe.probe_key}</strong>
+                      <StatusBadge value={st.tone} label={st.tone === "passed" ? "正常" : st.tone === "failed" ? "异常" : st.tone === "stale" ? "过期" : "待定"} />
+                    </div>
+                    <span className="ch-muted">{PROBE_SOURCE_LABELS[probe.source] ?? probe.source}</span>
+                    <span>{st.text}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* 4 Tab 导航 */}
         <div className="ch-tabs" role="tablist" aria-label="故障排查视图">
           <button
             type="button"
@@ -370,7 +591,7 @@ export function IncidentDetailPane({
             aria-selected={tab === "diagnosis"}
             onClick={() => setTab("diagnosis")}
           >
-            <span>诊断与调查</span>
+            <span>诊断与处置</span>
             {(inv?.run_state === "running" || inv?.run_state === "queued") && <span className="ch-live-dot active" />}
           </button>
           <button
@@ -396,15 +617,6 @@ export function IncidentDetailPane({
             type="button"
             role="tab"
             className="ch-tab"
-            aria-selected={tab === "remediation"}
-            onClick={() => setTab("remediation")}
-          >
-            <span>重启与修复</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="ch-tab"
             aria-selected={tab === "resources"}
             onClick={() => setTab("resources")}
           >
@@ -414,22 +626,96 @@ export function IncidentDetailPane({
       </div>
 
       <div className="ch-detail-scroll">
-        {actionError && <ErrorNotice code={actionError} prefix="故障操作失败" />}
+        {refreshError && (
+          <ErrorNotice
+            tone="warn"
+            code={refreshError}
+            prefix="刷新故障详情失败"
+            action={(
+              <button type="button" className="ch-btn ch-btn-sm" onClick={reloadDetail}>
+                重试
+              </button>
+            )}
+          />
+        )}
+        {respondErrorMessage && (
+          <ErrorNotice
+            code={respondErrorMessage}
+            prefix="故障操作失败"
+            action={renderPendingButton(respondPending, respondAction)}
+          />
+        )}
 
         {tab === "diagnosis" && (
-          <>
+          <div className="ch-form-stack">
             {incident.status !== "closed" && recovery.length > 0 && (
               <Callout tone="warn" title="待满足的恢复条件">
                 {recovery.map(line => <div key={line}>{line}</div>)}
               </Callout>
             )}
+            {progress.error && !progress.data && (
+              <ErrorNotice
+                code={progress.error}
+                prefix="查询修复进度失败"
+                action={(
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    onClick={() => setProgressReload(n => n + 1)}
+                  >
+                    重试
+                  </button>
+                )}
+              />
+            )}
+            {progress.refreshError && (
+              <ErrorNotice
+                tone="warn"
+                code={progress.refreshError}
+                prefix="刷新修复进度失败"
+                action={(
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    onClick={progress.reload}
+                  >
+                    重试
+                  </button>
+                )}
+              />
+            )}
+            {progress.data?.repair_task_id && <RepairProgress nav={nav} progress={progress.data} />}
+
             <IncidentInvestigation
               {...scope}
               canRequest={list.can_request}
               progress={progress.data}
-              onReview={() => setTab("remediation")}
+              investigation={investigation}
+              restarts={restarts}
+              onInvestigationStarted={onRefresh}
+              onReview={handleInvestigationJump}
             />
-          </>
+
+            <IncidentRestarts
+              {...scope}
+              services={services}
+              restartsQuery={restarts}
+              releaseMissing={releaseMissing}
+              onChanged={onRefresh}
+            />
+
+            <IncidentRepair
+              {...scope}
+              canRequest={list.can_request}
+              canQuickStart={canQuickStartRepair}
+              releaseMissing={releaseMissing}
+              repairQuery={repair}
+              onChanged={() => {
+                progress.reload();
+                onRefresh();
+              }}
+            />
+          </div>
         )}
 
         {tab === "evidence" && <IncidentEvidenceWindow {...scope} services={services} />}
@@ -437,7 +723,12 @@ export function IncidentDetailPane({
         {tab === "probes" && (
           <div className="ch-form-stack">
             <section className="ch-card">
-              <h3 className="ch-section-title">通知与人工确认</h3>
+              <div className="ch-section-head">
+                <h3 className="ch-section-title">通知与人工确认</h3>
+                <ActionButton size="sm" onClick={() => nav.openDeploy(incident.binding_id, "environments")}>
+                  管理通知渠道
+                </ActionButton>
+              </div>
               {!notifications.length ? (
                 <span className="ch-muted">暂无通知记录</span>
               ) : (
@@ -449,31 +740,43 @@ export function IncidentDetailPane({
                     <tbody>
                       {notifications.map(item => {
                         const needsAck = item.change === "opened" || item.change === "escalated";
+                        const ackLockKey = `incident:${incidentId}:ack:${item.notification_id}`;
+                        const acking = respondAction.isRunning(ackLockKey);
+                        const ackDisabledReason = list.can_respond
+                          ? hub.whyCannot(undefined, ackLockKey)
+                          : "没有故障处理权限";
+                        const channelName = item.channel_id
+                          ? (channelNameMap.get(item.channel_id) ?? item.channel_id)
+                          : "默认渠道";
+                        const recipientLabel = item.recipient_display_name ?? item.recipient_id;
+                        const ackByLabel = item.acknowledged_by_display_name ?? item.acknowledged_by;
                         return (
                           <tr key={item.notification_id}>
                             <td title={item.notification_id}>
                               {notificationChanges[item.change]}<br />{formatLocalTime(item.created_at)}
                             </td>
-                            <td className="ch-mono">{item.channel_id ?? "default"}</td>
-                            <td>{item.recipient_id}</td>
+                            <td title={item.channel_id ?? undefined}>{channelName}</td>
+                            <td title={item.recipient_id}>{recipientLabel}</td>
                             <td>
                               {notificationDeliveries[item.status]} · 尝试 {item.attempts} 次
                               {item.delivered_at && <><br />{formatLocalTime(item.delivered_at)}</>}
                             </td>
                             <td>
                               {item.acknowledged_at ? (
-                                <>{item.acknowledged_by} 已确认<br />{formatLocalTime(item.acknowledged_at)}</>
+                                <span title={item.acknowledged_by ?? undefined}>
+                                  {ackByLabel} 已确认<br />{formatLocalTime(item.acknowledged_at)}
+                                </span>
                               ) : !needsAck ? "无需确认" : item.status !== "delivered" ? "尚未确认" : (
                                 <div className="ch-btn-group">
                                   待确认
                                   <ActionButton
                                     size="sm"
                                     variant="primary"
-                                    disabled={!!respondDisabledReason}
-                                    disabledReason={respondDisabledReason}
-                                    onClick={() => void respond({ action: "acknowledge", notification_id: item.notification_id })}
+                                    disabled={!!ackDisabledReason || acking}
+                                    disabledReason={ackDisabledReason}
+                                    onClick={() => { void respond({ action: "acknowledge", notification_id: item.notification_id }); }}
                                   >
-                                    确认收到
+                                    {acking ? "确认中…" : "确认收到"}
                                   </ActionButton>
                                 </div>
                               )}
@@ -502,8 +805,8 @@ export function IncidentDetailPane({
                 <div>
                   <strong>{settingsText(data.policy.settings)}</strong>
                   <div className="ch-muted">
-                    每 {data.policy.settings.interval_seconds} 秒一次 · 连续失败 {data.policy.settings.failure_threshold} 次告警 ·
-                    恢复观察 {data.policy.settings.recovery_seconds} 秒 · 最多显示最近 40 次
+                    每 {formatDuration(data.policy.settings.interval_seconds)}一次 · 连续失败 {data.policy.settings.failure_threshold} 次告警 ·
+                    恢复观察 {formatDuration(data.policy.settings.recovery_seconds)} · 最多显示最近 40 次
                   </div>
                 </div>
               ) : (
@@ -514,16 +817,18 @@ export function IncidentDetailPane({
               ) : (
                 <div className="ch-table-wrap">
                   <table className="ch-table">
-                    <thead><tr><th>序号</th><th>探测时间</th><th>Hub 收到时间</th><th>探测结果</th></tr></thead>
+                    <thead><tr><th>序号</th><th>探测时间</th><th>探测结果</th></tr></thead>
                     <tbody>
-                      {data.samples.map(sample => (
-                        <tr key={`${sample.policy_id}:${sample.sequence}`}>
-                          <td>#{sample.sequence}</td>
-                          <td>{formatLocalTime(sample.observed_at)}</td>
-                          <td>{formatLocalTime(sample.received_at)}</td>
-                          <td><StatusBadge value={sample.result.passed ? "passed" : "failed"} /> {resultText(sample.result)}</td>
-                        </tr>
-                      ))}
+                      {data.samples.map(sample => {
+                        const timeTooltip = `探测时间：${formatLocalTime(sample.observed_at)}\nHub 收到时间：${formatLocalTime(sample.received_at)}\n原始时间：${sample.observed_at}`;
+                        return (
+                          <tr key={`${sample.policy_id}:${sample.sequence}`}>
+                            <td>#{sample.sequence}</td>
+                            <td title={timeTooltip}>{formatLocalTime(sample.observed_at)}</td>
+                            <td><StatusBadge value={sample.result.passed ? "passed" : "failed"} /> {resultText(sample.result)}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -532,20 +837,11 @@ export function IncidentDetailPane({
           </div>
         )}
 
-        {tab === "remediation" && (
-          <div className="ch-form-stack">
-            {progress.error && <ErrorNotice code={progress.error} prefix="查询修复进度失败" />}
-            {progress.data?.repair_task_id && <RepairProgress nav={nav} progress={progress.data} />}
-            <IncidentRestarts {...scope} services={services} />
-            <IncidentRepair {...scope} canRequest={list.can_request} />
-          </div>
-        )}
-
         {tab === "resources" && (
           <div className="ch-form-stack">
             <section className="ch-card">
               <KeyValueGrid items={[
-                { label: "处理人", value: incident.owner_id ?? "暂未认领" },
+                { label: "处理人", value: <span title={incident.owner_id ?? undefined}>{ownerDisplay}</span> },
                 { label: "故障编号", value: <IdChip value={incident.incident_id} /> },
                 { label: "故障来源", value: INCIDENT_SOURCE_LABELS[incident.source] ?? incident.source },
                 { label: "受影响服务", value: incident.affected_services?.length ? incident.affected_services.join("、") : "未指定" },
@@ -559,7 +855,33 @@ export function IncidentDetailPane({
                 ...(nextIncident ? [{ label: "关闭后复发", value: <IdChip value={nextIncident.incident_id} onClick={() => onSelect(nextIncident.incident_id)} /> }] : []),
               ]} />
             </section>
-            {progress.data ? (
+            {progress.refreshError && (
+              <ErrorNotice
+                tone="warn"
+                code={progress.refreshError}
+                prefix="刷新关联任务与应急预算失败"
+                action={(
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={progress.reload}>
+                    重试
+                  </button>
+                )}
+              />
+            )}
+            {progress.error && !progress.data ? (
+              <ErrorNotice
+                code={progress.error}
+                prefix="读取关联任务与应急预算失败"
+                action={(
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    onClick={() => setProgressReload(n => n + 1)}
+                  >
+                    重试
+                  </button>
+                )}
+              />
+            ) : progress.data ? (
               <IncidentResources
                 hub={hub}
                 nav={nav}
@@ -576,94 +898,127 @@ export function IncidentDetailPane({
         )}
       </div>
 
-      {restartOpen && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="批准重启服务"
-          onClick={e => { if (e.target === e.currentTarget && !busyAction) setRestartOpen(false); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
-                <span>确认批准重启「{incident.environment_id}」服务？</span>
-              </h2>
-              <button
-                type="button"
-                className="ch-btn ch-btn-ghost ch-btn-icon"
-                disabled={busyAction === "restart"}
-                aria-label="关闭"
-                onClick={() => setRestartOpen(false)}
-              >
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body ch-form-stack">
-              <p style={{ margin: 0 }}>选择需要按原镜像重启的服务，重启期间对应服务会短暂中断。</p>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {services.map(name => (
-                  <label key={name} className="ch-check" style={{ fontSize: 13 }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedServices.includes(name)}
-                      disabled={busyAction === "restart"}
-                      onChange={() => toggleRestartService(name)}
-                    />
-                    <span className="ch-mono">{name}</span>
-                    {incident.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
-                  </label>
-                ))}
-              </div>
-              {selectedServices.length === 0 && (
-                <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
-              )}
-            </div>
-            <div className="ch-modal-foot">
-              <button type="button" className="ch-btn" disabled={busyAction === "restart"} onClick={() => setRestartOpen(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="ch-btn ch-btn-danger"
-                disabled={busyAction === "restart" || selectedServices.length === 0}
-                onClick={() => { void quickApproveRestart(); }}
-              >
-                {busyAction === "restart" ? "提交中…" : `确认重启（${selectedServices.length} 个服务）`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <ConfirmDialog
-        open={repairOpen}
-        title={`基于线上版本为「${incident.environment_id}」发起修复？`}
-        confirmLabel="发起修复"
-        danger={false}
-        busy={busyAction === "repair"}
-        description={(
-          <div className="ch-form-stack">
-            <p style={{ margin: 0 }}>
-              将基于当前线上版本创建修复任务并开始处理。
-            </p>
-            <label className="ch-field">
-              <span className="ch-field-label">补充验收要求（可选）</span>
-              <textarea
-                className="ch-textarea"
-                rows={3}
-                maxLength={2048}
-                placeholder="留空则按故障现场和诊断结果自动生成"
-                value={criteria}
-                onChange={e => setCriteria(e.target.value)}
-              />
-            </label>
-          </div>
+      <ModalShell
+        open={restartOpen}
+        size="sm"
+        busy={restarting}
+        dirty={restartDirty}
+        onClose={() => {
+          restartAction.clearError();
+          setRestartOpen(false);
+        }}
+        bodyClassName="ch-form-stack"
+        title={
+          <>
+            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+            <span>{canQuickApproveRestart ? `确认批准重启「${incident.environment_id}」服务？` : `提交「${incident.environment_id}」重启申请？`}</span>
+          </>
+        }
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={restarting} onClick={requestClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className={`ch-btn ${canQuickApproveRestart ? "ch-btn-danger" : "ch-btn-primary"}`}
+              disabled={restarting || selectedServices.length === 0}
+              onClick={() => { void submitRestartModal(); }}
+            >
+              {restarting
+                ? "提交中…"
+                : canQuickApproveRestart
+                  ? `确认重启（${selectedServices.length} 个服务）`
+                  : `提交申请（${selectedServices.length} 个服务）`}
+            </button>
+          </>
         )}
-        onCancel={() => { if (!busyAction) setRepairOpen(false); }}
-        onConfirm={() => { void quickStartRepair(); }}
-      />
+      >
+        <p style={{ margin: 0 }}>
+          {canQuickApproveRestart
+            ? "选择需要按原镜像重启的服务，重启期间对应服务会短暂中断。"
+            : "选择需要按原镜像重启的服务；提交后需由具备审批权限的成员批准执行。"}
+        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {services.map(name => (
+            <label key={name} className="ch-check" style={{ fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={selectedServices.includes(name)}
+                disabled={restarting}
+                onChange={() => toggleRestartService(name)}
+              />
+              <span className="ch-mono">{name}</span>
+              {incident.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
+            </label>
+          ))}
+        </div>
+        {selectedServices.length === 0 && (
+          <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
+        )}
+        {restartAction.error && (
+          <ErrorNotice
+            code={restartAction.error}
+            prefix={canQuickApproveRestart ? "批准重启失败" : "申请重启失败"}
+            action={renderPendingButton(restartPending, restartAction, () => setRestartOpen(false))}
+          />
+        )}
+      </ModalShell>
+
+      <ModalShell
+        open={repairOpen}
+        size="md"
+        busy={startingRepair}
+        dirty={repairDirty}
+        onClose={() => {
+          repairAction.clearError();
+          setRepairOpen(false);
+          setCriteria("");
+        }}
+        bodyClassName="ch-form-stack"
+        title={`基于线上版本为「${incident.environment_id}」发起修复？`}
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={startingRepair} onClick={requestClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-primary"
+              disabled={startingRepair}
+              onClick={() => { void quickStartRepair(); }}
+            >
+              {startingRepair ? "提交中…" : "发起修复"}
+            </button>
+          </>
+        )}
+      >
+        <p style={{ margin: 0 }}>
+          将基于当前线上版本创建修复任务并开始处理。
+        </p>
+        <label className="ch-field">
+          <span className="ch-field-label">补充验收要求（可选）</span>
+          <textarea
+            className="ch-textarea"
+            rows={3}
+            maxLength={2048}
+            disabled={startingRepair}
+            placeholder="留空则按故障现场和诊断结果自动生成"
+            value={criteria}
+            onChange={e => setCriteria(e.target.value)}
+          />
+        </label>
+        {repairAction.error && (
+          <ErrorNotice
+            code={repairAction.error}
+            prefix="发起修复失败"
+            action={renderPendingButton(repairPending, repairAction, () => {
+              setRepairOpen(false);
+              setCriteria("");
+            })}
+          />
+        )}
+      </ModalShell>
     </article>
   );
 }

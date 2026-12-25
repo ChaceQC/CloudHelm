@@ -8,6 +8,7 @@ from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import deployment_plans, environment_revisions
+from modules.identity.grants import user_display_names
 from modules.identity.tables import role_bindings
 from modules.operations.application import read_incident
 from modules.operations.drift import latest_drift
@@ -23,7 +24,7 @@ from modules.operations.tables import (
     probe_samples,
 )
 from modules.operations.webhook import channel_view_from_row, channels_configured
-from packages.contracts.p1.incidents import IncidentDetail, IncidentList, NotificationOverview, NotificationView
+from packages.contracts.p1.incidents import Incident, IncidentDetail, IncidentList, NotificationOverview, NotificationView
 from packages.contracts.p1.probe_records import ObservedState, ProbeOverview, ProbePolicyRevision
 
 
@@ -71,13 +72,20 @@ def list_incidents(engine, actor, project_id):
             )
             for action in actions
         }
-        items = db.scalars(
+        raw_items = db.scalars(
             select(incidents.c.value_json)
             .where(incidents.c.project_id == project_id)
             .order_by(incidents.c.updated_at.desc(), incidents.c.incident_id)
+        ).all()
+        parsed = [Incident.model_validate(raw) for raw in raw_items]
+        names = user_display_names(db, (item.owner_id for item in parsed))
+        enriched = tuple(
+            item.model_copy(update={"owner_display_name": names.get(item.owner_id)})
+            if item.owner_id else item
+            for item in parsed
         )
         return IncidentList(
-            items=tuple(items),
+            items=enriched,
             can_manage=manage,
             can_respond=manage or "incident.respond" in grants,
             can_request=manage or "incident.request" in grants,
@@ -141,7 +149,19 @@ def incident_detail(engine, actor, project_id, incident_id):
             select(notification_outbox)
             .where(notification_outbox.c.incident_id == incident_id)
             .order_by(notification_outbox.c.created_at, notification_outbox.c.notification_id)
-        ).mappings()
+        ).mappings().all()
+        names = user_display_names(
+            db,
+            (
+                item.owner_id,
+                *(n["recipient_id"] for n in notices),
+                *(n["acknowledged_by"] for n in notices),
+            ),
+        )
+        enriched_item = (
+            item.model_copy(update={"owner_display_name": names.get(item.owner_id)})
+            if item.owner_id else item
+        )
         revisions = environment_revisions.c
         health = deployment_plans.c.value_json["step_inputs"]["health_verify"]
         deployment = db.execute(
@@ -163,7 +183,7 @@ def incident_detail(engine, actor, project_id, incident_id):
                 service_list.append(svc)
 
         return IncidentDetail(
-            incident=item,
+            incident=enriched_item,
             policy=settings,
             samples=samples,
             drift=drift,
@@ -171,7 +191,20 @@ def incident_detail(engine, actor, project_id, incident_id):
             probes=probe_entries(db, binding, db.scalar(select(func.clock_timestamp()))),
             recovery=recovery_progress(db, item.binding_id) if item.status != "closed" else (),
             notifications=tuple(
-                NotificationView(**{key: n[key] for key in NotificationView.model_fields})
+                NotificationView(
+                    notification_id=n["notification_id"],
+                    channel_id=n["channel_id"],
+                    recipient_id=n["recipient_id"],
+                    recipient_display_name=names.get(n["recipient_id"]),
+                    change=n["change"],
+                    status=n["status"],
+                    created_at=n["created_at"],
+                    delivered_at=n["delivered_at"],
+                    acknowledged_at=n["acknowledged_at"],
+                    acknowledged_by=n["acknowledged_by"],
+                    acknowledged_by_display_name=names.get(n["acknowledged_by"]) if n["acknowledged_by"] else None,
+                    attempts=n["attempts"],
+                )
                 for n in notices
             ),
             deployment_id=deployment.operation_id if deployment else None,

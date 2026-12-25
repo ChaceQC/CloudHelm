@@ -15,12 +15,14 @@ from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_prepare import prepare_deployment as prepare_deployment_plan
-from modules.delivery.deployment_queries import deployment_view, project_deployment_status
+from modules.delivery.deployment_queries import (
+    deployment_view, deployment_views, list_release_views, project_deployment_status, release_view,
+)
 from modules.delivery.deployment_readiness import inspect_delivery, pending_manifest, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import (
     delivery_targets, deployment_approvals, deployment_plans, environment_bindings,
-    releases, target_observations,
+    target_observations,
 )
 from modules.delivery.environment_commands import create_config, create_environment
 from modules.delivery.environment_secrets import (
@@ -30,6 +32,8 @@ from modules.delivery.environment_secrets import (
 )
 from modules.delivery.release_commands import create_release
 from modules.delivery.release_recipe import delivery_digest
+from modules.delivery.remote_capacity import occupied_target_capacity, remaining_target_capacity
+from modules.delivery.ssh_tunnel import read_tunnel_endpoint
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
@@ -40,8 +44,8 @@ from modules.workflow.autopilot import enqueue_autopilot
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
-    DeliveryObjectListView, DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
-    EnvironmentView, ProbeCoverage, TargetRegistration,
+    DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
+    EnvironmentView, ProbeCoverage, ReleaseListView, TargetRegistration,
 )
 from packages.contracts.p1.registry import (
     CreateRegistryCredentialRequest, RegistryCredentialListView, RegistryCredentialView,
@@ -281,6 +285,8 @@ class DeliveryApplication:
                 row, binding = lock_binding(uow.connection, project_id, object_id)
                 now = uow.connection.scalar(select(func.clock_timestamp()))
                 return _environment_view(uow.connection, row, binding, now)
+            if kind == "release":
+                return release_view(uow.connection, project_id, object_id)
             return read_object(uow.connection, project_id, kind, object_id)
 
     def deployment(self, actor, project_id, plan_id) -> DeploymentView:
@@ -307,6 +313,7 @@ class DeliveryApplication:
             return approved_preflight(context, plan_id, request.plan_digest)
 
     def list_targets(self, actor, project_id: str) -> TargetListView:
+        snapshots = []
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
             now = uow.connection.scalar(select(func.clock_timestamp()))
@@ -333,7 +340,6 @@ class DeliveryApplication:
                 val = EnvironmentBinding.model_validate(row["value_json"])
                 bindings_by_target.setdefault((val.target_id, val.installation_id), []).append(dict(row))
 
-            items: list[TargetListItemView] = []
             for row in target_rows:
                 reg = TargetRegistration.model_validate(row["registration_json"])
                 matched = bindings_by_target.get((reg.target_id, reg.installation_id), [])
@@ -345,34 +351,47 @@ class DeliveryApplication:
                     hb = "online"
                 else:
                     hb = "stale"
-                items.append(TargetListItemView(
-                    target_id=reg.target_id,
-                    installation_id=reg.installation_id,
-                    executor_instance=reg.executor_instance,
-                    generation=reg.generation,
-                    platform=reg.platform,
-                    docker_identity_kind=reg.docker_identity_kind,
-                    supported_steps=reg.supported_steps,
-                    capacity=reg.capacity,
-                    binding_count=len(matched),
-                    active_operation_count=active_ops,
-                    heartbeat_status=hb,
-                    last_observed_at=last_obs,
-                ))
-            return TargetListView(items=tuple(items))
+                try:
+                    allocated = occupied_target_capacity(uow.connection, target=reg)
+                    available = remaining_target_capacity(uow.connection, target=reg)
+                except TaskBoundaryError:
+                    allocated = None
+                    available = None
+                snapshots.append((reg, allocated, available, len(matched), active_ops, hb, last_obs))
 
-    def list_releases(self, actor, project_id: str) -> DeliveryObjectListView:
+        items: list[TargetListItemView] = []
+        for reg, allocated, available, binding_count, active_ops, hb, last_obs in snapshots:
+            endpoint = read_tunnel_endpoint(project_id, reg.target_id, reg.installation_id)
+            display_host = None
+            ssh_port = None
+            if endpoint is not None:
+                host, port = endpoint
+                display_host = (host if port == 22 else f"{host}:{port}")[:255]
+                ssh_port = port
+            items.append(TargetListItemView(
+                target_id=reg.target_id,
+                installation_id=reg.installation_id,
+                executor_instance=reg.executor_instance,
+                generation=reg.generation,
+                platform=reg.platform,
+                docker_identity_kind=reg.docker_identity_kind,
+                supported_steps=reg.supported_steps,
+                capacity=reg.capacity,
+                allocated_capacity=allocated,
+                available_capacity=available,
+                display_host=display_host,
+                ssh_port=ssh_port,
+                binding_count=binding_count,
+                active_operation_count=active_ops,
+                heartbeat_status=hb,
+                last_observed_at=last_obs,
+            ))
+        return TargetListView(items=tuple(items))
+
+    def list_releases(self, actor, project_id: str) -> ReleaseListView:
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
-            ids = uow.connection.execute(
-                select(releases.c.release_id)
-                .where(releases.c.project_id == project_id)
-                .order_by(releases.c.created_at.desc(), releases.c.release_id.desc())
-                .limit(128)
-            ).scalars().all()
-            return DeliveryObjectListView(items=tuple(
-                read_object(uow.connection, project_id, "release", item_id) for item_id in ids
-            ))
+            return list_release_views(uow.connection, project_id)
 
     def list_environments(self, actor, project_id: str) -> EnvironmentListView:
         with UnitOfWork(self.control_engine) as uow:
@@ -398,5 +417,4 @@ class DeliveryApplication:
                 .order_by(deployment_plans.c.created_at.desc(), deployment_plans.c.plan_id.desc())
                 .limit(128)
             ).scalars().all()
-            return DeploymentListView(items=tuple(deployment_view(uow.connection, project_id, plan_id)
-                                                  for plan_id in plan_ids))
+            return DeploymentListView(items=deployment_views(uow.connection, project_id, plan_ids))

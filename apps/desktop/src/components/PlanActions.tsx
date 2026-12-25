@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { codeOf, objectPath } from "../api";
 import type { AppNavigation } from "../lib/navigation";
+import { useCommandAction } from "../lib/useCommandAction";
 import type {
   BuildPlatform, ComposeNetworkSpec, Deployment, Json,
   RegistryCredentialListView, RegistryCredentialView,
@@ -41,9 +42,12 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
   const [releaseDetail, setReleaseDetail] = useState<Json | null>(null);
   const [registryCredentials, setRegistryCredentials] = useState<RegistryCredentialView[]>([]);
   const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState("");
+  const [validationError, setValidationError] = useState("");
+  const createAction = useCommandAction(hub);
   const route = objectPath(plan.project_id, "environments", plan.binding.binding_id) + "/deployment-plans";
-  const unavailable = hub.whyCannot("project.manage")
+  const recoveryLockKey = `plan:${deployment.plan.object_id}:recovery`;
+  const submitting = createAction.isRunning(recoveryLockKey) || hub.isBusy(recoveryLockKey);
+  const unavailable = hub.whyCannot("project.manage", recoveryLockKey)
     ?? (hub.pending.some(p => p.route === route) ? "请先核对上一次创建计划的结果" : undefined);
   const blocked = unavailable ?? (!confirmed ? "请确认恢复目标和影响" : undefined);
 
@@ -56,7 +60,7 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
       .then(data => { if (active) setRegistryCredentials(data.items); })
       .catch(() => { if (active) setRegistryCredentials([]); });
     return () => { active = false; };
-  }, [plan.project_id]);
+  }, [plan.project_id, hub.generation]);
 
   useEffect(() => {
     if (!releaseId) { setReleaseDetail(null); return; }
@@ -65,7 +69,7 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
       .then(data => { if (active) setReleaseDetail(data.value ?? (data as unknown as Json)); })
       .catch(() => { if (active) setReleaseDetail(null); });
     return () => { active = false; };
-  }, [plan.project_id, releaseId]);
+  }, [plan.project_id, releaseId, hub.generation]);
 
   const runtime = (releaseDetail?.runtime as Json | undefined) ?? {};
   const releaseNetworks = (runtime.networks as Record<string, ComposeNetworkSpec> | undefined) ?? {};
@@ -78,13 +82,13 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (blocked) return;
-    setError("");
+    if (blocked || submitting) return;
+    setValidationError("");
     let registrySources;
     try {
       registrySources = normalizeRegistrySources(registryRows);
     } catch (reason) {
-      setError(codeOf(reason));
+      setValidationError(codeOf(reason));
       return;
     }
     const body: Record<string, unknown> = {
@@ -101,12 +105,20 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
     if (allowDatabaseRestart) {
       body.allow_database_restart = true;
     }
-    const outcome = await hub.command(route, body);
-    setConfirmed(false);
+    const outcome = await createAction.run(route, body, "POST", {
+      lockKey: recoveryLockKey,
+      actionKey: recoveryLockKey,
+    });
     const id = outcome.receipt?.result.object_id;
-    if (outcome.ok && typeof id === "string") nav.openPlan(id);
-    else setError(outcome.error ?? "请刷新计划列表，核对恢复计划是否已生成");
+    if (outcome.ok && typeof id === "string") {
+      setConfirmed(false);
+      nav.openPlan(id);
+    } else if (outcome.ok) {
+      createAction.setError("请刷新计划列表，核对恢复计划是否已生成");
+    }
   };
+
+  const displayError = validationError || createAction.error;
 
   return (
     <form className="ch-card" onSubmit={create}>
@@ -157,9 +169,11 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
       </label>
       <div className="ch-section-head">
         <span className="ch-muted">{unavailable}</span>
-        <ActionButton type="submit" variant="primary" disabled={!!blocked} disabledReason={blocked}>生成恢复计划</ActionButton>
+        <ActionButton type="submit" variant="primary" disabled={!!blocked || submitting} disabledReason={blocked}>
+          {submitting ? "生成中…" : "生成恢复计划"}
+        </ActionButton>
       </div>
-      {error && <ErrorNotice code={error} prefix="生成恢复计划失败" />}
+      {displayError && <ErrorNotice code={displayError} prefix="生成恢复计划失败" />}
     </form>
   );
 }
@@ -167,29 +181,28 @@ function RecoveryForm({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "d
 function ReworkPlanCard({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | "deployment" | "nav">) {
   const { plan, status } = deployment;
   const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const reworkAction = useCommandAction(hub);
+  const reworkLockKey = `plan:${plan.object_id}:rework`;
+  const busy = reworkAction.isRunning(reworkLockKey) || hub.isBusy(reworkLockKey);
   const canShow = status !== "succeeded" && status !== "awaiting_remote_agent" && status !== "execution_registered";
   if (!canShow) return null;
-  const disabledReason = hub.whyCannot("project.manage")
-    ?? hub.whyCannot("task.command")
-    ?? hub.whyCannot("workspace.write");
+  const disabledReason = hub.whyCannot("project.manage", reworkLockKey)
+    ?? hub.whyCannot("task.command", reworkLockKey)
+    ?? hub.whyCannot("workspace.write", reworkLockKey);
 
   const startRework = async () => {
     if (disabledReason || busy) return;
-    setError("");
-    setBusy(true);
     const route = objectPath(plan.value.project_id, "deployment-plans", plan.object_id) + "/rework";
     const body: Record<string, unknown> = { collaboration_mode: "single" };
     if (reason.trim()) body.reason = reason.trim();
-    const outcome = await hub.command(route, body);
-    setBusy(false);
+    const outcome = await reworkAction.run(route, body, "POST", {
+      lockKey: reworkLockKey,
+      actionKey: reworkLockKey,
+    });
     const taskId = outcome.receipt?.result?.task_id;
     if (outcome.ok && typeof taskId === "string" && taskId) {
       void hub.refresh();
       nav.openTask(taskId, "overview");
-    } else if (outcome.error) {
-      setError(outcome.error);
     }
   };
 
@@ -222,7 +235,7 @@ function ReworkPlanCard({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | 
           onChange={e => setReason(e.target.value)}
         />
       </label>
-      {error && <ErrorNotice code={error} prefix="发起返工修复失败" />}
+      {reworkAction.error && <ErrorNotice code={reworkAction.error} prefix="发起返工修复失败" />}
     </section>
   );
 }
@@ -230,7 +243,7 @@ function ReworkPlanCard({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | 
 export function PlanActions({ hub, deployment, nav, refresh }: PlanActionProps) {
   const [confirming, setConfirming] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState("");
+  const cancelAction = useCommandAction(hub);
   const { plan, status, operation_id: operationId, control_revision, cancellation_status: cancellation } = deployment;
   const reworkCard = <ReworkPlanCard hub={hub} deployment={deployment} nav={nav} />;
   if (!operationId || control_revision == null || status === "succeeded" || status === "closeout_pending"
@@ -258,16 +271,26 @@ export function PlanActions({ hub, deployment, nav, refresh }: PlanActionProps) 
   if (submitted) return <>{reworkCard}<Callout>取消申请已受理，正在查询原操作的停止进度。</Callout></>;
 
   const route = objectPath(plan.value.project_id, "deployment-operations", operationId) + "/cancel";
-  const blocked = hub.whyCannot("deployment.approve")
+  const cancelLockKey = `plan:${plan.object_id}:cancel`;
+  const cancelling = cancelAction.isRunning(cancelLockKey) || hub.isBusy(cancelLockKey);
+  const permissionOrPendingBlocked = hub.whyCannot("deployment.approve")
     ?? (hub.pending.some(p => p.route === route) ? "请先核对上次取消申请的结果" : undefined);
+  const blocked = hub.whyCannot("deployment.approve", cancelLockKey)
+    ?? (hub.pending.some(p => p.route === route) ? "请先核对上次取消申请的结果" : undefined);
+
   const cancel = async () => {
-    setConfirming(false);
-    if (blocked) return;
-    setError("");
-    const outcome = await hub.command(route, { plan_digest: plan.digest, expected_control_revision: control_revision });
-    if (outcome.ok) setSubmitted(true);
-    else if (outcome.error) setError(outcome.error);
-    refresh();
+    if (cancelling || permissionOrPendingBlocked) return;
+    const outcome = await cancelAction.run(
+      route,
+      { plan_digest: plan.digest, expected_control_revision: control_revision },
+      "POST",
+      { lockKey: cancelLockKey, actionKey: cancelLockKey },
+    );
+    if (outcome.ok) {
+      setConfirming(false);
+      setSubmitted(true);
+      refresh();
+    }
   };
   return (
     <>
@@ -275,15 +298,42 @@ export function PlanActions({ hub, deployment, nav, refresh }: PlanActionProps) 
       <section className="ch-section">
         <div className="ch-section-head">
           <span className="ch-muted">{blocked ?? "要恢复未完成的部署，请先申请停止，待节点确认后再选择恢复版本。"}</span>
-          <ActionButton type="button" variant="danger" disabled={!!blocked} disabledReason={blocked}
-            onClick={() => setConfirming(true)}>申请取消部署</ActionButton>
+          <ActionButton
+            type="button"
+            variant="danger"
+            disabled={!!blocked || cancelling}
+            disabledReason={blocked}
+            onClick={() => {
+              cancelAction.clearError();
+              setConfirming(true);
+            }}
+          >
+            {cancelling ? "提交中…" : "申请取消部署"}
+          </ActionButton>
         </div>
-        <ConfirmDialog open={confirming && !blocked} title="确认申请停止部署？" confirmLabel="提交取消申请"
-          onCancel={() => setConfirming(false)} onConfirm={cancel} description={<>
-            <div>目标环境 <IdChip value={plan.value.binding.environment_id} /> · 操作 <IdChip value={operationId} /></div>
-            <div>提交后不再执行后续步骤，已部署的改动会保留。</div>
-          </>} />
-        {error && <ErrorNotice code={error} prefix="提交取消申请失败" />}
+        <ConfirmDialog
+          open={confirming}
+          title="确认申请停止部署？"
+          confirmLabel="提交取消申请"
+          busy={cancelling}
+          confirmDisabled={!cancelling && Boolean(permissionOrPendingBlocked)}
+          confirmDisabledReason={permissionOrPendingBlocked}
+          onCancel={() => {
+            if (!cancelling) {
+              setConfirming(false);
+              cancelAction.clearError();
+            }
+          }}
+          onConfirm={() => { void cancel(); }}
+          description={
+            <div className="ch-form-stack">
+              <div>目标环境 <IdChip value={plan.value.binding.environment_id} /> · 操作 <IdChip value={operationId} /></div>
+              <div>提交后不再执行后续步骤，已部署的改动会保留。</div>
+              {cancelAction.error && <ErrorNotice code={cancelAction.error} prefix="提交取消申请失败" />}
+            </div>
+          }
+        />
+        {!confirming && cancelAction.error && <ErrorNotice code={cancelAction.error} prefix="提交取消申请失败" />}
       </section>
     </>
   );

@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 from pydantic import AfterValidator, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
 from packages.contracts.p1.source_records import SourceImportRegistration
-from packages.contracts.p1.workspace_git import RegisteredGitSource, git_branch_ref, workspace_path
+from packages.contracts.p1.workspace_git import GitObjectId, RegisteredGitSource, git_branch_ref, workspace_path
 
 SourceImportKind = Literal["git_url", "empty_repo"]
 SourceOperationKind = Literal["git_url", "empty_repo", "git_fetch"]
@@ -212,6 +212,12 @@ class SourceImportHttpResult(Contract):
     body: SourceImportCommandResult
 
 
+class SourceCommitSummary(Contract):
+    sha: GitObjectId
+    subject: Annotated[str, Field(max_length=200)]
+    authored_at: UtcTimestamp
+
+
 class SourceImportView(Contract):
     source_kind: SourceOperationKind = "git_url"
     operation_id: Identifier
@@ -228,6 +234,8 @@ class SourceImportView(Contract):
     accepted_project_revision: Revision
     accepted_at: UtcTimestamp
     registration: SourceImportRegistration | None = None
+    latest_commit: SourceCommitSummary | None = None
+    registered_source_refs: tuple[EngineeringRef, ...] = Field(default=(), max_length=20)
 
     @model_validator(mode="after")
     def check_registration(self):

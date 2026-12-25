@@ -14,8 +14,8 @@ from packages.contracts.p1.emergency_management import (
     ApproveEmergencyHandback, EmergencyMaintenanceList, EmergencyMaintenanceView,
 )
 from packages.contracts.p1.delivery_records import (
-    DeliveryObject, DeliveryObjectListView, DeploymentListView, DeploymentPreflight, DeploymentView,
-    EnvironmentListView, EnvironmentView,
+    DeliveryObject, DeploymentListView, DeploymentPreflight, DeploymentView,
+    EnvironmentListView, EnvironmentView, ReleaseListView, ReleaseView,
 )
 from packages.contracts.p1.delivery_requests import (
     ApproveDeploymentPlanRequest, CheckDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest,
@@ -121,7 +121,7 @@ def reconcile_executor(request: Request, project_id: Identifier, target_id: Iden
     return get_runtime(request).remote_bootstrap.reconcile_executor(actor, project_id, target_id, body)
 
 
-@router.get("/releases", response_model=DeliveryObjectListView, name="delivery.releases.list")
+@router.get("/releases", response_model=ReleaseListView, name="delivery.releases.list")
 def list_releases(request: Request, project_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.list_releases(actor, project_id)
 
@@ -132,7 +132,7 @@ def create_release(request: Request, project_id: Identifier, actor: NormalActor,
     return _command(request, actor, project_id, body, idempotency_key)
 
 
-@router.get("/releases/{release_id}", response_model=DeliveryObject, name="delivery.release.query")
+@router.get("/releases/{release_id}", response_model=ReleaseView, name="delivery.release.query")
 def release(request: Request, project_id: Identifier, release_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.query(actor, project_id, "release", release_id)
 

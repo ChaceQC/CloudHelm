@@ -3,10 +3,12 @@ import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { TASK_ATTENTION_LABELS } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
 import type { InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { IconAlert, IconArrowUpRight, IconClose, IconPlay, IconShieldAlert } from "./Icons";
+import { IconAlert, IconArrowUpRight, IconChevronDown, IconPlay, IconShieldAlert } from "./Icons";
+import { MarkdownView } from "./MarkdownView";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
 
 export { ApprovalInboxCard, ConfigNeededInboxCard } from "./InboxDeliveryCards";
@@ -35,64 +37,120 @@ export function IncidentInboxCard({
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [repairOpen, setRepairOpen] = useState(false);
   const [criteria, setCriteria] = useState("");
-  const [busyAction, setBusyAction] = useState<"restart" | "repair" | null>(null);
-  const [error, setError] = useState("");
+  const restartAction = useCommandAction(hub);
+  const repairAction = useCommandAction(hub);
 
+  const workerOffline = hub.stackHealth?.worker.online === false;
   const baseRoute = `/api/projects/${encodeURIComponent(projectId)}/incidents/${encodeURIComponent(item.incident_id)}`;
+  const restartLock = `incident:${item.incident_id}:restart`;
+  const repairLock = `incident:${item.incident_id}:repair`;
+  const restarting = restartAction.isRunning("restart");
+  const repairing = repairAction.isRunning("repair");
+
+  const renderPendingRetry = (action: ReturnType<typeof useCommandAction>) => {
+    const pending = action.pendingConflict
+      ? hub.pending.find(p => p.idempotency_key === action.pendingConflict!.idempotency_key) ?? null
+      : null;
+    if (!pending) return undefined;
+    const retryBusy = hub.isBusy(`retry:${pending.idempotency_key}`);
+    return (
+      <button
+        type="button"
+        className="ch-btn ch-btn-sm"
+        disabled={retryBusy}
+        onClick={() => {
+          void hub.retry(pending).then(outcome => {
+            if (outcome.ok) action.clearError();
+            else if (outcome.error) action.setError(outcome.error);
+          });
+        }}
+      >
+        {retryBusy ? "核对中…" : "核对结果"}
+      </button>
+    );
+  };
+
+  const defaultSelectedServices = (() => {
+    const affected = (item.affected_services ?? []).filter(s => availableServices.includes(s));
+    return affected.length > 0 ? affected : availableServices.slice(0, 1);
+  })();
 
   useEffect(() => {
     if (!restartOpen) return;
-    const affected = (item.affected_services ?? []).filter(s => availableServices.includes(s));
-    setSelectedServices(affected.length > 0 ? affected : availableServices.slice(0, 1));
+    setSelectedServices(defaultSelectedServices);
   }, [restartOpen, item.incident_id]);
+
+  const restartDirty = restartOpen && (
+    selectedServices.length !== defaultSelectedServices.length
+    || selectedServices.some(s => !defaultSelectedServices.includes(s))
+  );
+  const repairDirty = repairOpen && criteria.trim() !== "";
 
   const toggleService = (name: string) => {
     setSelectedServices(prev => prev.includes(name) ? prev.filter(s => s !== name) : [...prev, name]);
   };
 
   const runQuickRestart = async () => {
-    if (availableServices.length > 0 && selectedServices.length === 0) return;
-    setError("");
-    setBusyAction("restart");
+    if (restarting || (availableServices.length > 0 && selectedServices.length === 0)) return;
     const body: Record<string, unknown> = selectedServices.length > 0 ? { services: selectedServices } : {};
-    const outcome = await hub.command(`${baseRoute}/restarts/quick-approve`, body);
-    setBusyAction(null);
-    setRestartOpen(false);
-    if (outcome.ok) void hub.refreshInbox();
-    else if (outcome.error) setError(outcome.error);
+    const outcome = await restartAction.run(`${baseRoute}/restarts/quick-approve`, body, "POST", {
+      actionKey: "restart",
+      lockKey: restartLock,
+    });
+    if (outcome.ok) {
+      setRestartOpen(false);
+      void hub.refreshInbox();
+    }
   };
 
   const runQuickRepair = async () => {
-    setError("");
-    setBusyAction("repair");
+    if (repairing) return;
     const body: Record<string, unknown> = {};
     if (criteria.trim()) body.acceptance_criteria = criteria.trim();
-    const outcome = await hub.command(`${baseRoute}/repair/quick-start`, body);
-    setBusyAction(null);
-    setRepairOpen(false);
+    const outcome = await repairAction.run(`${baseRoute}/repair/quick-start`, body, "POST", {
+      actionKey: "repair",
+      lockKey: repairLock,
+    });
     if (outcome.ok) {
+      setRepairOpen(false);
       setCriteria("");
       void hub.refreshInbox();
       const taskId = outcome.receipt?.result?.task_id;
       if (typeof taskId === "string" && taskId) nav.openTask(taskId);
-    } else if (outcome.error) {
-      setError(outcome.error);
     }
   };
 
   const restartDisabledReason = item.status === "observing"
     ? "服务已恢复并进入观察期，当前无需重启服务"
     : !item.release_id
-      ? "故障未关联到已部署版本，请先查看故障详情排查"
+      ? "故障未关联到已部署版本，请先查看详情排查"
       : !item.can_quick_restart
         ? "需要故障响应与部署审批权限"
-        : hub.whyCannot();
+        : hub.whyCannot(undefined, restartLock);
 
   const repairDisabledReason = !item.release_id
     ? "故障未关联到线上版本，无法定位代码提交"
     : !item.can_quick_repair
-      ? "需要故障响应、故障申请、任务控制、项目管理与验收归档权限"
-      : hub.whyCannot();
+      ? "需要故障响应、任务控制与项目管理权限"
+      : hub.whyCannot(undefined, repairLock);
+
+  const primaryActionKind: "restart" | "repair" | null = (() => {
+    if (item.status === "resolved") return null;
+    if (item.suggested_action === "request_restart") return "restart";
+    if (item.suggested_action === "request_repair") return "repair";
+    if (item.suggested_action === "close") return null;
+    if (item.release_id && item.can_quick_repair) return "repair";
+    if (item.release_id && item.can_quick_restart && item.status !== "observing") return "restart";
+    return null;
+  })();
+
+  const secondaryActionKind: "restart" | "repair" | null = item.status === "resolved"
+    ? null
+    : primaryActionKind === "restart"
+      ? "repair"
+      : primaryActionKind === "repair" && item.status !== "observing"
+        ? "restart"
+        : null;
 
   return (
     <article className={`ch-inbox-card ${item.severity === "critical" ? "accent-danger" : "accent-warn"}`}>
@@ -104,39 +162,56 @@ export function IncidentInboxCard({
           </span>
           <h3 className="ch-inbox-card-title">{item.impact}</h3>
           <StatusBadge
-            value={item.status === "resolved" ? "passed" : "warn"}
+            value={item.status}
+            domain="incident"
             label={item.status === "observing" ? "服务已恢复，观察中" : SUGGESTED_LABELS[item.suggested_action]}
           />
         </div>
-        <div className="ch-btn-group">
-          <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openIncident(item.incident_id)}>
-            <span>查看故障详情</span>
-            <IconArrowUpRight size={12} />
-          </button>
-          {item.status !== "resolved" && (
-            <>
-              <ActionButton
-                size="sm"
-                variant={item.suggested_action === "request_restart" ? "danger" : "default"}
-                disabled={!!restartDisabledReason || busyAction !== null}
-                disabledReason={restartDisabledReason}
-                onClick={() => setRestartOpen(true)}
-              >
-                {busyAction === "restart" ? "处理中…" : "批准重启服务"}
-              </ActionButton>
-              <ActionButton
-                size="sm"
-                variant={item.suggested_action === "request_repair" ? "primary" : "default"}
-                disabled={!!repairDisabledReason || busyAction !== null}
-                disabledReason={repairDisabledReason}
-                onClick={() => setRepairOpen(true)}
-              >
-                {busyAction === "repair" ? "启动中…" : "发起自动修复"}
-              </ActionButton>
-            </>
+        <div className="ch-action-with-hint">
+          {workerOffline && primaryActionKind !== null && (
+            <span className="ch-worker-pill">
+              <span className="ch-worker-pill-dot" />
+              Worker 离线，提交将排队
+            </span>
           )}
+          <div className="ch-btn-group">
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openIncident(item.incident_id)}>
+              <span>查看详情</span>
+              <IconArrowUpRight size={12} />
+            </button>
+            {primaryActionKind === "restart" && (
+              <ActionButton
+                size="sm"
+                variant="danger"
+                disabled={!!restartDisabledReason || restarting}
+                disabledReason={restartDisabledReason}
+                onClick={() => {
+                  restartAction.clearError();
+                  setRestartOpen(true);
+                }}
+              >
+                {restarting ? "处理中…" : "批准重启服务"}
+              </ActionButton>
+            )}
+            {primaryActionKind === "repair" && (
+              <ActionButton
+                size="sm"
+                variant="primary"
+                disabled={!!repairDisabledReason || repairing}
+                disabledReason={repairDisabledReason}
+                onClick={() => {
+                  repairAction.clearError();
+                  setRepairOpen(true);
+                }}
+              >
+                {repairing ? "启动中…" : "发起自动修复"}
+              </ActionButton>
+            )}
+          </div>
         </div>
       </div>
+
+      <p className="ch-inbox-summary">{item.diagnosis_summary}</p>
 
       <div className="ch-inbox-meta-row">
         <span>环境 <strong>{item.environment_id}</strong></span>
@@ -144,112 +219,188 @@ export function IncidentInboxCard({
           <span>受影响服务 <strong className="ch-mono">{item.affected_services.join("、")}</strong></span>
         )}
         <span>发现于 <TimeText value={item.opened_at} /></span>
-        {item.release_id && <IdChip value={item.release_id} label="线上版本" onClick={() => nav.openObject(item.release_id!)} />}
+        {item.release_id && (
+          <IdChip value={item.release_id} label="线上版本" onClick={() => nav.openRelease(item.release_id!)} />
+        )}
         {item.investigation_state && (
           <StatusBadge
             value={item.investigation_state}
-            label={item.investigation_state === "succeeded" ? "运维 Agent 调查完成" : item.investigation_state === "running" || item.investigation_state === "queued" ? "运维 Agent 调查中" : "调查已结束"}
+            domain="run"
+            label={
+              item.investigation_state === "succeeded"
+                ? "运维 Agent 调查完成"
+                : item.investigation_state === "running" || item.investigation_state === "queued"
+                  ? "运维 Agent 调查中"
+                  : "调查已结束"
+            }
           />
         )}
       </div>
 
-      <p className="ch-inbox-summary"><strong>诊断结论：</strong>{item.diagnosis_summary}</p>
-      {item.agent_summary && (
-        <div className="ch-card-subtle" style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>
-          <strong>运维 Agent 调查建议：</strong>{"\n"}{item.agent_summary}
-        </div>
+      {(item.agent_summary || secondaryActionKind) && (
+        <details className="ch-disclosure">
+          <summary>
+            <span>{item.agent_summary ? "运维 Agent 调查建议与备选操作" : "备选处置操作"}</span>
+            <IconChevronDown size={13} />
+          </summary>
+          <div className="ch-disclosure-body ch-form-stack" style={{ gap: 10 }}>
+            {item.agent_summary && <MarkdownView content={item.agent_summary} />}
+            {secondaryActionKind && (
+              <div className="ch-action-with-hint" style={{ justifyContent: "flex-end" }}>
+                {secondaryActionKind === "restart" ? (
+                  <ActionButton
+                    size="sm"
+                    disabled={!!restartDisabledReason || restarting}
+                    disabledReason={restartDisabledReason}
+                    onClick={() => {
+                      restartAction.clearError();
+                      setRestartOpen(true);
+                    }}
+                  >
+                    {restarting ? "处理中…" : "改为批准重启服务"}
+                  </ActionButton>
+                ) : (
+                  <ActionButton
+                    size="sm"
+                    disabled={!!repairDisabledReason || repairing}
+                    disabledReason={repairDisabledReason}
+                    onClick={() => {
+                      repairAction.clearError();
+                      setRepairOpen(true);
+                    }}
+                  >
+                    {repairing ? "启动中…" : "改为发起自动修复"}
+                  </ActionButton>
+                )}
+              </div>
+            )}
+          </div>
+        </details>
       )}
 
-      {error && <ErrorNotice code={error} prefix="故障处置失败" />}
-
-      {restartOpen && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="批准重启服务"
-          onClick={e => { if (e.target === e.currentTarget && !busyAction) setRestartOpen(false); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
-                <span>确认批准重启「{item.environment_id}」服务？</span>
-              </h2>
-              <button
-                type="button"
-                className="ch-btn ch-btn-ghost ch-btn-icon"
-                disabled={busyAction === "restart"}
-                aria-label="关闭"
-                onClick={() => setRestartOpen(false)}
-              >
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body ch-form-stack">
-              <p style={{ margin: 0 }}>将按原镜像重启所选服务，期间对应服务会短暂中断。</p>
-              {availableServices.length > 0 && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {availableServices.map(name => (
-                    <label key={name} className="ch-check" style={{ fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={selectedServices.includes(name)}
-                        disabled={busyAction === "restart"}
-                        onChange={() => toggleService(name)}
-                      />
-                      <span className="ch-mono">{name}</span>
-                      {item.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
-                    </label>
-                  ))}
-                  {selectedServices.length === 0 && (
-                    <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="ch-modal-foot">
-              <button type="button" className="ch-btn" disabled={busyAction === "restart"} onClick={() => setRestartOpen(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="ch-btn ch-btn-danger"
-                disabled={busyAction === "restart" || (availableServices.length > 0 && selectedServices.length === 0)}
-                onClick={() => { void runQuickRestart(); }}
-              >
-                {busyAction === "restart" ? "提交中…" : "确认批准重启"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {!restartOpen && restartAction.error && (
+        <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />
+      )}
+      {!repairOpen && repairAction.error && (
+        <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />
       )}
 
-      <ConfirmDialog
-        open={repairOpen}
-        title={`基于线上版本为「${item.environment_id}」发起自动修复？`}
-        confirmLabel="确认发起自动修复"
-        danger={false}
-        busy={busyAction === "repair"}
-        description={
-          <div className="ch-form-stack">
-            <p style={{ margin: 0 }}>将基于当前线上版本创建修复任务并开始处理。</p>
-            <label className="ch-field">
-              <span className="ch-field-label">补充验收要求（可选）</span>
-              <textarea
-                className="ch-textarea"
-                rows={3}
-                maxLength={2048}
-                placeholder="留空则按故障现场与诊断结论自动生成验收说明"
-                value={criteria}
-                onChange={e => setCriteria(e.target.value)}
-              />
-            </label>
-          </div>
+      <ModalShell
+        open={restartOpen}
+        size="sm"
+        busy={restarting}
+        dirty={restartDirty}
+        onClose={() => {
+          if (!restarting) {
+            restartAction.clearError();
+            setRestartOpen(false);
+          }
+        }}
+        bodyClassName="ch-form-stack"
+        title={
+          <>
+            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+            <span>确认批准重启「{item.environment_id}」服务？</span>
+          </>
         }
-        onCancel={() => { if (!busyAction) setRepairOpen(false); }}
-        onConfirm={() => { void runQuickRepair(); }}
-      />
+        footer={requestClose => (
+          <>
+            {workerOffline && (
+              <span className="ch-field-hint" style={{ marginRight: "auto" }}>
+                Worker 离线，提交将排队。
+              </span>
+            )}
+            <button type="button" className="ch-btn" disabled={restarting} onClick={requestClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-danger"
+              disabled={restarting || (availableServices.length > 0 && selectedServices.length === 0)}
+              onClick={() => { void runQuickRestart(); }}
+            >
+              {restarting ? "提交中…" : "确认批准重启"}
+            </button>
+          </>
+        )}
+      >
+        <p style={{ margin: 0 }}>将按原镜像重启所选服务，期间对应服务会短暂中断。</p>
+        {availableServices.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {availableServices.map(name => (
+              <label key={name} className="ch-check" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={selectedServices.includes(name)}
+                  disabled={restarting}
+                  onChange={() => toggleService(name)}
+                />
+                <span className="ch-mono">{name}</span>
+                {item.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
+              </label>
+            ))}
+            {selectedServices.length === 0 && (
+              <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
+            )}
+          </div>
+        )}
+        {restartAction.error && (
+          <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />
+        )}
+      </ModalShell>
+
+      <ModalShell
+        open={repairOpen}
+        size="md"
+        busy={repairing}
+        dirty={repairDirty}
+        onClose={() => {
+          if (!repairing) {
+            repairAction.clearError();
+            setRepairOpen(false);
+            setCriteria("");
+          }
+        }}
+        bodyClassName="ch-form-stack"
+        title={`基于线上版本为「${item.environment_id}」发起自动修复？`}
+        footer={requestClose => (
+          <>
+            {workerOffline && (
+              <span className="ch-field-hint" style={{ marginRight: "auto" }}>
+                Worker 离线，提交将排队。
+              </span>
+            )}
+            <button type="button" className="ch-btn" disabled={repairing} onClick={requestClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-primary"
+              disabled={repairing}
+              onClick={() => { void runQuickRepair(); }}
+            >
+              {repairing ? "提交中…" : "确认发起自动修复"}
+            </button>
+          </>
+        )}
+      >
+        <p style={{ margin: 0 }}>将基于当前线上版本创建修复任务并开始处理。</p>
+        <label className="ch-field">
+          <span className="ch-field-label">补充验收要求（可选）</span>
+          <textarea
+            className="ch-textarea"
+            rows={3}
+            maxLength={2048}
+            disabled={repairing}
+            placeholder="留空则按故障现场与诊断结论自动生成验收说明"
+            value={criteria}
+            onChange={e => setCriteria(e.target.value)}
+          />
+        </label>
+        {repairAction.error && (
+          <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />
+        )}
+      </ModalShell>
     </article>
   );
 }
@@ -263,23 +414,27 @@ export function AttentionInboxCard({
   item: InboxTaskAttention;
   nav: AppNavigation;
 }) {
-  const [resuming, setResuming] = useState(false);
-  const [error, setError] = useState("");
+  const resumeAction = useCommandAction(hub);
   const task = hub.tasks.find(t => t.task_id === item.task_id);
   const { attention } = item;
+  const workerOffline = hub.stackHealth?.worker.online === false;
+  const resumeLock = `task:${item.task_id}:resume`;
+  const resuming = resumeAction.isRunning("resume");
+  const liveResumePending = resumeAction.pendingConflict
+    ? hub.pending.find(p => p.idempotency_key === resumeAction.pendingConflict!.idempotency_key) ?? null
+    : null;
 
   const resumeTask = async () => {
-    if (!task) return;
-    setError("");
-    setResuming(true);
-    const outcome = await hub.command(`${taskPath(task.task_id)}/resume`, {
+    if (!task || resuming) return;
+    const outcome = await resumeAction.run(`${taskPath(task.task_id)}/resume`, {
       expected_version: task.version,
       expected_control_revision: task.control_revision,
       expected_input_validity_revision: task.input_validity_revision,
+    }, "POST", {
+      actionKey: "resume",
+      lockKey: resumeLock,
     });
-    setResuming(false);
     if (outcome.ok) void hub.refreshInbox();
-    else if (outcome.error) setError(outcome.error);
   };
 
   const openAction = () => {
@@ -287,6 +442,8 @@ export function AttentionInboxCard({
       nav.openTask(item.task_id, "agent");
     } else if (attention.kind === "human_test") {
       nav.openTask(item.task_id, "human_test");
+    } else if (attention.kind === "merge_conflict") {
+      nav.openMergeQueue(undefined, item.task_id);
     } else {
       nav.openTask(item.task_id);
     }
@@ -296,12 +453,14 @@ export function AttentionInboxCard({
     attention.kind === "human_decision" ? "查看选项并回复"
       : attention.kind === "human_handoff" ? "查看工作区交接"
         : attention.kind === "operation_unknown" ? "核对操作结果"
-          : attention.kind === "merge_conflict" ? "查看冲突并处理"
-            : "前往处理";
+          : attention.kind === "merge_conflict" ? "处理合并冲突"
+            : "查看任务";
 
-  const resumeDisabledReason = hub.whyCannot("task.command")
+  const resumeDisabledReason = hub.whyCannot("task.command", resumeLock)
     ?? (task && task.state === "paused" && task.input_status !== "valid"
-      ? "请先在工作区确认人工交还的输入，再恢复任务" : undefined);
+      ? "请先在工作区确认人工交还的改动，再恢复任务" : undefined);
+
+  const canResume = attention.kind === "paused" && Boolean(task);
 
   return (
     <article className={`ch-inbox-card ${attention.kind === "failed" ? "accent-danger" : "accent-warn"}`}>
@@ -314,23 +473,35 @@ export function AttentionInboxCard({
           <h3 className="ch-inbox-card-title">{item.title}</h3>
           <span className="ch-code-tag">{item.collaboration_mode === "multi" ? "多 Agent" : "单开发"}</span>
         </div>
-        <div className="ch-btn-group">
-          {attention.kind === "paused" && task && (
-            <ActionButton
-              size="sm"
-              variant="primary"
-              disabled={!!resumeDisabledReason || resuming}
-              disabledReason={resumeDisabledReason}
-              onClick={() => { void resumeTask(); }}
-            >
-              <IconPlay size={11} />
-              <span>{resuming ? "恢复中…" : "恢复任务"}</span>
-            </ActionButton>
+        <div className="ch-action-with-hint">
+          {workerOffline && canResume && (
+            <span className="ch-worker-pill">
+              <span className="ch-worker-pill-dot" />
+              Worker 离线，提交将排队
+            </span>
           )}
-          <button type="button" className="ch-btn ch-btn-sm" onClick={openAction}>
-            <span>{actionLabel}</span>
-            <IconArrowUpRight size={12} />
-          </button>
+          <div className="ch-btn-group">
+            <button
+              type="button"
+              className={`ch-btn ch-btn-sm ${canResume ? "" : "ch-btn-primary"}`}
+              onClick={openAction}
+            >
+              <span>{actionLabel}</span>
+              <IconArrowUpRight size={12} />
+            </button>
+            {canResume && (
+              <ActionButton
+                size="sm"
+                variant="primary"
+                disabled={!!resumeDisabledReason || resuming}
+                disabledReason={resumeDisabledReason}
+                onClick={() => { void resumeTask(); }}
+              >
+                <IconPlay size={11} />
+                <span>{resuming ? "恢复中…" : "恢复任务"}</span>
+              </ActionButton>
+            )}
+          </div>
         </div>
       </div>
 
@@ -339,7 +510,27 @@ export function AttentionInboxCard({
         <span>建议下一步：{attention.next_action}</span>
         <span className="ch-mono">{shortenId(item.task_id, 10, 4)}</span>
       </div>
-      {error && <ErrorNotice code={error} prefix="恢复任务失败" />}
+      {resumeAction.error && (
+        <ErrorNotice
+          code={resumeAction.error}
+          prefix="恢复任务失败"
+          action={liveResumePending ? (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              disabled={hub.isBusy(`retry:${liveResumePending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(liveResumePending).then(outcome => {
+                  if (outcome.ok) resumeAction.clearError();
+                  else if (outcome.error) resumeAction.setError(outcome.error);
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${liveResumePending.idempotency_key}`) ? "核对中…" : "核对结果"}
+            </button>
+          ) : undefined}
+        />
+      )}
     </article>
   );
 }

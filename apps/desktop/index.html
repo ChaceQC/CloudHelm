@@ -1,2 +1,36 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>CloudHelm · 工程工作台</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CloudHelm · 工程工作台</title>
+    <script>
+      (() => {
+        try {
+          let saved = null;
+          try {
+            saved = localStorage.getItem("cloudhelm-theme");
+          } catch {
+            saved = null;
+          }
+          const theme =
+            saved === "light" || saved === "dark"
+              ? saved
+              : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
+          const root = document.documentElement;
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          root.style.backgroundColor = theme === "dark" ? "#111318" : "#eef1f6";
+        } catch {
+          // 忽略本地存储读取异常，由前端运行时接管主题
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -208,6 +208,8 @@ export interface ProjectAutomationSettings {
   default_deployment_binding_ids: string[];
   web_access_enabled: boolean;
   web_allowed_domains: string[];
+  default_human_test?: "disabled" | "required";
+  default_human_test_skip_allowed?: boolean;
 }
 export interface Project {
   schema_revision: "p1-identity-r1";
@@ -595,11 +597,16 @@ export interface HumanTestOptionItem {
   build_operation_id?: string | null;
   artifact_refs: EngineeringRef[];
 }
+export interface AvailableTester {
+  user_id: string;
+  display_name: string;
+}
 export interface HumanTestOptions {
   candidates: HumanTestOptionItem[];
   tester_id: string | null;
   unavailable_reason: string | null;
   skip_allowed: boolean;
+  available_testers?: AvailableTester[];
 }
 export interface HumanTestSession {
   session_id: string; round_id: string; revision: number; task_version: number; control_revision: number;
@@ -614,6 +621,8 @@ export interface HumanTestSession {
   final_input_set_ref: EngineeringRef; policy_ref: EngineeringRef; test_config_ref: EngineeringRef;
   dataset_ref: EngineeringRef; policy: { is_completion_gate: boolean; skip_allowed: boolean };
   tester: { kind: "human"; subject_id: string }; environment_id: string | null;
+  tester_display_name?: string | null;
+  concluded_by_display_name?: string | null;
   state: "preparing" | "awaiting_human" | "testing" | "completed" | "expired" | "cancelled";
   preparation_reason: string | null; ready_at: string | null; expires_at: string | null;
   last_human_activity_at: string | null; idle_warning_at: string | null; renewed_at: string | null;
@@ -649,8 +658,9 @@ export interface PreviewEnvironmentCommandResult {
 }
 export interface DeliverySummaryItem {
   kind: "release" | "configuration" | "environment" | "plan"; object_id: string; digest: string;
-  revision: number; binding_id?: string | null; release_id: string | null; config_revision_id: string | null;
-  target_id: string | null; operation_id: string | null; approved: boolean; status?: string | null;
+  revision: number; binding_id?: string | null; environment_id?: string | null; release_id: string | null;
+  config_revision_id: string | null; target_id: string | null; operation_id: string | null;
+  approved: boolean; status?: string | null; created_at?: string | null; task_title?: string | null;
 }
 export interface ReleaseListItem {
   object_id: string;
@@ -662,6 +672,10 @@ export interface ReleaseListItem {
     source_commit: string;
     [key: string]: unknown;
   };
+  created_at?: string;
+  sequence_number?: number;
+  task_title?: string | null;
+  change_summary?: string | null;
 }
 export interface ReleaseListView {
   items: ReleaseListItem[];
@@ -756,7 +770,8 @@ export interface Deployment extends Json {
     };
   } };
   approval: {
-    approval_id: string; approver_user_id: string; approved_at: string; expires_at: string; operation_id: string;
+    approval_id: string; approver_user_id: string; approver_display_name?: string | null;
+    approved_at: string; expires_at: string; operation_id: string;
   } | null;
   operation_id: string | null;
   status: "approval_pending" | "awaiting_remote_agent" | "execution_registered" | "needs_reconciliation"
@@ -1051,6 +1066,10 @@ export interface AgentRunStreamChunk {
   tool_status?: "streaming" | "executing" | "returned" | "retry" | "deferred" | null;
   operation_id?: string | null;
   summary?: string | null;
+  arguments_summary?: string | null;
+  output_summary?: string | null;
+  duration_ms?: number | null;
+  ok?: boolean | null;
 }
 
 export interface AgentRunStreamStatus {
@@ -1100,6 +1119,7 @@ export interface RoleBindingView {
   binding_id: string;
   project_id: string;
   user_id: string;
+  display_name?: string | null;
   role: MemberRole;
   actions: string[];
   revision: number;
@@ -1143,6 +1163,12 @@ export interface RegisteredGitSourceView {
   access_mode?: "read_only" | "read_write";
 }
 
+export interface SourceCommitSummary {
+  sha: string;
+  subject: string;
+  authored_at: string;
+}
+
 export interface SourceImportView {
   source_kind: SourceOperationKind;
   operation_id: string;
@@ -1160,6 +1186,8 @@ export interface SourceImportView {
     operation_id: string;
     source_ref: EngineeringRef;
   } | null;
+  latest_commit?: SourceCommitSummary | null;
+  registered_source_refs?: EngineeringRef[];
 }
 
 export interface SourceImportListView {
@@ -1337,6 +1365,10 @@ export interface TargetListItemView {
   docker_identity_kind: "oci_config" | "oci_manifest";
   supported_steps: string[];
   capacity: ResourceVector;
+  allocated_capacity?: ResourceVector | null;
+  available_capacity?: ResourceVector | null;
+  display_host?: string | null;
+  ssh_port?: number | null;
   binding_count: number;
   active_operation_count: number;
   heartbeat_status: "online" | "stale" | "never_observed";
@@ -1589,12 +1621,14 @@ export interface NotificationDeliveryView {
   notification_id: string;
   channel_id?: string;
   recipient_id: string;
+  recipient_display_name?: string | null;
   change: "opened" | "escalated" | "resolved" | "closed";
   status: "pending" | "unknown" | "delivered" | "failed" | "suppressed";
   created_at: string;
   delivered_at: string | null;
   acknowledged_at: string | null;
   acknowledged_by: string | null;
+  acknowledged_by_display_name?: string | null;
   attempts: number;
 }
 
@@ -1627,6 +1661,7 @@ export interface IncidentView {
   updated_at?: string;
   first_failed_at: string;
   owner_id: string | null;
+  owner_display_name?: string | null;
   previous_id: string | null;
   revision: number;
   resolved_at: string | null;
@@ -1860,4 +1895,50 @@ export interface RollbackPlanResult {
   current_database_revision: string | null;
   target_database_revision: string | null;
   risk_summary: string | null;
+}
+
+export type ProjectOperationKind =
+  | "build"
+  | "workspace"
+  | "development"
+  | "source"
+  | "deployment"
+  | "source_push"
+  | "github_actions"
+  | "restart"
+  | "backup"
+  | "restore";
+
+export type ProjectOperationOwnerKind =
+  | "task"
+  | "workspace"
+  | "development_environment"
+  | "environment"
+  | "incident"
+  | "project";
+
+export interface ProjectOperationSummary {
+  operation_id: string;
+  kind: ProjectOperationKind;
+  owner_kind: ProjectOperationOwnerKind;
+  owner_id: string;
+  owner_name?: string | null;
+  object_id?: string | null;
+  object_name?: string | null;
+  task_id?: string | null;
+  action?: string | null;
+  state: string;
+  code?: string | null;
+  summary?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface ProjectOperationListView {
+  items: ProjectOperationSummary[];
+}
+
+export interface ProjectOperationDetailView {
+  summary: ProjectOperationSummary;
+  detail: Json;
 }

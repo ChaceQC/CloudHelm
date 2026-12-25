@@ -46,6 +46,7 @@ _IDENTITY_UPDATES = {
             "default_collaboration_mode", "max_auto_continue_rounds", "max_auto_rework_attempts",
             "incident_investigation_budget_amount", "default_deployment_binding_ids",
             "web_access_enabled", "web_allowed_domains",
+            "default_human_test", "default_human_test_skip_allowed",
         ),
         "project_policies": ("authorization_revision",),
         "role_bindings": ("actions", "revision", "revoked_at"),

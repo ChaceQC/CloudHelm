@@ -4,15 +4,29 @@ interface IconProps extends SVGProps<SVGSVGElement> {
   size?: number;
 }
 
-function Base({ size = 15, children, ...props }: IconProps) {
+export function normalizeIconSize(size?: number): 14 | 16 | 20 {
+  if (size === undefined) return 16;
+  if (size <= 14) return 14;
+  if (size <= 18) return 16;
+  return 20;
+}
+
+const ICON_STROKE_WIDTH: Record<14 | 16 | 20, number> = {
+  14: 1.9,
+  16: 1.8,
+  20: 1.7,
+};
+
+function Base({ size, children, ...props }: IconProps) {
+  const normalizedSize = normalizeIconSize(size);
   return (
     <svg
-      width={size}
-      height={size}
+      width={normalizedSize}
+      height={normalizedSize}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.85}
+      strokeWidth={ICON_STROKE_WIDTH[normalizedSize]}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

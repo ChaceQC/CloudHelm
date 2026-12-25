@@ -5,33 +5,27 @@ export type AppPage =
   | "tasks"
   | "deploy"
   | "incidents"
-  | "settings"
-  | "toolbox";
+  | "settings";
+
+export type TasksViewTab = "tasks" | "merge_queue";
+
+export type DeployViewTab = "environments" | "releases" | "targets";
 
 export type SettingsTab =
   | "general"
   | "source"
   | "members"
   | "models"
-  | "github_actions"
   | "connection";
-
-export type ToolboxTab =
-  | "merge_queue"
-  | "delivery"
-  | "plans"
-  | "targets"
-  | "operations"
-  | "events";
 
 export type TaskTab = "overview" | "agent" | "verification" | "human_test" | "merge_resources";
 
-export type EnvDetailTab = "status" | "secrets" | "plans" | "logs" | "probes" | "backups";
+export type EnvDetailTab = "status" | "secrets" | "plans" | "logs" | "backups";
 
 export type OperationKind = "build" | "workspace" | "development" | "source" | "deployment";
 
 export interface OperationJumpTarget {
-  kind: OperationKind;
+  kind?: OperationKind;
   ownerId?: string;
   operationId: string;
   autoQuery?: boolean;
@@ -57,6 +51,7 @@ export interface IncidentJumpTarget {
 
 export interface DeployJumpTarget {
   bindingId?: string;
+  tab?: DeployViewTab;
   nonce: number;
 }
 
@@ -66,25 +61,30 @@ export interface TaskDiffIntent {
 }
 
 export type DrawerRequest =
-  | { kind: "operation"; target: Omit<OperationJumpTarget, "nonce"> }
+  | { kind: "operation"; target?: Omit<OperationJumpTarget, "nonce"> }
   | { kind: "events" }
-  | { kind: "diff"; title?: string; diff?: AgentDiff; taskId?: string; workItemId?: string }
+  | { kind: "diff"; title?: string; diff?: AgentDiff; taskId?: string; workItemId?: string; focusPath?: string }
   | { kind: "releases" }
+  | { kind: "release"; releaseId: string }
+  | { kind: "plan"; planId: string }
+  | { kind: "object"; objectId: string; objectKind?: "release" | "configuration" | "environment" }
   | { kind: "permissions" };
 
 export interface AppNavigation {
   goPage: (page: AppPage) => void;
   openSettings: (tab?: SettingsTab) => void;
-  openToolbox: (tab?: ToolboxTab) => void;
+  openTasksTab: (tab: TasksViewTab) => void;
   openTask: (taskId: string, tab?: TaskTab, options?: { openDiff?: boolean }) => void;
   openVerification: (taskId: string, reportId?: string) => void;
   openMergeQueue: (entryId?: string, taskId?: string) => void;
-  openActions: (operationId: string) => void;
-  openDeploy: (bindingId?: string) => void;
+  openActions: (operationId?: string) => void;
+  openDeploy: (bindingId?: string, tab?: DeployViewTab) => void;
+  openTargets: () => void;
   openIncident: (incidentId?: string) => void;
   openPlan: (planId: string) => void;
+  openRelease: (releaseId: string) => void;
   openObject: (objectId: string) => void;
-  openOperation: (target: Omit<OperationJumpTarget, "nonce">, options?: { fullPage?: boolean }) => void;
+  openOperation: (target?: Omit<OperationJumpTarget, "nonce">) => void;
   openDrawer: (drawer: DrawerRequest) => void;
 }
 
@@ -110,13 +110,13 @@ export function buildOperationJump(
 ): Omit<OperationJumpTarget, "nonce"> {
   const kind = inferOperationKind(operationId, options?.fallback ?? "build");
   if (kind === "build") {
-    return { kind, ownerId: options?.taskId, operationId, autoQuery: !!options?.taskId };
+    return { kind, ownerId: options?.taskId, operationId, autoQuery: true };
   }
   if (kind === "workspace") {
-    return { kind, ownerId: options?.workspaceId, operationId, autoQuery: !!options?.workspaceId };
+    return { kind, ownerId: options?.workspaceId, operationId, autoQuery: true };
   }
   if (kind === "development") {
-    return { kind, ownerId: options?.environmentId, operationId, autoQuery: !!options?.environmentId };
+    return { kind, ownerId: options?.environmentId, operationId, autoQuery: true };
   }
   return { kind, operationId, autoQuery: true };
 }

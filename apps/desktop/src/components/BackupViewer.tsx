@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { codeOf, objectPath, sessionChanged } from "../api";
+import { useRef, useState, type FormEvent } from "react";
+import { objectPath } from "../api";
 import { formatBytes, formatLocalTime } from "../lib/format";
+import { explainCode } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import type {
   BackupListView,
   BackupOperationView,
@@ -8,7 +11,8 @@ import type {
   RestoreOperationView,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconAlert, IconChevronDown, IconClose, IconDatabase, IconPlus, IconRefresh, IconTrash } from "./Icons";
+import { IconAlert, IconChevronDown, IconDatabase, IconPlus, IconRefresh, IconTrash } from "./Icons";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 const drillKinds = ["hub", "project", "ledger"] as const;
@@ -123,9 +127,9 @@ function PointDetails({ point }: { point: Point }) {
             : point.restored !== undefined ? "还原时核验通过" : "未核对",
         },
         { label: "隔离还原记录", value: point.restored !== undefined ? `${scope.result} · ${point.restored} 秒` : "未导入" },
-        ...(point.recoveryId ? [{ label: "Hub 恢复编号", value: point.recoveryId }] : []),
+        ...(point.recoveryId ? [{ label: "Hub 恢复编号", value: <IdChip value={point.recoveryId} /> }] : []),
+        { label: "清单 SHA-256", value: <IdChip value={point.digest} /> },
       ]} />
-      <div className="ch-field-hint">清单 SHA-256 <span className="ch-mono" style={{ overflowWrap: "anywhere" }}>{point.digest}</span></div>
       <Callout title="恢复影响">{scope.impact}</Callout>
     </>
   );
@@ -162,6 +166,7 @@ function OfflineBackupViewer({ embedded = false }: { embedded?: boolean }) {
   const [points, setPoints] = useState<Point[]>([]);
   const [selected, setSelected] = useState("");
   const [drill, setDrill] = useState<Drill>();
+  const [pastedText, setPastedText] = useState("");
   const [message, setMessage] = useState("");
   const point = points.find(item => item.digest === selected);
 
@@ -215,21 +220,46 @@ function OfflineBackupViewer({ embedded = false }: { embedded?: boolean }) {
           type="button"
           className="ch-btn ch-btn-sm"
           onClick={() => {
-            setPoints([]); setSelected(""); setDrill(undefined); setMessage("");
+            setPoints([]); setSelected(""); setDrill(undefined); setPastedText(""); setMessage("");
           }}
         >
           清空
         </button>
       </div>
-      <input
-        className="ch-input"
-        aria-label="粘贴命令输出"
-        placeholder="或在这里粘贴一条 JSON 输出"
-        autoComplete="off"
-        spellCheck={false}
-        value=""
-        onChange={event => void load(event.currentTarget.value)}
-      />
+      <div className="ch-form-stack" style={{ gap: 8 }}>
+        <label className="ch-field">
+          <span className="ch-field-label">粘贴命令输出 JSON</span>
+          <textarea
+            className="ch-textarea ch-input-mono"
+            rows={3}
+            aria-label="粘贴命令输出"
+            placeholder="在此粘贴备份或演练命令生成的 JSON 输出，再点击「导入 JSON」"
+            autoComplete="off"
+            spellCheck={false}
+            value={pastedText}
+            onChange={event => setPastedText(event.currentTarget.value)}
+          />
+        </label>
+        <div className="ch-btn-group">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            disabled={!pastedText.trim()}
+            onClick={() => { void load(pastedText); }}
+          >
+            导入 JSON
+          </button>
+          {pastedText && (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPastedText("")}
+            >
+              清空输入
+            </button>
+          )}
+        </div>
+      </div>
       {message && <div role="status" className="ch-field-hint">{message}</div>}
       {point && (
         <>
@@ -294,142 +324,149 @@ function OnlineEnvironmentBackups({
   environmentRevision?: number;
 }) {
   const basePath = objectPath(projectId, "environments", bindingId);
-  const [backups, setBackups] = useState<BackupListView | null>(null);
-  const [restores, setRestores] = useState<RestoreOperationView[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState("");
-  const [reload, setReload] = useState(0);
+  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+
+  const dataQuery = useScopedQuery<{ backups: BackupListView; restores: RestoreOperationView[] }>({
+    hub,
+    enabled: Boolean(projectId && bindingId),
+    resetKey: `${hub.generation ?? ""}\0${basePath}\0backups`,
+    deps: [envRev],
+    fetcher: async isCurrent => {
+      const [bk, rs] = await Promise.all([
+        hub.query<BackupListView>(`${basePath}/backups`, isCurrent),
+        hub.query<RestoreListView>(`${basePath}/restores`, isCurrent),
+      ]);
+      return { backups: bk, restores: rs.items ?? [] };
+    },
+  });
+
+  const backups = dataQuery.data?.backups ?? null;
+  const restores = dataQuery.data?.restores ?? [];
+  const loading = dataQuery.loading || dataQuery.refreshing;
 
   // 新建备份表单
   const [note, setNote] = useState("");
   const [includeDatabase, setIncludeDatabase] = useState(true);
   const [includeVolumes, setIncludeVolumes] = useState(true);
-  const [creating, setCreating] = useState(false);
+  const [createValidationError, setCreateValidationError] = useState("");
 
   // 各类确认弹窗
-  const [actionError, setActionError] = useState("");
-  const [busyId, setBusyId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<BackupOperationView | null>(null);
   const [deleteReason, setDeleteReason] = useState("");
   const [restoreTarget, setRestoreTarget] = useState<BackupOperationView | null>(null);
-  const [restoreEnvRev, setRestoreEnvRev] = useState(String(environmentRevision));
   const [restoreDowntimeAck, setRestoreDowntimeAck] = useState(false);
   const [restoreNote, setRestoreNote] = useState("");
   const [approveRestoreTarget, setApproveRestoreTarget] = useState<RestoreOperationView | null>(null);
 
-  useEffect(() => {
-    setRestoreEnvRev(String(environmentRevision));
-  }, [environmentRevision]);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setLoadError("");
-    void Promise.all([
-      hub.query<BackupListView>(`${basePath}/backups`, () => active),
-      hub.query<RestoreListView>(`${basePath}/restores`, () => active),
-    ])
-      .then(([bk, rs]) => {
-        if (!active) return;
-        setBackups(bk);
-        setRestores(rs.items ?? []);
-      })
-      .catch(reason => {
-        if (!sessionChanged(reason) && active) setLoadError(codeOf(reason));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, [basePath, hub.snapshot?.captured_at, reload]);
+  const createAction = useCommandAction(hub);
+  const approveBackupAction = useCommandAction(hub);
+  const deleteAction = useCommandAction(hub);
+  const restoreAction = useCommandAction(hub);
+  const approveRestoreAction = useCommandAction(hub);
 
   const canManage = backups?.can_manage ?? hub.can("project.manage");
   const canApprove = backups?.can_approve ?? hub.can("deployment.approve");
+
+  const createLockKey = `env:${bindingId}:backup:create`;
+  const creating = createAction.isRunning(createLockKey) || hub.isBusy(createLockKey);
+
+  const deleteLockKey = deleteTarget ? `env:${bindingId}:backup:${deleteTarget.backup_id}:delete` : "";
+  const deleteBusy = Boolean(deleteLockKey) && (deleteAction.isRunning(deleteLockKey) || hub.isBusy(deleteLockKey));
+
+  const restoreLockKey = restoreTarget ? `env:${bindingId}:backup:${restoreTarget.backup_id}:restore` : "";
+  const restoreBusy = Boolean(restoreLockKey) && (restoreAction.isRunning(restoreLockKey) || hub.isBusy(restoreLockKey));
+
+  const approveRestoreLockKey = approveRestoreTarget ? `env:${bindingId}:restore:${approveRestoreTarget.restore_id}:approve` : "";
+  const approveRestoreBusy = Boolean(approveRestoreLockKey)
+    && (approveRestoreAction.isRunning(approveRestoreLockKey) || hub.isBusy(approveRestoreLockKey));
 
   const createBackup = async (e: FormEvent) => {
     e.preventDefault();
     if (!canManage || creating) return;
     if (!includeDatabase && !includeVolumes) {
-      setActionError("请至少勾选「包含数据库」或「包含数据卷」。");
+      setCreateValidationError("请至少勾选「包含数据库」或「包含数据卷」。");
       return;
     }
-    setActionError("");
-    setCreating(true);
-    const outcome = await hub.command(`${basePath}/backups`, {
-      note: note.trim() || null,
-      include_database: includeDatabase,
-      include_volumes: includeVolumes,
-    });
-    setCreating(false);
+    setCreateValidationError("");
+    const outcome = await createAction.run(
+      `${basePath}/backups`,
+      {
+        note: note.trim() || null,
+        include_database: includeDatabase,
+        include_volumes: includeVolumes,
+      },
+      "POST",
+      { lockKey: createLockKey, actionKey: createLockKey },
+    );
     if (outcome.ok) {
       setNote("");
-      setReload(n => n + 1);
-    } else if (outcome.error) {
-      setActionError(outcome.error);
+      dataQuery.reload();
     }
   };
 
   const approveBackup = async (backup: BackupOperationView) => {
-    setActionError("");
-    setBusyId(backup.backup_id);
-    const outcome = await hub.command(`${basePath}/backups/${encodeURIComponent(backup.backup_id)}/approve`, {
-      backup_id: backup.backup_id,
-    });
-    setBusyId("");
-    if (outcome.ok) setReload(n => n + 1);
-    else if (outcome.error) setActionError(outcome.error);
+    const lockKey = `env:${bindingId}:backup:${backup.backup_id}:approve`;
+    if (approveBackupAction.isRunning(lockKey) || hub.isBusy(lockKey)) return;
+    const outcome = await approveBackupAction.run(
+      `${basePath}/backups/${encodeURIComponent(backup.backup_id)}/approve`,
+      { backup_id: backup.backup_id },
+      "POST",
+      { lockKey, actionKey: lockKey },
+    );
+    if (outcome.ok) dataQuery.reload();
   };
 
   const confirmDeleteBackup = async () => {
-    if (!deleteTarget) return;
-    setActionError("");
-    setBusyId(deleteTarget.backup_id);
-    const outcome = await hub.command(`${basePath}/backups/${encodeURIComponent(deleteTarget.backup_id)}/delete`, {
-      reason: deleteReason.trim() || null,
-    });
-    setBusyId("");
-    setDeleteTarget(null);
-    setDeleteReason("");
-    if (outcome.ok) setReload(n => n + 1);
-    else if (outcome.error) setActionError(outcome.error);
+    if (!deleteTarget || deleteBusy) return;
+    const outcome = await deleteAction.run(
+      `${basePath}/backups/${encodeURIComponent(deleteTarget.backup_id)}/delete`,
+      { reason: deleteReason.trim() || null },
+      "POST",
+      { lockKey: deleteLockKey, actionKey: deleteLockKey },
+    );
+    if (outcome.ok) {
+      setDeleteTarget(null);
+      setDeleteReason("");
+      dataQuery.reload();
+    }
   };
 
   const submitRestore = async () => {
-    if (!restoreTarget || !restoreTarget.sha256_digest || !restoreDowntimeAck) return;
-    const rev = Number(restoreEnvRev);
-    if (!Number.isInteger(rev) || rev < 0) {
-      setActionError("请输入有效的目标环境修订号。");
-      return;
+    if (!restoreTarget || !restoreTarget.sha256_digest || !restoreDowntimeAck || restoreBusy) return;
+    const outcome = await restoreAction.run(
+      `${basePath}/backups/${encodeURIComponent(restoreTarget.backup_id)}/restore`,
+      {
+        expected_sha256: restoreTarget.sha256_digest,
+        expected_environment_revision: environmentRevision,
+        acknowledge_downtime: true,
+        note: restoreNote.trim() || null,
+      },
+      "POST",
+      { lockKey: restoreLockKey, actionKey: restoreLockKey },
+    );
+    if (outcome.ok) {
+      setRestoreTarget(null);
+      setRestoreDowntimeAck(false);
+      setRestoreNote("");
+      dataQuery.reload();
     }
-    setActionError("");
-    setBusyId(restoreTarget.backup_id);
-    const outcome = await hub.command(`${basePath}/backups/${encodeURIComponent(restoreTarget.backup_id)}/restore`, {
-      expected_sha256: restoreTarget.sha256_digest,
-      expected_environment_revision: rev,
-      acknowledge_downtime: true,
-      note: restoreNote.trim() || null,
-    });
-    setBusyId("");
-    setRestoreTarget(null);
-    setRestoreDowntimeAck(false);
-    setRestoreNote("");
-    if (outcome.ok) setReload(n => n + 1);
-    else if (outcome.error) setActionError(outcome.error);
   };
 
   const confirmApproveRestore = async () => {
-    if (!approveRestoreTarget) return;
-    setActionError("");
-    setBusyId(approveRestoreTarget.restore_id);
-    const outcome = await hub.command(
+    if (!approveRestoreTarget || approveRestoreBusy) return;
+    const outcome = await approveRestoreAction.run(
       `${basePath}/restores/${encodeURIComponent(approveRestoreTarget.restore_id)}/approve`,
       { expected_sha256: approveRestoreTarget.expected_sha256 },
+      "POST",
+      { lockKey: approveRestoreLockKey, actionKey: approveRestoreLockKey },
     );
-    setBusyId("");
-    setApproveRestoreTarget(null);
-    if (outcome.ok) setReload(n => n + 1);
-    else if (outcome.error) setActionError(outcome.error);
+    if (outcome.ok) {
+      setApproveRestoreTarget(null);
+      dataQuery.reload();
+    }
   };
+
+  const topActionError = createValidationError || createAction.error || approveBackupAction.error;
 
   return (
     <div className="ch-form-stack">
@@ -438,14 +475,28 @@ function OnlineEnvironmentBackups({
           <IconDatabase size={15} />
           <strong>{envName ? `「${envName}」在线备份与还原` : "环境在线备份与还原"}</strong>
         </div>
-        <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => setReload(n => n + 1)}>
+        <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={dataQuery.reload}>
           <IconRefresh size={12} />
-          <span>刷新</span>
+          <span>{dataQuery.refreshing ? "刷新中…" : "刷新"}</span>
         </button>
       </div>
 
-      {loadError && <ErrorNotice code={loadError} prefix="查询环境备份或还原记录失败" />}
-      {actionError && <ErrorNotice code={actionError} prefix="备份或还原操作失败" />}
+      {dataQuery.error && (
+        <ErrorNotice
+          code={dataQuery.error}
+          prefix="查询环境备份或还原记录失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={dataQuery.reload}>重试</button>}
+        />
+      )}
+      {dataQuery.refreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={dataQuery.refreshError}
+          prefix="后台刷新环境备份与还原记录失败（仍显示上次结果）"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={dataQuery.reload}>重试</button>}
+        />
+      )}
+      {topActionError && <ErrorNotice code={topActionError} prefix="备份或还原操作失败" />}
 
       {canManage && (
         <section className="ch-card">
@@ -477,7 +528,7 @@ function OnlineEnvironmentBackups({
                 size="sm"
                 variant="primary"
                 disabled={!hub.writable || creating}
-                disabledReason={hub.whyCannot()}
+                disabledReason={hub.whyCannot(undefined, createLockKey)}
               >
                 <IconPlus size={12} />
                 <span>{creating ? "提交中…" : "发起环境备份"}</span>
@@ -511,13 +562,13 @@ function OnlineEnvironmentBackups({
                   <tr key={bk.backup_id}>
                     <td>
                       <IdChip value={bk.backup_id} />
-                      <div className="ch-muted" style={{ fontSize: 11 }}>
+                      <div className="ch-muted" style={{ fontSize: 12 }}>
                         <TimeText value={bk.completed_at ?? bk.created_at} />
                       </div>
                     </td>
                     <td>
                       <StatusBadge value={bk.status} label={BACKUP_STATUS_LABELS[bk.status]} />
-                      {bk.reason_code && <div className="ch-muted" style={{ fontSize: 11 }}>{bk.reason_code}</div>}
+                      {bk.reason_code && <div className="ch-muted" style={{ fontSize: 12 }}>{explainCode(bk.reason_code).title}</div>}
                     </td>
                     <td>
                       <div className="ch-mono">{formatBytes(bk.size_bytes)}</div>
@@ -525,39 +576,43 @@ function OnlineEnvironmentBackups({
                     </td>
                     <td>
                       <div>{bk.release_id ? <IdChip value={bk.release_id} /> : <span className="ch-muted">—</span>}</div>
-                      <div className="ch-muted" style={{ fontSize: 11 }}>
+                      <div className="ch-muted" style={{ fontSize: 12 }}>
                         迁移：{bk.database_revision ?? "无数据库"}
                       </div>
                     </td>
                     <td>
                       {bk.note && <div style={{ fontSize: 12 }}>{bk.note}</div>}
                       {bk.entries.length > 0 && (
-                        <div className="ch-muted" style={{ fontSize: 11 }}>
+                        <div className="ch-muted" style={{ fontSize: 12 }}>
                           {bk.entries.map(e => `${e.name} (${formatBytes(e.size_bytes)})`).join("、")}
                         </div>
                       )}
                     </td>
                     <td style={{ textAlign: "right" }}>
                       <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
-                        {bk.status === "pending" && canApprove && (
-                          <ActionButton
-                            size="sm"
-                            variant="primary"
-                            disabled={!hub.writable || busyId === bk.backup_id}
-                            disabledReason={hub.whyCannot()}
-                            onClick={() => void approveBackup(bk)}
-                          >
-                            {busyId === bk.backup_id ? "审批中…" : "审批备份"}
-                          </ActionButton>
-                        )}
+                        {bk.status === "pending" && canApprove && (() => {
+                          const approveKey = `env:${bindingId}:backup:${bk.backup_id}:approve`;
+                          const approvingBk = approveBackupAction.isRunning(approveKey) || hub.isBusy(approveKey);
+                          return (
+                            <ActionButton
+                              size="sm"
+                              variant="primary"
+                              disabled={!hub.writable || approvingBk}
+                              disabledReason={hub.whyCannot(undefined, approveKey)}
+                              onClick={() => void approveBackup(bk)}
+                            >
+                              {approvingBk ? "审批中…" : "审批备份"}
+                            </ActionButton>
+                          );
+                        })()}
                         {bk.status === "succeeded" && bk.sha256_digest && canManage && (
                           <ActionButton
                             size="sm"
-                            disabled={!hub.writable || busyId === bk.backup_id}
-                            disabledReason={hub.whyCannot()}
+                            disabled={!hub.writable || hub.isBusy(`env:${bindingId}:backup:${bk.backup_id}:restore`)}
+                            disabledReason={hub.whyCannot(undefined, `env:${bindingId}:backup:${bk.backup_id}:restore`)}
                             onClick={() => {
+                              restoreAction.clearError();
                               setRestoreTarget(bk);
-                              setRestoreEnvRev(String(environmentRevision));
                               setRestoreDowntimeAck(false);
                               setRestoreNote("");
                             }}
@@ -569,9 +624,10 @@ function OnlineEnvironmentBackups({
                           <ActionButton
                             size="sm"
                             variant="danger"
-                            disabled={!hub.writable || busyId === bk.backup_id}
-                            disabledReason={hub.whyCannot()}
+                            disabled={!hub.writable || hub.isBusy(`env:${bindingId}:backup:${bk.backup_id}:delete`)}
+                            disabledReason={hub.whyCannot(undefined, `env:${bindingId}:backup:${bk.backup_id}:delete`)}
                             onClick={() => {
+                              deleteAction.clearError();
                               setDeleteTarget(bk);
                               setDeleteReason("");
                             }}
@@ -612,38 +668,45 @@ function OnlineEnvironmentBackups({
                   <tr key={rs.restore_id}>
                     <td>
                       <IdChip value={rs.restore_id} />
-                      <div className="ch-muted" style={{ fontSize: 11 }}>备份 <IdChip value={rs.backup_id} /></div>
+                      <div className="ch-muted" style={{ fontSize: 12 }}>备份 <IdChip value={rs.backup_id} /></div>
                     </td>
                     <td>
                       <StatusBadge value={rs.status} label={RESTORE_STATUS_LABELS[rs.status]} />
-                      {rs.reason_code && <div className="ch-muted" style={{ fontSize: 11 }}>{rs.reason_code}</div>}
+                      {rs.reason_code && <div className="ch-muted" style={{ fontSize: 12 }}>{explainCode(rs.reason_code).title}</div>}
                     </td>
                     <td>
-                      <div className="ch-mono" style={{ fontSize: 11 }}>环境修订 r{rs.expected_environment_revision}</div>
+                      <div className="ch-mono" style={{ fontSize: 12 }}>环境修订 r{rs.expected_environment_revision}</div>
                       <IdChip value={rs.expected_sha256} />
                     </td>
                     <td>
                       <div>{rs.target_release_id ? <IdChip value={rs.target_release_id} /> : <span className="ch-muted">—</span>}</div>
-                      <div className="ch-muted" style={{ fontSize: 11 }}>
+                      <div className="ch-muted" style={{ fontSize: 12 }}>
                         迁移：{rs.target_database_revision ?? "无数据库"}
                       </div>
                     </td>
                     <td>
                       <TimeText value={rs.finished_at ?? rs.created_at} />
-                      {rs.approved_by && <div className="ch-muted" style={{ fontSize: 11 }}>审批人 {rs.approved_by}</div>}
+                      {rs.approved_by && <div className="ch-muted" style={{ fontSize: 12 }}>审批人 {rs.approved_by}</div>}
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      {rs.status === "pending" && canApprove && (
-                        <ActionButton
-                          size="sm"
-                          variant="danger"
-                          disabled={!hub.writable || busyId === rs.restore_id}
-                          disabledReason={hub.whyCannot()}
-                          onClick={() => setApproveRestoreTarget(rs)}
-                        >
-                          {busyId === rs.restore_id ? "审批中…" : "审批还原"}
-                        </ActionButton>
-                      )}
+                      {rs.status === "pending" && canApprove && (() => {
+                        const rsLockKey = `env:${bindingId}:restore:${rs.restore_id}:approve`;
+                        const rsBusy = approveRestoreAction.isRunning(rsLockKey) || hub.isBusy(rsLockKey);
+                        return (
+                          <ActionButton
+                            size="sm"
+                            variant="danger"
+                            disabled={!hub.writable || rsBusy}
+                            disabledReason={hub.whyCannot(undefined, rsLockKey)}
+                            onClick={() => {
+                              approveRestoreAction.clearError();
+                              setApproveRestoreTarget(rs);
+                            }}
+                          >
+                            {rsBusy ? "审批中…" : "审批还原"}
+                          </ActionButton>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -655,137 +718,152 @@ function OnlineEnvironmentBackups({
 
       <OfflineBackupViewer />
 
-      {restoreTarget && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="发起环境还原"
-          onClick={e => { if (e.target === e.currentTarget && !busyId) setRestoreTarget(null); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
-                <span>发起环境数据还原</span>
-              </h2>
-              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" disabled={!!busyId} aria-label="关闭" onClick={() => setRestoreTarget(null)}>
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body ch-form-stack">
-              <Callout tone="warn">
-                还原会用所选备份覆盖当前环境的数据卷和数据库内容，期间服务将短暂停机，且需有审批权限的用户再次确认才会执行。
-              </Callout>
-              <KeyValueGrid items={[
-                { label: "备份编号", value: <IdChip value={restoreTarget.backup_id} /> },
-                { label: "核对 SHA-256", value: <IdChip value={restoreTarget.sha256_digest} full /> },
-                { label: "关联 Release", value: restoreTarget.release_id ?? "—" },
-                { label: "数据库迁移版本", value: restoreTarget.database_revision ?? "无数据库" },
-              ]} />
-              <label className="ch-field">
-                <span className="ch-field-label">当前环境修订号核对（expected_environment_revision）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={0}
-                  required
-                  value={restoreEnvRev}
-                  onChange={e => setRestoreEnvRev(e.target.value)}
-                />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">还原说明（可选）</span>
-                <input className="ch-input" maxLength={256} value={restoreNote} onChange={e => setRestoreNote(e.target.value)} placeholder="说明本次还原原因" />
-              </label>
-              <label className="ch-check" style={{ fontSize: 13 }}>
-                <input type="checkbox" checked={restoreDowntimeAck} onChange={e => setRestoreDowntimeAck(e.target.checked)} />
-                <span>我已核对备份 SHA-256 与环境修订号，确认还原期间会短暂停机并覆盖现有数据。</span>
-              </label>
-            </div>
-            <div className="ch-modal-foot">
-              <button type="button" className="ch-btn" disabled={!!busyId} onClick={() => setRestoreTarget(null)}>取消</button>
-              <button
-                type="button"
-                className="ch-btn ch-btn-danger"
-                disabled={!!busyId || !restoreDowntimeAck}
-                onClick={() => void submitRestore()}
-              >
-                {busyId ? "提交中…" : "提交还原申请"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalShell
+        open={!!restoreTarget}
+        size="md"
+        asForm
+        onSubmit={e => {
+          e.preventDefault();
+          void submitRestore();
+        }}
+        busy={restoreBusy}
+        dirty={!!restoreTarget && (restoreNote.trim() !== "" || restoreDowntimeAck)}
+        onClose={() => {
+          if (restoreBusy) return;
+          setRestoreTarget(null);
+          setRestoreDowntimeAck(false);
+          setRestoreNote("");
+          restoreAction.clearError();
+        }}
+        bodyClassName="ch-form-stack"
+        title={
+          <>
+            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+            <span>发起环境数据还原</span>
+          </>
+        }
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={restoreBusy} onClick={requestClose}>取消</button>
+            <button
+              type="submit"
+              className="ch-btn ch-btn-danger"
+              disabled={restoreBusy || !restoreDowntimeAck}
+            >
+              {restoreBusy ? "提交中…" : "提交还原申请"}
+            </button>
+          </>
+        )}
+      >
+        {restoreTarget && (
+          <>
+            <Callout tone="warn">
+              还原会用所选备份覆盖当前环境的数据卷和数据库内容，期间服务将短暂停机，且需有审批权限的用户再次确认才会执行。
+            </Callout>
+            <KeyValueGrid items={[
+              { label: "备份编号", value: <IdChip value={restoreTarget.backup_id} /> },
+              { label: "核对 SHA-256", value: <IdChip value={restoreTarget.sha256_digest} /> },
+              { label: "当前环境修订号", value: <span className="ch-mono">r{environmentRevision}</span> },
+              { label: "关联 Release", value: restoreTarget.release_id ? <IdChip value={restoreTarget.release_id} /> : "—" },
+              { label: "数据库迁移版本", value: restoreTarget.database_revision ?? "无数据库" },
+            ]} />
+            <label className="ch-field">
+              <span className="ch-field-label">还原说明（可选）</span>
+              <input className="ch-input" maxLength={256} value={restoreNote} onChange={e => setRestoreNote(e.target.value)} placeholder="说明本次还原原因" />
+            </label>
+            <label className="ch-check" style={{ fontSize: 13 }}>
+              <input type="checkbox" checked={restoreDowntimeAck} onChange={e => setRestoreDowntimeAck(e.target.checked)} />
+              <span>我已核对备份 SHA-256 与环境修订号，确认还原期间会短暂停机并覆盖现有数据。</span>
+            </label>
+            {restoreAction.error && <ErrorNotice code={restoreAction.error} prefix="提交还原申请失败" />}
+          </>
+        )}
+      </ModalShell>
 
-      {approveRestoreTarget && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="审批环境还原"
-          onClick={e => { if (e.target === e.currentTarget && !busyId) setApproveRestoreTarget(null); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
-                <span>确认批准执行还原？</span>
-              </h2>
-              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" disabled={!!busyId} aria-label="关闭" onClick={() => setApproveRestoreTarget(null)}>
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body ch-form-stack">
-              <p style={{ margin: 0 }}>批准后将立即向目标节点下发还原作业，覆盖当前环境数据。</p>
-              <KeyValueGrid items={[
-                { label: "还原编号", value: <IdChip value={approveRestoreTarget.restore_id} /> },
-                { label: "来源备份", value: <IdChip value={approveRestoreTarget.backup_id} /> },
-                { label: "核对 SHA-256", value: <IdChip value={approveRestoreTarget.expected_sha256} full /> },
-                { label: "环境修订", value: `r${approveRestoreTarget.expected_environment_revision}` },
-              ]} />
-            </div>
-            <div className="ch-modal-foot">
-              <button type="button" className="ch-btn" disabled={!!busyId} onClick={() => setApproveRestoreTarget(null)}>取消</button>
-              <button type="button" className="ch-btn ch-btn-danger" disabled={!!busyId} onClick={() => void confirmApproveRestore()}>
-                {busyId ? "审批中…" : "确认批准还原"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalShell
+        open={!!approveRestoreTarget}
+        size="sm"
+        busy={approveRestoreBusy}
+        dirty={false}
+        onClose={() => {
+          if (approveRestoreBusy) return;
+          setApproveRestoreTarget(null);
+          approveRestoreAction.clearError();
+        }}
+        bodyClassName="ch-form-stack"
+        title={
+          <>
+            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+            <span>确认批准执行还原？</span>
+          </>
+        }
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={approveRestoreBusy} onClick={requestClose}>取消</button>
+            <button type="button" className="ch-btn ch-btn-danger" disabled={approveRestoreBusy} onClick={() => { void confirmApproveRestore(); }}>
+              {approveRestoreBusy ? "审批中…" : "确认批准还原"}
+            </button>
+          </>
+        )}
+      >
+        {approveRestoreTarget && (
+          <>
+            <p style={{ margin: 0 }}>批准后将立即向目标节点下发还原作业，覆盖当前环境数据。</p>
+            <KeyValueGrid items={[
+              { label: "还原编号", value: <IdChip value={approveRestoreTarget.restore_id} /> },
+              { label: "来源备份", value: <IdChip value={approveRestoreTarget.backup_id} /> },
+              { label: "核对 SHA-256", value: <IdChip value={approveRestoreTarget.expected_sha256} /> },
+              { label: "环境修订", value: <span className="ch-mono">r{approveRestoreTarget.expected_environment_revision}</span> },
+            ]} />
+            {approveRestoreAction.error && <ErrorNotice code={approveRestoreAction.error} prefix="审批还原失败" />}
+          </>
+        )}
+      </ModalShell>
 
-      {deleteTarget && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="删除备份"
-          onClick={e => { if (e.target === e.currentTarget && !busyId) setDeleteTarget(null); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title">删除备份 {deleteTarget.backup_id}？</h2>
-              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" disabled={!!busyId} aria-label="关闭" onClick={() => setDeleteTarget(null)}>
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body ch-form-stack">
-              <p style={{ margin: 0 }}>删除后将清理目标节点的备份文件，无法再使用该备份还原。</p>
-              <label className="ch-field">
-                <span className="ch-field-label">删除原因（可选）</span>
-                <input className="ch-input" maxLength={256} value={deleteReason} onChange={e => setDeleteReason(e.target.value)} placeholder="例如 已过期清理" />
-              </label>
-            </div>
-            <div className="ch-modal-foot">
-              <button type="button" className="ch-btn" disabled={!!busyId} onClick={() => setDeleteTarget(null)}>取消</button>
-              <button type="button" className="ch-btn ch-btn-danger" disabled={!!busyId} onClick={() => void confirmDeleteBackup()}>
-                {busyId ? "删除中…" : "确认删除"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalShell
+        open={!!deleteTarget}
+        size="sm"
+        asForm
+        onSubmit={e => {
+          e.preventDefault();
+          void confirmDeleteBackup();
+        }}
+        busy={deleteBusy}
+        dirty={!!deleteTarget && deleteReason.trim() !== ""}
+        onClose={() => {
+          if (deleteBusy) return;
+          setDeleteTarget(null);
+          setDeleteReason("");
+          deleteAction.clearError();
+        }}
+        bodyClassName="ch-form-stack"
+        title={
+          <>
+            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
+            <span>确认删除该备份？</span>
+          </>
+        }
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={deleteBusy} onClick={requestClose}>取消</button>
+            <button type="submit" className="ch-btn ch-btn-danger" disabled={deleteBusy}>
+              {deleteBusy ? "删除中…" : "确认删除"}
+            </button>
+          </>
+        )}
+      >
+        {deleteTarget && (
+          <>
+            <p style={{ margin: 0 }}>删除后将清理目标节点的备份文件，无法再使用该备份还原。</p>
+            <IdChip value={deleteTarget.backup_id} label="备份编号" />
+            <label className="ch-field">
+              <span className="ch-field-label">删除原因（可选）</span>
+              <input className="ch-input" maxLength={256} value={deleteReason} onChange={e => setDeleteReason(e.target.value)} placeholder="例如 已过期清理" />
+            </label>
+            {deleteAction.error && <ErrorNotice code={deleteAction.error} prefix="删除备份失败" />}
+          </>
+        )}
+      </ModalShell>
     </div>
   );
 }

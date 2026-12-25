@@ -3,21 +3,42 @@ import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
 import { AgentSessionModal } from "./AgentSessionModal";
 import { codeOf, sessionChanged, taskPath } from "./api";
 import { AgentBudgetBar } from "./components/AgentBudgetBar";
-import { AgentPlanningTab } from "./components/AgentPlanningTab";
+import { AgentPlanningTab, type PlanningSection } from "./components/AgentPlanningTab";
 import { AgentReplyModal, type AgentReplyTarget } from "./components/AgentReplyModal";
 import { AgentSessionsSplit, type SessionResumeInfo } from "./components/AgentSessionsSplit";
 import { AgentSpecialistAndRework } from "./components/AgentSpecialistAndRework";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import {
-  IconChevronDown, IconCpu, IconEye, IconFolder, IconGitMerge,
+  IconChevronDown, IconCpu, IconEye, IconGitMerge, IconSliders, IconTasks,
 } from "./components/Icons";
-import { Callout, ErrorNotice, SegmentedControl } from "./components/Primitives";
-import { WorkspaceControlDrawer } from "./components/WorkspaceControlDrawer";
+import { ModalShell } from "./components/ModalShell";
+import { ErrorNotice, SegmentedControl } from "./components/Primitives";
 import { shortenId, workItemName } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
 import { statusInfo } from "./lib/status";
-import type { Task } from "./types";
+import { useCommandAction } from "./lib/useCommandAction";
+import "./styles/phase4-task-agent.css";
+import type { CommandReceipt, Task } from "./types";
 import type { Hub } from "./useHub";
+
+function extractCreatedRunInfo(receipt?: CommandReceipt): { runId?: string; sessionId?: string } {
+  const raw = receipt?.result;
+  if (!raw || typeof raw !== "object") return {};
+  const record = raw as Record<string, unknown>;
+  const nestedRun = (record.run ?? record.agent_run) as Record<string, unknown> | undefined;
+  const nestedSession = (record.session ?? record.agent_session) as Record<string, unknown> | undefined;
+  const runId = typeof record.run_id === "string" && record.run_id
+    ? record.run_id
+    : typeof nestedRun?.run_id === "string" && nestedRun.run_id
+      ? nestedRun.run_id
+      : undefined;
+  const sessionId = typeof record.session_id === "string" && record.session_id
+    ? record.session_id
+    : typeof nestedSession?.session_id === "string" && nestedSession.session_id
+      ? nestedSession.session_id
+      : undefined;
+  return { runId, sessionId };
+}
 
 type QueryScope = {
   generation: Hub["generation"];
@@ -106,36 +127,76 @@ export function useAgentProgress(hub: Hub, task: Task | undefined, visible: bool
   return { scope, canRead, canQuery, summary, summaryRoute };
 }
 
-export type AgentTarget = { itemId: string; workspace: boolean };
-type SubTab = "sessions" | "planning" | "specialist" | "workspace";
+type ViewTab = "sessions" | "specialist";
 
-export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
-  hub: Hub; task: Task; nav: AppNavigation; progress: ReturnType<typeof useAgentProgress>;
-  initialTarget: AgentTarget | null;
+const PLANNING_MODAL_TITLES: Record<PlanningSection, string> = {
+  work_plan: "调整分工与工作项规划",
+  requirement: "变更需求与接口约定",
+  composition: "组合候选与联调",
+  all: "需求变更与多 Agent 协作",
+};
+
+export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
+  hub: Hub;
+  task: Task;
+  nav: AppNavigation;
+  progress: ReturnType<typeof useAgentProgress>;
+  onOpenTakeover?: (workItemId?: string) => void;
 }) {
   const { snapshot } = hub;
   const taskId = task.task_id;
   const { scope, canRead, canQuery, summary, summaryRoute } = progress;
-  const [selectedWorkItemId, setSelectedWorkItemId] = useState<string | null>(initialTarget?.itemId ?? null);
+  const [selectedWorkItemId, setSelectedWorkItemId] = useState<string | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [followPending, setFollowPending] = useState(false);
+  const followNextActiveRunRef = useRef(false);
+  const pendingRunIdRef = useRef<string | null>(null);
+  const pendingSessionIdRef = useRef<string | null>(null);
+  const baselineRunIdsRef = useRef<Set<string>>(new Set());
+  const handledCommandKeysRef = useRef<Set<string>>(new Set());
+  const lastFeedbackSeqRef = useRef<number>(hub.lastFeedback?.seq ?? 0);
   const lastDetailCursor = useRef(hub.events[0]?.cursor ?? 0);
   const detail = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const coordination = useAgentQuery<AgentRunDetail>(scope, hub.query);
   const [launchOpen, setLaunchOpen] = useState(false);
-  const [subTab, setSubTab] = useState<SubTab>(initialTarget?.workspace ? "workspace" : "sessions");
+  const [viewTab, setViewTab] = useState<ViewTab>("sessions");
+  const [planningModal, setPlanningModal] = useState<PlanningSection | null>(null);
   const [specialistResume, setSpecialistResume] = useState<{ role: "reviewer" | "verifier"; sessionId: string } | null>(null);
   const [replyTarget, setReplyTarget] = useState<AgentReplyTarget | null>(null);
-  const [replySubmitting, setReplySubmitting] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<{ runId: string } | null>(null);
   const [cancelReason, setCancelReason] = useState("");
-  const [cancelling, setCancelling] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; version: number; runIds: string[] } | null>(null);
-  const [deletingSession, setDeletingSession] = useState(false);
+
+  const runAction = useCommandAction(hub);
+  const cancelRunAction = useCommandAction(hub);
+  const deleteSessionAction = useCommandAction(hub);
 
   const route = taskPath(taskId);
   const runRoute = `${route}/agent-runs`;
   const currentAgent = canQuery ? summary.current?.value : undefined;
+  const currentAgentRef = useRef<AgentSummary | undefined>(currentAgent);
+  currentAgentRef.current = currentAgent;
   const isMultiMode = task.collaboration_mode === "multi" || task.work_items.length > 1;
+
+  useEffect(() => {
+    setSelectedWorkItemId(null);
+    setSelectedRunId(null);
+    setSelectedSessionId(null);
+    setFollowPending(false);
+    setPlanningModal(null);
+    followNextActiveRunRef.current = false;
+    pendingRunIdRef.current = null;
+    pendingSessionIdRef.current = null;
+    baselineRunIdsRef.current = new Set();
+    runAction.clearError();
+    cancelRunAction.clearError();
+    deleteSessionAction.clearError();
+    setCancelTarget(null);
+    setCancelReason("");
+    setDeleteTarget(null);
+    setReplyTarget(null);
+  }, [taskId, runAction.clearError, cancelRunAction.clearError, deleteSessionAction.clearError]);
 
   const coordinatorRun = currentAgent?.sessions
     .flatMap(session => session.policy?.role === "coordinator" ? session.runs : [])
@@ -178,14 +239,118 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
     if (canQuery && coordinatorRoute) coordination.load(coordinatorRoute);
   }, [scope, canQuery, coordinatorRoute]);
 
-  useEffect(() => {
-    if (!canLaunch) setLaunchOpen(false);
-  }, [canLaunch]);
-
-  const selectRun = useCallback((runId: string) => {
+  const selectRunManual = useCallback((runId: string, sessionId?: string) => {
+    followNextActiveRunRef.current = false;
+    pendingRunIdRef.current = null;
+    pendingSessionIdRef.current = null;
+    setFollowPending(false);
     setSelectedRunId(runId);
+    if (sessionId) setSelectedSessionId(sessionId);
     if (canQuery) detail.load(`${runRoute}/${encodeURIComponent(runId)}`);
   }, [canQuery, detail, runRoute]);
+
+  const autoSelectRun = useCallback((runId: string, sessionId?: string) => {
+    if (followNextActiveRunRef.current) return;
+    setSelectedRunId(runId);
+    if (sessionId) setSelectedSessionId(sessionId);
+    if (canQuery) detail.load(`${runRoute}/${encodeURIComponent(runId)}`);
+  }, [canQuery, detail, runRoute]);
+
+  const followCreatedRun = useCallback((receipt?: CommandReceipt, fallbackWorkItemId?: string) => {
+    if (receipt?.idempotency_key) {
+      if (handledCommandKeysRef.current.has(receipt.idempotency_key)) return;
+      handledCommandKeysRef.current.add(receipt.idempotency_key);
+      if (handledCommandKeysRef.current.size > 64) {
+        const first = handledCommandKeysRef.current.values().next().value;
+        if (first) handledCommandKeysRef.current.delete(first);
+      }
+    }
+    baselineRunIdsRef.current = new Set(
+      currentAgentRef.current?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? [],
+    );
+    const { runId, sessionId } = extractCreatedRunInfo(receipt);
+    followNextActiveRunRef.current = true;
+    pendingRunIdRef.current = runId ?? null;
+    pendingSessionIdRef.current = sessionId ?? null;
+    setFollowPending(true);
+    if (sessionId) setSelectedSessionId(sessionId);
+    if (fallbackWorkItemId && selectedWorkItemId && selectedWorkItemId !== fallbackWorkItemId) {
+      setSelectedWorkItemId(fallbackWorkItemId);
+    }
+    if (runId) {
+      setSelectedRunId(runId);
+      if (canQuery) detail.load(`${runRoute}/${encodeURIComponent(runId)}`);
+    }
+    if (canQuery) summary.load(summaryRoute);
+  }, [canQuery, detail, runRoute, selectedWorkItemId, summary, summaryRoute]);
+
+  useEffect(() => {
+    const fb = hub.lastFeedback;
+    if (!fb || fb.seq <= lastFeedbackSeqRef.current) return;
+    lastFeedbackSeqRef.current = fb.seq;
+    if (fb.method !== "POST" || fb.receipt.status >= 400) return;
+    const isMyRunRoute = fb.route === runRoute
+      || fb.route === `${route}/review-runs`
+      || fb.route === `${route}/verification-runs`;
+    if (!isMyRunRoute) return;
+    followCreatedRun(fb.receipt);
+  }, [hub.lastFeedback, runRoute, route, followCreatedRun]);
+
+  useEffect(() => {
+    if (!currentAgent || !followNextActiveRunRef.current) return;
+    const targetRunId = pendingRunIdRef.current;
+    const targetSessionId = pendingSessionIdRef.current;
+
+    if (targetRunId) {
+      const matchedSession = currentAgent.sessions.find(s =>
+        s.runs.some(r => r.run_id === targetRunId),
+      );
+      if (matchedSession) {
+        setSelectedSessionId(matchedSession.session_id);
+        if (selectedWorkItemId && matchedSession.work_item_id && matchedSession.work_item_id !== selectedWorkItemId) {
+          setSelectedWorkItemId(matchedSession.work_item_id);
+        }
+        setSelectedRunId(targetRunId);
+        const expectedRoute = `${runRoute}/${encodeURIComponent(targetRunId)}`;
+        if (canQuery && detail.current?.route !== expectedRoute) {
+          detail.load(expectedRoute);
+        }
+        followNextActiveRunRef.current = false;
+        pendingRunIdRef.current = null;
+        pendingSessionIdRef.current = null;
+        setFollowPending(false);
+      }
+      return;
+    }
+
+    const candidateSessions = targetSessionId
+      ? currentAgent.sessions.filter(s => s.session_id === targetSessionId)
+      : currentAgent.sessions;
+    const freshRuns = candidateSessions.flatMap(session =>
+      session.runs
+        .filter(run => !baselineRunIdsRef.current.has(run.run_id))
+        .map(run => ({ session, run })),
+    );
+    const activeRuns = candidateSessions.flatMap(session =>
+      session.runs
+        .filter(run => run.state === "running" || run.state === "queued")
+        .map(run => ({ session, run })),
+    );
+    const picked = freshRuns.find(x => x.run.state === "running" || x.run.state === "queued")
+      ?? freshRuns[0]
+      ?? activeRuns[0];
+    if (picked) {
+      setSelectedSessionId(picked.session.session_id);
+      if (selectedWorkItemId && picked.session.work_item_id && picked.session.work_item_id !== selectedWorkItemId) {
+        setSelectedWorkItemId(picked.session.work_item_id);
+      }
+      setSelectedRunId(picked.run.run_id);
+      if (canQuery) detail.load(`${runRoute}/${encodeURIComponent(picked.run.run_id)}`);
+      followNextActiveRunRef.current = false;
+      pendingSessionIdRef.current = null;
+      setFollowPending(false);
+    }
+  }, [currentAgent, canQuery, runRoute, selectedWorkItemId]);
 
   useEffect(() => {
     const opened = detail.current?.route;
@@ -220,21 +385,80 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
     ) ?? null;
   }, [currentAgent, selectedWorkItemId, sessionResumeState]);
 
+  const resumableLabel = useMemo(() => {
+    if (!resumableSession?.work_item_id) return undefined;
+    const work = task.work_items.find(w => w.work_item_id === resumableSession.work_item_id);
+    if (work?.assignment?.key) return workItemName(work.assignment.key);
+    return isMultiMode ? shortenId(resumableSession.work_item_id, 6, 4) : "单人开发";
+  }, [resumableSession, task.work_items, isMultiMode]);
+
   const canCancelRun = hub.can("task.command")
     && task.state === "active"
     && task.input_status === "valid"
     && !task.ordinary_progress_closed
     && !task.cancellation;
 
+  const cancelling = cancelRunAction.running;
+  const deletingSession = deleteSessionAction.running;
+  const replySubmitting = Boolean(replyTarget && runAction.isRunning(`reply:${replyTarget.sessionId}`));
+
+  const renderPendingRetry = (action: ReturnType<typeof useCommandAction>) => {
+    const pending = action.pendingConflict
+      ? hub.pending.find(item => item.idempotency_key === action.pendingConflict!.idempotency_key) ?? null
+      : null;
+    if (!pending) return undefined;
+    const retryBusy = hub.isBusy(`retry:${pending.idempotency_key}`);
+    return (
+      <button
+        type="button"
+        className="ch-btn ch-btn-sm"
+        disabled={retryBusy}
+        onClick={() => {
+          void hub.retry(pending).then(outcome => {
+            if (outcome.ok) action.clearError();
+            else if (outcome.error) action.setError(outcome.error);
+          });
+        }}
+      >
+        {retryBusy ? "核对中…" : "核对结果"}
+      </button>
+    );
+  };
+
+  const continueSession = async (session: AgentSummary["sessions"][number]) => {
+    if (!session.work_item_id) return;
+    const actionKey = `continue:${session.session_id}`;
+    if (runAction.isRunning(actionKey)) return;
+    const outcome = await runAction.run(runRoute, {
+      ...version,
+      work_item_id: session.work_item_id,
+      session_id: session.session_id,
+      expected_session_version: session.version,
+    }, "POST", {
+      actionKey,
+      lockKey: `agent-run:${session.session_id}`,
+    });
+    if (outcome.ok) {
+      followCreatedRun(outcome.receipt, session.work_item_id);
+    }
+  };
+
   const confirmCancelRun = async () => {
-    if (!cancelTarget) return;
-    setCancelling(true);
+    if (!cancelTarget || cancelling) return;
+    const targetRunId = cancelTarget.runId;
     const body: Record<string, unknown> = { ...version };
     if (cancelReason.trim()) body.reason = cancelReason.trim();
-    const outcome = await hub.command(`${runRoute}/${encodeURIComponent(cancelTarget.runId)}/cancel`, body);
-    setCancelling(false);
+    const outcome = await cancelRunAction.run(
+      `${runRoute}/${encodeURIComponent(targetRunId)}/cancel`,
+      body,
+      "POST",
+      {
+        actionKey: `cancel:${targetRunId}`,
+        lockKey: `agent-run-cancel:${targetRunId}`,
+      },
+    );
     if (outcome.ok) {
-      const targetPath = `${runRoute}/${encodeURIComponent(cancelTarget.runId)}`;
+      const targetPath = `${runRoute}/${encodeURIComponent(targetRunId)}`;
       setCancelTarget(null);
       setCancelReason("");
       summary.load(summaryRoute);
@@ -243,16 +467,25 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
   };
 
   const confirmDeleteSession = async () => {
-    if (!deleteTarget) return;
-    setDeletingSession(true);
-    const outcome = await hub.command(
-      `${route}/agent-sessions/${encodeURIComponent(deleteTarget.sessionId)}/delete`,
-      { ...version, expected_session_version: deleteTarget.version },
+    if (!deleteTarget || deletingSession) return;
+    const target = deleteTarget;
+    const outcome = await deleteSessionAction.run(
+      `${route}/agent-sessions/${encodeURIComponent(target.sessionId)}/delete`,
+      { ...version, expected_session_version: target.version },
+      "POST",
+      {
+        actionKey: `delete:${target.sessionId}`,
+        lockKey: `agent-session-delete:${target.sessionId}`,
+      },
     );
-    setDeletingSession(false);
     if (outcome.ok) {
-      if (replyTarget?.sessionId === deleteTarget.sessionId) setReplyTarget(null);
-      if (selectedRunId && deleteTarget.runIds.includes(selectedRunId)) {
+      if (replyTarget?.sessionId === target.sessionId) setReplyTarget(null);
+      if (selectedSessionId === target.sessionId) setSelectedSessionId(null);
+      if (selectedRunId && target.runIds.includes(selectedRunId)) {
+        followNextActiveRunRef.current = false;
+        pendingRunIdRef.current = null;
+        pendingSessionIdRef.current = null;
+        setFollowPending(false);
         setSelectedRunId(null);
         detail.close();
       }
@@ -261,7 +494,17 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
     }
   };
 
-  // Merge non-blocking notices into a single collapsible strip
+  const handleSelectWorkItem = useCallback((id: string | null) => {
+    followNextActiveRunRef.current = false;
+    pendingRunIdRef.current = null;
+    pendingSessionIdRef.current = null;
+    setFollowPending(false);
+    setSelectedWorkItemId(id);
+    setSelectedSessionId(null);
+    setSelectedRunId(null);
+    detail.close();
+  }, [detail]);
+
   const notices: string[] = [];
   if (!canRead) notices.push("当前账号没有读取 Agent 状态的权限。");
   if (canRead && !snapshot?.available_actions.includes("workspace.write")) {
@@ -275,18 +518,17 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
   }
 
   const workspaceItems = currentAgent?.work_items.filter(item => item.workspace_id) ?? [];
-  const workspaceItem = workspaceItems.find(item => item.work_item_id === selectedWorkItemId)
-    ?? workspaceItems[0]
-    ?? null;
+  const topContinuing = Boolean(resumableSession && runAction.isRunning(`continue:${resumableSession.session_id}`));
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <AgentBudgetBar
         task={task}
         agent={currentAgent}
         resumable={Boolean(resumableSession?.work_item_id)}
-        canAdvance={canAdvance}
-        advanceDisabledReason={advanceDisabledReason}
+        resumableLabel={resumableLabel}
+        canAdvance={canAdvance && !topContinuing}
+        advanceDisabledReason={topContinuing ? "正在提交继续推进请求…" : advanceDisabledReason}
         canLaunch={canLaunch}
         launchDisabledReason={advanceDisabledReason ?? (coordinating && task.work_items.length === 1
           ? "协调 Agent 正在拆分方案" : "请继续已有会话，或选择可启动的工作项")}
@@ -294,18 +536,7 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
         loading={Boolean(summary.current?.loading)}
         refreshDisabledReason={!canRead ? "没有读取状态权限" : undefined}
         onContinue={() => {
-          if (!resumableSession?.work_item_id) return;
-          void hub.command(runRoute, {
-            ...version,
-            work_item_id: resumableSession.work_item_id,
-            session_id: resumableSession.session_id,
-            expected_session_version: resumableSession.version,
-          }).then(outcome => {
-            if (outcome.ok) {
-              setSelectedRunId(null);
-              summary.load(summaryRoute);
-            }
-          });
+          if (resumableSession) void continueSession(resumableSession);
         }}
         onLaunch={() => setLaunchOpen(true)}
         onOpenModels={() => nav.openSettings("models")}
@@ -317,6 +548,13 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
       />
 
       {summary.current?.error && <ErrorNotice code={summary.current.error} prefix="读取 Agent 状态失败" />}
+      {runAction.error && (
+        <ErrorNotice
+          code={runAction.error}
+          prefix="推进 Agent 会话失败"
+          action={renderPendingRetry(runAction)}
+        />
+      )}
 
       {notices.length > 0 && (
         <details className="ch-agent-notice-bar">
@@ -330,38 +568,111 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
         </details>
       )}
 
-      <div>
+      <div className="ch-agent-toolbar-bar">
         <SegmentedControl
-          value={subTab}
-          onChange={setSubTab}
-          ariaLabel="Agent 开发分区"
+          value={viewTab}
+          onChange={setViewTab}
+          ariaLabel="开发视图切换"
           options={[
             { value: "sessions", label: "会话与运行", icon: <IconCpu size={13} /> },
-            {
-              value: "planning",
-              label: isMultiMode ? "规划与组合" : "规划与组合（单开发可选）",
-              icon: <IconGitMerge size={13} />,
-            },
             { value: "specialist", label: "审查与返工", icon: <IconEye size={13} /> },
-            { value: "workspace", label: "工作区接管", icon: <IconFolder size={13} /> },
           ]}
         />
+
+        {!isMultiMode && (
+          <div className="ch-btn-group">
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPlanningModal("requirement")}
+            >
+              <IconTasks size={12} />
+              <span>需求变更</span>
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPlanningModal("work_plan")}
+            >
+              <IconSliders size={12} />
+              <span>拆分为多 Agent</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {subTab === "sessions" && currentAgent && (
+      {isMultiMode && viewTab === "sessions" && currentAgent && (
+        <div className="ch-agent-workitem-strip">
+          <div className="ch-filter-chips" role="tablist" aria-label="按工作项筛选会话">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedWorkItemId === null}
+              className={`ch-filter-chip ${selectedWorkItemId === null ? "active" : ""}`}
+              onClick={() => handleSelectWorkItem(null)}
+            >
+              全部 ({currentAgent.sessions.length})
+            </button>
+            {currentAgent.work_items.map(item => {
+              const work = task.work_items.find(w => w.work_item_id === item.work_item_id);
+              const label = work?.assignment ? workItemName(work.assignment.key) : shortenId(item.work_item_id, 6, 4);
+              const count = currentAgent.sessions.filter(s => s.work_item_id === item.work_item_id).length;
+              return (
+                <button
+                  key={item.work_item_id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedWorkItemId === item.work_item_id}
+                  className={`ch-filter-chip ${selectedWorkItemId === item.work_item_id ? "active" : ""}`}
+                  onClick={() => handleSelectWorkItem(item.work_item_id)}
+                >
+                  {label} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="ch-btn-group">
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPlanningModal("work_plan")}
+            >
+              <IconSliders size={12} />
+              <span>调整分工</span>
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPlanningModal("requirement")}
+            >
+              <IconTasks size={12} />
+              <span>需求变更</span>
+            </button>
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => setPlanningModal("composition")}
+            >
+              <IconGitMerge size={12} />
+              <span>代码组合</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {viewTab === "sessions" && currentAgent && (
         <AgentSessionsSplit
           hub={hub}
           task={task}
           agent={currentAgent}
           nav={nav}
           selectedWorkItemId={selectedWorkItemId}
-          onSelectWorkItem={id => {
-            setSelectedWorkItemId(id);
-            setSelectedRunId(null);
-            detail.close();
-          }}
+          selectedSessionId={selectedSessionId}
           selectedRunId={selectedRunId}
-          onSelectRun={selectRun}
+          followPending={followPending}
+          onSelectRun={selectRunManual}
+          onAutoSelectRun={autoSelectRun}
           runDetail={detail.current && selectedRunId && detail.current.route === `${runRoute}/${encodeURIComponent(selectedRunId)}`
             ? detail.current : null}
           canQuery={canQuery}
@@ -369,33 +680,30 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
           advanceDisabledReason={advanceDisabledReason}
           canCancelRun={canCancelRun}
           deletingSession={deletingSession}
+          isContinuingSession={sessionId => runAction.isRunning(`continue:${sessionId}`) || runAction.isRunning(`reply:${sessionId}`)}
+          isCancellingRun={runId => cancelRunAction.isRunning(`cancel:${runId}`)}
+          isDeletingSession={sessionId => deleteSessionAction.isRunning(`delete:${sessionId}`)}
           hasLaunchableItems={newItems.length > 0}
           getResumeState={sessionResumeState}
-          onContinueSession={session => {
-            if (!session.work_item_id) return;
-            void hub.command(runRoute, {
-              ...version,
-              work_item_id: session.work_item_id,
-              session_id: session.session_id,
-              expected_session_version: session.version,
-            }).then(outcome => {
-              if (outcome.ok) {
-                setSelectedRunId(null);
-                summary.load(summaryRoute);
-              }
-            });
-          }}
+          onContinueSession={session => { void continueSession(session); }}
           onOpenReply={setReplyTarget}
           onResumeSpecialist={(role, sessionId) => {
             setSpecialistResume({ role, sessionId });
-            setSubTab("specialist");
+            setViewTab("specialist");
           }}
-          onCancelRun={runId => { setCancelTarget({ runId }); setCancelReason(""); }}
-          onDeleteSession={session => setDeleteTarget({
-            sessionId: session.session_id,
-            version: session.version,
-            runIds: session.runs.map(r => r.run_id),
-          })}
+          onCancelRun={runId => {
+            cancelRunAction.clearError();
+            setCancelTarget({ runId });
+            setCancelReason("");
+          }}
+          onDeleteSession={session => {
+            deleteSessionAction.clearError();
+            setDeleteTarget({
+              sessionId: session.session_id,
+              version: session.version,
+              runIds: session.runs.map(r => r.run_id),
+            });
+          }}
           onRunTerminal={runId => {
             if (!canQuery) return;
             summary.load(summaryRoute);
@@ -404,39 +712,7 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
         />
       )}
 
-      {subTab === "planning" && (
-        <AgentPlanningTab
-          hub={hub}
-          task={task}
-          agent={currentAgent}
-          nav={nav}
-          route={route}
-          runRoute={runRoute}
-          version={version}
-          isMultiMode={isMultiMode}
-          selectedWorkItemId={selectedWorkItemId}
-          canQuery={canQuery}
-          coordinatorRun={coordinatorRun}
-          coordinatorResult={coordination.current?.route === coordinatorRoute ? coordination.current : null}
-          coordinating={coordinating}
-          coordinateDisabledReason={coordinateDisabledReason}
-          advanceDisabledReason={advanceDisabledReason}
-          onSelectWorkItem={id => {
-            setSelectedWorkItemId(id);
-            if (id) setSubTab("sessions");
-          }}
-          onOpenWorkspace={wsId => {
-            const item = workspaceItems.find(entry => entry.workspace_id === wsId);
-            if (item) {
-              setSelectedWorkItemId(item.work_item_id);
-              setSubTab("workspace");
-            }
-          }}
-          onReloadSummary={() => summary.load(summaryRoute)}
-        />
-      )}
-
-      {subTab === "specialist" && currentAgent && (
+      {viewTab === "specialist" && currentAgent && (
         <AgentSpecialistAndRework
           hub={hub}
           task={task}
@@ -446,69 +722,77 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
           currency={currency}
           initialResumeTarget={specialistResume}
           onClearResumeTarget={() => setSpecialistResume(null)}
-          onRunQueued={() => {
+          onRunQueued={receipt => {
             setSpecialistResume(null);
-            summary.load(summaryRoute);
-            setSubTab("sessions");
+            followCreatedRun(receipt);
+            setViewTab("sessions");
           }}
         />
       )}
 
-      {subTab === "workspace" && (
-        <div className="ch-form-stack">
-          {workspaceItems.length > 1 && (
-            <div className="ch-filter-chips" role="tablist" aria-label="选择工作区">
-              {workspaceItems.map(item => {
-                const work = task.work_items.find(w => w.work_item_id === item.work_item_id);
-                const label = work?.assignment ? workItemName(work.assignment.key) : shortenId(item.work_item_id, 6, 4);
-                return (
-                  <button
-                    key={item.work_item_id}
-                    type="button"
-                    className={`ch-filter-chip ${workspaceItem?.work_item_id === item.work_item_id ? "active" : ""}`}
-                    onClick={() => setSelectedWorkItemId(item.work_item_id)}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {workspaceItem ? (
-            <WorkspaceControlDrawer
-              key={workspaceItem.workspace_id}
-              hub={hub}
-              task={task}
-              nav={nav}
-              version={version}
-              item={workspaceItem}
-              onRefresh={() => summary.load(summaryRoute)}
-            />
-          ) : (
-            <Callout tone="info">开发会话准备好工作区后，就可以在这里接管编辑。</Callout>
-          )}
-        </div>
-      )}
+      <ModalShell
+        open={planningModal !== null}
+        title={planningModal ? PLANNING_MODAL_TITLES[planningModal] : ""}
+        size="xl"
+        closeOnBackdrop
+        onClose={() => setPlanningModal(null)}
+      >
+        {planningModal && (
+          <AgentPlanningTab
+            hub={hub}
+            task={task}
+            agent={currentAgent}
+            nav={nav}
+            route={route}
+            runRoute={runRoute}
+            version={version}
+            isMultiMode={isMultiMode}
+            selectedWorkItemId={selectedWorkItemId}
+            canQuery={canQuery}
+            coordinatorRun={coordinatorRun}
+            coordinatorResult={coordination.current?.route === coordinatorRoute ? coordination.current : null}
+            coordinating={coordinating}
+            coordinateDisabledReason={coordinateDisabledReason}
+            advanceDisabledReason={advanceDisabledReason}
+            section={planningModal}
+            onSelectWorkItem={id => {
+              handleSelectWorkItem(id);
+              if (id) setPlanningModal(null);
+            }}
+            onOpenWorkspace={wsId => {
+              const item = workspaceItems.find(entry => entry.workspace_id === wsId);
+              if (item) {
+                setPlanningModal(null);
+                onOpenTakeover?.(item.work_item_id);
+              }
+            }}
+            onReloadSummary={() => summary.load(summaryRoute)}
+          />
+        )}
+      </ModalShell>
 
       <AgentReplyModal
         target={replyTarget}
         busy={replySubmitting}
         disabled={!canAdvance}
+        disabledReason={advanceDisabledReason}
         onClose={() => setReplyTarget(null)}
         onSubmit={async msg => {
           if (!replyTarget) return false;
-          setReplySubmitting(true);
-          const outcome = await hub.command(runRoute, {
+          const target = replyTarget;
+          const outcome = await runAction.run(runRoute, {
             ...version,
-            work_item_id: replyTarget.workItemId,
-            session_id: replyTarget.sessionId,
-            expected_session_version: replyTarget.version,
+            work_item_id: target.workItemId,
+            session_id: target.sessionId,
+            expected_session_version: target.version,
             human_message: msg,
+          }, "POST", {
+            actionKey: `reply:${target.sessionId}`,
+            lockKey: `agent-run:${target.sessionId}`,
+            suppressErrorToast: false,
           });
-          setReplySubmitting(false);
           if (outcome.ok) {
-            setSelectedRunId(null);
-            summary.load(summaryRoute);
+            followCreatedRun(outcome.receipt, target.workItemId);
           }
           return outcome.ok;
         }}
@@ -527,31 +811,58 @@ export function AgentPanel({ hub, task, nav, progress, initialTarget }: {
               <input
                 className="ch-input"
                 maxLength={256}
+                disabled={cancelling}
                 placeholder="例如：方向偏了，先补充说明再继续"
                 value={cancelReason}
                 onChange={e => setCancelReason(e.target.value)}
               />
             </label>
+            {cancelRunAction.error && (
+              <ErrorNotice
+                code={cancelRunAction.error}
+                prefix="取消本轮运行失败"
+                action={renderPendingRetry(cancelRunAction)}
+              />
+            )}
           </div>
         )}
         confirmLabel="确认取消"
         busy={cancelling}
         onConfirm={() => void confirmCancelRun()}
-        onCancel={() => { if (!cancelling) setCancelTarget(null); }}
+        onCancel={() => {
+          if (!cancelling) {
+            cancelRunAction.clearError();
+            setCancelTarget(null);
+          }
+        }}
       />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="确认删除这个会话？"
         description={(
-          <p style={{ margin: 0 }}>
-            将删除会话 <span className="ch-code-inline">{deleteTarget?.sessionId}</span>（含 {deleteTarget?.runIds.length ?? 0} 条运行记录），工作区代码会保留。
-          </p>
+          <div className="ch-form-stack">
+            <p style={{ margin: 0 }}>
+              将删除会话 <span className="ch-code-inline">{deleteTarget?.sessionId}</span>（含 {deleteTarget?.runIds.length ?? 0} 条运行记录），工作区代码会保留。
+            </p>
+            {deleteSessionAction.error && (
+              <ErrorNotice
+                code={deleteSessionAction.error}
+                prefix="删除会话失败"
+                action={renderPendingRetry(deleteSessionAction)}
+              />
+            )}
+          </div>
         )}
         confirmLabel="确认删除"
         busy={deletingSession}
         onConfirm={() => void confirmDeleteSession()}
-        onCancel={() => { if (!deletingSession) setDeleteTarget(null); }}
+        onCancel={() => {
+          if (!deletingSession) {
+            deleteSessionAction.clearError();
+            setDeleteTarget(null);
+          }
+        }}
       />
 
       {launchOpen && currentAgent && (

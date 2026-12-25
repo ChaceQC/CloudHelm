@@ -15,13 +15,13 @@ from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
 from modules.workflow.preflight import (
-    EXTERNAL_PROBE_WORKFLOW, MAINTENANCE_SCHEDULES, NOTIFICATIONS_WORKFLOW, workflow_inventory,
+    EXTERNAL_PROBE_WORKFLOW, MAINTENANCE_SCHEDULES, MODEL_PROBE_QUEUE, NOTIFICATIONS_WORKFLOW, workflow_inventory,
 )
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, WORKFLOW_QUEUES
 
 from .process_lock import acquire_worker_process_lock
 
-WORKER_QUEUES = tuple(sorted({*WORKFLOW_QUEUES.values(), "models", "maintenance"}))
+WORKER_QUEUES = tuple(sorted({*WORKFLOW_QUEUES.values(), "models", "maintenance", MODEL_PROBE_QUEUE}))
 ENGINEERING_CONCURRENCY_ENV = "CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY"
 DEFAULT_ENGINEERING_CONCURRENCY = 2
 MAX_ENGINEERING_CONCURRENCY = 16
@@ -68,7 +68,9 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.workspaces.workflows import register_workspace_workflows
     from modules.workspaces.development_workflows import register_development_environment_workflows
     from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
-    from modules.agent_runtime.workflows import REPLY_TIMEOUT_WORKFLOW, register_agent_workflows, reply_timeouts
+    from modules.agent_runtime.workflows import (
+        MODEL_PROBE_WORKFLOW, REPLY_TIMEOUT_WORKFLOW, model_probe, register_agent_workflows, reply_timeouts,
+    )
     from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
     from modules.integration.workflows import register_merge_workflows
     from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
@@ -125,9 +127,14 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         engineering=engineering,
         agent_runtime=agent_runtime,
     ))
+    _ = (MODEL_PROBE_WORKFLOW, model_probe)
     DBOS.listen_queues(WORKER_QUEUES)
     DBOS.launch()
     for queue in WORKER_QUEUES:
+        if queue == MODEL_PROBE_QUEUE:
+            DBOS.register_queue(queue, worker_concurrency=4, global_concurrency=4,
+                                polling_interval_sec=0.2)
+            continue
         if queue in {"engineering", "validation"}:
             limit = engineering_concurrency
         elif queue == "models" and experimental_parallel_models:

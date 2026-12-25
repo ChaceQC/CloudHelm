@@ -3,13 +3,15 @@ import { codeOf, sessionChanged, taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import { PREVIEW_START_HINTS } from "../lib/preview";
 import { statusInfo } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
+import { mergeItemName } from "../lib/useTaskMergeQueue";
 import type {
   DevelopmentEnvironmentListView, DevelopmentEnvironmentView, EnvironmentListView,
   EnvironmentView, HumanTestEnvironment, HumanTestOptions, Task, VerificationListView,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconPlay } from "./Icons";
-import { ActionButton, Callout, ErrorNotice, SegmentedControl } from "./Primitives";
+import { IconChevronDown, IconPlay, IconRefresh } from "./Icons";
+import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl } from "./Primitives";
 
 function parsePreviewParameters(raw: string): { ok: true; value: Record<string, string> } | { ok: false; message: string } {
   const trimmed = raw.trim();
@@ -48,8 +50,8 @@ export function StandalonePreviewStartForm({
   onStarted: (environment: HumanTestEnvironment) => void;
   onCancel: () => void;
 }) {
-  const canQuery = hub.connection === "live" && hub.snapshot?.available_actions.includes("operation.query");
-  const canRead = hub.connection === "live" && hub.snapshot?.available_actions.includes("resource.read");
+  const canQuery = hub.connection === "live" && !!hub.snapshot?.available_actions.includes("operation.query");
+  const canRead = hub.connection === "live" && !!hub.snapshot?.available_actions.includes("resource.read");
   const route = taskPath(task.task_id);
   const candidates = options?.candidates ?? [];
   const previewable = candidates.filter(item => item.preview_mode !== "none");
@@ -64,9 +66,15 @@ export function StandalonePreviewStartForm({
   const [verifiedIds, setVerifiedIds] = useState<string[]>([]);
   const [projectEnvs, setProjectEnvs] = useState<EnvironmentView[]>([]);
   const [devEnvs, setDevEnvs] = useState<DevelopmentEnvironmentView[]>([]);
+  const [devEnvReloadTick, setDevEnvReloadTick] = useState(0);
   const [loadingHints, setLoadingHints] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [error, setError] = useState("");
+  const [loadingDevEnvs, setLoadingDevEnvs] = useState(false);
+  const [devEnvsError, setDevEnvsError] = useState("");
+  const [manualDevOpOpen, setManualDevOpOpen] = useState(false);
+
+  const startAction = useCommandAction(hub);
+  const startLockKey = `standalone-preview:${task.task_id}:${mode}`;
+  const starting = startAction.isRunning("start");
 
   useEffect(() => {
     if (!canQuery) return;
@@ -77,7 +85,7 @@ export function StandalonePreviewStartForm({
       setVerifiedIds(ids);
       if (!options?.candidates.length && ids.length) setCandidateId(prev => prev || ids[0]);
     }, reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
+      if (!sessionChanged(reason)) startAction.setError(codeOf(reason));
     }).finally(() => {
       if (current) setLoadingHints(false);
     });
@@ -100,6 +108,8 @@ export function StandalonePreviewStartForm({
   useEffect(() => {
     if (!canRead || !canQuery || !task.project_id) return;
     let current = true;
+    setLoadingDevEnvs(true);
+    setDevEnvsError("");
     const devRoute = `/api/projects/${encodeURIComponent(task.project_id)}/tasks/${encodeURIComponent(task.task_id)}/development-environments`;
     void hub.query<DevelopmentEnvironmentListView>(devRoute, () => current).then(
       data => {
@@ -108,17 +118,39 @@ export function StandalonePreviewStartForm({
         setDevEnvs(items);
         const preferred = items.find(item => item.state === "ready" && item.latest_observation?.operation_id)
           ?? items.find(item => item.state !== "disposed" && item.latest_observation?.operation_id)
+          ?? items.find(item => Boolean(item.latest_observation?.operation_id))
           ?? items[0];
         if (preferred) {
-          setSelectedDevEnvId(prev => prev || preferred.environment_id);
+          setSelectedDevEnvId(prev => (prev && items.some(x => x.environment_id === prev) ? prev : preferred.environment_id));
           const opId = preferred.latest_observation?.operation_id ?? "";
           if (opId) setPrepareOpId(prev => prev || opId);
         }
       },
-      () => {},
-    );
+      reason => {
+        if (current && !sessionChanged(reason)) setDevEnvsError(codeOf(reason));
+      },
+    ).finally(() => {
+      if (current) setLoadingDevEnvs(false);
+    });
     return () => { current = false; };
-  }, [task.project_id, task.task_id, canRead, canQuery, hub.generation]);
+  }, [task.project_id, task.task_id, canRead, canQuery, hub.generation, devEnvReloadTick]);
+
+  const workItemLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const wi of task.work_items) {
+      map.set(wi.work_item_id, mergeItemName(wi.assignment?.key));
+    }
+    return map;
+  }, [task.work_items]);
+
+  const selectedDevEnv = useMemo(
+    () => devEnvs.find(item => item.environment_id === selectedDevEnvId) ?? null,
+    [devEnvs, selectedDevEnvId],
+  );
+  const readyDevEnvs = useMemo(
+    () => devEnvs.filter(item => Boolean(item.latest_observation?.operation_id)),
+    [devEnvs],
+  );
 
   const parsedParams = useMemo(() => parsePreviewParameters(parametersText), [parametersText]);
   const memoryMib = useMemo(() => {
@@ -168,8 +200,6 @@ export function StandalonePreviewStartForm({
     if (!value) return;
     if (isCandidate && (!parsedParams.ok || !memoryMib.ok)) return;
 
-    setError("");
-    setStarting(true);
     const guard = {
       expected_version: task.version,
       expected_control_revision: task.control_revision,
@@ -185,19 +215,26 @@ export function StandalonePreviewStartForm({
       ...guard,
       prepare_operation_id: value,
     };
-    const outcome = await hub.command(
+    const outcome = await startAction.run(
       isCandidate ? `${route}/candidate-previews` : `${route}/development-previews`,
       body,
+      "POST",
+      { actionKey: "start", lockKey: startLockKey },
     );
-    setStarting(false);
 
     if (outcome.ok) {
       const env = outcome.receipt?.result.environment as HumanTestEnvironment | undefined;
       if (env?.environment_id) onStarted(env);
       else onCancel();
-    } else if (outcome.error) {
-      setError(outcome.error);
     }
+  };
+
+  const formatDevEnvOption = (env: DevelopmentEnvironmentView) => {
+    const workItemLabel = workItemLabels.get(env.binding.work_item_id) ?? `工作区 ${shortenId(env.workspace_id, 10, 4)}`;
+    const stateLabel = statusInfo(env.state).label;
+    const servicesText = env.services.length > 0 ? ` · 服务 ${env.services.slice(0, 3).join("/")}` : "";
+    const readyHint = env.latest_observation?.operation_id ? "" : "（暂无可用准备操作）";
+    return `${workItemLabel} · ${stateLabel}${servicesText}（${shortenId(env.environment_id, 10, 4)}）${readyHint}`;
   };
 
   return (
@@ -205,150 +242,226 @@ export function StandalonePreviewStartForm({
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
         <SegmentedControl
           value={mode}
-          onChange={next => { setMode(next); setError(""); }}
-          ariaLabel="选择独立预览类型"
+          onChange={next => { setMode(next); startAction.clearError(); }}
+          ariaLabel="选择临时预览类型"
           options={[
             { value: "candidate", label: "候选预览" },
             { value: "development", label: "开发预览" },
           ]}
         />
-        {loadingHints && <span className="ch-muted">正在读取可用候选…</span>}
+        {mode === "candidate" && loadingHints && <span className="ch-muted">正在读取可用候选…</span>}
+        {mode === "development" && (
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={loadingDevEnvs}
+            onClick={() => setDevEnvReloadTick(n => n + 1)}
+          >
+            <IconRefresh size={11} />
+            <span>{loadingDevEnvs ? "读取中…" : "刷新开发环境"}</span>
+          </button>
+        )}
       </div>
 
       {mode === "candidate" && globalBlocker && (
         <Callout tone="warn" title={PREVIEW_START_HINTS[globalBlocker] ?? "当前 Hub 尚未就绪正式预览。"}>
-          <span className="ch-code-tag">{globalBlocker}</span>
+          请确认 Hub 预览服务与执行器配置就绪后再启动候选预览。
         </Callout>
       )}
 
       {mode === "candidate" ? (
         <div className="ch-form-stack">
-          {candidateChoices.length > 0 && (
+          {candidateChoices.length > 0 ? (
             <label className="ch-field">
-              <span className="ch-field-label">快捷选择本任务候选</span>
+              <span className="ch-field-label">选择候选版本</span>
               <select
                 className="ch-select"
                 value={candidateChoices.some(item => item.id === candidateId) ? candidateId : ""}
                 onChange={e => { if (e.target.value) setCandidateId(e.target.value); }}
               >
-                <option value="">选择下方已有候选，或直接手动输入候选 ID</option>
+                <option value="">请选择本任务候选版本</option>
                 {candidateChoices.map(item => (
                   <option key={item.id} value={item.id}>
-                    {item.label}（{shortenId(item.id, 14, 6)}）
+                    {item.label}（{shortenId(item.id, 12, 5)}）
                   </option>
                 ))}
               </select>
             </label>
-          )}
-          <label className="ch-field">
-            <span className="ch-field-label">候选版本 ID</span>
-            <input
-              className="ch-input ch-input-mono"
-              value={candidateId}
-              onChange={e => setCandidateId(e.target.value)}
-              maxLength={160}
-              required
-              placeholder="输入属于本任务的候选 ID（需支持预览配置）"
-            />
-          </label>
-          <div className="ch-form-row">
+          ) : (
             <label className="ch-field">
-              <span className="ch-field-label">复用环境绑定（选填）</span>
-              <select
-                className="ch-select"
-                value={bindingId}
-                onChange={e => setBindingId(e.target.value)}
-              >
-                <option value="">不复用项目环境绑定</option>
-                {projectEnvs.map(env => (
-                  <option key={env.value.binding_id} value={env.value.binding_id}>
-                    {env.value.environment_id} · {env.value.namespace}（{shortenId(env.value.binding_id, 12, 4)}）
-                  </option>
-                ))}
-              </select>
-              <span className="ch-field-hint">选择后可复用该环境已托管的密钥与配置文件。</span>
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">内存上限 MiB（选填，64～4096）</span>
+              <span className="ch-field-label">候选版本 ID</span>
               <input
                 className="ch-input ch-input-mono"
-                inputMode="numeric"
-                value={memoryMibInput}
-                onChange={e => setMemoryMibInput(e.target.value)}
-                placeholder="留空使用默认配置"
+                value={candidateId}
+                onChange={e => setCandidateId(e.target.value)}
+                maxLength={160}
+                required
+                placeholder="输入属于本任务的候选 ID（需支持预览配置）"
               />
-              {!memoryMib.ok && <span className="ch-field-hint" role="alert">{memoryMib.message}</span>}
             </label>
-          </div>
-          <label className="ch-field">
-            <span className="ch-field-label">自定义预览参数（选填，每行一条 KEY=VALUE）</span>
-            <textarea
-              className="ch-textarea ch-input-mono"
-              rows={2}
-              spellCheck={false}
-              value={parametersText}
-              onChange={e => setParametersText(e.target.value)}
-              placeholder={"FEATURE_FLAG=true\nLOG_LEVEL=debug"}
-            />
-            {!parsedParams.ok && <span className="ch-field-hint" role="alert">{parsedParams.message}</span>}
-          </label>
+          )}
+
+          <details className="ch-disclosure">
+            <summary>
+              <span>高级预览选项（复用环境、内存配额与自定义参数）</span>
+              <IconChevronDown size={13} />
+            </summary>
+            <div className="ch-disclosure-body ch-form-stack">
+              {candidateChoices.length > 0 && (
+                <label className="ch-field">
+                  <span className="ch-field-label">手动指定候选版本 ID（选填）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={candidateId}
+                    onChange={e => setCandidateId(e.target.value)}
+                    maxLength={160}
+                    placeholder="如需启动其他候选，可直接输入 ID"
+                  />
+                </label>
+              )}
+              <div className="ch-form-row">
+                <label className="ch-field">
+                  <span className="ch-field-label">复用环境绑定（选填）</span>
+                  <select
+                    className="ch-select"
+                    value={bindingId}
+                    onChange={e => setBindingId(e.target.value)}
+                  >
+                    <option value="">不复用项目环境绑定</option>
+                    {projectEnvs.map(env => (
+                      <option key={env.value.binding_id} value={env.value.binding_id}>
+                        {env.value.environment_id} · {env.value.namespace}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="ch-field-hint">选择后可复用该环境已托管的密钥与配置文件。</span>
+                </label>
+                <label className="ch-field">
+                  <span className="ch-field-label">内存上限 MiB（选填，64～4096）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    inputMode="numeric"
+                    value={memoryMibInput}
+                    onChange={e => setMemoryMibInput(e.target.value)}
+                    placeholder="留空使用默认配置"
+                  />
+                  {!memoryMib.ok && <span className="ch-field-hint" role="alert">{memoryMib.message}</span>}
+                </label>
+              </div>
+              <label className="ch-field">
+                <span className="ch-field-label">自定义预览参数（选填，每行一条 KEY=VALUE）</span>
+                <textarea
+                  className="ch-textarea ch-input-mono"
+                  rows={2}
+                  spellCheck={false}
+                  value={parametersText}
+                  onChange={e => setParametersText(e.target.value)}
+                  placeholder={"FEATURE_FLAG=true\nLOG_LEVEL=debug"}
+                />
+                {!parsedParams.ok && <span className="ch-field-hint" role="alert">{parsedParams.message}</span>}
+              </label>
+            </div>
+          </details>
         </div>
       ) : (
         <div className="ch-form-stack">
-          {devEnvs.length > 0 && (
-            <label className="ch-field">
-              <span className="ch-field-label">选择当前任务已有开发环境</span>
-              <select
-                className="ch-select"
-                value={selectedDevEnvId}
-                onChange={e => {
-                  const envId = e.target.value;
-                  setSelectedDevEnvId(envId);
-                  const found = devEnvs.find(item => item.environment_id === envId);
-                  if (found?.latest_observation?.operation_id) {
-                    setPrepareOpId(found.latest_observation.operation_id);
-                  }
-                }}
+          {devEnvsError && <ErrorNotice tone="warn" code={devEnvsError} prefix="读取开发环境列表失败" />}
+
+          {devEnvs.length > 0 ? (
+            <>
+              <label className="ch-field">
+                <span className="ch-field-label">选择已准备的开发环境</span>
+                <select
+                  className="ch-select"
+                  value={selectedDevEnvId}
+                  onChange={e => {
+                    const envId = e.target.value;
+                    setSelectedDevEnvId(envId);
+                    const found = devEnvs.find(item => item.environment_id === envId);
+                    setPrepareOpId(found?.latest_observation?.operation_id ?? "");
+                  }}
+                >
+                  <option value="">请选择一个开发环境</option>
+                  {devEnvs.map(env => (
+                    <option key={env.environment_id} value={env.environment_id}>
+                      {formatDevEnvOption(env)}
+                    </option>
+                  ))}
+                </select>
+                {selectedDevEnv && selectedDevEnv.latest_observation?.operation_id ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 12 }}>
+                    <span className="ch-muted">已自动关联准备操作：</span>
+                    <IdChip value={selectedDevEnv.latest_observation.operation_id} />
+                  </div>
+                ) : selectedDevEnv ? (
+                  <span className="ch-field-hint" style={{ color: "var(--warn-fg)" }}>
+                    该开发环境还没有可用的准备操作记录，请先在工作区抽屉勾选「同时开启预览支持」重新准备。
+                  </span>
+                ) : (
+                  <span className="ch-field-hint">
+                    从当前任务的开发环境中选择后会自动带入对应准备操作，无需手动复制 ID。
+                  </span>
+                )}
+              </label>
+
+              <details
+                className="ch-disclosure"
+                open={manualDevOpOpen || readyDevEnvs.length === 0}
+                onToggle={e => setManualDevOpOpen(e.currentTarget.open)}
               >
-                <option value="">选择已有开发环境，或在下方手动填写准备操作 ID</option>
-                {devEnvs.map(env => (
-                  <option key={env.environment_id} value={env.environment_id}>
-                    {shortenId(env.environment_id, 14, 6)} · {statusInfo(env.state).label} · 工作区 {shortenId(env.workspace_id, 10, 4)}
-                    {env.latest_observation?.operation_id ? ` · 操作 ${shortenId(env.latest_observation.operation_id, 10, 4)}` : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <summary>
+                  <span>手动输入准备操作 ID（备用）</span>
+                  <IconChevronDown size={13} />
+                </summary>
+                <div className="ch-disclosure-body">
+                  <label className="ch-field">
+                    <span className="ch-field-label">准备操作 ID</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={prepareOpId}
+                      onChange={e => setPrepareOpId(e.target.value)}
+                      maxLength={160}
+                      placeholder="输入准备开发环境时返回的操作 ID"
+                    />
+                  </label>
+                </div>
+              </details>
+            </>
+          ) : (
+            <>
+              <Callout tone="info">
+                {loadingDevEnvs
+                  ? "正在读取当前任务已准备的开发环境…"
+                  : "当前任务尚未发现已准备的开发环境。请先在「开发与会话 → 工作区接管」中勾选「同时开启预览支持」并准备环境，或在下方手动输入准备操作 ID。"}
+              </Callout>
+              <label className="ch-field">
+                <span className="ch-field-label">开发环境准备操作 ID（备用手动输入）</span>
+                <input
+                  className="ch-input ch-input-mono"
+                  value={prepareOpId}
+                  onChange={e => setPrepareOpId(e.target.value)}
+                  maxLength={160}
+                  required
+                  placeholder="输入准备开发环境时返回的操作 ID"
+                />
+              </label>
+            </>
           )}
-          <label className="ch-field">
-            <span className="ch-field-label">开发环境准备操作 ID</span>
-            <input
-              className="ch-input ch-input-mono"
-              value={prepareOpId}
-              onChange={e => setPrepareOpId(e.target.value)}
-              maxLength={160}
-              required
-              placeholder="输入准备开发环境时返回的操作 ID"
-            />
-            <span className="ch-field-hint">
-              {devEnvs.length > 0
-                ? "已自动读取当前任务的开发环境；若准备操作未开启预览支持，请在工作区抽屉勾选「同时开启预览支持」重新准备。"
-                : "请先在「开发与会话 → 工作区接管与开发环境」勾选「同时开启预览支持」并准备环境。"}
-            </span>
-          </label>
         </div>
       )}
 
-      {error && <ErrorNotice code={error} prefix="启动预览失败" />}
+      {startAction.error && <ErrorNotice code={startAction.error} prefix="启动预览失败" />}
 
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-        <button type="button" className="ch-btn ch-btn-sm" onClick={onCancel}>取消</button>
+        <button type="button" className="ch-btn ch-btn-sm" disabled={starting} onClick={onCancel}>取消</button>
         <ActionButton
           type="submit"
           variant="primary"
           size="sm"
           disabled={!!startDisabled || starting || !(mode === "candidate" ? candidateId.trim() : prepareOpId.trim())}
-          disabledReason={startDisabled}
+          disabledReason={startDisabled ?? (!(mode === "candidate" ? candidateId.trim() : prepareOpId.trim())
+            ? (mode === "candidate" ? "请选择候选版本" : "请先选择已准备的开发环境")
+            : undefined)}
         >
           <IconPlay size={12} />
           <span>{starting ? "正在提交…" : mode === "candidate" ? "启动候选预览" : "启动开发预览"}</span>

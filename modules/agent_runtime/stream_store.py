@@ -73,7 +73,7 @@ def _fit_payload_bytes(payload: dict[str, Any], *, max_payload_bytes: int = MAX_
     if _jsonb_text_bytes(payload) <= max_payload_bytes:
         return payload
     adjusted = dict(payload)
-    for field in ("text", "summary"):
+    for field in ("text", "output_summary", "arguments_summary", "summary"):
         val = adjusted.get(field)
         if isinstance(val, str) and val:
             lo, hi = 0, len(val)
@@ -164,19 +164,35 @@ class AgentRunStreamWriter:
             if kind == "handoff_started":
                 await self._append_locked("handoff_started", {})
             elif kind == "tool_call":
+                args_summary = event.get("arguments_summary")
                 await self._append_locked("tool_call", {
                     "tool_call_id": _trim_id(event.get("tool_call_id")),
                     "tool_name": _trim_id(event.get("tool_name")),
                     "tool_status": event.get("tool_status") if event.get("tool_status") in {"streaming", "executing"} else "executing",
+                    "arguments_summary": (
+                        sanitize_display_text(args_summary)[:512]
+                        if isinstance(args_summary, str) and args_summary
+                        else None
+                    ),
                 })
             elif kind == "tool_result":
                 summary = event.get("summary")
+                output_summary = event.get("output_summary")
+                duration_ms = event.get("duration_ms")
+                ok = event.get("ok")
                 await self._append_locked("tool_result", {
                     "tool_call_id": _trim_id(event.get("tool_call_id")),
                     "tool_name": _trim_id(event.get("tool_name")),
                     "tool_status": event.get("tool_status") if event.get("tool_status") in {"returned", "retry", "deferred"} else "returned",
                     "operation_id": _trim_id(event.get("operation_id")),
                     "summary": sanitize_display_text(summary)[:512] if isinstance(summary, str) and summary else None,
+                    "output_summary": (
+                        sanitize_display_text(output_summary)[:1024]
+                        if isinstance(output_summary, str) and output_summary
+                        else None
+                    ),
+                    "duration_ms": duration_ms if type(duration_ms) is int and 0 <= duration_ms <= 86_400_000 else None,
+                    "ok": ok if isinstance(ok, bool) else None,
                 })
 
     async def flush(self) -> None:
@@ -333,6 +349,10 @@ def read_run_stream_batch(
     cursor = after
     for row in rows:
         payload = row["payload_json"] if isinstance(row["payload_json"], dict) else {}
+        raw_args_summary = payload.get("arguments_summary")
+        raw_output_summary = payload.get("output_summary")
+        raw_duration = payload.get("duration_ms")
+        raw_ok = payload.get("ok")
         chunks.append(AgentRunStreamChunk(
             run_id=run_id,
             seq=row["seq"],
@@ -350,6 +370,10 @@ def read_run_stream_batch(
             tool_status=payload.get("tool_status"),
             operation_id=payload.get("operation_id"),
             summary=payload.get("summary"),
+            arguments_summary=raw_args_summary[:512] if isinstance(raw_args_summary, str) and raw_args_summary else None,
+            output_summary=raw_output_summary[:1024] if isinstance(raw_output_summary, str) and raw_output_summary else None,
+            duration_ms=raw_duration if type(raw_duration) is int and 0 <= raw_duration <= 86_400_000 else None,
+            ok=raw_ok if isinstance(raw_ok, bool) else None,
         ))
         cursor = row["seq"]
     status = AgentRunStreamStatus(

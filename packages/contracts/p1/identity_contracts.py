@@ -1,7 +1,7 @@
 """Public identity projections; authentication proofs are never request fields."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -58,6 +58,7 @@ class RoleBindingView(Contract):
     binding_id: Identifier
     project_id: Identifier
     user_id: Identifier
+    display_name: Annotated[str, Field(max_length=160)] | None = None
     role: MemberRole
     actions: tuple[Action, ...] = Field(min_length=1, max_length=20)
     revision: Revision

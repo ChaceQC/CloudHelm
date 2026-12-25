@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { BackupViewer } from "./components/BackupViewer";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { IconCheck, IconClose, IconDatabase, IconLink, IconRefresh } from "./components/Icons";
+import { IconActivity, IconCheck, IconDatabase, IconLink, IconRefresh, IconSearch } from "./components/Icons";
+import { ModalShell } from "./components/ModalShell";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import type { AppNavigation } from "./lib/navigation";
 import type { Hub } from "./useHub";
+import "./styles/phase4-ops-settings.css";
 
 const RECENT_HUBS_KEY = "cloudhelm-recent-hubs";
 const DEV_LOOPBACK_KEY = "cloudhelm-dev-loopback";
@@ -48,19 +51,24 @@ function isLoopbackHttp(value: string): boolean {
 
 export function ConnectionPanel({
   hub,
+  nav,
   onConnectedOpenTasks,
   onOpenPermissions,
 }: {
   hub: Hub;
+  nav?: AppNavigation;
   onConnectedOpenTasks?: () => void;
   onOpenPermissions?: () => void;
 }) {
   const [recentHubs, setRecentHubs] = useState<string[]>(loadRecentHubs);
   const [base, setBase] = useState(() => recentHubs[0] ?? "http://127.0.0.1:19080");
+  const [connectedUrl, setConnectedUrl] = useState(() => recentHubs[0] ?? "");
   const [dev, setDevState] = useState(() => loadBoolPref(DEV_LOOPBACK_KEY, false));
   const [importCredential, setImportState] = useState(() => loadBoolPref(IMPORT_CRED_KEY, true));
   const [confirmForget, setConfirmForget] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editInitial, setEditInitial] = useState<{ base: string; dev: boolean; importCredential: boolean } | null>(null);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   const setDev = (next: boolean) => {
@@ -72,30 +80,48 @@ export function ConnectionPanel({
     saveBoolPref(IMPORT_CRED_KEY, next);
   };
 
-  useEffect(() => {
-    if (!editModalOpen && !backupModalOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (backupModalOpen) setBackupModalOpen(false);
-      else if (editModalOpen && hub.connection !== "connecting") setEditModalOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [editModalOpen, backupModalOpen, hub.connection]);
+  const openEditModal = () => {
+    setEditInitial({ base, dev, importCredential });
+    setEditModalOpen(true);
+  };
+
+  const closeEditModal = () => {
+    if (editInitial) {
+      setBase(editInitial.base);
+      setDev(editInitial.dev);
+      setImport(editInitial.importCredential);
+    }
+    setEditModalOpen(false);
+    setEditInitial(null);
+  };
+
+  const editDirty = editModalOpen && editInitial !== null && (
+    base.trim() !== editInitial.base.trim()
+    || dev !== editInitial.dev
+    || importCredential !== editInitial.importCredential
+  );
 
   const needsLoopbackOptIn = isLoopbackHttp(base) && !dev;
   const connecting = hub.connection === "connecting";
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (needsLoopbackOptIn) return;
-    setRecentHubs(saveRecentHub(base));
-    await hub.connect(base, importCredential, dev);
-    if (editModalOpen) setEditModalOpen(false);
+    const allowLoopback = dev || needsLoopbackOptIn;
+    if (needsLoopbackOptIn) {
+      setDev(true);
+    }
+    const cleanUrl = base.trim().replace(/\/+$/, "");
+    setRecentHubs(saveRecentHub(cleanUrl));
+    setConnectedUrl(cleanUrl);
+    await hub.connect(base, importCredential, allowLoopback);
+    if (editModalOpen) {
+      setEditModalOpen(false);
+      setEditInitial(null);
+    }
   };
 
-  const connectForm = (
-    <form className="ch-form-stack" onSubmit={e => void handleConnect(e)}>
+  const connectFields = (
+    <>
       <div className="ch-field">
         <span className="ch-field-label">Hub 地址</span>
         <input
@@ -125,16 +151,8 @@ export function ConnectionPanel({
       </div>
 
       {needsLoopbackOptIn && (
-        <Callout
-          tone="info"
-          title="本机 HTTP 地址"
-          action={
-            <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setDev(true)}>
-              允许并启用
-            </button>
-          }
-        >
-          允许本机 HTTP 后即可连接；正式环境请使用 HTTPS。
+        <Callout tone="info" title="检测到本机 HTTP 地址">
+          直接点击下方按钮会自动允许本机 HTTP 并立即连接；正式环境请改用 HTTPS 地址。
         </Callout>
       )}
 
@@ -153,51 +171,34 @@ export function ConnectionPanel({
           <div className="ch-field-hint">仅用于本机调试。</div>
         </div>
       </label>
+    </>
+  );
 
+  const connectForm = (
+    <form className="ch-form-stack" onSubmit={e => void handleConnect(e)}>
+      {connectFields}
       <div className="ch-btn-group" style={{ paddingTop: 4 }}>
         <button
           type="submit"
           className="ch-btn ch-btn-primary"
-          disabled={connecting || needsLoopbackOptIn}
-          title={needsLoopbackOptIn ? "请先勾选「允许本机 HTTP 连接」" : undefined}
+          disabled={connecting}
         >
           <IconLink size={13} />
-          <span>{connecting ? "连接中…" : hub.identity ? "重新连接" : "连接 Hub"}</span>
+          <span>{connecting ? "连接中…" : needsLoopbackOptIn ? "允许本机 HTTP 并连接" : "连接 Hub"}</span>
         </button>
-        {editModalOpen && (
-          <button type="button" className="ch-btn" disabled={connecting} onClick={() => setEditModalOpen(false)}>
-            取消
-          </button>
-        )}
       </div>
     </form>
   );
 
-  const backupModal = backupModalOpen && (
-    <div
-      className="ch-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="离线备份与演练查看"
-      onClick={e => { if (e.target === e.currentTarget) setBackupModalOpen(false); }}
+  const backupModal = (
+    <ModalShell
+      open={backupModalOpen}
+      size="lg"
+      title="离线备份与演练工具"
+      onClose={() => setBackupModalOpen(false)}
     >
-      <div className="ch-modal">
-        <div className="ch-modal-head">
-          <h2 className="ch-modal-title">离线备份与演练工具</h2>
-          <button
-            type="button"
-            className="ch-btn ch-btn-ghost ch-btn-icon"
-            aria-label="关闭"
-            onClick={() => setBackupModalOpen(false)}
-          >
-            <IconClose size={15} />
-          </button>
-        </div>
-        <div className="ch-modal-body">
-          <BackupViewer embedded />
-        </div>
-      </div>
-    </div>
+      <BackupViewer embedded />
+    </ModalShell>
   );
 
   if (!hub.identity) {
@@ -254,6 +255,9 @@ export function ConnectionPanel({
     );
   }
 
+  const currentHubUrl = connectedUrl || recentHubs[0] || base;
+  const health = hub.stackHealth;
+
   return (
     <div className="ch-single-pane">
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
@@ -280,7 +284,7 @@ export function ConnectionPanel({
             <StatusBadge value={hub.connection} />
           </div>
           <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setEditModalOpen(true)}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={openEditModal}>
               <IconLink size={12} />
               <span>修改连接地址</span>
             </button>
@@ -299,25 +303,31 @@ export function ConnectionPanel({
 
         <KeyValueGrid
           items={[
+            { label: "Hub 地址", value: <span className="ch-mono">{currentHubUrl}</span> },
             { label: "当前用户", value: <strong>{hub.identity.display_name}</strong> },
-            { label: "用户 ID", value: <IdChip value={hub.identity.user_id} /> },
-            { label: "会话 ID", value: <IdChip value={hub.identity.session_id} /> },
             { label: "会话有效期", value: <TimeText value={hub.identity.expires_at} mode="countdown" /> },
             ...(hub.snapshot ? [
               { label: "当前项目", value: <strong>{hub.snapshot.project.name}</strong> },
-              { label: "权限修订", value: <span className="ch-mono">r{hub.snapshot.project.permission_revision}</span> },
-              { label: "同步流", value: <IdChip value={hub.snapshot.stream_id} /> },
-              { label: "同步游标", value: <span className="ch-mono">#{hub.snapshot.cursor}</span> },
               { label: "最近同步", value: <TimeText value={hub.snapshot.captured_at} /> },
             ] : []),
           ]}
         />
 
         <div className="ch-btn-group" style={{ paddingTop: 4, borderTop: "1px solid var(--border-subtle)" }}>
-          <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.disconnect(false); }}>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={disconnecting}
+            onClick={() => { void hub.disconnect(false); }}
+          >
             断开连接
           </button>
-          <button type="button" className="ch-btn ch-btn-sm ch-btn-danger" onClick={() => setConfirmForget(true)}>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-danger"
+            disabled={disconnecting}
+            onClick={() => setConfirmForget(true)}
+          >
             断开并删除本机凭据
           </button>
         </div>
@@ -328,7 +338,7 @@ export function ConnectionPanel({
         <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <h2 className="ch-section-title">Hub 服务健康状态</h2>
-            {hub.stackHealth && <StatusBadge value={hub.stackHealth.status} />}
+            {health && <StatusBadge value={health.status} />}
           </div>
           <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
             <IconRefresh size={12} />
@@ -336,86 +346,157 @@ export function ConnectionPanel({
           </button>
         </div>
 
-        {hub.stackHealth ? (
+        {health ? (
           <>
             <KeyValueGrid
               items={[
                 {
                   label: "数据库",
-                  value: hub.stackHealth.database.ready
-                    ? `就绪 · ${hub.stackHealth.database.business_revision ?? "—"} (${hub.stackHealth.database.application_version ?? "—"})`
-                    : "未就绪",
+                  value: (
+                    <StatusBadge
+                      value={health.database.ready ? "online" : "failed"}
+                      label={health.database.ready ? "就绪" : "未就绪"}
+                    />
+                  ),
                 },
                 {
                   label: "后台 Worker",
                   value: (
                     <StatusBadge
-                      value={hub.stackHealth.worker.online ? "online" : "stopped"}
-                      label={hub.stackHealth.worker.online ? "在线" : `离线 (${hub.stackHealth.worker.detail})`}
+                      value={health.worker.online ? "online" : "stopped"}
+                      label={health.worker.online ? "在线" : "离线"}
                     />
                   ),
                 },
                 {
                   label: "控制面独立监测",
-                  value: hub.stackHealth.hub_monitor_configured
+                  value: health.hub_monitor_configured
                     ? "已配置"
                     : <span className="ch-status warn">未配置</span>,
                 },
                 {
                   label: "本机资源宿主",
-                  value: !hub.stackHealth.resource_host.configured
+                  value: !health.resource_host.configured
                     ? "未配置"
-                    : hub.stackHealth.resource_host.reachable ? "已连通" : "不可达",
+                    : health.resource_host.reachable ? "已连通" : "不可达",
                 },
                 {
                   label: "工程执行器",
-                  value: hub.stackHealth.engineering_registered ? "已注册" : "未注册",
+                  value: health.engineering_registered ? "已注册" : "未注册",
                 },
                 {
-                  label: "远端节点心跳",
-                  value: `共 ${hub.stackHealth.remote_channel.target_count} 台 · 在线 ${hub.stackHealth.remote_channel.online_target_count} · 过期 ${hub.stackHealth.remote_channel.stale_target_count}`,
+                  label: "远端节点状态",
+                  value: health.remote_channel.stale_target_count > 0
+                    ? `共 ${health.remote_channel.target_count} 台 · 在线 ${health.remote_channel.online_target_count} 台 · 心跳超时 ${health.remote_channel.stale_target_count} 台`
+                    : `共 ${health.remote_channel.target_count} 台 · 在线 ${health.remote_channel.online_target_count} 台`,
                 },
-                { label: "检查时间", value: <TimeText value={hub.stackHealth.checked_at} /> },
+                { label: "检查时间", value: <TimeText value={health.checked_at} /> },
               ]}
             />
-            {hub.stackHealth.warnings.length > 0 && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {hub.stackHealth.warnings.map(code => <span className="ch-code-tag" key={code}>{code}</span>)}
-              </div>
+            {health.warnings.length > 0 && (
+              <Callout tone="warn" title={`服务运行提醒（${health.warnings.length} 项）`}>
+                部分非核心组件存在配置或连接提醒，可展开下方「技术详情」查看具体诊断代码。
+              </Callout>
             )}
           </>
         ) : (
           <p className="ch-muted" style={{ margin: 0 }}>暂无健康检查记录，点击右上角「重新检查」获取。</p>
         )}
+
+        <details className="ch-disclosure">
+          <summary><span>技术详情（会话标识、同步游标与服务端诊断码）</span></summary>
+          <div className="ch-disclosure-body ch-form-stack">
+            <KeyValueGrid
+              items={[
+                { label: "用户 ID", value: <IdChip value={hub.identity.user_id} /> },
+                { label: "会话 ID", value: <IdChip value={hub.identity.session_id} /> },
+                ...(hub.snapshot ? [
+                  { label: "权限修订", value: <span className="ch-mono">r{hub.snapshot.project.permission_revision}</span> },
+                  { label: "同步流 ID", value: <IdChip value={hub.snapshot.stream_id} /> },
+                  { label: "同步游标", value: <span className="ch-mono">#{hub.snapshot.cursor}</span> },
+                ] : []),
+                ...(health ? [
+                  {
+                    label: "数据库版本",
+                    value: <span className="ch-mono">{health.database.business_revision ?? "—"} / {health.database.application_version ?? "—"}</span>,
+                  },
+                  {
+                    label: "Worker 锁状态",
+                    value: <span className="ch-code-inline">{health.worker.detail}</span>,
+                  },
+                ] : []),
+              ]}
+            />
+            {health && health.warnings.length > 0 && (
+              <div className="ch-field">
+                <span className="ch-field-label">服务端告警代码</span>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {health.warnings.map(code => <span className="ch-code-tag" key={code}>{code}</span>)}
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
       </section>
 
-      {editModalOpen && (
-        <div
-          className="ch-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="修改连接地址"
-          onClick={e => { if (e.target === e.currentTarget && !connecting) setEditModalOpen(false); }}
-        >
-          <div className="ch-modal ch-modal-sm">
-            <div className="ch-modal-head">
-              <h2 className="ch-modal-title">修改连接地址 / 切换 Hub</h2>
-              <button
-                type="button"
-                className="ch-btn ch-btn-ghost ch-btn-icon"
-                aria-label="关闭"
-                disabled={connecting}
-                onClick={() => setEditModalOpen(false)}
-              >
-                <IconClose size={15} />
-              </button>
-            </div>
-            <div className="ch-modal-body">
-              {connectForm}
-            </div>
+      {/* Card 3: Developer & Diagnostic Tools */}
+      <section className="ch-card">
+        <div className="ch-section-head">
+          <div>
+            <h2 className="ch-section-title">开发者与诊断工具</h2>
+            <p className="ch-muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+              按操作 ID 核对后台任务、查看同步事件流，或离线校验备份包。
+            </p>
           </div>
         </div>
-      )}
+        <div className="ch-btn-group">
+          {nav && hub.snapshot && (
+            <>
+              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openOperation()}>
+                <IconSearch size={12} />
+                <span>操作核对</span>
+              </button>
+              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDrawer({ kind: "events" })}>
+                <IconActivity size={12} />
+                <span>业务事件流</span>
+              </button>
+            </>
+          )}
+          <button type="button" className="ch-btn ch-btn-sm" onClick={() => setBackupModalOpen(true)}>
+            <IconDatabase size={12} />
+            <span>离线备份工具</span>
+          </button>
+        </div>
+      </section>
+
+      <ModalShell
+        open={editModalOpen}
+        size="md"
+        title="修改连接地址 / 切换 Hub"
+        asForm
+        onSubmit={e => void handleConnect(e)}
+        busy={connecting}
+        dirty={editDirty}
+        onClose={closeEditModal}
+        bodyClassName="ch-form-stack"
+        footer={requestClose => (
+          <>
+            <button type="button" className="ch-btn" disabled={connecting} onClick={requestClose}>
+              取消
+            </button>
+            <button
+              type="submit"
+              className="ch-btn ch-btn-primary"
+              disabled={connecting}
+            >
+              <IconLink size={13} />
+              <span>{connecting ? "连接中…" : needsLoopbackOptIn ? "允许本机 HTTP 并重新连接" : "重新连接"}</span>
+            </button>
+          </>
+        )}
+      >
+        {connectFields}
+      </ModalShell>
 
       {backupModal}
 
@@ -423,15 +504,20 @@ export function ConnectionPanel({
         open={confirmForget}
         title="断开并删除本机凭据？"
         confirmLabel="确认断开并删除"
+        busy={disconnecting}
         description={
           <p style={{ margin: 0 }}>
             断开连接并移除本机保存的令牌，下次连接需重新导入。
           </p>
         }
-        onCancel={() => setConfirmForget(false)}
+        onCancel={() => { if (!disconnecting) setConfirmForget(false); }}
         onConfirm={() => {
-          setConfirmForget(false);
-          void hub.disconnect(true);
+          if (disconnecting) return;
+          setDisconnecting(true);
+          void hub.disconnect(true).finally(() => {
+            setDisconnecting(false);
+            setConfirmForget(false);
+          });
         }}
       />
     </div>

@@ -11,26 +11,49 @@ const actions: Record<Action, string> = { modify: "修改代码", recheck: "保�
 
 function ChangeSummary({ change, previous }: { change: RequirementChange; previous: string }) {
   return (
-    <div className="ch-form-stack" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+    <div className="ch-form-stack" style={{ overflowWrap: "anywhere" }}>
       <KeyValueGrid items={[
-        { label: "原要求", value: previous },
-        { label: "新要求", value: change.goal },
+        { label: "原要求", value: <span style={{ whiteSpace: "pre-wrap" }}>{previous}</span> },
+        { label: "新要求", value: <span style={{ whiteSpace: "pre-wrap" }}>{change.goal}</span> },
       ]} />
-      <div><strong>接口与协作约定</strong>　{change.contract}</div>
-      {change.summary && (
-        <div><strong>变更说明</strong>　{change.summary}</div>
-      )}
-      {change.affected_paths && change.affected_paths.length > 0 && (
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-          <strong>受影响路径</strong>
-          {change.affected_paths.map(path => (
-            <span key={path} className="ch-code-inline">{path}</span>
-          ))}
+      <div className="ch-card-subtle" style={{ gap: 8 }}>
+        <div className="ch-field" style={{ gap: 4 }}>
+          <span className="ch-field-label">接口与协作约定</span>
+          <div style={{ whiteSpace: "pre-wrap", fontSize: 13 }}>{change.contract}</div>
+        </div>
+        {change.summary && (
+          <div className="ch-field" style={{ gap: 4 }}>
+            <span className="ch-field-label">变更说明</span>
+            <div style={{ whiteSpace: "pre-wrap", fontSize: 13 }}>{change.summary}</div>
+          </div>
+        )}
+        {change.affected_paths && change.affected_paths.length > 0 && (
+          <div className="ch-field" style={{ gap: 6 }}>
+            <span className="ch-field-label">受影响路径（{change.affected_paths.length}）</span>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {change.affected_paths.map(path => (
+                <span key={path} className="ch-code-inline">{path}</span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      {change.changes.length > 0 && (
+        <div className="ch-field" style={{ gap: 6 }}>
+          <span className="ch-field-label">各开发项处理方式</span>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+            {change.changes.map(item => (
+              <li key={item.key} className="ch-card-subtle" style={{ gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong>{itemName(item.key)}</strong>
+                  <span className="ch-code-tag">{actions[item.action]}</span>
+                </div>
+                <div style={{ whiteSpace: "pre-wrap", fontSize: 13 }}>{item.goal}</div>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
-      {change.changes.map(item => (
-        <div key={item.key}><strong>{itemName(item.key)} · {actions[item.action]}</strong>　{item.goal}</div>
-      ))}
     </div>
   );
 }
@@ -74,6 +97,7 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
   const [pending, setPending] = useState<{ change: RequirementChange; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [dialogError, setDialogError] = useState("");
   const currentContract = task.latest_requirement_change?.contract
     ?? task.work_items.find(item => item.assignment?.key === "integration")?.assignment?.contract
     ?? "";
@@ -105,6 +129,7 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
       return;
     }
     setError("");
+    setDialogError("");
     const change: RequirementChange = {
       goal,
       contract,
@@ -119,7 +144,10 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
     <details className="ch-disclosure">
       <summary><span>变更需求</span><IconChevronDown size={14} /></summary>
       <form className="ch-disclosure-body ch-form-stack" onSubmit={preview}>
-        <div className="ch-goal-box" style={{ overflowWrap: "anywhere" }}>当前要求　{task.declaration.goal}</div>
+        <div className="ch-goal-box" style={{ overflowWrap: "anywhere" }}>
+          <div className="ch-field-label" style={{ marginBottom: 4 }}>当前要求</div>
+          <div>{task.declaration.goal}</div>
+        </div>
         <div className="ch-form-stack">
           <label className="ch-field">
             <span className="ch-field-label">新要求</span>
@@ -168,25 +196,48 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
         </div>
       </form>
       {pending && (
-        <ConfirmDialog open title="确认让新需求生效？" confirmLabel="确认变更" danger={false} busy={busy}
+        <ConfirmDialog
+          open
+          size="lg"
+          title="确认让新需求生效？"
+          confirmLabel="确认变更"
+          danger={false}
+          busy={busy}
           description={(
-            <>
+            <div className="ch-form-stack">
               <ChangeSummary previous={task.declaration.goal} change={pending.change} />
               <Callout>现有代码会保留，变更后需重新验收。</Callout>
-            </>
+              {dialogError && <ErrorNotice code={dialogError} prefix="变更需求失败" />}
+            </div>
           )}
-          onCancel={() => setPending(null)}
-          onConfirm={async () => {
-            if (disabledReason || pending.version !== task.version) {
-              setError(disabledReason ?? "任务已更新，请按最新分工重新核对变更。");
+          onCancel={() => {
+            if (!busy) {
+              setDialogError("");
               setPending(null);
+            }
+          }}
+          onConfirm={() => {
+            if (busy) return;
+            if (disabledReason || pending.version !== task.version) {
+              const msg = disabledReason ?? "任务已更新，请按最新分工重新核对变更。";
+              setDialogError(msg);
+              setError(msg);
               return;
             }
+            setDialogError("");
+            setError("");
             setBusy(true);
-            const result = await onSave(pending.change);
-            setBusy(false);
-            setPending(null);
-            if (result.error) setError(result.error);
+            void onSave(pending.change).then(result => {
+              if (result.ok) {
+                setPending(null);
+              } else {
+                const msg = result.error || "需求变更提交失败，请重试";
+                setDialogError(msg);
+                setError(msg);
+              }
+            }).finally(() => {
+              setBusy(false);
+            });
           }}
         />
       )}

@@ -1,6 +1,7 @@
 import type { AgentSummary } from "../agent-contract.generated";
 import { formatLocalTime, workItemName as roleName } from "../lib/format";
 import { IconChevronDown } from "./Icons";
+import { MarkdownView } from "./MarkdownView";
 import { IdChip } from "./Primitives";
 
 const delivery = { queued: "已发送，待送达", delivered: "已送达", processed: "收件方已处理" };
@@ -38,7 +39,7 @@ export function AgentMessages({ agent, workItemId }: { agent: AgentSummary; work
                     target?.scrollIntoView({ block: "center" });
                   } : undefined} />
               </div>
-              <div style={{ whiteSpace: "pre-wrap" }}>{message.body}</div>
+              <MarkdownView content={message.body} />
               <div className="ch-btn-group ch-muted">
                 {message.path && <span>相关文件 <code className="ch-mono">{message.path}</code></span>}
                 <span>任务分工 v{message.plan_revision} · 共同约定 v{message.contract_revision}</span>

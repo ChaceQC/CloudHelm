@@ -309,7 +309,7 @@ def load_stack_config(
         demo_user_name=merged.get("CLOUDHELM_DEMO_USER_NAME", "演示负责人").strip() or "演示负责人",
         demo_project_id=merged.get("CLOUDHELM_DEMO_PROJECT_ID", "demo-project").strip() or "demo-project",
         demo_project_name=merged.get("CLOUDHELM_DEMO_PROJECT_NAME", "CloudHelm 演示项目").strip() or "CloudHelm 演示项目",
-        demo_session_lifetime=_env_int(merged, "CLOUDHELM_DEMO_SESSION_LIFETIME", 28800, low=60, high=86400),
+        demo_session_lifetime=_env_int(merged, "CLOUDHELM_DEMO_SESSION_LIFETIME", 28800, low=60, high=2592000),
         demo_session_export_dir=export_dir,
         runtime_uid=runtime_uid(),
         runtime_gid=runtime_gid(),

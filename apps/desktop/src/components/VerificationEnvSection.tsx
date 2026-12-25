@@ -1,9 +1,17 @@
-import { useEffect, useState } from "react";
-import { codeOf, sessionChanged } from "../api";
-import { IconCheck, IconCopy, IconPlus, IconRefresh } from "./Icons";
-import { ActionButton, ErrorNotice, IdChip, TimeText } from "./Primitives";
-import type { VerificationEnvironmentListView, VerificationEnvironmentView } from "../types";
+import { useState } from "react";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type { VerificationEnvironmentListView } from "../types";
 import type { Hub } from "../useHub";
+import { IconChevronDown, IconPlus, IconRefresh } from "./Icons";
+import { ActionButton, ErrorNotice, IdChip, TimeText } from "./Primitives";
+
+const SCOPE_LABELS: Record<string, string> = {
+  reference_http: "HTTP 接口检查",
+  commands: "命令验收",
+  human_test: "人工测试",
+  build: "构建验证",
+};
 
 export function VerificationEnvSection({
   hub,
@@ -13,47 +21,33 @@ export function VerificationEnvSection({
   projectId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<VerificationEnvironmentView[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
   const [envId, setEnvId] = useState("verify-env-1");
   const [revision, setRevision] = useState("r1");
   const [description, setDescription] = useState("隔离候选验收环境");
   const [scopeText, setScopeText] = useState("reference_http");
-  const [submitting, setSubmitting] = useState(false);
-  const [createError, setCreateError] = useState("");
-  const [copiedId, setCopiedId] = useState("");
 
-  const loadEnvs = () => {
-    if (!hub.generation || !projectId) return;
-    setLoading(true);
-    setError("");
-    void hub.query<VerificationEnvironmentListView>(
-      `/api/projects/${encodeURIComponent(projectId)}/verification-environments`,
-    ).then(
-      data => { setItems(data.items); setLoading(false); },
-      reason => {
-        setLoading(false);
-        if (!sessionChanged(reason)) setError(codeOf(reason));
-      },
-    );
-  };
+  const registerAction = useCommandAction(hub);
+  const registerLockKey = `project:${projectId}:verification-env`;
+  const submitting = registerAction.isRunning("register");
+  const canRegister = hub.can("fact.archive", registerLockKey);
 
-  useEffect(() => {
-    if (open) loadEnvs();
-  }, [open, projectId, hub.generation]);
+  const envQuery = useScopedQuery<VerificationEnvironmentListView>({
+    hub,
+    route: `/api/projects/${encodeURIComponent(projectId)}/verification-environments`,
+    enabled: open && Boolean(projectId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0verify-envs`,
+  });
+
+  const items = envQuery.data?.items ?? [];
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!envId.trim() || !description.trim()) return;
-    setCreateError("");
-    setSubmitting(true);
+    if (!envId.trim() || !description.trim() || submitting) return;
     const supportScope = scopeText
       .split(",")
       .map(s => s.trim())
       .filter(Boolean);
-    const outcome = await hub.command(
+    const outcome = await registerAction.run(
       `/api/projects/${encodeURIComponent(projectId)}/verification-environments`,
       {
         environment_id: envId.trim(),
@@ -61,106 +55,148 @@ export function VerificationEnvSection({
         description: description.trim(),
         support_scope: supportScope.length > 0 ? supportScope : ["reference_http"],
       },
+      "POST",
+      { actionKey: "register", lockKey: registerLockKey },
     );
-    setSubmitting(false);
-    if (outcome.ok) loadEnvs();
-    else if (outcome.error) setCreateError(outcome.error);
+    if (outcome.ok) envQuery.reload();
   };
 
-  const canRegister = hub.can("fact.archive");
-
   return (
-    <div className="ch-card">
-      <div className="ch-section-head">
-        <div>
-          <strong style={{ fontSize: 13 }}>项目验证环境配置（候选版本前置引用）</strong>
-          <p className="ch-muted">登记并复用验证环境配置，用于生成候选版本与校验正式验收结果。</p>
-        </div>
-        <button type="button" className="ch-btn ch-btn-sm" onClick={() => setOpen(v => !v)}>
-          {open ? "收起" : `管理验证环境${items.length > 0 ? ` (${items.length})` : ""}`}
-        </button>
-      </div>
+    <details
+      className="ch-disclosure"
+      open={open}
+      onToggle={e => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        <span>
+          验收环境配置（高级）
+          {items.length > 0 ? ` · 已登记 ${items.length} 个` : ""}
+        </span>
+        <IconChevronDown size={14} />
+      </summary>
 
-      {open && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <form className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }} onSubmit={handleRegister}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <strong style={{ fontSize: 12 }}>登记新验证环境</strong>
-              <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={loadEnvs}>
-                <IconRefresh size={11} />
-                <span>{loading ? "刷新中…" : "刷新列表"}</span>
+      <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <span className="ch-muted" style={{ fontSize: 12 }}>
+            项目级共享配置，用于登记正式验收执行环境，一般仅在项目初始化或调整验收环境时修改。
+          </span>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={envQuery.loading || envQuery.refreshing}
+            onClick={envQuery.reload}
+          >
+            <IconRefresh size={11} />
+            <span>{envQuery.loading || envQuery.refreshing ? "刷新中…" : "刷新列表"}</span>
+          </button>
+        </div>
+
+        {envQuery.error && <ErrorNotice code={envQuery.error} prefix="读取验收环境列表失败" />}
+        {envQuery.refreshError && (
+          <ErrorNotice
+            tone="warn"
+            code={envQuery.refreshError}
+            prefix="刷新验收环境列表失败"
+            action={(
+              <button type="button" className="ch-btn ch-btn-sm" onClick={envQuery.reload}>
+                重试
               </button>
-            </div>
-            <div className="ch-form-row-3">
-              <label className="ch-field">
-                <span className="ch-field-label">环境 ID</span>
-                <input className="ch-input ch-input-mono" value={envId} onChange={e => setEnvId(e.target.value)} required maxLength={120} />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">修订</span>
-                <input className="ch-input ch-input-mono" value={revision} onChange={e => setRevision(e.target.value)} required maxLength={64} />
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">支持范围（逗号分隔）</span>
-                <input className="ch-input ch-input-mono" value={scopeText} onChange={e => setScopeText(e.target.value)} required />
-              </label>
-            </div>
-            <label className="ch-field">
-              <span className="ch-field-label">环境说明</span>
-              <input className="ch-input" value={description} onChange={e => setDescription(e.target.value)} required maxLength={400} />
-            </label>
-            {createError && <ErrorNotice code={createError} prefix="登记验证环境失败" />}
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <ActionButton
-                type="submit"
-                size="sm"
-                variant="primary"
-                disabled={submitting || !canRegister}
-                disabledReason={hub.whyCannot("fact.archive")}
-              >
-                <IconPlus size={12} />
-                <span>{submitting ? "登记中…" : "登记验证环境"}</span>
-              </ActionButton>
-            </div>
-          </form>
+            )}
+          />
+        )}
 
-          {error && <ErrorNotice code={error} prefix="查询验证环境列表失败" />}
-
-          {items.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {items.map(item => {
-                const key = `${item.reference.object_id}:${item.reference.revision}`;
-                return (
-                  <div className="ch-card-subtle" key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <IdChip value={item.reference.object_id} label="环境" />
-                        <span className="ch-code-tag">{item.reference.revision}</span>
-                        {item.support_scope.map(s => <span className="ch-code-tag" key={s}>{s}</span>)}
-                      </div>
-                      <span className="ch-muted" style={{ fontSize: 12 }}>
-                        {item.description} · <TimeText value={item.observed_at_utc} />
-                      </span>
+        {items.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {items.map(item => {
+              const key = `${item.reference.object_id}:${item.reference.revision}`;
+              return (
+                <div
+                  className="ch-card-subtle"
+                  key={key}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <IdChip value={item.reference.object_id} label="环境" />
+                      <span className="ch-code-tag">版本 {item.reference.revision}</span>
+                      {item.support_scope.map(s => (
+                        <span className="ch-code-tag" key={s}>{SCOPE_LABELS[s] ?? s}</span>
+                      ))}
                     </div>
-                    <button
-                      type="button"
-                      className="ch-btn ch-btn-sm"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(JSON.stringify(item.reference, null, 2))
-                          .then(() => { setCopiedId(key); setTimeout(() => setCopiedId(""), 1400); })
-                          .catch(() => {});
-                      }}
-                    >
-                      {copiedId === key ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                      <span>{copiedId === key ? "已复制引用" : "复制 environment_ref"}</span>
-                    </button>
+                    <span className="ch-muted" style={{ fontSize: 12 }}>
+                      {item.description} · 登记于 <TimeText value={item.observed_at_utc} />
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : !envQuery.loading && !envQuery.error && (
+          <p className="ch-muted" style={{ margin: 0, fontSize: 12 }}>当前项目尚未登记验收环境。</p>
+        )}
+
+        <form
+          className="ch-card-subtle"
+          style={{ display: "flex", flexDirection: "column", gap: 10 }}
+          onSubmit={e => void handleRegister(e)}
+        >
+          <strong style={{ fontSize: 12 }}>登记新验收环境</strong>
+          <div className="ch-form-row-3">
+            <label className="ch-field">
+              <span className="ch-field-label">环境名称 / ID</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={envId}
+                onChange={e => setEnvId(e.target.value)}
+                required
+                maxLength={120}
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">配置版本</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={revision}
+                onChange={e => setRevision(e.target.value)}
+                required
+                maxLength={64}
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">支持范围（逗号分隔）</span>
+              <input
+                className="ch-input ch-input-mono"
+                value={scopeText}
+                onChange={e => setScopeText(e.target.value)}
+                required
+              />
+            </label>
+          </div>
+          <label className="ch-field">
+            <span className="ch-field-label">环境说明</span>
+            <input
+              className="ch-input"
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              required
+              maxLength={400}
+            />
+          </label>
+          {registerAction.error && <ErrorNotice code={registerAction.error} prefix="登记验收环境失败" />}
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <ActionButton
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={submitting || !canRegister}
+              disabledReason={hub.whyCannot("fact.archive", registerLockKey)}
+            >
+              <IconPlus size={12} />
+              <span>{submitting ? "登记中…" : "登记验收环境"}</span>
+            </ActionButton>
+          </div>
+        </form>
+      </div>
+    </details>
   );
 }

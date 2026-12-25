@@ -56,6 +56,8 @@ def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object
         "default_deployment_binding_ids": list(settings.default_deployment_binding_ids),
         "web_access_enabled": settings.web_access_enabled,
         "web_allowed_domains": list(settings.web_allowed_domains) if settings.web_allowed_domains else None,
+        "default_human_test": settings.default_human_test,
+        "default_human_test_skip_allowed": settings.default_human_test_skip_allowed,
     }
 
 

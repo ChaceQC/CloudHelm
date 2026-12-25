@@ -1,7 +1,7 @@
 """Fixed human-test rounds and explicit human conclusions."""
 
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -104,6 +104,7 @@ class HumanTestSession(Contract):
     test_config_ref: EngineeringRef
     dataset_ref: EngineeringRef
     tester: Principal
+    tester_display_name: Annotated[str, Field(max_length=160)] | None = None
     environment_id: Identifier | None = None
     environment_ref: EngineeringRef | None = None
     state: HumanTestState
@@ -120,6 +121,7 @@ class HumanTestSession(Contract):
     ended_at: UtcTimestamp | None = None
     feedback: HumanTestFeedback | None = None
     conclusion: HumanConclusionMetadata | None = None
+    concluded_by_display_name: Annotated[str, Field(max_length=160)] | None = None
     conclusion_ref: EngineeringRef | None = None
 
     @model_validator(mode="after")

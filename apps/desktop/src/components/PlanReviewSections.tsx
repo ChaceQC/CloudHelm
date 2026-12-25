@@ -1,11 +1,13 @@
-import { formatBytes, formatCpu, shortenId } from "../lib/format";
+import { stringify } from "../api";
+import { formatBytes, formatCpu, formatDuration, shortenId } from "../lib/format";
 import { FAILURE_POLICY_LABELS, STEP_KIND_LABELS, STOP_MODE_LABELS } from "../lib/status";
+import "../styles/phase4-deploy.css";
 import type {
   ComposeEnvConfigFileMount, ComposeNetworkSpec, ComposeSecretFileMount, Deployment,
   DeploymentHealthProbe, DeploymentStepProgress, EnvironmentConfigFileRef, Json, RegistryImageSource,
 } from "../types";
 import { IconChevronDown, IconDatabase, IconPackage } from "./Icons";
-import { Callout, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 const STEP_STATUS: Record<DeploymentStepProgress["status"], string> = {
   not_started: "未开始", permit_issued: "已签发许可，等待节点回报", running: "运行中",
@@ -49,6 +51,16 @@ const STEP_REASON: Record<string, string> = {
   remote_artifact_store_unavailable: "制品存储不可用",
   remote_channel_unavailable: "远端通信通道不可用",
 };
+
+function formatMemoryQuota(memoryMib: number | undefined): string {
+  if (memoryMib == null || !Number.isFinite(memoryMib)) return "—";
+  if (memoryMib >= 1024) {
+    const gib = memoryMib / 1024;
+    const text = Number.isInteger(gib) ? String(gib) : gib.toFixed(2).replace(/\.?0+$/, "");
+    return `${text} GiB`;
+  }
+  return `${memoryMib} MiB`;
+}
 
 function RegistrySourcesTable({ sources }: { sources: RegistryImageSource[] }) {
   if (sources.length === 0) return null;
@@ -102,8 +114,8 @@ function formatProbeLine(probe: DeploymentHealthProbe): string {
 }
 
 export function PlanBaselineSection({ deployment }: { deployment: Deployment }) {
-  const { expected_state: expectedState, steps, step_inputs, registry_sources: registrySources, platform } = deployment.plan.value;
-  const hasDbMigration = steps.some(step => step.kind === "database_migrate");
+  const { expected_state: expectedState, steps, step_inputs, platform } = deployment.plan.value;
+  const hasDbMigration = steps.some(step => step.kind === "database_migrate" || step.kind === "database_migration");
   const startRev = expectedState.environment_revision;
   const revDrift = deployment.status === "approval_pending" && startRev !== deployment.environment_revision;
   const dbRev = expectedState.database_revision as string | null | undefined;
@@ -187,13 +199,6 @@ export function PlanBaselineSection({ deployment }: { deployment: Deployment }) 
         ]}
       />
 
-      {registrySources && registrySources.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <strong style={{ fontSize: 13 }}>Registry 镜像源覆盖 ({registrySources.length})</strong>
-          <RegistrySourcesTable sources={registrySources} />
-        </div>
-      )}
-
       {serviceEntries.length > 0 ? (
         <div className="ch-table-wrap">
           <table className="ch-table">
@@ -247,9 +252,9 @@ export function PlanSpecSection({
   const configFileMounts = Object.entries(
     (normalizedSpec.config_file_mounts as Record<string, ComposeEnvConfigFileMount[]> | undefined) ?? {},
   ).flatMap(([service, mounts]) => (mounts ?? []).map(mount => ({ service, ...mount })));
-  const effectiveRegistrySources = registrySources
-    ?? (normalizedSpec.registry_sources as RegistryImageSource[] | undefined)
-    ?? [];
+  const effectiveRegistrySources = (registrySources && registrySources.length > 0)
+    ? registrySources
+    : ((normalizedSpec.registry_sources as RegistryImageSource[] | undefined) ?? []);
 
   const resources = (configuration.resources as Json | undefined) ?? {};
   const innerConfig = (configuration.configuration as Json | undefined) ?? {};
@@ -306,7 +311,7 @@ export function PlanSpecSection({
       <div className="ch-stat-strip">
         <div className="ch-stat-tile">
           <span className="ch-stat-label">内存配额</span>
-          <span className="ch-stat-value ch-mono">{resources.memory_mib != null ? `${String(resources.memory_mib)} MiB` : "—"}</span>
+          <span className="ch-stat-value ch-mono">{formatMemoryQuota(resources.memory_mib as number | undefined)}</span>
         </div>
         <div className="ch-stat-tile">
           <span className="ch-stat-label">CPU 配额</span>
@@ -360,7 +365,7 @@ export function PlanSpecSection({
 
       {effectiveRegistrySources.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <strong style={{ fontSize: 13 }}>Registry 镜像源 ({effectiveRegistrySources.length})</strong>
+          <strong style={{ fontSize: 13 }}>Registry 镜像源覆盖 ({effectiveRegistrySources.length})</strong>
           <RegistrySourcesTable sources={effectiveRegistrySources} />
         </div>
       )}
@@ -499,7 +504,7 @@ export function PlanSpecSection({
               <div key={name} className="ch-card-subtle" style={{ gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <strong className="ch-mono">{name}</strong>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{formatBytes(item.size_bytes)}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{formatBytes(item.size_bytes)}</span>
                   <IdChip value={item.content_digest} />
                 </div>
                 {item.content_utf8 != null && (
@@ -509,8 +514,8 @@ export function PlanSpecSection({
                       margin: 0,
                       padding: 8,
                       borderRadius: 6,
-                      background: "var(--surface-0)",
-                      fontSize: 11,
+                      background: "var(--bg-subtle)",
+                      fontSize: 12,
                       maxHeight: 160,
                       overflow: "auto",
                       whiteSpace: "pre-wrap",
@@ -568,7 +573,7 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
         {steps.map((step, index) => {
           const input = stepInputs[step.step_id];
           const progress = deployment.step_progress.find(item => item.step_id === step.step_id)!;
-          const isDb = step.kind === "database_migrate";
+          const isDb = step.kind === "database_migrate" || step.kind === "database_migration";
           return (
             <div
               className="ch-step-item"
@@ -581,11 +586,11 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong>{STEP_KIND_LABELS[step.kind] ?? step.kind}</strong>
                     {deployment.cancellation_status === "stopped" && progress.status === "permit_issued"
-                      ? <StatusBadge value="stopped" label="许可已关闭，未启动" />
-                      : <StatusBadge value={progress.status} label={STEP_STATUS[progress.status]} />}
+                      ? <StatusBadge value="stopped" label="许可已关闭，未启动" domain="deployment" />
+                      : <StatusBadge value={progress.status} label={STEP_STATUS[progress.status]} domain="deployment" />}
                     {progress.observed_at && <TimeText value={progress.observed_at} />}
                   </div>
-                  <span className="ch-muted ch-mono">超时上限 {step.max_runtime_seconds}s</span>
+                  <span className="ch-muted ch-mono">超时上限 {formatDuration(step.max_runtime_seconds)}</span>
                 </div>
 
                 {progress.reason_code && (
@@ -604,7 +609,7 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                 )}
                 {step.kind === "health_verify" && (
                   <div>
-                    <strong>健康检查 · 持续观察 {deployment.plan.value.health_window_seconds} 秒</strong>
+                    <strong>健康检查 · 持续观察 {formatDuration(deployment.plan.value.health_window_seconds)}</strong>
                     {genericProbes.length > 0 ? (
                       genericProbes.map((probe, idx) => (
                         <div key={`${probe.service}-${probe.kind ?? "probe"}-${probe.port ?? idx}-${probe.path ?? idx}`} className="ch-mono">
@@ -653,19 +658,39 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12, color: "var(--text-secondary)" }}>
                   <span>停止模式：<strong>{STOP_MODE_LABELS[step.stop_mode] ?? step.stop_mode}</strong></span>
                   <span>失败策略：<strong>{FAILURE_POLICY_LABELS[step.on_failure] ?? step.on_failure}</strong></span>
-                  <span>结果查询：<span className="ch-code-inline">{shortenId(step.result_query_ref, 20, 8)}</span></span>
                 </div>
 
-                <JsonDrawer
-                  title={`步骤输入与前后置摘要 (${step.step_id})`}
-                  value={{
-                    input_ref: step.input_ref,
-                    input_digest: step.input_digest,
-                    preconditions_digest: step.preconditions_digest,
-                    postconditions_digest: step.postconditions_digest,
-                    step_input: input ?? null,
-                  }}
-                />
+                <details className="ch-disclosure">
+                  <summary>
+                    <span>技术摘要与步骤输入 ({step.step_id})</span>
+                    <IconChevronDown size={13} />
+                  </summary>
+                  <div className="ch-disclosure-body ch-form-stack" style={{ gap: 8 }}>
+                    <div className="ch-p4d-digest-grid">
+                      <div className="ch-kv-item">
+                        <dt>结果查询引用 (result_query_ref)</dt>
+                        <dd><IdChip value={step.result_query_ref} /></dd>
+                      </div>
+                      <div className="ch-kv-item">
+                        <dt>输入引用 (input_ref)</dt>
+                        <dd><IdChip value={step.input_ref} /></dd>
+                      </div>
+                      <div className="ch-kv-item">
+                        <dt>输入摘要 (input_digest)</dt>
+                        <dd><IdChip value={step.input_digest} /></dd>
+                      </div>
+                      <div className="ch-kv-item">
+                        <dt>前置条件摘要 (preconditions_digest)</dt>
+                        <dd><IdChip value={step.preconditions_digest} /></dd>
+                      </div>
+                      <div className="ch-kv-item">
+                        <dt>后置条件摘要 (postconditions_digest)</dt>
+                        <dd><IdChip value={step.postconditions_digest} /></dd>
+                      </div>
+                    </div>
+                    <pre className="ch-pre">{stringify(input ?? null)}</pre>
+                  </div>
+                </details>
               </div>
             </div>
           );

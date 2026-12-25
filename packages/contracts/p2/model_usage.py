@@ -47,6 +47,7 @@ class ModelUsageResult(Contract):
     billed_amount: Money | None = None
     billed_currency: Annotated[str, Field(strict=True, pattern=r"^[A-Z]{3}$")] | None = None
     bill_evidence_ref: SafeIdentifier | None = None
+    latency_ms: Annotated[int, Field(strict=True, ge=0, le=86_400_000)] | None = None
 
     @field_validator("billed_amount", mode="before")
     @classmethod

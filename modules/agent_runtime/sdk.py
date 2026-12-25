@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import sys
+import time
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ from .sse_parser import (
     safe_identifier,
 )
 from .task_run_detail import _tool_return_summary
+from .tool_summaries import summarize_tool_arguments, summarize_tool_output
 
 RequestAdmission = Callable[[str, int], Awaitable[str]]
 ResponseRecorder = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -103,12 +105,14 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
         record_id: str,
         record_response: ResponseRecorder,
         stop_reason: Callable[[], str | None] | None,
+        started: float | None = None,
     ) -> None:
         self._response = response
         self._headers = response.headers
         self._record_id = record_id
         self._record_response = record_response
         self._stop_reason = stop_reason
+        self._started = started
         self._accumulator = SSEUsageAccumulator()
         self._normalizer = SSEFrameNormalizer()
         self._finalized = False
@@ -152,6 +156,8 @@ class _ObservedSSEStream(httpx.AsyncByteStream):
         if not strict and not self._accumulator.has_observation(self._headers):
             return
         payload = self._accumulator.extract_payload(self._headers)
+        if self._started is not None:
+            payload["latency_ms"] = min(86_400_000, max(0, int((time.perf_counter() - self._started) * 1000)))
         if strict:
             try:
                 await self._record_response(self._record_id, payload)
@@ -242,6 +248,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             raise _RuntimeStop(error.code) from None
         except Exception:
             raise _RuntimeStop("request_admission_denied") from None
+        started = time.perf_counter()
         response = await self._inner.handle_async_request(request)
         if turn_state := response.headers.get("x-codex-turn-state"):
             trimmed_state = turn_state.strip()
@@ -255,6 +262,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             except BaseException:
                 await response.aclose()
                 raise
+            latency_ms = min(86_400_000, max(0, int((time.perf_counter() - started) * 1000)))
             data: dict[str, Any] = {}
             try:
                 parsed = response.json()
@@ -263,6 +271,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             except (ValueError, UnicodeDecodeError):
                 pass
             payload = extract_usage_from_json(response.headers, data)
+            payload["latency_ms"] = latency_ms
             try:
                 await self._record_response(record_id, payload)
             except Exception:
@@ -277,6 +286,7 @@ class _AdmittedTransport(httpx.AsyncBaseTransport):
             record_id=record_id,
             record_response=self._record_response,
             stop_reason=self._stop_reason,
+            started=started,
         )
         self._last_stream = wrapped
         headers = response.headers.copy()
@@ -355,7 +365,10 @@ def _resolve_stream_tool_action(tool_name: str) -> str:
     return NAMED_TOOL_ACTIONS.get(tool_name, tool_name)
 
 
-def _translate_stream_event(event: Any) -> dict[str, Any] | None:
+def _translate_stream_event(
+    event: Any,
+    tool_started_at: dict[str, float] | None = None,
+) -> dict[str, Any] | None:
     if isinstance(event, PartStartEvent):
         part = event.part
         if isinstance(part, ThinkingPart) and part.content:
@@ -387,17 +400,32 @@ def _translate_stream_event(event: Any) -> dict[str, Any] | None:
     if isinstance(event, FunctionToolCallEvent):
         part = event.part
         action = _resolve_stream_tool_action(part.tool_name)
+        if tool_started_at is not None and part.tool_call_id:
+            tool_started_at[part.tool_call_id] = time.perf_counter()
+        arguments_summary = summarize_tool_arguments(action, part.args)
         return {
             "kind": "tool_call",
             "tool_call_id": part.tool_call_id,
             "tool_name": action,
             "tool_status": "executing",
+            "arguments_summary": arguments_summary,
         }
     if isinstance(event, FunctionToolResultEvent):
         result = event.part
+        started = (
+            tool_started_at.pop(result.tool_call_id, None)
+            if tool_started_at is not None and result.tool_call_id
+            else None
+        )
+        duration_ms = (
+            min(86_400_000, max(0, int((time.perf_counter() - started) * 1000)))
+            if started is not None
+            else None
+        )
         if isinstance(result, ToolReturnPart):
             action = _resolve_stream_tool_action(result.tool_name)
             summary, operation_id = _tool_return_summary(action, result.content)
+            output_summary, ok = summarize_tool_output(action, result.content, is_retry=False)
             return {
                 "kind": "tool_result",
                 "tool_call_id": result.tool_call_id,
@@ -405,15 +433,22 @@ def _translate_stream_event(event: Any) -> dict[str, Any] | None:
                 "tool_status": "returned",
                 "operation_id": operation_id,
                 "summary": summary,
+                "output_summary": output_summary,
+                "duration_ms": duration_ms,
+                "ok": ok,
             }
         if isinstance(result, RetryPromptPart):
             action = _resolve_stream_tool_action(result.tool_name)
+            output_summary, ok = summarize_tool_output(action, result.content, is_retry=True)
             return {
                 "kind": "tool_result",
                 "tool_call_id": result.tool_call_id,
                 "tool_name": action,
                 "tool_status": "retry",
                 "summary": "tool_arguments_retry",
+                "output_summary": output_summary,
+                "duration_ms": duration_ms,
+                "ok": ok,
             }
         return None
     if isinstance(event, DeferredToolRequestsEvent):
@@ -548,12 +583,14 @@ async def run_turn(
                 agent = Agent(model, tools=gateway.tools() if gateway else (), instructions=instructions,
                               output_type=[handoff_type, DeferredToolRequests])
 
+                tool_started_at: dict[str, float] = {}
+
                 async def _handle_stream_events(_ctx, event_stream) -> None:
                     async for ev in event_stream:
                         if stop_reason is not None and (reason := stop_reason()):
                             raise _RuntimeStop(reason)
                         try:
-                            translated = _translate_stream_event(ev)
+                            translated = _translate_stream_event(ev, tool_started_at)
                         except Exception:
                             translated = None
                         if translated is not None:

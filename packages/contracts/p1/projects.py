@@ -27,6 +27,8 @@ class ProjectAutomationSettings(Contract):
     default_deployment_binding_ids: tuple[Identifier, ...] = Field(default=(), max_length=32)
     web_access_enabled: StrictBool = False
     web_allowed_domains: tuple[str, ...] = Field(default=(), max_length=32)
+    default_human_test: Literal["disabled", "required"] = "disabled"
+    default_human_test_skip_allowed: StrictBool = False
 
     @field_validator("default_budget_amount", "incident_investigation_budget_amount")
     @classmethod
@@ -47,6 +49,12 @@ class ProjectAutomationSettings(Contract):
     def distinct_bindings(self) -> "ProjectAutomationSettings":
         if len(set(self.default_deployment_binding_ids)) != len(self.default_deployment_binding_ids):
             raise ValueError("duplicate_deployment_binding_ids")
+        return self
+
+    @model_validator(mode="after")
+    def check_human_test_policy(self) -> "ProjectAutomationSettings":
+        if self.default_human_test == "disabled" and self.default_human_test_skip_allowed:
+            raise ValueError("human_test_skip_requires_required")
         return self
 
 

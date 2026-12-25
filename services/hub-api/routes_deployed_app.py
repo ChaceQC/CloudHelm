@@ -244,7 +244,7 @@ def _resolve_deployed_target(
     requested_port: int | None,
 ) -> tuple[EnvironmentBinding, str, int]:
     with UnitOfWork(engine) as uow:
-        delivery_context(uow, actor, project_id, "deployment.approve")
+        delivery_context(uow, actor, project_id, "resource.read")
         connection = uow.connection
         plan = read_object(connection, project_id, "plan", plan_id).value
         row, binding = lock_binding(connection, project_id, plan.binding.binding_id)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, StrictBool, field_validator, model_validator
 
@@ -42,6 +42,7 @@ class Incident(Contract):
     updated_at: UtcTimestamp
     first_failed_at: UtcTimestamp
     owner_id: Identifier | None = None
+    owner_display_name: Annotated[str, Field(max_length=160)] | None = None
     previous_id: Identifier | None = None
     revision: Revision = 1
     resolved_at: UtcTimestamp | None = None
@@ -195,12 +196,14 @@ class NotificationView(Contract):
     notification_id: Identifier
     channel_id: Identifier = "default"
     recipient_id: Identifier
+    recipient_display_name: Annotated[str, Field(max_length=160)] | None = None
     change: Literal["opened", "escalated", "resolved", "closed"]
     status: Literal["pending", "unknown", "delivered", "failed", "suppressed"]
     created_at: UtcTimestamp
     delivered_at: UtcTimestamp | None
     acknowledged_at: UtcTimestamp | None
     acknowledged_by: Identifier | None
+    acknowledged_by_display_name: Annotated[str, Field(max_length=160)] | None = None
     attempts: Revision
 
 

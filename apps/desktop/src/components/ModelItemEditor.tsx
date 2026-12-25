@@ -196,6 +196,16 @@ export function ModelItemEditor({
     update({ service_tier_multipliers_text: [...filtered, pair].join(", ") });
   };
 
+  const advancedHints: string[] = [
+    `上下文 ${Math.round(draft.context_window_tokens / 1000)}k / 输出 ${Math.round(draft.max_output_tokens / 1000)}k`,
+  ];
+  if (priced && (draft.cached_input_rate.trim() || draft.cache_write_rate.trim())) advancedHints.push("已设缓存价");
+  if (priced && draft.enable_long_context) advancedHints.push("长上下文阶梯");
+  if (priced && draft.service_tier_multipliers_text.trim()) advancedHints.push("档位倍率");
+  if (draft.default_reasoning_effort) advancedHints.push(`推理 ${draft.default_reasoning_effort}`);
+  if (draft.default_service_tier.trim()) advancedHints.push(`档位 ${draft.default_service_tier.trim()}`);
+  if (draft.response_model_match !== "prefix") advancedHints.push(`匹配 ${draft.response_model_match}`);
+
   return (
     <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -222,73 +232,18 @@ export function ModelItemEditor({
         )}
       </div>
 
-      <div className="ch-form-row">
+      <div className="ch-form-row-3">
         <label className="ch-field">
-          <span className="ch-field-label">模型 ID（发送给接口的真实名称）</span>
+          <span className="ch-field-label">模型 ID（发送给接口的名称）</span>
           <input
             className="ch-input ch-input-mono"
             value={draft.model_id}
             onChange={e => update({ model_id: e.target.value })}
             required
-            placeholder="例如 deepseek-chat / gpt-4o / qwen2.5:32b"
+            placeholder="例如 deepseek-chat / claude-sonnet-4-6"
             pattern="[A-Za-z0-9][A-Za-z0-9._:/-]*"
           />
         </label>
-        <label className="ch-field">
-          <span className="ch-field-label">显示名称（可选）</span>
-          <input
-            className="ch-input"
-            value={draft.display_name}
-            onChange={e => update({ display_name: e.target.value })}
-            placeholder="留空则直接展示模型 ID"
-          />
-        </label>
-      </div>
-
-      <div className="ch-form-row">
-        <label className="ch-field">
-          <span className="ch-field-label">上下文窗口（Token）</span>
-          <input
-            className="ch-input ch-input-mono"
-            type="number"
-            min={1024}
-            max={100000000}
-            value={draft.context_window_tokens}
-            onChange={e => update({ context_window_tokens: Number(e.target.value) })}
-            required
-          />
-        </label>
-        <label className="ch-field">
-          <span className="ch-field-label">最大输出上限（Token）</span>
-          <input
-            className="ch-input ch-input-mono"
-            type="number"
-            min={1}
-            max={1000000}
-            value={draft.max_output_tokens}
-            onChange={e => update({ max_output_tokens: Number(e.target.value) })}
-            required
-          />
-        </label>
-      </div>
-
-      <div className="ch-form-row">
-        <ReasoningEffortSelect
-          label="单模型默认推理强度（可选，覆盖配置级）"
-          value={draft.default_reasoning_effort}
-          onChange={next => update({ default_reasoning_effort: next })}
-          emptyLabel="继承配置级设置"
-        />
-        <ServiceTierSelect
-          label="单模型默认服务档位（可选，覆盖配置级）"
-          value={draft.default_service_tier}
-          onChange={next => update({ default_service_tier: next })}
-          apiProtocol={apiProtocol}
-          emptyLabel="继承配置级设置"
-        />
-      </div>
-
-      <div className="ch-form-row">
         <label className="ch-field">
           <span className="ch-field-label">定价方式</span>
           <select
@@ -298,7 +253,7 @@ export function ModelItemEditor({
           >
             <option value="custom">自定义单价（每百万 Token）</option>
             <option value="free">免费 / 本地自部署（费用为 0）</option>
-            <option value="unpriced">不配置价格（仅记录调用次数，费用待核对）</option>
+            <option value="unpriced">不配置价格（费用待核对）</option>
             <option value="official_snapshot">官方价格表</option>
           </select>
         </label>
@@ -317,56 +272,232 @@ export function ModelItemEditor({
       </div>
 
       {priced && (
-        <>
-          <div className="ch-form-row">
+        <div className="ch-form-row">
+          <label className="ch-field">
+            <span className="ch-field-label">输入单价（{draft.currency} / 1M tok）</span>
+            <input
+              className="ch-input ch-input-mono"
+              value={draft.input_rate}
+              onChange={e => update({ input_rate: e.target.value })}
+              required
+              inputMode="decimal"
+              pattern="(0|[1-9][0-9]{0,12})(\.[0-9]{1,8})?"
+            />
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">输出单价（{draft.currency} / 1M tok）</span>
+            <input
+              className="ch-input ch-input-mono"
+              value={draft.output_rate}
+              onChange={e => update({ output_rate: e.target.value })}
+              required
+              inputMode="decimal"
+              pattern="(0|[1-9][0-9]{0,12})(\.[0-9]{1,8})?"
+            />
+          </label>
+        </div>
+      )}
+
+      <details className="ch-disclosure">
+        <summary>
+          <span>高级计费与兼容参数（{advancedHints.join(" · ")}）</span>
+        </summary>
+        <div className="ch-disclosure-body ch-form-stack">
+          <div className="ch-form-row-3">
             <label className="ch-field">
-              <span className="ch-field-label">输入单价（{draft.currency} / 1M tok）</span>
+              <span className="ch-field-label">显示名称（可选）</span>
               <input
-                className="ch-input ch-input-mono"
-                value={draft.input_rate}
-                onChange={e => update({ input_rate: e.target.value })}
-                required
-                inputMode="decimal"
-                pattern="(0|[1-9][0-9]{0,12})(\.[0-9]{1,8})?"
+                className="ch-input"
+                value={draft.display_name}
+                onChange={e => update({ display_name: e.target.value })}
+                placeholder="留空则展示模型 ID"
               />
             </label>
             <label className="ch-field">
-              <span className="ch-field-label">输出单价（{draft.currency} / 1M tok）</span>
+              <span className="ch-field-label">上下文窗口（Token）</span>
               <input
                 className="ch-input ch-input-mono"
-                value={draft.output_rate}
-                onChange={e => update({ output_rate: e.target.value })}
+                type="number"
+                min={1024}
+                max={100000000}
+                value={draft.context_window_tokens}
+                onChange={e => update({ context_window_tokens: Number(e.target.value) })}
                 required
-                inputMode="decimal"
-                pattern="(0|[1-9][0-9]{0,12})(\.[0-9]{1,8})?"
+              />
+            </label>
+            <label className="ch-field">
+              <span className="ch-field-label">最大输出上限（Token）</span>
+              <input
+                className="ch-input ch-input-mono"
+                type="number"
+                min={1}
+                max={1000000}
+                value={draft.max_output_tokens}
+                onChange={e => update({ max_output_tokens: Number(e.target.value) })}
+                required
               />
             </label>
           </div>
 
           <div className="ch-form-row">
-            <label className="ch-field">
-              <span className="ch-field-label">缓存命中输入单价（可选）</span>
-              <input
-                className="ch-input ch-input-mono"
-                value={draft.cached_input_rate}
-                onChange={e => update({ cached_input_rate: e.target.value })}
-                placeholder="留空则不单独折算缓存读"
-                inputMode="decimal"
-              />
-            </label>
-            <label className="ch-field">
-              <span className="ch-field-label">缓存写入单价（可选）</span>
-              <input
-                className="ch-input ch-input-mono"
-                value={draft.cache_write_rate}
-                onChange={e => update({ cache_write_rate: e.target.value })}
-                placeholder="留空则按普通输入费率"
-                inputMode="decimal"
-              />
-            </label>
+            <ReasoningEffortSelect
+              label="单模型默认推理强度（可选，覆盖配置级）"
+              value={draft.default_reasoning_effort}
+              onChange={next => update({ default_reasoning_effort: next })}
+              emptyLabel="继承配置级设置"
+            />
+            <ServiceTierSelect
+              label="单模型默认服务档位（可选，覆盖配置级）"
+              value={draft.default_service_tier}
+              onChange={next => update({ default_service_tier: next })}
+              apiProtocol={apiProtocol}
+              emptyLabel="继承配置级设置"
+            />
           </div>
 
-          <div className="ch-form-row">
+          {priced ? (
+            <>
+              <div className="ch-form-row">
+                <label className="ch-field">
+                  <span className="ch-field-label">缓存命中输入单价（可选）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={draft.cached_input_rate}
+                    onChange={e => update({ cached_input_rate: e.target.value })}
+                    placeholder="留空则不单独折算缓存读"
+                    inputMode="decimal"
+                  />
+                </label>
+                <label className="ch-field">
+                  <span className="ch-field-label">缓存写入单价（可选）</span>
+                  <input
+                    className="ch-input ch-input-mono"
+                    value={draft.cache_write_rate}
+                    onChange={e => update({ cache_write_rate: e.target.value })}
+                    placeholder="留空则按普通输入费率"
+                    inputMode="decimal"
+                  />
+                </label>
+              </div>
+
+              <div className="ch-form-row">
+                <label className="ch-field">
+                  <span className="ch-field-label">响应模型名匹配策略</span>
+                  <select
+                    className="ch-select"
+                    value={draft.response_model_match}
+                    onChange={e => update({ response_model_match: e.target.value as ResponseModelMatch })}
+                  >
+                    <option value="prefix">前缀/后缀兼容（推荐，适配带日期后缀）</option>
+                    <option value="exact">严格一致</option>
+                    <option value="any">不限制（适配聚合中转路由）</option>
+                  </select>
+                </label>
+                <label className="ch-field">
+                  <span className="ch-field-label">缺少缓存分项时的计费策略</span>
+                  <select
+                    className="ch-select"
+                    value={draft.missing_cache_policy}
+                    onChange={e => update({ missing_cache_policy: e.target.value as MissingCachePolicy })}
+                  >
+                    <option value="flat_input_rate">按普通输入单价计费（推荐，适配兼容接口）</option>
+                    <option value="strict">严格模式（缺缓存分项时标记为待核对）</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="ch-field">
+                <span className="ch-field-label">
+                  <span>各服务档位费率倍率（可选，留空表示全档位 1×）</span>
+                  <span className="ch-preset-row">
+                    {TIER_MULT_PRESETS.map(p => (
+                      <button
+                        key={p.pair}
+                        type="button"
+                        className="ch-preset-btn"
+                        onClick={() => appendTierPreset(p.pair)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </span>
+                </span>
+                <input
+                  className="ch-input ch-input-mono"
+                  value={draft.service_tier_multipliers_text}
+                  onChange={e => update({ service_tier_multipliers_text: e.target.value })}
+                  placeholder="例如 standard=1, flex=0.5, priority=2, ultrafast=3"
+                />
+              </label>
+
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={draft.enable_long_context}
+                  onChange={e => update({ enable_long_context: e.target.checked })}
+                />
+                <span>启用长上下文阶梯定价</span>
+              </label>
+
+              {draft.enable_long_context && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
+                  <label className="ch-field">
+                    <span className="ch-field-label">长上下文阈值（超过该输入 Token 触发长档位）</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      type="number"
+                      min={1}
+                      value={draft.long_context_threshold_tokens}
+                      onChange={e => update({ long_context_threshold_tokens: Number(e.target.value) })}
+                      required
+                    />
+                  </label>
+                  <div className="ch-form-row">
+                    <label className="ch-field">
+                      <span className="ch-field-label">长上下文输入单价</span>
+                      <input
+                        className="ch-input ch-input-mono"
+                        value={draft.long_input_rate}
+                        onChange={e => update({ long_input_rate: e.target.value })}
+                        required
+                        inputMode="decimal"
+                      />
+                    </label>
+                    <label className="ch-field">
+                      <span className="ch-field-label">长上下文输出单价</span>
+                      <input
+                        className="ch-input ch-input-mono"
+                        value={draft.long_output_rate}
+                        onChange={e => update({ long_output_rate: e.target.value })}
+                        required
+                        inputMode="decimal"
+                      />
+                    </label>
+                  </div>
+                  <div className="ch-form-row">
+                    <label className="ch-field">
+                      <span className="ch-field-label">长上下文缓存读单价（可选）</span>
+                      <input
+                        className="ch-input ch-input-mono"
+                        value={draft.long_cached_input_rate}
+                        onChange={e => update({ long_cached_input_rate: e.target.value })}
+                        inputMode="decimal"
+                      />
+                    </label>
+                    <label className="ch-field">
+                      <span className="ch-field-label">长上下文缓存写单价（可选）</span>
+                      <input
+                        className="ch-input ch-input-mono"
+                        value={draft.long_cache_write_rate}
+                        onChange={e => update({ long_cache_write_rate: e.target.value })}
+                        inputMode="decimal"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
             <label className="ch-field">
               <span className="ch-field-label">响应模型名匹配策略</span>
               <select
@@ -379,111 +510,9 @@ export function ModelItemEditor({
                 <option value="any">不限制（适配聚合中转路由）</option>
               </select>
             </label>
-            <label className="ch-field">
-              <span className="ch-field-label">缺少缓存分项时的计费策略</span>
-              <select
-                className="ch-select"
-                value={draft.missing_cache_policy}
-                onChange={e => update({ missing_cache_policy: e.target.value as MissingCachePolicy })}
-              >
-                <option value="flat_input_rate">按普通输入单价计费（推荐，适配兼容接口）</option>
-                <option value="strict">严格模式（缺缓存分项时标记为待核对）</option>
-              </select>
-            </label>
-          </div>
-
-          <label className="ch-field">
-            <span className="ch-field-label">
-              <span>各服务档位费率倍率（可选，留空表示全档位 1×；填写后仅表内档位参与自动计费）</span>
-              <span className="ch-preset-row">
-                {TIER_MULT_PRESETS.map(p => (
-                  <button
-                    key={p.pair}
-                    type="button"
-                    className="ch-preset-btn"
-                    onClick={() => appendTierPreset(p.pair)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </span>
-            </span>
-            <input
-              className="ch-input ch-input-mono"
-              value={draft.service_tier_multipliers_text}
-              onChange={e => update({ service_tier_multipliers_text: e.target.value })}
-              placeholder="例如 standard=1, flex=0.5, priority=2, ultrafast=3"
-            />
-          </label>
-
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
-            <input
-              type="checkbox"
-              checked={draft.enable_long_context}
-              onChange={e => update({ enable_long_context: e.target.checked })}
-            />
-            <span>启用长上下文阶梯定价</span>
-          </label>
-
-          {draft.enable_long_context && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
-              <label className="ch-field">
-                <span className="ch-field-label">长上下文阈值（超过该输入 Token 触发长档位）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={1}
-                  value={draft.long_context_threshold_tokens}
-                  onChange={e => update({ long_context_threshold_tokens: Number(e.target.value) })}
-                  required
-                />
-              </label>
-              <div className="ch-form-row">
-                <label className="ch-field">
-                  <span className="ch-field-label">长上下文输入单价</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    value={draft.long_input_rate}
-                    onChange={e => update({ long_input_rate: e.target.value })}
-                    required
-                    inputMode="decimal"
-                  />
-                </label>
-                <label className="ch-field">
-                  <span className="ch-field-label">长上下文输出单价</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    value={draft.long_output_rate}
-                    onChange={e => update({ long_output_rate: e.target.value })}
-                    required
-                    inputMode="decimal"
-                  />
-                </label>
-              </div>
-              <div className="ch-form-row">
-                <label className="ch-field">
-                  <span className="ch-field-label">长上下文缓存读单价（可选）</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    value={draft.long_cached_input_rate}
-                    onChange={e => update({ long_cached_input_rate: e.target.value })}
-                    inputMode="decimal"
-                  />
-                </label>
-                <label className="ch-field">
-                  <span className="ch-field-label">长上下文缓存写单价（可选）</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    value={draft.long_cache_write_rate}
-                    onChange={e => update({ long_cache_write_rate: e.target.value })}
-                    inputMode="decimal"
-                  />
-                </label>
-              </div>
-            </div>
           )}
-        </>
-      )}
+        </div>
+      </details>
     </div>
   );
 }

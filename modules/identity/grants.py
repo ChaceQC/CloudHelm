@@ -1,5 +1,6 @@
 """Role mutations under the caller's user locks and project authorization guard."""
 
+from collections.abc import Iterable
 from uuid import uuid4
 
 from sqlalchemy import func, insert, select, update
@@ -23,11 +24,21 @@ def binding_target_user(uow: UnitOfWork, project_id: str, binding_id: str) -> st
     ))
 
 
-def _view(row) -> RoleBindingView:
+def user_display_names(connection, user_ids: Iterable[str | None]) -> dict[str, str]:
+    ids = tuple(dict.fromkeys(uid for uid in user_ids if isinstance(uid, str) and uid))
+    if not ids:
+        return {}
+    rows = connection.execute(
+        select(users.c.user_id, users.c.display_name).where(users.c.user_id.in_(ids))
+    ).mappings().all()
+    return {row["user_id"]: row["display_name"] for row in rows}
+
+
+def _view(row, *, display_name: str | None = None) -> RoleBindingView:
     return RoleBindingView(
         binding_id=row["binding_id"], project_id=row["project_id"], user_id=row["user_id"],
-        role=row["role"], actions=tuple(row["actions"]), revision=row["revision"],
-        revoked=row["revoked_at"] is not None,
+        display_name=display_name, role=row["role"], actions=tuple(row["actions"]),
+        revision=row["revision"], revoked=row["revoked_at"] is not None,
     )
 
 
@@ -45,7 +56,9 @@ def list_project_roles(
     if after is not None:
         query = query.where(role_bindings.c.binding_id > after)
     rows = uow.connection.execute(query.order_by(role_bindings.c.binding_id).limit(limit + 1)).mappings().all()
-    items = tuple(_view(row) for row in rows[:limit])
+    page_rows = rows[:limit]
+    names = user_display_names(uow.connection, (row["user_id"] for row in page_rows))
+    items = tuple(_view(row, display_name=names.get(row["user_id"])) for row in page_rows)
     return RoleBindingPage(items=items, next_cursor=items[-1].binding_id if len(rows) > limit else None)
 
 
@@ -75,12 +88,13 @@ def grant_project_role(
     status = uow.connection.scalar(select(users.c.status).where(users.c.user_id == request.user_id))
     if status != "active":
         raise ManagementRejection("target_user_not_current")
+    display_name = user_display_names(uow.connection, (request.user_id,)).get(request.user_id)
     row = uow.connection.execute(select(role_bindings).where(
         role_bindings.c.project_id == project_id, role_bindings.c.user_id == request.user_id,
         role_bindings.c.role == request.role,
     )).mappings().one_or_none()
     if row is not None and row["revoked_at"] is None and tuple(row["actions"]) == actions:
-        return _view(row), False
+        return _view(row, display_name=display_name), False
     if row is not None and row["revision"] >= MAX_REVISION:
         raise ManagementRejection("revision_limit_reached")
     if row is None:
@@ -94,7 +108,7 @@ def grant_project_role(
         )
     changed = uow.connection.execute(statement.returning(role_bindings)).mappings().one()
     _advance_permission(uow, project_id)
-    return _view(changed), True
+    return _view(changed, display_name=display_name), True
 
 
 def revoke_project_role(
@@ -106,8 +120,9 @@ def revoke_project_role(
     )).mappings().one_or_none()
     if row is None:
         raise ManagementRejection("role_binding_not_found")
+    display_name = user_display_names(uow.connection, (row["user_id"],)).get(row["user_id"])
     if row["revoked_at"] is not None:
-        return _view(row), False
+        return _view(row, display_name=display_name), False
     if row["revision"] >= MAX_REVISION:
         raise ManagementRejection("revision_limit_reached")
     changed = uow.connection.execute(update(role_bindings).where(
@@ -115,4 +130,4 @@ def revoke_project_role(
     ).values(revoked_at=func.clock_timestamp(), revision=row["revision"] + 1)
         .returning(role_bindings)).mappings().one()
     _advance_permission(uow, project_id)
-    return _view(changed), True
+    return _view(changed, display_name=display_name), True

@@ -1,10 +1,13 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { codeOf, sessionChanged } from "../api";
-import { formatUtcTime } from "../lib/format";
+import { formatDuration } from "../lib/format";
 import {
   NOTIFICATION_CHANNEL_TYPE_LABELS,
   NOTIFICATION_SIGNING_MODE_LABELS,
 } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import "../styles/phase4-deploy.css";
 import type {
   NotificationChannelListView,
   NotificationChannelType,
@@ -13,6 +16,7 @@ import type {
   NotificationSettings,
   NotificationSigningMode,
   NotificationTestResult,
+  RoleBindingPage,
 } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -20,6 +24,41 @@ import { IconBell, IconChevronDown, IconPlus, IconTrash } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 export type NotificationOverview = NotificationOverviewView;
+
+type DurationKey = "delivery_seconds" | "ack_seconds" | "retry_seconds" | "cooldown_seconds";
+type DurationUnit = "s" | "m" | "h";
+
+interface DurationDraft {
+  amount: string;
+  unit: DurationUnit;
+}
+
+interface MemberOption {
+  userId: string;
+  displayName: string;
+}
+
+const UNIT_FACTORS: Record<DurationUnit, number> = {
+  s: 1,
+  m: 60,
+  h: 3600,
+};
+
+const UNIT_LABELS: Record<DurationUnit, string> = {
+  s: "秒",
+  m: "分钟",
+  h: "小时",
+};
+
+function extractBindingId(route: string): string {
+  const match = /\/environments\/([^/]+)/.exec(route);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function extractProjectId(route: string): string {
+  const match = /\/projects\/([^/]+)/.exec(route);
+  return match ? decodeURIComponent(match[1]) : "";
+}
 
 const CHANNEL_TYPES: readonly NotificationChannelType[] = [
   "webhook", "slack", "feishu", "dingtalk", "wecom", "email_smtp",
@@ -39,39 +78,218 @@ const defaults: NotificationSettings = {
   channel_ids: [],
 };
 
-const contacts = [["recipient_id", "主接收人 ID"], ["backup_id", "备用接收人 ID"]] as const;
-const durations = [
-  ["delivery_seconds", "发送时限", 60, 3600],
-  ["ack_seconds", "确认时限", 60, 86400],
-  ["retry_seconds", "重试间隔", 60, 3600],
-  ["cooldown_seconds", "同类故障冷却时间", 0, 86400],
-] as const;
+const DURATION_SPECS: readonly { key: DurationKey; label: string; min: number; max: number }[] = [
+  { key: "delivery_seconds", label: "发送时限", min: 60, max: 3600 },
+  { key: "ack_seconds", label: "确认时限", min: 60, max: 86400 },
+  { key: "retry_seconds", label: "重试间隔", min: 60, max: 3600 },
+  { key: "cooldown_seconds", label: "同类故障冷却时间", min: 0, max: 86400 },
+];
 
-function ChannelCreateForm({
+const RECIPIENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function pickUnitForSeconds(seconds: number): DurationUnit {
+  if (seconds > 0 && seconds % 3600 === 0) return "h";
+  if (seconds > 0 && seconds % 60 === 0) return "m";
+  return "s";
+}
+
+function formatNumberClean(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  const rounded = Math.round(value * 100) / 100;
+  return String(rounded);
+}
+
+function secondsToDraft(seconds: number): DurationDraft {
+  const unit = pickUnitForSeconds(seconds);
+  return {
+    unit,
+    amount: formatNumberClean(seconds / UNIT_FACTORS[unit]),
+  };
+}
+
+function draftToSeconds(draft: DurationDraft): number | null {
+  const trimmed = draft.amount.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return parsed * UNIT_FACTORS[draft.unit];
+}
+
+function formatMemberLabel(member: MemberOption): string {
+  return member.displayName && member.displayName !== member.userId
+    ? `${member.displayName} (${member.userId})`
+    : member.userId;
+}
+
+function isoToLocalInputValue(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function RecipientField({
+  label,
+  value,
+  members,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  members: MemberOption[];
+  onChange: (next: string) => void;
+}) {
+  const [manual, setManual] = useState(false);
+  const hasMembers = members.length > 0;
+  const knownIds = useMemo(() => new Set(members.map(m => m.userId)), [members]);
+  const useSelect = hasMembers && !manual;
+
+  return (
+    <div className="ch-field">
+      <span className="ch-field-label">{label}</span>
+      <div className="ch-p4d-member-row">
+        {useSelect ? (
+          <select
+            className="ch-select"
+            value={value}
+            onChange={e => onChange(e.target.value)}
+            required
+          >
+            {value && !knownIds.has(value) && (
+              <option value={value}>当前值：{value}（自定义）</option>
+            )}
+            {members.map(member => (
+              <option key={member.userId} value={member.userId}>
+                {formatMemberLabel(member)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            className="ch-input ch-input-mono"
+            required
+            maxLength={64}
+            value={value}
+            onChange={e => onChange(e.target.value)}
+            placeholder="输入接收人 ID，例如 alice"
+            pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"
+            title="以字母或数字开头，可包含点、下划线和短横线"
+          />
+        )}
+        {hasMembers && (
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            onClick={() => setManual(v => !v)}
+          >
+            {useSelect ? "手动输入" : "选成员"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DurationField({
+  label,
+  draft,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  draft: DurationDraft;
+  min: number;
+  max: number;
+  onChange: (next: DurationDraft) => void;
+}) {
+  const rawSeconds = draftToSeconds(draft);
+  const roundedSeconds = rawSeconds == null ? null : Math.round(rawSeconds);
+
+  const handleUnitChange = (nextUnit: DurationUnit) => {
+    if (nextUnit === draft.unit) return;
+    if (rawSeconds == null) {
+      onChange({ amount: draft.amount, unit: nextUnit });
+      return;
+    }
+    onChange({
+      amount: formatNumberClean(rawSeconds / UNIT_FACTORS[nextUnit]),
+      unit: nextUnit,
+    });
+  };
+
+  return (
+    <div className="ch-field">
+      <span className="ch-field-label">{label}</span>
+      <div className="ch-p4d-duration-row">
+        <input
+          className="ch-input"
+          type="number"
+          step={draft.unit === "s" ? 1 : "any"}
+          min={0}
+          required
+          value={draft.amount}
+          onChange={e => onChange({ ...draft, amount: e.target.value })}
+        />
+        <select
+          className="ch-select"
+          aria-label={`${label}单位`}
+          value={draft.unit}
+          onChange={e => handleUnitChange(e.target.value as DurationUnit)}
+        >
+          {(["s", "m", "h"] as const).map(u => (
+            <option key={u} value={u}>{UNIT_LABELS[u]}</option>
+          ))}
+        </select>
+      </div>
+      <span className="ch-field-hint">
+        {roundedSeconds != null ? `= ${roundedSeconds} 秒 · ` : ""}
+        范围 {formatDuration(min)}～{formatDuration(max)}
+      </span>
+    </div>
+  );
+}
+
+function ChannelForm({
   hub,
+  bindingId,
   channelsRoute,
-  onCreated,
+  policyRoute,
+  policySettings,
+  editingChannel,
+  onSaved,
+  onPartialChange,
+  onCancel,
 }: {
   hub: Hub;
+  bindingId: string;
   channelsRoute: string;
-  onCreated: () => void;
+  policyRoute: string;
+  policySettings?: NotificationSettings | null;
+  editingChannel?: NotificationChannelView | null;
+  onSaved: () => void;
+  onPartialChange?: () => void;
+  onCancel?: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [channelType, setChannelType] = useState<NotificationChannelType>("webhook");
-  const [targetUrl, setTargetUrl] = useState("");
-  const [allowPrivate, setAllowPrivate] = useState(false);
-  const [signingMode, setSigningMode] = useState<NotificationSigningMode>("none");
-  const [authHeader, setAuthHeader] = useState("");
-  const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState("587");
+  const isEdit = !!editingChannel;
+  const [name, setName] = useState(() => editingChannel?.name ?? "");
+  const [channelType, setChannelType] = useState<NotificationChannelType>(() => editingChannel?.channel_type ?? "webhook");
+  const [targetUrl, setTargetUrl] = useState(() => editingChannel?.target_url_display ?? "");
+  const [allowPrivate, setAllowPrivate] = useState(() => editingChannel?.allow_private_network ?? false);
+  const [signingMode, setSigningMode] = useState<NotificationSigningMode>(() => editingChannel?.signing_mode ?? "none");
+  const [authHeader, setAuthHeader] = useState(() => editingChannel?.auth_header_name ?? "");
+  const [smtpHost, setSmtpHost] = useState(() => editingChannel?.smtp_host ?? "");
+  const [smtpPort, setSmtpPort] = useState(() => editingChannel?.smtp_port != null ? String(editingChannel.smtp_port) : "587");
   const [smtpUsername, setSmtpUsername] = useState("");
-  const [smtpFrom, setSmtpFrom] = useState("");
-  const [smtpToText, setSmtpToText] = useState("");
-  const [smtpUseTls, setSmtpUseTls] = useState(true);
+  const [smtpFrom, setSmtpFrom] = useState(() => editingChannel?.smtp_from ?? "");
+  const [smtpToText, setSmtpToText] = useState(() => editingChannel?.smtp_to?.length ? editingChannel.smtp_to.join(", ") : "");
+  const [smtpUseTls, setSmtpUseTls] = useState(() => editingChannel?.smtp_use_tls ?? true);
   const [secret, setSecret] = useState("");
-  const [timeoutSec, setTimeoutSec] = useState("10");
-  const [maxRetries, setMaxRetries] = useState("3");
-  const [enabled, setEnabled] = useState(true);
+  const [timeoutSec, setTimeoutSec] = useState(() => editingChannel ? String(editingChannel.timeout_seconds) : "10");
+  const [maxRetries, setMaxRetries] = useState(() => editingChannel ? String(editingChannel.max_retries) : "3");
+  const [enabled, setEnabled] = useState(() => editingChannel?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -123,16 +341,53 @@ function ChannelCreateForm({
     setSaving(true);
     try {
       // 通过 submitSecret 走加密密文通道，确保渠道密钥不写入本地命令日志。
-      await hub.submitSecret<NotificationChannelView>(channelsRoute, payload);
-      setName("");
-      setTargetUrl("");
-      setAuthHeader("");
-      setSmtpHost("");
-      setSmtpUsername("");
-      setSmtpFrom("");
-      setSmtpToText("");
-      setSecret("");
-      onCreated();
+      const created = await hub.submitSecret<NotificationChannelView>(channelsRoute, payload);
+
+      if (isEdit && editingChannel) {
+        const oldId = editingChannel.channel_id;
+        if (policySettings?.channel_ids.includes(oldId)) {
+          const nextChannelIds = [...new Set(
+            policySettings.channel_ids.map(id => (id === oldId ? created.channel_id : id)),
+          )];
+          const policyOutcome = await hub.command(
+            policyRoute,
+            {
+              ...policySettings,
+              channel_ids: nextChannelIds,
+            } as unknown as Record<string, unknown>,
+            "POST",
+            { lockKey: `env:${bindingId || "unknown"}:notification-policy`, suppressErrorToast: true },
+          );
+          if (!policyOutcome.ok) {
+            onPartialChange?.();
+            setError(policyOutcome.error ?? "更新通知策略绑定失败，旧渠道已保留。");
+            return;
+          }
+        }
+
+        const deleteOutcome = await hub.command(
+          `${channelsRoute}/${encodeURIComponent(oldId)}/delete`,
+          {},
+          "POST",
+          { lockKey: `env:${bindingId || "unknown"}:notification-channel:${oldId}:delete`, suppressErrorToast: true },
+        );
+        if (!deleteOutcome.ok) {
+          onPartialChange?.();
+          setError(deleteOutcome.error ?? "新渠道已保存，但删除旧渠道失败，请手动删除旧渠道。");
+          return;
+        }
+      } else {
+        setName("");
+        setTargetUrl("");
+        setAuthHeader("");
+        setSmtpHost("");
+        setSmtpUsername("");
+        setSmtpFrom("");
+        setSmtpToText("");
+        setSecret("");
+      }
+
+      onSaved();
     } catch (reason) {
       setError(codeOf(reason));
     } finally {
@@ -142,6 +397,11 @@ function ChannelCreateForm({
 
   return (
     <form className="ch-form-stack" onSubmit={submit}>
+      {isEdit && (
+        <Callout tone="info">
+          若原回调地址含 query 参数，或配置了签名密钥、鉴权令牌、SMTP 用户名/密码，保存前请核对重填。
+        </Callout>
+      )}
       <div className="ch-kv-grid">
         <label className="ch-field">
           <span className="ch-field-label">渠道名称</span>
@@ -267,16 +527,21 @@ function ChannelCreateForm({
 
       <label className="ch-check" style={{ fontSize: 13 }}>
         <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
-        <span>创建后立即启用该渠道</span>
+        <span>{isEdit ? "启用该渠道" : "创建后立即启用该渠道"}</span>
       </label>
 
-      {error && <ErrorNotice code={error} prefix="添加告警渠道失败" />}
+      {error && <ErrorNotice code={error} prefix={isEdit ? "更新告警渠道失败" : "添加告警渠道失败"} />}
 
       <div className="ch-btn-group">
         <ActionButton size="sm" type="submit" variant="primary" disabled={!hub.writable || saving} disabledReason={hub.whyCannot()}>
-          <IconPlus size={12} />
-          <span>{saving ? "保存中…" : "保存告警渠道"}</span>
+          {!isEdit && <IconPlus size={12} />}
+          <span>{saving ? "保存中…" : isEdit ? "保存修改" : "保存告警渠道"}</span>
         </ActionButton>
+        {onCancel && (
+          <ActionButton size="sm" type="button" disabled={saving} onClick={onCancel}>
+            取消
+          </ActionButton>
+        )}
       </div>
     </form>
   );
@@ -284,19 +549,40 @@ function ChannelCreateForm({
 
 function NotificationEditor({
   hub,
+  bindingId,
   route,
   initial,
   channels,
+  members,
   onSaved,
 }: {
   hub: Hub;
+  bindingId: string;
   route: string;
   initial: NotificationSettings;
   channels: NotificationChannelView[];
+  members: MemberOption[];
   onSaved: () => void;
 }) {
+  const [recipientId, setRecipientId] = useState(initial.recipient_id);
+  const [backupId, setBackupId] = useState(initial.backup_id);
+  const [durations, setDurations] = useState<Record<DurationKey, DurationDraft>>(() => ({
+    delivery_seconds: secondsToDraft(initial.delivery_seconds),
+    ack_seconds: secondsToDraft(initial.ack_seconds),
+    retry_seconds: secondsToDraft(initial.retry_seconds),
+    cooldown_seconds: secondsToDraft(initial.cooldown_seconds),
+  }));
+  const [silenceUntilLocal, setSilenceUntilLocal] = useState(() => isoToLocalInputValue(initial.silence_until));
   const [selectedChannels, setSelectedChannels] = useState<string[]>(() => initial.channel_ids ?? []);
-  const [error, setError] = useState("");
+  const [validationError, setValidationError] = useState("");
+  const saveAction = useCommandAction(hub);
+  const policyLockKey = `env:${bindingId || "unknown"}:notification-policy`;
+  const saving = saveAction.isRunning(policyLockKey) || hub.isBusy(policyLockKey);
+  const initialChannelIdsKey = (initial.channel_ids ?? []).join("\0");
+
+  useEffect(() => {
+    setSelectedChannels(initialChannelIdsKey ? initialChannelIdsKey.split("\0") : []);
+  }, [initialChannelIdsKey]);
 
   const toggleChannel = (channelId: string) => {
     setSelectedChannels(prev =>
@@ -306,61 +592,113 @@ function NotificationEditor({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const until = form.get("silence_until");
-    const settings: NotificationSettings = {
-      recipient_id: String(form.get("recipient_id")),
-      backup_id: String(form.get("backup_id")),
-      delivery_seconds: Number(form.get("delivery_seconds")),
-      ack_seconds: Number(form.get("ack_seconds")),
-      retry_seconds: Number(form.get("retry_seconds")),
-      cooldown_seconds: Number(form.get("cooldown_seconds")),
-      silence_until: until ? new Date(`${until}Z`).toISOString() : null,
-      channel_ids: selectedChannels,
-    };
-    if (settings.recipient_id === settings.backup_id) {
-      setError("主接收人和备用接收人的 ID 不能相同。");
+    if (saving) return;
+
+    const primary = recipientId.trim();
+    const backup = backupId.trim();
+    if (!RECIPIENT_PATTERN.test(primary)) {
+      setValidationError("主接收人 ID 格式不合法（需以字母或数字开头，仅允许点、下划线和短横线）。");
       return;
     }
-    setError("");
-    const outcome = await hub.command(route, settings as unknown as Record<string, unknown>);
+    if (!RECIPIENT_PATTERN.test(backup)) {
+      setValidationError("备用接收人 ID 格式不合法（需以字母或数字开头，仅允许点、下划线和短横线）。");
+      return;
+    }
+    if (primary === backup) {
+      setValidationError("主接收人和备用接收人不能相同。");
+      return;
+    }
+
+    const resolvedSeconds = {} as Record<DurationKey, number>;
+    for (const spec of DURATION_SPECS) {
+      const raw = draftToSeconds(durations[spec.key]);
+      if (raw == null) {
+        setValidationError(`请填写有效的${spec.label}。`);
+        return;
+      }
+      const rounded = Math.round(raw);
+      if (Math.abs(raw - rounded) > 1e-6) {
+        setValidationError(`${spec.label}换算为秒后必须是整数，请调整数值或切换为“秒”。`);
+        return;
+      }
+      if (rounded < spec.min || rounded > spec.max) {
+        setValidationError(
+          `${spec.label}必须在 ${formatDuration(spec.min)} 至 ${formatDuration(spec.max)}（${spec.min}～${spec.max} 秒）之间。`,
+        );
+        return;
+      }
+      resolvedSeconds[spec.key] = rounded;
+    }
+
+    const untilRaw = silenceUntilLocal.trim();
+    let silenceUntil: string | null = null;
+    if (untilRaw) {
+      const parsed = new Date(untilRaw);
+      if (!Number.isFinite(parsed.getTime())) {
+        setValidationError("静默截止时间格式无效，请重新选择。");
+        return;
+      }
+      silenceUntil = parsed.toISOString();
+    }
+
+    const settings: NotificationSettings = {
+      recipient_id: primary,
+      backup_id: backup,
+      delivery_seconds: resolvedSeconds.delivery_seconds,
+      ack_seconds: resolvedSeconds.ack_seconds,
+      retry_seconds: resolvedSeconds.retry_seconds,
+      cooldown_seconds: resolvedSeconds.cooldown_seconds,
+      silence_until: silenceUntil,
+      channel_ids: selectedChannels,
+    };
+
+    setValidationError("");
+    const outcome = await saveAction.run(
+      route,
+      settings as unknown as Record<string, unknown>,
+      "POST",
+      { lockKey: policyLockKey, actionKey: policyLockKey },
+    );
     if (outcome.ok) onSaved();
-    else if (outcome.error) setError(outcome.error);
   };
+
+  const displayError = validationError || saveAction.error;
 
   return (
     <form className="ch-disclosure-body ch-form-stack" onSubmit={submit}>
       <div className="ch-kv-grid">
-        {contacts.map(([name, label]) => (
-          <label key={name} className="ch-field">
-            <span className="ch-field-label">{label}</span>
-            <input
-              className="ch-input"
-              name={name}
-              required
-              maxLength={64}
-              defaultValue={initial[name]}
-              pattern={"[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}"}
-              title="以字母或数字开头，可包含点、下划线和短横线"
-            />
-          </label>
-        ))}
-        {durations.map(([name, label, min, max]) => (
-          <label key={name} className="ch-field">
-            <span className="ch-field-label">{label}（秒）</span>
-            <input className="ch-input" name={name} type="number" required min={min} max={max} defaultValue={initial[name]} />
-          </label>
+        <RecipientField
+          label="主接收人"
+          value={recipientId}
+          members={members}
+          onChange={setRecipientId}
+        />
+        <RecipientField
+          label="备用接收人"
+          value={backupId}
+          members={members}
+          onChange={setBackupId}
+        />
+        {DURATION_SPECS.map(spec => (
+          <DurationField
+            key={spec.key}
+            label={spec.label}
+            draft={durations[spec.key]}
+            min={spec.min}
+            max={spec.max}
+            onChange={next => setDurations(prev => ({ ...prev, [spec.key]: next }))}
+          />
         ))}
       </div>
 
       <label className="ch-field">
-        <span className="ch-field-label">静默截止时间（UTC，留空取消静默）</span>
+        <span className="ch-field-label">静默截止时间（留空取消静默）</span>
         <input
           className="ch-input"
-          name="silence_until"
           type="datetime-local"
           step={1}
-          defaultValue={initial.silence_until?.slice(0, 19) ?? ""}
+          value={silenceUntilLocal}
+          onChange={e => setSilenceUntilLocal(e.target.value)}
         />
       </label>
 
@@ -391,10 +729,16 @@ function NotificationEditor({
       </div>
 
       <p className="ch-field-hint">发送超时或送达后无人按时确认，系统会通知备用接收人。</p>
-      {error && <ErrorNotice code={error} prefix="保存通知策略失败" />}
+      {displayError && <ErrorNotice code={displayError} prefix="保存通知策略失败" />}
       <div className="ch-btn-group">
-        <ActionButton size="sm" type="submit" variant="primary" disabled={!hub.writable} disabledReason={hub.whyCannot()}>
-          保存通知策略
+        <ActionButton
+          size="sm"
+          type="submit"
+          variant="primary"
+          disabled={!hub.writable || saving}
+          disabledReason={hub.whyCannot(undefined, policyLockKey)}
+        >
+          {saving ? "保存中…" : "保存通知策略"}
         </ActionButton>
       </div>
     </form>
@@ -404,48 +748,94 @@ function NotificationEditor({
 export function NotificationPolicy({
   hub,
   route,
+  bindingId,
   data,
   onChanged,
 }: {
   hub: Hub;
   route: string;
+  bindingId?: string;
   data: NotificationOverviewView;
   onChanged?: () => void;
 }) {
   const { policy, can_manage } = data;
   const settings = policy?.settings;
   const channelsRoute = route.replace(/\/notification-policy$/, "/notification-channels");
+  const effectiveBindingId = bindingId || extractBindingId(route);
+  const projectId = hub.snapshot?.project.project_id || extractProjectId(route);
+  const envRev = effectiveBindingId ? (hub.domainRevs.environments[effectiveBindingId] ?? 0) : 0;
 
-  const [channels, setChannels] = useState<NotificationChannelView[]>(() => data.channels ?? []);
-  const [channelsError, setChannelsError] = useState("");
-  const [reloadChannels, setReloadChannels] = useState(0);
+  const channelsQuery = useScopedQuery<NotificationChannelListView>({
+    hub,
+    route: channelsRoute,
+    enabled: Boolean(channelsRoute),
+    resetKey: `${hub.generation ?? ""}\0${channelsRoute}`,
+    deps: [envRev, hub.domainRevs.incidents],
+  });
+  const channels = channelsQuery.data?.items ?? data.channels ?? [];
+
+  // 查询项目成员供主/备接收人下拉选单使用（无权限或失败时静默降级）
+  const membersQuery = useScopedQuery<RoleBindingPage>({
+    hub,
+    enabled: Boolean(projectId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0role-bindings`,
+    deps: [hub.domainRevs.project],
+    fetcher: async isCurrent => {
+      try {
+        return await hub.query<RoleBindingPage>(
+          `/api/projects/${encodeURIComponent(projectId)}/role-bindings?limit=100`,
+          isCurrent,
+        );
+      } catch {
+        return { items: [], next_cursor: null };
+      }
+    },
+  });
+
+  const members = useMemo<MemberOption[]>(() => {
+    const map = new Map<string, MemberOption>();
+    if (hub.identity?.user_id) {
+      map.set(hub.identity.user_id, {
+        userId: hub.identity.user_id,
+        displayName: hub.identity.display_name || hub.identity.user_id,
+      });
+    }
+    const ownerId = hub.snapshot?.project.owner_user_id;
+    if (ownerId && !map.has(ownerId)) {
+      map.set(ownerId, { userId: ownerId, displayName: ownerId });
+    }
+    for (const item of membersQuery.data?.items ?? []) {
+      if (item.revoked || !item.user_id) continue;
+      const existing = map.get(item.user_id);
+      const displayName = item.display_name?.trim() || existing?.displayName || item.user_id;
+      map.set(item.user_id, { userId: item.user_id, displayName });
+    }
+    return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [hub.identity?.user_id, hub.identity?.display_name, hub.snapshot?.project.owner_user_id, membersQuery.data?.items]);
+
+  const memberById = useMemo(
+    () => new Map(members.map(m => [m.userId, m])),
+    [members],
+  );
+
   const [addOpen, setAddOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<NotificationChannelView | null>(null);
   const [testingId, setTestingId] = useState("");
   const [testResults, setTestResults] = useState<Record<string, NotificationTestResult>>({});
   const [deletingChannel, setDeletingChannel] = useState<NotificationChannelView | null>(null);
-  const [deletingBusy, setDeletingBusy] = useState(false);
-  const [actionError, setActionError] = useState("");
+  const [testError, setTestError] = useState("");
+  const deleteAction = useCommandAction(hub);
 
-  useEffect(() => {
-    if (data.channels) setChannels(data.channels);
-  }, [data.channels]);
-
-  useEffect(() => {
-    let active = true;
-    setChannelsError("");
-    void hub.query<NotificationChannelListView>(channelsRoute, () => active)
-      .then(res => { if (active) setChannels(res.items ?? []); })
-      .catch(reason => {
-        if (!sessionChanged(reason) && active) setChannelsError(codeOf(reason));
-      });
-    return () => { active = false; };
-  }, [channelsRoute, hub.snapshot?.captured_at, reloadChannels]);
+  const deleteLockKey = deletingChannel
+    ? `env:${effectiveBindingId || "unknown"}:notification-channel:${deletingChannel.channel_id}:delete`
+    : "";
+  const deletingBusy = Boolean(deleteLockKey) && (deleteAction.isRunning(deleteLockKey) || hub.isBusy(deleteLockKey));
 
   const channelsConfigured = channels.some(ch => ch.enabled)
     || Boolean(data.channels_configured ?? data.webhook_configured);
 
   const sendTest = async (ch: NotificationChannelView) => {
-    setActionError("");
+    setTestError("");
     setTestingId(ch.channel_id);
     try {
       const result = await hub.postRead<NotificationTestResult>(
@@ -454,32 +844,33 @@ export function NotificationPolicy({
       );
       setTestResults(prev => ({ ...prev, [ch.channel_id]: result }));
     } catch (reason) {
-      if (!sessionChanged(reason)) setActionError(codeOf(reason));
+      if (!sessionChanged(reason)) setTestError(codeOf(reason));
     } finally {
       setTestingId("");
     }
   };
 
   const confirmDeleteChannel = async () => {
-    if (!deletingChannel) return;
-    setActionError("");
-    setDeletingBusy(true);
-    const outcome = await hub.command(
+    if (!deletingChannel || deletingBusy) return;
+    const outcome = await deleteAction.run(
       `${channelsRoute}/${encodeURIComponent(deletingChannel.channel_id)}/delete`,
       {},
+      "POST",
+      { lockKey: deleteLockKey, actionKey: deleteLockKey },
     );
-    setDeletingBusy(false);
-    setDeletingChannel(null);
     if (outcome.ok) {
-      setReloadChannels(n => n + 1);
+      setDeletingChannel(null);
+      channelsQuery.reload();
       onChanged?.();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
   };
 
   const channelNamesMap = new Map(channels.map(ch => [ch.channel_id, ch.name]));
   const boundNames = (settings?.channel_ids ?? []).map(id => channelNamesMap.get(id) ?? id);
+  const displayRecipient = (userId: string) => {
+    const found = memberById.get(userId);
+    return found ? formatMemberLabel(found) : userId;
+  };
 
   return (
     <div className="ch-form-stack">
@@ -499,7 +890,10 @@ export function NotificationPolicy({
               variant="primary"
               disabled={!hub.writable}
               disabledReason={hub.whyCannot()}
-              onClick={() => setAddOpen(v => !v)}
+              onClick={() => {
+                setEditingChannel(null);
+                setAddOpen(v => !v);
+              }}
             >
               <IconPlus size={12} />
               <span>{addOpen ? "收起表单" : "添加告警渠道"}</span>
@@ -507,19 +901,38 @@ export function NotificationPolicy({
           )}
         </div>
 
-        {channelsError && <ErrorNotice code={channelsError} prefix="查询告警渠道失败" />}
-        {actionError && <ErrorNotice code={actionError} prefix="渠道操作失败" />}
+        {channelsQuery.error && (
+          <ErrorNotice
+            code={channelsQuery.error}
+            prefix="查询告警渠道失败"
+            action={<button type="button" className="ch-btn ch-btn-sm" onClick={channelsQuery.reload}>重试</button>}
+          />
+        )}
+        {channelsQuery.refreshError && (
+          <ErrorNotice
+            tone="warn"
+            code={channelsQuery.refreshError}
+            prefix="后台刷新告警渠道失败（仍显示上次结果）"
+            action={<button type="button" className="ch-btn ch-btn-sm" onClick={channelsQuery.reload}>重试</button>}
+          />
+        )}
+        {testError && <ErrorNotice code={testError} prefix="渠道测试失败" />}
 
         {addOpen && can_manage && (
           <div className="ch-card-subtle">
-            <ChannelCreateForm
+            <ChannelForm
+              key="create"
               hub={hub}
+              bindingId={effectiveBindingId}
               channelsRoute={channelsRoute}
-              onCreated={() => {
+              policyRoute={route}
+              policySettings={settings}
+              onSaved={() => {
                 setAddOpen(false);
-                setReloadChannels(n => n + 1);
+                channelsQuery.reload();
                 onChanged?.();
               }}
+              onCancel={() => setAddOpen(false)}
             />
           </div>
         )}
@@ -563,10 +976,24 @@ export function NotificationPolicy({
                         </ActionButton>
                         <ActionButton
                           size="sm"
+                          disabled={!hub.writable || deletingBusy}
+                          disabledReason={hub.whyCannot()}
+                          onClick={() => {
+                            setAddOpen(false);
+                            setEditingChannel(prev => (prev?.channel_id === ch.channel_id ? null : ch));
+                          }}
+                        >
+                          {editingChannel?.channel_id === ch.channel_id ? "收起编辑" : "编辑"}
+                        </ActionButton>
+                        <ActionButton
+                          size="sm"
                           variant="danger"
                           disabled={!hub.writable || deletingBusy}
                           disabledReason={hub.whyCannot()}
-                          onClick={() => setDeletingChannel(ch)}
+                          onClick={() => {
+                            deleteAction.clearError();
+                            setDeletingChannel(ch);
+                          }}
                         >
                           <IconTrash size={12} />
                           <span>删除</span>
@@ -574,6 +1001,30 @@ export function NotificationPolicy({
                       </div>
                     )}
                   </div>
+
+                  {editingChannel?.channel_id === ch.channel_id && can_manage && (
+                    <div className="ch-card-subtle">
+                      <ChannelForm
+                        key={ch.channel_id}
+                        hub={hub}
+                        bindingId={effectiveBindingId}
+                        channelsRoute={channelsRoute}
+                        policyRoute={route}
+                        policySettings={settings}
+                        editingChannel={ch}
+                        onPartialChange={() => {
+                          channelsQuery.reload();
+                          onChanged?.();
+                        }}
+                        onSaved={() => {
+                          setEditingChannel(null);
+                          channelsQuery.reload();
+                          onChanged?.();
+                        }}
+                        onCancel={() => setEditingChannel(null)}
+                      />
+                    </div>
+                  )}
 
                   <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 12, flexWrap: "wrap" }}>
                     {ch.channel_type === "email_smtp" ? (
@@ -591,7 +1042,7 @@ export function NotificationPolicy({
                         {ch.auth_header_name && <span>鉴权头 {ch.auth_header_name}</span>}
                       </>
                     )}
-                    <span>超时 {ch.timeout_seconds} 秒 · 重试 {ch.max_retries} 次</span>
+                    <span>超时 {formatDuration(ch.timeout_seconds)} · 重试 {ch.max_retries} 次</span>
                   </div>
 
                   {test && (
@@ -624,9 +1075,13 @@ export function NotificationPolicy({
         )}
         {settings && (
           <KeyValueGrid items={[
-            ...contacts.map(([name, label]) => ({ label, value: settings[name] })),
-            ...durations.map(([name, label]) => ({ label, value: `${settings[name]} 秒` })),
-            { label: "静默截止时间", value: settings.silence_until ? formatUtcTime(settings.silence_until) : "未设置" },
+            { label: "主接收人", value: displayRecipient(settings.recipient_id) },
+            { label: "备用接收人", value: displayRecipient(settings.backup_id) },
+            ...DURATION_SPECS.map(spec => ({
+              label: spec.label,
+              value: formatDuration(settings[spec.key]),
+            })),
+            { label: "静默截止时间", value: <TimeText value={settings.silence_until} fallback="未设置" /> },
             { label: "绑定告警渠道", value: boundNames.length > 0 ? boundNames.join("、") : "默认全部已启用渠道" },
           ]} />
         )}
@@ -635,9 +1090,11 @@ export function NotificationPolicy({
             <summary>{policy ? "调整通知策略" : "配置通知策略"}<IconChevronDown size={14} /></summary>
             <NotificationEditor
               hub={hub}
+              bindingId={effectiveBindingId}
               route={route}
               initial={settings ?? defaults}
               channels={channels}
+              members={members}
               onSaved={() => onChanged?.()}
             />
           </details>
@@ -649,8 +1106,18 @@ export function NotificationPolicy({
         title={`删除告警渠道「${deletingChannel?.name ?? ""}」？`}
         confirmLabel="确认删除"
         busy={deletingBusy}
-        description={<p style={{ margin: 0 }}>删除后该渠道将停止发送告警，且关联的加密密钥会被一并移除。</p>}
-        onCancel={() => { if (!deletingBusy) setDeletingChannel(null); }}
+        description={
+          <div className="ch-form-stack">
+            <p style={{ margin: 0 }}>删除后该渠道将停止发送告警，且关联的加密密钥会被一并移除。</p>
+            {deleteAction.error && <ErrorNotice code={deleteAction.error} prefix="删除告警渠道失败" />}
+          </div>
+        }
+        onCancel={() => {
+          if (!deletingBusy) {
+            setDeletingChannel(null);
+            deleteAction.clearError();
+          }
+        }}
         onConfirm={() => { void confirmDeleteChannel(); }}
       />
     </div>

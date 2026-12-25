@@ -1,5 +1,7 @@
 """Authenticated source import, fetch, and credential commands; physical Git runs after acceptance."""
 
+from contextlib import closing
+from importlib import import_module
 from uuid import uuid4
 
 from sqlalchemy import insert, select, update
@@ -20,7 +22,7 @@ from modules.projects.source_push import (
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import (
     GIT_SOURCE_FETCH_SCHEMA, GIT_SOURCE_IMPORT_SCHEMA, SourceImportError,
-    import_view, read_import_intent, resolve_import_operation_in_uow,
+    import_view, list_registered_source_refs, read_import_intent, resolve_import_operation_in_uow,
 )
 from modules.projects.source_receipts import (
     read_source_registration, record_failed_git_import, register_published_import,
@@ -29,16 +31,19 @@ from modules.projects.source_receipts import (
 from modules.projects.source_tables import project_git_sources
 from modules.projects.tables import projects
 from modules.sync.events import append_event
+from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.git_url_import import (
     ExternalGitImportSpec, ExternalGitSourceImporter, external_git_import_digest,
 )
+from modules.workspaces.safe_paths import WorkspaceFileError
+from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.source_records import SourceImportRegistration
 from packages.contracts.p1.source_requests import (
     CreateGitCredentialRequest, FetchGitSourceRequest, GitCredentialListView, GitCredentialView,
-    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceImportCommandResult,
-    SourceImportHttpResult, SourceImportListView, SourceImportView, SourcePushHttpResult,
-    SourcePushListView, UpdateGitPushConfigRequest,
+    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceCommitSummary,
+    SourceImportCommandResult, SourceImportHttpResult, SourceImportListView, SourceImportView,
+    SourcePushHttpResult, SourcePushListView, UpdateGitPushConfigRequest,
 )
 from packages.contracts.p1.workspace_git import RegisteredGitSource
 
@@ -252,10 +257,46 @@ def accept_git_source_fetch(
     return SourceImportHttpResult(status_code=status, body=result)
 
 
+def _read_latest_commit_summary(
+    engineering_registration,
+    source: RegisteredGitSource,
+    fallback_commit: str | None,
+) -> SourceCommitSummary | None:
+    if engineering_registration is None:
+        return None
+    try:
+        registry = import_module("services.dev-runner.engineering_registry")
+    except Exception:
+        return None
+    try:
+        with (
+            registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
+            closing(GitObjectStore(storage.git_root)) as git,
+        ):
+            metadata = git.read_commit_metadata(source)
+            if metadata is None and fallback_commit:
+                metadata = git.read_commit_metadata(source, commit=fallback_commit)
+    except (
+        OSError, ValueError, WorkspaceFileError,
+        registry.DevelopmentStorageError, registry.EngineeringRegistryError,
+    ):
+        return None
+    if metadata is None:
+        return None
+    return SourceCommitSummary(
+        sha=metadata.sha,
+        subject=metadata.subject,
+        authored_at=metadata.authored_at,
+    )
+
+
 class SourceImportApplication:
-    def __init__(self, engine, control_engine, *, enqueue_operation=None) -> None:
+    def __init__(
+        self, engine, control_engine, *, enqueue_operation=None, engineering_registration=None,
+    ) -> None:
         self.engine, self.control_engine = engine, control_engine
         self.enqueue_operation = enqueue_operation
+        self.engineering_registration = engineering_registration
 
     def import_git_repository(
         self, actor, project_id, request: ImportGitSourceRequest, *, idempotency_key,
@@ -320,10 +361,38 @@ class SourceImportApplication:
                 .limit(min(max(1, limit), 100))
             ).mappings().all()
             items: list[SourceImportView] = []
+            refs_cache: dict[tuple[str, str], tuple[EngineeringRef, ...]] = {}
             for row in rows:
                 spec = ExternalGitImportSpec.model_validate(row["spec_json"])
-                items.append(import_view(row, spec, read_source_registration(uow.connection, row)))
-            return SourceImportListView(items=tuple(items))
+                registration = read_source_registration(uow.connection, row)
+                registered_refs: tuple[EngineeringRef, ...] = ()
+                if registration is not None:
+                    cache_key = (
+                        registration.source_record.registered_by_command_id,
+                        registration.source_record.source.source_id,
+                    )
+                    if cache_key not in refs_cache:
+                        refs_cache[cache_key] = list_registered_source_refs(
+                            uow.connection, project_id, registration,
+                        )
+                    registered_refs = refs_cache[cache_key]
+                items.append(import_view(
+                    row, spec, registration, registered_source_refs=registered_refs,
+                ))
+        latest_idx = next(
+            (idx for idx, item in enumerate(items) if item.registration is not None),
+            None,
+        )
+        if latest_idx is not None:
+            latest_item = items[latest_idx]
+            latest_commit = _read_latest_commit_summary(
+                self.engineering_registration,
+                latest_item.source,
+                latest_item.registration.source_ref.revision,
+            )
+            if latest_commit is not None:
+                items[latest_idx] = latest_item.model_copy(update={"latest_commit": latest_commit})
+        return SourceImportListView(items=tuple(items))
 
     def query(self, actor, project_id: str, operation_id: str) -> SourceImportView:
         with UnitOfWork(self.control_engine) as uow:
@@ -331,7 +400,18 @@ class SourceImportApplication:
             row, spec = read_import_intent(uow.connection, operation_id)
             if row["project_id"] != project_id:
                 raise SourceImportError("source_import_not_found")
-            return import_view(row, spec, read_source_registration(uow.connection, row))
+            registration = read_source_registration(uow.connection, row)
+            registered_refs = list_registered_source_refs(uow.connection, project_id, registration)
+            view = import_view(row, spec, registration, registered_source_refs=registered_refs)
+        if view.registration is not None:
+            latest_commit = _read_latest_commit_summary(
+                self.engineering_registration,
+                view.source,
+                view.registration.source_ref.revision,
+            )
+            if latest_commit is not None:
+                view = view.model_copy(update={"latest_commit": latest_commit})
+        return view
 
     def latest_registered(self, actor, project_id: str) -> SourceImportRegistration | None:
         with UnitOfWork(self.control_engine) as uow:

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
-import { buildOperationJump, inferOperationKind } from "../lib/navigation";
+import { buildOperationJump } from "../lib/navigation";
+import { DELIVERY_KIND_LABELS, type StatusDomain } from "../lib/status";
 import type { DeliverySummaryItem, Task } from "../types";
 import { IconSearch } from "./Icons";
+import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
 import { StatusBadge } from "./Primitives";
 
 interface PaletteItem {
@@ -12,8 +14,14 @@ interface PaletteItem {
   title: string;
   subtitle?: string;
   badge?: string;
+  badgeDomain?: StatusDomain;
   run: () => void;
 }
+
+const MAX_RESULTS = 36;
+const OP_PREFIX_RE = /^(?:op-|plan-|build-|workspace-|deployment-|actions-|backup-|restore-|restart-)/i;
+const OP_ID_RE = /^[a-z0-9][a-z0-9_.:-]{5,}$/i;
+const HAS_CJK_OR_SPACE_RE = /[\u3400-\u9fff\uf900-\ufaff\s]/;
 
 interface PageEntry {
   id: string;
@@ -24,22 +32,18 @@ interface PageEntry {
 }
 
 const PAGE_ENTRIES: PageEntry[] = [
-  { id: "inbox", title: "待办总览", subtitle: "需要拍板的事项与正在自动运行的任务进度", keywords: "inbox home", run: nav => nav.goPage("inbox") },
-  { id: "tasks", title: "研发任务", subtitle: "查看需求自动开发、验收、合入进度与执行明细", keywords: "tasks dev", run: nav => nav.goPage("tasks") },
-  { id: "deploy", title: "发布与环境", subtitle: "按环境查看线上版本、自动预检结果与一键批准部署", keywords: "deploy release env", run: nav => nav.goPage("deploy") },
-  { id: "incidents", title: "运维与故障", subtitle: "查看线上故障诊断、探测结果、服务日志和指标", keywords: "incidents ops", run: nav => nav.goPage("incidents") },
-  { id: "settings:general", title: "设置中心 / 项目基本信息与自动化", subtitle: "项目重命名、默认预算、协作方式、续跑与返工上限及默认环境", keywords: "settings automation rename", run: nav => nav.openSettings("general") },
-  { id: "settings:source", title: "设置中心 / 默认代码来源", subtitle: "登记或切换项目默认 Git 仓库与部署要求检查", keywords: "settings source git import", run: nav => nav.openSettings("source") },
-  { id: "settings:members", title: "设置中心 / 成员与权限", subtitle: "查看并管理项目成员角色与权限", keywords: "settings members roles", run: nav => nav.openSettings("members") },
-  { id: "settings:models", title: "设置中心 / 模型配置", subtitle: "管理全局与项目级 AI 模型地址、密钥、协议与价格", keywords: "settings models ai llm", run: nav => nav.openSettings("models") },
-  { id: "settings:ci", title: "设置中心 / 集成与 CI", subtitle: "关联已有 GitHub Actions 运行、触发已批准的工作流并核对进度", keywords: "settings github actions ci", run: nav => nav.openSettings("github_actions") },
-  { id: "settings:connection", title: "设置中心 / 连接与服务状态", subtitle: "管理 Hub 连接、服务健康状态、权限范围与离线备份", keywords: "settings connection health backup", run: nav => nav.openSettings("connection") },
-  { id: "toolbox:merge", title: "排障工具箱 / 合并队列", subtitle: "排查候选代码集成、冲突与合入记录", keywords: "toolbox merge_queue", run: nav => nav.openToolbox("merge_queue") },
-  { id: "toolbox:delivery", title: "排障工具箱 / 交付对象", subtitle: "查看 Release、配置修订与环境绑定对象", keywords: "toolbox delivery release config", run: nav => nav.openToolbox("delivery") },
-  { id: "toolbox:plans", title: "排障工具箱 / 历史部署计划", subtitle: "查看历史部署计划与逐步骤执行记录", keywords: "toolbox plans deployment", run: nav => nav.openToolbox("plans") },
-  { id: "toolbox:targets", title: "排障工具箱 / 远端节点与隧道", subtitle: "SSH 引导远端节点、重连隧道与维护交还", keywords: "toolbox targets ssh remote", run: nav => nav.openToolbox("targets") },
-  { id: "toolbox:operations", title: "排障工具箱 / 操作核对", subtitle: "按原操作 ID 查询构建、工作区、开发环境或部署状态", keywords: "toolbox operations lookup", run: nav => nav.openToolbox("operations") },
-  { id: "toolbox:events", title: "排障工具箱 / 业务事件", subtitle: "全屏查看当前项目实时同步事件流", keywords: "toolbox events stream", run: nav => nav.openToolbox("events") },
+  { id: "inbox", title: "工作台", subtitle: "待办事项、新手引导与正在运行的任务", keywords: "inbox home 工作台 待办", run: nav => nav.goPage("inbox") },
+  { id: "tasks", title: "任务 / 需求任务", subtitle: "查看需求开发、验收与人工测试", keywords: "tasks dev 任务 需求", run: nav => nav.openTasksTab("tasks") },
+  { id: "tasks:merge", title: "任务 / 合并队列", subtitle: "代码审查、冲突排查与合入记录", keywords: "merge queue 合并 队列 审查", run: nav => nav.openMergeQueue() },
+  { id: "deploy:env", title: "发布与环境 / 发布环境", subtitle: "查看线上版本、预检结果并批准部署", keywords: "deploy env 发布 环境", run: nav => nav.openDeploy(undefined, "environments") },
+  { id: "deploy:releases", title: "发布与环境 / 版本库", subtitle: "浏览所有已打包版本（Release）", keywords: "release versions 版本库", run: nav => nav.openDeploy(undefined, "releases") },
+  { id: "deploy:targets", title: "发布与环境 / 服务器节点", subtitle: "接入新节点、查看容量、隧道与维护交还", keywords: "targets ssh remote 服务器 节点", run: nav => nav.openTargets() },
+  { id: "incidents", title: "故障", subtitle: "查看线上故障诊断、重启与修复任务", keywords: "incidents ops 故障 运维", run: nav => nav.goPage("incidents") },
+  { id: "settings:general", title: "设置 / 基本与自动化", subtitle: "项目名称、默认预算、协作方式与默认环境", keywords: "settings automation rename 设置", run: nav => nav.openSettings("general") },
+  { id: "settings:source", title: "设置 / 代码仓库与 CI", subtitle: "Git 仓库接入、部署检查与 GitHub Actions", keywords: "settings source git github actions ci 仓库", run: nav => nav.openSettings("source") },
+  { id: "settings:members", title: "设置 / 成员与权限", subtitle: "查看并管理项目成员角色与权限", keywords: "settings members roles 成员 权限", run: nav => nav.openSettings("members") },
+  { id: "settings:models", title: "设置 / 模型配置", subtitle: "管理 AI 模型地址、密钥与价格", keywords: "settings models ai llm 模型", run: nav => nav.openSettings("models") },
+  { id: "settings:connection", title: "设置 / 连接与诊断", subtitle: "Hub 连接、服务健康、操作核对、事件与备份工具", keywords: "settings connection health backup 诊断", run: nav => nav.openSettings("connection") },
 ];
 
 export function CommandPalette({
@@ -74,79 +78,70 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const keyboardNavRef = useRef(false);
+
+  useOverlayLayer(open, onClose);
+  const backdrop = useBackdropGuard(onClose, open);
 
   useEffect(() => {
     if (!open) return;
+    keyboardNavRef.current = false;
     setQuery("");
     setActiveIndex(0);
     setTimeout(() => inputRef.current?.focus(), 10);
   }, [open]);
 
-  const items = useMemo<PaletteItem[]>(() => {
-    const q = query.trim().toLowerCase();
+  const { items, hiddenCount } = useMemo(() => {
+    const trimmed = query.trim();
+    const q = trimmed.toLowerCase();
     const list: PaletteItem[] = [];
-
-    if (q.startsWith("actions-")) {
-      list.push({
-        id: "actions-lookup",
-        group: "直达查询",
-        title: `查看 GitHub Actions 操作 · ${shortenId(query.trim())}`,
-        run: () => { nav.openActions(query.trim()); onClose(); },
-      });
-    } else if (q.length >= 6 && !"github actions".includes(q)) {
-      const trimmed = query.trim();
-      const guessedKind = inferOperationKind(trimmed);
-      list.push({
-        id: `op-lookup:${trimmed}`,
-        group: "直达查询",
-        title: `${q.startsWith("plan-") ? "按部署计划 ID 核对" : "在右侧抽屉核对操作"} · ${shortenId(trimmed, 18, 8)}`,
-        subtitle: `推测类型：${guessedKind} · 回车从右侧抽屉打开并自动查询`,
-        run: () => {
-          nav.openOperation(buildOperationJump(trimmed, {
-            taskId: selectedTaskId || undefined,
-          }));
-          onClose();
-        },
-      });
-    }
 
     const quickActions: { id: string; title: string; subtitle: string; keywords: string; show: boolean; run: () => void }[] = [
       {
         id: "action:new-task",
-        title: "新建任务（需求）",
-        subtitle: "提交新需求并进入自动开发、验收与发布准备",
-        keywords: "new task create 需求",
+        title: "新建需求任务",
+        subtitle: "创建新需求并开始开发、验收与发布准备",
+        keywords: "new task create 新建 需求",
         show: hasProject && canCreateTask,
         run: () => { onClose(); onCreateTask(); },
       },
       {
         id: "action:new-project",
         title: "新建项目",
-        subtitle: "创建新的 CloudHelm 项目并配置默认策略",
-        keywords: "new project create 项目",
+        subtitle: "创建一个新的 CloudHelm 项目",
+        keywords: "new project create 新建 项目",
         show: canCreateProject,
         run: () => { onClose(); onCreateProject(); },
       },
       {
         id: "action:refresh",
-        title: "刷新当前项目状态",
-        subtitle: "重新拉取当前项目快照、待办与服务状态",
+        title: "刷新当前项目数据",
+        subtitle: "重新拉取当前项目快照与服务状态",
         keywords: "refresh reload sync 刷新",
         show: hasProject,
         run: () => { onClose(); onRefresh(); },
       },
       {
+        id: "action:drawer-operations",
+        title: "打开操作核对抽屉",
+        subtitle: "查看最近操作或输入操作 ID 直接核对",
+        keywords: "operations lookup drawer 操作 核对",
+        show: hasProject,
+        run: () => { onClose(); nav.openOperation(); },
+      },
+      {
         id: "action:drawer-events",
         title: "打开业务事件抽屉",
-        subtitle: "从右侧滑出查看最新同步事件，不打断当前页面",
+        subtitle: "从右侧查看实时同步事件流",
         keywords: "events drawer 业务事件",
         show: hasProject,
         run: () => { onClose(); nav.openDrawer({ kind: "events" }); },
       },
       {
         id: "action:drawer-releases",
-        title: "查看已打包版本列表 (Release)",
-        subtitle: "从右侧抽屉浏览项目下的全部已打包版本",
+        title: "打开已打包版本抽屉",
+        subtitle: "浏览当前项目的已打包版本列表",
         keywords: "releases drawer 版本",
         show: hasProject,
         run: () => { onClose(); nav.openDrawer({ kind: "releases" }); },
@@ -154,7 +149,7 @@ export function CommandPalette({
       {
         id: "action:drawer-permissions",
         title: "查看当前项目权限明细",
-        subtitle: "从右侧抽屉查看当前账号已获授的操作权限",
+        subtitle: "查看当前账号在项目中的已授权限",
         keywords: "permissions drawer 权限",
         show: hasProject,
         run: () => { onClose(); nav.openDrawer({ kind: "permissions" }); },
@@ -178,7 +173,7 @@ export function CommandPalette({
       if (!q || `${p.title} ${p.subtitle} ${p.keywords}`.toLowerCase().includes(q)) {
         list.push({
           id: `page:${p.id}`,
-          group: "工作台页面",
+          group: "页面导航",
           title: p.title,
           subtitle: p.subtitle,
           run: () => { p.run(nav); onClose(); },
@@ -195,47 +190,99 @@ export function CommandPalette({
           title: task.declaration.title,
           subtitle: shortenId(task.task_id),
           badge: task.state,
+          badgeDomain: "task",
           run: () => { nav.openTask(task.task_id); onClose(); },
         });
       }
     }
 
     for (const plan of plans) {
-      const hay = `${plan.object_id} ${plan.target_id ?? ""} ${plan.operation_id ?? ""}`.toLowerCase();
+      const envName = plan.environment_id ?? plan.target_id ?? shortenId(plan.object_id);
+      const title = plan.task_title ? `${envName} · ${plan.task_title}` : `${envName} 部署计划`;
+      const hay = `${title} ${plan.object_id} ${plan.environment_id ?? ""} ${plan.target_id ?? ""} ${plan.operation_id ?? ""}`.toLowerCase();
       if (!q || hay.includes(q)) {
         list.push({
           id: `plan:${plan.object_id}`,
           group: "部署计划",
-          title: plan.target_id ?? shortenId(plan.object_id),
-          subtitle: shortenId(plan.object_id),
+          title,
+          subtitle: `${plan.target_id ? `${plan.target_id} · ` : ""}${shortenId(plan.object_id)}`,
           badge: plan.status ?? (plan.approved ? "awaiting_remote_agent" : "approval_pending"),
+          badgeDomain: "deployment",
           run: () => { nav.openPlan(plan.object_id); onClose(); },
         });
       }
     }
 
     for (const obj of objects) {
-      const hay = `${obj.kind} ${obj.object_id} ${obj.target_id ?? ""} ${obj.release_id ?? ""}`.toLowerCase();
+      const kindLabel = DELIVERY_KIND_LABELS[obj.kind] ?? obj.kind;
+      const readableTitle = obj.kind === "environment"
+        ? `${obj.environment_id ?? shortenId(obj.object_id)}${obj.target_id ? ` · ${obj.target_id}` : ""}`
+        : obj.kind === "release"
+          ? (obj.task_title ? `版本 · ${obj.task_title}` : `版本 · ${shortenId(obj.object_id)}`)
+          : `${kindLabel}${obj.environment_id ? ` · ${obj.environment_id}` : ""} (r${obj.revision})`;
+      const subtitle = obj.kind === "environment"
+        ? `发布环境 · r${obj.revision}`
+        : `${kindLabel} · ${shortenId(obj.object_id)}`;
+      const hay = `${kindLabel} ${readableTitle} ${obj.object_id} ${obj.environment_id ?? ""} ${obj.target_id ?? ""} ${obj.release_id ?? ""} ${obj.task_title ?? ""}`.toLowerCase();
       if (!q || hay.includes(q)) {
         list.push({
           id: `obj:${obj.object_id}`,
-          group: "交付对象",
-          title: `${obj.kind} · ${shortenId(obj.object_id)}`,
-          subtitle: obj.target_id ?? `r${obj.revision}`,
+          group: obj.kind === "environment" ? "发布环境" : "版本与配置",
+          title: readableTitle,
+          subtitle,
           run: () => { nav.openObject(obj.object_id); onClose(); },
         });
       }
     }
 
-    return list.slice(0, 36);
+    const looksLikeOpId = trimmed.length > 0
+      && !HAS_CJK_OR_SPACE_RE.test(trimmed)
+      && (OP_ID_RE.test(trimmed) || OP_PREFIX_RE.test(trimmed));
+
+    if (looksLikeOpId) {
+      if (q.startsWith("actions-")) {
+        list.push({
+          id: `actions-lookup:${trimmed}`,
+          group: "核对操作",
+          title: `查看 GitHub Actions · ${shortenId(trimmed)}`,
+          run: () => { nav.openActions(trimmed); onClose(); },
+        });
+      } else {
+        list.push({
+          id: `op-lookup:${trimmed}`,
+          group: "核对操作",
+          title: `按操作 ID 核对 · ${shortenId(trimmed, 18, 8)}`,
+          subtitle: "在右侧抽屉自动识别类型并查询状态",
+          run: () => {
+            nav.openOperation(buildOperationJump(trimmed, {
+              taskId: selectedTaskId || undefined,
+            }));
+            onClose();
+          },
+        });
+      }
+    }
+
+    return {
+      items: list.slice(0, MAX_RESULTS),
+      hiddenCount: Math.max(0, list.length - MAX_RESULTS),
+    };
   }, [query, tasks, plans, objects, selectedTaskId, hasProject, canCreateTask, canCreateProject, onCreateTask, onCreateProject, onRefresh, nav, onClose]);
 
   useEffect(() => {
+    keyboardNavRef.current = false;
     setActiveIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open || !keyboardNavRef.current) return;
+    keyboardNavRef.current = false;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open]);
+
   if (!open) return null;
 
+  itemRefs.current.length = items.length;
   let lastGroup = "";
 
   return (
@@ -243,8 +290,9 @@ export function CommandPalette({
       className="ch-palette-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="快速跳转、快捷动作与操作状态查询"
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      aria-label="快速跳转与操作核对"
+      onMouseDown={backdrop.onMouseDown}
+      onMouseUp={backdrop.onMouseUp}
     >
       <div className="ch-palette">
         <div className="ch-palette-input-wrap">
@@ -254,14 +302,16 @@ export function CommandPalette({
             className="ch-palette-input"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="搜索页面、快捷动作、任务、版本，或粘贴 Operation ID…"
+            placeholder="搜索页面、任务、环境、版本，或粘贴操作 ID…"
             onKeyDown={e => {
-              if (e.key === "Escape") { e.preventDefault(); onClose(); }
-              else if (e.key === "ArrowDown") {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
+                keyboardNavRef.current = true;
                 setActiveIndex(i => items.length ? (i + 1) % items.length : 0);
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
+                keyboardNavRef.current = true;
                 setActiveIndex(i => items.length ? (i - 1 + items.length) % items.length : 0);
               } else if (e.key === "Enter" && items[activeIndex]) {
                 e.preventDefault();
@@ -275,7 +325,7 @@ export function CommandPalette({
         <div className="ch-palette-list">
           {items.length === 0 && (
             <p className="ch-muted" style={{ padding: "18px 12px", textAlign: "center" }}>
-              未找到匹配对象；粘贴长度不少于 6 的 Operation ID 可直接在右侧抽屉核对。
+              没有找到匹配项；粘贴操作 ID 可直接查询执行状态。
             </p>
           )}
           {items.map((item, idx) => {
@@ -285,9 +335,13 @@ export function CommandPalette({
               <div key={item.id}>
                 {showGroup && <div className="ch-palette-group">{item.group}</div>}
                 <button
+                  ref={el => { itemRefs.current[idx] = el; }}
                   type="button"
                   className={`ch-palette-item ${idx === activeIndex ? "active" : ""}`}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseEnter={() => {
+                    keyboardNavRef.current = false;
+                    setActiveIndex(idx);
+                  }}
                   onClick={item.run}
                 >
                   <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
@@ -295,14 +349,19 @@ export function CommandPalette({
                       {item.title}
                     </span>
                     {item.subtitle && (
-                      <span className="ch-muted" style={{ fontSize: 11 }}>{item.subtitle}</span>
+                      <span className="ch-muted" style={{ fontSize: 12 }}>{item.subtitle}</span>
                     )}
                   </div>
-                  {item.badge && <StatusBadge value={item.badge} />}
+                  {item.badge && <StatusBadge value={item.badge} domain={item.badgeDomain} />}
                 </button>
               </div>
             );
           })}
+          {hiddenCount > 0 && (
+            <div className="ch-muted" style={{ padding: "8px 12px", fontSize: 12, textAlign: "center", borderTop: "1px solid var(--border-subtle)" }}>
+              还有 {hiddenCount} 条未显示，请继续输入关键词缩小范围
+            </div>
+          )}
         </div>
       </div>
     </div>

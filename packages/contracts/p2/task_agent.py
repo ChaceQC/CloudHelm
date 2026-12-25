@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, field_validator
+from pydantic import Field, JsonValue, StrictBool, field_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
@@ -298,6 +298,10 @@ class TaskAgentToolEvent(Contract):
     summary: Annotated[str, Field(max_length=512)] | None = Field(
         description="Redacted display text, without tool arguments or raw tool results.",
     )
+    arguments_summary: Annotated[str, Field(max_length=512)] | None = None
+    output_summary: Annotated[str, Field(max_length=1024)] | None = None
+    duration_ms: Annotated[int, Field(strict=True, ge=0, le=86_400_000)] | None = None
+    ok: StrictBool | None = None
 
 
 class TaskAgentRequestSummary(Contract):
@@ -312,6 +316,12 @@ class TaskAgentRequestSummary(Contract):
     billed_currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None
     observation_revision: Annotated[Revision, Field(ge=1)] | None
     reconciliation_evidence_ref: Identifier | None
+    model_name: SafeIdentifier | None = None
+    input_tokens: Annotated[int, Field(strict=True, ge=0)] | None = None
+    cached_input_tokens: Annotated[int, Field(strict=True, ge=0)] | None = None
+    output_tokens: Annotated[int, Field(strict=True, ge=0)] | None = None
+    latency_ms: Annotated[int, Field(strict=True, ge=0, le=86_400_000)] | None = None
+    created_at: UtcTimestamp | None = None
 
 
 class TaskAgentHandoffFinding(Contract):
@@ -402,6 +412,10 @@ class AgentRunStreamChunk(Contract):
     tool_status: Literal["streaming", "executing", "returned", "retry", "deferred"] | None = None
     operation_id: Identifier | None = None
     summary: Annotated[str, Field(max_length=512)] | None = None
+    arguments_summary: Annotated[str, Field(max_length=512)] | None = None
+    output_summary: Annotated[str, Field(max_length=1024)] | None = None
+    duration_ms: Annotated[int, Field(strict=True, ge=0, le=86_400_000)] | None = None
+    ok: StrictBool | None = None
 
 
 class AgentRunStreamStatus(Contract):

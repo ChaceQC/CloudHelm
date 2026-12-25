@@ -24,7 +24,7 @@ export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
           <strong>自动验收配置</strong>
           <span className="ch-code-tag">
             {!acceptance ? "待读取"
-              : acceptance.mode === "none" ? "none"
+              : acceptance.mode === "none" ? "未配置"
                 : acceptance.mode === "commands" ? `命令检查 · ${commandCount} 条`
                   : `HTTP 检查 · ${httpCount} 项`}
           </span>
@@ -36,30 +36,37 @@ export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
       </div>
       <div className="ch-form-row">
         <label className="ch-field">
-          <span className="ch-field-label">人工测试</span>
-          <select className="ch-select ch-select-sm" value={value.human_test}
+          <span className="ch-field-label">人工测试策略</span>
+          <select
+            className="ch-select ch-select-sm"
+            value={value.human_test}
             onChange={e => {
               const human_test = e.target.value as PolicySelection["human_test"];
-              onChange({ ...value, human_test, skip_allowed: human_test === "required" ? !!value.skip_allowed : false });
-            }}>
-            <option value="">请选择测试要求</option>
-            <option value="required">完成任务前需要人工结论</option>
+              onChange({
+                ...value,
+                human_test,
+                skip_allowed: human_test === "required" ? !!value.skip_allowed : false,
+              });
+            }}
+          >
+            {value.human_test === "" && <option value="">请选择测试要求</option>}
             <option value="disabled">无需人工测试</option>
+            <option value="required">完成任务前需要人工测试</option>
           </select>
         </label>
       </div>
       {value.human_test === "required" && (
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+        <label className="ch-check" style={{ fontSize: 12 }}>
           <input
             type="checkbox"
             checked={!!value.skip_allowed}
             onChange={e => onChange({ ...value, skip_allowed: e.target.checked })}
           />
-          <span>允许指定测试者填写原因后跳过，跳过也视为满足人工测试要求</span>
+          <span>允许测试人员填写原因后跳过人工测试</span>
         </label>
       )}
       {previewHint && <span className="ch-field-hint">{previewHint}</span>}
-      <span className="ch-field-hint">使用项目开发资源策略（project-development），验收规则来自所选提交的 cloudhelm.project.json。</span>
+      <span className="ch-field-hint">验收规则会自动读取所选提交中的 cloudhelm.project.json。</span>
     </div>
   );
 }
@@ -71,28 +78,47 @@ export interface DeploymentBudget {
 
 export const validAmount = (amount: string) => /^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$/.test(amount);
 
-export function BudgetFields({ label, value, onChange }: {
+export function BudgetFields({
+  label,
+  value,
+  onChange,
+  currencyHint,
+}: {
   label: string;
   value: DeploymentBudget;
   onChange: (value: DeploymentBudget) => void;
+  currencyHint?: string;
 }) {
   return (
-    <div className="ch-form-row">
-      <label className="ch-field">
-        <span className="ch-field-label">{label}</span>
-        <input className="ch-input ch-input-sm ch-input-mono" inputMode="decimal" maxLength={25}
-          placeholder="请填写金额" value={value.amount}
-          onChange={e => onChange({ ...value, amount: e.target.value.trim() })} />
-        {value.amount && !validAmount(value.amount) && <span className="ch-field-hint">请填非负金额，最多 16 位整数和 8 位小数。</span>}
-      </label>
-      <label className="ch-field">
-        <span className="ch-field-label">币种</span>
-        <select className="ch-select ch-select-sm" value={value.currency}
-          onChange={e => onChange({ ...value, currency: e.target.value as BudgetCurrency })}>
-          <option value="USD">USD · 美元</option>
-          <option value="CNY">CNY · 人民币</option>
-        </select>
-      </label>
+    <div className="ch-field">
+      <div className="ch-form-row">
+        <label className="ch-field">
+          <span className="ch-field-label">{label}</span>
+          <input
+            className="ch-input ch-input-sm ch-input-mono"
+            inputMode="decimal"
+            maxLength={25}
+            placeholder="请填写金额"
+            value={value.amount}
+            onChange={e => onChange({ ...value, amount: e.target.value.trim() })}
+          />
+          {value.amount && !validAmount(value.amount) && (
+            <span className="ch-field-hint">请填非负金额，最多 16 位整数和 8 位小数。</span>
+          )}
+        </label>
+        <label className="ch-field">
+          <span className="ch-field-label">币种</span>
+          <select
+            className="ch-select ch-select-sm"
+            value={value.currency}
+            onChange={e => onChange({ ...value, currency: e.target.value as BudgetCurrency })}
+          >
+            <option value="USD">USD · 美元</option>
+            <option value="CNY">CNY · 人民币</option>
+          </select>
+        </label>
+      </div>
+      {currencyHint && <span className="ch-field-hint">{currencyHint}</span>}
     </div>
   );
 }

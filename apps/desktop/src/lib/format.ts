@@ -3,10 +3,10 @@ const workItemLabels: Record<string, string> = {
 };
 export const workItemName = (key: string) => workItemLabels[key] ?? key;
 
-export function shortenId(value: string, head = 14, tail = 6): string {
+export function shortenId(value: string, head = 8, tail = 4): string {
   if (value.length <= head + tail + 2) return value;
-  if (value.startsWith("sha256:") && value.length > 24) {
-    return `${value.slice(0, 15)}…${value.slice(-6)}`;
+  if (value.startsWith("sha256:") && value.length > 22) {
+    return `${value.slice(0, 15)}…${value.slice(-4)}`;
   }
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
@@ -62,6 +62,42 @@ export function formatRelativeTime(iso: string | null | undefined, nowMs: number
   }
   const urgent = mode === "countdown" && diffSec <= 15 * 60;
   return { text: `剩余 ${humanize(abs)}`, tone: urgent ? "urgent" : "normal" };
+}
+
+export function formatCompactTime(iso: string | null | undefined, nowMs: number): string {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  if (Math.abs(nowMs - ms) < 24 * 3600 * 1000) {
+    return formatRelativeTime(iso, nowMs, "auto")?.text ?? formatLocalTime(iso);
+  }
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const mdhm = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.getFullYear() === now.getFullYear() ? mdhm : `${d.getFullYear()}-${mdhm}`;
+}
+
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, seconds);
+  if (s < 60) {
+    return Number.isInteger(s) ? `${s} 秒` : `${s.toFixed(1)} 秒`;
+  }
+  const total = Math.round(s);
+  if (total < 3600) {
+    const mins = Math.floor(total / 60);
+    const remSec = total % 60;
+    return remSec > 0 ? `${mins} 分 ${remSec} 秒` : `${mins} 分钟`;
+  }
+  if (total <= 86400) {
+    const hours = Math.floor(total / 3600);
+    const remMins = Math.floor((total % 3600) / 60);
+    return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
+  }
+  const days = Math.floor(total / 86400);
+  const remHours = Math.floor((total % 86400) / 3600);
+  return remHours > 0 ? `${days} 天 ${remHours} 小时` : `${days} 天`;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

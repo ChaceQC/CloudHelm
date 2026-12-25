@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Hub } from "../useHub";
 import { shortenId } from "../lib/format";
 import {
   IconCheck, IconChevronDown, IconFolder, IconMoon, IconPlus, IconRefresh, IconSearch, IconSun,
 } from "./Icons";
-import { StatusBadge } from "./Primitives";
 
 export function ShellHeader({
   hub,
@@ -22,12 +21,17 @@ export function ShellHeader({
   onCreateProject: () => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [projectInput, setProjectInput] = useState("");
+  const [projectQuery, setProjectQuery] = useState("");
   const pickerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const snapshot = hub.snapshot;
 
   useEffect(() => {
-    if (!pickerOpen) return;
+    if (!pickerOpen) {
+      setProjectQuery("");
+      return;
+    }
+    const timer = setTimeout(() => searchInputRef.current?.focus(), 10);
     const onPointer = (e: MouseEvent) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
@@ -39,6 +43,7 @@ export function ShellHeader({
     document.addEventListener("mousedown", onPointer);
     window.addEventListener("keydown", onKey);
     return () => {
+      clearTimeout(timer);
       document.removeEventListener("mousedown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
@@ -46,9 +51,70 @@ export function ShellHeader({
 
   const currentProjectId = snapshot?.project.project_id ?? "";
   const currentProjectName = snapshot?.project.name ?? (hub.identity ? "选择项目" : "未连接项目");
-  const allProjects = snapshot && !hub.projects.some(p => p.project_id === snapshot.project.project_id)
-    ? [snapshot.project, ...hub.projects]
-    : hub.projects;
+  const allProjects = useMemo(
+    () => (snapshot && !hub.projects.some(p => p.project_id === snapshot.project.project_id)
+      ? [snapshot.project, ...hub.projects]
+      : hub.projects),
+    [snapshot, hub.projects],
+  );
+
+  const trimmedQuery = projectQuery.trim();
+  const filteredProjects = useMemo(() => {
+    const q = trimmedQuery.toLowerCase();
+    if (!q) return allProjects;
+    return allProjects.filter(
+      p => p.name.toLowerCase().includes(q) || p.project_id.toLowerCase().includes(q),
+    );
+  }, [allProjects, trimmedQuery]);
+
+  const exactIdMatch = useMemo(
+    () => trimmedQuery !== "" && allProjects.some(p => p.project_id === trimmedQuery),
+    [allProjects, trimmedQuery],
+  );
+
+  const openByQuery = () => {
+    if (!trimmedQuery) return;
+    if (filteredProjects.length === 1) {
+      hub.selectProject(filteredProjects[0].project_id);
+      setPickerOpen(false);
+      return;
+    }
+    hub.selectProject(trimmedQuery);
+    setPickerOpen(false);
+  };
+
+  const health = hub.stackHealth;
+  let connTone: "live" | "warn" | "danger" = "live";
+  let connLabel = "在线";
+  let pillTitle = "查看连接与服务状态";
+
+  if (hub.connection === "disconnected") {
+    connTone = "warn";
+    connLabel = "未连接";
+  } else if (hub.connection === "connecting" || hub.connection === "syncing") {
+    connTone = "warn";
+    connLabel = hub.connection === "connecting" ? "连接中…" : "同步中…";
+  } else if (hub.connection === "offline") {
+    connTone = "danger";
+    connLabel = "离线只读";
+  } else if (hub.connection === "revoked" || hub.connection === "incompatible") {
+    connTone = "danger";
+    connLabel = hub.connection === "revoked" ? "会话失效" : "版本不兼容";
+  } else if (health) {
+    const online = health.remote_channel.online_target_count;
+    const total = health.remote_channel.target_count;
+    pillTitle = `在线 · Worker ${health.worker.online ? "在线" : "离线"} · 远端节点 ${online}/${total}`;
+    if (!health.worker.online) {
+      connTone = "warn";
+      connLabel = "Worker 离线";
+    } else if (health.status !== "healthy") {
+      connTone = "warn";
+      connLabel = `服务降级 · 节点 ${online}/${total}`;
+    } else {
+      connTone = "live";
+      connLabel = total > 0 ? `在线 · 节点 ${online}/${total}` : "在线";
+    }
+  }
 
   return (
     <header className="ch-topbar">
@@ -59,8 +125,8 @@ export function ShellHeader({
             className={`ch-project-trigger ${hub.identity && !snapshot ? "needs-selection" : ""}`}
             disabled={!hub.identity}
             aria-expanded={pickerOpen}
-            aria-label="切换或按 ID 打开项目"
-            title={!hub.identity ? "请先连接 Hub" : snapshot ? `当前项目：${snapshot.project.name}（点击切换或新建项目）` : "点击选择一个已有项目或新建项目"}
+            aria-label="切换或搜索项目"
+            title={!hub.identity ? "请先连接 Hub" : snapshot ? `当前项目：${snapshot.project.name}` : "选择或新建项目"}
             onClick={() => setPickerOpen(v => !v)}
           >
             <IconFolder size={14} />
@@ -69,12 +135,36 @@ export function ShellHeader({
           </button>
 
           {pickerOpen && hub.identity && (
-            <div className="ch-project-popover" role="dialog" aria-label="项目切换">
+            <div className="ch-project-popover" role="dialog" aria-label="选择项目">
+              <form
+                onSubmit={e => {
+                  e.preventDefault();
+                  openByQuery();
+                }}
+              >
+                <div className="ch-search-box">
+                  <IconSearch size={13} />
+                  <input
+                    ref={searchInputRef}
+                    className="ch-search-input"
+                    aria-label="搜索项目名称或粘贴项目 ID"
+                    value={projectQuery}
+                    maxLength={160}
+                    onChange={e => setProjectQuery(e.target.value)}
+                    placeholder="搜项目名，或贴项目 ID 回车打开…"
+                  />
+                </div>
+              </form>
+
               <div className="ch-project-list">
-                {allProjects.length === 0 ? (
-                  <p className="ch-muted" style={{ padding: "6px 8px" }}>当前账户暂无首批列表项目，可在下方按 ID 打开。</p>
+                {filteredProjects.length === 0 ? (
+                  <div style={{ padding: "8px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
+                    <span className="ch-muted" style={{ fontSize: 12 }}>
+                      {trimmedQuery ? "列表中没有匹配项目。" : "当前账户下还没有项目。"}
+                    </span>
+                  </div>
                 ) : (
-                  allProjects.map(project => (
+                  filteredProjects.map(project => (
                     <button
                       key={project.project_id}
                       type="button"
@@ -88,7 +178,7 @@ export function ShellHeader({
                         {project.name}
                       </span>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        <span className="ch-mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
                           {shortenId(project.project_id, 8, 4)}
                         </span>
                         {project.project_id === currentProjectId && <IconCheck size={13} />}
@@ -96,6 +186,24 @@ export function ShellHeader({
                     </button>
                   ))
                 )}
+
+                {trimmedQuery && !exactIdMatch && (
+                  <button
+                    type="button"
+                    className="ch-project-option"
+                    style={{ borderTop: "1px solid var(--border-subtle)", marginTop: 4, paddingTop: 7 }}
+                    onClick={() => {
+                      hub.selectProject(trimmedQuery);
+                      setPickerOpen(false);
+                    }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      按 ID 打开：<strong className="ch-mono">{trimmedQuery}</strong>
+                    </span>
+                    <span className="ch-kbd">Enter</span>
+                  </button>
+                )}
+
                 {hub.projectsNextCursor && (
                   <button
                     type="button"
@@ -104,43 +212,17 @@ export function ShellHeader({
                     disabled={hub.loadingMoreProjects}
                     onClick={() => { void hub.loadMoreProjects(); }}
                   >
-                    {hub.loadingMoreProjects ? "正在加载更多项目…" : "加载更多项目"}
+                    {hub.loadingMoreProjects ? "加载中…" : "加载更多项目"}
                   </button>
                 )}
               </div>
 
-              <form
-                className="ch-project-open-form"
-                onSubmit={e => {
-                  e.preventDefault();
-                  const trimmed = projectInput.trim();
-                  if (!trimmed) return;
-                  hub.selectProject(trimmed);
-                  setProjectInput("");
-                  setPickerOpen(false);
-                }}
-              >
-                <span className="ch-field-hint">按项目 ID 打开（首批列表之外）</span>
-                <div className="ch-project-open-row">
-                  <input
-                    className="ch-input ch-input-sm ch-input-mono"
-                    aria-label="按项目 ID 打开"
-                    value={projectInput}
-                    maxLength={160}
-                    onChange={e => setProjectInput(e.target.value)}
-                    placeholder="输入项目 ID…"
-                  />
-                  <button type="submit" className="ch-btn ch-btn-sm ch-btn-primary" disabled={!projectInput.trim()}>
-                    打开
-                  </button>
-                </div>
-              </form>
-              <div style={{ padding: "8px 8px 4px", borderTop: "1px solid var(--border-subtle)" }}>
+              <div style={{ paddingTop: 6, borderTop: "1px solid var(--border-subtle)" }}>
                 <button
                   type="button"
                   className="ch-btn ch-btn-sm ch-btn-primary"
                   style={{ width: "100%" }}
-                  disabled={hub.connection !== "live" || hub.busy}
+                  disabled={!hub.connectedLive}
                   onClick={() => {
                     setPickerOpen(false);
                     onCreateProject();
@@ -158,52 +240,24 @@ export function ShellHeader({
           type="button"
           className="ch-quick-trigger"
           onClick={onOpenPalette}
-          title="快速跳转对象或查询操作状态 (Ctrl+K)"
+          title="快速跳转或查询操作 (Ctrl+K)"
         >
           <IconSearch size={13} />
-          <span>快速跳转 / 查操作状态…</span>
+          <span>搜索页面、任务、版本或操作 ID…</span>
           <span className="ch-kbd">Ctrl K</span>
         </button>
       </div>
 
       <div className="ch-topbar-right">
-        {(() => {
-          const health = hub.stackHealth;
-          let badgeValue: string = hub.connection;
-          let badgeLabel: string | undefined;
-          let pillTitle = "查看连接、会话与服务状态";
-
-          if (hub.connection === "live") {
-            if (health) {
-              const online = health.remote_channel.online_target_count;
-              const total = health.remote_channel.target_count;
-              pillTitle = `在线 · 服务状态：${health.status} · Worker ${health.worker.online ? "在线" : "离线"} · 远端节点 ${online}/${total}`;
-              if (!health.worker.online) {
-                badgeValue = "degraded";
-                badgeLabel = "Worker 离线";
-              } else if (health.status !== "healthy") {
-                badgeValue = "degraded";
-                badgeLabel = `服务降级 · 远端 ${online}/${total}`;
-              } else {
-                badgeValue = "live";
-                badgeLabel = `在线 · 远端 ${online}/${total}`;
-              }
-            } else {
-              badgeLabel = "在线";
-            }
-          }
-
-          return (
-            <button
-              type="button"
-              className="ch-conn-pill"
-              onClick={onOpenConnection}
-              title={pillTitle}
-            >
-              <StatusBadge value={badgeValue} label={badgeLabel} />
-            </button>
-          );
-        })()}
+        <button
+          type="button"
+          className={`ch-conn-pill ch-conn-pill-${connTone}`}
+          onClick={onOpenConnection}
+          title={pillTitle}
+        >
+          <span className={`ch-statusbar-dot ${connTone}`} aria-hidden="true" />
+          <span>{connLabel}</span>
+        </button>
 
         <button
           type="button"
@@ -219,8 +273,8 @@ export function ShellHeader({
           type="button"
           className="ch-btn ch-btn-sm"
           disabled={!snapshot || hub.connection === "syncing"}
-          title={!snapshot ? "请先连接并打开项目" : "重新获取当前项目快照"}
-          onClick={() => { void hub.refresh(); }}
+          title={!snapshot ? "请先选择项目" : "刷新当前项目数据"}
+          onClick={() => { void hub.refresh(undefined, undefined, { manual: true }); }}
         >
           <IconRefresh size={13} />
           <span>刷新</span>

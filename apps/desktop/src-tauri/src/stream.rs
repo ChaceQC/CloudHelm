@@ -64,25 +64,30 @@ pub fn hub_subscribe_agent_run(window: WebviewWindow, app: AppHandle, state: Sta
         "{}/api/tasks/{task_id}/agent-runs/{run_id}/stream", current.base
     )).map_err(|_| "subscription_invalid")?;
     url.query_pairs_mut().append_pair("after", &after.to_string());
+    let emit_sub_id = subscription_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let req = current.client.get(url).bearer_auth(current.token)
             .header("X-CloudHelm-Api-Schema", API_SCHEMA).header("Accept", "text/event-stream");
-        let result = consume(&app, "hub-agent-stream", &subscription_id, req,
+        let result = consume(&app, "hub-agent-stream", &emit_sub_id, req,
                              &["chunk", "status", "done", "access_revoked", "unavailable"],
                              &["done", "access_revoked", "unavailable"]).await;
         match result {
-            Ok(false) => emit(&app, "hub-agent-stream", &subscription_id, "end", Value::Null),
+            Ok(false) => emit(&app, "hub-agent-stream", &emit_sub_id, "end", Value::Null),
             Ok(true) => {},
-            Err(code) => emit(&app, "hub-agent-stream", &subscription_id, code, Value::Null),
+            Err(code) => emit(&app, "hub-agent-stream", &emit_sub_id, code, Value::Null),
         }
     });
-    bridge::replace_agent_stream(&state, &generation, handle)
+    bridge::replace_agent_stream(&state, &generation, subscription_id, handle)
 }
 
 #[tauri::command]
-pub fn hub_unsubscribe_agent_run(window: WebviewWindow, state: State<'_, HubState>) -> Result<(), String> {
+pub fn hub_unsubscribe_agent_run(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    subscription_id: Option<String>,
+) -> Result<(), String> {
     security::trusted(&window)?;
-    bridge::clear_agent_stream(&state)
+    bridge::clear_agent_stream(&state, subscription_id.as_deref())
 }
 
 #[tauri::command]
@@ -132,14 +137,18 @@ pub fn hub_subscribe_service_logs(
             Err(code) => emit(&app, "service-logs:event", &emit_sub_id, "error", json!({ "code": code })),
         }
     });
-    bridge::replace_service_logs_stream(&state, &generation, handle)?;
+    bridge::replace_service_logs_stream(&state, &generation, sub_id.clone(), handle)?;
     Ok(sub_id)
 }
 
 #[tauri::command]
-pub fn hub_unsubscribe_service_logs(window: WebviewWindow, state: State<'_, HubState>) -> Result<(), String> {
+pub fn hub_unsubscribe_service_logs(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    subscription_id: Option<String>,
+) -> Result<(), String> {
     security::trusted(&window)?;
-    bridge::clear_service_logs_stream(&state)
+    bridge::clear_service_logs_stream(&state, subscription_id.as_deref())
 }
 
 async fn consume_service_logs(app: &AppHandle, id: &str, request: reqwest::RequestBuilder) -> Result<bool, &'static str> {

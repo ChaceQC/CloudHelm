@@ -1,5 +1,7 @@
 export type Tone = "neutral" | "info" | "success" | "warn" | "danger";
 
+export type StatusDomain = "common" | "task" | "run" | "operation" | "deployment" | "review" | "incident";
+
 export interface StatusInfo {
   label: string;
   tone: Tone;
@@ -44,13 +46,13 @@ export const STATUS_META: Record<string, StatusInfo> = {
   needs_review: { label: "需复核", tone: "warn" },
   superseded: { label: "已替代", tone: "neutral" },
   open: { label: "待修复", tone: "warn" },
-  resolved: { label: "已关闭", tone: "success" },
+  resolved: { label: "已解决", tone: "success" },
   blocking: { label: "阻塞", tone: "danger" },
   advisory: { label: "建议", tone: "info" },
   handoff_pending: { label: "等待接管", tone: "info" },
   human_owned: { label: "人工接管中", tone: "warn" },
   return_pending: { label: "等待交还", tone: "info" },
-  agent_owned: { label: "已交还 Agent", tone: "success" },
+  agent_owned: { label: "Agent 处理中", tone: "info" },
 
   // Agent Session, Run, Wait, Request
   idle: { label: "空闲", tone: "neutral" },
@@ -79,14 +81,14 @@ export const STATUS_META: Record<string, StatusInfo> = {
   conflict: { label: "合并冲突", tone: "danger" },
   withdrawn: { label: "已撤回", tone: "neutral" },
   prepared: { label: "已生成集成候选", tone: "info" },
-  approved: { label: "审查通过", tone: "success" },
+  approved: { label: "已批准", tone: "success" },
 
   // Delivery & Deployment
   approval_pending: { label: "待批准", tone: "warn" },
   awaiting_remote_agent: { label: "等待节点执行", tone: "info" },
   execution_registered: { label: "正在部署", tone: "info" },
   needs_reconciliation: { label: "结果待核对", tone: "warn" },
-  succeeded: { label: "部署成功", tone: "success" },
+  succeeded: { label: "已完成", tone: "success" },
   failed_known: { label: "执行失败", tone: "danger" },
   partially_applied: { label: "部分服务未完成", tone: "warn" },
   closeout_pending: { label: "待确认收尾", tone: "warn" },
@@ -182,8 +184,68 @@ export const DELIVERY_KIND_LABELS: Record<"release" | "configuration" | "environ
   plan: "部署计划",
 };
 
-export function statusInfo(value: string): StatusInfo {
-  return STATUS_META[value] ?? { label: value, tone: "neutral" };
+export const DOMAIN_STATUS_META: Partial<Record<StatusDomain, Record<string, StatusInfo>>> = {
+  deployment: {
+    succeeded: { label: "部署成功", tone: "success" },
+  },
+  review: {
+    approved: { label: "审查通过", tone: "success" },
+  },
+  incident: {
+    resolved: { label: "已恢复", tone: "success" },
+    closed: { label: "已关闭", tone: "neutral" },
+  },
+  run: {
+    succeeded: { label: "已完成", tone: "success" },
+  },
+  operation: {
+    succeeded: { label: "已完成", tone: "success" },
+  },
+};
+
+export function statusInfo(value: string, domain: StatusDomain = "common"): StatusInfo {
+  return DOMAIN_STATUS_META[domain]?.[value] ?? STATUS_META[value] ?? { label: value, tone: "neutral" };
+}
+
+export const AGGREGATE_LABELS: Record<string, string> = {
+  task: "任务",
+  agent_run: "Agent 运行",
+  integration: "合并队列",
+  github_actions: "GitHub Actions",
+  delivery: "交付对象",
+  deployment: "部署执行",
+  maintenance: "目标机维护",
+  incident: "项目故障",
+  incident_repair: "故障修复",
+  incident_restart: "服务重启",
+  emergency_priority: "紧急排序",
+  emergency_budget: "应急预算",
+  project: "项目",
+  workspace: "工作区",
+  workspace_development_environment: "托管开发环境",
+  human_test: "人工测试",
+  preview: "预览环境",
+};
+
+export function canJumpEvent(
+  ev: { aggregate_kind: string; aggregate_id: string },
+  objects?: Array<{ kind: string; object_id: string; operation_id?: string | null }>,
+): boolean {
+  if (
+    ev.aggregate_kind === "task"
+    || ev.aggregate_kind === "integration"
+    || ev.aggregate_kind === "delivery"
+    || ev.aggregate_kind === "maintenance"
+    || ev.aggregate_kind === "github_actions"
+    || ev.aggregate_kind === "incident"
+    || ev.aggregate_kind === "incident_repair"
+  ) {
+    return true;
+  }
+  if (ev.aggregate_kind === "deployment") {
+    return Boolean(objects?.some(o => o.kind === "plan" && o.operation_id === ev.aggregate_id));
+  }
+  return false;
 }
 
 export const ROLE_LABELS: Record<string, string> = {

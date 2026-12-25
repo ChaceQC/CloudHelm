@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "../api";
-import { shortenId } from "../lib/format";
+import { formatRelativeTime, shortenId } from "../lib/format";
+import { useHubTime } from "../lib/hubTime";
 import type {
-  BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, Json, PrepareDeploymentResult,
-  RegistryCredentialListView, RegistryCredentialView, RegistryImageSource, ReleaseListItem, ReleaseListView,
+  BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, EnvironmentListView, EnvironmentView,
+  Json, PrepareDeploymentResult, RegistryCredentialListView, RegistryCredentialView,
+  RegistryImageSource, ReleaseListItem, ReleaseListView, Task,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconChevronDown, IconClose, IconPlus, IconRocket } from "./Icons";
+import { IconChevronDown, IconPlus, IconRocket } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
+import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, StatusBadge } from "./Primitives";
 
 export interface RegistrySourceDraft {
@@ -282,6 +285,22 @@ export function RegistrySourcesEditor({
   );
 }
 
+function formatReleaseOptionText(
+  rel: ReleaseListItem,
+  taskTitleMap: Map<string, string>,
+  nowMs: number,
+): string {
+  const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
+  const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
+  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || shortenId(rel.object_id, 12, 6);
+  const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+  const relTime = rel.created_at ? formatRelativeTime(rel.created_at, nowMs)?.text : "";
+  const parts = [seq ? `${seq} ${title}` : title];
+  if (shortCommit) parts.push(shortCommit);
+  if (relTime) parts.push(relTime);
+  return parts.join(" · ");
+}
+
 export function CreatePlanModal({
   hub,
   objects,
@@ -299,14 +318,22 @@ export function CreatePlanModal({
   const projectId = project?.project_id ?? "";
   const canRead = !!hub.snapshot?.available_actions.includes("resource.read");
   const environments = useMemo(() => objects.filter(o => o.kind === "environment"), [objects]);
+  const taskTitleMap = useMemo(
+    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
+    [hub.tasks],
+  );
+  const nowMs = useHubTime(60_000);
 
   const [serverReleases, setServerReleases] = useState<ReleaseListItem[]>([]);
+  const [envDetails, setEnvDetails] = useState<EnvironmentView[]>([]);
   const [loadingReleases, setLoadingReleases] = useState(false);
   const [releasesError, setReleasesError] = useState("");
   const [releaseDetail, setReleaseDetail] = useState<Json | null>(null);
   const [registryCredentials, setRegistryCredentials] = useState<RegistryCredentialView[]>([]);
-  const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.object_id || "");
+  const initialBinding = initialBindingId || environments[0]?.object_id || "";
+  const [bindingId, setBindingId] = useState(initialBinding);
   const [releaseId, setReleaseId] = useState("");
+  const [releaseTouched, setReleaseTouched] = useState(false);
   const [allowDatabaseRestart, setAllowDatabaseRestart] = useState(false);
   const [registryRows, setRegistryRows] = useState<RegistrySourceDraft[]>([]);
   const userSelectedRelease = useRef(false);
@@ -317,15 +344,17 @@ export function CreatePlanModal({
   useEffect(() => {
     if (!projectId || !hub.generation || !canRead) {
       setServerReleases([]);
+      setEnvDetails([]);
       setRegistryCredentials([]);
       setLoadingReleases(false);
       setReleasesError("");
       return;
     }
     let active = true;
+    const projectBase = `/api/projects/${encodeURIComponent(projectId)}`;
     setLoadingReleases(true);
     setReleasesError("");
-    void hub.query<ReleaseListView>(`/api/projects/${encodeURIComponent(projectId)}/releases`, () => active)
+    void hub.query<ReleaseListView>(`${projectBase}/releases`, () => active)
       .then(data => {
         if (!active) return;
         setServerReleases(data.items);
@@ -340,14 +369,19 @@ export function CreatePlanModal({
       .finally(() => {
         if (active) setLoadingReleases(false);
       });
-    void hub.query<RegistryCredentialListView>(
-      `/api/projects/${encodeURIComponent(projectId)}/registry-credentials`,
-      () => active,
-    )
+    void hub.query<EnvironmentListView>(`${projectBase}/environments`, () => active)
+      .then(data => { if (active) setEnvDetails(data.items); })
+      .catch(() => { if (active) setEnvDetails([]); });
+    void hub.query<RegistryCredentialListView>(`${projectBase}/registry-credentials`, () => active)
       .then(data => { if (active) setRegistryCredentials(data.items); })
       .catch(() => { if (active) setRegistryCredentials([]); });
     return () => { active = false; };
   }, [projectId, hub.generation, canRead]);
+
+  const envDetailMap = useMemo(
+    () => new Map(envDetails.map(item => [item.object_id, item])),
+    [envDetails],
+  );
 
   const selectedReleaseItem = useMemo(
     () => serverReleases.find(rel => rel.object_id === releaseId) ?? null,
@@ -369,14 +403,6 @@ export function CreatePlanModal({
       .catch(() => { if (active) setReleaseDetail(null); });
     return () => { active = false; };
   }, [projectId, releaseId, canRead, selectedReleaseItem]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [submitting, close]);
 
   if (!project) return null;
 
@@ -407,6 +433,13 @@ export function CreatePlanModal({
     sourcesError = codeOf(reason);
   }
 
+  const finishPlanned = (planId: string | null) => {
+    void hub.refresh();
+    void hub.refreshInbox();
+    close();
+    if (planId && onPlanned) onPlanned(planId);
+  };
+
   const handlePrepare = async (e: React.FormEvent) => {
     e.preventDefault();
     if (disabledReason) return;
@@ -430,9 +463,7 @@ export function CreatePlanModal({
     if (outcome.ok && outcome.receipt) {
       const result = outcome.receipt.result as unknown as PrepareDeploymentResult;
       if (result.outcome === "planned") {
-        void hub.refreshInbox();
-        close();
-        if (result.plan_id && onPlanned) onPlanned(result.plan_id);
+        finishPlanned(result.plan_id);
       } else if (result.outcome === "config_needed") {
         setMissingResult(result);
       } else {
@@ -443,139 +474,28 @@ export function CreatePlanModal({
     }
   };
 
+  const isDirty = bindingId !== initialBinding
+    || releaseTouched
+    || allowDatabaseRestart
+    || registryRows.length > 0
+    || Boolean(missingResult);
+
   return (
-    <div
-      className="ch-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ch-create-plan-title"
-      onClick={e => { if (e.target === e.currentTarget && !submitting) close(); }}
-    >
-      <div className="ch-modal" style={{ width: "min(640px, 100%)" }}>
-        <div className="ch-modal-head">
-          <div>
-            <h2 id="ch-create-plan-title" className="ch-modal-title">部署指定版本</h2>
-            <span className="ch-field-hint">
-              选择目标环境和 Release，后台会自动复用兼容配置、获取最新节点状态并提前跑完部署前预检
-            </span>
-          </div>
-          <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={close} disabled={submitting} aria-label="关闭">
-            <IconClose size={15} />
-          </button>
-        </div>
-
-        <div className="ch-modal-body">
-          <form id="ch-prepare-deploy-form" className="ch-form-stack" onSubmit={handlePrepare}>
-            <label className="ch-field">
-              <span className="ch-field-label">目标环境</span>
-              <select
-                className="ch-select"
-                value={bindingId}
-                onChange={e => { setBindingId(e.target.value); setMissingResult(null); setError(""); }}
-                required
-              >
-                {environments.length === 0 && <option value="">当前项目尚未绑定环境</option>}
-                {environments.map(env => (
-                  <option key={env.object_id} value={env.object_id}>
-                    {env.target_id ?? shortenId(env.object_id)} ({shortenId(env.object_id, 10, 4)})
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="ch-field">
-              <span className="ch-field-label">要部署的版本 (Release)</span>
-              <select
-                className="ch-select ch-input-mono"
-                value={releaseId}
-                disabled={loadingReleases}
-                onChange={e => {
-                  userSelectedRelease.current = true;
-                  setReleaseId(e.target.value);
-                  setRegistryRows([]);
-                  setMissingResult(null);
-                  setError("");
-                }}
-                required
-              >
-                {loadingReleases ? (
-                  <option value="">正在读取 Release 列表…</option>
-                ) : serverReleases.length === 0 ? (
-                  <option value="">{releasesError ? "读取 Release 列表失败" : "当前项目暂无 Release"}</option>
-                ) : (
-                  serverReleases.map(rel => (
-                    <option key={rel.object_id} value={rel.object_id}>
-                      {shortenId(rel.object_id, 18, 6)}
-                      {typeof rel.value.source_commit === "string" ? ` · ${rel.value.source_commit.slice(0, 8)}` : ""}
-                      {typeof rel.value.task_id === "string" ? ` · 任务 ${shortenId(rel.value.task_id, 10, 4)}` : ""}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-            {releasesError && <ErrorNotice code={releasesError} prefix="读取版本列表失败" />}
-
-            <ReleaseNetworksSummary networks={releaseNetworks} />
-
-            <label className="ch-check">
-              <input
-                type="checkbox"
-                checked={allowDatabaseRestart}
-                disabled={submitting}
-                onChange={e => { setAllowDatabaseRestart(e.target.checked); setMissingResult(null); }}
-              />
-              <span>允许数据库凭据轮换与重启数据库服务（维护窗口内短暂中断数据库）</span>
-            </label>
-
-            <RegistrySourcesEditor
-              services={releaseServices}
-              artifacts={releaseArtifacts}
-              defaultPlatform={releasePlatform}
-              credentials={registryCredentials}
-              rows={registryRows}
-              setRows={next => { setRegistryRows(next); setMissingResult(null); }}
-              disabled={submitting}
-            />
-          </form>
-
-          {missingResult && (
-            <div className="ch-card-subtle">
-              <Callout tone="warn" title="该版本新增了必需配置项">
-                请补充下方新增参数、密钥引用或配置文件，原有兼容配置会自动沿用。
-              </Callout>
-              <MissingConfigForm
-                hub={hub}
-                projectId={project.project_id}
-                bindingId={bindingId}
-                releaseId={releaseId}
-                missingParameters={missingResult.missing_parameters}
-                missingSecretSlots={missingResult.missing_secret_slots}
-                missingConfigFiles={missingResult.missing_config_files}
-                registrySources={validatedSources}
-                allowDatabaseRestart={allowDatabaseRestart}
-                disabledReason={hub.whyCannot("project.manage")}
-                submitLabel="补充并生成计划"
-                onPrepared={result => {
-                  if (result.outcome === "planned") {
-                    close();
-                    if (result.plan_id && onPlanned) onPlanned(result.plan_id);
-                  } else if (result.outcome === "config_needed") {
-                    setMissingResult(result);
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          {error && <ErrorNotice code={error} prefix="生成部署计划失败" />}
-        </div>
-
-        <div className="ch-modal-foot">
-          <button type="button" className="ch-btn" onClick={close} disabled={submitting}>取消</button>
+    <ModalShell
+      title="部署指定版本"
+      titleId="ch-create-plan-title"
+      size="lg"
+      asForm={!missingResult}
+      onSubmit={missingResult ? undefined : handlePrepare}
+      dirty={isDirty}
+      busy={submitting}
+      onClose={close}
+      footer={requestClose => (
+        <>
+          <button type="button" className="ch-btn" onClick={requestClose} disabled={submitting}>取消</button>
           {!missingResult && (
             <ActionButton
               type="submit"
-              form="ch-prepare-deploy-form"
               variant="primary"
               disabled={submitting || !!disabledReason}
               disabledReason={disabledReason}
@@ -584,8 +504,122 @@ export function CreatePlanModal({
               <span>{submitting ? "正在生成并预检…" : "生成计划并预检"}</span>
             </ActionButton>
           )}
-        </div>
+        </>
+      )}
+    >
+      <p className="ch-field-hint" style={{ margin: 0 }}>
+        选择目标环境和已打包版本，系统会自动复用兼容配置、核对节点状态并完成部署前预检。
+      </p>
+
+      <div className="ch-form-stack">
+        <label className="ch-field">
+          <span className="ch-field-label">目标环境</span>
+          <select
+            className="ch-select"
+            value={bindingId}
+            onChange={e => { setBindingId(e.target.value); setMissingResult(null); setError(""); }}
+            required
+          >
+            {environments.length === 0 && <option value="">当前项目尚未绑定环境</option>}
+            {environments.map(env => {
+              const detail = envDetailMap.get(env.object_id);
+              const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
+              const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
+              return (
+                <option key={env.object_id} value={env.object_id}>
+                  {envName} · {targetName}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+
+        <label className="ch-field">
+          <span className="ch-field-label">要部署的版本 (Release)</span>
+          <select
+            className="ch-select"
+            value={releaseId}
+            disabled={loadingReleases}
+            onChange={e => {
+              userSelectedRelease.current = true;
+              setReleaseTouched(true);
+              setReleaseId(e.target.value);
+              setRegistryRows([]);
+              setMissingResult(null);
+              setError("");
+            }}
+            required
+          >
+            {loadingReleases ? (
+              <option value="">正在读取版本列表…</option>
+            ) : serverReleases.length === 0 ? (
+              <option value="">{releasesError ? "读取版本列表失败" : "当前项目暂无已打包版本"}</option>
+            ) : (
+              serverReleases.map(rel => (
+                <option key={rel.object_id} value={rel.object_id}>
+                  {formatReleaseOptionText(rel, taskTitleMap, nowMs)}
+                </option>
+              ))
+            )}
+          </select>
+          {selectedReleaseItem?.change_summary && (
+            <span className="ch-field-hint">{selectedReleaseItem.change_summary}</span>
+          )}
+        </label>
+        {releasesError && <ErrorNotice code={releasesError} prefix="读取版本列表失败" />}
+
+        <ReleaseNetworksSummary networks={releaseNetworks} />
+
+        <label className="ch-check">
+          <input
+            type="checkbox"
+            checked={allowDatabaseRestart}
+            disabled={submitting}
+            onChange={e => { setAllowDatabaseRestart(e.target.checked); setMissingResult(null); }}
+          />
+          <span>允许数据库凭据轮换与重启数据库服务（维护窗口内短暂中断数据库）</span>
+        </label>
+
+        <RegistrySourcesEditor
+          services={releaseServices}
+          artifacts={releaseArtifacts}
+          defaultPlatform={releasePlatform}
+          credentials={registryCredentials}
+          rows={registryRows}
+          setRows={next => { setRegistryRows(next); setMissingResult(null); }}
+          disabled={submitting}
+        />
       </div>
-    </div>
+
+      {missingResult && (
+        <div className="ch-card-subtle">
+          <Callout tone="warn" title="该版本新增了必需配置项">
+            请补充下方新增参数、密钥引用或配置文件，原有兼容配置会自动沿用。
+          </Callout>
+          <MissingConfigForm
+            hub={hub}
+            projectId={project.project_id}
+            bindingId={bindingId}
+            releaseId={releaseId}
+            missingParameters={missingResult.missing_parameters}
+            missingSecretSlots={missingResult.missing_secret_slots}
+            missingConfigFiles={missingResult.missing_config_files}
+            registrySources={validatedSources}
+            allowDatabaseRestart={allowDatabaseRestart}
+            disabledReason={hub.whyCannot("project.manage")}
+            submitLabel="补充并生成计划"
+            onPrepared={result => {
+              if (result.outcome === "planned") {
+                finishPlanned(result.plan_id);
+              } else if (result.outcome === "config_needed") {
+                setMissingResult(result);
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {error && <ErrorNotice code={error} prefix="生成部署计划失败" />}
+    </ModalShell>
   );
 }

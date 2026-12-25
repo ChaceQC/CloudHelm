@@ -84,7 +84,7 @@ $UV run --locked python -m modules.identity.cli issue-session \
   --lifetime-seconds 28800
 ```
 
-会话有效期 60～86400 秒（默认 28800 秒），生成随机 bearer 令牌，数据库只存哈希。凭据文件必须写在当前用户的 Linux 原生目录（目录 `0700`，新文件 `0600`），拒绝覆盖已有文件、符号链接和 Windows 挂载路径。
+会话有效期 60～2592000 秒（最长 30 天，默认 28800 秒），生成随机 bearer 令牌，数据库只存哈希。凭据文件必须写在当前用户的 Linux 原生目录（目录 `0700`，新文件 `0600`），拒绝覆盖已有文件、符号链接和 Windows 挂载路径。
 
 如果数据库提交结果不明，CLI 会留着已写出的凭据文件，返回 `session_issue_unconfirmed` 和核对 ID；先按这个 ID 核对，别直接当签发成功。HTTP 接口不开放签发凭据或注册用户。
 

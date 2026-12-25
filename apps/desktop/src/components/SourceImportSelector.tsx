@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { IconPlus, IconRefresh } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, SegmentedControl, StatusBadge } from "./Primitives";
 import { DeploymentRequirementsPanel } from "./DeploymentRequirementsPanel";
 import { shortenId } from "../lib/format";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import type {
   GitCredentialListView,
   GitCredentialView,
@@ -11,7 +13,6 @@ import type {
   SourceImportListView,
   SourceImportView,
   SourcePushListView,
-  SourcePushView,
 } from "../types";
 import type { Hub } from "../useHub";
 
@@ -252,12 +253,6 @@ export function SourceImportSelector({
   sourceId: string;
   onChangeSourceId: (value: string, selected?: SourceImportView) => void;
 }) {
-  const [imports, setImports] = useState<SourceImportView[]>();
-  const [credentials, setCredentials] = useState<GitCredentialView[]>([]);
-  const [pushes, setPushes] = useState<SourcePushView[]>([]);
-  const [pushConfig, setPushConfig] = useState<GitPushConfigView | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [listError, setListError] = useState("");
   const [manualInput, setManualInput] = useState(false);
 
   const [panelMode, setPanelMode] = useState<"closed" | "import" | "fetch" | "push">("closed");
@@ -270,19 +265,71 @@ export function SourceImportSelector({
   const [autoPushOnMerge, setAutoPushOnMerge] = useState(false);
   const [sourcePrefix, setSourcePrefix] = useState("");
   const [credentialId, setCredentialId] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [savingPushConfig, setSavingPushConfig] = useState(false);
   const [pushNotice, setPushNotice] = useState("");
-  const [actionError, setActionError] = useState("");
   const [dismissedFailedId, setDismissedFailedId] = useState<string>(() => {
     try { return localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""; }
     catch { return ""; }
   });
 
+  const commandAction = useCommandAction(hub);
+  const autoPushDirtyRef = useRef(false);
+  const lastEmittedKeyRef = useRef("");
+  const onChangeSourceIdRef = useRef(onChangeSourceId);
+  onChangeSourceIdRef.current = onChangeSourceId;
+
+  const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
+  const projectRev = hub.domainRevs.project;
+  const mergeQueueRev = hub.domainRevs.mergeQueue;
+
+  const importsQuery = useScopedQuery<SourceImportListView>({
+    hub,
+    route: projectBase ? `${projectBase}/source-imports` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0source-imports`,
+    deps: [projectRev],
+  });
+  const credentialsQuery = useScopedQuery<GitCredentialListView>({
+    hub,
+    route: projectBase ? `${projectBase}/git-credentials` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-credentials`,
+    deps: [projectRev],
+  });
+  const pushesQuery = useScopedQuery<SourcePushListView>({
+    hub,
+    route: projectBase ? `${projectBase}/git-source-pushes` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-source-pushes`,
+    deps: [projectRev, mergeQueueRev],
+  });
+  const pushConfigQuery = useScopedQuery<GitPushConfigView>({
+    hub,
+    route: projectBase ? `${projectBase}/git-push-config` : undefined,
+    enabled: Boolean(projectBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-push-config`,
+    deps: [projectRev, mergeQueueRev],
+  });
+
+  const imports = importsQuery.data?.items;
+  const credentials = credentialsQuery.data?.items ?? [];
+  const pushes = pushesQuery.data?.items ?? [];
+  const pushConfig = pushConfigQuery.data ?? null;
+  const loading = importsQuery.loading || importsQuery.refreshing;
+
   useEffect(() => {
+    autoPushDirtyRef.current = false;
+    lastEmittedKeyRef.current = "";
     try { setDismissedFailedId(localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""); }
     catch { setDismissedFailedId(""); }
   }, [projectId]);
+
+  useEffect(() => {
+    if (!pushConfig) return;
+    // 用户正在编辑推送配置时不覆盖勾选状态。
+    if (!autoPushDirtyRef.current && panelMode !== "push") {
+      setAutoPushOnMerge(Boolean(pushConfig.auto_push_on_merge));
+    }
+  }, [pushConfig, panelMode]);
 
   const dismissFailure = (operationId: string) => {
     setDismissedFailedId(operationId);
@@ -290,81 +337,27 @@ export function SourceImportSelector({
     catch { /* ignore storage errors */ }
   };
 
-  const loadImports = (silent = false) => {
-    if (!hub.generation || !projectId) return;
-    if (!silent) setLoading(true);
-    setListError("");
-    void hub.query<SourceImportListView>(
-      `/api/projects/${encodeURIComponent(projectId)}/source-imports`,
-    ).then(
-      data => {
-        setImports(data.items);
-        setLoading(false);
-      },
-      reason => {
-        setLoading(false);
-        if (!sessionChanged(reason)) {
-          setListError(codeOf(reason));
-          setImports([]);
-        }
-      },
-    );
-  };
-
-  const loadCredentials = () => {
-    if (!hub.generation || !projectId) return;
-    void hub.query<GitCredentialListView>(
-      `/api/projects/${encodeURIComponent(projectId)}/git-credentials`,
-    ).then(
-      data => setCredentials(data.items),
-      () => {},
-    );
-  };
-
-  const loadPushes = () => {
-    if (!hub.generation || !projectId) return;
-    void hub.query<SourcePushListView>(
-      `/api/projects/${encodeURIComponent(projectId)}/git-source-pushes`,
-    ).then(
-      data => setPushes(data.items),
-      () => {},
-    );
-  };
-
-  const loadPushConfig = () => {
-    if (!hub.generation || !projectId) return;
-    void hub.query<GitPushConfigView>(
-      `/api/projects/${encodeURIComponent(projectId)}/git-push-config`,
-    ).then(
-      data => {
-        setPushConfig(data);
-        setAutoPushOnMerge(Boolean(data.auto_push_on_merge));
-      },
-      () => {},
-    );
-  };
-
-  useEffect(() => {
-    loadImports();
-    loadCredentials();
-    loadPushes();
-    loadPushConfig();
-  }, [projectId, hub.generation]);
+  const loadImports = () => importsQuery.reload();
+  const loadCredentials = () => credentialsQuery.reload();
+  const loadPushes = () => pushesQuery.reload();
+  const loadPushConfig = () => pushConfigQuery.reload();
 
   const pendingItems = imports?.filter(item => item.state === "accepted") ?? [];
   const hasPendingImport = pendingItems.length > 0;
+  const reloadImportsFn = importsQuery.reload;
   useEffect(() => {
     if (!hasPendingImport) return;
-    const id = setInterval(() => loadImports(true), 3000);
+    const id = setInterval(() => reloadImportsFn(), 3000);
     return () => clearInterval(id);
-  }, [hasPendingImport, projectId, hub.generation]);
+  }, [hasPendingImport, projectId, hub.generation, reloadImportsFn]);
 
   const hasPendingPush = pushes.some(item => item.state === "accepted");
+  const reloadPushesFn = pushesQuery.reload;
   useEffect(() => {
     if (!hasPendingPush) return;
-    const id = setInterval(() => loadPushes(), 2500);
+    const id = setInterval(() => reloadPushesFn(), 2500);
     return () => clearInterval(id);
-  }, [hasPendingPush, projectId, hub.generation]);
+  }, [hasPendingPush, projectId, hub.generation, reloadPushesFn]);
 
   const registeredItems = imports?.filter(item => item.state === "registered") ?? [];
   const lookup = (id: string) => registeredItems.find(item => item.operation_id === id.trim());
@@ -381,12 +374,24 @@ export function SourceImportSelector({
 
   useEffect(() => {
     if (!imports) return;
-    const item = sourceId ? selected : registeredItems[0];
-    onChangeSourceId(sourceId || item?.operation_id || "", item);
-  }, [imports]);
+    // 手动输入 ID 模式下若用户清空了输入框，不自动覆盖输入内容。
+    if (manualInput && !sourceId.trim()) return;
+    const targetId = sourceId || registeredItems[0]?.operation_id || "";
+    const item = targetId ? registeredItems.find(entry => entry.operation_id === targetId.trim()) : undefined;
+    const sig = `${targetId}\0${item?.operation_id ?? ""}\0${item?.state ?? ""}\0${item?.registration?.source_ref.object_id ?? ""}\0${item?.registration?.source_ref.revision ?? ""}`;
+    if (sig === lastEmittedKeyRef.current) return;
+    lastEmittedKeyRef.current = sig;
+    onChangeSourceIdRef.current(targetId, item);
+  }, [imports, sourceId, manualInput]);
+
+  const handleUserChangeSource = (nextId: string) => {
+    const item = lookup(nextId);
+    lastEmittedKeyRef.current = `${nextId}\0${item?.operation_id ?? ""}\0${item?.state ?? ""}\0${item?.registration?.source_ref.object_id ?? ""}\0${item?.registration?.source_ref.revision ?? ""}`;
+    onChangeSourceId(nextId, item);
+  };
 
   const openFetchPanel = () => {
-    setActionError("");
+    commandAction.clearError();
     setPushNotice("");
     setGitRef(latestRegistered?.git_ref || shortBranch(latestRegistered?.source.target_branch));
     setTargetBranch("");
@@ -396,21 +401,31 @@ export function SourceImportSelector({
   };
 
   const openPushPanel = () => {
-    setActionError("");
+    commandAction.clearError();
     setPushNotice("");
     const defaultBranch = shortBranch(latestRegistered?.source.target_branch);
     setTargetBranch("");
     setRemoteBranch(pushConfig?.remote_branch || defaultBranch);
     setRepoUrl("");
     setForceWithLease(false);
+    autoPushDirtyRef.current = false;
     setAutoPushOnMerge(Boolean(pushConfig?.auto_push_on_merge));
     setCredentialId(pushConfig?.credential_id || latestRegistered?.credential_id || "");
     setPanelMode(panelMode === "push" ? "closed" : "push");
   };
 
+  const importLockKey = `project:${projectId}:git-source-import`;
+  const fetchLockKey = `project:${projectId}:git-source-fetch`;
+  const pushLockKey = `project:${projectId}:git-source-push`;
+  const pushConfigLockKey = `project:${projectId}:git-push-config`;
+
+  const importing = commandAction.isRunning(importLockKey) || hub.isBusy(importLockKey);
+  const fetching = commandAction.isRunning(fetchLockKey) || hub.isBusy(fetchLockKey);
+  const pushing = commandAction.isRunning(pushLockKey) || hub.isBusy(pushLockKey);
+  const savingPushConfig = commandAction.isRunning(pushConfigLockKey) || hub.isBusy(pushConfigLockKey);
+
   const handleImport = async () => {
-    setActionError("");
-    setSubmitting(true);
+    if (importing) return;
     const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-imports`;
     const body: Record<string, unknown> = {
       expected_project_revision: projectRevision,
@@ -423,20 +438,19 @@ export function SourceImportSelector({
       body.git_ref = gitRef.trim() || "main";
       if (credentialId) body.credential_id = credentialId;
     }
-    const outcome = await hub.command(route, body);
-    setSubmitting(false);
+    const outcome = await commandAction.run(route, body, "POST", {
+      lockKey: importLockKey,
+      actionKey: importLockKey,
+    });
     if (outcome.ok) {
       setPanelMode("closed");
       setRepoUrl("");
       loadImports();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
   };
 
   const handleFetch = async () => {
-    setActionError("");
-    setSubmitting(true);
+    if (fetching) return;
     const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-fetches`;
     const body: Record<string, unknown> = {
       expected_project_revision: projectRevision,
@@ -445,22 +459,21 @@ export function SourceImportSelector({
     if (targetBranch.trim()) body.target_branch = targetBranch.trim();
     if (repoUrl.trim()) body.repository_url = repoUrl.trim();
     if (credentialId) body.credential_id = credentialId;
-    const outcome = await hub.command(route, body);
-    setSubmitting(false);
+    const outcome = await commandAction.run(route, body, "POST", {
+      lockKey: fetchLockKey,
+      actionKey: fetchLockKey,
+    });
     if (outcome.ok) {
       setPanelMode("closed");
       loadImports();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
   };
 
   const effectiveProjectRev = Math.max(projectRevision, pushConfig?.project_revision ?? 0);
 
   const handlePush = async () => {
-    setActionError("");
+    if (pushing) return;
     setPushNotice("");
-    setSubmitting(true);
     const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-pushes`;
     const body: Record<string, unknown> = {
       expected_project_revision: effectiveProjectRev,
@@ -470,22 +483,21 @@ export function SourceImportSelector({
     if (remoteBranch.trim()) body.remote_branch = remoteBranch.trim();
     if (repoUrl.trim()) body.repository_url = repoUrl.trim();
     if (credentialId) body.credential_id = credentialId;
-    const outcome = await hub.command(route, body);
-    setSubmitting(false);
+    const outcome = await commandAction.run(route, body, "POST", {
+      lockKey: pushLockKey,
+      actionKey: pushLockKey,
+    });
     if (outcome.ok) {
       setPushNotice("已提交推送任务，正在后台推送到远端仓库…");
       loadPushes();
       loadPushConfig();
       void hub.refresh();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
   };
 
   const handleSavePushConfig = async () => {
-    setActionError("");
+    if (savingPushConfig) return;
     setPushNotice("");
-    setSavingPushConfig(true);
     const route = `/api/projects/${encodeURIComponent(projectId)}/git-push-config`;
     const body: Record<string, unknown> = {
       expected_project_revision: effectiveProjectRev,
@@ -494,16 +506,21 @@ export function SourceImportSelector({
     if (remoteBranch.trim()) body.remote_branch = remoteBranch.trim();
     if (repoUrl.trim()) body.repository_url = repoUrl.trim();
     if (credentialId) body.credential_id = credentialId;
-    const outcome = await hub.command(route, body);
-    setSavingPushConfig(false);
+    const outcome = await commandAction.run(route, body, "POST", {
+      lockKey: pushConfigLockKey,
+      actionKey: pushConfigLockKey,
+    });
     if (outcome.ok) {
+      autoPushDirtyRef.current = false;
       setPushNotice(autoPushOnMerge ? "已开启：后续每次合入主分支都会自动推送到远端。" : "已关闭合入后自动推送。");
       loadPushConfig();
       void hub.refresh();
-    } else if (outcome.error) {
-      setActionError(outcome.error);
     }
   };
+
+  const actionError = commandAction.error;
+  const listError = importsQuery.error;
+  const listRefreshError = importsQuery.refreshError;
 
   const importDisabledReason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read");
   const canImport = sourceKind === "empty_repo" || !!repoUrl.trim();
@@ -552,7 +569,7 @@ export function SourceImportSelector({
               <button
                 type="button"
                 className="ch-preset-btn active"
-                onClick={() => { setPanelMode(panelMode === "import" ? "closed" : "import"); setActionError(""); }}
+                onClick={() => { setPanelMode(panelMode === "import" ? "closed" : "import"); commandAction.clearError(); }}
               >
                 <IconPlus size={11} />
                 <span>{panelMode === "import" ? "收起接入" : "接入代码仓库"}</span>
@@ -565,7 +582,7 @@ export function SourceImportSelector({
           <select
             className="ch-select ch-input-mono"
             value={sourceId}
-            onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
+            onChange={e => handleUserChangeSource(e.target.value)}
             required
           >
             <option value="">请选择已登记的源码记录…</option>
@@ -585,7 +602,7 @@ export function SourceImportSelector({
           <input
             className="ch-input ch-input-mono"
             value={sourceId}
-            onChange={e => onChangeSourceId(e.target.value, lookup(e.target.value))}
+            onChange={e => handleUserChangeSource(e.target.value)}
             required
             maxLength={160}
             placeholder={registeredItems.length === 0 ? "当前尚无已登记源码，请点击右上方「接入代码仓库」" : "例如 source-import-..."}
@@ -594,11 +611,19 @@ export function SourceImportSelector({
       </div>
 
       {listError && <ErrorNotice code={listError} prefix="查询源码记录失败" />}
+      {listRefreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={listRefreshError}
+          prefix="后台刷新源码记录失败（仍显示上次结果）"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={loadImports}>重试</button>}
+        />
+      )}
       {imports && !listError && !registeredItems.length && !hasPendingImport && panelMode === "closed" && (
         <Callout tone="warn" title="当前项目还没有代码仓库" action={
           <ActionButton type="button" size="sm" variant="primary"
             disabled={!!importDisabledReason} disabledReason={importDisabledReason}
-            onClick={() => { setPanelMode("import"); setActionError(""); }}>
+            onClick={() => { setPanelMode("import"); commandAction.clearError(); }}>
             接入代码仓库
           </ActionButton>
         }>
@@ -656,7 +681,7 @@ export function SourceImportSelector({
           <SegmentedControl
             ariaLabel="源码接入方式"
             value={sourceKind}
-            onChange={next => { setSourceKind(next); setActionError(""); }}
+            onChange={next => { setSourceKind(next); commandAction.clearError(); }}
             options={[
               { value: "git_url", label: "Git 仓库导入" },
               { value: "empty_repo", label: "空白仓库初始化" },
@@ -721,18 +746,18 @@ export function SourceImportSelector({
           {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={importing}>
               收起
             </button>
             <ActionButton
               type="button"
               size="sm"
               variant="primary"
-              disabled={submitting || !!importDisabledReason || !canImport}
+              disabled={importing || !!importDisabledReason || !canImport}
               disabledReason={importDisabledReason ?? (!canImport ? "请填写 Git 仓库地址" : undefined)}
               onClick={() => void handleImport()}
             >
-              {submitting ? "正在提交…" : sourceKind === "empty_repo" ? "初始化空白仓库" : "导入该 Git 仓库"}
+              {importing ? "正在提交…" : sourceKind === "empty_repo" ? "初始化空白仓库" : "导入该 Git 仓库"}
             </ActionButton>
           </div>
         </div>
@@ -786,18 +811,18 @@ export function SourceImportSelector({
           {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={fetching}>
               收起
             </button>
             <ActionButton
               type="button"
               size="sm"
               variant="primary"
-              disabled={submitting || !!importDisabledReason || !canFetch}
+              disabled={fetching || !!importDisabledReason || !canFetch}
               disabledReason={importDisabledReason ?? (!canFetch ? "请填写远端分支和仓库地址" : undefined)}
               onClick={() => void handleFetch()}
             >
-              {submitting ? "正在提交拉取…" : "拉取远端最新提交"}
+              {fetching ? "正在提交拉取…" : "拉取远端最新提交"}
             </ActionButton>
           </div>
         </div>
@@ -853,7 +878,10 @@ export function SourceImportSelector({
               <input
                 type="checkbox"
                 checked={autoPushOnMerge}
-                onChange={e => setAutoPushOnMerge(e.target.checked)}
+                onChange={e => {
+                  autoPushDirtyRef.current = true;
+                  setAutoPushOnMerge(e.target.checked);
+                }}
               />
               <span>合并到主分支后自动推送到远端（后续 Agent 完成合入自动同步）</span>
             </label>
@@ -871,13 +899,13 @@ export function SourceImportSelector({
           {actionError && <ErrorNotice code={actionError} prefix="远端推送失败" />}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={submitting || savingPushConfig}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setPanelMode("closed")} disabled={pushing || savingPushConfig}>
               收起
             </button>
             <ActionButton
               type="button"
               size="sm"
-              disabled={savingPushConfig || submitting || !!importDisabledReason || (autoPushOnMerge && !canPush)}
+              disabled={savingPushConfig || pushing || !!importDisabledReason || (autoPushOnMerge && !canPush)}
               disabledReason={importDisabledReason ?? (autoPushOnMerge && !canPush ? "请先填写远端 Git 地址" : undefined)}
               onClick={() => void handleSavePushConfig()}
             >
@@ -887,11 +915,11 @@ export function SourceImportSelector({
               type="button"
               size="sm"
               variant="primary"
-              disabled={submitting || savingPushConfig || !!importDisabledReason || !canPush}
+              disabled={pushing || savingPushConfig || !!importDisabledReason || !canPush}
               disabledReason={importDisabledReason ?? (!canPush ? "请先填写远端 Git 地址" : undefined)}
               onClick={() => void handlePush()}
             >
-              {submitting ? "正在提交推送…" : "立即推送到远端"}
+              {pushing ? "正在提交推送…" : "立即推送到远端"}
             </ActionButton>
           </div>
 

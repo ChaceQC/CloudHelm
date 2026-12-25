@@ -1,22 +1,23 @@
 import { useMemo, useState } from "react";
 import { objectPath } from "../api";
-import { formatBytes, formatCpu, formatLocalTime } from "../lib/format";
+import { formatBytes, formatCpu, formatDuration, formatLocalTime } from "../lib/format";
 import { useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { INCIDENT_SOURCE_LABELS } from "../lib/status";
-import type { EvidenceWindowView, IncidentView, LogLevel } from "../types";
+import "../styles/phase4-ops-settings.css";
+import type { EvidenceMetric, EvidenceWindowView, IncidentView, LogLevel } from "../types";
 import type { Hub } from "../useHub";
 import { IconChevronDown, IconSearch } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl, StatusBadge } from "./Primitives";
 import { ServiceLiveLogs } from "./ServiceLiveLogs";
 
 const LEVEL_STYLES: Record<LogLevel, { bg: string; color: string }> = {
-  DEBUG: { bg: "var(--surface-2)", color: "var(--text-muted)" },
-  INFO: { bg: "var(--info-bg)", color: "var(--info-fg)" },
-  WARN: { bg: "var(--warn-bg)", color: "var(--warn-fg)" },
-  ERROR: { bg: "var(--danger-bg)", color: "var(--danger-fg)" },
-  FATAL: { bg: "var(--danger-bg)", color: "var(--danger-fg)" },
-  OTHER: { bg: "var(--surface-2)", color: "var(--text-secondary)" },
+  DEBUG: { bg: "var(--term-badge-bg)", color: "var(--term-muted)" },
+  INFO: { bg: "var(--term-info-bg)", color: "var(--term-info-fg)" },
+  WARN: { bg: "var(--term-warn-bg)", color: "var(--term-warn-fg)" },
+  ERROR: { bg: "var(--term-danger-bg)", color: "var(--term-danger-fg)" },
+  FATAL: { bg: "var(--term-danger-bg)", color: "var(--term-danger-fg)" },
+  OTHER: { bg: "var(--term-badge-bg)", color: "var(--term-badge-fg)" },
 };
 
 const STATE_LABELS: Record<string, string> = {
@@ -24,6 +25,30 @@ const STATE_LABELS: Record<string, string> = {
   stopped: "已停止",
   completed: "已完成",
 };
+
+function computeHighLatencyThreshold(metrics: EvidenceMetric[]): number {
+  const durations = metrics
+    .map(row => row.duration_ms)
+    .filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
+    .sort((a, b) => a - b);
+  if (durations.length < 4) return 1500;
+  const median = durations[Math.floor(durations.length / 2)];
+  return Math.max(800, Math.min(2000, median * 3));
+}
+
+function classifyMetricRow(row: EvidenceMetric, highLatencyMs: number): {
+  tone: "danger" | "warn" | "normal";
+  highLatency: boolean;
+} {
+  const highLatency = row.duration_ms != null && row.duration_ms >= highLatencyMs;
+  if (row.failures > 0 || row.state === "stopped") {
+    return { tone: "danger", highLatency };
+  }
+  if (row.gap || highLatency) {
+    return { tone: "warn", highLatency };
+  }
+  return { tone: "normal", highLatency: false };
+}
 
 export function IncidentEvidenceWindow({
   hub,
@@ -115,9 +140,6 @@ export function IncidentEvidenceWindow({
               >
                 填入首次异常时间
               </ActionButton>
-              <ActionButton type="button" size="sm" onClick={() => setMode("live")}>
-                切换到实时日志流
-              </ActionButton>
             </div>
           </form>
           <EvidenceResults key={query.index} hub={hub} route={base + query.path} reload={reload} />
@@ -128,7 +150,7 @@ export function IncidentEvidenceWindow({
 }
 
 function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; reload: number }) {
-  const { data, error } = useIncidentQuery<EvidenceWindowView>(hub, route, reload);
+  const { data, error, reload: reloadEvidence } = useIncidentQuery<EvidenceWindowView>(hub, route, reload);
   const [levelFilter, setLevelFilter] = useState<"ALL" | LogLevel>("ALL");
   const [keyword, setKeyword] = useState("");
 
@@ -143,10 +165,25 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
     });
   }, [data?.logs, levelFilter, keyword]);
 
-  if (error) return <ErrorNotice code={error} prefix="查询运行记录失败" />;
+  const highLatencyMs = useMemo(
+    () => computeHighLatencyThreshold(data?.metrics ?? []),
+    [data?.metrics],
+  );
+
+  if (error && !data) {
+    return (
+      <ErrorNotice
+        code={error}
+        prefix="查询运行记录失败"
+        action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadEvidence}>重试</button>}
+      />
+    );
+  }
   if (!data) return <p className="ch-muted">正在查询运行记录…</p>;
 
   const { service, since, until, logs, events, metrics } = data;
+  const spikeCount = metrics.filter(row => classifyMetricRow(row, highLatencyMs).tone !== "normal").length;
+
   return (
     <>
       <strong>{service} · {formatLocalTime(since)} 至 {formatLocalTime(until)}</strong>
@@ -184,25 +221,36 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
           </div>
 
           <div
-            className="ch-pre ch-mono"
-            style={{ maxHeight: 360, overflow: "auto", padding: 10, fontSize: 12, lineHeight: 1.55 }}
+            className="ch-mono"
+            style={{
+              maxHeight: 360,
+              overflow: "auto",
+              padding: 10,
+              fontSize: 12,
+              lineHeight: 1.55,
+              borderRadius: "var(--radius-sm)",
+              border: "1px solid var(--term-border)",
+              background: "var(--term-bg)",
+              color: "var(--term-fg)",
+            }}
           >
             {filteredLogs.length === 0 ? (
-              <span className="ch-muted">{logs.length === 0 ? "此时段没有日志记录" : "没有符合筛选条件的日志"}</span>
+              <span style={{ color: "var(--term-muted)" }}>{logs.length === 0 ? "此时段没有日志记录" : "没有符合筛选条件的日志"}</span>
             ) : (
               filteredLogs.map((line, index) => {
                 const lvl: LogLevel = line.level ?? "INFO";
                 const style = LEVEL_STYLES[lvl] ?? LEVEL_STYLES.OTHER;
+                const isStderr = line.stream === "stderr";
                 return (
                   <div
                     key={`${line.at}-${index}`}
                     style={{ display: "flex", alignItems: "baseline", gap: 8, whiteSpace: "pre-wrap", wordBreak: "break-word", marginBottom: 2 }}
                   >
-                    <span className="ch-muted" style={{ flexShrink: 0, fontSize: 11 }}>{formatLocalTime(line.at)}</span>
-                    <span style={{ flexShrink: 0, fontSize: 10, padding: "0 5px", borderRadius: 4, background: "var(--surface-2)", color: line.stream === "stderr" ? "var(--danger-fg)" : "var(--text-muted)" }}>
+                    <span style={{ flexShrink: 0, fontSize: 12, color: "var(--term-muted)" }}>{formatLocalTime(line.at)}</span>
+                    <span style={{ flexShrink: 0, fontSize: 12, padding: "0 5px", borderRadius: 4, background: isStderr ? "var(--term-danger-bg)" : "var(--term-badge-bg)", color: isStderr ? "var(--term-danger-fg)" : "var(--term-badge-fg)" }}>
                       {line.stream}
                     </span>
-                    <span style={{ flexShrink: 0, fontSize: 10, fontWeight: 600, padding: "0 5px", borderRadius: 4, background: style.bg, color: style.color }}>
+                    <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, padding: "0 5px", borderRadius: 4, background: style.bg, color: style.color }}>
                       {lvl}
                     </span>
                     <span style={{ flex: 1, minWidth: 0 }}>{line.message}</span>
@@ -226,8 +274,12 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
         </div>
       </details>
 
-      <h4 className="ch-section-title">服务资源与业务探测</h4>
-      <p className="ch-muted">近 7 天监控数据汇总。</p>
+      <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+        <h4 className="ch-section-title">服务资源与业务探测（近 7 天）</h4>
+        <span className="ch-muted" style={{ fontSize: 12 }}>
+          {spikeCount > 0 ? `共 ${spikeCount} 个异常或突刺时段已高亮` : "近 7 天监控数据汇总"}
+        </span>
+      </div>
       <div className="ch-table-wrap" style={{ maxHeight: 400 }}>
         <table className="ch-table">
           <thead>
@@ -237,18 +289,46 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
             </tr>
           </thead>
           <tbody>
-            {metrics.map(row => (
-              <tr key={row.at + row.source}>
-                <td>{formatLocalTime(row.at)} · {row.period_seconds / 60} 分钟</td>
-                <td>{INCIDENT_SOURCE_LABELS[row.source] ?? row.source}</td>
-                <td>{row.samples} {row.gap && <StatusBadge value="stale" label="有缺口" />}</td>
-                <td>{row.state ? STATE_LABELS[row.state] ?? row.state : "—"}</td>
-                <td>{formatCpu(row.cpu_millicores)}</td>
-                <td>{formatBytes(row.memory_bytes)}</td>
-                <td>{row.duration_ms == null ? "—" : `${row.duration_ms} ms`}</td>
-                <td>{row.source === service || !row.samples ? "—" : row.failures}</td>
-              </tr>
-            ))}
+            {metrics.map(row => {
+              const { tone, highLatency } = classifyMetricRow(row, highLatencyMs);
+              const rowClass = tone === "danger"
+                ? "ch-p4-metric-spike-danger"
+                : tone === "warn"
+                  ? "ch-p4-metric-spike-warn"
+                  : undefined;
+              const periodLabel = formatDuration(row.period_seconds);
+              return (
+                <tr key={row.at + row.source} className={rowClass}>
+                  <td>{formatLocalTime(row.at)} · {periodLabel}</td>
+                  <td>{INCIDENT_SOURCE_LABELS[row.source] ?? row.source}</td>
+                  <td>{row.samples} {row.gap && <StatusBadge value="stale" label="有缺口" />}</td>
+                  <td>
+                    {row.state ? (
+                      row.state === "stopped"
+                        ? <StatusBadge value="failed" label={STATE_LABELS[row.state]} />
+                        : (STATE_LABELS[row.state] ?? row.state)
+                    ) : "—"}
+                  </td>
+                  <td>{formatCpu(row.cpu_millicores)}</td>
+                  <td>{formatBytes(row.memory_bytes)}</td>
+                  <td>
+                    {row.duration_ms == null ? "—" : (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span className="ch-mono">{row.duration_ms} ms</span>
+                        {highLatency && <StatusBadge value="warn" label="高延迟" />}
+                      </span>
+                    )}
+                  </td>
+                  <td>
+                    {row.source === service || !row.samples ? "—" : (
+                      row.failures > 0
+                        ? <StatusBadge value="failed" label={`${row.failures} 次失败`} />
+                        : row.failures
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

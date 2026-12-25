@@ -167,6 +167,10 @@ type TaskAgentToolEvent = {
   "call_run_id": string;
   "operation_id": string | null;
   "summary": string | null;
+  "arguments_summary"?: string | null;
+  "output_summary"?: string | null;
+  "duration_ms"?: number | null;
+  "ok"?: boolean | null;
 };
 
 type TaskAgentRequestSummary = {
@@ -179,6 +183,12 @@ type TaskAgentRequestSummary = {
   "billed_currency": string | null;
   "observation_revision": number | null;
   "reconciliation_evidence_ref": string | null;
+  "model_name"?: string | null;
+  "input_tokens"?: number | null;
+  "cached_input_tokens"?: number | null;
+  "output_tokens"?: number | null;
+  "latency_ms"?: number | null;
+  "created_at"?: string | null;
 };
 
 type TaskAgentHandoffSummary = {

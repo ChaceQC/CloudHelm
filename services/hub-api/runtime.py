@@ -141,7 +141,8 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             pools=pools, client=client, projects=ProjectApplication(pools.normal),
             tasks=TaskApplication(pools.normal, pools.control, client),
             sources=SourceImportApplication(pools.normal, pools.control,
-                                            enqueue_operation=engineering_enqueuer(client, "project")),
+                                            enqueue_operation=engineering_enqueuer(client, "project"),
+                                            engineering_registration=engineering_registration),
             workspaces=WorkspaceApplication(pools.normal, pools.control,
                 runtime_scope_for=workspace_runtime_scope_id,
                 enqueue_operation=engineering_enqueuer(client, "workspace")),
@@ -168,7 +169,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
                 descriptor_reader=read_task_workspace_descriptor,
                 engineering_registration=engineering_registration,
                 preview_installation=preview_environments.installation),
-            model_configs=ModelConfigApplication(pools.normal, pools.control),
+            model_configs=ModelConfigApplication(pools.normal, pools.control, client=client),
             previews=previews, preview_environments=preview_environments,
             human_tests=human_test_application(pools.normal, pools.control, preview_environments, client=client),
         )

@@ -11,10 +11,12 @@ from packages.contracts.p2.task_agent import (
 from .billing_tables import agent_model_request_results
 from .operation_tables import agent_operation_waits
 from .source_context import safe_context_text
-from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
+from .sse_parser import safe_identifier
+from .tables import agent_histories, agent_model_requests, agent_run_stream_chunks, agent_runs, agent_sessions
 from .task_queries import (
     _EMPTY_HISTORY, _tool_call_events, _tool_history_boundaries, _tool_history_messages,
 )
+from .tool_summaries import summarize_tool_arguments, summarize_tool_output
 
 
 _TOOL_LIMIT = 256
@@ -127,27 +129,54 @@ def _read_waits(connection, task_id, run, deferred_result):
     ).order_by(*ordering).limit(_WAIT_LIMIT + 1)).mappings().all()
 
 
-def _read_requests(connection, run_id):
+def _non_negative_int(value) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _bounded_ms(value) -> int | None:
+    return value if type(value) is int and 0 <= value <= 86_400_000 else None
+
+
+def _read_requests(connection, run_id, *, default_model_name: str | None = None):
     requests, observations = agent_model_requests, agent_model_request_results
     latest = select(func.max(observations.c.revision)).where(
         observations.c.request_record_id == requests.c.request_record_id,
     ).correlate(requests).scalar_subquery()
     rows = connection.execute(select(
-        requests.c.request_record_id, requests.c.reserved_cost, observations.c.calculated_cost,
-        observations.c.billed_amount, observations.c.billed_currency,
-        observations.c.result_json["service_tier"].astext.label("service_tier"),
-        observations.c.revision.label("observation_revision"), observations.c.reconciliation_evidence_ref,
+        requests.c.request_record_id, requests.c.reserved_cost, requests.c.created_at,
+        observations.c.calculated_cost, observations.c.billed_amount, observations.c.billed_currency,
+        observations.c.result_json, observations.c.revision.label("observation_revision"),
+        observations.c.reconciliation_evidence_ref,
     ).select_from(requests.outerjoin(observations, and_(
         observations.c.request_record_id == requests.c.request_record_id, observations.c.revision == latest,
     ))).where(requests.c.run_id == run_id).order_by(requests.c.request_sequence.desc()).limit(
         _REQUEST_LIMIT + 1)).mappings().all()
-    return [{
-        **row, "state": "observed" if row["observation_revision"] is not None else "unknown",
-        "service_tier": row["service_tier"] if isinstance(row["service_tier"], str) and row["service_tier"] else None,
-        "reserved_cost": format(row["reserved_cost"], "f"),
-        "calculated_cost": format(row["calculated_cost"], "f") if row["calculated_cost"] is not None else None,
-        "billed_amount": format(row["billed_amount"], "f") if row["billed_amount"] is not None else None,
-    } for row in rows[:_REQUEST_LIMIT]], len(rows) > _REQUEST_LIMIT
+    fallback_model = safe_identifier(default_model_name)
+    projected = []
+    for row in rows[:_REQUEST_LIMIT]:
+        res_json = row["result_json"] if isinstance(row["result_json"], dict) else {}
+        usage = res_json.get("usage") if isinstance(res_json.get("usage"), dict) else {}
+        raw_tier = res_json.get("service_tier")
+        service_tier = raw_tier if isinstance(raw_tier, str) and raw_tier else None
+        model_name = safe_identifier(res_json.get("response_model")) or fallback_model
+        projected.append({
+            "request_record_id": row["request_record_id"],
+            "state": "observed" if row["observation_revision"] is not None else "unknown",
+            "service_tier": service_tier,
+            "reserved_cost": format(row["reserved_cost"], "f"),
+            "calculated_cost": format(row["calculated_cost"], "f") if row["calculated_cost"] is not None else None,
+            "billed_amount": format(row["billed_amount"], "f") if row["billed_amount"] is not None else None,
+            "billed_currency": row["billed_currency"],
+            "observation_revision": row["observation_revision"],
+            "reconciliation_evidence_ref": row["reconciliation_evidence_ref"],
+            "model_name": model_name,
+            "input_tokens": _non_negative_int(usage.get("input_tokens")),
+            "cached_input_tokens": _non_negative_int(usage.get("cached_input_tokens")),
+            "output_tokens": _non_negative_int(usage.get("output_tokens")),
+            "latency_ms": _bounded_ms(res_json.get("latency_ms")),
+            "created_at": row["created_at"],
+        })
+    return projected, len(rows) > _REQUEST_LIMIT
 
 
 def _tool_return_summary(tool, value):
@@ -204,6 +233,30 @@ def _tool_return_summary(tool, value):
     return summary, operation_id if isinstance(operation_id, str) and 1 <= len(operation_id) <= 160 else None
 
 
+def _read_stream_tool_results(connection, run_id) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
+    rows = connection.execute(
+        select(agent_run_stream_chunks.c.payload_json)
+        .where(
+            agent_run_stream_chunks.c.run_id == run_id,
+            agent_run_stream_chunks.c.kind == "tool_result",
+        )
+        .order_by(agent_run_stream_chunks.c.seq.asc())
+    ).scalars().all()
+    by_call_status: dict[tuple[str, str], dict] = {}
+    by_call: dict[str, dict] = {}
+    for payload in rows:
+        if not isinstance(payload, dict):
+            continue
+        call_id = payload.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        status = payload.get("tool_status")
+        if isinstance(status, str) and status:
+            by_call_status[(call_id, status)] = payload
+        by_call[call_id] = payload
+    return by_call_status, by_call
+
+
 def _read_tool_timeline(connection, run, waits, continuation_wait):
     boundaries = _tool_history_boundaries(run)
     if not boundaries:
@@ -218,6 +271,7 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
     permitted = set(run["start_json"]["context"]["tool_names"])
     calls = _tool_call_events(run["run_id"], messages, previous_count, permitted, continuation_wait)
     by_call = {(wait["from_run_id"], wait["tool_call_id"]): wait["operation_id"] for wait in waits}
+    stream_by_status, stream_by_call = _read_stream_tool_results(connection, run["run_id"])
     events, operation_ids = [], []
     for call in reversed(calls):
         kind, tool_call_id = call["kind"], call["tool_call_id"]
@@ -226,11 +280,33 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
             continue
         operation_id = by_call.get((call["call_run_id"], tool_call_id))
         summary = None
-        if kind == "return":
+        arguments_summary = None
+        output_summary = None
+        duration_ms = None
+        ok = None
+        if kind == "call":
+            arguments_summary = summarize_tool_arguments(call["tool_name"], call.get("args"))
+        elif kind == "return":
             summary, result_operation = _tool_return_summary(call["tool_name"], call["result"])
             operation_id = operation_id or result_operation
+            output_summary, ok = summarize_tool_output(call["tool_name"], call["result"], is_retry=False)
+            chunk = stream_by_status.get((tool_call_id, "returned")) or stream_by_call.get(tool_call_id)
+            if chunk is not None:
+                duration_ms = _bounded_ms(chunk.get("duration_ms"))
+                if output_summary is None and isinstance(chunk.get("output_summary"), str) and chunk["output_summary"]:
+                    output_summary = chunk["output_summary"][:1024]
+                if ok is None and isinstance(chunk.get("ok"), bool):
+                    ok = chunk["ok"]
         elif kind == "retry":
             summary = call["result"]
+            output_summary, ok = summarize_tool_output(
+                call["tool_name"], call.get("raw_content", call["result"]), is_retry=True,
+            )
+            chunk = stream_by_status.get((tool_call_id, "retry")) or stream_by_call.get(tool_call_id)
+            if chunk is not None:
+                duration_ms = _bounded_ms(chunk.get("duration_ms"))
+                if output_summary is None and isinstance(chunk.get("output_summary"), str) and chunk["output_summary"]:
+                    output_summary = chunk["output_summary"][:1024]
         if operation_id is not None and operation_id.startswith("msg-"):
             operation_id = None
         if operation_id is not None:
@@ -238,8 +314,18 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
         if len(events) == _TOOL_LIMIT:
             incomplete = True
             continue
-        events.append({"kind": kind, "tool_call_id": tool_call_id, "tool_name": call["tool_name"],
-                       "call_run_id": call["call_run_id"], "operation_id": operation_id, "summary": summary})
+        events.append({
+            "kind": kind,
+            "tool_call_id": tool_call_id,
+            "tool_name": call["tool_name"],
+            "call_run_id": call["call_run_id"],
+            "operation_id": operation_id,
+            "summary": summary,
+            "arguments_summary": arguments_summary,
+            "output_summary": output_summary,
+            "duration_ms": duration_ms,
+            "ok": ok,
+        })
     return events, operation_ids, incomplete
 
 
@@ -265,7 +351,9 @@ def query_agent_run_in_uow(uow, task, run_id):
                                   and wait["continuation_run_id"] == run_id), None)
     events, tool_operations, timeline_truncated = _read_tool_timeline(
         connection, run, waits[:_WAIT_LIMIT], continuation_wait)
-    requests, requests_truncated = _read_requests(connection, run_id)
+    requests, requests_truncated = _read_requests(
+        connection, run_id, default_model_name=start.get("policy", {}).get("model_name"),
+    )
 
     evidence = turn.get("delivery_refs", ())
     # Resolved handoff facts are written by the Runtime after checking domain ownership and applicability.

@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
@@ -17,12 +18,15 @@ from modules.collaboration.records import read_registered_reference
 from modules.delivery.queries import read_build_intent
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.identity.policy import OWNER_ACTIONS, ROLE_ACTIONS
+from modules.identity.tables import role_bindings, users
 from modules.integration.candidates import _read
 from modules.integration.merge_validity import (
     build_completion_projection, latest_merged_build_entry, require_merged_build, require_merged_report,
     task_acceptance_mode, verified_final_build,
 )
 from modules.integration.validity import selected_verification
+from modules.projects.tables import projects
 from modules.workspaces.preview_access import _environment
 from modules.workspaces.preview_profiles import describe_preview_profile
 from packages.contracts.p0.decision_common import Identifier
@@ -31,7 +35,7 @@ from packages.contracts.p2.human_tests import (
     HumanTestCommandResult, HumanTestConclusionRequest, HumanTestSession, HumanTestSessionGuard, StartHumanTestRequest,
 )
 from packages.contracts.p2.preview_environments import (
-    AttachDevelopmentPreviewRequest, HumanTestOption, HumanTestOptions, PreviewEnvironmentResult,
+    AttachDevelopmentPreviewRequest, AvailableTester, HumanTestOption, HumanTestOptions, PreviewEnvironmentResult,
     PreviewEnvironmentControlRequest, PreviewEnvironmentView, PreviewRevocationResult, StartCandidatePreviewRequest,
 )
 from packages.contracts.p2.previews import PreviewAccessRequest, PreviewAuthorizationRecord
@@ -79,11 +83,57 @@ def human_tests(request: Request, task_id: Identifier, actor: Control):
     return get_runtime(request).human_tests.list(actor, task_id)
 
 
+_REQUIRED_TESTER_ACTIONS = frozenset({"resource.read", "human_test.enter"})
+
+
+def _available_testers(connection, project_id: str, current_user_id: str) -> tuple[AvailableTester, ...]:
+    eligible_ids: set[str] = set()
+    owner_user_id = connection.scalar(
+        select(projects.c.owner_user_id).where(projects.c.project_id == project_id)
+    )
+    if owner_user_id and _REQUIRED_TESTER_ACTIONS <= OWNER_ACTIONS:
+        eligible_ids.add(owner_user_id)
+    rb = role_bindings.c
+    binding_rows = connection.execute(
+        select(rb.user_id, rb.role, rb.actions).where(
+            rb.project_id == project_id,
+            rb.revoked_at.is_(None),
+        )
+    ).mappings().all()
+    grants_by_user: dict[str, set[str]] = {}
+    for row in binding_rows:
+        ceiling = ROLE_ACTIONS.get(row["role"], frozenset())
+        grants_by_user.setdefault(row["user_id"], set()).update(
+            action for action in row["actions"] if action in ceiling
+        )
+    for user_id, actions in grants_by_user.items():
+        if _REQUIRED_TESTER_ACTIONS <= actions:
+            eligible_ids.add(user_id)
+    if not eligible_ids:
+        return ()
+    u = users.c
+    user_rows = connection.execute(
+        select(u.user_id, u.display_name).where(
+            u.user_id.in_(tuple(eligible_ids)),
+            u.status == "active",
+        )
+    ).mappings().all()
+    ordered = sorted(
+        user_rows,
+        key=lambda row: (row["user_id"] != current_user_id, row["display_name"].lower(), row["user_id"]),
+    )
+    return tuple(
+        AvailableTester(user_id=row["user_id"], display_name=row["display_name"])
+        for row in ordered[:128]
+    )
+
+
 @router.get("/tasks/{task_id}/human-test-options", response_model=HumanTestOptions)
 def human_options(request: Request, task_id: Identifier, actor: Control):
     runtime = get_runtime(request)
     with UnitOfWork(runtime.pools.control) as uow:
         task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+        available_testers = _available_testers(uow.connection, task["project_id"], actor.principal.subject_id)
         try:
             authorize_current(uow, actor, task_resource(task), "human_test.enter")
         except IdentityError as error:
@@ -104,7 +154,11 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
             except TaskBoundaryError as error:
                 if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
                     raise
-                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+                return HumanTestOptions(
+                    tester_id=tester_id,
+                    available_testers=available_testers,
+                    unavailable_reason=error.code,
+                )
             candidate_id = candidate.candidate_id
             label = selected.report.source_ref.revision
             verification_report_ref = selected.evidence_ref
@@ -119,16 +173,28 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
             except TaskBoundaryError as error:
                 if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
                     raise
-                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+                return HumanTestOptions(
+                    tester_id=tester_id,
+                    available_testers=available_testers,
+                    unavailable_reason=error.code,
+                )
             if fallback is None:
-                return HumanTestOptions(tester_id=tester_id, unavailable_reason="human_test_verification_required")
+                return HumanTestOptions(
+                    tester_id=tester_id,
+                    available_testers=available_testers,
+                    unavailable_reason="human_test_verification_required",
+                )
             candidate_id, profile_subject, label, build_operation_id, artifacts = fallback
             try:
                 profile = describe_preview_profile(uow.connection, profile_subject)
             except TaskBoundaryError as error:
                 if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
                     raise
-                return HumanTestOptions(tester_id=tester_id, unavailable_reason=error.code)
+                return HumanTestOptions(
+                    tester_id=tester_id,
+                    available_testers=available_testers,
+                    unavailable_reason=error.code,
+                )
 
         _, build = read_build_intent(uow.connection, build_operation_id)
         entries = build.fixed_inputs.definition.preview.all_entries()
@@ -156,6 +222,7 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
         return HumanTestOptions(
             candidates=(option,),
             tester_id=tester_id,
+            available_testers=available_testers,
             unavailable_reason=blocker,
             skip_allowed=policy.metadata.skip_allowed,
         )

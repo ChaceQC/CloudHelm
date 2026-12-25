@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     issue = commands.add_parser("issue-session", help="Write a limited-lifetime bearer to a new private file.")
     issue.add_argument("--user-id", required=True)
     issue.add_argument("--credential-file", required=True, help="Absolute Linux-native path; private directories are 0700.")
-    issue.add_argument("--lifetime-seconds", type=int, default=28800, help="60..86400; default 28800.")
+    issue.add_argument("--lifetime-seconds", type=int, default=28800, help="60..2592000; default 28800.")
     disable = commands.add_parser("disable-user", help="Disable a user; subsequent requests and worker actions fail current checks.")
     disable.add_argument("--user-id", required=True)
     revoke = commands.add_parser("revoke-session", help="Revoke one session; already accepted commands retain their recorded origin.")

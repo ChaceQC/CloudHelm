@@ -122,6 +122,20 @@ def normalize_base_url(value: str) -> str:
     return raw.rstrip("/")
 
 
+def canonical_base_url_for_compare(value: str) -> str:
+    """Normalize base_url for equality comparison (case-insensitive scheme/host, default port & trailing slash stripped)."""
+    normalized = normalize_base_url(value)
+    parts = urlsplit(normalized)
+    scheme = parts.scheme.casefold()
+    host = (parts.hostname or "").strip().rstrip(".").casefold()
+    host_part = f"[{host}]" if ":" in host else host
+    port = parts.port
+    default_port = 443 if scheme == "https" else 80
+    netloc = host_part if (port is None or port == default_port) else f"{host_part}:{port}"
+    path = parts.path.rstrip("/")
+    return f"{scheme}://{netloc}{path}"
+
+
 class ModelRateTier(Contract):
     """Per-token-unit (default per 1M tokens) rates in the pricing currency."""
 
@@ -391,6 +405,8 @@ class TestModelConfigRequest(Contract):
     base_url: str = Field(strict=True, min_length=1, max_length=512)
     auth_mode: AuthMode = "secret_store"
     api_key: str | None = Field(default=None, strict=True, min_length=1, max_length=4096, repr=False)
+    config_id: ConfigId | None = None
+    secret_version_id: Identifier | None = None
     model_name: SafeIdentifier | None = None
     request_options: ModelRequestOptions = Field(default_factory=ModelRequestOptions)
     verify_inference: bool = False
@@ -413,7 +429,7 @@ class TestModelConfigRequest(Contract):
 
     @model_validator(mode="after")
     def check_probe_inputs(self):
-        if self.auth_mode == "none" and self.api_key is not None:
+        if self.auth_mode == "none" and (self.api_key is not None or self.secret_version_id is not None):
             raise ValueError("model_secret_not_allowed_for_none_auth")
         if self.verify_inference and self.model_name is None:
             raise ValueError("model_test_model_name_required")

@@ -1,0 +1,236 @@
+/* Phase 4 Step 4.5 — 发布与环境、审批、密钥与探针局部样式 */
+
+.ch-p4d-badge-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ch-p4d-extra-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ch-p4d-row-heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ch-p4d-row-target {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-p4d-release-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  font-family: var(--font-sans);
+}
+
+.ch-p4d-release-btn:hover .ch-p4d-release-main {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.ch-p4d-release-main {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.ch-p4d-release-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.ch-p4d-logs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.ch-p4d-approval-top {
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ch-p4d-secret-group {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-p4d-secret-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ch-p4d-secret-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.ch-p4d-slot-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ch-p4d-slot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.ch-p4d-slot-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.ch-p4d-slot-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ch-p4d-kv-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-p4d-kv-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.ch-p4d-kv-row-typed {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.1fr) 96px minmax(140px, 1.1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.ch-p4d-duration-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px;
+  gap: 6px;
+  align-items: center;
+}
+
+.ch-p4d-member-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ch-p4d-member-row > select,
+.ch-p4d-member-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-p4d-digest-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+
+.ch-card .ch-p4d-approval-top {
+  border: none;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-subtle);
+}
+
+.ch-card .ch-p4d-secret-group {
+  border: none;
+  background: var(--bg-subtle);
+}
+
+.ch-p4d-secret-group .ch-p4d-secret-history-row {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 2px;
+}
+
+@media (max-width: 720px) {
+  .ch-p4d-kv-row,
+  .ch-p4d-kv-row-typed {
+    grid-template-columns: 1fr;
+  }
+}

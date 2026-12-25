@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { parseUnifiedDiff } from "../lib/format";
 import { useProjectPreview } from "../lib/preview";
+import { useCommandAction } from "../lib/useCommandAction";
 import type { CollaborationMode, EngineeringRef } from "../types";
 import type { Hub } from "../useHub";
 import type { AnalysisDetail, DeploymentAdoption, VerifiedDeploymentHandoff } from "./deploymentAnalysis";
@@ -83,6 +84,7 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
 }) {
   const [paths, setPaths] = useState<string[]>([]);
   const [receipt, setReceipt] = useState<DeploymentAdoption>();
+  const [adopting, setAdopting] = useState(false);
   const adoption = detail.adoption ?? receipt;
   const original = detail.source_ref;
   const sameSource = source?.object_id === original.object_id && source.revision === original.revision
@@ -101,7 +103,7 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
           <div key={change.path} className="ch-card-subtle ch-field">
             <label className="ch-btn-group">
               {canChoose && (
-                <input type="checkbox" disabled={hub.busy} checked={paths.includes(change.path)}
+                <input type="checkbox" disabled={adopting} checked={paths.includes(change.path)}
                   onChange={e => setPaths(e.target.checked ? [...paths, change.path] : paths.filter(p => p !== change.path))} />
               )}
               <code>{change.path}</code>
@@ -122,19 +124,26 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
           </div>
         </Callout>
       ) : canChoose ? (
-        <AdoptDeployment hub={hub} route={route} source={source} paths={paths}
-          onAdopted={value => { setReceipt(value); refresh(); }} />
+        <AdoptDeployment
+          hub={hub}
+          route={route}
+          source={source}
+          paths={paths}
+          onSubmittingChange={setAdopting}
+          onAdopted={value => { setReceipt(value); refresh(); }}
+        />
       ) : <span className="ch-field-hint">{sameSource ? "分析尚未完成，完成后可采纳。" : "当前提交与分析来源不一致，请重新分析。"}</span>}
     </>
   );
 }
 
-function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
+function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingChange }: {
   hub: Hub;
   route: string;
   source: EngineeringRef;
   paths: string[];
   onAdopted: (value: DeploymentAdoption) => void;
+  onSubmittingChange?: (submitting: boolean) => void;
 }) {
   const defaults = hub.snapshot?.project.automation;
   const projectPreview = useProjectPreview(hub, source);
@@ -143,31 +152,47 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
   const [mode, setMode] = useState<CollaborationMode>(defaults?.default_collaboration_mode ?? "single");
   const [policies, setPolicies] = useState<PolicySelection>({ human_test: "", skip_allowed: false });
   const [budget, setBudget] = useState<DeploymentBudget>({ amount: "", currency: defaults?.default_budget_currency ?? "USD" });
-  const [error, setError] = useState("");
+  const adoptAction = useCommandAction(hub);
+  const adoptLockKey = `deployment-adoption:${route}`;
+  const adopting = adoptAction.isRunning("adopt");
+  const adoptPending = adoptAction.pendingConflict
+    && hub.pending.some(p => p.idempotency_key === adoptAction.pendingConflict?.idempotency_key)
+    ? adoptAction.pendingConflict
+    : null;
+
+  useEffect(() => {
+    onSubmittingChange?.(adopting);
+    return () => { onSubmittingChange?.(false); };
+  }, [adopting, onSubmittingChange]);
+
   const develop = paths.length > 0;
   const incomplete = !title.trim() || !goal.trim() || !validAmount(budget.amount) || !policies.human_test;
-  const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query")
+  const disabled = hub.whyCannot("task.command", adoptLockKey) ?? hub.whyCannot("operation.query")
     ?? (develop ? hub.whyCannot("workspace.write") ?? hub.whyCannot("fact.archive")
       ?? (incomplete ? "请补全开发需求、人工测试要求和预算" : undefined) : undefined);
 
   async function submit() {
-    setError("");
-    const result = await hub.command(route, {
-      expected_source_ref: source,
-      decision: develop ? "create_work_item" : "record_source",
-      selected_paths: paths,
-      development: develop ? {
-        title: title.trim(),
-        goal: goal.trim(),
-        budget,
-        human_test: policies.human_test,
-        skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
-        resource_policy: "project-development",
-        collaboration_mode: mode,
-      } : null,
-    });
+    if (adopting) return;
+    const result = await adoptAction.run(
+      route,
+      {
+        expected_source_ref: source,
+        decision: develop ? "create_work_item" : "record_source",
+        selected_paths: paths,
+        development: develop ? {
+          title: title.trim(),
+          goal: goal.trim(),
+          budget,
+          human_test: policies.human_test,
+          skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
+          resource_policy: "project-development",
+          collaboration_mode: mode,
+        } : null,
+      },
+      "POST",
+      { actionKey: "adopt", lockKey: adoptLockKey },
+    );
     if (result.ok && result.receipt) onAdopted(result.receipt.result as DeploymentAdoption);
-    else if (result.error) setError(result.error);
   }
 
   return (
@@ -200,11 +225,35 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted }: {
           </label>
         </>
       ) : null}
-      {error && <ErrorNotice code={error} prefix="采纳失败" />}
+      {adoptAction.error && (
+        <ErrorNotice
+          code={adoptAction.error}
+          prefix="采纳失败"
+          action={adoptPending ? (
+            <ActionButton
+              size="sm"
+              disabled={!hub.connectedLive || hub.isBusy(`retry:${adoptPending.idempotency_key}`)}
+              disabledReason={hub.whyCannot(undefined, `retry:${adoptPending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(adoptPending).then(res => {
+                  if (res.ok && res.receipt) {
+                    adoptAction.clearError();
+                    onAdopted(res.receipt.result as DeploymentAdoption);
+                  } else if (res.error) {
+                    adoptAction.setError(res.error);
+                  }
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${adoptPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+            </ActionButton>
+          ) : undefined}
+        />
+      )}
       <div>
         <ActionButton type="button" size="sm" variant={develop ? "primary" : "default"}
-          disabled={!!disabled} disabledReason={disabled} onClick={() => void submit()}>
-          {develop ? "将所选变更交给开发" : "仅登记来源"}
+          disabled={!!disabled || adopting} disabledReason={disabled} onClick={() => void submit()}>
+          {adopting ? "提交中…" : develop ? "将所选变更交给开发" : "仅登记来源"}
         </ActionButton>
       </div>
     </div>

@@ -72,6 +72,21 @@ class TunnelLogin(Contract):
         ]
 
 
+def read_tunnel_endpoint(project_id: str, target_id: str, installation_id: str) -> tuple[str, int] | None:
+    """只读返回已保存隧道的 (host, port)，不返回 ca_pem、username 或私钥路径。"""
+    profile = _directory(project_id, target_id, installation_id) / "login.json"
+    if not profile.is_file():
+        return None
+    try:
+        login = TunnelLogin.model_validate_json(profile.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    host = login.host.strip()
+    if not host or type(login.port) is not int or not (1 <= login.port <= 65535):
+        return None
+    return host, login.port
+
+
 def start_application_forward(*, project_id: str, target_id: str, installation_id: str,
                               local_port: int, application_port: int) -> subprocess.Popen[bytes]:
     """The authorised caller owns this process and verifies the application response."""

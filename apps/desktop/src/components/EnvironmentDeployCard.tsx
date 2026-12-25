@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
-import { objectPath, sessionChanged } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { objectPath } from "../api";
 import { shortenId } from "../lib/format";
-import { approvalExpiry } from "../lib/hubTime";
-import type { AppNavigation, EnvDetailTab } from "../lib/navigation";
+import type { AppNavigation } from "../lib/navigation";
 import { STEP_KIND_LABELS } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import "../styles/phase4-deploy.css";
 import type {
-  DeliverySummaryItem, Deployment, EnvironmentView, InboxConfigNeeded, InboxPendingApproval, TargetListItemView,
+  DeliverySummaryItem, Deployment, EnvironmentView, InboxConfigNeeded, InboxPendingApproval,
+  ReleaseListItem, TargetListItemView, Task,
 } from "../types";
 import type { Hub } from "../useHub";
+import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
 import { BackupViewer } from "./BackupViewer";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { DeployedApp } from "./DeployedApp";
 import {
   ATTENTION_PLAN_META,
@@ -19,10 +22,10 @@ import {
 import { EnvironmentPlansTab } from "./EnvironmentPlansTab";
 import { EnvironmentProbes } from "./EnvironmentProbes";
 import { EnvironmentSecretsPanel } from "./EnvironmentSecretsPanel";
-import { IconArrowUpRight, IconCheckCircle, IconChevronDown, IconRocket, IconServer } from "./Icons";
+import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconTerminal } from "./Icons";
 import { ApprovalChangeDetails, ApprovalDiffButton } from "./InboxDeliveryCards";
 import { MissingConfigForm } from "./MissingConfigForm";
-import { ActionButton, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, ErrorNotice, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
 import { ServiceLiveLogs } from "./ServiceLiveLogs";
 
 const CHECK_LABELS: Record<string, string> = {
@@ -41,7 +44,69 @@ const PROBE_LABELS: Record<string, string> = {
   unknown: "待核对",
 };
 
-type EnvTab = EnvDetailTab;
+type CardTab = "status" | "secrets" | "plans" | "logs" | "backups";
+type LogsSegment = "live" | "monitor";
+
+const ACTIVE_PLAN_STATUSES = new Set([
+  "awaiting_remote_agent",
+  "execution_registered",
+  "needs_reconciliation",
+  "closeout_pending",
+]);
+
+function formatReleaseMeta(
+  releaseId: string | null | undefined,
+  releaseMap: Map<string, ReleaseListItem>,
+  taskTitleMap: Map<string, string>,
+  fallbackTitle?: string | null,
+  fallbackCommit?: string | null,
+): { title: string; shortCommit: string; createdAt?: string } | null {
+  if (!releaseId) return null;
+  const rel = releaseMap.get(releaseId);
+  const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
+  const taskId = typeof rel?.value.task_id === "string" ? rel.value.task_id : "";
+  const rawTitle = rel?.task_title
+    || fallbackTitle
+    || (taskId ? taskTitleMap.get(taskId) : undefined)
+    || shortenId(releaseId, 12, 6);
+  const title = seq ? `${seq} ${rawTitle}` : rawTitle;
+  const commitStr = typeof rel?.value.source_commit === "string"
+    ? rel.value.source_commit
+    : (fallbackCommit ?? "");
+  return {
+    title,
+    shortCommit: commitStr ? commitStr.slice(0, 8) : "",
+    createdAt: rel?.created_at,
+  };
+}
+
+function ReleaseLinkTileValue({
+  releaseId,
+  meta,
+  emptyText,
+  onOpen,
+}: {
+  releaseId: string | null | undefined;
+  meta: { title: string; shortCommit: string; createdAt?: string } | null;
+  emptyText: string;
+  onOpen: (id: string) => void;
+}) {
+  if (!releaseId || !meta) return <span className="ch-muted">{emptyText}</span>;
+  return (
+    <button
+      type="button"
+      className="ch-p4d-release-btn"
+      title={`${meta.title}${meta.shortCommit ? ` · ${meta.shortCommit}` : ""}\n${releaseId}`}
+      onClick={() => onOpen(releaseId)}
+    >
+      <span className="ch-p4d-release-main">{meta.title}</span>
+      <span className="ch-p4d-release-sub">
+        {meta.shortCommit && <span className="ch-code-inline">{meta.shortCommit}</span>}
+        {meta.createdAt && <TimeText value={meta.createdAt} relativeOnly />}
+      </span>
+    </button>
+  );
+}
 
 export function EnvironmentDeployCard({
   hub,
@@ -50,6 +115,7 @@ export function EnvironmentDeployCard({
   initialEnvDetail,
   target,
   plans,
+  releaseItems = [],
   latestReleaseId,
   inboxApproval,
   inboxConfig,
@@ -62,31 +128,45 @@ export function EnvironmentDeployCard({
   initialEnvDetail?: EnvironmentView;
   target?: TargetListItemView;
   plans: DeliverySummaryItem[];
+  releaseItems?: ReleaseListItem[];
   latestReleaseId?: string;
   inboxApproval?: InboxPendingApproval;
   inboxConfig?: InboxConfigNeeded;
   nav: AppNavigation;
   onDeployOther: (bindingId: string) => void;
 }) {
-  const [tab, setTab] = useState<EnvTab>("status");
-  const [envDetail, setEnvDetail] = useState<EnvironmentView | null>(initialEnvDetail ?? null);
-  const [activeDeployment, setActiveDeployment] = useState<Deployment | null>(null);
-  const [attentionDeployment, setAttentionDeployment] = useState<Deployment | null>(null);
-  const [liveDeployment, setLiveDeployment] = useState<Deployment | null>(null);
-  const [preset, setPreset] = useState<"auto" | "15" | "30" | "60">("auto");
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [approving, setApproving] = useState(false);
-  const [approveError, setApproveError] = useState("");
-  const [reworking, setReworking] = useState(false);
-  const [reworkError, setReworkError] = useState("");
+  const [tab, setTab] = useState<CardTab>("status");
+  const [logsSegment, setLogsSegment] = useState<LogsSegment>("live");
+  const [approveModalOpen, setApproveModalOpen] = useState(false);
   const [probesReload, setProbesReload] = useState(0);
 
-  const bindingId = envObj.object_id;
-  const captured = hub.snapshot?.captured_at;
+  const reworkAction = useCommandAction(hub);
 
-  const envPlans = plans.filter(p => p.binding_id === bindingId);
+  const bindingId = envObj.object_id;
+  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+
+  const envDetailQuery = useScopedQuery<EnvironmentView>({
+    hub,
+    route: objectPath(projectId, "environments", bindingId),
+    enabled: Boolean(projectId && bindingId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0env\0${bindingId}`,
+    deps: [envRev, envObj.revision, envObj.operation_id ?? ""],
+  });
+  const envDetail = envDetailQuery.data ?? initialEnvDetail ?? null;
+
+  const envPlans = useMemo(() => plans.filter(p => p.binding_id === bindingId), [plans, bindingId]);
+  const releaseMap = useMemo(
+    () => new Map(releaseItems.map(item => [item.object_id, item])),
+    [releaseItems],
+  );
+  const taskTitleMap = useMemo(
+    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
+    [hub.tasks],
+  );
+
   const runningPlan = envPlans.find(p =>
-    p.status === "awaiting_remote_agent" || p.status === "execution_registered" || p.status === "needs_reconciliation",
+    Boolean(p.status && ACTIVE_PLAN_STATUSES.has(p.status))
+    || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id),
   );
   const currentEnvRevision = envObj.revision;
   const attentionPlan = pickAttentionPlan(envPlans, envObj.operation_id, currentEnvRevision);
@@ -94,48 +174,90 @@ export function EnvironmentDeployCard({
     ? envPlans.find(p => p.status === "succeeded" && p.revision === currentEnvRevision)
     : undefined;
 
+  const activeDeploymentQuery = useScopedQuery<Deployment>({
+    hub,
+    route: runningPlan ? objectPath(projectId, "deployment-plans", runningPlan.object_id) : undefined,
+    enabled: Boolean(projectId && runningPlan),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0running-plan\0${runningPlan?.object_id ?? ""}`,
+    deps: [envRev, runningPlan?.status ?? "", runningPlan?.operation_id ?? ""],
+  });
+  const activeDeployment = runningPlan ? (activeDeploymentQuery.data ?? null) : null;
+
+  const attentionDeploymentQuery = useScopedQuery<Deployment>({
+    hub,
+    route: attentionPlan ? objectPath(projectId, "deployment-plans", attentionPlan.object_id) : undefined,
+    enabled: Boolean(projectId && attentionPlan),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0attention-plan\0${attentionPlan?.object_id ?? ""}`,
+    deps: [envRev, attentionPlan?.status ?? "", attentionPlan?.operation_id ?? ""],
+  });
+  const attentionDeployment = attentionPlan ? (attentionDeploymentQuery.data ?? null) : null;
+
+  const liveDeploymentQuery = useScopedQuery<Deployment>({
+    hub,
+    route: succeededPlan ? objectPath(projectId, "deployment-plans", succeededPlan.object_id) : undefined,
+    enabled: Boolean(projectId && succeededPlan),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0live-plan\0${succeededPlan?.object_id ?? ""}`,
+    deps: [envRev, succeededPlan?.revision ?? 0],
+  });
+  const liveDeployment = succeededPlan ? (liveDeploymentQuery.data ?? null) : null;
+
+  const latestEnvPlan = envPlans[0];
+  const latestPlanActive = Boolean(latestEnvPlan?.status && ACTIVE_PLAN_STATUSES.has(latestEnvPlan.status));
+  const activeDeploymentTerminal = Boolean(
+    activeDeployment
+    && !ACTIVE_PLAN_STATUSES.has(activeDeployment.status)
+    && activeDeployment.cancellation_status !== "cancel_requested",
+  );
+  const activeDeploymentInFlight = Boolean(
+    activeDeployment
+    && (ACTIVE_PLAN_STATUSES.has(activeDeployment.status) || activeDeployment.cancellation_status === "cancel_requested"),
+  );
+  const isDeploying = Boolean(
+    envDetail?.active_operation_id
+    || activeDeploymentInFlight
+    || ((Boolean(runningPlan) || latestPlanActive) && !activeDeploymentTerminal),
+  );
+
+  const reloadEnvDetail = envDetailQuery.reload;
+  const reloadActiveDeployment = activeDeploymentQuery.reload;
+  const reloadAttentionDeployment = attentionDeploymentQuery.reload;
+  const hasRunningPlan = Boolean(runningPlan);
+  const hasAttentionPlan = Boolean(attentionPlan);
+
+  // 部署处于活跃状态时，每 4 秒静默轮询当前环境与活跃计划，窗口重新聚焦时立即刷新；进入终态自动停止。
   useEffect(() => {
-    if (initialEnvDetail) setEnvDetail(initialEnvDetail);
-  }, [initialEnvDetail]);
+    if (!isDeploying || !hub.generation || hub.connection === "disconnected" || hub.connection === "revoked") {
+      return;
+    }
+    const triggerRefresh = () => {
+      reloadEnvDetail();
+      if (hasRunningPlan) reloadActiveDeployment();
+      if (hasAttentionPlan) reloadAttentionDeployment();
+    };
+    const timer = window.setInterval(triggerRefresh, 4000);
+    window.addEventListener("focus", triggerRefresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", triggerRefresh);
+    };
+  }, [
+    isDeploying,
+    hub.generation,
+    hub.connection,
+    reloadEnvDetail,
+    reloadActiveDeployment,
+    reloadAttentionDeployment,
+    hasRunningPlan,
+    hasAttentionPlan,
+  ]);
 
   useEffect(() => {
-    let active = true;
-    void hub.query<EnvironmentView>(objectPath(projectId, "environments", bindingId), () => active)
-      .then(data => { if (active) setEnvDetail(data); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [projectId, bindingId, captured]);
+    if (activeDeploymentTerminal && hasRunningPlan && !envDetail?.active_operation_id) {
+      void hub.refresh();
+    }
+  }, [activeDeploymentTerminal, hasRunningPlan, envDetail?.active_operation_id]);
 
-  useEffect(() => {
-    if (!runningPlan) { setActiveDeployment(null); return; }
-    let active = true;
-    void hub.query<Deployment>(objectPath(projectId, "deployment-plans", runningPlan.object_id), () => active)
-      .then(data => { if (active) setActiveDeployment(data); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [projectId, runningPlan?.object_id, captured]);
-
-  useEffect(() => {
-    if (!attentionPlan) { setAttentionDeployment(null); return; }
-    setAttentionDeployment(prev => (prev && prev.plan.object_id === attentionPlan.object_id ? prev : null));
-    let active = true;
-    void hub.query<Deployment>(objectPath(projectId, "deployment-plans", attentionPlan.object_id), () => active)
-      .then(data => { if (active) setAttentionDeployment(data); })
-      .catch(reason => { if (!sessionChanged(reason) && active) setAttentionDeployment(null); });
-    return () => { active = false; };
-  }, [projectId, attentionPlan?.object_id, captured]);
-
-  useEffect(() => {
-    if (!succeededPlan) { setLiveDeployment(null); return; }
-    setLiveDeployment(prev => (prev && prev.plan.object_id === succeededPlan.object_id ? prev : null));
-    let active = true;
-    void hub.query<Deployment>(objectPath(projectId, "deployment-plans", succeededPlan.object_id), () => active)
-      .then(data => { if (active) setLiveDeployment(data); })
-      .catch(reason => { if (!sessionChanged(reason) && active) setLiveDeployment(null); });
-    return () => { active = false; };
-  }, [projectId, succeededPlan?.object_id, captured]);
-
-  const envName = envDetail?.value?.environment_id ?? shortenId(bindingId, 14, 4);
+  const envName = envDetail?.value?.environment_id ?? envObj.environment_id ?? shortenId(bindingId, 14, 4);
   const targetName = envDetail?.value?.target_id ?? envObj.target_id ?? "未绑定节点";
   const currentReleaseId = envDetail?.observation?.state?.release_id ?? null;
   const obsStatus = envDetail?.observation_status ?? "missing";
@@ -148,49 +270,69 @@ export function EnvironmentDeployCard({
   const attentionStatus = attentionPlan?.status ?? null;
   const attentionMeta = attentionStatus ? ATTENTION_PLAN_META[attentionStatus] : undefined;
 
+  const currentReleaseMeta = formatReleaseMeta(currentReleaseId, releaseMap, taskTitleMap);
+  const latestReleaseMeta = formatReleaseMeta(latestReleaseId, releaseMap, taskTitleMap);
+  const approvalReleaseMeta = inboxApproval
+    ? formatReleaseMeta(
+        inboxApproval.release_id,
+        releaseMap,
+        taskTitleMap,
+        inboxApproval.task_title,
+        inboxApproval.source_commit,
+      )
+    : null;
+  const approvalReleaseLabel = approvalReleaseMeta
+    ? `${approvalReleaseMeta.title}${approvalReleaseMeta.shortCommit ? ` · ${approvalReleaseMeta.shortCommit}` : ""}`
+    : undefined;
+
+  // 标题区徽章严格上限 2 个：第 1 个在线态 + 最多 1 个最关键的待办/运行态。
+  const secondaryBadge = attentionStatus && attentionMeta
+    ? { value: attentionStatus, label: attentionMeta.badge }
+    : inboxApproval
+      ? { value: "approval_pending", label: "待批准部署" }
+      : inboxConfig
+        ? { value: "blocked", label: "缺少配置" }
+        : isDeploying
+          ? { value: "running", label: "部署中" }
+          : hasNewerRelease
+            ? { value: "ready", label: "有新版本" }
+            : null;
+
+  const approveLockKey = inboxApproval ? `plan:${inboxApproval.plan_id}:approve` : `env:${bindingId}:approve`;
   const approveDisabledReason = inboxApproval
     ? (!inboxApproval.can_approve
         ? "没有批准部署的权限"
-        : hub.whyCannot("deployment.approve")
-          ?? (!inboxApproval.readiness_ready ? "部署前预检尚未通过，请查看计划详情" : undefined))
+        : hub.whyCannot("deployment.approve", approveLockKey))
     : undefined;
 
-  const approvePending = async () => {
-    if (!inboxApproval) return;
-    setApproveError("");
-    setApproving(true);
-    const body: Record<string, unknown> = { plan_digest: inboxApproval.plan_digest };
-    if (preset !== "auto") {
-      body.expires_at = approvalExpiry(Date.parse(inboxApproval.start_before), Number(preset), hub.now());
-    }
-    const route = `${objectPath(projectId, "deployment-plans", inboxApproval.plan_id)}/approvals`;
-    const outcome = await hub.command(route, body);
-    setApproving(false);
-    setConfirmOpen(false);
-    if (outcome.ok) void hub.refreshInbox();
-    else if (outcome.error) setApproveError(outcome.error);
-  };
-
-  const reworkDisabledReason = hub.whyCannot("project.manage")
-    ?? hub.whyCannot("task.command")
-    ?? hub.whyCannot("workspace.write");
+  const attentionReworkLockKey = attentionPlan ? `plan:${attentionPlan.object_id}:rework` : `env:${bindingId}:rework`;
+  const approvalReworkLockKey = inboxApproval ? `plan:${inboxApproval.plan_id}:rework` : `env:${bindingId}:rework`;
+  const attentionReworking = reworkAction.isRunning(attentionReworkLockKey) || hub.isBusy(attentionReworkLockKey);
+  const approvalReworking = reworkAction.isRunning(approvalReworkLockKey) || hub.isBusy(approvalReworkLockKey);
+  const reworkDisabledReasonFor = (lockKey: string) =>
+    hub.whyCannot("project.manage", lockKey)
+    ?? hub.whyCannot("task.command", lockKey)
+    ?? hub.whyCannot("workspace.write", lockKey);
+  const attentionReworkDisabledReason = reworkDisabledReasonFor(attentionReworkLockKey);
+  const approvalReworkDisabledReason = reworkDisabledReasonFor(approvalReworkLockKey);
 
   const startDeploymentRework = async (planId: string) => {
-    setReworkError("");
-    setReworking(true);
+    const lockKey = `plan:${planId}:rework`;
+    if (reworkAction.isRunning(lockKey) || hub.isBusy(lockKey)) return;
     const route = `${objectPath(projectId, "deployment-plans", planId)}/rework`;
-    const outcome = await hub.command(route, { collaboration_mode: "single" });
-    setReworking(false);
+    const outcome = await reworkAction.run(route, { collaboration_mode: "single" }, "POST", {
+      lockKey,
+      actionKey: lockKey,
+    });
     const taskId = outcome.receipt?.result?.task_id;
     if (outcome.ok && typeof taskId === "string" && taskId) {
       void hub.refresh();
       nav.openTask(taskId, "overview");
-    } else if (outcome.error) {
-      setReworkError(outcome.error);
     }
   };
 
   const envBaseRoute = objectPath(projectId, "environments", bindingId);
+  const activeReleaseForSlots = currentReleaseId ?? latestReleaseId ?? inboxApproval?.release_id ?? inboxConfig?.release_id ?? null;
 
   return (
     <article className="ch-detail-pane">
@@ -199,35 +341,39 @@ export function EnvironmentDeployCard({
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
               <IconServer size={16} />
-              <span>{envName}</span>
+              <span>{envName} · {targetName}</span>
               <StatusBadge
                 value={nodeOnline ? "online" : target?.heartbeat_status ?? obsStatus}
                 label={nodeOnline ? "节点在线" : obsStatus === "stale" ? "心跳过期" : "等待上报"}
+                domain="deployment"
               />
-              {attentionStatus && attentionMeta && (
-                <StatusBadge value={attentionStatus} label={attentionMeta.badge} />
-              )}
-              {inboxApproval && <StatusBadge value="approval_pending" label="待批准部署" />}
-              {runningPlan && <StatusBadge value="running" label="部署中" />}
-              {!inboxApproval && !runningPlan && !attentionPlan && hasNewerRelease && (
-                <span className="ch-code-tag">有新版本</span>
+              {secondaryBadge && (
+                <StatusBadge
+                  value={secondaryBadge.value}
+                  label={secondaryBadge.label}
+                  domain="deployment"
+                />
               )}
             </h2>
             <div className="ch-detail-subtitle">
-              <span>节点 <strong className="ch-mono">{targetName}</strong></span>
+              {target?.display_host && (
+                <>
+                  <span className="ch-mono">{target.display_host}</span>
+                  <span>·</span>
+                </>
+              )}
               {target?.platform && (
                 <>
-                  <span>·</span>
                   <span className="ch-mono">{target.platform}</span>
+                  <span>·</span>
                 </>
               )}
               {target != null && (
                 <>
-                  <span>·</span>
                   <span>节点已绑 {target.binding_count} 个环境</span>
+                  <span>·</span>
                 </>
               )}
-              <span>·</span>
               <span>修订 r{currentEnvRevision}</span>
               {envDetail?.observation?.observed_at && (
                 <>
@@ -243,10 +389,6 @@ export function EnvironmentDeployCard({
               <IconRocket size={12} />
               <span>部署其他版本</span>
             </button>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openObject(bindingId)}>
-              <span>环境对象详情</span>
-              <IconArrowUpRight size={12} />
-            </button>
           </div>
         </div>
 
@@ -258,7 +400,7 @@ export function EnvironmentDeployCard({
             aria-selected={tab === "status"}
             onClick={() => setTab("status")}
           >
-            <span>当前状态与部署</span>
+            <span>状态与部署</span>
             {(inboxApproval || inboxConfig || attentionPlan) && <span className="ch-tab-dot" />}
           </button>
           <button
@@ -268,7 +410,7 @@ export function EnvironmentDeployCard({
             aria-selected={tab === "secrets"}
             onClick={() => setTab("secrets")}
           >
-            <span>密钥与配置文件</span>
+            <span>密钥与配置</span>
           </button>
           <button
             type="button"
@@ -277,7 +419,7 @@ export function EnvironmentDeployCard({
             aria-selected={tab === "plans"}
             onClick={() => setTab("plans")}
           >
-            <span>历史部署与回滚</span>
+            <span>部署记录与回滚</span>
             {envPlans.length > 0 && <span className="ch-tab-badge">{envPlans.length}</span>}
           </button>
           <button
@@ -285,21 +427,12 @@ export function EnvironmentDeployCard({
             role="tab"
             className="ch-tab"
             aria-selected={tab === "logs"}
-            onClick={() => setTab("logs")}
-          >
-            <span>实时日志</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="ch-tab"
-            aria-selected={tab === "probes"}
             onClick={() => {
-              setTab("probes");
-              setProbesReload(n => n + 1);
+              setTab("logs");
+              if (logsSegment === "monitor") setProbesReload(n => n + 1);
             }}
           >
-            <span>探针与通知</span>
+            <span>日志与监控</span>
           </button>
           <button
             type="button"
@@ -308,7 +441,7 @@ export function EnvironmentDeployCard({
             aria-selected={tab === "backups"}
             onClick={() => setTab("backups")}
           >
-            <span>备份与还原</span>
+            <span>数据备份</span>
           </button>
         </div>
       </div>
@@ -320,17 +453,23 @@ export function EnvironmentDeployCard({
               <div className="ch-stat-tile">
                 <span className="ch-stat-label">当前线上版本</span>
                 <span className="ch-stat-value">
-                  {currentReleaseId
-                    ? <IdChip value={currentReleaseId} onClick={() => nav.openObject(currentReleaseId)} />
-                    : <span className="ch-muted">尚未部署</span>}
+                  <ReleaseLinkTileValue
+                    releaseId={currentReleaseId}
+                    meta={currentReleaseMeta}
+                    emptyText="尚未部署"
+                    onOpen={id => nav.openRelease(id)}
+                  />
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">最新可用 Release</span>
+                <span className="ch-stat-label">最新可用版本</span>
                 <span className="ch-stat-value">
-                  {latestReleaseId
-                    ? <IdChip value={latestReleaseId} onClick={() => nav.openObject(latestReleaseId)} />
-                    : <span className="ch-muted">暂无版本</span>}
+                  <ReleaseLinkTileValue
+                    releaseId={latestReleaseId}
+                    meta={latestReleaseMeta}
+                    emptyText="暂无版本"
+                    onOpen={id => nav.openRelease(id)}
+                  />
                 </span>
               </div>
               <div className="ch-stat-tile">
@@ -351,15 +490,35 @@ export function EnvironmentDeployCard({
               </div>
             </div>
 
+            {envDetailQuery.refreshError && (
+              <ErrorNotice
+                tone="warn"
+                code={envDetailQuery.refreshError}
+                prefix="后台刷新环境状态失败（仍显示上次结果）"
+                action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadEnvDetail}>重试</button>}
+              />
+            )}
+            {activeDeploymentQuery.refreshError && (
+              <ErrorNotice
+                tone="warn"
+                code={activeDeploymentQuery.refreshError}
+                prefix="后台刷新部署进度失败（仍显示上次结果）"
+                action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadActiveDeployment}>重试</button>}
+              />
+            )}
+
             {attentionPlan && (
               <DeploymentAttentionCallout
                 plan={attentionPlan}
                 deployment={attentionDeployment}
                 nav={nav}
-                reworking={reworking}
-                reworkDisabledReason={reworkDisabledReason}
+                reworking={attentionReworking}
+                reworkDisabledReason={attentionReworkDisabledReason}
                 onRework={() => { void startDeploymentRework(attentionPlan.object_id); }}
               />
+            )}
+            {attentionPlan && !inboxApproval && reworkAction.error && (
+              <ErrorNotice code={reworkAction.error} prefix="发起返工修复失败" />
             )}
 
             {liveDeployment
@@ -373,7 +532,7 @@ export function EnvironmentDeployCard({
                 <div className="ch-section-head">
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <strong>正在执行部署</strong>
-                    <StatusBadge value={activeDeployment.status} />
+                    <StatusBadge value={activeDeployment.status} domain="deployment" />
                   </div>
                   <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(activeDeployment.plan.object_id)}>
                     查看步骤详情
@@ -397,10 +556,11 @@ export function EnvironmentDeployCard({
               <div className="ch-env-approval-box">
                 <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong>待批准部署：{inboxApproval.task_title}</strong>
+                    <strong>待批准部署：{approvalReleaseMeta?.title ?? inboxApproval.task_title}</strong>
                     <StatusBadge
                       value={inboxApproval.readiness_ready ? "passed" : inboxApproval.readiness ? "failed" : "pending"}
                       label={inboxApproval.readiness_ready ? "预检通过" : inboxApproval.readiness ? "预检未通过" : "待预检"}
+                      domain="deployment"
                     />
                   </div>
                   <div className="ch-btn-group">
@@ -411,22 +571,22 @@ export function EnvironmentDeployCard({
                     {!inboxApproval.readiness_ready && inboxApproval.readiness && (
                       <ActionButton
                         size="sm"
-                        disabled={!!reworkDisabledReason || reworking}
-                        disabledReason={reworkDisabledReason}
+                        disabled={!!approvalReworkDisabledReason || approvalReworking}
+                        disabledReason={approvalReworkDisabledReason}
                         onClick={() => { void startDeploymentRework(inboxApproval.plan_id); }}
                       >
-                        <span>{reworking ? "正在创建修复任务…" : "交由 Agent 返工修复"}</span>
+                        <span>{approvalReworking ? "正在创建修复任务…" : "交由 Agent 返工修复"}</span>
                       </ActionButton>
                     )}
                     <ActionButton
                       variant="primary"
                       size="sm"
-                      disabled={!!approveDisabledReason || approving}
+                      disabled={!!approveDisabledReason}
                       disabledReason={approveDisabledReason}
-                      onClick={() => setConfirmOpen(true)}
+                      onClick={() => setApproveModalOpen(true)}
                     >
                       <IconCheckCircle size={13} />
-                      <span>{approving ? "批准中…" : "批准部署"}</span>
+                      <span>批准部署</span>
                     </ActionButton>
                   </div>
                 </div>
@@ -461,14 +621,13 @@ export function EnvironmentDeployCard({
                             <strong>{CHECK_LABELS[chk.kind] ?? chk.kind}</strong>
                             {chk.role ? ` · ${chk.role}` : ""}：{chk.detail}
                           </span>
-                          <StatusBadge value={chk.passed ? "passed" : "failed"} label={chk.passed ? "通过" : "未通过"} />
+                          <StatusBadge value={chk.passed ? "passed" : "failed"} label={chk.passed ? "通过" : "未通过"} domain="deployment" />
                         </div>
                       ))}
                     </div>
                   </details>
                 )}
-                {approveError && <ErrorNotice code={approveError} prefix="批准部署失败" />}
-                {reworkError && <ErrorNotice code={reworkError} prefix="发起返工修复失败" />}
+                {reworkAction.error && <ErrorNotice code={reworkAction.error} prefix="发起返工修复失败" />}
               </div>
             )}
 
@@ -500,6 +659,7 @@ export function EnvironmentDeployCard({
             hub={hub}
             projectId={projectId}
             bindingId={bindingId}
+            activeReleaseId={activeReleaseForSlots}
             onChanged={() => { void hub.refreshInbox(); }}
           />
         ) : tab === "plans" ? (
@@ -510,23 +670,43 @@ export function EnvironmentDeployCard({
             bindingId={bindingId}
             currentEnvRevision={currentEnvRevision}
             plans={envPlans}
+            releaseItems={releaseItems}
             nav={nav}
             onDeployOther={onDeployOther}
           />
         ) : tab === "logs" ? (
-          <ServiceLiveLogs
-            hub={hub}
-            projectId={projectId}
-            bindingId={bindingId}
-            services={serviceNames}
-          />
-        ) : tab === "probes" ? (
-          <EnvironmentProbes
-            hub={hub}
-            route={`${envBaseRoute}/probes`}
-            reload={probesReload}
-            services={serviceNames}
-          />
+          <div className="ch-form-stack">
+            <div className="ch-p4d-logs-bar">
+              <SegmentedControl<LogsSegment>
+                ariaLabel="日志与监控视图"
+                value={logsSegment}
+                onChange={next => {
+                  setLogsSegment(next);
+                  if (next === "monitor") setProbesReload(n => n + 1);
+                }}
+                options={[
+                  { value: "live", label: "实时日志", icon: <IconTerminal size={13} /> },
+                  { value: "monitor", label: "探针与通知", icon: <IconActivity size={13} /> },
+                ]}
+              />
+            </div>
+            {logsSegment === "live" ? (
+              <ServiceLiveLogs
+                hub={hub}
+                projectId={projectId}
+                bindingId={bindingId}
+                services={serviceNames}
+              />
+            ) : (
+              <EnvironmentProbes
+                hub={hub}
+                route={`${envBaseRoute}/probes`}
+                bindingId={bindingId}
+                reload={probesReload}
+                services={serviceNames}
+              />
+            )}
+          </div>
         ) : (
           <BackupViewer
             hub={hub}
@@ -539,39 +719,19 @@ export function EnvironmentDeployCard({
       </div>
 
       {inboxApproval && (
-        <ConfirmDialog
-          open={confirmOpen}
-          title={`确认批准部署到「${envName}」？`}
-          confirmLabel="确认批准"
-          danger={false}
-          busy={approving}
-          description={
-            <div className="ch-form-stack">
-              <p style={{ margin: 0 }}>{inboxApproval.change_summary}</p>
-              <div className="ch-field">
-                <span className="ch-field-label">批准有效期</span>
-                <div className="ch-preset-row">
-                  {([
-                    ["auto", "默认（30 分钟内自动计算）"],
-                    ["15", "15 分钟"],
-                    ["30", "30 分钟"],
-                    ["60", "60 分钟"],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`ch-preset-btn ${preset === key ? "active" : ""}`}
-                      onClick={() => setPreset(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          }
-          onCancel={() => { if (!approving) setConfirmOpen(false); }}
-          onConfirm={() => { void approvePending(); }}
+        <ApproveDeploymentModal
+          open={approveModalOpen}
+          hub={hub}
+          projectId={projectId}
+          planId={inboxApproval.plan_id}
+          environmentLabel={envName}
+          releaseLabel={approvalReleaseLabel}
+          onApproved={() => {
+            reloadEnvDetail();
+            void hub.refresh();
+            void hub.refreshInbox();
+          }}
+          onClose={() => setApproveModalOpen(false)}
         />
       )}
     </article>

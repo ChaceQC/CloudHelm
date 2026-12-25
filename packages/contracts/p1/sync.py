@@ -1,6 +1,6 @@
 """Project-scoped snapshots and invalidations; domain APIs own authoritative detail."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -26,6 +26,9 @@ class SyncObject(Contract):
     operation_id: Identifier | None = None
     approved: bool = False
     status: DeploymentStatus | Literal["cancel_requested", "stopped"] | None = None
+    environment_id: Identifier | None = None
+    created_at: UtcTimestamp | None = None
+    task_title: Annotated[str, Field(max_length=160)] | None = None
 
 
 class SyncSnapshot(Contract):

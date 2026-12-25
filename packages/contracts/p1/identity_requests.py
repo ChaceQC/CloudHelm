@@ -78,7 +78,7 @@ class CreateProjectApiRequest(Contract):
 class IssueSessionRequest(Contract):
     user_id: Identifier
     credential_file: str = Field(min_length=1, max_length=4096)
-    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=86400)
+    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
 
 
 class DisableUserRequest(Contract):

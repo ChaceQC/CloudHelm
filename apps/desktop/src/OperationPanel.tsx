@@ -1,125 +1,101 @@
 import { useEffect, useRef, useState } from "react";
-import { codeOf, objectPath, sessionChanged, taskPath } from "./api";
+import { codeOf, sessionChanged } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
 import { PlanObservation } from "./components/PlanObservation";
 import { PlanStepperSection } from "./components/PlanReviewSections";
-import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
+import {
+  Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText,
+} from "./components/Primitives";
 import { shortenId } from "./lib/format";
-import type { AppNavigation, OperationJumpTarget, OperationKind } from "./lib/navigation";
-import { parseOperationSummary } from "./lib/operationSummary";
-import type { Deployment, Json } from "./types";
+import type { AppNavigation, OperationJumpTarget } from "./lib/navigation";
+import { useScopedQuery } from "./lib/useScopedQuery";
+import type {
+  Deployment, ProjectOperationDetailView, ProjectOperationKind, ProjectOperationListView,
+} from "./types";
 import type { Hub } from "./useHub";
 
-const KIND_LABELS: Record<OperationKind, string> = {
-  build: "构建操作",
-  workspace: "工作区操作",
-  development: "开发环境操作",
+const KIND_LABELS: Record<ProjectOperationKind, string> = {
+  build: "构建",
+  workspace: "工作区",
+  development: "开发环境",
   source: "源码导入",
-  deployment: "部署操作",
+  deployment: "部署",
+  source_push: "代码推送",
+  github_actions: "GitHub Actions",
+  restart: "服务重启",
+  backup: "数据备份",
+  restore: "数据还原",
 };
-
-const OWNER_LABELS: Partial<Record<OperationKind, string>> = {
-  build: "Task ID",
-  workspace: "Workspace ID",
-  development: "开发环境 ID",
-};
-
-interface QueryHistoryItem {
-  id: string;
-  kind: OperationKind;
-  owner: string;
-  operation: string;
-  state: string;
-  queriedAt: string;
-}
 
 export function OperationPanel({
   hub,
-  taskId,
   jumpTarget,
   nav,
 }: {
   hub: Hub;
-  taskId: string;
-  jumpTarget: OperationJumpTarget | null;
+  taskId?: string;
+  jumpTarget?: OperationJumpTarget | null;
   nav: AppNavigation;
 }) {
-  const [kind, setKind] = useState<OperationKind>("build");
-  const [owner, setOwner] = useState(taskId);
-  const [operation, setOperation] = useState("");
-  const [result, setResult] = useState<{ kind: OperationKind; data: Json; operation: string; owner: string } | null>(null);
+  const projectId = hub.snapshot?.project.project_id ?? "";
+  const canQuery = Boolean(hub.snapshot?.available_actions.includes("operation.query"));
+
+  const [operationId, setOperationId] = useState("");
+  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [result, setResult] = useState<ProjectOperationDetailView | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [history, setHistory] = useState<QueryHistoryItem[]>([]);
   const lastNonce = useRef(0);
 
-  const needsOwner = (k: OperationKind) => k === "build" || k === "workspace" || k === "development";
+  const listRoute = projectId && canQuery
+    ? `/api/projects/${encodeURIComponent(projectId)}/operations?limit=50${kindFilter !== "all" ? `&kind=${encodeURIComponent(kindFilter)}` : ""}`
+    : undefined;
 
-  const executeLookup = (targetKind: OperationKind, targetOwner: string, targetOp: string) => {
-    const project = hub.snapshot?.project.project_id;
-    const cleanOp = targetOp.trim();
-    const cleanOwner = targetOwner.trim();
-    if (!project || !cleanOp) return;
-    if (needsOwner(targetKind) && !cleanOwner) {
-      setError(`查询${KIND_LABELS[targetKind]}需要填写 ${OWNER_LABELS[targetKind]}`);
-      return;
-    }
+  const listQuery = useScopedQuery<ProjectOperationListView>({
+    hub,
+    route: listRoute,
+    enabled: Boolean(listRoute),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0ops-panel\0${kindFilter}`,
+    deps: [hub.domainRevs.delivery, hub.domainRevs.tasks, hub.domainRevs.incidents],
+  });
 
+  const executeLookup = (rawId: string) => {
+    const cleanOp = rawId.trim();
+    if (!projectId || !cleanOp) return;
     setError("");
-    setResult(null);
     setLoading(true);
-    const id = encodeURIComponent(cleanOp);
-    const route = targetKind === "build"
-      ? `${taskPath(cleanOwner)}/builds/${id}`
-      : targetKind === "workspace"
-        ? `/api/workspaces/${encodeURIComponent(cleanOwner)}/operations/${id}`
-        : targetKind === "development"
-          ? `/api/development-environments/${encodeURIComponent(cleanOwner)}/operations/${id}`
-          : objectPath(project, targetKind === "source" ? "source-imports"
-            : cleanOp.startsWith("plan-") ? "deployment-plans" : "deployment-operations", cleanOp);
-
-    void hub.query<Json>(route).then(data => {
-      const parsed = parseOperationSummary(targetKind, data);
-      setResult({ kind: targetKind, data, operation: cleanOp, owner: cleanOwner });
-      const entryKey = `${targetKind}:${cleanOwner}:${cleanOp}`;
-      setHistory(prev => [
-        { id: entryKey, kind: targetKind, owner: cleanOwner, operation: cleanOp, state: parsed.state, queriedAt: new Date(hub.now()).toISOString() },
-        ...prev.filter(item => item.id !== entryKey),
-      ].slice(0, 15));
-    }).catch(reason => {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    }).finally(() => {
-      setLoading(false);
-    });
+    void hub.query<ProjectOperationDetailView>(
+      `/api/projects/${encodeURIComponent(projectId)}/operations/${encodeURIComponent(cleanOp)}`,
+    )
+      .then(data => setResult(data))
+      .catch(reason => {
+        if (!sessionChanged(reason)) setError(codeOf(reason));
+      })
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     if (!jumpTarget || jumpTarget.nonce === lastNonce.current) return;
     lastNonce.current = jumpTarget.nonce;
-    const nextKind = jumpTarget.kind;
-    const nextOwner = jumpTarget.ownerId ?? (nextKind === "build" ? taskId : "");
-    const nextOp = jumpTarget.operationId;
-    setKind(nextKind);
-    setOwner(nextOwner);
-    setOperation(nextOp);
+    setOperationId(jumpTarget.operationId);
     setError("");
     setResult(null);
-    if (jumpTarget.autoQuery && (!needsOwner(nextKind) || nextOwner.trim())) {
-      executeLookup(nextKind, nextOwner, nextOp);
+    if (jumpTarget.autoQuery !== false && jumpTarget.operationId.trim()) {
+      executeLookup(jumpTarget.operationId);
     }
   }, [jumpTarget?.nonce]);
 
-  const parsedResult = result ? parseOperationSummary(result.kind, result.data) : null;
-  const resultState = parsedResult?.state ?? "";
-  const isUnknown = resultState === "unknown" || resultState === "needs_reconciliation";
+  const items = listQuery.data?.items ?? [];
+  const state = result?.summary.state ?? "";
+  const isUnknown = state === "unknown" || state === "needs_reconciliation";
 
   return (
     <div className="ch-single-pane">
       <div className="ch-section-head">
         <div>
-          <h1 className="ch-list-title" style={{ fontSize: 16 }}>操作状态查询与核对</h1>
-          <p className="ch-muted">
-            按操作 ID 查询执行结果。
+          <h1 className="ch-list-title" style={{ fontSize: 16 }}>操作状态核对</h1>
+          <p className="ch-muted" style={{ margin: "2px 0 0" }}>
+            输入任意操作 ID 直接查询，或从右侧选择当前项目最近操作。
           </p>
         </div>
       </div>
@@ -130,180 +106,162 @@ export function OperationPanel({
             className="ch-card"
             onSubmit={e => {
               e.preventDefault();
-              executeLookup(kind, owner, operation);
+              executeLookup(operationId);
             }}
           >
-            <div className="ch-preset-row" role="group" aria-label="选择操作类型">
-              {(Object.entries(KIND_LABELS) as [OperationKind, string][]).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`ch-preset-btn ${kind === k ? "active" : ""}`}
-                  onClick={() => { setKind(k); setResult(null); setError(""); }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className={needsOwner(kind) ? "ch-form-row" : ""}>
-              {needsOwner(kind) && (
-                <label className="ch-field">
-                  <span className="ch-field-label">{OWNER_LABELS[kind]}</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    value={owner}
-                    onChange={e => setOwner(e.target.value)}
-                    required
-                    maxLength={160}
-                    placeholder={`输入 ${OWNER_LABELS[kind]}`}
-                  />
-                </label>
-              )}
-              <label className="ch-field">
-                <span className="ch-field-label">{kind === "deployment" ? "部署操作 ID 或计划 ID" : "操作 ID (Operation ID)"}</span>
+            <label className="ch-field">
+              <span className="ch-field-label">操作 ID</span>
+              <div style={{ display: "flex", gap: 8 }}>
                 <input
                   className="ch-input ch-input-mono"
-                  value={operation}
-                  onChange={e => setOperation(e.target.value)}
+                  value={operationId}
+                  onChange={e => setOperationId(e.target.value)}
                   required
                   maxLength={160}
-                  placeholder={kind === "deployment" ? "输入 deployment-… 或 plan-…" : "输入原操作 ID"}
+                  placeholder="粘贴构建、部署、工作区、备份或重启操作 ID…"
                 />
-              </label>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button
-                type="submit"
-                className="ch-btn ch-btn-primary"
-                disabled={!hub.snapshot || loading || !operation.trim() || (needsOwner(kind) && !owner.trim())}
-              >
-                <IconSearch size={13} />
-                <span>{loading ? "正在查询…" : "查询操作状态"}</span>
-              </button>
-            </div>
+                <button
+                  type="submit"
+                  className="ch-btn ch-btn-primary"
+                  disabled={!canQuery || loading || !operationId.trim()}
+                >
+                  <IconSearch size={13} />
+                  <span>{loading ? "查询中…" : "核对"}</span>
+                </button>
+              </div>
+            </label>
           </form>
 
-          {error && <ErrorNotice code={error} prefix="操作状态查询失败" />}
+          {error && <ErrorNotice code={error} prefix="查询失败" />}
 
-          {result && parsedResult && (
+          {result && (
             <div className="ch-card">
               <div className="ch-section-head">
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <h2 className="ch-section-title">{KIND_LABELS[result.kind]}结果</h2>
-                  <StatusBadge value={resultState} />
+                  <h2 className="ch-section-title">
+                    {KIND_LABELS[result.summary.kind] ?? result.summary.kind}
+                    {result.summary.owner_name ? ` · ${result.summary.owner_name}` : ""}
+                  </h2>
+                  <StatusBadge value={state} domain="operation" />
                 </div>
                 <button
                   type="button"
                   className="ch-btn ch-btn-sm"
                   disabled={loading}
-                  onClick={() => executeLookup(result.kind, result.owner, result.operation)}
+                  onClick={() => executeLookup(result.summary.operation_id)}
                 >
                   <IconRefresh size={12} />
                   <span>重新核对</span>
                 </button>
               </div>
 
-              {result.kind === "build" && resultState === "accepted" && (
-                <Callout title="构建已受理，执行状态待确认">
-                  {parsedResult.contentVerified
-                    ? "制品已通过校验，正在等待构建结果确认。"
-                    : "队列繁忙时会自动排队，请稍后点击「重新核对」查看进度。"}
-                  {hub.stackHealth?.worker.online === false && "后台 Worker 当前离线，请先检查服务端状态。"}
+              {isUnknown && (
+                <Callout tone="warn" title="结果尚未确认">
+                  执行器还未回报最终状态，请稍后重新核对，暂勿重复提交。
                 </Callout>
               )}
 
-              {isUnknown && (
-                <Callout tone="warn" title="执行结果尚未确认">
-                  结果尚未返回，请稍后刷新查询，暂勿重复提交。
-                </Callout>
+              {result.summary.summary && (
+                <p className="ch-muted" style={{ margin: 0 }}>{result.summary.summary}</p>
               )}
 
               <KeyValueGrid
                 items={[
-                  { label: "查询标识", value: <IdChip value={result.operation} /> },
-                  ...(parsedResult.operationId && parsedResult.operationId !== result.operation
-                    ? [{ label: "操作 ID", value: <IdChip value={parsedResult.operationId} /> }] : []),
-                  ...(parsedResult.planId ? [{
-                    label: "部署计划",
-                    value: <IdChip value={parsedResult.planId} onClick={() => nav.openPlan(parsedResult.planId!)} />,
+                  { label: "操作 ID", value: <IdChip value={result.summary.operation_id} /> },
+                  ...(result.summary.object_id ? [{
+                    label: "关联对象",
+                    value: result.summary.object_name
+                      ? <span>{result.summary.object_name} <IdChip value={result.summary.object_id} /></span>
+                      : <IdChip value={result.summary.object_id} />,
                   }] : []),
-                  ...(parsedResult.taskId ? [{
-                    label: "关联 Task",
-                    value: <IdChip value={parsedResult.taskId} onClick={() => nav.openTask(parsedResult.taskId!)} />,
+                  ...(result.summary.task_id ? [{
+                    label: "关联任务",
+                    value: <IdChip value={result.summary.task_id} onClick={() => nav.openTask(result.summary.task_id!)} />,
                   }] : []),
-                  ...(parsedResult.workspaceId ? [{ label: "Workspace ID", value: <IdChip value={parsedResult.workspaceId} /> }] : []),
-                  ...(parsedResult.environmentId ? [{ label: "开发环境 ID", value: <IdChip value={parsedResult.environmentId} /> }] : []),
-                  ...(parsedResult.buildRunId ? [{ label: "Build Run", value: <IdChip value={parsedResult.buildRunId} /> }] : []),
-                  ...(parsedResult.sourceId ? [{ label: "源码 ID", value: <IdChip value={parsedResult.sourceId} /> }] : []),
-                  ...(parsedResult.baseCommit ? [{ label: "基准提交", value: <IdChip value={parsedResult.baseCommit} /> }] : []),
-                  ...(parsedResult.targetId ? [{ label: "目标环境", value: <span className="ch-code-inline">{parsedResult.targetId}</span> }] : []),
-                  ...(parsedResult.releaseId ? [{
-                    label: "关联 Release",
-                    value: <IdChip value={parsedResult.releaseId} onClick={() => nav.openObject(parsedResult.releaseId!)} />,
-                  }] : []),
-                  ...(parsedResult.action ? [{ label: "操作动作", value: <span className="ch-code-inline">{parsedResult.action}</span> }] : []),
-                  ...(parsedResult.envState ? [{ label: "观察环境态", value: <StatusBadge value={parsedResult.envState} /> }] : []),
-                  ...(parsedResult.environmentRevision != null ? [{ label: "环境修订", value: `r${parsedResult.environmentRevision}` }] : []),
-                  ...(parsedResult.closure ? [{ label: "执行状态", value: <StatusBadge value={parsedResult.closure} /> }] : []),
-                  ...(parsedResult.exitCode != null ? [{ label: "退出码", value: <span className="ch-mono">{parsedResult.exitCode}</span> }] : []),
-                  ...(parsedResult.contentVerified != null ? [{ label: "制品内容校验", value: parsedResult.contentVerified ? "已验证" : "未验证" }] : []),
-                  ...(parsedResult.applicable != null ? [{ label: "结果适用性", value: parsedResult.applicable ? "适用当前输入" : "不适用（已归档）" }] : []),
-                  ...(parsedResult.code ? [{ label: "结果/原因码", value: <span className="ch-code-inline">{parsedResult.code}</span> }] : []),
-                  ...(parsedResult.acceptedAt ? [{ label: "受理时间", value: <TimeText value={parsedResult.acceptedAt} /> }] : []),
-                  ...(parsedResult.observedAt ? [{ label: "观察时间", value: <TimeText value={parsedResult.observedAt} /> }] : []),
-                  ...(parsedResult.closedAt ? [{ label: "关闭时间", value: <TimeText value={parsedResult.closedAt} /> }] : []),
-                  ...(parsedResult.approvedAt ? [{ label: "批准时间", value: <TimeText value={parsedResult.approvedAt} /> }] : []),
+                  ...(result.summary.action ? [{ label: "动作", value: <span className="ch-code-inline">{result.summary.action}</span> }] : []),
+                  ...(result.summary.code ? [{ label: "结果码", value: <span className="ch-code-inline">{result.summary.code}</span> }] : []),
+                  { label: "创建时间", value: <TimeText value={result.summary.created_at} /> },
+                  ...(result.summary.updated_at ? [{ label: "更新时间", value: <TimeText value={result.summary.updated_at} /> }] : []),
                 ]}
               />
 
-              {result.kind === "deployment" && (
+              {result.summary.kind === "deployment" && Boolean(result.detail?.plan) && (
                 <>
-                  <PlanObservation deployment={result.data as Deployment} nav={nav} />
-                  <PlanStepperSection deployment={result.data as Deployment} />
-                  {parsedResult.planId && <button type="button" className="ch-btn" onClick={() => nav.openPlan(parsedResult.planId!)}>
-                    打开部署计划查看可用操作
-                  </button>}
+                  <PlanObservation deployment={result.detail as Deployment} nav={nav} />
+                  <PlanStepperSection deployment={result.detail as Deployment} />
+                  {result.summary.object_id?.startsWith("plan-") && (
+                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(result.summary.object_id!)}>
+                      打开部署计划抽屉
+                    </button>
+                  )}
                 </>
               )}
-              <JsonDrawer value={result.data} title="完整执行状态与原始数据 JSON" defaultOpen={false} />
+              <JsonDrawer value={result.detail} title="原始数据 JSON" defaultOpen={false} />
             </div>
           )}
         </div>
 
-        {/* In-session Query History */}
-        <aside className="ch-card-subtle">
+        <aside className="ch-card-subtle ch-form-stack">
           <div className="ch-section-head">
-            <h2 className="ch-section-title" style={{ fontSize: 13 }}>本会话查询记录 ({history.length})</h2>
-            {history.length > 0 && (
-              <button type="button" className="ch-btn ch-btn-ghost ch-btn-sm" onClick={() => setHistory([])}>清空</button>
-            )}
+            <h2 className="ch-section-title" style={{ fontSize: 13 }}>最近操作 ({items.length})</h2>
+            <button
+              type="button"
+              className="ch-btn ch-btn-ghost ch-btn-sm"
+              disabled={listQuery.loading || listQuery.refreshing}
+              onClick={listQuery.reload}
+            >
+              <IconRefresh size={12} />
+            </button>
           </div>
-          {history.length === 0 ? (
-            <EmptyState title="暂无查询历史" description="从任意页面点击 Operation ID 跳转或手动查询后，将在此保留本会话记录方便快速复核。" />
+          <div className="ch-filter-chips">
+            {([
+              ["all", "全部"],
+              ["build", "构建"],
+              ["deployment", "部署"],
+              ["workspace", "工作区"],
+              ["source", "源码"],
+              ["backup", "备份"],
+              ["restart", "重启"],
+            ] as const).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                className={`ch-filter-chip ${kindFilter === k ? "active" : ""}`}
+                onClick={() => setKindFilter(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {listQuery.error && <ErrorNotice code={listQuery.error} prefix="读取失败" />}
+          {items.length === 0 && !listQuery.loading ? (
+            <EmptyState title="暂无操作记录" />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {history.map(item => (
+              {items.map(item => (
                 <button
-                  key={item.id}
+                  key={`${item.kind}:${item.operation_id}`}
                   type="button"
                   className="ch-history-item"
+                  style={result?.summary.operation_id === item.operation_id ? { borderColor: "var(--accent)", background: "var(--accent-soft)" } : undefined}
                   onClick={() => {
-                    setKind(item.kind);
-                    setOwner(item.owner);
-                    setOperation(item.operation);
-                    executeLookup(item.kind, item.owner, item.operation);
+                    setOperationId(item.operation_id);
+                    executeLookup(item.operation_id);
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <span style={{ fontSize: 12, fontWeight: 500 }}>{KIND_LABELS[item.kind]}</span>
-                    <StatusBadge value={item.state} />
+                    <span style={{ fontSize: 12, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {KIND_LABELS[item.kind] ?? item.kind}
+                      {item.owner_name ? ` · ${item.owner_name}` : ""}
+                    </span>
+                    <StatusBadge value={item.state} domain="operation" />
                   </div>
-                  <span className="ch-mono" style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                    {shortenId(item.operation, 14, 6)}
-                  </span>
-                  <span className="ch-muted" style={{ fontSize: 11 }}><TimeText value={item.queriedAt} /></span>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      {shortenId(item.operation_id, 14, 6)}
+                    </span>
+                    <TimeText value={item.updated_at ?? item.created_at} relativeOnly />
+                  </div>
                 </button>
               ))}
             </div>

@@ -186,6 +186,33 @@ fn service_logs_query_allowed(query: &str) -> bool {
     true
 }
 
+fn project_operations_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_kind) = (false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=100).contains(&limit) { return false; }
+                seen_limit = true;
+            }
+            "kind" if !seen_kind => {
+                if !matches!(raw_value,
+                    "build" | "workspace" | "development" | "source" | "deployment"
+                    | "source_push" | "github_actions" | "restart" | "backup" | "restore")
+                {
+                    return false;
+                }
+                seen_kind = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
     if route.len() > 768 { return false; }
@@ -194,6 +221,9 @@ fn paged_get_route_allowed(route: &str) -> bool {
     match parts.as_slice() {
         ["", "api", "projects"] | ["", "api", "projects", _, "role-bindings"] => {
             route.len() <= 512 && cursor_page_query_allowed(query)
+        }
+        ["", "api", "projects", _, "operations"] => {
+            route.len() <= 512 && project_operations_query_allowed(query)
         }
         ["", "api", "projects", _, "merge-queue"] => merge_queue_query_allowed(query),
         ["", "api", "projects", _, "environments", _, "services", service, "logs"] => {
@@ -337,7 +367,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
             | "role-bindings" | "source-imports" | "git-source-pushes" | "git-push-config"
             | "git-credentials" | "registry-credentials" | "targets" | "releases" | "environments"
-            | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance" | "incidents"),
+            | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance"
+            | "incidents" | "operations"),
         ("GET", ["", "api", "projects", _, "tasks", _, "development-environments" | "preview-environments"]) => true,
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
@@ -352,7 +383,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("PATCH", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
-            | "incidents" | "deployment-analyses"),
+            | "incidents" | "deployment-analyses" | "operations"),
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _,
                "probes" | "notification-policy" | "notification-channels" | "secrets" | "config-files" | "backups" | "restores"]
@@ -843,6 +874,60 @@ mod tests {
             ("POST", "/api/projects/p1/environments/b1/backups/../delete"),
         ] {
             assert!(!route_allowed(method, route), "expected phase4 route denied: {method} {route}");
+        }
+    }
+
+    #[test]
+    fn project_operations_routes_and_query_filters() {
+        let base = "/api/projects/p1/operations";
+        assert!(route_allowed("GET", base));
+        assert!(route_allowed("GET", &format!("{base}/build-operation-abc123")));
+        assert!(route_allowed("GET", &format!("{base}/deployment-deadbeef")));
+        assert!(!is_secret_route("GET", base));
+        assert!(!is_readonly_post("POST", base));
+
+        for kind in [
+            "build", "workspace", "development", "source", "deployment",
+            "source_push", "github_actions", "restart", "backup", "restore",
+        ] {
+            assert!(route_allowed("GET", &format!("{base}?kind={kind}")), "kind allowed: {kind}");
+            assert!(route_allowed("GET", &format!("{base}?limit=50&kind={kind}")), "limit+kind allowed: {kind}");
+            assert!(route_allowed("GET", &format!("{base}?kind={kind}&limit=100")), "kind+limit allowed: {kind}");
+        }
+        for valid in [
+            "/api/projects/p1/operations?limit=1",
+            "/api/projects/p1/operations?limit=50",
+            "/api/projects/p1/operations?limit=100",
+        ] {
+            assert!(route_allowed("GET", valid), "expected allowed: {valid}");
+        }
+
+        for (method, route) in [
+            ("GET", "/api/projects/p1/operations?"),
+            ("GET", "/api/projects/p1/operations?limit=0"),
+            ("GET", "/api/projects/p1/operations?limit=101"),
+            ("GET", "/api/projects/p1/operations?limit=-1"),
+            ("GET", "/api/projects/p1/operations?limit=abc"),
+            ("GET", "/api/projects/p1/operations?limit=10&limit=20"),
+            ("GET", "/api/projects/p1/operations?kind=build&kind=source"),
+            ("GET", "/api/projects/p1/operations?kind=unknown"),
+            ("GET", "/api/projects/p1/operations?kind=BUILD"),
+            ("GET", "/api/projects/p1/operations?kind=build%20"),
+            ("GET", "/api/projects/p1/operations?foo=bar"),
+            ("GET", "/api/projects/p1/operations?limit=10&extra=1"),
+            ("GET", "/api/projects/p1/operations?limit"),
+            ("GET", "/api/projects/p1/operations?limit=10#frag"),
+            ("GET", "/api/projects/p1/operations?limit=10?extra=1"),
+            ("GET", "/api/projects/p1/operations?limit=10\\x"),
+            ("GET", "/api/projects/p1/operations/op-1?limit=10"),
+            ("GET", "/api/projects/p1/operations/.."),
+            ("GET", "/api/projects/p1/operations/%2e%2e"),
+            ("GET", "/api/projects/p1/operations/op-1/extra"),
+            ("POST", "/api/projects/p1/operations"),
+            ("POST", "/api/projects/p1/operations/op-1"),
+            ("DELETE", "/api/projects/p1/operations/op-1"),
+        ] {
+            assert!(!route_allowed(method, route), "expected denied: {method} {route}");
         }
     }
 }

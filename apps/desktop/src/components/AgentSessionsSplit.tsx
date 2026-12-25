@@ -1,7 +1,7 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
 import { AgentRunDetailView, AgentWaitCard, AgentWorkItemCard } from "../AgentFacts";
-import { parseNumberSafe, shortenId, workItemName } from "../lib/format";
+import { parseNumberSafe, shortenId } from "../lib/format";
 import { apiProtocolShortLabel, reasoningEffortLabel, serviceTierLabel } from "../lib/modelOptions";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
 import { explainCode, ROLE_LABELS, statusInfo } from "../lib/status";
@@ -9,11 +9,22 @@ import type { Task } from "../types";
 import type { Hub } from "../useHub";
 import type { AgentReplyTarget } from "./AgentReplyModal";
 import { AgentMessages } from "./AgentMessages";
-import { AgentRunLiveStream } from "./AgentRunLiveStream";
+import { AgentRunLiveStream, formatDurationMs } from "./AgentRunLiveStream";
 import {
-  IconChevronDown, IconClose, IconCode, IconCpu, IconPlay, IconRefresh, IconTrash,
+  IconChevronDown, IconClose, IconCode, IconCpu, IconMore, IconPlay, IconRefresh, IconTrash, IconWrench,
 } from "./Icons";
-import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+
+function stripMarkdownPreview(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " [代码片段] ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[#>*\-\d.\s]+/gm, "")
+    .replace(/[*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export interface SessionResumeInfo {
   waiting: boolean;
@@ -44,7 +55,7 @@ function RunProgress({ run }: { run: AgentRunDetail }) {
     : run.truncated ? "可见记录中未找到" : "本轮无结果";
   const stages = [
     ["AI 本轮", run.reason_code === "agent_workspace_preparing" ? "已提交准备，未调用模型"
-      : run.state === "succeeded" ? "本轮结束" : statusInfo(run.state).label],
+      : run.state === "succeeded" ? "本轮结束" : statusInfo(run.state, "run").label],
     ["最近自测", outcome(check?.summary)],
     ["保存候选", run.reason_code === "agent_candidate_ready" && run.evidence_refs.length
       ? "已保存" : outcome(candidate?.summary)],
@@ -67,15 +78,20 @@ export function AgentSessionsSplit({
   agent,
   nav,
   selectedWorkItemId,
-  onSelectWorkItem,
+  selectedSessionId,
   selectedRunId,
+  followPending = false,
   onSelectRun,
+  onAutoSelectRun,
   runDetail,
   canQuery,
   canAdvance,
   advanceDisabledReason,
   canCancelRun,
   deletingSession,
+  isContinuingSession,
+  isCancellingRun,
+  isDeletingSession,
   hasLaunchableItems,
   getResumeState,
   onContinueSession,
@@ -90,15 +106,21 @@ export function AgentSessionsSplit({
   agent: AgentSummary;
   nav: AppNavigation;
   selectedWorkItemId: string | null;
-  onSelectWorkItem: (id: string | null) => void;
+  onSelectWorkItem?: (id: string | null) => void;
+  selectedSessionId?: string | null;
   selectedRunId: string | null;
-  onSelectRun: (runId: string) => void;
+  followPending?: boolean;
+  onSelectRun: (runId: string, sessionId?: string) => void;
+  onAutoSelectRun?: (runId: string, sessionId?: string) => void;
   runDetail: { loading: boolean; value?: AgentRunDetail; error?: string } | null;
   canQuery: boolean;
   canAdvance: boolean;
   advanceDisabledReason?: string;
   canCancelRun: boolean;
   deletingSession: boolean;
+  isContinuingSession?: (sessionId: string) => boolean;
+  isCancellingRun?: (runId: string) => boolean;
+  isDeletingSession?: (sessionId: string) => boolean;
   hasLaunchableItems: boolean;
   getResumeState: (session: AgentSummary["sessions"][number]) => SessionResumeInfo;
   onContinueSession: (session: AgentSummary["sessions"][number]) => void;
@@ -109,6 +131,9 @@ export function AgentSessionsSplit({
   onRunTerminal: (runId: string) => void;
 }) {
   const currency = task.declaration.budget.currency;
+  const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
   const visibleSessions = useMemo(
     () => selectedWorkItemId
       ? agent.sessions.filter(s => s.work_item_id === selectedWorkItemId)
@@ -128,48 +153,109 @@ export function AgentSessionsSplit({
     [visibleSessions],
   );
 
-  // Auto-select running/queued run or latest run when current selection is empty or out of view
+  // 为每个会话内的轮次按创建时间升序分配「第 N 轮」序号
+  const roundIndexByRunId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const session of visibleSessions) {
+      const sorted = [...session.runs].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      sorted.forEach((run, index) => {
+        map.set(run.run_id, index + 1);
+      });
+    }
+    return map;
+  }, [visibleSessions]);
+
+  // 仅当存在运行中的轮次时启动 1 秒计时器，驱动左侧耗时实时更新
+  const hasLiveRun = useMemo(
+    () => allRuns.some(({ run }) => (run.state === "running" || run.state === "queued") && !!run.started_at),
+    [allRuns],
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (allRuns.length === 0) return;
+    if (!hasLiveRun) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasLiveRun]);
+
+  // 关闭 ... 菜单的外部点击与 Esc 监听
+  useEffect(() => {
+    if (!openMenuSessionId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuSessionId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuSessionId(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuSessionId]);
+
+  // 仅当未等待新 Run 出现、且当前未选中有效 Run 时，默认选中活跃或最新 Run
+  useEffect(() => {
+    if (followPending || allRuns.length === 0) return;
     if (selectedRunId && allRuns.some(item => item.run.run_id === selectedRunId)) return;
     const live = allRuns.find(item => item.run.state === "running" || item.run.state === "queued");
-    onSelectRun((live ?? allRuns[0]).run.run_id);
-  }, [allRuns, selectedRunId, onSelectRun]);
+    const target = live ?? allRuns[0];
+    (onAutoSelectRun ?? onSelectRun)(target.run.run_id, target.session.session_id);
+  }, [allRuns, selectedRunId, followPending, onAutoSelectRun, onSelectRun]);
 
   const activeEntry = allRuns.find(item => item.run.run_id === selectedRunId) ?? null;
   const selectedWorkItem = selectedWorkItemId
     ? agent.work_items.find(w => w.work_item_id === selectedWorkItemId) ?? null
     : agent.work_items.length === 1 ? agent.work_items[0] : null;
+  const activeWorkItem = activeEntry?.session.work_item_id
+    ? agent.work_items.find(w => w.work_item_id === activeEntry.session.work_item_id) ?? selectedWorkItem
+    : selectedWorkItem;
+
+  const activeRunLatencyTotal = useMemo(() => {
+    const detail = runDetail?.value;
+    if (!detail) return null;
+    let sum = 0;
+    let count = 0;
+    for (const req of detail.requests) {
+      if (req.latency_ms != null && Number.isFinite(req.latency_ms)) {
+        sum += req.latency_ms;
+        count += 1;
+      }
+    }
+    return count > 0 ? sum : null;
+  }, [runDetail?.value]);
+
+  const getRunDurationLabel = (run: AgentSummary["sessions"][number]["runs"][number]): string | null => {
+    if (runDetail?.value?.run_id === run.run_id && activeRunLatencyTotal != null) {
+      return formatDurationMs(activeRunLatencyTotal);
+    }
+    if ((run.state === "running" || run.state === "queued") && run.started_at) {
+      const started = Date.parse(run.started_at);
+      if (Number.isFinite(started)) {
+        return formatDurationMs(Math.max(0, nowMs - started));
+      }
+    }
+    return null;
+  };
+
+  const activeWorkItemPrompt = useMemo(() => {
+    if (!activeEntry) return null;
+    const workItemId = activeEntry.session.work_item_id;
+    const taskItem = workItemId ? task.work_items.find(w => w.work_item_id === workItemId) : undefined;
+    const summaryItem = workItemId ? agent.work_items.find(w => w.work_item_id === workItemId) : undefined;
+    return taskItem?.goal || summaryItem?.goal || task.declaration.goal || null;
+  }, [activeEntry, task.work_items, agent.work_items, task.declaration.goal]);
+
+  const activeRoundNumber = activeEntry ? (roundIndexByRunId.get(activeEntry.run.run_id) ?? 1) : null;
+  const activeRoleLabel = activeEntry?.session.policy
+    ? (ROLE_LABELS[activeEntry.session.policy.role] ?? activeEntry.session.policy.role)
+    : "开发";
 
   return (
     <div className="ch-form-stack">
-      {agent.work_items.length > 1 && (
-        <div className="ch-filter-chips" role="tablist" aria-label="按工作项筛选会话">
-          <button
-            type="button"
-            className={`ch-filter-chip ${selectedWorkItemId === null ? "active" : ""}`}
-            onClick={() => onSelectWorkItem(null)}
-          >
-            全部 ({agent.sessions.length})
-          </button>
-          {agent.work_items.map(item => {
-            const work = task.work_items.find(w => w.work_item_id === item.work_item_id);
-            const label = work?.assignment ? workItemName(work.assignment.key) : shortenId(item.work_item_id, 6, 4);
-            const count = agent.sessions.filter(s => s.work_item_id === item.work_item_id).length;
-            return (
-              <button
-                key={item.work_item_id}
-                type="button"
-                className={`ch-filter-chip ${selectedWorkItemId === item.work_item_id ? "active" : ""}`}
-                onClick={() => onSelectWorkItem(item.work_item_id)}
-              >
-                {label} ({count})
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {visibleWaits.length > 0 && (
         <details className="ch-disclosure" open>
           <summary>
@@ -197,11 +283,24 @@ export function AgentSessionsSplit({
       {selectedWorkItem && <AgentMessages agent={agent} workItemId={selectedWorkItem.work_item_id} />}
 
       {visibleSessions.length === 0 ? (
-        <EmptyState
-          icon={<IconCpu size={18} />}
-          title="还没有开发会话"
-          description={hasLaunchableItems ? "点击上方「新建会话」开始首轮开发。" : "当前没有可启动的工作项，请查看工作项状态或依赖。"}
-        />
+        <>
+          <EmptyState
+            icon={<IconCpu size={18} />}
+            title="还没有开发会话"
+            description={hasLaunchableItems ? "点击上方「新建会话」开始首轮开发。" : "当前没有可启动的工作项，请查看工作项状态或依赖。"}
+          />
+          {selectedWorkItem && (
+            <details className="ch-disclosure">
+              <summary>
+                <span>工作项能力与前置条件</span>
+                <IconChevronDown size={13} />
+              </summary>
+              <div className="ch-disclosure-body">
+                <AgentWorkItemCard item={selectedWorkItem} />
+              </div>
+            </details>
+          )}
+        </>
       ) : (
         <div className="ch-agent-split">
           <div className="ch-agent-left">
@@ -213,55 +312,123 @@ export function AgentSessionsSplit({
               const {
                 waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable,
               } = getResumeState(session);
-              const continueReason = advanceDisabledReason
+              const continuingThis = Boolean(isContinuingSession?.(session.session_id));
+              const deletingThis = isDeletingSession ? isDeletingSession(session.session_id) : deletingSession;
+              const isSelectedSession = selectedSessionId === session.session_id
+                || (selectedRunId != null && session.runs.some(r => r.run_id === selectedRunId));
+              const usePrimaryBtn = isSelectedSession || visibleSessions.length === 1;
+              const roleLabel = policy ? (ROLE_LABELS[policy.role] ?? policy.role) : "开发";
+              const menuOpen = openMenuSessionId === session.session_id;
+              const deleteDisabled = !hub.can("task.command", `agent-session-delete:${session.session_id}`)
+                || active || waiting || deletingThis;
+              const deleteDisabledReason = deletingThis ? "正在删除会话…"
+                : hub.whyCannot("task.command", `agent-session-delete:${session.session_id}`)
+                  ?? (active ? "有运行中的轮次，不能删除" : undefined)
+                  ?? (waiting ? "有等待中的后台操作，请稍后再删" : undefined);
+
+              const continueReason = continuingThis
+                ? "正在提交继续请求…"
+                : advanceDisabledReason
                 ?? (!policy ? "没有运行配置"
-                  : nonDeveloper ? `请到「审查与返工」继续 ${ROLE_LABELS[policy.role] ?? policy.role}`
-                    : terminal ? `会话已结束（${statusInfo(session.state).label}）`
+                  : nonDeveloper ? `请到「审查与返工」继续${roleLabel}`
+                    : terminal ? `会话已结束（${statusInfo(session.state, "run").label}）`
                       : active ? "已有运行中的轮次"
                         : waiting ? "等待外部操作完成后会自动继续"
                           : !canResumeThis ? "当前工作项暂不可启动" : undefined);
 
               return (
-                <div className="ch-agent-session-card" key={session.session_id}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                <div
+                  className={`ch-agent-session-card ${isSelectedSession ? "ch-session-card-selected" : ""}`}
+                  key={session.session_id}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
-                      {policy && <span className="ch-code-tag">{ROLE_LABELS[policy.role] ?? policy.role}</span>}
-                      <StatusBadge value={session.state} />
-                      <span className="ch-muted ch-mono" style={{ fontSize: 11 }}>
-                        {shortenId(session.session_id, 6, 4)} · v{session.version}
+                      {policy && <span className="ch-code-tag">{roleLabel}</span>}
+                      <StatusBadge value={session.state} domain="run" />
+                      <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>
+                        {shortenId(session.session_id, 6, 4)}
                       </span>
                     </div>
 
-                    <ActionButton
-                      size="sm"
-                      variant="ghost"
-                      className="ch-btn-icon"
-                      aria-label="删除会话"
-                      title="删除会话"
-                      disabled={!hub.can("task.command") || active || waiting || deletingSession}
-                      disabledReason={
-                        hub.whyCannot("task.command")
-                        ?? (active ? "有运行中的轮次，不能删除" : undefined)
-                        ?? (waiting ? "有等待中的后台操作，请稍后再删" : undefined)
-                      }
-                      onClick={() => onDeleteSession(session)}
+                    <div
+                      className="ch-session-more-wrap"
+                      ref={menuOpen ? menuContainerRef : undefined}
                     >
-                      <IconTrash size={12} />
-                    </ActionButton>
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-sm ch-btn-ghost ch-btn-icon"
+                        aria-label="更多会话操作"
+                        aria-expanded={menuOpen}
+                        title="更多操作"
+                        onClick={() => setOpenMenuSessionId(prev => prev === session.session_id ? null : session.session_id)}
+                      >
+                        <IconMore size={14} />
+                      </button>
+
+                      {menuOpen && (
+                        <div className="ch-menu-popover" role="menu">
+                          {prepared && workItemId && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="ch-menu-item"
+                              disabled={!canQuery}
+                              onClick={() => {
+                                setOpenMenuSessionId(null);
+                                nav.openDrawer({
+                                  kind: "diff",
+                                  taskId: task.task_id,
+                                  workItemId,
+                                  title: `${task.declaration.title} · 代码改动`,
+                                });
+                              }}
+                            >
+                              <IconCode size={13} />
+                              <span>查看代码改动 (Diff)</span>
+                            </button>
+                          )}
+                          {prepared && item?.workspace_id && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="ch-menu-item"
+                              onClick={() => {
+                                setOpenMenuSessionId(null);
+                                nav.openOperation(buildOperationJump(prepared, {
+                                  taskId: task.task_id,
+                                  workspaceId: item.workspace_id!,
+                                }));
+                              }}
+                            >
+                              <IconWrench size={13} />
+                              <span>查看工作区准备</span>
+                            </button>
+                          )}
+                          {prepared && <div className="ch-menu-sep" />}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="ch-menu-item danger"
+                            disabled={deleteDisabled}
+                            title={deleteDisabledReason}
+                            onClick={() => {
+                              setOpenMenuSessionId(null);
+                              onDeleteSession(session);
+                            }}
+                          >
+                            <IconTrash size={13} />
+                            <span>{deletingThis ? "正在删除…" : "删除会话"}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {policy && (
-                    <div className="ch-muted" style={{ fontSize: 11, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                       <span className="ch-code-inline">{policy.model_name}</span>
-                      {prepared && item?.workspace_id && (
-                        <button
-                          type="button"
-                          className="ch-id-chip-jump"
-                          style={{ fontSize: 11 }}
-                          onClick={() => nav.openOperation(buildOperationJump(prepared, { workspaceId: item.workspace_id! }))}
-                        >
-                          工作区已就绪
-                        </button>
+                      {prepared && (
+                        <span style={{ color: "var(--success-fg)" }}>工作区已就绪</span>
                       )}
                     </div>
                   )}
@@ -271,29 +438,29 @@ export function AgentSessionsSplit({
                       {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
                         <ActionButton
                           size="sm"
-                          variant="primary"
+                          variant={usePrimaryBtn ? "primary" : "default"}
                           disabled={!canCancelRun}
                           disabledReason={hub.whyCannot("task.command") ?? "当前任务不可继续"}
                           onClick={() => onResumeSpecialist(policy.role as "reviewer" | "verifier", session.session_id)}
                         >
                           <IconPlay size={11} />
-                          <span>继续{ROLE_LABELS[policy.role] ?? policy.role}</span>
+                          <span>继续{roleLabel}</span>
                         </ActionButton>
                       ) : (
                         <>
                           <ActionButton
                             size="sm"
-                            variant="primary"
-                            disabled={!canAdvance || !canResumeThis || decisionRequired}
+                            variant={usePrimaryBtn ? "primary" : "default"}
+                            disabled={continuingThis || !canAdvance || !canResumeThis || decisionRequired}
                             disabledReason={decisionRequired ? "请先补充意见" : continueReason}
                             onClick={() => onContinueSession(session)}
                           >
                             <IconPlay size={11} />
-                            <span>继续</span>
+                            <span>{continuingThis ? "提交中…" : "继续"}</span>
                           </ActionButton>
                           <ActionButton
                             size="sm"
-                            disabled={!canAdvance || !canResumeThis}
+                            disabled={continuingThis || !canAdvance || !canResumeThis}
                             disabledReason={continueReason}
                             onClick={() => onOpenReply({
                               sessionId: session.session_id,
@@ -307,45 +474,41 @@ export function AgentSessionsSplit({
                           </ActionButton>
                         </>
                       )}
-                      {prepared && (
-                        <ActionButton
-                          size="sm"
-                          disabled={!canQuery}
-                          onClick={() => nav.openDrawer({ kind: "diff", taskId: task.task_id, workItemId, title: "工作区代码改动" })}
-                        >
-                          <IconCode size={11} />
-                          <span>Diff</span>
-                        </ActionButton>
-                      )}
                     </div>
                   )}
 
                   <div className="ch-agent-run-list">
                     {session.runs.map(run => {
                       const selected = run.run_id === selectedRunId;
+                      const roundNum = roundIndexByRunId.get(run.run_id) ?? 1;
+                      const durationText = getRunDurationLabel(run);
+                      const runTitle = `第 ${roundNum} 轮 · ${roleLabel}${durationText ? ` · ${durationText}` : ""}`;
+                      const summaryPreview = run.handoff_summary ? stripMarkdownPreview(run.handoff_summary) : "";
                       return (
                         <button
                           key={run.run_id}
                           type="button"
                           className={`ch-agent-run-item ${selected ? "selected" : ""}`}
                           aria-pressed={selected}
-                          onClick={() => onSelectRun(run.run_id)}
+                          onClick={() => onSelectRun(run.run_id, session.session_id)}
                         >
                           <div className="ch-agent-run-item-top">
-                            <span className="ch-mono" style={{ fontWeight: 600 }}>{shortenId(run.run_id, 8, 6)}</span>
+                            <span className="ch-agent-run-item-title" title={`${runTitle} (${run.run_id})`}>
+                              {runTitle}
+                            </span>
                             {run.state === "succeeded" ? (
-                              <span className="ch-status neutral" style={{ height: 18 }}>
+                              <span className="ch-status neutral" style={{ height: 18, flexShrink: 0 }}>
                                 {run.reason_code === "agent_workspace_preparing" ? "准备代码" : "已结束"}
                               </span>
-                            ) : <StatusBadge value={run.state} />}
+                            ) : <StatusBadge value={run.state} domain="run" />}
                           </div>
-                          {run.handoff_summary && (
+                          {summaryPreview && (
                             <div
                               className="ch-muted"
                               style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                              title={run.handoff_summary}
+                              title={summaryPreview}
                             >
-                              {run.handoff_summary}
+                              {summaryPreview}
                             </div>
                           )}
                           <div className="ch-agent-run-item-meta">
@@ -363,18 +526,44 @@ export function AgentSessionsSplit({
 
           <div className="ch-agent-right">
             {!activeEntry ? (
-              <EmptyState icon={<IconCpu size={18} />} title="选择左侧一条运行记录" description="选中后在这里查看实时输出、工具调用和模型请求明细。" />
+              selectedRunId && followPending ? (
+                <>
+                  <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <IdChip value={selectedRunId} label="Run" />
+                      <StatusBadge value="queued" domain="run" label="排队中" />
+                      <span className="ch-muted" style={{ fontSize: 12 }}>正在同步最新运行记录…</span>
+                    </div>
+                  </div>
+                  <AgentRunLiveStream
+                    generation={hub.generation}
+                    taskId={task.task_id}
+                    runId={selectedRunId}
+                    runState="queued"
+                    nav={nav}
+                    hub={hub}
+                    task={task}
+                    onTerminal={() => onRunTerminal(selectedRunId)}
+                    onRefresh={() => onRunTerminal(selectedRunId)}
+                  />
+                </>
+              ) : (
+                <EmptyState icon={<IconCpu size={18} />} title="选择左侧一条运行记录" description="选中后在这里查看对话流、工具执行记录和模型请求明细。" />
+              )
             ) : (
               <>
                 <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 13 }}>
+                      第 {activeRoundNumber} 轮 · {activeRoleLabel}
+                    </strong>
                     <IdChip value={activeEntry.run.run_id} label="Run" />
-                    <StatusBadge value={activeEntry.run.state} />
+                    <StatusBadge value={activeEntry.run.state} domain="run" />
                     {activeEntry.run.reason_code && activeEntry.run.reason_code !== "agent_workspace_preparing" && (
                       <span className="ch-code-tag">{explainCode(activeEntry.run.reason_code).title}</span>
                     )}
                     {parseNumberSafe(activeEntry.run.reserved_cost) > 0 && (
-                      <span className="ch-muted ch-mono" style={{ fontSize: 11 }}>
+                      <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>
                         预留 {activeEntry.run.reserved_cost} {currency}
                       </span>
                     )}
@@ -391,25 +580,26 @@ export function AgentSessionsSplit({
                         <span>{runDetail?.loading ? "刷新中…" : "刷新详情"}</span>
                       </button>
                     )}
-                    {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (
-                      <ActionButton
-                        size="sm"
-                        variant="danger"
-                        disabled={!canCancelRun}
-                        disabledReason={hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
-                        onClick={() => onCancelRun(activeEntry.run.run_id)}
-                      >
-                        <IconClose size={11} />
-                        <span>取消本轮</span>
-                      </ActionButton>
-                    )}
+                    {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (() => {
+                      const cancellingThis = Boolean(isCancellingRun?.(activeEntry.run.run_id));
+                      return (
+                        <ActionButton
+                          size="sm"
+                          variant="danger"
+                          disabled={cancellingThis || !canCancelRun}
+                          disabledReason={cancellingThis ? "正在取消本轮…" : hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
+                          onClick={() => onCancelRun(activeEntry.run.run_id)}
+                        >
+                          <IconClose size={11} />
+                          <span>{cancellingThis ? "取消中…" : "取消本轮"}</span>
+                        </ActionButton>
+                      );
+                    })()}
                   </div>
                 </div>
 
                 {activeEntry.session.policy && (
-                  <div className="ch-muted" style={{ fontSize: 11, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <span>{ROLE_LABELS[activeEntry.session.policy.role] ?? activeEntry.session.policy.role}</span>
-                    <span>·</span>
+                  <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <span className="ch-mono">{activeEntry.session.policy.model_name}</span>
                     <span>·</span>
                     <span>{apiProtocolShortLabel(activeEntry.session.policy.api_protocol)}</span>
@@ -428,36 +618,38 @@ export function AgentSessionsSplit({
                   runId={activeEntry.run.run_id}
                   runState={activeEntry.run.state}
                   nav={nav}
+                  hub={hub}
+                  task={task}
+                  runDetail={runDetail?.value ?? null}
+                  promptText={activeWorkItemPrompt}
+                  handoffSummaryFallback={activeEntry.run.handoff_summary}
                   onTerminal={() => onRunTerminal(activeEntry.run.run_id)}
                   onRefresh={() => onRunTerminal(activeEntry.run.run_id)}
                 />
 
                 {runDetail?.loading && !runDetail.value && (
-                  <p className="ch-muted" style={{ margin: 0 }}>正在加载工具调用与模型请求明细…</p>
+                  <p className="ch-muted" style={{ margin: 0 }}>正在加载模型请求与技术明细…</p>
                 )}
                 {runDetail?.error && <ErrorNotice code={runDetail.error} prefix="读取运行明细失败" />}
                 {runDetail?.value && (
                   <>
                     {activeEntry.session.policy?.role !== "coordinator" && <RunProgress run={runDetail.value} />}
-                    <AgentRunDetailView run={runDetail.value} currency={currency} nav={nav} hub={hub} task={task} />
+                    <AgentRunDetailView
+                      run={runDetail.value}
+                      currency={currency}
+                      nav={nav}
+                      hub={hub}
+                      task={task}
+                      embeddedInFeed
+                      fallbackModelName={activeEntry.session.policy?.model_name}
+                      workItem={activeWorkItem}
+                    />
                   </>
                 )}
               </>
             )}
           </div>
         </div>
-      )}
-
-      {selectedWorkItem && (
-        <details className="ch-disclosure">
-          <summary>
-            <span>工作项能力与前置条件</span>
-            <IconChevronDown size={13} />
-          </summary>
-          <div className="ch-disclosure-body">
-            <AgentWorkItemCard item={selectedWorkItem} />
-          </div>
-        </details>
       )}
     </div>
   );

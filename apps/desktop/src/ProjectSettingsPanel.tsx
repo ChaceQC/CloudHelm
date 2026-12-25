@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { codeOf, sessionChanged } from "./api";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IconCheck, IconCode, IconRefresh, IconSettings } from "./components/Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./components/Primitives";
 import { SourceImportSelector } from "./components/SourceImportSelector";
 import { shortenId } from "./lib/format";
+import { useCommandAction } from "./lib/useCommandAction";
+import { useScopedQuery } from "./lib/useScopedQuery";
 import type { CollaborationMode, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
+import "./styles/phase4-ops-settings.css";
 
 const BUDGET_PRESETS = ["5", "10", "20", "50"];
 const INCIDENT_BUDGET_PRESETS = ["0", "1", "2", "5"];
@@ -14,6 +16,8 @@ const DEFAULT_AUTOMATION: ProjectAutomationSettings = {
   default_budget_amount: "10",
   default_budget_currency: "USD",
   default_collaboration_mode: "single",
+  default_human_test: "disabled",
+  default_human_test_skip_allowed: false,
   max_auto_continue_rounds: 8,
   max_auto_rework_attempts: 3,
   incident_investigation_budget_amount: "2",
@@ -34,6 +38,13 @@ function parseDomainList(raw: string): string[] {
   return result;
 }
 
+function extractProjectRevision(result: unknown): number | null {
+  if (!result || typeof result !== "object") return null;
+  const project = (result as { project?: { revision?: unknown } }).project;
+  if (!project || typeof project.revision !== "number" || !Number.isFinite(project.revision)) return null;
+  return project.revision;
+}
+
 export function ProjectSettingsPanel({
   hub,
   section = "all",
@@ -51,9 +62,10 @@ export function ProjectSettingsPanel({
   );
 
   const [projectName, setProjectName] = useState<string>(() => project?.name ?? "");
-  const [renaming, setRenaming] = useState(false);
-  const [renameSaved, setRenameSaved] = useState(false);
-  const [renameError, setRenameError] = useState("");
+  const [nameDirty, setNameDirty] = useState(false);
+  const [automationDirty, setAutomationDirty] = useState(false);
+  const nameDirtyRef = useRef(false);
+  const formDirtyRef = useRef(false);
   const [form, setForm] = useState<ProjectAutomationSettings>(() => ({
     ...DEFAULT_AUTOMATION,
     ...(project?.automation ?? {}),
@@ -62,72 +74,101 @@ export function ProjectSettingsPanel({
     () => (project?.automation?.web_allowed_domains ?? []).join("\n"),
   );
   const [projectRev, setProjectRev] = useState<number>(() => project?.revision ?? 1);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
-  const [error, setError] = useState("");
+  const [savedMessage, setSavedMessage] = useState("");
+  const [partialNotice, setPartialNotice] = useState("");
   const [sourcePreviewId, setSourcePreviewId] = useState("");
 
-  const loadSettings = () => {
-    if (!projectId || !hub.generation || section === "source") return;
-    setLoading(true);
-    setError("");
-    void hub.query<ProjectAutomationSettingsView>(
-      `/api/projects/${encodeURIComponent(projectId)}/automation-settings`,
-    ).then(
-      data => {
-        const merged = { ...DEFAULT_AUTOMATION, ...data.automation };
-        setForm(merged);
-        setWebDomainsText((merged.web_allowed_domains ?? []).join("\n"));
-        setProjectRev(data.project_revision);
-      },
-      reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); },
-    ).finally(() => setLoading(false));
+  const renameAction = useCommandAction(hub);
+  const saveAction = useCommandAction(hub);
+
+  const settingsQuery = useScopedQuery<ProjectAutomationSettingsView>({
+    hub,
+    route: projectId ? `/api/projects/${encodeURIComponent(projectId)}/automation-settings` : undefined,
+    enabled: Boolean(projectId && section !== "source"),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0automation`,
+    deps: [hub.domainRevs.project],
+  });
+
+  const loading = settingsQuery.loading || settingsQuery.refreshing;
+
+  useEffect(() => {
+    nameDirtyRef.current = false;
+    setNameDirty(false);
+    formDirtyRef.current = false;
+    setAutomationDirty(false);
+    setProjectName(project?.name ?? "");
+    setProjectRev(project?.revision ?? 1);
+    setSavedMessage("");
+    setPartialNotice("");
+    renameAction.clearError();
+    saveAction.clearError();
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!settingsQuery.data) return;
+    setProjectRev(prev => Math.max(prev, settingsQuery.data!.project_revision));
+    if (!formDirtyRef.current) {
+      const merged = { ...DEFAULT_AUTOMATION, ...settingsQuery.data.automation };
+      setForm(merged);
+      setWebDomainsText((merged.web_allowed_domains ?? []).join("\n"));
+    }
+  }, [settingsQuery.data]);
+
+  useEffect(() => {
+    if (!project) return;
+    if (!nameDirtyRef.current) {
+      setProjectName(project.name);
+    }
+  }, [projectId, project?.name]);
+
+  useEffect(() => {
+    if (!project) return;
+    setProjectRev(prev => Math.max(prev, project.revision));
+  }, [projectId, project?.revision]);
+
+  const markAutomationDirty = () => {
+    formDirtyRef.current = true;
+    setAutomationDirty(true);
+    setSavedMessage("");
+    setPartialNotice("");
+    saveAction.clearError();
   };
 
-  useEffect(() => {
-    setSavedNotice(false);
-    setRenameSaved(false);
-    setRenameError("");
-    loadSettings();
-  }, [projectId, hub.generation, section]);
-
-  useEffect(() => {
-    if (project) {
-      setProjectName(project.name);
-      setProjectRev(prev => Math.max(prev, project.revision));
-    }
-  }, [projectId, project?.name, project?.revision]);
+  const reloadSettingsFromServer = () => {
+    nameDirtyRef.current = false;
+    setNameDirty(false);
+    formDirtyRef.current = false;
+    setAutomationDirty(false);
+    if (project) setProjectName(project.name);
+    setSavedMessage("");
+    setPartialNotice("");
+    renameAction.clearError();
+    saveAction.clearError();
+    settingsQuery.reload();
+  };
 
   if (!project) return null;
 
+  const renameLockKey = `project:${projectId}:rename`;
+  const saveLockKey = `project:${projectId}:automation`;
+  const renaming = renameAction.isRunning(renameLockKey) || hub.isBusy(renameLockKey);
+  const savingAutomation = saveAction.isRunning(saveLockKey) || hub.isBusy(saveLockKey);
+  const savingAll = renaming || savingAutomation;
   const canManage = hub.can("project.manage");
-  const manageDisabledReason = hub.whyCannot("project.manage");
   const currentRevision = Math.max(project.revision, projectRev);
-  const trimmedName = projectName.trim();
-  const canSubmitRename = canManage && !renaming && trimmedName.length > 0 && trimmedName !== project.name;
 
-  const handleRename = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmitRename) return;
-    setRenameError("");
-    setRenameSaved(false);
-    setRenaming(true);
-    const outcome = await hub.command(
-      `/api/projects/${encodeURIComponent(projectId)}`,
-      { expected_project_revision: currentRevision, name: trimmedName },
-      "PATCH",
-    );
-    setRenaming(false);
-    if (outcome.ok) {
-      setRenameSaved(true);
-      loadSettings();
-    } else if (outcome.error) {
-      setRenameError(outcome.error);
-    }
-  };
+  const trimmedName = projectName.trim();
+  const hasNameChange = trimmedName !== project.name;
+  const hasAnyChange = hasNameChange || automationDirty;
+  const saveAllDisabledReason = hub.whyCannot("project.manage", renaming ? renameLockKey : saveLockKey)
+    ?? (hasNameChange && !trimmedName ? "项目名称不能为空" : undefined)
+    ?? (!hasAnyChange ? "当前没有未保存的修改" : undefined);
+
+  const currencySymbol = form.default_budget_currency === "CNY" ? "¥" : "$";
+  const humanTestMode = form.default_human_test ?? "disabled";
 
   const toggleBinding = (bindingId: string) => {
+    markAutomationDirty();
     setForm(prev => {
       const has = prev.default_deployment_binding_ids.includes(bindingId);
       const next = has
@@ -135,38 +176,85 @@ export function ProjectSettingsPanel({
         : [...prev.default_deployment_binding_ids, bindingId];
       return { ...prev, default_deployment_binding_ids: next };
     });
-    setSavedNotice(false);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManage) return;
-    setError("");
-    setSavedNotice(false);
-    setSaving(true);
-    const parsedDomains = parseDomainList(webDomainsText);
-    const outcome = await hub.command(
-      `/api/projects/${encodeURIComponent(projectId)}/automation-settings`,
-      {
-        expected_project_revision: Math.max(project.revision, projectRev),
-        automation: {
-          ...form,
-          default_budget_amount: form.default_budget_amount.trim(),
-          incident_investigation_budget_amount: form.incident_investigation_budget_amount.trim(),
-          max_auto_continue_rounds: Number(form.max_auto_continue_rounds),
-          max_auto_rework_attempts: Number(form.max_auto_rework_attempts),
-          web_access_enabled: Boolean(form.web_access_enabled),
-          web_allowed_domains: parsedDomains,
-        },
-      },
-    );
-    setSaving(false);
-    if (outcome.ok) {
-      setSavedNotice(true);
-      loadSettings();
-    } else if (outcome.error) {
-      setError(outcome.error);
+    if (!canManage || savingAll || !hasAnyChange) return;
+    if (hasNameChange && !trimmedName) return;
+
+    setSavedMessage("");
+    setPartialNotice("");
+    renameAction.clearError();
+    saveAction.clearError();
+
+    let workingRevision = currentRevision;
+    let savedName = false;
+    let savedAutomation = false;
+
+    if (hasNameChange) {
+      const renameOutcome = await renameAction.run(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        { expected_project_revision: workingRevision, name: trimmedName },
+        "PATCH",
+        { lockKey: renameLockKey, actionKey: renameLockKey },
+      );
+      if (!renameOutcome.ok) return;
+      savedName = true;
+      nameDirtyRef.current = false;
+      setNameDirty(false);
+      setProjectName(trimmedName);
+      const nextRev = extractProjectRevision(renameOutcome.receipt?.result) ?? (workingRevision + 1);
+      workingRevision = Math.max(workingRevision + 1, nextRev);
+      setProjectRev(prev => Math.max(prev, workingRevision));
     }
+
+    if (automationDirty) {
+      const parsedDomains = parseDomainList(webDomainsText);
+      const nextHumanTest = form.default_human_test ?? "disabled";
+      const automationOutcome = await saveAction.run(
+        `/api/projects/${encodeURIComponent(projectId)}/automation-settings`,
+        {
+          expected_project_revision: workingRevision,
+          automation: {
+            ...form,
+            default_budget_amount: form.default_budget_amount.trim(),
+            incident_investigation_budget_amount: form.incident_investigation_budget_amount.trim(),
+            default_human_test: nextHumanTest,
+            default_human_test_skip_allowed: nextHumanTest === "required"
+              ? Boolean(form.default_human_test_skip_allowed)
+              : false,
+            max_auto_continue_rounds: Number.isFinite(Number(form.max_auto_continue_rounds))
+              ? Number(form.max_auto_continue_rounds)
+              : DEFAULT_AUTOMATION.max_auto_continue_rounds,
+            max_auto_rework_attempts: Number(form.max_auto_rework_attempts),
+            web_access_enabled: Boolean(form.web_access_enabled),
+            web_allowed_domains: parsedDomains,
+          },
+        },
+        "POST",
+        { lockKey: saveLockKey, actionKey: saveLockKey },
+      );
+      if (!automationOutcome.ok) {
+        if (savedName) {
+          setPartialNotice("项目名称已保存，但自动化设置提交失败，请查看错误并重试。");
+          settingsQuery.reload();
+        }
+        return;
+      }
+      savedAutomation = true;
+      formDirtyRef.current = false;
+      setAutomationDirty(false);
+    }
+
+    if (savedName && savedAutomation) {
+      setSavedMessage("项目名称与自动化设置已全部保存，新策略将应用于后续任务和发布。");
+    } else if (savedName) {
+      setSavedMessage("项目名称已保存。");
+    } else if (savedAutomation) {
+      setSavedMessage("自动化设置已保存，将应用于后续任务和发布。");
+    }
+    settingsQuery.reload();
   };
 
   if (section === "source") {
@@ -196,6 +284,10 @@ export function ProjectSettingsPanel({
     );
   }
 
+  const changedParts: string[] = [];
+  if (hasNameChange) changedParts.push("项目名称");
+  if (automationDirty) changedParts.push("自动化设置");
+
   return (
     <div className="ch-single-pane">
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
@@ -205,10 +297,10 @@ export function ProjectSettingsPanel({
             <span>项目基本信息与自动化 · {project.name}</span>
           </h1>
           <p className="ch-muted" style={{ margin: "2px 0 0" }}>
-            配置项目名称、默认研发策略、自动推进上限和默认发布环境。
+            统一管理项目名称、默认研发与人工测试策略、自动推进上限和默认发布环境。
           </p>
         </div>
-        <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={loadSettings}>
+        <button type="button" className="ch-btn ch-btn-sm" disabled={loading || savingAll} onClick={reloadSettingsFromServer}>
           <IconRefresh size={12} />
           <span>{loading ? "读取中…" : "重新读取"}</span>
         </button>
@@ -218,52 +310,58 @@ export function ProjectSettingsPanel({
         <Callout tone="info">当前账号只有查看权限，修改设置需要项目管理权限。</Callout>
       )}
 
-      {/* Card 1: Basic Info */}
-      <form className="ch-card" onSubmit={e => void handleRename(e)}>
-        <div className="ch-section-head">
-          <h2 className="ch-section-title">基本信息</h2>
-          <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>修订 r{currentRevision}</span>
-        </div>
-        <KeyValueGrid
-          items={[
-            { label: "项目 ID", value: <IdChip value={project.project_id} /> },
-            { label: "所有者", value: <IdChip value={project.owner_user_id} /> },
-            { label: "权限修订", value: <span className="ch-mono">r{project.permission_revision}</span> },
-            { label: "策略修订", value: <span className="ch-mono">r{project.policy_revision}</span> },
-          ]}
+      {savedMessage && <Callout tone="success">{savedMessage}</Callout>}
+      {partialNotice && <Callout tone="warn">{partialNotice}</Callout>}
+      {settingsQuery.error && <ErrorNotice code={settingsQuery.error} prefix="读取自动化设置失败" />}
+      {settingsQuery.refreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={settingsQuery.refreshError}
+          prefix="后台刷新自动化设置失败（仍显示当前内容）"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadSettingsFromServer}>重试</button>}
         />
-        <label className="ch-field">
-          <span className="ch-field-label">项目名称（1～160 字）</span>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      )}
+      {renameAction.error && <ErrorNotice code={renameAction.error} prefix="保存项目名称失败" />}
+      {saveAction.error && <ErrorNotice code={saveAction.error} prefix="保存自动化设置失败" />}
+
+      <form className="ch-settings-cards" onSubmit={e => void handleSaveAll(e)}>
+        {/* Card 1: Basic Info */}
+        <section className="ch-card">
+          <div className="ch-section-head">
+            <h2 className="ch-section-title">基本信息</h2>
+            <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>修订 r{currentRevision}</span>
+          </div>
+          <KeyValueGrid
+            items={[
+              { label: "项目 ID", value: <IdChip value={project.project_id} /> },
+              { label: "所有者", value: <IdChip value={project.owner_user_id} /> },
+              { label: "权限修订", value: <span className="ch-mono">r{project.permission_revision}</span> },
+              { label: "策略修订", value: <span className="ch-mono">r{project.policy_revision}</span> },
+            ]}
+          />
+          <label className="ch-field">
+            <span className="ch-field-label">
+              项目名称（1～160 字）{nameDirty && hasNameChange ? " · 未保存" : ""}
+            </span>
             <input
               className="ch-input"
-              style={{ flex: 1, minWidth: 220 }}
-              disabled={!canManage || renaming}
+              disabled={!canManage || savingAll}
               value={projectName}
               maxLength={160}
               required
-              onChange={e => { setProjectName(e.target.value); setRenameSaved(false); setRenameError(""); }}
+              onChange={e => {
+                nameDirtyRef.current = true;
+                setNameDirty(true);
+                setProjectName(e.target.value);
+                setSavedMessage("");
+                setPartialNotice("");
+                renameAction.clearError();
+              }}
               placeholder="输入项目名称"
             />
-            <ActionButton
-              type="submit"
-              variant="primary"
-              disabled={!canSubmitRename}
-              disabledReason={manageDisabledReason ?? (!trimmedName ? "名称不能为空" : trimmedName === project.name ? "名称未修改" : undefined)}
-            >
-              <IconCheck size={13} />
-              <span>{renaming ? "保存中…" : "保存名称"}</span>
-            </ActionButton>
-          </div>
-        </label>
-        {renameSaved && <Callout tone="success">项目名称已更新。</Callout>}
-        {renameError && <ErrorNotice code={renameError} prefix="重命名失败" />}
-      </form>
+          </label>
+        </section>
 
-      {savedNotice && <Callout tone="success">自动化设置已保存，将应用于后续任务和发布。</Callout>}
-      {error && <ErrorNotice code={error} prefix="保存设置失败" />}
-
-      <form className="ch-settings-cards" onSubmit={e => void handleSave(e)}>
         {/* Card 2: Default Dev Strategy */}
         <section className="ch-card">
           <h2 className="ch-section-title">研发默认策略</h2>
@@ -277,40 +375,93 @@ export function ProjectSettingsPanel({
                 <button
                   key={mode}
                   type="button"
-                  disabled={!canManage}
+                  disabled={!canManage || savingAll}
                   className={`ch-choice-card ${form.default_collaboration_mode === mode ? "selected skip" : ""}`}
-                  onClick={() => { setForm(prev => ({ ...prev, default_collaboration_mode: mode })); setSavedNotice(false); }}
+                  onClick={() => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, default_collaboration_mode: mode }));
+                  }}
                 >
                   <strong>{title}</strong>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{desc}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{desc}</span>
                 </button>
               ))}
             </div>
           </div>
 
+          <div className="ch-field">
+            <span className="ch-field-label">默认人工测试策略</span>
+            <div className="ch-collab-choices">
+              {([
+                ["disabled", "无需人工测试", "通过自动验收与审查后即可完成任务"],
+                ["required", "必须人工测试", "自动验收后需测试人员核验确认再完成"],
+              ] as const).map(([mode, title, desc]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={!canManage || savingAll}
+                  className={`ch-choice-card ${humanTestMode === mode ? "selected skip" : ""}`}
+                  onClick={() => {
+                    markAutomationDirty();
+                    setForm(prev => ({
+                      ...prev,
+                      default_human_test: mode,
+                      default_human_test_skip_allowed: mode === "required"
+                        ? Boolean(prev.default_human_test_skip_allowed)
+                        : false,
+                    }));
+                  }}
+                >
+                  <strong>{title}</strong>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{desc}</span>
+                </button>
+              ))}
+            </div>
+            {humanTestMode === "required" && (
+              <label className="ch-check" style={{ marginTop: 6 }}>
+                <input
+                  type="checkbox"
+                  disabled={!canManage || savingAll}
+                  checked={Boolean(form.default_human_test_skip_allowed)}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, default_human_test_skip_allowed: e.target.checked }));
+                  }}
+                />
+                <span>允许有权限的测试人员在必要时跳过人工测试</span>
+              </label>
+            )}
+          </div>
+
           <div className="ch-form-row">
             <div className="ch-field">
               <span className="ch-field-label">
-                <span>默认任务预算上限</span>
+                <span>默认任务预算上限（{form.default_budget_currency}）</span>
                 <span className="ch-preset-row">
                   {BUDGET_PRESETS.map(val => (
                     <button
                       key={val}
                       type="button"
-                      disabled={!canManage}
+                      disabled={!canManage || savingAll}
                       className={`ch-preset-btn ${form.default_budget_amount === val ? "active" : ""}`}
-                      onClick={() => { setForm(prev => ({ ...prev, default_budget_amount: val })); setSavedNotice(false); }}
+                      onClick={() => {
+                        markAutomationDirty();
+                        setForm(prev => ({ ...prev, default_budget_amount: val }));
+                      }}
                     >
-                      {val}
+                      {currencySymbol}{val}
                     </button>
                   ))}
                 </span>
               </span>
               <input
                 className="ch-input ch-input-mono"
-                disabled={!canManage}
+                disabled={!canManage || savingAll}
                 value={form.default_budget_amount}
-                onChange={e => { setForm(prev => ({ ...prev, default_budget_amount: e.target.value })); setSavedNotice(false); }}
+                onChange={e => {
+                  markAutomationDirty();
+                  setForm(prev => ({ ...prev, default_budget_amount: e.target.value }));
+                }}
                 required
                 inputMode="decimal"
                 pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
@@ -321,12 +472,15 @@ export function ProjectSettingsPanel({
               <span className="ch-field-label">默认币种</span>
               <select
                 className="ch-select"
-                disabled={!canManage}
+                disabled={!canManage || savingAll}
                 value={form.default_budget_currency}
-                onChange={e => { setForm(prev => ({ ...prev, default_budget_currency: e.target.value as "USD" | "CNY" })); setSavedNotice(false); }}
+                onChange={e => {
+                  markAutomationDirty();
+                  setForm(prev => ({ ...prev, default_budget_currency: e.target.value as "USD" | "CNY" }));
+                }}
               >
-                <option value="USD">USD（美元）</option>
-                <option value="CNY">CNY（人民币）</option>
+                <option value="USD">USD（美元 $）</option>
+                <option value="CNY">CNY（人民币 ¥）</option>
               </select>
             </label>
           </div>
@@ -335,37 +489,24 @@ export function ProjectSettingsPanel({
         {/* Card 3: Auto-advance Limits */}
         <section className="ch-card">
           <h2 className="ch-section-title">自动推进上限</h2>
-          <div className="ch-form-row">
-            <label className="ch-field">
-              <span className="ch-field-label">自动续跑轮次上限（0～32 轮）</span>
-              <input
-                className="ch-input ch-input-mono"
-                type="number"
-                min={0}
-                max={32}
-                disabled={!canManage}
-                value={form.max_auto_continue_rounds}
-                onChange={e => { setForm(prev => ({ ...prev, max_auto_continue_rounds: Number(e.target.value) })); setSavedNotice(false); }}
-                required
-              />
-              <span className="ch-field-hint">保留字段（当前已取消自动续跑/对话轮次限制，任务将持续推进直至完成、达到预算或需人工决策）。</span>
-            </label>
-
-            <label className="ch-field">
-              <span className="ch-field-label">自动返工次数上限（0～16 次）</span>
-              <input
-                className="ch-input ch-input-mono"
-                type="number"
-                min={0}
-                max={16}
-                disabled={!canManage}
-                value={form.max_auto_rework_attempts}
-                onChange={e => { setForm(prev => ({ ...prev, max_auto_rework_attempts: Number(e.target.value) })); setSavedNotice(false); }}
-                required
-              />
-              <span className="ch-field-hint">验收失败或合并冲突时，最多自动修复几次。</span>
-            </label>
-          </div>
+          <label className="ch-field">
+            <span className="ch-field-label">自动返工次数上限（0～16 次）</span>
+            <input
+              className="ch-input ch-input-mono"
+              style={{ maxWidth: 260 }}
+              type="number"
+              min={0}
+              max={16}
+              disabled={!canManage || savingAll}
+              value={form.max_auto_rework_attempts}
+              onChange={e => {
+                markAutomationDirty();
+                setForm(prev => ({ ...prev, max_auto_rework_attempts: Number(e.target.value) }));
+              }}
+              required
+            />
+            <span className="ch-field-hint">验收失败或合并冲突时，最多自动修复几次。</span>
+          </label>
 
           <div className="ch-field">
             <span className="ch-field-label">
@@ -375,11 +516,14 @@ export function ProjectSettingsPanel({
                   <button
                     key={val}
                     type="button"
-                    disabled={!canManage}
+                    disabled={!canManage || savingAll}
                     className={`ch-preset-btn ${form.incident_investigation_budget_amount === val ? "active" : ""}`}
-                    onClick={() => { setForm(prev => ({ ...prev, incident_investigation_budget_amount: val })); setSavedNotice(false); }}
+                    onClick={() => {
+                      markAutomationDirty();
+                      setForm(prev => ({ ...prev, incident_investigation_budget_amount: val }));
+                    }}
                   >
-                    {val === "0" ? "关闭 (0)" : val}
+                    {val === "0" ? "关闭 (0)" : `${currencySymbol}${val}`}
                   </button>
                 ))}
               </span>
@@ -387,9 +531,12 @@ export function ProjectSettingsPanel({
             <input
               className="ch-input ch-input-mono"
               style={{ maxWidth: 260 }}
-              disabled={!canManage}
+              disabled={!canManage || savingAll}
               value={form.incident_investigation_budget_amount}
-              onChange={e => { setForm(prev => ({ ...prev, incident_investigation_budget_amount: e.target.value })); setSavedNotice(false); }}
+              onChange={e => {
+                markAutomationDirty();
+                setForm(prev => ({ ...prev, incident_investigation_budget_amount: e.target.value }));
+              }}
               required
               inputMode="decimal"
               pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
@@ -407,17 +554,22 @@ export function ProjectSettingsPanel({
             <div className="ch-form-stack">
               {environments.map(env => {
                 const checked = form.default_deployment_binding_ids.includes(env.object_id);
+                const envName = env.environment_id?.trim() || env.target_id || shortenId(env.object_id);
+                const targetSuffix = env.environment_id && env.target_id ? ` · 节点 ${env.target_id}` : "";
                 return (
                   <label className="ch-check" key={env.object_id}>
                     <input
                       type="checkbox"
-                      disabled={!canManage}
+                      disabled={!canManage || savingAll}
                       checked={checked}
                       onChange={() => toggleBinding(env.object_id)}
                     />
                     <span>
-                      <strong>{env.target_id ?? shortenId(env.object_id)}</strong>
-                      <span className="ch-muted" style={{ marginLeft: 6 }}>({shortenId(env.object_id, 12, 4)})</span>
+                      <strong>{envName}</strong>
+                      {targetSuffix && <span className="ch-muted">{targetSuffix}</span>}
+                      <span className="ch-muted ch-mono" style={{ marginLeft: 6, fontSize: 12 }}>
+                        ({shortenId(env.object_id, 10, 4)})
+                      </span>
                     </span>
                   </label>
                 );
@@ -433,11 +585,11 @@ export function ProjectSettingsPanel({
           <label className="ch-check">
             <input
               type="checkbox"
-              disabled={!canManage}
+              disabled={!canManage || savingAll}
               checked={form.web_access_enabled}
               onChange={e => {
+                markAutomationDirty();
                 setForm(prev => ({ ...prev, web_access_enabled: e.target.checked }));
-                setSavedNotice(false);
               }}
             />
             <span>
@@ -452,11 +604,11 @@ export function ProjectSettingsPanel({
             <textarea
               className="ch-textarea ch-input-mono"
               rows={3}
-              disabled={!canManage || !form.web_access_enabled}
+              disabled={!canManage || savingAll || !form.web_access_enabled}
               value={webDomainsText}
               onChange={e => {
+                markAutomationDirty();
                 setWebDomainsText(e.target.value);
-                setSavedNotice(false);
               }}
               placeholder={"docs.python.org\nfastapi.tiangolo.com"}
             />
@@ -467,15 +619,23 @@ export function ProjectSettingsPanel({
         </section>
 
         <div className="ch-settings-save-bar">
-          <span className="ch-muted" style={{ fontSize: 12 }}>研发策略、自动上限、联网设置和默认发布环境将一并保存。</span>
+          <span className="ch-p4-save-status">
+            {changedParts.length > 0 ? (
+              <span style={{ color: "var(--warn-fg)", fontWeight: 500 }}>
+                有未保存修改（{changedParts.join("、")}），点击右侧按钮一并保存
+              </span>
+            ) : (
+              <span className="ch-muted">项目名称与全部自动化策略统一在此保存。</span>
+            )}
+          </span>
           <ActionButton
             type="submit"
             variant="primary"
-            disabled={!canManage || saving}
-            disabledReason={manageDisabledReason}
+            disabled={!canManage || savingAll || Boolean(saveAllDisabledReason)}
+            disabledReason={saveAllDisabledReason}
           >
             <IconCheck size={13} />
-            <span>{saving ? "保存中…" : "保存自动化设置"}</span>
+            <span>{savingAll ? "正在保存…" : "保存全部设置"}</span>
           </ActionButton>
         </div>
       </form>

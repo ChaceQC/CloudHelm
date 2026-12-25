@@ -1,14 +1,19 @@
-import { useState } from "react";
-import { amountPattern, useIncidentQuery } from "../lib/incidents";
+import { useEffect, useState } from "react";
+import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
-import type { BudgetCurrency, IncidentView, ModelConfigCatalogView } from "../types";
+import { useCommandAction } from "../lib/useCommandAction";
+import "../styles/phase4-ops-settings.css";
+import type { BudgetCurrency, IncidentView, ModelConfigCatalogView, PendingCommand, RestartListView } from "../types";
 import type { Hub } from "../useHub";
 import type { Progress } from "./IncidentRepair";
+import { MarkdownView } from "./MarkdownView";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 type RequestedAction = "request_restart" | "request_repair";
 
-interface Investigation {
+const INVESTIGATION_BUDGET_PRESETS = ["0.5", "1", "2", "5"] as const;
+
+export interface Investigation {
   report: {
     release_id: string | null; generated_at: string;
     evidence: string[]; inferences: string[]; unknowns: string[]; suggestions: string[];
@@ -30,52 +35,172 @@ interface BaseIncidentScope {
 interface InvestigationProps extends BaseIncidentScope {
   canRequest: boolean;
   progress: Progress | undefined;
-  onReview: (tab: "restarts" | "repair") => void;
+  onReview: (target: "restarts" | "repair" | "evidence" | "probes") => void;
+  /** 父组件已拉取时直接透传，避免重复请求 /investigation；未传时自动回退拉取。 */
+  investigation?: IncidentQueryResult<Investigation>;
+  /** 父组件已拉取时直接透传，避免重复请求 /restarts。 */
+  restarts?: IncidentQueryResult<RestartListView>;
+  onInvestigationStarted?: () => void;
 }
 
 export function IncidentInvestigation(props: InvestigationProps) {
-  const { hub, nav, route, reload } = props;
-  const { data, error } = useIncidentQuery<Investigation>(hub, route + "/investigation", reload);
-  if (error) return <ErrorNotice code={error} prefix="查询诊断报告失败" />;
+  const { hub, nav, route, reload, investigation, onReview } = props;
+  const fallback = useIncidentQuery<Investigation>(hub, route + "/investigation", reload, investigation === undefined);
+  const query = investigation ?? fallback;
+  const { data, error, refreshError, reload: reloadInvestigation } = query;
+
+  if (error && !data) {
+    return (
+      <ErrorNotice
+        code={error}
+        prefix="查询诊断报告失败"
+        action={(
+          <button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>
+            重试
+          </button>
+        )}
+      />
+    );
+  }
   if (!data) return <p className="ch-muted">正在查询诊断报告…</p>;
+
   const { report, task_id, run_state, reason_code, agent_summary, agent_requested_action, budget } = data;
   const { release_id, recommendation } = report;
+
+  const diagSections: ReadonlyArray<{ label: string; lines: string[] }> = [
+    { label: "证据", lines: report.evidence },
+    { label: "推断", lines: report.inferences },
+    { label: "待查事项", lines: report.unknowns },
+    { label: "建议", lines: report.suggestions },
+  ];
+
+  const presetJumpCards: ReadonlyArray<{
+    key: "evidence" | "probes" | "restarts" | "repair";
+    title: string;
+    desc: string;
+    recommended?: boolean;
+  }> = [
+    {
+      key: "evidence",
+      title: "排查容器日志与指标",
+      desc: "查看故障前后的脱敏日志、实时输出与 7 天突刺",
+      recommended: recommendation === "inspect" || recommendation === "inspect_entry",
+    },
+    {
+      key: "probes",
+      title: "查看探针与通知记录",
+      desc: "核对探针历史失败时间线与告警确认情况",
+    },
+    {
+      key: "restarts",
+      title: "核对并重启受影响服务",
+      desc: "按原镜像安全重启异常服务并追踪节点上报",
+      recommended: recommendation === "request_restart" || agent_requested_action === "request_restart",
+    },
+    {
+      key: "repair",
+      title: "基于线上版本发起修复",
+      desc: "核对当前提交并创建维护分支修复任务",
+      recommended: recommendation === "request_repair" || agent_requested_action === "request_repair",
+    },
+  ];
+
   return (
     <>
+      {refreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={refreshError}
+          prefix="刷新诊断报告失败"
+          action={(
+            <button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>
+              重试
+            </button>
+          )}
+        />
+      )}
+
       <section className="ch-card">
         <div className="ch-events-toolbar">
           <h3 className="ch-section-title">预设诊断</h3>
           <TimeText value={report.generated_at} />
-          {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openObject(release_id)} />}
+          {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openRelease(release_id)} />}
         </div>
-        {([["证据", report.evidence], ["推断", report.inferences],
-          ["待查事项", report.unknowns], ["建议", report.suggestions]] as const).map(([label, lines]) => (
-          <div key={label}>
-            <strong>{label}</strong>
-            {lines.length ? lines.map(line => <div key={line}>{line}</div>) : <div className="ch-muted">暂无</div>}
-          </div>
-        ))}
+
+        <div className="ch-p4-diag-grid">
+          {diagSections.map(section => (
+            <div className="ch-p4-diag-card" key={section.label}>
+              <div className="ch-p4-diag-card-head">
+                <span>{section.label}</span>
+                <span className="ch-muted">{section.lines.length} 项</span>
+              </div>
+              {section.lines.length > 0 ? (
+                <ul className="ch-p4-diag-list">
+                  {section.lines.map((line, index) => (
+                    <li key={`${section.label}-${index}`}>
+                      <MarkdownView content={line} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="ch-muted" style={{ fontSize: 12 }}>暂无</span>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="ch-p4-preset-cards" aria-label="快捷排查与处置入口">
+          {presetJumpCards.map(card => (
+            <button
+              key={card.key}
+              type="button"
+              className="ch-p4-preset-card"
+              onClick={() => onReview(card.key)}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", justifyContent: "space-between" }}>
+                <strong>{card.title}</strong>
+                {card.recommended && <StatusBadge value="info" label="推荐" />}
+              </div>
+              <span className="ch-p4-preset-card-desc">{card.desc}</span>
+            </button>
+          ))}
+        </div>
+
         {recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") && (
           <ActionReview {...props} action={recommendation} fromAgent={false} />
         )}
       </section>
+
       <section className="ch-card">
         <h3 className="ch-section-title">运维 Agent 调查</h3>
-        <p className="ch-muted">由运维 Agent 排查日志与指标并给出建议（单独计费）。</p>
+        <p className="ch-muted" style={{ margin: 0 }}>由运维 Agent 排查日志与指标并给出建议（单独计费）。</p>
         {task_id && (
           <KeyValueGrid items={[
             { label: "调查任务", value: <IdChip value={task_id} onClick={() => nav.openTask(task_id, "agent")} /> },
-            { label: "调查总预算", value: budget && budget.amount + " " + budget.currency },
+            { label: "调查总预算", value: budget && `${budget.amount} ${budget.currency}` },
             { label: "最近一轮", value: <IdChip value={data.run_id} /> },
-            { label: "运行进度", value: run_state ? <StatusBadge value={run_state} /> : "暂无记录" },
+            { label: "运行进度", value: run_state ? <StatusBadge value={run_state} domain="run" /> : "暂无记录" },
           ]} />
         )}
-        {agent_summary && <Callout title="调查结论"><div style={{ whiteSpace: "pre-wrap" }}>{agent_summary}</div></Callout>}
+        {agent_summary && (
+          <Callout title="调查结论">
+            <MarkdownView content={agent_summary} />
+          </Callout>
+        )}
         {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
-        {agent_summary && !agent_requested_action && <p className="ch-muted">本轮调查未提出重启或修复申请。</p>}
+        {agent_summary && !agent_requested_action && <p className="ch-muted" style={{ margin: 0 }}>本轮调查未提出重启或修复申请。</p>}
         {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
-        {!report.release_id && <p className="ch-muted">故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
-        {data.can_start && <InvestigationForm {...props} budget={budget} />}
+        {!report.release_id && <p className="ch-muted" style={{ margin: 0 }}>故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
+        {data.can_start && (
+          <InvestigationForm
+            {...props}
+            budget={budget}
+            onStarted={() => {
+              reloadInvestigation();
+              props.onInvestigationStarted?.();
+            }}
+          />
+        )}
       </section>
     </>
   );
@@ -102,13 +227,13 @@ function ActionReview(props: InvestigationProps & { action: RequestedAction; fro
       title={title}
       action={(view || !blocked) && (
         <ActionButton type="button" size="sm" onClick={() => onReview("repair")}>
-          {view ? "查看修复记录" : "前往核对修复条件"}
+          {view ? "定位修复记录" : "定位修复处置"}
         </ActionButton>
       )}
     >
-      {!progress ? "请在重启与修复页核对任务记录。" : progress.repair_task_id ? (
-        <>本次故障已有修复任务。{progress.repair_state && <StatusBadge value={progress.repair_state} />}</>
-      ) : blocked ?? "尚未创建修复任务。请核对线上版本并填写验收要求后再提交。"}
+      {!progress ? "请在下方修复区块核对任务记录。" : progress.repair_task_id ? (
+        <>本次故障已有修复任务。{progress.repair_state && <StatusBadge value={progress.repair_state} domain="task" />}</>
+      ) : blocked ?? "尚未创建修复任务，可直接在下方核对线上版本并发起修复。"}
     </Callout>
   );
 }
@@ -118,9 +243,11 @@ const restartSummary = {
   succeeded: "重启成功", not_started: "未开始重启", expired: "已过期", invalidated: "计划已失效",
 };
 
-function RestartReview({ hub, route, reload, title, reason, onReview }:
+function RestartReview({ hub, route, reload, title, reason, restarts, onReview }:
   InvestigationProps & { title: string; reason?: string }) {
-  const { data, error } = useIncidentQuery<{ items: { status: keyof typeof restartSummary }[] }>(hub, route + "/restarts", reload);
+  const fallback = useIncidentQuery<RestartListView>(hub, route + "/restarts", reload, restarts === undefined);
+  const query = restarts ?? fallback;
+  const { data, error, refreshError, reload: reloadRestarts } = query;
   if (!data && !error) return <Callout title={title}>正在查询重启申请…</Callout>;
   const latest = data?.items[0];
   const view = !data || !!latest;
@@ -129,48 +256,157 @@ function RestartReview({ hub, route, reload, title, reason, onReview }:
       title={title}
       action={(view || !reason) && (
         <ActionButton type="button" size="sm" onClick={() => onReview("restarts")}>
-          {view ? "查看重启记录" : "前往核对重启条件"}
+          {view ? "定位重启记录" : "定位重启处置"}
         </ActionButton>
       )}
     >
-      {error ? <ErrorNotice code={error} prefix="查询重启申请失败" />
-        : latest ? <>本次故障最近的重启申请 <StatusBadge value={latest.status} label={restartSummary[latest.status]} /></>
-        : reason ?? "尚未提交重启申请。请核对目标服务状态和重启影响，再决定是否申请。"}
+      {error && !data ? (
+        <ErrorNotice
+          code={error}
+          prefix="查询重启申请失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadRestarts}>重试</button>}
+        />
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {refreshError && (
+            <ErrorNotice
+              tone="warn"
+              code={refreshError}
+              prefix="刷新重启申请失败"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadRestarts}>重试</button>}
+            />
+          )}
+          <div>
+            {latest ? (
+              <>本次故障最近的重启申请 <StatusBadge value={latest.status} label={restartSummary[latest.status]} domain="incident" /></>
+            ) : (
+              reason ?? "尚未提交重启申请，可直接在下方选择服务并申请重启。"
+            )}
+          </div>
+        </div>
+      )}
     </Callout>
   );
 }
 
-function InvestigationForm({ hub, incident, route, reload, budget }: BaseIncidentScope & { budget: Investigation["budget"] }) {
-  const { data, error } = useIncidentQuery<ModelConfigCatalogView>(hub,
-    "/api/projects/" + encodeURIComponent(incident.project_id) + "/model-configs", reload);
+function InvestigationForm({
+  hub,
+  incident,
+  route,
+  reload,
+  budget,
+  onStarted,
+}: BaseIncidentScope & { budget: Investigation["budget"]; onStarted?: () => void }) {
+  const {
+    data,
+    error,
+    refreshError,
+    reload: reloadModels,
+  } = useIncidentQuery<ModelConfigCatalogView>(
+    hub,
+    "/api/projects/" + encodeURIComponent(incident.project_id) + "/model-configs",
+    reload,
+  );
+  const projectDefaultAmount = hub.snapshot?.project.automation?.incident_investigation_budget_amount;
+  const projectDefaultCurrency = hub.snapshot?.project.automation?.default_budget_currency ?? "USD";
+
   const [choice, setChoice] = useState("");
-  if (error) return <ErrorNotice code={error} prefix="查询可用模型失败" />;
+  const [amount, setAmount] = useState(() => (
+    projectDefaultAmount && Number(projectDefaultAmount) > 0 ? projectDefaultAmount : ""
+  ));
+  const startAction = useCommandAction(hub);
+  const lockKey = `incident:${incident.incident_id}:start-investigation`;
+  const starting = startAction.isRunning(lockKey);
+
+  useEffect(() => {
+    setChoice("");
+    setAmount(projectDefaultAmount && Number(projectDefaultAmount) > 0 ? projectDefaultAmount : "");
+    startAction.clearError();
+  }, [incident.incident_id]);
+
+  if (error && !data) {
+    return (
+      <ErrorNotice
+        code={error}
+        prefix="查询可用模型失败"
+        action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadModels}>重试</button>}
+      />
+    );
+  }
   if (!data) return <p className="ch-muted">正在查询可用模型…</p>;
+
   const options = [...data.project_configs, ...data.global_configs].filter(c => c.enabled).flatMap(config =>
     config.models.map(model => ({
       key: JSON.stringify([config.config_id, model.model_id]), config, model,
       isDefault: config.config_id === data.effective_default?.config_id && model.model_id === data.effective_default.model_name,
     })));
   if (!options.length) return <p className="ch-muted">请先在模型配置中启用调查所需的模型。</p>;
+
   const selected = options.find(item => choice ? item.key === choice : item.isDefault);
   const pricing = selected?.model.pricing;
-  const currency = budget?.currency ?? pricing?.currency;
-  const reason = hub.whyCannot() ?? (!selected ? "请选择调查模型" : pricing?.basis === "unpriced"
+  const currency: BudgetCurrency = budget?.currency ?? pricing?.currency ?? projectDefaultCurrency;
+  const currencySymbol = currency === "CNY" ? "¥" : "$";
+  const reason = hub.whyCannot(undefined, lockKey) ?? (!selected ? "请选择调查模型" : pricing?.basis === "unpriced"
     ? "请先补全模型价格" : pricing?.basis !== "free" && pricing?.currency !== currency ? "请选择与调查预算同币种的模型" : undefined);
+
+  const activePending: PendingCommand | null = startAction.pendingConflict
+    ? hub.pending.find(p => p.idempotency_key === startAction.pendingConflict?.idempotency_key) ?? null
+    : null;
+  const retryingPending = Boolean(activePending && hub.isBusy(`retry:${activePending.idempotency_key}`));
+
+  const handleRetryPending = async () => {
+    if (!activePending) return;
+    const outcome = await hub.retry(activePending);
+    if (outcome.ok) {
+      startAction.clearError();
+      onStarted?.();
+    } else if (outcome.error) {
+      startAction.setError(outcome.error);
+    }
+  };
+
   return (
-    <form className="ch-form-stack" onSubmit={event => {
-      event.preventDefault();
-      if (!selected) return;
-      const form = new FormData(event.currentTarget);
-      void hub.command(route + "/investigation", {
-        model_config_id: selected.config.config_id, model_name: selected.model.model_id,
-        budget: budget ?? { amount: form.get("amount"), currency },
-      });
-    }}>
-      <div className="ch-kv-grid">
+    <form
+      className="ch-form-stack"
+      onSubmit={event => {
+        event.preventDefault();
+        if (!selected || starting) return;
+        void (async () => {
+          const outcome = await startAction.run(
+            route + "/investigation",
+            {
+              model_config_id: selected.config.config_id,
+              model_name: selected.model.model_id,
+              budget: budget ?? { amount: amount.trim(), currency },
+            },
+            "POST",
+            { lockKey },
+          );
+          if (outcome.ok) {
+            setAmount("");
+            onStarted?.();
+          }
+        })();
+      }}
+    >
+      {refreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={refreshError}
+          prefix="刷新可用模型失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadModels}>重试</button>}
+        />
+      )}
+      <div className="ch-form-row">
         <label className="ch-field">
           <span className="ch-field-label">调查模型</span>
-          <select className="ch-select" value={selected?.key ?? ""} onChange={e => setChoice(e.target.value)} required>
+          <select
+            className="ch-select"
+            value={selected?.key ?? ""}
+            disabled={starting}
+            onChange={e => setChoice(e.target.value)}
+            required
+          >
             <option value="">请选择模型</option>
             {options.map(({ key, config, model }) => (
               <option key={key} value={key}>
@@ -180,24 +416,58 @@ function InvestigationForm({ hub, incident, route, reload, budget }: BaseInciden
           </select>
         </label>
         {!budget && (
-          <label className="ch-field">
-            <span className="ch-field-label">调查总预算 {currency}</span>
+          <div className="ch-field">
+            <span className="ch-field-label">
+              <span>调查总预算（{currency}）</span>
+              <span className="ch-preset-row">
+                {INVESTIGATION_BUDGET_PRESETS.map(preset => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={starting}
+                    className={`ch-preset-btn ${amount.trim() === preset ? "active" : ""}`}
+                    onClick={() => setAmount(preset)}
+                  >
+                    {currencySymbol}{preset}
+                  </button>
+                ))}
+              </span>
+            </span>
             <input
-              key={currency}
               name="amount"
-              className="ch-input"
+              className="ch-input ch-input-mono"
               required
+              disabled={starting}
+              value={amount}
+              onChange={e => setAmount(e.target.value)}
+              placeholder={`输入上限金额，例如 2`}
               inputMode="decimal"
               maxLength={25}
               pattern={amountPattern}
               title="整数部分最多 16 位，小数部分最多 8 位"
             />
-          </label>
+          </div>
         )}
       </div>
+      {startAction.error && (
+        <ErrorNotice
+          code={startAction.error}
+          prefix="启动调查失败"
+          action={activePending ? (
+            <ActionButton
+              type="button"
+              size="sm"
+              disabled={retryingPending}
+              onClick={() => { void handleRetryPending(); }}
+            >
+              {retryingPending ? "核对中…" : "核对结果"}
+            </ActionButton>
+          ) : undefined}
+        />
+      )}
       <div className="ch-btn-group">
-        <ActionButton variant="primary" disabled={!!reason} disabledReason={reason} type="submit">
-          {budget ? "在原预算内再调查一轮" : "启动只读调查"}
+        <ActionButton variant="primary" disabled={!!reason || starting} disabledReason={reason} type="submit">
+          {starting ? "启动中…" : budget ? "在原预算内再调查一轮" : "启动只读调查"}
         </ActionButton>
         {reason && <span className="ch-muted">{reason}</span>}
       </div>

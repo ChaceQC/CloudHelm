@@ -6,6 +6,7 @@ from database.uow import UnitOfWork
 from modules.identity.audit import record_denial
 
 _LOGGER = logging.getLogger("cloudhelm.hub_api")
+_DEPLOYED_APP_PROXY_METHODS = ("get", "head", "post", "put", "patch", "delete", "options")
 _ACTIONS = {
     "actions.overview": "resource.read", "actions.link": "resource.read",
     "actions.dispatch": "actions.dispatch", "actions.refresh": "resource.read",
@@ -22,17 +23,23 @@ _ACTIONS = {
     "operations.priority": "resource.read", "operations.approve_priority": "incident.approve",
     "operations.budgets": "resource.read", "operations.request_budget": "incident.request",
     "operations.decide_budget": "incident.approve",
+    "operations.project.list": "resource.read", "operations.project.query": "resource.read",
+    "delivery.releases.list": "resource.read",
     "delivery.release.create": "project.manage", "delivery.release.query": "resource.read",
     "delivery.environment.create": "project.manage", "delivery.environment.query": "resource.read",
     "delivery.environments.list": "resource.read",
     "delivery.configuration.create": "project.manage", "delivery.configuration.query": "resource.read",
+    "delivery.plans.list": "resource.read",
     "delivery.plan.create": "project.manage", "delivery.plan.query": "resource.read",
     "delivery.plan.approve": "deployment.approve", "delivery.plan.preflight": "deployment.approve",
     "delivery.plan.readiness": "deployment.approve", "delivery.plan.closeout": "deployment.approve",
     "delivery.operation.query": "resource.read", "delivery.operation.cancel": "deployment.approve",
     "delivery.maintenance.list": "resource.read", "delivery.maintenance.query": "resource.read",
     "delivery.maintenance.approve": "project.manage",
-    "delivery.plan.application": "deployment.approve",
+    "delivery.plan.application": "resource.read",
+    **{f"delivery.plan.application.{method}": "resource.read" for method in _DEPLOYED_APP_PROXY_METHODS},
+    **{f"delivery.plan.application.path.{method}": "resource.read" for method in _DEPLOYED_APP_PROXY_METHODS},
+    "delivery.targets.list": "resource.read",
     "delivery.targets.tunnel": "resource.read", "delivery.targets.tunnel_reconnect": "project.manage",
     "final_check": "operation.request", "release_check": "operation.query", "check_status": "operation.query",
     "identity.current": "auth.authenticate",

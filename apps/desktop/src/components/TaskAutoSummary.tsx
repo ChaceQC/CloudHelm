@@ -1,22 +1,38 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentSummary } from "../agent-contract.generated";
 import { taskPath } from "../api";
 import { workItemName } from "../lib/format";
 import type { AppNavigation, TaskDiffIntent, TaskTab } from "../lib/navigation";
 import { TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../lib/status";
-import type { Json, ReleaseListView, Task, VerificationListView, VerificationSummaryItem } from "../types";
+import { useCommandAction } from "../lib/useCommandAction";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type {
+  GitPushConfigView,
+  Json,
+  ReleaseListView,
+  SourceImportListView,
+  Task,
+  VerificationListView,
+} from "../types";
 import type { Hub } from "../useHub";
 import { AgentRunLiveStream } from "./AgentRunLiveStream";
 import { CompletionReportView } from "./CompletionReportView";
-import { IconAlert, IconCode, IconFileCheck, IconPlay } from "./Icons";
-import { ActionButton, Callout, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { IconAlert, IconArrowUpRight, IconFileCheck, IconPlay } from "./Icons";
+import { MarkdownView } from "./MarkdownView";
+import { ActionButton, Callout, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+
+const shortBranch = (ref?: string | null) => {
+  if (!ref) return "main";
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+};
 
 const PIPELINE_STEPS = [
-  { key: "start", num: "1", label: "启动" },
-  { key: "dev", num: "2", label: "开发" },
-  { key: "verify", num: "3", label: "验收" },
-  { key: "merge", num: "4", label: "合入完成" },
-  { key: "release", num: "5", label: "准备发布" },
+  { key: "start", num: "1", label: "启动", title: "查看开发与启动状态" },
+  { key: "dev", num: "2", label: "开发", title: "前往开发与会话" },
+  { key: "verify", num: "3", label: "验收", title: "前往验收与测试" },
+  { key: "merge", num: "4", label: "合入完成", title: "前往合入与资源" },
+  { key: "release", num: "5", label: "准备发布", title: "前往发布与环境" },
 ] as const;
 
 type StepState = "done" | "active" | "pending" | "warn";
@@ -63,6 +79,53 @@ function computeSteps(task: Task): StepState[] {
   });
 }
 
+function CollapsibleGoalBox({ goal }: { goal: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [goal]);
+
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (expanded) return;
+      const isOver = el.scrollHeight - el.clientHeight > 2;
+      setOverflowing(isOver);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [goal, expanded]);
+
+  return (
+    <div className="ch-goal-box-wrap">
+      <div
+        ref={boxRef}
+        className={`ch-goal-box ${!expanded ? "ch-goal-box-clamped" : ""}`}
+      >
+        {goal}
+      </div>
+      {(overflowing || expanded) && (
+        <div className="ch-goal-toggle-row">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-ghost"
+            onClick={() => setExpanded(prev => !prev)}
+          >
+            {expanded ? "收起" : "展开全文"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function TaskAutoSummary({
   hub,
   task,
@@ -71,6 +134,9 @@ export function TaskAutoSummary({
   nav,
   onSwitchTab,
   onResume,
+  onOpenTakeover,
+  onOpenDiff,
+  canOpenDiff,
 }: {
   hub: Hub;
   task: Task;
@@ -79,70 +145,102 @@ export function TaskAutoSummary({
   nav: AppNavigation;
   onSwitchTab: (tab: TaskTab) => void;
   onResume: () => void;
+  onOpenTakeover?: () => void;
+  onOpenDiff?: (workItemId?: string) => void;
+  canOpenDiff?: boolean;
 }) {
-  const [reports, setReports] = useState<VerificationSummaryItem[]>([]);
-  const [releaseState, setReleaseState] = useState<{ taskId: string; hasRelease: boolean }>({
-    taskId: "",
-    hasRelease: false,
-  });
-  const [diffItemId, setDiffItemId] = useState("");
-  const [pushingRemote, setPushingRemote] = useState(false);
-  const [pushFeedback, setPushFeedback] = useState<{ tone: "info" | "warn"; text: string } | null>(null);
+  const [confirmPushOpen, setConfirmPushOpen] = useState(false);
+  const [pushNotice, setPushNotice] = useState("");
   const handledDiffNonce = useRef<number>(0);
+  const pushAction = useCommandAction(hub);
+  const projectId = hub.snapshot?.project.project_id ?? "";
+  const pushLockKey = projectId ? `git-push:${projectId}` : undefined;
+  const livePushPending = pushAction.pendingConflict
+    ? hub.pending.find(item => item.idempotency_key === pushAction.pendingConflict!.idempotency_key) ?? null
+    : null;
+
+  const pushTargetQuery = useScopedQuery<{
+    remoteUrl: string | null;
+    sourceBranch: string;
+    remoteBranch: string;
+    projectRevision?: number;
+  }>({
+    hub,
+    enabled: confirmPushOpen && Boolean(projectId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-push-target`,
+    deps: [hub.domainRevs.mergeQueue, hub.domainRevs.project, confirmPushOpen],
+    fetcher: async isCurrent => {
+      const [cfg, imports] = await Promise.all([
+        hub.query<GitPushConfigView>(
+          `/api/projects/${encodeURIComponent(projectId)}/git-push-config`,
+          isCurrent,
+        ).catch(() => null),
+        hub.query<SourceImportListView>(
+          `/api/projects/${encodeURIComponent(projectId)}/source-imports`,
+          isCurrent,
+        ).catch(() => null),
+      ]);
+      const registered = (imports?.items ?? []).filter(item => item.state === "registered");
+      const latestRegistered = registered[0];
+      const remoteUrl = cfg?.repository_url
+        || registered.find(item => item.repository_url)?.repository_url
+        || null;
+      const sourceBranch = shortBranch(latestRegistered?.source?.target_branch);
+      const remoteBranch = shortBranch(
+        cfg?.remote_branch || latestRegistered?.source?.target_branch || latestRegistered?.git_ref,
+      );
+      return {
+        remoteUrl,
+        sourceBranch,
+        remoteBranch,
+        projectRevision: cfg?.project_revision,
+      };
+    },
+  });
+  const pushTargetInfo = pushTargetQuery.data ?? null;
+  const pushTargetLoading = pushTargetQuery.loading && !pushTargetInfo;
+  const pushingRemote = pushAction.isRunning("push");
 
   const handleQuickPushRemote = async () => {
     const project = hub.snapshot?.project;
-    if (!project) return;
-    setPushingRemote(true);
-    setPushFeedback(null);
-    const outcome = await hub.command(
+    if (!project || pushingRemote) return;
+    setPushNotice("");
+    const expectedProjectRevision = Math.max(project.revision, pushTargetInfo?.projectRevision ?? 0);
+    const outcome = await pushAction.run(
       `/api/projects/${encodeURIComponent(project.project_id)}/git-source-pushes`,
-      { expected_project_revision: project.revision },
+      { expected_project_revision: expectedProjectRevision },
+      "POST",
+      { actionKey: "push", lockKey: pushLockKey },
     );
-    setPushingRemote(false);
     if (outcome.ok) {
-      setPushFeedback({ tone: "info", text: "已提交推送任务，可在「设置中心 → 默认代码来源 → 推送到远端」查看实时状态。" });
-      void hub.refresh();
-    } else {
-      setPushFeedback({ tone: "warn", text: `推送未提交（${outcome.error ?? "unknown"}），请先在「设置中心 → 默认代码来源」确认远端地址与写入凭据。` });
+      setPushNotice("已提交推送任务，可在「设置 → 代码仓库 → 推送到远端」查看实时状态。");
+      setConfirmPushOpen(false);
     }
   };
 
   const canReadResource = !!hub.snapshot?.available_actions.includes("resource.read");
   const canRead = canReadResource && !!hub.snapshot?.available_actions.includes("operation.query");
-  const taskHasRelease = releaseState.taskId === task.task_id && releaseState.hasRelease;
 
-  useEffect(() => {
-    setReports([]);
-    if (!canRead || !hub.generation || task.state === "draft") return;
-    let active = true;
-    void hub.query<VerificationListView>(`${taskPath(task.task_id)}/verifications`, () => active)
-      .then(data => { if (active) setReports(data.items); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [task.task_id, task.version, hub.generation, canRead]);
+  const verificationsQuery = useScopedQuery<VerificationListView>({
+    hub,
+    route: `${taskPath(task.task_id)}/verifications`,
+    enabled: canRead && task.state !== "draft",
+    resetKey: `${hub.generation ?? ""}\0${task.task_id}`,
+    deps: [task.version, hub.domainRevs.tasks],
+  });
+  const reports = verificationsQuery.data?.items ?? [];
 
-  useEffect(() => {
-    if (task.state !== "completed" || !canReadResource || !hub.generation) {
-      setReleaseState({ taskId: task.task_id, hasRelease: false });
-      return;
-    }
-    let active = true;
-    void hub.query<ReleaseListView>(
-      `/api/projects/${encodeURIComponent(task.project_id)}/releases`,
-      () => active,
-    )
-      .then(data => {
-        if (active) {
-          setReleaseState({
-            taskId: task.task_id,
-            hasRelease: data.items.some(rel => rel.value.task_id === task.task_id),
-          });
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [task.project_id, task.task_id, task.state, hub.generation, hub.snapshot?.captured_at, canReadResource]);
+  const releasesQuery = useScopedQuery<ReleaseListView>({
+    hub,
+    route: `/api/projects/${encodeURIComponent(task.project_id)}/releases`,
+    enabled: task.state === "completed" && canReadResource,
+    resetKey: `${hub.generation ?? ""}\0${task.project_id}\0${task.task_id}`,
+    deps: [hub.domainRevs.tasks, hub.domainRevs.delivery],
+  });
+  const matchedRelease = task.state === "completed"
+    ? releasesQuery.data?.items.find(rel => rel.value.task_id === task.task_id) ?? null
+    : null;
+  const taskHasRelease = Boolean(matchedRelease);
 
   const materializedItems = useMemo(
     () => (agent?.work_items ?? []).filter(item => !!item.materialization_operation_id),
@@ -150,28 +248,10 @@ export function TaskAutoSummary({
   );
 
   useEffect(() => {
-    setDiffItemId("");
-  }, [task.task_id]);
-
-  useEffect(() => {
-    if (materializedItems.length === 0) return;
-    if (!diffItemId || !materializedItems.some(item => item.work_item_id === diffItemId)) {
-      setDiffItemId(materializedItems[0].work_item_id);
-    }
-  }, [materializedItems, diffItemId]);
-
-  const openDiffDrawer = useCallback((workItemId: string) => {
-    if (!workItemId || !canRead) return;
-    setDiffItemId(workItemId);
-    const work = task.work_items.find(w => w.work_item_id === workItemId);
-    const label = work?.assignment ? workItemName(work.assignment.key) : "开发工作区";
-    nav.openDrawer({
-      kind: "diff",
-      taskId: task.task_id,
-      workItemId,
-      title: `${label} · 代码改动`,
-    });
-  }, [canRead, nav, task.task_id, task.work_items]);
+    setConfirmPushOpen(false);
+    setPushNotice("");
+    pushAction.clearError();
+  }, [task.task_id, pushAction.clearError]);
 
   useEffect(() => {
     if (!diffIntent || diffIntent.taskId !== task.task_id || !canRead) return;
@@ -181,8 +261,17 @@ export function TaskAutoSummary({
       ?? materializedItems[0];
     if (!targetItem) return;
     handledDiffNonce.current = diffIntent.nonce;
-    openDiffDrawer(targetItem.work_item_id);
-  }, [diffIntent, task.task_id, task.work_items, canRead, materializedItems, openDiffDrawer]);
+    if (onOpenDiff) {
+      onOpenDiff(targetItem.work_item_id);
+    } else {
+      nav.openDrawer({
+        kind: "diff",
+        taskId: task.task_id,
+        workItemId: targetItem.work_item_id,
+        title: `${task.declaration.title} · 代码改动`,
+      });
+    }
+  }, [diffIntent, task.task_id, task.declaration.title, task.work_items, canRead, materializedItems, nav, onOpenDiff]);
 
   const stepStates = computeSteps(task);
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
@@ -190,6 +279,7 @@ export function TaskAutoSummary({
   const doneItems = requiredItems.filter(item => item.state === "submitted" || item.state === "accepted").length;
   const latestReport = reports[0];
   const cancellation = task.cancellation as Json | null;
+  const needsHumanTest = task.attention?.kind === "human_test";
 
   const activeRun = useMemo(() => {
     if (!agent) return null;
@@ -227,52 +317,119 @@ export function TaskAutoSummary({
     ?? (task.state === "paused" && task.input_status !== "valid"
       ? "先确认人工交还的改动，再继续任务" : undefined);
 
+  const handleStepClick = (stepKey: (typeof PIPELINE_STEPS)[number]["key"]) => {
+    if (stepKey === "start" || stepKey === "dev") {
+      onSwitchTab("agent");
+    } else if (stepKey === "verify") {
+      onSwitchTab(needsHumanTest ? "human_test" : "verification");
+    } else if (stepKey === "merge") {
+      onSwitchTab("merge_resources");
+    } else if (stepKey === "release") {
+      if (task.state === "completed") nav.openDeploy();
+      else onSwitchTab("merge_resources");
+    }
+  };
+
+  const renderAttentionAction = () => {
+    if (!attention) return null;
+    switch (attention.kind) {
+      case "paused":
+        return (
+          <div className="ch-btn-group">
+            <ActionButton
+              size="sm"
+              variant="primary"
+              disabled={!!resumeDisabledReason}
+              disabledReason={resumeDisabledReason}
+              onClick={onResume}
+            >
+              <IconPlay size={11} />
+              <span>继续推进</span>
+            </ActionButton>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("agent")}>
+              开发与会话
+            </button>
+          </div>
+        );
+      case "human_test":
+        return (
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => onSwitchTab("human_test")}>
+            前往人工测试
+          </button>
+        );
+      case "human_handoff":
+        return (
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            onClick={() => (onOpenTakeover ? onOpenTakeover() : onSwitchTab("agent"))}
+          >
+            打开人工接管
+          </button>
+        );
+      case "merge_conflict":
+        return (
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            onClick={() => nav.openMergeQueue(undefined, task.task_id)}
+          >
+            前往合并队列
+          </button>
+        );
+      case "operation_unknown":
+        return (
+          <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openOperation()}>
+            核对操作状态
+          </button>
+        );
+      case "budget_exhausted":
+        return (
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => onSwitchTab("agent")}>
+            查看费用与会话
+          </button>
+        );
+      default:
+        return (
+          <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("agent")}>
+            去开发与会话处理
+          </button>
+        );
+    }
+  };
+
+  const retryPendingPush = () => {
+    if (!livePushPending) return;
+    void hub.retry(livePushPending).then(outcome => {
+      if (outcome.ok) pushAction.clearError();
+      else if (outcome.error) pushAction.setError(outcome.error);
+    });
+  };
+
+  const showCompletionCard = task.state === "completed" || Boolean(task.completion_report_id);
+
   return (
     <>
       <section className="ch-auto-progress-bar" aria-label="任务进度">
         <div className="ch-workflow-steps">
           {PIPELINE_STEPS.map((step, idx) => (
             <span key={step.key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className={`ch-step-pill ${stepStates[idx]}`}>
+              <button
+                type="button"
+                className={`ch-step-pill ch-step-pill-btn ${stepStates[idx]}`}
+                title={step.title}
+                onClick={() => handleStepClick(step.key)}
+              >
                 <span className="ch-step-pill-num">{step.num}</span>
                 <span>{step.label}</span>
-              </span>
+              </button>
               {idx < PIPELINE_STEPS.length - 1 && <span className="ch-step-sep" aria-hidden="true">→</span>}
             </span>
           ))}
         </div>
-        <div className="ch-btn-group">
-          <span className="ch-muted" style={{ fontSize: 12 }}>
-            当前：<strong>{TASK_STAGE_LABELS[stage] ?? stage}</strong>
-          </span>
-          {materializedItems.length > 0 && (
-            <>
-              {materializedItems.length > 1 && (
-                <select
-                  className="ch-select ch-input-sm"
-                  aria-label="选择要查看改动的工作区"
-                  value={diffItemId}
-                  onChange={e => setDiffItemId(e.target.value)}
-                >
-                  {materializedItems.map(item => {
-                    const work = task.work_items.find(w => w.work_item_id === item.work_item_id);
-                    const label = work?.assignment ? workItemName(work.assignment.key) : "开发工作区";
-                    return <option key={item.work_item_id} value={item.work_item_id}>{label}</option>;
-                  })}
-                </select>
-              )}
-              <ActionButton
-                size="sm"
-                disabled={!canRead || !diffItemId}
-                disabledReason={!canRead ? "没有读取工作区差异的权限" : undefined}
-                onClick={() => openDiffDrawer(diffItemId || materializedItems[0].work_item_id)}
-              >
-                <IconCode size={12} />
-                <span>查看代码改动</span>
-              </ActionButton>
-            </>
-          )}
-        </div>
+        <span className="ch-muted" style={{ fontSize: 12 }}>
+          当前：<strong>{TASK_STAGE_LABELS[stage] ?? stage}</strong>
+        </span>
       </section>
 
       {cancellation && (
@@ -290,35 +447,7 @@ export function TaskAutoSummary({
         <Callout
           tone={attention.kind === "failed" ? "danger" : "warn"}
           title={TASK_ATTENTION_LABELS[attention.kind] ?? "需要处理"}
-          action={
-            <div className="ch-btn-group">
-              {attention.kind === "paused" && (
-                <ActionButton
-                  size="sm"
-                  variant="primary"
-                  disabled={!!resumeDisabledReason}
-                  disabledReason={resumeDisabledReason}
-                  onClick={onResume}
-                >
-                  <IconPlay size={11} />
-                  <span>继续推进</span>
-                </ActionButton>
-              )}
-              {attention.kind === "human_test" ? (
-                <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => onSwitchTab("human_test")}>
-                  前往人工测试
-                </button>
-              ) : attention.kind === "operation_unknown" ? (
-                <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openToolbox("operations")}>
-                  去操作核对
-                </button>
-              ) : (
-                <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("agent")}>
-                  去开发与会话处理
-                </button>
-              )}
-            </div>
-          }
+          action={renderAttentionAction()}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -334,21 +463,47 @@ export function TaskAutoSummary({
         <Callout tone="warn">这个任务还没有可查看改动的工作区。</Callout>
       )}
 
-      <div className="ch-goal-box">{task.declaration.goal}</div>
+      <CollapsibleGoalBox goal={task.declaration.goal} />
 
       <div className="ch-stat-strip">
-        <div className="ch-stat-tile">
-          <span className="ch-stat-label">费用 / 预算</span>
+        <button
+          type="button"
+          className="ch-stat-tile ch-stat-tile-btn"
+          title="前往开发与会话查看预算详情"
+          onClick={() => onSwitchTab("agent")}
+        >
+          <span className="ch-stat-tile-head">
+            <span className="ch-stat-label">费用 / 预算</span>
+            <IconArrowUpRight size={12} className="ch-stat-tile-arrow" />
+          </span>
           <span className="ch-stat-value ch-mono">{costText}</span>
-        </div>
-        <div className="ch-stat-tile">
-          <span className="ch-stat-label">开发进度</span>
+        </button>
+
+        <button
+          type="button"
+          className="ch-stat-tile ch-stat-tile-btn"
+          title="前往开发与会话查看进度"
+          onClick={() => onSwitchTab("agent")}
+        >
+          <span className="ch-stat-tile-head">
+            <span className="ch-stat-label">开发进度</span>
+            <IconArrowUpRight size={12} className="ch-stat-tile-arrow" />
+          </span>
           <span className="ch-stat-value">
             {requiredItems.length > 0 ? `${doneItems} / ${requiredItems.length} 项已完成` : "初始化中"}
           </span>
-        </div>
-        <div className="ch-stat-tile">
-          <span className="ch-stat-label">正式验收</span>
+        </button>
+
+        <button
+          type="button"
+          className="ch-stat-tile ch-stat-tile-btn"
+          title="前往验收与测试查看报告"
+          onClick={() => onSwitchTab(needsHumanTest ? "human_test" : "verification")}
+        >
+          <span className="ch-stat-tile-head">
+            <span className="ch-stat-label">正式验收</span>
+            <IconArrowUpRight size={12} className="ch-stat-tile-arrow" />
+          </span>
           <span className="ch-stat-value">
             {latestReport ? (
               latestReport.result === "passed"
@@ -356,9 +511,18 @@ export function TaskAutoSummary({
                 : <span style={{ color: "var(--danger-fg)" }}>未通过 {latestReport.failed_count} 项</span>
             ) : "等待验收"}
           </span>
-        </div>
-        <div className="ch-stat-tile">
-          <span className="ch-stat-label">发布准备</span>
+        </button>
+
+        <button
+          type="button"
+          className="ch-stat-tile ch-stat-tile-btn"
+          title={task.state === "completed" ? "前往发布与环境" : "前往合入与资源"}
+          onClick={() => (task.state === "completed" ? nav.openDeploy() : onSwitchTab("merge_resources"))}
+        >
+          <span className="ch-stat-tile-head">
+            <span className="ch-stat-label">发布准备</span>
+            <IconArrowUpRight size={12} className="ch-stat-tile-arrow" />
+          </span>
           <span className="ch-stat-value">
             {task.state === "completed"
               ? stage === "preparing_release"
@@ -370,15 +534,39 @@ export function TaskAutoSummary({
                     : "未生成 Release"
               : "合入后自动打包"}
           </span>
-        </div>
+        </button>
       </div>
+
+      {showCompletionCard && (
+        <CompletionReportView
+          hub={hub}
+          task={task}
+          agent={agent}
+          latestReport={latestReport}
+          taskHasRelease={taskHasRelease}
+          releaseId={matchedRelease?.object_id ?? null}
+          canPushRemote={hub.can("project.manage", pushLockKey)}
+          pushingRemote={pushingRemote}
+          pushNotice={pushNotice}
+          pushError={!confirmPushOpen ? pushAction.error : undefined}
+          livePushPending={livePushPending}
+          onOpenPushConfirm={() => {
+            pushAction.clearError();
+            setConfirmPushOpen(true);
+          }}
+          onRetryPendingPush={retryPendingPush}
+          onOpenDiff={onOpenDiff ? () => onOpenDiff() : undefined}
+          canOpenDiff={canOpenDiff}
+          nav={nav}
+        />
+      )}
 
       {activeRun && (
         <section className="ch-card">
           <div className="ch-section-head">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <h3 className="ch-section-title">实时输出</h3>
-              <StatusBadge value={activeRun.run.state} label={activeRun.run.state === "running" ? "运行中" : "排队中"} />
+              <StatusBadge value={activeRun.run.state} domain="run" label={activeRun.run.state === "running" ? "运行中" : "排队中"} />
             </div>
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("agent")}>
               切到开发与会话
@@ -391,7 +579,6 @@ export function TaskAutoSummary({
             runState={activeRun.run.state}
             nav={nav}
             onTerminal={() => { void hub.refresh(); }}
-            onRefresh={() => { void hub.refresh(); }}
           />
         </section>
       )}
@@ -411,14 +598,14 @@ export function TaskAutoSummary({
                   <strong>{entry.label}</strong>
                   <TimeText value={entry.createdAt} />
                 </div>
-                <div style={{ fontSize: 13, lineHeight: 1.55 }}>{entry.text}</div>
+                <MarkdownView content={entry.text} />
               </div>
             ))}
           </div>
         </section>
       )}
 
-      {latestReport && (
+      {latestReport && !showCompletionCard && (
         <section className="ch-card">
           <div className="ch-section-head">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -441,48 +628,6 @@ export function TaskAutoSummary({
         </section>
       )}
 
-      {task.completion_report_id && (
-        <CompletionReportView
-          hub={hub}
-          taskId={task.task_id}
-          reportId={task.completion_report_id}
-          nav={nav}
-        />
-      )}
-
-      {task.state === "completed" && stage === "done" && (
-        <Callout
-          tone="success"
-          title={taskHasRelease ? "任务已完成并打包" : "任务已完成"}
-          action={
-            <div className="ch-btn-group">
-              {hub.can("project.manage") && (
-                <button
-                  type="button"
-                  className="ch-btn ch-btn-sm"
-                  disabled={pushingRemote}
-                  onClick={() => void handleQuickPushRemote()}
-                >
-                  {pushingRemote ? "提交推送中…" : "推送主分支到远端"}
-                </button>
-              )}
-              {taskHasRelease && (
-                <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => nav.goPage("deploy")}>
-                  去发布与环境
-                </button>
-              )}
-            </div>
-          }
-        >
-          {taskHasRelease ? "已合入并生成 Release，可以去「发布与环境」批准上线，或推送主分支到远端 Git 仓库。" : "开发与验收已全部完成。"}
-          {pushFeedback && (
-            <div style={{ marginTop: 6, color: pushFeedback.tone === "warn" ? "var(--warn-fg)" : "var(--text-secondary)" }}>
-              {pushFeedback.text}
-            </div>
-          )}
-        </Callout>
-      )}
-
       {!attention && task.blockers.length > 0 && task.state !== "completed" && (
         <div className="ch-muted" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -494,6 +639,74 @@ export function TaskAutoSummary({
           </button>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmPushOpen}
+        title="确认推送主分支到远端仓库？"
+        confirmLabel="确认推送"
+        danger
+        busy={pushingRemote}
+        confirmDisabled={pushTargetLoading}
+        confirmDisabledReason="正在读取远端仓库与分支配置"
+        description={
+          <div className="ch-form-stack">
+            <p style={{ margin: 0 }}>
+              确认后将把项目主分支的最新合入提交推送到以下远端仓库，请核对目标分支与地址：
+            </p>
+            {pushTargetLoading ? (
+              <p className="ch-muted" style={{ margin: 0 }}>正在读取项目远端地址与目标分支…</p>
+            ) : (
+              <KeyValueGrid
+                items={[
+                  {
+                    label: "目标分支",
+                    value: pushTargetInfo
+                      ? (
+                        pushTargetInfo.sourceBranch === pushTargetInfo.remoteBranch
+                          ? <span className="ch-code-inline">{pushTargetInfo.remoteBranch}</span>
+                          : (
+                            <span className="ch-code-inline">
+                              {pushTargetInfo.sourceBranch} → {pushTargetInfo.remoteBranch}
+                            </span>
+                          )
+                      )
+                      : <span className="ch-code-inline">main</span>,
+                  },
+                  {
+                    label: "远端地址",
+                    value: pushTargetInfo?.remoteUrl
+                      ? <span className="ch-mono" style={{ wordBreak: "break-all" }}>{pushTargetInfo.remoteUrl}</span>
+                      : "未配置（请先在「设置 → 代码仓库」填写远端地址与写入凭据）",
+                  },
+                ]}
+              />
+            )}
+            {pushAction.error && (
+              <ErrorNotice
+                code={pushAction.error}
+                prefix="推送主分支失败"
+                action={livePushPending ? (
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    disabled={hub.isBusy(`retry:${livePushPending.idempotency_key}`)}
+                    onClick={retryPendingPush}
+                  >
+                    {hub.isBusy(`retry:${livePushPending.idempotency_key}`) ? "核对中…" : "核对结果"}
+                  </button>
+                ) : undefined}
+              />
+            )}
+          </div>
+        }
+        onCancel={() => {
+          if (!pushingRemote) {
+            pushAction.clearError();
+            setConfirmPushOpen(false);
+          }
+        }}
+        onConfirm={() => void handleQuickPushRemote()}
+      />
     </>
   );
 }

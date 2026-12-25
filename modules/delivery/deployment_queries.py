@@ -1,10 +1,14 @@
 """Read the original approval, execution revision and recorded executor observations."""
 
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 
 from sqlalchemy import and_, func, select
 
+from modules.agent_runtime.source_context import safe_context_text
+from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.tables import task_declarations, tasks
 from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_prepare import latest_plan_readiness
@@ -13,8 +17,144 @@ from modules.delivery.deployment_tables import deployment_approvals, deployment_
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
+from modules.identity.tables import users
 from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
-from packages.contracts.p1.delivery_records import DeploymentStepProgress, DeploymentView
+from packages.contracts.p1.delivery_records import (
+    DeploymentApprovalView, DeploymentStepProgress, DeploymentView, ReleaseListView, ReleaseManifest, ReleaseView,
+)
+
+
+def _clean_release_text(text: str | None, limit: int) -> str | None:
+    if not text:
+        return None
+    cleaned = " ".join(safe_context_text(text).split())
+    if not cleaned:
+        return None
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+
+
+def _ranked_releases_subquery(project_id: str):
+    return (
+        select(
+            releases.c.release_id,
+            releases.c.digest,
+            releases.c.value_json,
+            releases.c.created_at,
+            func.row_number().over(
+                partition_by=releases.c.project_id,
+                order_by=(releases.c.created_at.asc(), releases.c.release_id.asc()),
+            ).label("sequence_number"),
+        )
+        .where(releases.c.project_id == project_id)
+        .subquery()
+    )
+
+
+def _load_release_task_context(
+    connection, project_id: str, task_ids: Sequence[str],
+) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    unique_ids = tuple(dict.fromkeys(task_ids))
+    if not unique_ids:
+        return {}, {}
+
+    declaration = task_declarations.c.declaration_json
+    task_rows = connection.execute(
+        select(
+            tasks.c.task_id,
+            declaration["title"].astext.label("title"),
+            declaration["goal"].astext.label("goal"),
+        )
+        .select_from(tasks.join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id))
+        .where(tasks.c.project_id == project_id, tasks.c.task_id.in_(unique_ids))
+    ).mappings().all()
+    titles: dict[str, str | None] = {}
+    summaries: dict[str, str | None] = {}
+    for row in task_rows:
+        titles[row["task_id"]] = _clean_release_text(row["title"], 160)
+        summaries[row["task_id"]] = _clean_release_text(row["goal"], 512)
+
+    runs = agent_runs.c
+    sessions = agent_sessions.c
+    summary_expr = runs.result_json["handoff"]["summary"].astext
+    run_rows = connection.execute(
+        select(sessions.task_id, summary_expr.label("summary"))
+        .select_from(agent_runs.join(agent_sessions, sessions.session_id == runs.session_id))
+        .where(
+            sessions.task_id.in_(unique_ids),
+            sessions.deleted_at.is_(None),
+            runs.state == "succeeded",
+            runs.start_json["policy"]["role"].astext == "developer",
+            runs.result_json["turn"]["reason_code"].astext == "agent_candidate_ready",
+            summary_expr.is_not(None),
+            func.btrim(summary_expr) != "",
+        )
+        .distinct(sessions.task_id)
+        .order_by(sessions.task_id, runs.created_at.desc(), runs.run_id.desc())
+    ).mappings().all()
+    for row in run_rows:
+        cleaned = _clean_release_text(row["summary"], 512)
+        if cleaned is not None:
+            summaries[row["task_id"]] = cleaned
+    return titles, summaries
+
+
+def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView, ...]:
+    parsed: list[tuple[Mapping, ReleaseManifest]] = []
+    for row in rows:
+        try:
+            manifest = ReleaseManifest.model_validate(row["value_json"])
+            if manifest.release_id != row["release_id"] or delivery_digest(manifest) != row["digest"]:
+                raise ValueError
+        except ValueError:
+            raise TaskBoundaryError("delivery_object_invalid") from None
+        parsed.append((row, manifest))
+    if not parsed:
+        return ()
+    titles, summaries = _load_release_task_context(
+        connection, project_id, [manifest.task_id for _, manifest in parsed],
+    )
+    return tuple(
+        ReleaseView(
+            object_id=row["release_id"],
+            digest=row["digest"],
+            value=manifest,
+            created_at=row["created_at"],
+            sequence_number=int(row["sequence_number"]),
+            task_title=titles.get(manifest.task_id),
+            change_summary=summaries.get(manifest.task_id),
+        )
+        for row, manifest in parsed
+    )
+
+
+def list_release_views(connection, project_id: str) -> ReleaseListView:
+    ranked = _ranked_releases_subquery(project_id)
+    rows = connection.execute(
+        select(ranked)
+        .order_by(ranked.c.created_at.desc(), ranked.c.release_id.desc())
+        .limit(128)
+    ).mappings().all()
+    return ReleaseListView(items=_build_release_views(connection, project_id, rows))
+
+
+def release_view(connection, project_id: str, release_id: str) -> ReleaseView:
+    ranked = _ranked_releases_subquery(project_id)
+    row = connection.execute(
+        select(ranked).where(ranked.c.release_id == release_id)
+    ).mappings().one_or_none()
+    if row is None:
+        raise TaskBoundaryError("delivery_object_not_found", status_code=404)
+    return _build_release_views(connection, project_id, (row,))[0]
+
+
+def _load_user_display_names(connection, user_ids: Sequence[str | None]) -> dict[str, str]:
+    unique_ids = tuple(dict.fromkeys(uid for uid in user_ids if uid))
+    if not unique_ids:
+        return {}
+    rows = connection.execute(
+        select(users.c.user_id, users.c.display_name).where(users.c.user_id.in_(unique_ids))
+    ).all()
+    return {user_id: display_name for user_id, display_name in rows}
 
 
 def _execution(connection, project_id, plan, binding_row, approval):
@@ -79,12 +219,21 @@ def _step_progress(connection, steps, operation_id, results, receipt):
         yield DeploymentStepProgress(step_id=step.step_id, status=status, reason_code=reason, observed_at=observed_at)
 
 
-def deployment_view(connection, project_id, plan_id):
+def deployment_view(connection, project_id, plan_id, *, display_names: Mapping[str, str] | None = None):
     plan = read_object(connection, project_id, "plan", plan_id)
     row, binding = lock_binding(connection, project_id, plan.value.binding.binding_id)
     approved = connection.scalar(select(deployment_approvals.c.plan_id).where(
         deployment_approvals.c.plan_id == plan_id, deployment_approvals.c.project_id == project_id))
     approval = read_object(connection, project_id, "approval", plan_id).value if approved else None
+    if approval is not None:
+        names = (
+            display_names if display_names is not None
+            else _load_user_display_names(connection, (approval.approver_user_id,))
+        )
+        approval = DeploymentApprovalView(
+            **approval.model_dump(),
+            approver_display_name=names.get(approval.approver_user_id),
+        )
     operation_id = approval.operation_id if approval else None
     status, revision, results = _execution(connection, project_id, plan.value, row, approval)
     receipt = None
@@ -139,3 +288,21 @@ def deployment_view(connection, project_id, plan_id):
         closeout_receipt=receipt if pending else None,
         closeout_receipt_digest=revision["digest"] if pending else None,
         latest_readiness=latest_plan_readiness(connection, project_id, plan_id))
+
+
+def deployment_views(connection, project_id: str, plan_ids: Sequence[str]) -> tuple[DeploymentView, ...]:
+    if not plan_ids:
+        return ()
+    approver_ids = connection.execute(
+        select(deployment_approvals.c.value_json["approver_user_id"].astext)
+        .where(
+            deployment_approvals.c.project_id == project_id,
+            deployment_approvals.c.plan_id.in_(plan_ids),
+        )
+        .distinct()
+    ).scalars().all()
+    display_names = _load_user_display_names(connection, approver_ids)
+    return tuple(
+        deployment_view(connection, project_id, plan_id, display_names=display_names)
+        for plan_id in plan_ids
+    )

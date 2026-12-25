@@ -1,19 +1,28 @@
-import { useEffect, type ComponentType } from "react";
+import { lazy, Suspense, type ComponentType } from "react";
 import type { AppNavigation, DrawerRequest } from "../lib/navigation";
 import type { Hub } from "../useHub";
 import {
-  DiffDrawerBody, EventsDrawerBody, PermissionsDrawerBody, ReleasesDrawerBody,
+  DiffDrawerBody, EventsDrawerBody, ObjectDrawerBody, PermissionsDrawerBody,
+  ReleaseDrawerBody, ReleasesDrawerBody,
 } from "./DrawerContents";
 import { OperationDrawerBody } from "./OperationDrawerBody";
 import {
-  IconActivity, IconArrowUpRight, IconCheck, IconClose, IconCode, IconPackage, IconSearch,
+  IconActivity, IconArrowUpRight, IconCheck, IconClose, IconCode, IconPackage, IconPlan, IconSearch,
 } from "./Icons";
+import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
+import { EmptyState } from "./Primitives";
+import { useResizableWidth } from "./ResizablePane";
+
+const PlanPanel = lazy(() => import("../PlanPanel").then(m => ({ default: m.PlanPanel })));
 
 const DRAWER_META: Record<DrawerRequest["kind"], { title: string; icon: ComponentType<{ size?: number }>; wide?: boolean }> = {
   operation: { title: "操作状态核对", icon: IconSearch },
   events: { title: "业务事件流", icon: IconActivity },
-  diff: { title: "代码差异查看", icon: IconCode, wide: true },
-  releases: { title: "已打包版本 (Release)", icon: IconPackage },
+  diff: { title: "代码差异", icon: IconCode, wide: true },
+  releases: { title: "已打包版本", icon: IconPackage },
+  release: { title: "版本详情", icon: IconPackage, wide: true },
+  plan: { title: "部署计划详情", icon: IconPlan, wide: true },
+  object: { title: "对象详情", icon: IconPackage },
   permissions: { title: "当前项目权限明细", icon: IconCheck },
 };
 
@@ -30,18 +39,30 @@ export function DrawerHost({
   nav: AppNavigation;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    if (!drawer) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [drawer, onClose]);
+  useOverlayLayer(Boolean(drawer), onClose);
+  const backdrop = useBackdropGuard(onClose, Boolean(drawer));
+  const meta = drawer ? DRAWER_META[drawer.kind] : null;
+  const isWide = Boolean(meta?.wide);
+  const { width, handleProps } = useResizableWidth(
+    isWide
+      ? {
+          storageKey: "cloudhelm-width-drawer-wide",
+          defaultWidth: 860,
+          minWidth: 520,
+          maxWidth: 1280,
+          side: "left",
+        }
+      : {
+          storageKey: "cloudhelm-width-drawer",
+          defaultWidth: 480,
+          minWidth: 360,
+          maxWidth: 900,
+          side: "left",
+        },
+  );
 
-  if (!drawer) return null;
+  if (!drawer || !meta) return null;
 
-  const meta = DRAWER_META[drawer.kind];
   const Icon = meta.icon;
   const title = drawer.kind === "diff" && drawer.title ? drawer.title : meta.title;
 
@@ -51,9 +72,14 @@ export function DrawerHost({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={backdrop.onMouseDown}
+      onMouseUp={backdrop.onMouseUp}
     >
-      <div className={`ch-drawer ${meta.wide ? "ch-drawer-wide" : ""}`}>
+      <div
+        className={`ch-drawer ch-resizable-pane ${meta.wide ? "ch-drawer-wide" : ""}`}
+        style={{ width: `min(${width}px, 94vw)` }}
+      >
+        <div {...handleProps} aria-label={`调整${title}宽度`} />
         <div className="ch-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <Icon size={16} />
@@ -62,44 +88,17 @@ export function DrawerHost({
             </h2>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            {drawer.kind === "operation" && (
+            {(drawer.kind === "releases" || drawer.kind === "release") && (
               <button
                 type="button"
                 className="ch-btn ch-btn-sm"
                 onClick={() => {
-                  nav.openOperation(drawer.target, { fullPage: true });
-                  onClose();
-                }}
-                title="在排障工具箱中全屏查看与保留查询历史"
-              >
-                <IconArrowUpRight size={12} />
-                <span>全屏核对</span>
-              </button>
-            )}
-            {drawer.kind === "events" && (
-              <button
-                type="button"
-                className="ch-btn ch-btn-sm"
-                onClick={() => {
-                  nav.openToolbox("events");
+                  nav.openDeploy(undefined, "releases");
                   onClose();
                 }}
               >
                 <IconArrowUpRight size={12} />
-                <span>在排障工具箱打开</span>
-              </button>
-            )}
-            {drawer.kind === "releases" && (
-              <button
-                type="button"
-                className="ch-btn ch-btn-sm"
-                onClick={() => {
-                  nav.openToolbox("delivery");
-                  onClose();
-                }}
-              >
-                <IconArrowUpRight size={12} />
-                <span>全部交付对象</span>
+                <span>打开版本库</span>
               </button>
             )}
             {drawer.kind === "permissions" && (
@@ -126,7 +125,7 @@ export function DrawerHost({
           </div>
         </div>
 
-        <div className="ch-modal-body">
+        <div className={`ch-modal-body ${drawer.kind === "plan" ? "ch-drawer-body-flush" : ""}`}>
           {drawer.kind === "operation" ? (
             <OperationDrawerBody
               hub={hub}
@@ -144,9 +143,18 @@ export function DrawerHost({
               taskId={drawer.taskId}
               workItemId={drawer.workItemId}
               title={drawer.title}
+              focusPath={drawer.focusPath}
             />
           ) : drawer.kind === "releases" ? (
             <ReleasesDrawerBody hub={hub} nav={nav} onClose={onClose} />
+          ) : drawer.kind === "release" ? (
+            <ReleaseDrawerBody hub={hub} releaseId={drawer.releaseId} nav={nav} />
+          ) : drawer.kind === "plan" ? (
+            <Suspense fallback={<EmptyState title="正在加载部署计划…" />}>
+              <PlanPanel key={drawer.planId} hub={hub} planId={drawer.planId} nav={nav} />
+            </Suspense>
+          ) : drawer.kind === "object" ? (
+            <ObjectDrawerBody hub={hub} objectId={drawer.objectId} objectKind={drawer.objectKind} nav={nav} />
           ) : (
             <PermissionsDrawerBody hub={hub} />
           )}

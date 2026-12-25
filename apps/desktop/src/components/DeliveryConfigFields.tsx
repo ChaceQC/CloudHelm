@@ -1,13 +1,17 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { codeOf } from "../api";
-import { formatBytes, shortenId } from "../lib/format";
+import { formatBytes, formatRelativeTime, shortenId } from "../lib/format";
+import { useHubTime } from "../lib/hubTime";
 import type {
   DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentConfigFileView,
-  EnvironmentSecretView, Json, ResourceVector,
+  EnvironmentSecretView, EnvironmentView, Json, ReleaseListItem, ResourceVector,
+  TargetListItemView, Task,
 } from "../types";
 import type { Hub } from "../useHub";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
-import { ErrorNotice, StatusBadge } from "./Primitives";
+import { Callout, ErrorNotice, StatusBadge } from "./Primitives";
+
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
 export type ParamSlotSpec = {
   services: string[];
@@ -47,19 +51,46 @@ function slotHint(slot: ParamSlotSpec): string {
   return parts.join(" · ");
 }
 
+function formatNum(value: number, digits = 2): string {
+  if (!Number.isFinite(value)) return "";
+  return value.toFixed(digits).replace(/\.?0+$/, "");
+}
+
+function formatReleaseOption(
+  relObj: DeliverySummaryItem,
+  relDetail: ReleaseListItem | undefined,
+  taskTitleMap: Map<string, string>,
+  nowMs: number,
+): string {
+  const seq = relDetail?.sequence_number != null ? `#${relDetail.sequence_number}` : "";
+  const taskId = typeof relDetail?.value.task_id === "string" ? relDetail.value.task_id : "";
+  const title = relDetail?.task_title
+    || relObj.task_title
+    || (taskId ? taskTitleMap.get(taskId) : undefined)
+    || shortenId(relObj.object_id, 14, 6);
+  const shortCommit = typeof relDetail?.value.source_commit === "string"
+    ? relDetail.value.source_commit.slice(0, 8)
+    : "";
+  const createdAt = relDetail?.created_at ?? relObj.created_at;
+  const relTime = createdAt ? formatRelativeTime(createdAt, nowMs)?.text : "";
+  const parts = [seq ? `${seq} ${title}` : title];
+  if (shortCommit) parts.push(shortCommit);
+  if (relTime) parts.push(relTime);
+  return parts.join(" · ");
+}
+
 export function DeliveryConfigFields({
   hub,
   projectId,
   environments,
+  envDetails = [],
   releases,
+  releaseItems = [],
+  selectedTarget = null,
   bindingId,
   setBindingId,
   releaseId,
   setReleaseId,
-  expectedCfgRev,
-  setExpectedCfgRev,
-  configRevId,
-  setConfigRevId,
   envDetail,
   paramContract,
   secretContract,
@@ -82,15 +113,18 @@ export function DeliveryConfigFields({
   hub: Hub;
   projectId: string;
   environments: DeliverySummaryItem[];
+  envDetails?: EnvironmentView[];
   releases: DeliverySummaryItem[];
+  releaseItems?: ReleaseListItem[];
+  selectedTarget?: TargetListItemView | null;
   bindingId: string;
   setBindingId: (v: string) => void;
   releaseId: string;
   setReleaseId: (v: string) => void;
-  expectedCfgRev: string;
-  setExpectedCfgRev: (v: string) => void;
-  configRevId: string;
-  setConfigRevId: (v: string) => void;
+  expectedCfgRev?: string;
+  setExpectedCfgRev?: (v: string) => void;
+  configRevId?: string;
+  setConfigRevId?: (v: string) => void;
   envDetail: Json | null;
   paramContract: Record<string, ParamSlotSpec>;
   secretContract: Record<string, SecretSlotSpec>;
@@ -119,6 +153,51 @@ export function DeliveryConfigFields({
   const [quickConfigText, setQuickConfigText] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickError, setQuickError] = useState("");
+  const [quickFileWarning, setQuickFileWarning] = useState("");
+
+  // 资源配额文本草稿（单位：核 / GiB / GiB / PIDs），避免键入小数时跳变。
+  const [cpuText, setCpuText] = useState("");
+  const [memGibText, setMemGibText] = useState("");
+  const [diskGibText, setDiskGibText] = useState("");
+  const [pidsText, setPidsText] = useState("");
+  const [quotaSyncKey, setQuotaSyncKey] = useState("");
+
+  const nowMs = useHubTime(60_000);
+  const envDetailMap = useMemo(
+    () => new Map(envDetails.map(item => [item.object_id, item])),
+    [envDetails],
+  );
+  const releaseMap = useMemo(
+    () => new Map(releaseItems.map(item => [item.object_id, item])),
+    [releaseItems],
+  );
+  const taskTitleMap = useMemo(
+    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
+    [hub.tasks],
+  );
+
+  const syncDraftsFrom = (vec: ResourceVector) => {
+    setCpuText(formatNum(vec.cpu_millicores / 1000, 2));
+    setMemGibText(formatNum(vec.memory_mib / 1024, 2));
+    setDiskGibText(formatNum(vec.disk_bytes / BYTES_PER_GIB, 2));
+    setPidsText(String(vec.pids));
+  };
+
+  useEffect(() => {
+    if (!resources) {
+      setCpuText("");
+      setMemGibText("");
+      setDiskGibText("");
+      setPidsText("");
+      setQuotaSyncKey("");
+      return;
+    }
+    const nextKey = `${bindingId}:${capacity?.cpu_millicores ?? ""}:${capacity?.memory_mib ?? ""}:${capacity?.disk_bytes ?? ""}`;
+    if (nextKey !== quotaSyncKey) {
+      syncDraftsFrom(resources);
+      setQuotaSyncKey(nextKey);
+    }
+  }, [resources, bindingId, capacity, quotaSyncKey]);
 
   const activeSecrets = hubSecrets.filter(item => !item.revoked_at);
   const basePath = bindingId
@@ -128,6 +207,7 @@ export function DeliveryConfigFields({
   const handleQuickSecretSave = async (slotName: string, kind: "env" | "file") => {
     if (!basePath || quickBusy) return;
     setQuickError("");
+    setQuickFileWarning("");
     setQuickBusy(true);
     try {
       const body = kind === "env"
@@ -151,6 +231,7 @@ export function DeliveryConfigFields({
   const handleQuickConfigSave = async (slotName: string) => {
     if (!basePath || quickBusy) return;
     setQuickError("");
+    setQuickFileWarning("");
     setQuickBusy(true);
     try {
       const created = await hub.submitSecret<EnvironmentConfigFileView>(`${basePath}/config-files`, {
@@ -171,61 +252,75 @@ export function DeliveryConfigFields({
     }
   };
 
+  const applyPresetResources = (next: ResourceVector) => {
+    setResources(next);
+    syncDraftsFrom(next);
+  };
+
+  const capCores = capacity ? formatNum(capacity.cpu_millicores / 1000, 2) : null;
+  const capMemGib = capacity ? formatNum(capacity.memory_mib / 1024, 2) : null;
+  const capDiskGib = capacity ? formatNum(capacity.disk_bytes / BYTES_PER_GIB, 2) : null;
+
   return (
     <>
       <div className="ch-form-row">
         <label className="ch-field">
-          <span className="ch-field-label">目标环境绑定</span>
-          <select className="ch-select ch-input-mono" value={bindingId} onChange={e => setBindingId(e.target.value)} required>
+          <span className="ch-field-label">目标环境</span>
+          <select className="ch-select" value={bindingId} onChange={e => setBindingId(e.target.value)} required>
             {environments.length === 0 && <option value="">请先绑定目标环境</option>}
-            {environments.map(env => (
-              <option key={env.object_id} value={env.object_id}>
-                {env.target_id ?? shortenId(env.object_id)} ({shortenId(env.object_id, 10, 4)})
+            {environments.map(env => {
+              const detail = envDetailMap.get(env.object_id);
+              const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
+              const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
+              return (
+                <option key={env.object_id} value={env.object_id}>
+                  {envName} · {targetName}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        <label className="ch-field">
+          <span className="ch-field-label">依据版本 (Release)</span>
+          <select className="ch-select" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
+            <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
+            {releases.map(rel => (
+              <option key={rel.object_id} value={rel.object_id}>
+                {formatReleaseOption(rel, releaseMap.get(rel.object_id), taskTitleMap, nowMs)}
               </option>
             ))}
           </select>
         </label>
-        <label className="ch-field">
-          <span className="ch-field-label">依据 Release</span>
-          <select className="ch-select ch-input-mono" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
-            <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
-            {releases.map(rel => (
-              <option key={rel.object_id} value={rel.object_id}>{shortenId(rel.object_id, 16, 6)}</option>
-            ))}
-          </select>
-        </label>
       </div>
 
-      <div className="ch-form-row">
-        <label className="ch-field">
-          <span className="ch-field-label">预期当前配置修订</span>
-          <input className="ch-input ch-input-mono" type="number" min={0} value={expectedCfgRev} onChange={e => setExpectedCfgRev(e.target.value)} required />
-        </label>
-        <label className="ch-field">
-          <span className="ch-field-label">新配置修订 ID</span>
-          <input className="ch-input ch-input-mono" value={configRevId} onChange={e => setConfigRevId(e.target.value)} required placeholder="例如 cfg-staging-r1" />
-        </label>
-      </div>
+      {selectedTarget && selectedTarget.heartbeat_status !== "online" && (
+        <Callout
+          tone="warn"
+          title={selectedTarget.heartbeat_status === "never_observed" ? "目标节点尚未上报心跳" : "目标节点心跳过期，可能已离线"}
+        >
+          节点「{selectedTarget.target_id}」当前未在线，暂无法确认节点最新状态。请先检查节点 Remote Agent 连接后点「刷新节点状态」。
+        </Callout>
+      )}
 
       {envDetail && (
         <div className="ch-card-subtle" style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
-          <span>目标观察：<StatusBadge value={String(envDetail.observation_status ?? "missing")} /></span>
+          <span>节点观察：<StatusBadge value={String(envDetail.observation_status ?? "missing")} /></span>
           <span>当前配置修订：r{String(envDetail.config_revision ?? 0)}</span>
-          <span>Hub 托管密钥 {activeSecrets.length} 项</span>
+          <span>已托管密钥 {activeSecrets.length} 项</span>
           <span>配置文件 {hubConfigFiles.length} 项</span>
         </div>
       )}
 
       <div className="ch-card-subtle">
         <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-          <strong>本环境资源配额（可按单机多环境自定义拆分）</strong>
+          <strong>环境资源配额</strong>
           <div className="ch-btn-group">
             {capacity && (
               <>
                 <button
                   className="ch-btn ch-btn-sm"
                   type="button"
-                  onClick={() => setResources({
+                  onClick={() => applyPresetResources({
                     memory_mib: Math.max(1, Math.floor(capacity.memory_mib / 2)),
                     cpu_millicores: Math.max(50, Math.floor(capacity.cpu_millicores / 2)),
                     disk_bytes: Math.max(1024 * 1024, Math.floor(capacity.disk_bytes / 2)),
@@ -239,7 +334,7 @@ export function DeliveryConfigFields({
                 <button
                   className="ch-btn ch-btn-sm"
                   type="button"
-                  onClick={() => setResources({ ...capacity, heavy_slots: 0, preview_slots: 0 })}
+                  onClick={() => applyPresetResources({ ...capacity, heavy_slots: 0, preview_slots: 0 })}
                 >
                   按整机上限
                 </button>
@@ -250,97 +345,128 @@ export function DeliveryConfigFields({
         </div>
         {capacity && (
           <span className="ch-muted" style={{ fontSize: 12 }}>
-            目标节点总容量：内存 {capacity.memory_mib} MiB · CPU {capacity.cpu_millicores / 1000} 核 · 磁盘 {formatBytes(capacity.disk_bytes)} · PID {capacity.pids}
-            {capacity.heavy_slots > 0 ? ` · 重执行槽 ${capacity.heavy_slots}` : ""}
-            {capacity.preview_slots > 0 ? ` · 预览槽 ${capacity.preview_slots}` : ""}
+            目标节点总容量：{capCores} 核 CPU · {capMemGib} GiB 内存 · {capDiskGib} GiB 磁盘 · {capacity.pids} 进程
+            {selectedTarget?.available_capacity && (
+              <>
+                {" · "}剩余可用：{formatNum(selectedTarget.available_capacity.cpu_millicores / 1000, 2)} 核 / {formatNum(selectedTarget.available_capacity.memory_mib / 1024, 2)} GiB 内存 / {formatNum(selectedTarget.available_capacity.disk_bytes / BYTES_PER_GIB, 2)} GiB 磁盘
+              </>
+            )}
           </span>
         )}
         {resources && (
           <>
             <div className="ch-form-row">
               <label className="ch-field">
-                <span className="ch-field-label">内存配额 (MiB)</span>
+                <span className="ch-field-label">CPU 配额（核）</span>
                 <input
                   className="ch-input ch-input-mono"
                   type="number"
-                  min={1}
-                  max={capacity?.memory_mib}
-                  value={resources.memory_mib}
+                  min={0.05}
+                  step={0.25}
+                  max={capacity ? capacity.cpu_millicores / 1000 : undefined}
+                  value={cpuText}
                   onChange={e => {
-                    const value = Math.max(0, Math.trunc(Number(e.target.value) || 0));
-                    setResources(prev => prev ? { ...prev, memory_mib: value } : prev);
+                    const raw = e.target.value;
+                    setCpuText(raw);
+                    const cores = Number(raw);
+                    if (Number.isFinite(cores) && cores >= 0) {
+                      const rawMcore = Math.round(cores * 1000);
+                      const nextMcore = capacity ? Math.min(rawMcore, capacity.cpu_millicores) : rawMcore;
+                      setResources(prev => prev ? { ...prev, cpu_millicores: nextMcore } : prev);
+                    }
                   }}
                   required
                 />
+                <span className="ch-field-hint">
+                  换算：{resources.cpu_millicores} mCore{capCores ? `（上限 ${capCores} 核）` : ""}
+                </span>
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">
-                  CPU 配额 (mCore · {(resources.cpu_millicores / 1000).toFixed(2)} 核)
-                </span>
+                <span className="ch-field-label">内存配额（GiB）</span>
                 <input
                   className="ch-input ch-input-mono"
                   type="number"
-                  min={50}
-                  step={50}
-                  max={capacity?.cpu_millicores}
-                  value={resources.cpu_millicores}
+                  min={0.01}
+                  step={0.25}
+                  max={capacity ? capacity.memory_mib / 1024 : undefined}
+                  value={memGibText}
                   onChange={e => {
-                    const value = Math.max(0, Math.trunc(Number(e.target.value) || 0));
-                    setResources(prev => prev ? { ...prev, cpu_millicores: value } : prev);
+                    const raw = e.target.value;
+                    setMemGibText(raw);
+                    const gib = Number(raw);
+                    if (Number.isFinite(gib) && gib >= 0) {
+                      const rawMib = Math.round(gib * 1024);
+                      const nextMib = capacity ? Math.min(rawMib, capacity.memory_mib) : rawMib;
+                      setResources(prev => prev ? { ...prev, memory_mib: nextMib } : prev);
+                    }
                   }}
                   required
                 />
+                <span className="ch-field-hint">
+                  换算：{resources.memory_mib} MiB{capMemGib ? `（上限 ${capMemGib} GiB）` : ""}
+                </span>
               </label>
             </div>
             <div className="ch-form-row">
               <label className="ch-field">
-                <span className="ch-field-label">
-                  磁盘配额 (MiB · {formatBytes(resources.disk_bytes)})
-                </span>
+                <span className="ch-field-label">磁盘配额（GiB）</span>
                 <input
                   className="ch-input ch-input-mono"
                   type="number"
-                  min={1}
-                  max={capacity ? Math.max(1, Math.floor(capacity.disk_bytes / (1024 * 1024))) : undefined}
-                  value={Math.floor(resources.disk_bytes / (1024 * 1024))}
+                  min={0.1}
+                  step={0.5}
+                  max={capacity ? capacity.disk_bytes / BYTES_PER_GIB : undefined}
+                  value={diskGibText}
                   onChange={e => {
-                    const mib = Math.max(0, Math.trunc(Number(e.target.value) || 0));
-                    const nextBytes = capacity
-                      ? Math.min(mib * 1024 * 1024, capacity.disk_bytes)
-                      : mib * 1024 * 1024;
-                    setResources(prev => prev ? { ...prev, disk_bytes: nextBytes } : prev);
+                    const raw = e.target.value;
+                    setDiskGibText(raw);
+                    const gib = Number(raw);
+                    if (Number.isFinite(gib) && gib >= 0) {
+                      const rawBytes = Math.round(gib * BYTES_PER_GIB);
+                      const nextBytes = capacity ? Math.min(rawBytes, capacity.disk_bytes) : rawBytes;
+                      setResources(prev => prev ? { ...prev, disk_bytes: nextBytes } : prev);
+                    }
                   }}
                   required
                 />
+                <span className="ch-field-hint">
+                  当前：{formatBytes(resources.disk_bytes)}{capDiskGib ? `（上限 ${capDiskGib} GiB）` : ""}
+                </span>
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">进程数上限 (PIDs)</span>
+                <span className="ch-field-label">进程数上限（PIDs）</span>
                 <input
                   className="ch-input ch-input-mono"
                   type="number"
                   min={1}
                   max={capacity?.pids}
-                  value={resources.pids}
+                  value={pidsText}
                   onChange={e => {
-                    const value = Math.max(0, Math.trunc(Number(e.target.value) || 0));
-                    setResources(prev => prev ? { ...prev, pids: value } : prev);
+                    const raw = e.target.value;
+                    setPidsText(raw);
+                    const val = Math.trunc(Number(raw));
+                    if (Number.isFinite(val) && val >= 0) {
+                      const nextPids = capacity ? Math.min(val, capacity.pids) : val;
+                      setResources(prev => prev ? { ...prev, pids: nextPids } : prev);
+                    }
                   }}
                   required
                 />
+                {capacity && <span className="ch-field-hint">节点上限 {capacity.pids} 个进程</span>}
               </label>
             </div>
           </>
         )}
         <span className="ch-field-hint">
           {current
-            ? "同一目标节点可同时运行多个环境，所有环境的资源配额之和不能超过节点总容量。"
-            : "等待绑定的执行器上报当前状态。请检查节点回连，再刷新。"}
+            ? "同一节点可运行多个环境，所有环境的资源配额之和不能超过节点总容量。"
+            : "正在等待目标节点上报最新状态，请确认节点在线后点「刷新节点状态」。"}
         </span>
       </div>
 
       {Object.keys(paramContract).length > 0 && (
         <div className="ch-card-subtle">
-          <span className="ch-field-label">Release 定义的参数项</span>
+          <span className="ch-field-label">版本声明的运行参数</span>
           {Object.entries(paramContract).map(([slotName, slot]) => {
             const value = paramValues[slotName] ?? "";
             const onChange = (next: string) => setParamValues(p => ({ ...p, [slotName]: next }));
@@ -348,7 +474,7 @@ export function DeliveryConfigFields({
               <label className="ch-field" key={slotName}>
                 <span className="ch-field-label">
                   <span className="ch-mono">{slotName}</span>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{slot.services.join("、")} · {slot.target} · {slotHint(slot)}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{slot.services.join("、")} · {slot.target} · {slotHint(slot)}</span>
                 </span>
                 {slot.allowed_values && slot.allowed_values.length > 0 ? (
                   <select className="ch-select ch-input-mono" value={value} onChange={e => onChange(e.target.value)} required>
@@ -408,7 +534,7 @@ export function DeliveryConfigFields({
                   <span className="ch-field-label">
                     <span className="ch-mono">{slotName}</span>
                     <span className="ch-code-tag">{slot.kind === "env" ? "环境变量" : "机密文件"}</span>
-                    <span className="ch-muted" style={{ fontSize: 11 }}>{slot.services.join("、")} · {slot.target}</span>
+                    <span className="ch-muted" style={{ fontSize: 12 }}>{slot.services.join("、")} · {slot.target}</span>
                   </span>
                   <button
                     type="button"
@@ -420,6 +546,7 @@ export function DeliveryConfigFields({
                       setQuickSecretFileB64("");
                       setQuickSecretFilename("");
                       setQuickError("");
+                      setQuickFileWarning("");
                     }}
                   >
                     {openQuick ? "收起" : slot.kind === "env" ? "去录入" : "去上传"}
@@ -480,10 +607,21 @@ export function DeliveryConfigFields({
                         onChange={async e => {
                           const file = e.target.files?.[0];
                           if (!file) return;
-                          if (file.size === 0 || file.size > 262_144) {
-                            setQuickError("environment_secret_too_large");
+                          if (file.size === 0) {
+                            setQuickFileWarning("文件内容为空，不能上传空文件");
+                            setQuickError("");
+                            setQuickSecretFileB64("");
+                            setQuickSecretFilename("");
                             return;
                           }
+                          if (file.size > 262_144) {
+                            setQuickFileWarning("");
+                            setQuickError("environment_secret_too_large");
+                            setQuickSecretFileB64("");
+                            setQuickSecretFilename("");
+                            return;
+                          }
+                          setQuickFileWarning("");
                           setQuickError("");
                           setQuickSecretFileB64(bytesToBase64(new Uint8Array(await file.arrayBuffer())));
                           setQuickSecretFilename(file.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 255));
@@ -521,7 +659,7 @@ export function DeliveryConfigFields({
                 <div className="ch-section-head">
                   <span className="ch-field-label">
                     <span className="ch-mono">{slotName}</span>
-                    <span className="ch-muted" style={{ fontSize: 11 }}>
+                    <span className="ch-muted" style={{ fontSize: 12 }}>
                       {slot.services.join("、")} · {slot.target} ({slot.mode ?? "0444"}){slot.required === false ? " · 可选" : ""}
                     </span>
                   </span>
@@ -532,6 +670,7 @@ export function DeliveryConfigFields({
                       setQuickConfigSlot(openQuick ? null : slotName);
                       setQuickConfigText("");
                       setQuickError("");
+                      setQuickFileWarning("");
                     }}
                   >
                     {openQuick ? "收起" : "去上传"}
@@ -574,10 +713,17 @@ export function DeliveryConfigFields({
                       onChange={async e => {
                         const file = e.target.files?.[0];
                         if (!file) return;
+                        if (file.size === 0) {
+                          setQuickFileWarning("文件内容为空，不能上传空文件");
+                          setQuickError("");
+                          return;
+                        }
                         if (file.size > 65_536) {
+                          setQuickFileWarning("");
                           setQuickError("environment_config_file_too_large");
                           return;
                         }
+                        setQuickFileWarning("");
                         setQuickError("");
                         setQuickConfigText(await file.text());
                       }}
@@ -607,6 +753,7 @@ export function DeliveryConfigFields({
         </div>
       )}
 
+      {quickFileWarning && <Callout tone="danger">{quickFileWarning}</Callout>}
       {quickError && <ErrorNotice code={quickError} prefix="快捷保存失败" />}
     </>
   );

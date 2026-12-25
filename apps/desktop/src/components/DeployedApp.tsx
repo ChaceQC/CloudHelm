@@ -6,7 +6,7 @@ import type { Hub } from "../useHub";
 import { ActionButton, Callout } from "./Primitives";
 
 const OPEN_ERRORS: Record<string, string> = {
-  permission_denied: "当前账号没有此项目的部署批准权限。",
+  permission_denied: "当前账号没有访问该已部署应用的权限。",
   deployed_app_not_current: "部署记录已更新，请刷新计划后打开当前版本。",
   deployed_app_not_running: "远端服务没有全部运行，请检查目标机上的应用。",
   deployed_app_route_unavailable: "这份计划没有可用的应用入口。",
@@ -107,7 +107,7 @@ export function DeployedApp({ hub, deployment }: { hub: Hub; deployment: Deploym
 
   const blocked = endpoints.length === 0
     ? "当前部署没有暴露 HTTP 入口"
-    : hub.whyCannot("deployment.approve")
+    : hub.whyCannot("resource.read")
       ?? (deployment.execution_revision !== revision ? "此计划已被后续部署替代，请打开当前版本。"
         : deployment.observation_status !== "current" || deployment.observed_environment_revision !== revision
           ? "尚未收到当前版本的有效运行状态，请确认节点在线并刷新计划。"

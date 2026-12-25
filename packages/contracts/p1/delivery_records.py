@@ -226,6 +226,24 @@ class DeploymentApproval(Contract):
     operation_id: Identifier
 
 
+class DeploymentApprovalView(DeploymentApproval):
+    approver_display_name: Annotated[str, Field(max_length=160)] | None = None
+
+
+class ReleaseView(Contract):
+    object_id: Identifier
+    digest: Digest
+    value: ReleaseManifest
+    created_at: UtcTimestamp
+    sequence_number: Annotated[int, Field(strict=True, ge=1)]
+    task_title: Annotated[str, Field(max_length=160)] | None = None
+    change_summary: Annotated[str, Field(max_length=512)] | None = None
+
+
+class ReleaseListView(Contract):
+    items: tuple[ReleaseView, ...] = Field(default=(), max_length=128)
+
+
 class DeliveryObject(Contract):
     object_id: Identifier
     digest: Digest
@@ -286,7 +304,7 @@ class DeploymentView(Contract):
     observed_at: UtcTimestamp | None = None
     observed_state_digest: Digest | None = None
     recovery_release_ids: tuple[Identifier, ...] = ()
-    approval: DeploymentApproval | None
+    approval: DeploymentApprovalView | None
     operation_id: Identifier | None
     status: DeploymentStatus
     control_revision: Revision | None

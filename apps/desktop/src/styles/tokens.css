@@ -2,12 +2,12 @@
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 18px;
+  --text-xs: 12px;
+  --text-sm: 12.5px;
+  --text-base: 13.5px;
+  --text-md: 14.5px;
+  --text-lg: 16.5px;
+  --text-xl: 19px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -34,11 +34,11 @@
   --z-modal: 80;
 
   /* Light theme: restrained gray layering, hairline borders */
-  --bg-canvas: #f5f6f8;
-  --bg-sidebar: #f5f6f8;
-  --bg-list: #f8f9fb;
+  --bg-canvas: #eef1f6;
+  --bg-sidebar: #f3f5f9;
+  --bg-list: #f8f9fc;
   --bg-surface: #ffffff;
-  --bg-subtle: #f4f6f9;
+  --bg-subtle: #f3f5f9;
   --bg-hover: #eceff4;
   --bg-active: #e4e9f2;
   --bg-selected: rgba(29, 91, 230, 0.08);
@@ -47,10 +47,26 @@
   --bg-pre: #141821;
   --fg-pre: #e5eaf3;
 
+  /* Dark terminal / log viewer palette (constant across light & dark themes, >= 4.5:1 contrast) */
+  --term-bg: #12161f;
+  --term-border: #252d3d;
+  --term-fg: #e2e8f0;
+  --term-muted: #94a3b8;
+  --term-badge-bg: #263042;
+  --term-badge-fg: #cbd5e1;
+  --term-info-bg: #172a4a;
+  --term-info-fg: #93c5fd;
+  --term-warn-bg: #3d2c0b;
+  --term-warn-fg: #fcd34d;
+  --term-danger-bg: #45181d;
+  --term-danger-fg: #fca5a5;
+  --term-highlight-bg: #854d0e;
+  --term-highlight-fg: #fef9c3;
+
   --text-primary: #101828;
   --text-secondary: #344054;
-  --text-muted: #667085;
-  --text-faint: #98a2b3;
+  --text-muted: #526075;
+  --text-faint: #667085;
   --text-code: #1d2939;
 
   --border-subtle: #e4e7ec;
@@ -61,9 +77,12 @@
   --accent: #1d5be6;
   --accent-hover: #1749bd;
   --accent-fg: #ffffff;
+  --accent-text: #1d5be6;
   --accent-soft: rgba(29, 91, 230, 0.09);
   --accent-border: rgba(29, 91, 230, 0.28);
   --accent-ring: rgba(29, 91, 230, 0.2);
+
+  --step-badge-dark-fg: #0b111e;
 
   --neutral-bg: #f2f4f7;
   --neutral-fg: #344054;
@@ -122,8 +141,8 @@
 
   --text-primary: #f0f3f8;
   --text-secondary: #c3cbd9;
-  --text-muted: #8792a6;
-  --text-faint: #647084;
+  --text-muted: #98a4b8;
+  --text-faint: #8492a6;
   --text-code: #d8e1f0;
 
   --border-subtle: #272e3b;
@@ -131,12 +150,13 @@
   --scrollbar-thumb: rgba(135, 146, 166, 0.24);
   --scrollbar-hover: rgba(135, 146, 166, 0.44);
 
-  --accent: #528bff;
-  --accent-hover: #3b76f6;
-  --accent-fg: #0b111e;
-  --accent-soft: rgba(82, 139, 255, 0.14);
-  --accent-border: rgba(82, 139, 255, 0.35);
-  --accent-ring: rgba(82, 139, 255, 0.3);
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-fg: #ffffff;
+  --accent-text: #6ea1ff;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(96, 165, 250, 0.42);
+  --accent-ring: rgba(96, 165, 250, 0.36);
 
   --neutral-bg: #232936;
   --neutral-fg: #c3cbd9;

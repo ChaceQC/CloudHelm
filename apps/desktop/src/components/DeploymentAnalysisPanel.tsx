@@ -3,6 +3,7 @@ import { codeOf, objectPath, sessionChanged, taskPath } from "../api";
 import { formatLocalTime, shortenId } from "../lib/format";
 import { apiProtocolLabel, serviceTierLabel } from "../lib/modelOptions";
 import { statusInfo } from "../lib/status";
+import { useCommandAction } from "../lib/useCommandAction";
 import type {
   EngineeringRef, EnvironmentListView, EnvironmentView, ModelConfigCatalogView, ModelConfigView,
 } from "../types";
@@ -100,7 +101,7 @@ export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit
         {!list && !error && <span className="ch-muted">正在查询已登记的提交和分析记录…</span>}
         {(history.length > 0 || selected) && (
           <select aria-label="查看部署分析" className="ch-select ch-select-sm" value={selected}
-            disabled={hub.busy} onChange={e => setSelected(e.target.value)}>
+            onChange={e => setSelected(e.target.value)}>
             <option value="">发起新分析 · 另有 {history.length} 条记录可查看</option>
             {selected && !history.some(item => item.analysis_id === selected) && (
               <option value={selected}>已受理 · {shortenId(selected)}</option>
@@ -171,7 +172,13 @@ function StartAnalysis({
   const [budget, setBudget] = useState<DeploymentBudget>({
     amount: "", currency: hub.snapshot?.project.automation?.default_budget_currency ?? "USD",
   });
-  const [error, setError] = useState("");
+  const startAction = useCommandAction(hub);
+  const startLockKey = `deployment-analysis:${route}:start`;
+  const starting = startAction.isRunning("start");
+  const startPending = startAction.pendingConflict
+    && hub.pending.some(p => p.idempotency_key === startAction.pendingConflict?.idempotency_key)
+    ? startAction.pendingConflict
+    : null;
 
   const availableConfigs = useMemo<ModelConfigView[]>(() => {
     if (!catalog) return [];
@@ -218,7 +225,7 @@ function StartAnalysis({
     && selectedModel.pricing.currency !== budget.currency,
   );
 
-  const disabled = hub.whyCannot("task.command") ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
+  const disabled = hub.whyCannot("task.command", startLockKey) ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
     ?? (catalogLoading ? "正在加载模型配置…" : undefined)
     ?? (!selectedConfig || !selectedModel ? "请先在「模型配置」中启用至少一个模型" : undefined)
     ?? (currencyMismatch ? "所选模型计价币种与分析预算币种不一致" : undefined)
@@ -226,17 +233,20 @@ function StartAnalysis({
     ?? (!directory.trim() || !reason.trim() || !validAmount(budget.amount) ? "请填写应用目录、分析原因和预算" : undefined);
 
   async function start() {
-    if (!selectedConfig || !selectedModel) return;
-    setError("");
-    const result = await hub.command(route, {
-      source_ref: source, app_directory: directory.trim(), reason: reason.trim(), budget,
-      binding_id: binding || null, result_id: resultId.trim() || null,
-      max_output_tokens: Number(maxTokens),
-      model_config_id: selectedConfig.config_id,
-      model_name: selectedModel.model_id,
-    });
+    if (!selectedConfig || !selectedModel || starting) return;
+    const result = await startAction.run(
+      route,
+      {
+        source_ref: source, app_directory: directory.trim(), reason: reason.trim(), budget,
+        binding_id: binding || null, result_id: resultId.trim() || null,
+        max_output_tokens: Number(maxTokens),
+        model_config_id: selectedConfig.config_id,
+        model_name: selectedModel.model_id,
+      },
+      "POST",
+      { actionKey: "start", lockKey: startLockKey },
+    );
     if (result.ok && result.receipt) onStarted((result.receipt.result as AnalysisStarted).analysis_id);
-    else if (result.error) setError(result.error);
   }
 
   return (
@@ -304,7 +314,7 @@ function StartAnalysis({
               </label>
             </div>
             {selectedConfig && selectedModel && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 11 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 12 }}>
                 <span className="ch-code-tag">{apiProtocolLabel(selectedConfig.api_protocol)}</span>
                 <span className="ch-code-tag">上限 {selectedModel.max_output_tokens.toLocaleString()} tok</span>
               </div>
@@ -353,10 +363,34 @@ function StartAnalysis({
         <input className="ch-input ch-input-sm" type="number" min={1} max={maxOutputLimit} value={maxTokens}
           onChange={e => setMaxTokens(e.target.value)} />
       </label>
-      {error && <ErrorNotice code={error} prefix="发起分析失败" />}
+      {startAction.error && (
+        <ErrorNotice
+          code={startAction.error}
+          prefix="发起分析失败"
+          action={startPending ? (
+            <ActionButton
+              size="sm"
+              disabled={!hub.connectedLive || hub.isBusy(`retry:${startPending.idempotency_key}`)}
+              disabledReason={hub.whyCannot(undefined, `retry:${startPending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(startPending).then(res => {
+                  if (res.ok && res.receipt) {
+                    startAction.clearError();
+                    onStarted((res.receipt.result as AnalysisStarted).analysis_id);
+                  } else if (res.error) {
+                    startAction.setError(res.error);
+                  }
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${startPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+            </ActionButton>
+          ) : undefined}
+        />
+      )}
       <div>
-        <ActionButton type="button" variant="primary" size="sm" disabled={!!disabled} disabledReason={disabled}
-          onClick={() => void start()}>开始 AI 分析</ActionButton>
+        <ActionButton type="button" variant="primary" size="sm" disabled={!!disabled || starting} disabledReason={disabled}
+          onClick={() => void start()}>{starting ? "正在发起…" : "开始 AI 分析"}</ActionButton>
       </div>
     </>
   );
@@ -373,6 +407,12 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
   const [detail, setDetail] = useState<AnalysisDetail>();
   const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  const cancelAction = useCommandAction(hub);
+  const submittingCancel = cancelAction.isRunning("cancel");
+  const cancelPending = cancelAction.pendingConflict
+    && hub.pending.some(p => p.idempotency_key === cancelAction.pendingConflict?.idempotency_key)
+    ? cancelAction.pendingConflict
+    : null;
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -393,18 +433,26 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
   }, [open, route, revision, cancelling]);
 
   async function cancel(record: AnalysisDetail) {
-    const result = await hub.command(taskPath(record.task_id) + "/cancel", {
-      expected_version: record.version, expected_control_revision: record.control_revision,
-      cancel_reason: "用户取消部署分析",
-    });
+    if (submittingCancel) return;
+    const cancelLockKey = `task:${record.task_id}:cancel`;
+    const result = await cancelAction.run(
+      taskPath(record.task_id) + "/cancel",
+      {
+        expected_version: record.version, expected_control_revision: record.control_revision,
+        cancel_reason: "用户取消部署分析",
+      },
+      "POST",
+      { actionKey: "cancel", lockKey: cancelLockKey },
+    );
     if (result.ok) {
       setCancelling(true);
       refresh();
-    } else if (result.error) setError(result.error);
+    }
   }
 
   if (!detail) return error ? <ErrorNotice code={error} prefix="读取分析详情失败" /> : <span>正在查询分析进度…</span>;
   const { run, task_state, state } = detail;
+  const cancelLockKey = `task:${detail.task_id}:cancel`;
   return (
     <>
       <div className="ch-btn-group" aria-live="polite">
@@ -416,12 +464,44 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
         )}
         <IdChip label="分析提交" value={detail.source_ref.revision} />
         {task_state === "active" && (
-          <ActionButton type="button" size="sm" variant="danger" disabled={cancelling || !hub.can("task.cancel")}
-            disabledReason={hub.whyCannot("task.cancel")} onClick={() => void cancel(detail)}>
-            {cancelling ? "等待停止确认" : "取消分析"}
+          <ActionButton
+            type="button"
+            size="sm"
+            variant="danger"
+            disabled={cancelling || submittingCancel || !hub.can("task.cancel", cancelLockKey)}
+            disabledReason={hub.whyCannot("task.cancel", cancelLockKey)}
+            onClick={() => void cancel(detail)}
+          >
+            {submittingCancel ? "提交取消…" : cancelling ? "等待停止确认" : "取消分析"}
           </ActionButton>
         )}
       </div>
+      {cancelAction.error && (
+        <ErrorNotice
+          code={cancelAction.error}
+          prefix="取消分析失败"
+          action={cancelPending ? (
+            <ActionButton
+              size="sm"
+              disabled={!hub.connectedLive || hub.isBusy(`retry:${cancelPending.idempotency_key}`)}
+              disabledReason={hub.whyCannot(undefined, `retry:${cancelPending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(cancelPending).then(res => {
+                  if (res.ok) {
+                    cancelAction.clearError();
+                    setCancelling(true);
+                    refresh();
+                  } else if (res.error) {
+                    cancelAction.setError(res.error);
+                  }
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${cancelPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+            </ActionButton>
+          ) : undefined}
+        />
+      )}
       {error && <ErrorNotice code={error} prefix="请刷新记录核对状态" />}
       {run.reason_code && state !== "succeeded" && task_state !== "cancelled"
         && <ErrorNotice code={run.reason_code} prefix="运行说明" tone="warn" />}

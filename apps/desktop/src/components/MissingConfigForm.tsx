@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { codeOf } from "../api";
+import { clearDraft, makeDraftKey, readDraft, writeDraft } from "../lib/drafts";
 import { formatBytes } from "../lib/format";
 import type {
   EnvironmentConfigFileListView, EnvironmentConfigFileRef, EnvironmentConfigFileView,
@@ -10,6 +11,123 @@ import type {
 import type { Hub } from "../useHub";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
 import { ActionButton, ErrorNotice } from "./Primitives";
+
+/**
+ * 仅持久化非敏感的配置选择草稿：参数值、已选 secret_ref 引用名、已选配置文件版本引用。
+ * 绝不保存任何密钥明文、机密文件二进制或待上传配置正文。
+ */
+type MissingConfigDraft = {
+  parameters: Record<string, string>;
+  secretRefs: Record<string, string>;
+  configFiles: Record<string, EnvironmentConfigFileRef>;
+};
+
+type MissingConfigFormState = {
+  params: Record<string, string>;
+  secrets: Record<string, string>;
+  configFiles: Record<string, EnvironmentConfigFileRef>;
+};
+
+function buildDefaultParams(slots: MissingParameterSlot[]): Record<string, string> {
+  const init: Record<string, string> = {};
+  for (const slot of slots) {
+    init[slot.name] = slot.allowed_values?.[0] ?? (slot.kind === "boolean" ? "false" : "");
+  }
+  return init;
+}
+
+function hasNonDefaultConfig(
+  state: MissingConfigFormState,
+  parameterSlots: MissingParameterSlot[],
+): boolean {
+  const defaults = buildDefaultParams(parameterSlots);
+  for (const slot of parameterSlots) {
+    if ((state.params[slot.name] ?? "") !== (defaults[slot.name] ?? "")) return true;
+  }
+  for (const ref of Object.values(state.secrets)) {
+    if (ref.trim()) return true;
+  }
+  for (const fileRef of Object.values(state.configFiles)) {
+    if (fileRef?.file_version_id) return true;
+  }
+  return false;
+}
+
+function loadMissingConfigDraft(
+  key: string,
+  parameterSlots: MissingParameterSlot[],
+  secretSlots: MissingSecretSlot[],
+  configSlots: MissingConfigFileSlot[],
+): { state: MissingConfigFormState; restored: boolean } {
+  const defaults = buildDefaultParams(parameterSlots);
+  const emptyState: MissingConfigFormState = {
+    params: defaults,
+    secrets: {},
+    configFiles: {},
+  };
+  const saved = readDraft<Partial<MissingConfigDraft>>(key);
+  if (!saved || typeof saved !== "object") {
+    return { state: emptyState, restored: false };
+  }
+
+  const nextParams: Record<string, string> = { ...defaults };
+  const savedParams = saved.parameters;
+  if (savedParams && typeof savedParams === "object") {
+    for (const slot of parameterSlots) {
+      const candidate = savedParams[slot.name];
+      if (typeof candidate !== "string") continue;
+      if (slot.allowed_values && slot.allowed_values.length > 0) {
+        if (slot.allowed_values.includes(candidate)) nextParams[slot.name] = candidate;
+      } else if (slot.kind === "boolean") {
+        if (candidate === "true" || candidate === "false") nextParams[slot.name] = candidate;
+      } else {
+        nextParams[slot.name] = candidate;
+      }
+    }
+  }
+
+  const nextSecrets: Record<string, string> = {};
+  const savedSecrets = saved.secretRefs;
+  if (savedSecrets && typeof savedSecrets === "object") {
+    for (const slot of secretSlots) {
+      const ref = savedSecrets[slot.name];
+      if (typeof ref === "string" && ref.trim()) {
+        nextSecrets[slot.name] = ref;
+      }
+    }
+  }
+
+  const nextConfigFiles: Record<string, EnvironmentConfigFileRef> = {};
+  const savedFiles = saved.configFiles;
+  if (savedFiles && typeof savedFiles === "object") {
+    for (const slot of configSlots) {
+      const entry = savedFiles[slot.name];
+      if (
+        entry
+        && typeof entry === "object"
+        && typeof entry.file_version_id === "string"
+        && entry.file_version_id.trim()
+        && typeof entry.content_sha256 === "string"
+      ) {
+        nextConfigFiles[slot.name] = {
+          file_version_id: entry.file_version_id,
+          content_sha256: entry.content_sha256,
+        };
+      }
+    }
+  }
+
+  const merged: MissingConfigFormState = {
+    params: nextParams,
+    secrets: nextSecrets,
+    configFiles: nextConfigFiles,
+  };
+  if (!hasNonDefaultConfig(merged, parameterSlots)) {
+    clearDraft(key);
+    return { state: emptyState, restored: false };
+  }
+  return { state: merged, restored: true };
+}
 
 export function MissingConfigForm({
   hub,
@@ -40,15 +158,16 @@ export function MissingConfigForm({
 }) {
   const secretSlots = missingSecretSlots ?? [];
   const configSlots = missingConfigFiles ?? [];
-  const [params, setParams] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const slot of missingParameters) {
-      init[slot.name] = slot.allowed_values?.[0] ?? (slot.kind === "boolean" ? "false" : "");
-    }
-    return init;
-  });
-  const [secrets, setSecrets] = useState<Record<string, string>>({});
-  const [configFiles, setConfigFiles] = useState<Record<string, EnvironmentConfigFileRef>>({});
+  const draftKey = useMemo(
+    () => makeDraftKey("missing-config", projectId, bindingId, releaseId),
+    [projectId, bindingId, releaseId],
+  );
+  const initialDraft = useMemo(
+    () => loadMissingConfigDraft(draftKey, missingParameters, secretSlots, configSlots),
+    [],
+  );
+  const [formState, setFormState] = useState<MissingConfigFormState>(initialDraft.state);
+  const [restoredDraft, setRestoredDraft] = useState<boolean>(initialDraft.restored);
   const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
   const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
   const [reloadInputs, setReloadInputs] = useState(0);
@@ -65,7 +184,104 @@ export function MissingConfigForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const formRef = useRef<MissingConfigFormState>(formState);
+  formRef.current = formState;
+  const draftKeyRef = useRef<string>(draftKey);
+  draftKeyRef.current = draftKey;
+  const prevDraftKeyRef = useRef<string>(draftKey);
+
+  const { params, secrets, configFiles } = formState;
   const basePath = `/api/projects/${encodeURIComponent(projectId)}/environments/${encodeURIComponent(bindingId)}`;
+
+  const persistNonSensitiveDraft = (key: string, next: MissingConfigFormState) => {
+    if (!hasNonDefaultConfig(next, missingParameters)) {
+      clearDraft(key);
+      return;
+    }
+    const cleanParams: Record<string, string> = {};
+    for (const slot of missingParameters) {
+      if (typeof next.params[slot.name] === "string") {
+        cleanParams[slot.name] = next.params[slot.name];
+      }
+    }
+    const cleanSecrets: Record<string, string> = {};
+    for (const slot of secretSlots) {
+      const ref = next.secrets[slot.name];
+      if (typeof ref === "string" && ref.trim()) {
+        cleanSecrets[slot.name] = ref;
+      }
+    }
+    const cleanFiles: Record<string, EnvironmentConfigFileRef> = {};
+    for (const slot of configSlots) {
+      const fileRef = next.configFiles[slot.name];
+      if (fileRef?.file_version_id) {
+        cleanFiles[slot.name] = {
+          file_version_id: fileRef.file_version_id,
+          content_sha256: fileRef.content_sha256,
+        };
+      }
+    }
+    writeDraft<MissingConfigDraft>(key, {
+      parameters: cleanParams,
+      secretRefs: cleanSecrets,
+      configFiles: cleanFiles,
+    });
+  };
+
+  const updateFormState = (updater: (prev: MissingConfigFormState) => MissingConfigFormState) => {
+    const next = updater(formRef.current);
+    formRef.current = next;
+    setFormState(next);
+    setRestoredDraft(false);
+    persistNonSensitiveDraft(draftKeyRef.current, next);
+  };
+
+  const resetDraft = () => {
+    clearDraft(draftKeyRef.current);
+    const defaults: MissingConfigFormState = {
+      params: buildDefaultParams(missingParameters),
+      secrets: {},
+      configFiles: {},
+    };
+    formRef.current = defaults;
+    setFormState(defaults);
+    setRestoredDraft(false);
+  };
+
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return;
+    prevDraftKeyRef.current = draftKey;
+    const loaded = loadMissingConfigDraft(draftKey, missingParameters, secretSlots, configSlots);
+    formRef.current = loaded.state;
+    setFormState(loaded.state);
+    setRestoredDraft(loaded.restored);
+    setQuickSecretSlot(null);
+    setQuickSecretText("");
+    setQuickSecretMultiline(false);
+    setQuickSecretFileB64("");
+    setQuickSecretFilename("");
+    setQuickConfigSlot(null);
+    setQuickConfigText("");
+    setError("");
+  }, [draftKey]);
+
+  const parameterNamesKey = missingParameters.map(slot => slot.name).join("\u0000");
+  useEffect(() => {
+    const defaults = buildDefaultParams(missingParameters);
+    let changed = false;
+    const nextParams = { ...formRef.current.params };
+    for (const slot of missingParameters) {
+      if (!(slot.name in nextParams)) {
+        nextParams[slot.name] = defaults[slot.name];
+        changed = true;
+      }
+    }
+    if (changed) {
+      const next: MissingConfigFormState = { ...formRef.current, params: nextParams };
+      formRef.current = next;
+      setFormState(next);
+    }
+  }, [parameterNamesKey]);
 
   useEffect(() => {
     if (!projectId || !bindingId) return;
@@ -101,7 +317,10 @@ export function MissingConfigForm({
         ? { name: slotName, kind: "env", value: quickSecretText }
         : { name: slotName, kind: "file", content_base64: quickSecretFileB64, filename: quickSecretFilename || undefined };
       const created = await hub.submitSecret<EnvironmentSecretView>(`${basePath}/secrets`, body);
-      setSecrets(prev => ({ ...prev, [slotName]: created.secret_ref }));
+      updateFormState(prev => ({
+        ...prev,
+        secrets: { ...prev.secrets, [slotName]: created.secret_ref },
+      }));
       setQuickSecretSlot(null);
       setQuickSecretText("");
       setQuickSecretMultiline(false);
@@ -124,9 +343,12 @@ export function MissingConfigForm({
         slot_name: slotName,
         content_utf8: quickConfigText,
       });
-      setConfigFiles(prev => ({
+      updateFormState(prev => ({
         ...prev,
-        [slotName]: { file_version_id: created.file_version_id, content_sha256: created.content_sha256 },
+        configFiles: {
+          ...prev.configFiles,
+          [slotName]: { file_version_id: created.file_version_id, content_sha256: created.content_sha256 },
+        },
       }));
       setQuickConfigSlot(null);
       setQuickConfigText("");
@@ -143,6 +365,7 @@ export function MissingConfigForm({
     if (disabledReason || incomplete) return;
     setError("");
     setSubmitting(true);
+    const submitKey = draftKeyRef.current;
     const route = `${basePath}/prepare-deployment`;
     const body: Record<string, unknown> = {
       release_id: releaseId,
@@ -161,6 +384,10 @@ export function MissingConfigForm({
     if (outcome.ok && outcome.receipt) {
       const result = outcome.receipt.result as unknown as PrepareDeploymentResult;
       if (result.outcome === "planned") {
+        clearDraft(submitKey);
+        if (draftKeyRef.current === submitKey) {
+          setRestoredDraft(false);
+        }
         void hub.refreshInbox();
         onPrepared?.(result);
       } else if (result.outcome === "config_needed") {
@@ -176,6 +403,14 @@ export function MissingConfigForm({
 
   return (
     <form className="ch-form-stack" onSubmit={handleSubmit}>
+      {restoredDraft && (
+        <div className="ch-section-head">
+          <span className="ch-code-tag" role="status">已恢复上次未提交的配置选择</span>
+          <button type="button" className="ch-btn ch-btn-sm" disabled={submitting} onClick={resetDraft}>
+            重置表单
+          </button>
+        </div>
+      )}
       <div className="ch-form-stack">
         {missingParameters.map(slot => (
           <label className="ch-field" key={slot.name}>
@@ -186,7 +421,10 @@ export function MissingConfigForm({
               <select
                 className="ch-select"
                 value={params[slot.name] ?? ""}
-                onChange={e => setParams(prev => ({ ...prev, [slot.name]: e.target.value }))}
+                onChange={e => {
+                  const value = e.target.value;
+                  updateFormState(prev => ({ ...prev, params: { ...prev.params, [slot.name]: value } }));
+                }}
                 required
               >
                 {slot.allowed_values.map(val => <option key={val} value={val}>{val}</option>)}
@@ -195,7 +433,10 @@ export function MissingConfigForm({
               <select
                 className="ch-select"
                 value={params[slot.name] ?? "false"}
-                onChange={e => setParams(prev => ({ ...prev, [slot.name]: e.target.value }))}
+                onChange={e => {
+                  const value = e.target.value;
+                  updateFormState(prev => ({ ...prev, params: { ...prev.params, [slot.name]: value } }));
+                }}
                 required
               >
                 <option value="false">false</option>
@@ -208,7 +449,10 @@ export function MissingConfigForm({
                 min={slot.min_value ?? undefined}
                 max={slot.max_value ?? undefined}
                 value={params[slot.name] ?? ""}
-                onChange={e => setParams(prev => ({ ...prev, [slot.name]: e.target.value }))}
+                onChange={e => {
+                  const value = e.target.value;
+                  updateFormState(prev => ({ ...prev, params: { ...prev.params, [slot.name]: value } }));
+                }}
                 placeholder={slot.kind === "url" ? "https://..." : "请输入参数值"}
                 required
               />
@@ -219,6 +463,12 @@ export function MissingConfigForm({
         {secretSlots.map(slot => {
           const matchingSecrets = hubSecrets.filter(item => item.kind === slot.kind);
           const fallbackRefs = slot.available_secret_refs ?? [];
+          const selectedSecretRef = secrets[slot.name] ?? "";
+          const hasSelectedSecretOption = !selectedSecretRef || (
+            matchingSecrets.length > 0
+              ? matchingSecrets.some(item => item.secret_ref === selectedSecretRef)
+              : fallbackRefs.includes(selectedSecretRef)
+          );
           const openQuick = quickSecretSlot === slot.name;
           return (
             <div className="ch-field" key={slot.name}>
@@ -226,7 +476,7 @@ export function MissingConfigForm({
                 <span className="ch-field-label">
                   <span className="ch-mono">{slot.name}</span>
                   <span className="ch-code-tag">{slot.kind === "env" ? "环境变量" : "机密文件"}</span>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{slot.services.join("、")} · {slot.target}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{slot.services.join("、")} · {slot.target}</span>
                 </span>
                 <button
                   type="button"
@@ -246,13 +496,24 @@ export function MissingConfigForm({
               </div>
               <select
                 className="ch-select ch-input-mono"
-                value={secrets[slot.name] ?? ""}
-                onChange={e => setSecrets(prev => ({ ...prev, [slot.name]: e.target.value }))}
+                value={selectedSecretRef}
+                onChange={e => {
+                  const value = e.target.value;
+                  updateFormState(prev => {
+                    const nextSecrets = { ...prev.secrets };
+                    if (value) nextSecrets[slot.name] = value;
+                    else delete nextSecrets[slot.name];
+                    return { ...prev, secrets: nextSecrets };
+                  });
+                }}
                 required
               >
                 <option value="">
                   {matchingSecrets.length || fallbackRefs.length ? "选择 Hub 已登记的密钥版本" : "尚未登记该类型密钥，点右侧按钮录入"}
                 </option>
+                {!hasSelectedSecretOption && (
+                  <option value={selectedSecretRef}>{selectedSecretRef}</option>
+                )}
                 {matchingSecrets.length > 0
                   ? matchingSecrets.map(item => (
                     <option key={item.secret_version_id} value={item.secret_ref}>
@@ -330,6 +591,8 @@ export function MissingConfigForm({
         {configSlots.map(slot => {
           const matchingFiles = hubConfigFiles.filter(item => item.slot_name === slot.name);
           const list = matchingFiles.length > 0 ? matchingFiles : hubConfigFiles;
+          const selectedFileId = configFiles[slot.name]?.file_version_id ?? "";
+          const hasSelectedFileOption = !selectedFileId || list.some(item => item.file_version_id === selectedFileId);
           const openQuick = quickConfigSlot === slot.name;
           return (
             <div className="ch-field" key={slot.name}>
@@ -337,7 +600,7 @@ export function MissingConfigForm({
                 <span className="ch-field-label">
                   <span className="ch-mono">{slot.name}</span>
                   <span className="ch-code-tag">配置文件</span>
-                  <span className="ch-muted" style={{ fontSize: 11 }}>{slot.services.join("、")} · {slot.target}</span>
+                  <span className="ch-muted" style={{ fontSize: 12 }}>{slot.services.join("、")} · {slot.target}</span>
                 </span>
                 <button
                   type="button"
@@ -354,25 +617,29 @@ export function MissingConfigForm({
               </div>
               <select
                 className="ch-select ch-input-mono"
-                value={configFiles[slot.name]?.file_version_id ?? ""}
+                value={selectedFileId}
                 onChange={e => {
-                  const picked = hubConfigFiles.find(item => item.file_version_id === e.target.value);
-                  setConfigFiles(prev => {
-                    const next = { ...prev };
+                  const pickedId = e.target.value;
+                  const picked = hubConfigFiles.find(item => item.file_version_id === pickedId);
+                  updateFormState(prev => {
+                    const nextFiles = { ...prev.configFiles };
                     if (!picked) {
-                      delete next[slot.name];
+                      delete nextFiles[slot.name];
                     } else {
-                      next[slot.name] = {
+                      nextFiles[slot.name] = {
                         file_version_id: picked.file_version_id,
                         content_sha256: picked.content_sha256,
                       };
                     }
-                    return next;
+                    return { ...prev, configFiles: nextFiles };
                   });
                 }}
                 required
               >
                 <option value="">{list.length ? "选择配置文件版本" : "尚未上传配置文件，点右侧按钮上传"}</option>
+                {!hasSelectedFileOption && (
+                  <option value={selectedFileId}>{selectedFileId}</option>
+                )}
                 {list.map(item => (
                   <option key={item.file_version_id} value={item.file_version_id}>
                     {item.slot_name} v{item.version} ({formatBytes(item.size_bytes)}) · {item.file_version_id}

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { codeOf, sessionChanged } from "./api";
+import { useState } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { IconCheck, IconPlus, IconRefresh, IconSliders, IconTrash } from "./components/Icons";
+import { IconCheck, IconChevronDown, IconChevronRight, IconPlus, IconRefresh, IconSliders, IconTrash } from "./components/Icons";
 import { ModelConfigModal } from "./components/ModelConfigModal";
 import { ActionButton, Callout, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
 import { apiProtocolLabel, reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
-import type { CustomModelSpec, ModelConfigCatalogView, ModelConfigView } from "./types";
+import { useCommandAction } from "./lib/useCommandAction";
+import { useScopedQuery } from "./lib/useScopedQuery";
+import type { CustomModelSpec, ModelConfigCatalogView, ModelConfigView, PendingCommand } from "./types";
 import type { Hub } from "./useHub";
+import "./styles/phase4-ops-settings.css";
 
 const EFFECTIVE_REASONS = {
   project_explicit_default: "项目级默认（优先于全局）",
@@ -33,10 +35,21 @@ function formatModelPricing(spec: CustomModelSpec): string {
   return `入 ${short.input_rate} / 出 ${short.output_rate} ${p.currency}/${unit}${cachePart}${longPart}${multPart}`;
 }
 
+function formatModelShortRate(spec: CustomModelSpec): string {
+  const p = spec.pricing;
+  if (p.basis === "free") return "免费";
+  if (p.basis === "unpriced") return "未定价";
+  const unit = p.token_unit === 1000000 ? "1M" : String(p.token_unit);
+  if (!p.short) return `${p.currency}/${unit}`;
+  return `入 ${p.short.input_rate} / 出 ${p.short.output_rate} ${p.currency}/${unit}`;
+}
+
 function ConfigCard({
   config,
   canManage,
   disabledReason,
+  settingDefault,
+  deleting,
   onEdit,
   onSetDefault,
   onDelete,
@@ -44,10 +57,16 @@ function ConfigCard({
   config: ModelConfigView;
   canManage: boolean;
   disabledReason?: string;
+  settingDefault?: boolean;
+  deleting?: boolean;
   onEdit?: () => void;
   onSetDefault?: () => void;
   onDelete?: () => void;
 }) {
+  const [tableOpen, setTableOpen] = useState(false);
+  const defaultSpec = config.models.find(m => m.model_id === config.default_model_name) ?? config.models[0];
+  const otherCount = Math.max(0, config.models.length - 1);
+
   return (
     <div className="ch-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
@@ -89,62 +108,100 @@ function ConfigCard({
 
         <div className="ch-btn-group">
           {config.enabled && !config.is_scope_default && onSetDefault && (
-            <ActionButton size="sm" disabled={!canManage} disabledReason={disabledReason} onClick={onSetDefault}>
-              设为默认
+            <ActionButton
+              size="sm"
+              disabled={!canManage || settingDefault}
+              disabledReason={disabledReason}
+              onClick={onSetDefault}
+            >
+              {settingDefault ? "设置中…" : "设为默认"}
             </ActionButton>
           )}
           {onEdit && (
-            <ActionButton size="sm" disabled={!canManage} disabledReason={disabledReason} onClick={onEdit}>
+            <ActionButton size="sm" disabled={!canManage || deleting} disabledReason={disabledReason} onClick={onEdit}>
               编辑配置
             </ActionButton>
           )}
           {onDelete && (
-            <ActionButton size="sm" variant="danger" disabled={!canManage} disabledReason={disabledReason} onClick={onDelete}>
+            <ActionButton
+              size="sm"
+              variant="danger"
+              disabled={!canManage || deleting}
+              disabledReason={disabledReason}
+              onClick={onDelete}
+            >
               <IconTrash size={12} />
-              <span>删除</span>
+              <span>{deleting ? "删除中…" : "删除"}</span>
             </ActionButton>
           )}
         </div>
       </div>
 
-      <div className="ch-table-wrap">
-        <table className="ch-table">
-          <thead>
-            <tr>
-              <th>模型 ID</th>
-              <th>上下文 / 最大输出</th>
-              <th>定价方式与单价</th>
-              <th>匹配策略</th>
-            </tr>
-          </thead>
-          <tbody>
-            {config.models.map(model => (
-              <tr key={model.model_id}>
-                <td>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    <span className="ch-code-inline">{model.model_id}</span>
-                    {model.model_id === config.default_model_name && <span className="ch-code-tag">默认</span>}
-                    {model.display_name && model.display_name !== model.model_id && (
-                      <span className="ch-muted">{model.display_name}</span>
-                    )}
-                    {model.default_reasoning_effort && (
-                      <span className="ch-code-tag">推理：{reasoningEffortLabel(model.default_reasoning_effort)}</span>
-                    )}
-                    {model.default_service_tier && (
-                      <span className="ch-code-tag">档位：{serviceTierLabel(model.default_service_tier)}</span>
-                    )}
-                  </div>
-                </td>
-                <td className="ch-mono">
-                  {model.context_window_tokens.toLocaleString()} / {model.max_output_tokens.toLocaleString()}
-                </td>
-                <td>{formatModelPricing(model)}</td>
-                <td><span className="ch-code-tag">{model.response_model_match}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {/* 默认折叠的紧凑模型与定价摘要条 */}
+      <div className="ch-p4-model-summary-strip">
+        <div className="ch-p4-model-summary-left">
+          <span className="ch-muted">默认模型：</span>
+          {defaultSpec ? (
+            <>
+              <span className="ch-code-inline">{defaultSpec.model_id}</span>
+              <span>{formatModelShortRate(defaultSpec)}</span>
+            </>
+          ) : (
+            <span className="ch-muted">无</span>
+          )}
+          {otherCount > 0 && <span className="ch-code-tag">另有 {otherCount} 个模型</span>}
+        </div>
+        <button
+          type="button"
+          className="ch-btn ch-p4-btn-xs ch-btn-ghost"
+          aria-expanded={tableOpen}
+          onClick={() => setTableOpen(v => !v)}
+        >
+          {tableOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+          <span>{tableOpen ? "收起定价明细" : `展开全部模型与定价 (${config.models.length})`}</span>
+        </button>
       </div>
+
+      {tableOpen && (
+        <div className="ch-table-wrap">
+          <table className="ch-table">
+            <thead>
+              <tr>
+                <th>模型 ID</th>
+                <th>上下文 / 最大输出</th>
+                <th>定价方式与单价</th>
+                <th>匹配策略</th>
+              </tr>
+            </thead>
+            <tbody>
+              {config.models.map(model => (
+                <tr key={model.model_id}>
+                  <td>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span className="ch-code-inline">{model.model_id}</span>
+                      {model.model_id === config.default_model_name && <span className="ch-code-tag">默认</span>}
+                      {model.display_name && model.display_name !== model.model_id && (
+                        <span className="ch-muted">{model.display_name}</span>
+                      )}
+                      {model.default_reasoning_effort && (
+                        <span className="ch-code-tag">推理：{reasoningEffortLabel(model.default_reasoning_effort)}</span>
+                      )}
+                      {model.default_service_tier && (
+                        <span className="ch-code-tag">档位：{serviceTierLabel(model.default_service_tier)}</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="ch-mono">
+                    {model.context_window_tokens.toLocaleString()} / {model.max_output_tokens.toLocaleString()}
+                  </td>
+                  <td>{formatModelPricing(model)}</td>
+                  <td><span className="ch-code-tag">{model.response_model_match}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -155,41 +212,43 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
     ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs`
     : "/api/model-configs";
 
-  const [catalog, setCatalog] = useState<ModelConfigCatalogView | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [modal, setModal] = useState<{ scopeKind: "global" | "project"; existing: ModelConfigView | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ scopeKind: "global" | "project"; config: ModelConfigView } | null>(null);
-  const [deleting, setDeleting] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!hub.generation) return;
-    setLoading(true);
-    setError("");
-    try {
-      const next = await hub.query<ModelConfigCatalogView>(route);
-      setCatalog(next);
-    } catch (reason) {
-      if (!sessionChanged(reason)) setError(codeOf(reason));
-    } finally {
-      setLoading(false);
-    }
-  }, [hub.generation, route]);
+  const catalogQuery = useScopedQuery<ModelConfigCatalogView>({
+    hub,
+    route,
+    enabled: Boolean(hub.generation),
+    resetKey: `${hub.generation ?? ""}\0${route}`,
+    deps: [hub.domainRevs.project],
+  });
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const defaultAction = useCommandAction(hub);
+  const deleteAction = useCommandAction(hub);
+
+  const catalog = catalogQuery.data ?? null;
+  const loading = catalogQuery.loading || catalogQuery.refreshing;
+
+  const activePending = (pending: PendingCommand | null) =>
+    pending && hub.pending.some(p => p.idempotency_key === pending.idempotency_key) ? pending : null;
+
+  const defaultPending = activePending(defaultAction.pendingConflict);
+  const deletePending = activePending(deleteAction.pendingConflict);
 
   const setDefaultConfig = async (scopeKind: "global" | "project", configId: string | null) => {
     const targetRoute = scopeKind === "project" && project
       ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs/default`
       : "/api/model-configs/default";
-    setError("");
-    const outcome = await hub.command(targetRoute, { config_id: configId });
+    const actionKey = `default:${scopeKind}:${configId ?? "clear"}`;
+    const lockKey = scopeKind === "project" && project
+      ? `model:project:${project.project_id}:default`
+      : "model:global:default";
+    const outcome = await defaultAction.run(targetRoute, { config_id: configId }, "POST", {
+      actionKey,
+      lockKey,
+    });
     if (outcome.ok) {
-      await load();
-    } else if (outcome.error) {
-      setError(outcome.error);
+      catalogQuery.reload();
     }
   };
 
@@ -199,28 +258,32 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
     const targetRoute = scopeKind === "project" && project
       ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs/${encodeURIComponent(config.config_id)}/delete`
       : `/api/model-configs/${encodeURIComponent(config.config_id)}/delete`;
-    setDeleting(true);
-    setError("");
-    const outcome = await hub.command(targetRoute, { expected_revision: config.revision });
-    setDeleting(false);
-    setDeleteTarget(null);
+    const actionKey = `delete:${scopeKind}:${config.config_id}`;
+    const lockKey = `model:${scopeKind}:${config.config_id}:delete`;
+    const outcome = await deleteAction.run(targetRoute, { expected_revision: config.revision }, "POST", {
+      actionKey,
+      lockKey,
+    });
     if (outcome.ok) {
-      await load();
-    } else if (outcome.error) {
-      setError(outcome.error);
+      setDeleteTarget(null);
+      catalogQuery.reload();
     }
   };
 
+  const deleting = deleteTarget
+    ? deleteAction.isRunning(`delete:${deleteTarget.scopeKind}:${deleteTarget.config.config_id}`)
+    : false;
+
   const canManageGlobal = Boolean(hub.writable && catalog?.can_manage_global);
   const globalDisabledReason = !hub.writable
-    ? "需保持实时连接且无进行中请求才能保存"
+    ? "需保持实时连接状态才能保存"
     : !catalog?.can_manage_global
       ? "管理全局模型配置需要至少拥有一个项目的所有者身份"
       : undefined;
 
   const canManageProject = Boolean(hub.writable && project && catalog?.can_manage_project);
   const projectDisabledReason = !hub.writable
-    ? "需保持实时连接且无进行中请求才能保存"
+    ? "需保持实时连接状态才能保存"
     : !project
       ? "请先选择一个项目"
       : !catalog?.can_manage_project
@@ -260,14 +323,47 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
             <IconPlus size={13} />
             <span>新建全局配置</span>
           </ActionButton>
-          <ActionButton disabled={loading} onClick={() => void load()}>
+          <ActionButton disabled={loading} onClick={catalogQuery.reload}>
             <IconRefresh size={13} />
             <span>{loading ? "加载中…" : "刷新"}</span>
           </ActionButton>
         </div>
       </div>
 
-      {error && <ErrorNotice code={error} prefix="模型配置操作失败" />}
+      {catalogQuery.error && <ErrorNotice code={catalogQuery.error} prefix="读取模型配置失败" />}
+      {catalogQuery.refreshError && (
+        <ErrorNotice
+          tone="warn"
+          code={catalogQuery.refreshError}
+          prefix="后台刷新模型配置失败（已保留上次结果）"
+          action={(
+            <button type="button" className="ch-btn ch-btn-sm" onClick={catalogQuery.reload}>
+              重试
+            </button>
+          )}
+        />
+      )}
+      {defaultAction.error && (
+        <ErrorNotice
+          code={defaultAction.error}
+          prefix="设置默认模型失败"
+          action={defaultPending ? (
+            <ActionButton
+              size="sm"
+              disabled={!hub.connectedLive || hub.isBusy(`retry:${defaultPending.idempotency_key}`)}
+              disabledReason={hub.whyCannot(undefined, `retry:${defaultPending.idempotency_key}`)}
+              onClick={() => {
+                void hub.retry(defaultPending).then(res => {
+                  if (res.ok) { defaultAction.clearError(); catalogQuery.reload(); }
+                  else if (res.error) defaultAction.setError(res.error);
+                });
+              }}
+            >
+              {hub.isBusy(`retry:${defaultPending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+            </ActionButton>
+          ) : undefined}
+        />
+      )}
 
       {catalog && !catalog.secret_store_ready && (
         <Callout tone="warn" title="服务端加密密钥存储尚未启用">
@@ -291,11 +387,11 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
             {project && catalog.project_configs.some(item => item.is_scope_default) && (
               <ActionButton
                 size="sm"
-                disabled={!canManageProject}
+                disabled={!canManageProject || defaultAction.isRunning("default:project:clear")}
                 disabledReason={projectDisabledReason}
                 onClick={() => void setDefaultConfig("project", null)}
               >
-                清除项目默认配置
+                {defaultAction.isRunning("default:project:clear") ? "清除中…" : "清除项目默认配置"}
               </ActionButton>
             )}
           </div>
@@ -322,9 +418,11 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
                   config={cfg}
                   canManage={canManageProject}
                   disabledReason={projectDisabledReason}
+                  settingDefault={defaultAction.isRunning(`default:project:${cfg.config_id}`)}
+                  deleting={deleteAction.isRunning(`delete:project:${cfg.config_id}`)}
                   onEdit={() => setModal({ scopeKind: "project", existing: cfg })}
                   onSetDefault={() => void setDefaultConfig("project", cfg.config_id)}
-                  onDelete={() => setDeleteTarget({ scopeKind: "project", config: cfg })}
+                  onDelete={() => { deleteAction.clearError(); setDeleteTarget({ scopeKind: "project", config: cfg }); }}
                 />
               ))}
             </div>
@@ -351,9 +449,11 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
                 config={cfg}
                 canManage={canManageGlobal}
                 disabledReason={globalDisabledReason}
+                settingDefault={defaultAction.isRunning(`default:global:${cfg.config_id}`)}
+                deleting={deleteAction.isRunning(`delete:global:${cfg.config_id}`)}
                 onEdit={() => setModal({ scopeKind: "global", existing: cfg })}
                 onSetDefault={() => void setDefaultConfig("global", cfg.config_id)}
-                onDelete={() => setDeleteTarget({ scopeKind: "global", config: cfg })}
+                onDelete={() => { deleteAction.clearError(); setDeleteTarget({ scopeKind: "global", config: cfg }); }}
               />
             ))}
           </div>
@@ -364,7 +464,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
         open={Boolean(deleteTarget)}
         title="确认删除模型配置？"
         confirmLabel="确认删除配置"
-        busy={deleting || hub.busy}
+        busy={deleting}
         description={(
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <p style={{ margin: 0 }}>
@@ -373,10 +473,41 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
             <p className="ch-muted" style={{ margin: 0 }}>
               删除后将移除该配置及其 API Key，并清除默认绑定。
             </p>
+            {deleteAction.error && (
+              <ErrorNotice
+                code={deleteAction.error}
+                prefix="删除模型配置失败"
+                action={deletePending ? (
+                  <ActionButton
+                    size="sm"
+                    disabled={!hub.connectedLive || hub.isBusy(`retry:${deletePending.idempotency_key}`)}
+                    disabledReason={hub.whyCannot(undefined, `retry:${deletePending.idempotency_key}`)}
+                    onClick={() => {
+                      void hub.retry(deletePending).then(res => {
+                        if (res.ok) {
+                          deleteAction.clearError();
+                          setDeleteTarget(null);
+                          catalogQuery.reload();
+                        } else if (res.error) {
+                          deleteAction.setError(res.error);
+                        }
+                      });
+                    }}
+                  >
+                    {hub.isBusy(`retry:${deletePending.idempotency_key}`) ? "正在核对…" : "核对结果"}
+                  </ActionButton>
+                ) : undefined}
+              />
+            )}
           </div>
         )}
-        onCancel={() => { if (!deleting) setDeleteTarget(null); }}
-        onConfirm={() => void confirmDelete()}
+        onCancel={() => {
+          if (!deleting) {
+            deleteAction.clearError();
+            setDeleteTarget(null);
+          }
+        }}
+        onConfirm={() => { void confirmDelete(); }}
       />
 
       {modal && catalog && (
@@ -388,7 +519,7 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
           existing={modal.existing}
           secretStoreReady={catalog.secret_store_ready}
           officialPresets={catalog.official_presets}
-          onSaved={() => void load()}
+          onSaved={catalogQuery.reload}
           onClose={() => setModal(null)}
         />
       )}

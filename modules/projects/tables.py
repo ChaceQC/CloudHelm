@@ -23,6 +23,8 @@ projects = Table(
     Column("default_deployment_binding_ids", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("web_access_enabled", Boolean, nullable=False, server_default=text("false")),
     Column("web_allowed_domains", JSONB(none_as_null=True), nullable=True),
+    Column("default_human_test", String(16), nullable=False, server_default="disabled"),
+    Column("default_human_test_skip_allowed", Boolean, nullable=False, server_default=text("false")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("length(name) BETWEEN 1 AND 160", name="project_name_length"),
     CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="project_revision_positive"),
@@ -48,5 +50,13 @@ projects = Table(
         "jsonb_typeof(web_allowed_domains) = 'array' "
         "AND octet_length(web_allowed_domains::text) <= 8192)",
         name="project_web_allowed_domains",
+    ),
+    CheckConstraint(
+        "default_human_test IN ('disabled', 'required')",
+        name="project_default_human_test",
+    ),
+    CheckConstraint(
+        "default_human_test = 'required' OR NOT default_human_test_skip_allowed",
+        name="project_default_human_test_skip_allowed",
     ),
 )

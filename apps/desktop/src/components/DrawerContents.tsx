@@ -1,31 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { codeOf, sessionChanged, taskPath } from "../api";
+import { codeOf, objectPath, sessionChanged, taskPath } from "../api";
+import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
-import { ACTION_META } from "../lib/status";
-import type { AgentDiff, ReleaseListItem, ReleaseListView } from "../types";
+import { ACTION_META, AGGREGATE_LABELS, canJumpEvent } from "../lib/status";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type { AgentDiff, EnvironmentView, Json, ReleaseListItem, ReleaseListView } from "../types";
 import type { Hub } from "../useHub";
 import { DiffViewer } from "./DiffViewer";
+import { EnvironmentProbes } from "./EnvironmentProbes";
 import { IconActivity, IconCheck, IconPackage, IconRefresh, IconSearch } from "./Icons";
-import { Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, TimeText } from "./Primitives";
-
-const AGGREGATE_LABELS: Record<string, string> = {
-  task: "任务",
-  agent_run: "Agent 运行",
-  integration: "合并队列",
-  github_actions: "GitHub Actions",
-  delivery: "交付对象",
-  deployment: "部署执行",
-  maintenance: "目标机维护",
-  incident: "项目故障",
-  incident_repair: "故障修复",
-  incident_restart: "服务重启",
-  emergency_priority: "紧急排序",
-  emergency_budget: "应急预算",
-  project: "项目",
-  workspace: "工作区",
-  human_test: "人工测试",
-  preview: "预览环境",
-};
+import { ConfigurationDetailView, EnvironmentDetailView, ReleaseDetailView } from "./ObjectDetailViews";
+import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, TimeText } from "./Primitives";
 
 export function EventsDrawerBody({
   hub,
@@ -59,15 +44,14 @@ export function EventsDrawerBody({
     if (ev.aggregate_kind === "delivery") {
       if (ev.aggregate_id.startsWith("plan-")) nav.openPlan(ev.aggregate_id);
       else nav.openObject(ev.aggregate_id);
-      onClose();
       return;
     }
     if (ev.aggregate_kind === "deployment") {
       const matched = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
-      if (matched) { nav.openPlan(matched.object_id); onClose(); }
+      if (matched) nav.openPlan(matched.object_id);
       return;
     }
-    if (ev.aggregate_kind === "maintenance") { nav.openToolbox("targets"); onClose(); return; }
+    if (ev.aggregate_kind === "maintenance") { nav.openTargets(); onClose(); return; }
     if (ev.aggregate_kind === "github_actions") { nav.openActions(ev.aggregate_id); onClose(); return; }
     if (ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair") {
       nav.openIncident(ev.aggregate_id);
@@ -78,7 +62,7 @@ export function EventsDrawerBody({
   return (
     <div className="ch-form-stack">
       <div className="ch-muted" style={{ fontSize: 12 }}>
-        当前游标 <strong className="ch-mono">#{snapshot.cursor}</strong> · 已接收 {hub.events.length} 条增量事件 · 同步时间 <TimeText value={snapshot.captured_at} />
+        当前游标 <strong className="ch-mono">#{snapshot.cursor}</strong> · 已接收 {hub.events.length} 条事件 · 最近同步 <TimeText value={snapshot.captured_at} />
       </div>
       <div className="ch-search-box">
         <IconSearch size={13} />
@@ -115,7 +99,7 @@ export function EventsDrawerBody({
         <EmptyState
           icon={<IconActivity size={18} />}
           title={hub.events.length === 0 ? "当前快照后暂无新事件" : "没有匹配的事件"}
-          description="实时同步收到新提交的业务事件后，会自动按游标显示在这里。"
+          description="实时同步收到新提交的业务事件后，会自动显示在这里。"
         />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -126,8 +110,11 @@ export function EventsDrawerBody({
                 <span className="ch-code-tag">{AGGREGATE_LABELS[ev.aggregate_kind] ?? ev.aggregate_kind}</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <IdChip value={ev.aggregate_id} onClick={() => jumpEvent(ev)} />
-                <span className="ch-muted ch-mono" style={{ fontSize: 11 }}>v{ev.aggregate_version}</span>
+                <IdChip
+                  value={ev.aggregate_id}
+                  onClick={canJumpEvent(ev, snapshot.objects) ? () => jumpEvent(ev) : undefined}
+                />
+                <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>v{ev.aggregate_version}</span>
               </div>
             </div>
           ))}
@@ -143,12 +130,14 @@ export function DiffDrawerBody({
   taskId,
   workItemId,
   title,
+  focusPath,
 }: {
   hub: Hub;
   initialDiff?: AgentDiff;
   taskId?: string;
   workItemId?: string;
   title?: string;
+  focusPath?: string;
 }) {
   const [diff, setDiff] = useState<AgentDiff | null>(initialDiff ?? null);
   const [loading, setLoading] = useState(false);
@@ -177,7 +166,7 @@ export function DiffDrawerBody({
     <div className="ch-form-stack">
       {taskId && workItemId && (
         <div className="ch-section-head">
-          <span className="ch-muted" style={{ fontSize: 12 }}>实时读取工作区相对基准提交的代码改动</span>
+          <span className="ch-muted" style={{ fontSize: 12 }}>相对基准提交的代码改动</span>
           <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => setReload(n => n + 1)}>
             <IconRefresh size={12} />
             <span>{loading ? "读取中…" : "重新读取"}</span>
@@ -185,8 +174,8 @@ export function DiffDrawerBody({
         </div>
       )}
       {error && <ErrorNotice code={error} prefix="读取代码改动失败" />}
-      {loading && !diff && <EmptyState title="正在读取工作区代码差异…" />}
-      {diff && <DiffViewer diff={diff} title={title ?? "工作区代码差异"} />}
+      {loading && !diff && <EmptyState title="正在读取代码差异…" />}
+      {diff && <DiffViewer diff={diff} title={title ?? "代码差异"} focusPath={focusPath} />}
     </div>
   );
 }
@@ -216,7 +205,7 @@ export function ReleasesDrawerBody({
     setLoading(true);
     setError("");
     void hub.query<ReleaseListView>(`/api/projects/${encodeURIComponent(projectId)}/releases`, () => active)
-      .then(data => { if (active) { setItems(data.items); } })
+      .then(data => { if (active) setItems(data.items); })
       .catch(reason => { if (active && !sessionChanged(reason)) setError(codeOf(reason)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -224,45 +213,187 @@ export function ReleasesDrawerBody({
 
   if (!projectId) return <EmptyState icon={<IconPackage size={18} />} title="尚未打开项目" />;
 
-  const count = items.length;
-
   return (
     <div className="ch-form-stack">
       <div className="ch-section-head">
-        <span className="ch-muted" style={{ fontSize: 12 }}>共 {count} 个已打包版本（Release）</span>
+        <span className="ch-muted" style={{ fontSize: 12 }}>共 {items.length} 个已打包版本</span>
         <button type="button" className="ch-btn ch-btn-sm" disabled={loading} onClick={() => setReload(n => n + 1)}>
           <IconRefresh size={12} />
           <span>{loading ? "读取中…" : "刷新"}</span>
         </button>
       </div>
       {error && <ErrorNotice code={error} prefix="读取版本列表失败" />}
-      {count === 0 && !loading ? (
-        <EmptyState icon={<IconPackage size={18} />} title="暂无已打包版本" description="任务通过正式验收并完成合入后，会自动打包生成 Release。" />
+      {items.length === 0 && !loading ? (
+        <EmptyState icon={<IconPackage size={18} />} title="暂无已打包版本" description="任务通过验收并合入后会自动打包生成版本。" />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {items.map(rel => (
-            <div className="ch-card-subtle" key={rel.object_id}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                <IdChip value={rel.object_id} onClick={() => { nav.openObject(rel.object_id); onClose(); }} />
-                <button
-                  type="button"
-                  className="ch-btn ch-btn-sm"
-                  onClick={() => { nav.openObject(rel.object_id); onClose(); }}
-                >
-                  查看详情
-                </button>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
-                {typeof rel.value.source_commit === "string" && (
-                  <span className="ch-code-inline">提交 {rel.value.source_commit.slice(0, 8)}</span>
+          {items.map(rel => {
+            const seqLabel = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
+            const heading = rel.task_title
+              ? `${seqLabel ? `${seqLabel} ` : ""}${rel.task_title}`
+              : `${seqLabel ? `${seqLabel} ` : ""}${shortenId(rel.object_id, 12, 6)}`;
+            return (
+              <div className="ch-card-subtle" key={rel.object_id} style={{ gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {heading}
+                  </strong>
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    onClick={() => nav.openRelease(rel.object_id)}
+                  >
+                    查看详情
+                  </button>
+                </div>
+                {rel.change_summary && (
+                  <p className="ch-muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+                    {rel.change_summary}
+                  </p>
                 )}
-                {typeof rel.value.task_id === "string" && (
-                  <IdChip value={rel.value.task_id} label="任务" onClick={() => { nav.openTask(rel.value.task_id); onClose(); }} />
-                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
+                  <IdChip value={rel.object_id} />
+                  {typeof rel.value.source_commit === "string" && (
+                    <span className="ch-code-inline">{rel.value.source_commit.slice(0, 8)}</span>
+                  )}
+                  {rel.created_at && <TimeText value={rel.created_at} />}
+                  {typeof rel.value.task_id === "string" && (
+                    <IdChip value={rel.value.task_id} label="任务" onClick={() => { nav.openTask(rel.value.task_id); onClose(); }} />
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+    </div>
+  );
+}
+
+export function ReleaseDrawerBody({
+  hub,
+  releaseId,
+  nav,
+}: {
+  hub: Hub;
+  releaseId: string;
+  nav: AppNavigation;
+}) {
+  const projectId = hub.snapshot?.project.project_id ?? "";
+  const route = projectId && releaseId ? objectPath(projectId, "releases", releaseId) : undefined;
+  const query = useScopedQuery<ReleaseListItem & Json>({
+    hub,
+    route,
+    enabled: Boolean(route),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0release\0${releaseId}`,
+    deps: [hub.domainRevs.delivery],
+  });
+
+  const detail = query.data;
+
+  return (
+    <div className="ch-form-stack">
+      <div className="ch-section-head">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <IdChip value={releaseId} label="版本" />
+          {detail?.sequence_number != null && <span className="ch-code-tag">#{detail.sequence_number}</span>}
+          {detail?.created_at && <TimeText value={detail.created_at} />}
+        </div>
+        <button
+          type="button"
+          className="ch-btn ch-btn-sm"
+          disabled={query.loading || query.refreshing}
+          onClick={query.reload}
+        >
+          <IconRefresh size={12} />
+          <span>{query.refreshing ? "刷新中…" : "刷新"}</span>
+        </button>
+      </div>
+
+      {detail?.task_title && (
+        <div className="ch-card-subtle" style={{ gap: 4 }}>
+          <strong style={{ fontSize: 13 }}>{detail.task_title}</strong>
+          {detail.change_summary && <span className="ch-muted" style={{ fontSize: 12 }}>{detail.change_summary}</span>}
+        </div>
+      )}
+
+      {query.error && !detail && <ErrorNotice code={query.error} prefix="读取版本详情失败" />}
+      {query.loading && !detail && <EmptyState title="正在读取版本详情…" />}
+      {detail && (
+        <>
+          <ReleaseDetailView detail={detail} nav={nav} />
+          <JsonDrawer value={detail} title="原始数据 JSON" />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ObjectDrawerBody({
+  hub,
+  objectId,
+  objectKind,
+  nav,
+}: {
+  hub: Hub;
+  objectId: string;
+  objectKind?: "release" | "configuration" | "environment";
+  nav: AppNavigation;
+}) {
+  const projectId = hub.snapshot?.project.project_id ?? "";
+  const summaryObj = hub.snapshot?.objects.find(o => o.object_id === objectId);
+  const resolvedKind = objectKind
+    ?? (summaryObj?.kind === "plan" ? undefined : summaryObj?.kind)
+    ?? (objectId.startsWith("rel-") || objectId.startsWith("release-")
+      ? "release"
+      : objectId.startsWith("cfg-") || objectId.startsWith("config-")
+        ? "configuration"
+        : "environment");
+
+  const routeMap = {
+    release: "releases",
+    configuration: "environment-configurations",
+    environment: "environments",
+  } as const;
+  const route = projectId && objectId ? objectPath(projectId, routeMap[resolvedKind], objectId) : undefined;
+  const query = useScopedQuery<Json>({
+    hub,
+    route,
+    enabled: Boolean(route),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0obj\0${resolvedKind}\0${objectId}`,
+    deps: [hub.domainRevs.delivery],
+  });
+
+  if (resolvedKind === "release") {
+    return <ReleaseDrawerBody hub={hub} releaseId={objectId} nav={nav} />;
+  }
+
+  return (
+    <div className="ch-form-stack">
+      <div className="ch-section-head">
+        <IdChip value={objectId} label={resolvedKind === "configuration" ? "配置修订" : "环境"} />
+        <button
+          type="button"
+          className="ch-btn ch-btn-sm"
+          disabled={query.loading || query.refreshing}
+          onClick={query.reload}
+        >
+          <IconRefresh size={12} />
+          <span>{query.refreshing ? "刷新中…" : "刷新"}</span>
+        </button>
+      </div>
+      {query.error && !query.data && <ErrorNotice code={query.error} prefix="读取对象详情失败" />}
+      {query.loading && !query.data && <EmptyState title="正在读取详情…" />}
+      {query.data && (
+        <>
+          {resolvedKind === "configuration" && <ConfigurationDetailView detail={query.data} />}
+          {resolvedKind === "environment" && summaryObj && (
+            <EnvironmentDetailView detail={query.data as EnvironmentView} object={summaryObj} nav={nav}>
+              {route && <EnvironmentProbes hub={hub} route={`${route}/probes`} bindingId={objectId} reload={0} />}
+            </EnvironmentDetailView>
+          )}
+          <JsonDrawer value={query.data} title="原始数据 JSON" />
+        </>
       )}
     </div>
   );
@@ -283,7 +414,7 @@ export function PermissionsDrawerBody({ hub }: { hub: Hub }) {
   }, [snapshot?.available_actions]);
 
   if (!snapshot) {
-    return <EmptyState title="尚未打开项目" description="选择项目后可查看当前账号在该项目的已获授权限。" />;
+    return <EmptyState title="尚未打开项目" description="选择项目后可查看当前账号的权限。" />;
   }
 
   return (

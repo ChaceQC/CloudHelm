@@ -1,13 +1,42 @@
-import { useEffect, useState } from "react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { stringify } from "../api";
-import { formatLocalTime, formatRelativeTime, formatUtcTime, shortenId } from "../lib/format";
+import { formatCompactTime, formatLocalTime, formatRelativeTime, formatUtcTime, shortenId } from "../lib/format";
 import { useHubTime } from "../lib/hubTime";
-import { explainCode, statusInfo } from "../lib/status";
+import { explainCode, statusInfo, type StatusDomain } from "../lib/status";
 import { IconAlert, IconArrowUpRight, IconCheck, IconChevronDown, IconCopy, IconInfo } from "./Icons";
 
-export function StatusBadge({ value, label }: { value: string; label?: string }) {
-  const info = statusInfo(value);
+const mountedErrorCounts = new Map<string, number>();
+const errorNoticeListeners = new Set<() => void>();
+let errorNoticeVersion = 0;
+
+function registerInlineError(code: string): () => void {
+  mountedErrorCounts.set(code, (mountedErrorCounts.get(code) ?? 0) + 1);
+  errorNoticeVersion += 1;
+  for (const fn of errorNoticeListeners) fn();
+  return () => {
+    const next = (mountedErrorCounts.get(code) ?? 1) - 1;
+    if (next <= 0) mountedErrorCounts.delete(code);
+    else mountedErrorCounts.set(code, next);
+    errorNoticeVersion += 1;
+    for (const fn of errorNoticeListeners) fn();
+  };
+}
+
+function subscribeErrorNotices(listener: () => void): () => void {
+  errorNoticeListeners.add(listener);
+  return () => { errorNoticeListeners.delete(listener); };
+}
+
+export function useHasInlineError(code: string | null | undefined): boolean {
+  useSyncExternalStore(subscribeErrorNotices, () => errorNoticeVersion);
+  if (!code) return false;
+  return (mountedErrorCounts.get(code) ?? 0) > 0;
+}
+
+export function StatusBadge({ value, label, domain }: { value: string; label?: string; domain?: StatusDomain }) {
+  const info = statusInfo(value, domain);
   return (
     <span className={`ch-status ${info.tone}`} title={value}>
       <span className="ch-status-dot" />
@@ -29,20 +58,26 @@ export function IdChip({
   onClick?: () => void;
   jumpTitle?: string;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
-    if (!copied) return;
-    const id = setTimeout(() => setCopied(false), 1400);
+    if (copyState === "idle") return;
+    const id = setTimeout(() => setCopyState("idle"), copyState === "failed" ? 2000 : 1400);
     return () => clearTimeout(id);
-  }, [copied]);
+  }, [copyState]);
 
   if (!value) return <span className="ch-muted">—</span>;
   const display = full ? value : shortenId(value);
 
   const copy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void navigator.clipboard?.writeText(value).then(() => setCopied(true)).catch(() => {});
+    if (!navigator.clipboard?.writeText) {
+      setCopyState("failed");
+      return;
+    }
+    void navigator.clipboard.writeText(value)
+      .then(() => setCopyState("copied"))
+      .catch(() => setCopyState("failed"));
   };
 
   return (
@@ -55,20 +90,32 @@ export function IdChip({
           onClick={e => { e.stopPropagation(); onClick(); }}
           title={jumpTitle ?? `跳转查看 ${value}`}
         >
-          <span>{display}</span>
+          <span className="ch-id-chip-text">{display}</span>
           <IconArrowUpRight size={11} />
         </button>
       ) : (
-        <span>{display}</span>
+        <span className="ch-id-chip-text">{display}</span>
       )}
       <button
         type="button"
-        className={`ch-id-chip-copy ${copied ? "copied" : ""}`}
+        className={`ch-id-chip-copy ${copyState === "copied" ? "copied" : copyState === "failed" ? "failed" : ""}`.trim()}
         onClick={copy}
         aria-label={`复制 ${value}`}
-        title={copied ? "已复制" : "复制完整标识"}
+        title={
+          copyState === "copied"
+            ? "已复制"
+            : copyState === "failed"
+              ? "复制失败，请手动选中复制"
+              : "复制完整标识"
+        }
       >
-        {copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
+        {copyState === "copied" ? (
+          <IconCheck size={11} />
+        ) : copyState === "failed" ? (
+          <IconAlert size={11} />
+        ) : (
+          <IconCopy size={11} />
+        )}
       </button>
     </span>
   );
@@ -78,22 +125,43 @@ export function TimeText({
   value,
   mode = "auto",
   fallback = "—",
+  relativeOnly = false,
 }: {
   value: string | null | undefined;
   mode?: "auto" | "countdown";
   fallback?: string;
+  relativeOnly?: boolean;
 }) {
-  const now = useHubTime(!value ? null : mode === "countdown" ? 15_000 : 60_000);
+  const now = useHubTime(!value ? null : mode === "countdown" || relativeOnly ? 15_000 : 60_000);
 
   if (!value) return <span className="ch-muted">{fallback}</span>;
   const local = formatLocalTime(value);
   const utc = formatUtcTime(value);
-  const rel = formatRelativeTime(value, now, mode);
+  const tooltip = `本地: ${local}\nUTC: ${utc}\n原始: ${value}`;
+
+  if (mode === "countdown") {
+    const rel = formatRelativeTime(value, now, "countdown");
+    return (
+      <span className="ch-time" title={tooltip}>
+        <span className={rel && rel.tone !== "normal" ? `ch-time-rel ${rel.tone}` : undefined}>
+          {rel?.text ?? local}
+        </span>
+      </span>
+    );
+  }
+
+  if (relativeOnly) {
+    const rel = formatRelativeTime(value, now, "auto");
+    return (
+      <span className="ch-time" title={tooltip}>
+        <span>{rel?.text ?? formatCompactTime(value, now)}</span>
+      </span>
+    );
+  }
 
   return (
-    <span className="ch-time" title={`UTC: ${utc}\n本地: ${local}\n原始: ${value}`}>
-      <span>{local}</span>
-      {rel && <span className={`ch-time-rel ${rel.tone}`}>{rel.text}</span>}
+    <span className="ch-time" title={tooltip}>
+      <span>{formatCompactTime(value, now)}</span>
     </span>
   );
 }
@@ -109,6 +177,7 @@ export function ErrorNotice({
   tone?: "danger" | "warn";
   action?: ReactNode;
 }) {
+  useEffect(() => registerInlineError(code), [code]);
   const explained = explainCode(code);
   const showRawTag = explained.title !== code;
 
@@ -192,6 +261,25 @@ export function JsonDrawer({ value, title = "查看原始数据 JSON", defaultOp
   title?: string;
   defaultOpen?: boolean;
 }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const formatted = useMemo(() => stringify(value), [value]);
+
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const id = setTimeout(() => setCopyState("idle"), copyState === "failed" ? 2000 : 1400);
+    return () => clearTimeout(id);
+  }, [copyState]);
+
+  const copyJson = () => {
+    if (!navigator.clipboard?.writeText) {
+      setCopyState("failed");
+      return;
+    }
+    void navigator.clipboard.writeText(formatted)
+      .then(() => setCopyState("copied"))
+      .catch(() => setCopyState("failed"));
+  };
+
   return (
     <details className="ch-disclosure" open={defaultOpen}>
       <summary>
@@ -199,9 +287,115 @@ export function JsonDrawer({ value, title = "查看原始数据 JSON", defaultOp
         <IconChevronDown size={14} />
       </summary>
       <div className="ch-disclosure-body">
-        <pre className="ch-pre">{stringify(value)}</pre>
+        <div className="ch-json-drawer-toolbar">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-ghost"
+            onClick={copyJson}
+          >
+            {copyState === "copied" ? (
+              <IconCheck size={12} />
+            ) : copyState === "failed" ? (
+              <IconAlert size={12} />
+            ) : (
+              <IconCopy size={12} />
+            )}
+            <span>
+              {copyState === "copied"
+                ? "已复制"
+                : copyState === "failed"
+                  ? "复制失败"
+                  : "复制 JSON"}
+            </span>
+          </button>
+        </div>
+        <pre className="ch-pre">{formatted}</pre>
       </div>
     </details>
+  );
+}
+
+const TOOLTIP_MARGIN = 8;
+const TOOLTIP_GAP = 6;
+
+function DisabledActionWrap({ reason, children }: { reason: string; children: ReactNode }) {
+  const tooltipId = useId();
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const wrap = wrapRef.current;
+      const tip = tooltipRef.current;
+      if (!wrap || !tip) return;
+      const rect = wrap.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      const maxLeft = Math.max(TOOLTIP_MARGIN, vw - tipRect.width - TOOLTIP_MARGIN);
+      left = Math.min(Math.max(TOOLTIP_MARGIN, left), maxLeft);
+
+      const aboveTop = rect.top - tipRect.height - TOOLTIP_GAP;
+      const belowTop = rect.bottom + TOOLTIP_GAP;
+      let top = aboveTop;
+      if (aboveTop < TOOLTIP_MARGIN && belowTop + tipRect.height <= vh - TOOLTIP_MARGIN) {
+        top = belowTop;
+      } else if (aboveTop < TOOLTIP_MARGIN) {
+        top = (vh - rect.bottom) >= rect.top
+          ? Math.min(belowTop, Math.max(TOOLTIP_MARGIN, vh - tipRect.height - TOOLTIP_MARGIN))
+          : TOOLTIP_MARGIN;
+      }
+
+      setPos({ left: Math.round(left), top: Math.round(top) });
+    };
+
+    updatePosition();
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [open, reason]);
+
+  return (
+    <span
+      ref={wrapRef}
+      className="ch-disabled-wrap"
+      tabIndex={0}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      onKeyDown={e => {
+        if (e.key === "Escape") setOpen(false);
+      }}
+    >
+      {children}
+      {open && typeof document !== "undefined" && createPortal(
+        <div
+          ref={tooltipRef}
+          id={tooltipId}
+          role="tooltip"
+          className="ch-portal-tooltip"
+          style={pos
+            ? { position: "fixed", left: pos.left, top: pos.top }
+            : { position: "fixed", left: -9999, top: -9999, visibility: "hidden" }}
+        >
+          {reason}
+        </div>,
+        document.body,
+      )}
+    </span>
   );
 }
 
@@ -238,9 +432,9 @@ export function ActionButton({
 
   if (disabled && disabledReason) {
     return (
-      <span className="ch-disabled-wrap" data-tooltip={disabledReason} title={disabledReason}>
+      <DisabledActionWrap reason={disabledReason}>
         {button}
-      </span>
+      </DisabledActionWrap>
     );
   }
   return button;
@@ -257,16 +451,40 @@ export function SegmentedControl<T extends string>({
   onChange: (next: T) => void;
   ariaLabel: string;
 }) {
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeIdx = options.findIndex(opt => opt.value === value);
+  const tabbableIdx = activeIdx >= 0 ? activeIdx : 0;
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const count = options.length;
+    if (count === 0) return;
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % count;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + count) % count;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = count - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    const next = options[nextIdx];
+    if (next) {
+      onChange(next.value);
+      btnRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <div className="ch-segmented" role="tablist" aria-label={ariaLabel}>
-      {options.map(opt => (
+      {options.map((opt, idx) => (
         <button
           key={opt.value}
+          ref={el => { btnRefs.current[idx] = el; }}
           type="button"
           role="tab"
           aria-selected={value === opt.value}
+          tabIndex={idx === tabbableIdx ? 0 : -1}
           className={`ch-segmented-btn ${value === opt.value ? "active" : ""}`}
           onClick={() => onChange(opt.value)}
+          onKeyDown={e => handleKeyDown(e, idx)}
         >
           {opt.icon}
           <span>{opt.label}</span>

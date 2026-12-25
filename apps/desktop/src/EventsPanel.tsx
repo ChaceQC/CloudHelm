@@ -2,25 +2,8 @@ import { useMemo, useState } from "react";
 import { IconActivity, IconSearch } from "./components/Icons";
 import { ActionButton, EmptyState, IdChip, JsonDrawer, TimeText } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
+import { AGGREGATE_LABELS, canJumpEvent } from "./lib/status";
 import type { Hub } from "./useHub";
-
-const AGGREGATE_KIND_LABELS: Record<string, string> = {
-  task: "任务",
-  agent_run: "Agent 运行",
-  integration: "合并队列",
-  github_actions: "GitHub Actions",
-  delivery: "交付对象",
-  deployment: "部署执行",
-  maintenance: "目标机维护",
-  incident: "项目故障",
-  incident_repair: "故障修复",
-  incident_restart: "后端重启",
-  emergency_priority: "紧急排序",
-  emergency_budget: "应急预算",
-  project: "项目",
-  workspace: "工作区",
-  human_test: "人工测试",
-};
 
 export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   const [search, setSearch] = useState("");
@@ -45,6 +28,26 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   }, [hub.events, search, kindFilter]);
 
   if (!snapshot) return null;
+
+  const jumpEvent = (ev: Hub["events"][number]) => {
+    if (ev.aggregate_kind === "task") { nav.openTask(ev.aggregate_id); return; }
+    if (ev.aggregate_kind === "integration") { nav.openMergeQueue(ev.aggregate_id); return; }
+    if (ev.aggregate_kind === "delivery") {
+      if (ev.aggregate_id.startsWith("plan-")) nav.openPlan(ev.aggregate_id);
+      else nav.openObject(ev.aggregate_id);
+      return;
+    }
+    if (ev.aggregate_kind === "deployment") {
+      const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
+      if (matchedPlan) nav.openPlan(matchedPlan.object_id);
+      return;
+    }
+    if (ev.aggregate_kind === "maintenance") { nav.openTargets(); return; }
+    if (ev.aggregate_kind === "github_actions") { nav.openActions(ev.aggregate_id); return; }
+    if (ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair") {
+      nav.openIncident(ev.aggregate_id);
+    }
+  };
 
   return (
     <div className="ch-single-pane">
@@ -84,7 +87,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                 onClick={() => setKindFilter(k)}
                 title={k}
               >
-                {AGGREGATE_KIND_LABELS[k] ?? k}
+                {AGGREGATE_LABELS[k] ?? k}
               </button>
             ))}
           </div>
@@ -114,27 +117,11 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                 <tr key={ev.event_id} title={`协议版本：${ev.schema_version}`}>
                   <td className="ch-mono" style={{ fontWeight: 600 }}>#{ev.cursor}</td>
                   <td className="ch-mono">{ev.event_type}</td>
-                  <td><span className="ch-code-tag" title={ev.aggregate_kind}>{AGGREGATE_KIND_LABELS[ev.aggregate_kind] ?? ev.aggregate_kind}</span></td>
+                  <td><span className="ch-code-tag" title={ev.aggregate_kind}>{AGGREGATE_LABELS[ev.aggregate_kind] ?? ev.aggregate_kind}</span></td>
                   <td>
                     <IdChip
                       value={ev.aggregate_id}
-                      onClick={
-                        ev.aggregate_kind === "task"
-                          ? () => nav.openTask(ev.aggregate_id)
-                          : ev.aggregate_kind === "integration"
-                            ? () => nav.openMergeQueue(ev.aggregate_id)
-                            : ev.aggregate_kind === "delivery"
-                              ? () => (ev.aggregate_id.startsWith("plan-") ? nav.openPlan(ev.aggregate_id) : nav.openObject(ev.aggregate_id))
-                              : ev.aggregate_kind === "deployment"
-                                ? (() => {
-                                  const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
-                                  return matchedPlan ? () => nav.openPlan(matchedPlan.object_id) : undefined;
-                                })()
-                                : ev.aggregate_kind === "maintenance" ? () => nav.openToolbox("targets")
-                                : ev.aggregate_kind === "github_actions" ? () => nav.openActions(ev.aggregate_id)
-                                : ev.aggregate_kind === "incident" || ev.aggregate_kind === "incident_repair"
-                                  ? () => nav.openIncident(ev.aggregate_id) : undefined
-                      }
+                      onClick={canJumpEvent(ev, snapshot.objects) ? () => jumpEvent(ev) : undefined}
                     />
                   </td>
                   <td className="num">v{ev.aggregate_version}</td>

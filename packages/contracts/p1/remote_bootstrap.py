@@ -7,7 +7,7 @@ they are never returned in responses, persisted to command caches, or written to
 from __future__ import annotations
 
 from ipaddress import ip_address
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
@@ -33,6 +33,10 @@ class TargetListItemView(Contract):
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     supported_steps: tuple[str, ...] = Field(min_length=1, max_length=16)
     capacity: ResourceVector
+    allocated_capacity: ResourceVector | None = None
+    available_capacity: ResourceVector | None = None
+    display_host: Annotated[str, Field(max_length=255)] | None = None
+    ssh_port: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
     binding_count: int = Field(ge=0, strict=True)
     active_operation_count: int = Field(ge=0, strict=True)
     heartbeat_status: TargetHeartbeatStatus
