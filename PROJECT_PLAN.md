@@ -1,12 +1,18 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：166
+> 计划修订：167
 > 建立日期：2026-10-13（Asia/Shanghai）
-> 修订日期：2026-12-22（Asia/Shanghai）
+> 修订日期：2026-12-25（Asia/Shanghai）
 > 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.12 和[详细设计索引](docs/design/README.md#2-版本规则)。
 > 第 1 节列当前要做的事，后文保留原工作包和各轮安排供追溯。实际进展、验证结果与限制见[项目进度](PROJECT_PROGRESS.md)和[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 1. 当前入口与计划范围
+
+### 后端模块重构与全自动交付（待评审）
+
+从[重构总计划](docs/implementation/backend-refactor/README.md)进入，先读[一次提交需求到持续运维](docs/implementation/backend-refactor/00-automation.md)。目标是项目完成配置和授权后，用户提交一次需求，关闭 Desktop 也能自动开发、验证、合入、发布、部署、监测，遇到可自动修复的故障再完成一次交付。独立构建、部署与维护入口共用这套业务能力。
+
+按 8 个阶段、38 个工作项推进。先执行 [PRE-01](docs/implementation/backend-refactor/README.md#pre-01)，评审模块写入权、环境预授权和验收要求。各批同时替换实现及调用方，不保留兼容旧架构的判断、转发层和双写。最终按[无人值守场景](docs/implementation/backend-refactor/00-automation.md#auto-06)与[联验清单](docs/implementation/backend-refactor/06-integration.md#cut-02)核对。本次只交付计划，不更改已记录的阶段验收结论。
 
 ### P5 持续运维
 
