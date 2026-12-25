@@ -5,6 +5,7 @@ import {
   environmentEntries, PREVIEW_ACCESS_HINTS, PREVIEW_MODE_LABELS, PREVIEW_PURPOSE_LABELS,
   PREVIEW_REVOCATION_STATES, previewEntryUrl, previewOpenLabel,
 } from "../lib/preview";
+import { explainCode } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import type { HumanTestEnvironment, HumanTestOptions, PendingCommand, PreviewAccessParameters, Task } from "../types";
 import type { Hub } from "../useHub";
@@ -570,7 +571,7 @@ export function StandalonePreviewCard({
                 {environment.reason && (
                   <div className="ch-check-row">
                     <span className="ch-muted">状态说明</span>
-                    <span>{environment.reason}</span>
+                    <span>{explainCode(environment.reason).title}</span>
                   </div>
                 )}
               </div>
@@ -661,7 +662,10 @@ export function StandalonePreviewCard({
         description={
           <div className="ch-form-stack">
             <p style={{ margin: 0 }}>
-              确定停止预览环境 <span className="ch-code-inline">{selectedEnvId}</span>？将立即关闭预览窗口并释放占用的预览资源。
+              确定停止预览 <span className="ch-code-inline">{selectedEnvId}</span>？
+              {environment?.purpose === "development"
+                ? "将撤销预览访问并断开连接。开发环境会继续运行，工作区文件保持不变。"
+                : "将撤销预览访问。代理确认连接已断开后，系统会清理本次预览创建的实例。"}
             </p>
             {previewAction.error && (
               <ErrorNotice

@@ -2,7 +2,7 @@
 
 from functools import partial
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
@@ -11,7 +11,7 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_ordinary_progress, read_task, task_resource
 from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import work_items
+from modules.collaboration.work_dependencies import block_composition
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -52,10 +52,11 @@ def _inputs(uow, plan):
     check_ordinary_progress(task, expected_version=task["version"], expected_control_revision=plan.control_revision,
                             expected_input_validity_revision=plan.input_validity_revision)
     candidate_ids = {item.key: item.candidate_id for item in plan.sources}
-    _, _, sources, selections, source, input_ref = current_selection(uow.connection, task, candidate_ids)
-    if sources != plan.sources or input_ref != plan.input_set_ref:
+    row, item, sources, selections, source, input_ref = current_selection(uow.connection, task, candidate_ids)
+    if (sources != plan.sources or input_ref != plan.input_set_ref or row["work_item_id"] != plan.work_item_id
+            or item.dependency_candidates != candidate_ids):
         raise TaskBoundaryError("composition_inputs_changed")
-    return source, selections
+    return source, selections, row
 
 
 def _submit(engineering, plan, step, request_type, **fields):
@@ -105,7 +106,7 @@ def _execute_operation(engineering, operation_id):
 
 def _combine(engineering, plan):
     with UnitOfWork(engineering.engine) as uow:
-        source, selections = _inputs(uow, plan)
+        source, selections, _ = _inputs(uow, plan)
         # 正常执行时为空。上次进程可能在落盘之后、结果登记之前结束。
         previous = uow.connection.scalars(select(event_log.c.payload["result"]["operation_id"].astext).where(
             event_log.c.aggregate_id == plan.workspace_id, event_log.c.event_type == "workspace.operation_accepted",
@@ -140,25 +141,19 @@ def execute_composition(engineering, operation_id: str) -> dict:
         task = read_task(uow.connection, plan.task_id, for_update=True)
         if latest_composition(uow.connection, task) != plan:
             raise TaskBoundaryError("composition_inputs_changed")
-        if outcome["state"] == "ready":
-            try:
-                _inputs(uow, plan)
-            except (TaskBoundaryError, IdentityError) as error:
-                outcome = dict(state="blocked", code=error.code)
-        if outcome["state"] == "blocked":
-            uow.connection.execute(update(work_items).where(work_items.c.work_item_id == plan.work_item_id,
-                work_items.c.state.in_(("ready", "running", "submitted"))).values(
-                revision=work_items.c.revision + 1, state="blocked", blocked_reason="work_item_integration_pending",
-                run_requirements_json=work_items.c.run_requirements_json.delete_path(["submitted_candidate_id"])))
+        # 组合期间来源可能已经改变。失败结果也要核对，不能覆盖新分工或触发返工。
+        try:
+            _, _, item = _inputs(uow, plan)
+        except (TaskBoundaryError, IdentityError) as error:
+            item = None
+            outcome = dict(state="blocked", code=error.code)
+        if item is not None and outcome["state"] == "blocked":
+            block_composition(uow.connection, task, item)
         command = get_by_id(uow.connection, plan.command_id)
         context = TaskCommandContext(uow, actor, task, None, command.envelope)
         update_task(context)
         record_composition(uow.connection, context.task, plan.model_copy(update=outcome))
-        if (engineering.client is not None and not context.task["is_internal"]
-                and context.task["state"] == "active"
-                and context.task["cancel_requested_at"] is None
-                and not context.task["ordinary_progress_closed"]
-                and outcome["state"] in {"ready", "blocked"}):
+        if item is not None and engineering.client is not None and not context.task["is_internal"]:
             enqueue_autopilot(
                 uow, engineering.client, "task.after_composition",
                 plan.task_id, plan.command_id, f"auto-after-compose-{plan.operation_id}",

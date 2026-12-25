@@ -18,7 +18,7 @@ ProjectBudgetCurrency = Literal["USD", "CNY"]
 class DeliveryPolicy(Contract):
     target_branch: str | None = Field(default=None, max_length=200)
     acceptance: Literal["project", "required"] = "project"
-    release: Literal["manual", "after_acceptance"] = "after_acceptance"
+    release: Literal["manual", "after_acceptance", "after_push"] = "after_acceptance"
     auto_deploy: StrictBool = False
     monitoring: Literal["disabled", "environment"] = "disabled"
     incident_actions: tuple[Literal["investigate", "restart", "rollback", "repair"], ...] = Field(

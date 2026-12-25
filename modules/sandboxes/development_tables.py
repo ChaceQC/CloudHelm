@@ -1,4 +1,4 @@
-"""Mutable Workspace development environment ownership and operation ledger."""
+"""开发环境及其操作记录。"""
 
 from sqlalchemy import (
     BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,

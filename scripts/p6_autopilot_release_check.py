@@ -36,7 +36,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+from modules.collaboration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.workflows import register_agent_workflows
 from modules.artifacts.content_store import ArtifactStore
@@ -485,8 +485,8 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             preview_environments=SimpleNamespace(installation=preview_installation),
         )
         http = TestClient(app)
-        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
-        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
+        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
+        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
 
         system_engine = create_engine_from_settings(fixture.settings("worker"), purpose="dbos")
         temp_reg = TemporaryRegistry(hub.directory)
@@ -562,7 +562,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 register_deployment_workflows(hub.worker.control)
                 register_agent_workflows(worker_agents)
                 register_merge_workflows(engineering.merge_operation, check_op, compose_op)
-                register_agent_autopilot_handlers()
+                register_development_autopilot_handlers()
                 register_integration_autopilot_handlers()
                 register_delivery_autopilot_handlers()
                 register_autopilot_workflows(AutopilotRuntime(

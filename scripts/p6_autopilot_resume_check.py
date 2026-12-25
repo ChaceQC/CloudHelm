@@ -19,7 +19,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+from modules.collaboration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.billing_tables import agent_model_request_results
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_model_requests, agent_runs, agent_sessions
@@ -124,7 +124,7 @@ def _start_worker(fixture, hub, engineering, system):
     register_build_workflows(partial(_fast_build, engineering), check)
     register_agent_workflows(agents)
     register_merge_workflows(engineering.merge_operation, check, partial(execute_composition, engineering))
-    register_agent_autopilot_handlers()
+    register_development_autopilot_handlers()
     register_integration_autopilot_handlers()
     autopilot.register_autopilot_workflows(autopilot.AutopilotRuntime(
         hub.worker.normal, hub.worker.control, hub.client, tasks, engineering, agents,

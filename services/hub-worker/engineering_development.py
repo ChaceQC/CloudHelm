@@ -10,12 +10,12 @@ from typing import Callable
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.workspaces.development_application import WorkspaceDevelopmentApplication
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as development_operations,
     workspace_development_environments as development_environments,
 )
-from modules.workspaces.development_queries import WorkspaceDevelopmentError
+from modules.sandboxes.development_queries import WorkspaceDevelopmentError
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p1.development_environment import (
     WorkspaceDevelopmentEnvironmentObservation,

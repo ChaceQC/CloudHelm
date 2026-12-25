@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import UTC, datetime
-import os
-from pathlib import Path
-import re
-import shutil
-import subprocess
+from importlib import import_module
+from typing import Literal
 from uuid import uuid4
 
 import rfc8785
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
@@ -19,14 +17,17 @@ from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
+from modules.integration.merge_tables import merge_queue
 from modules.projects.source_credentials import check_git_credential_in_uow
+from modules.projects.source_push_git import push_or_reconcile
 from modules.projects.source_tables import project_git_sources
-from modules.projects.tables import projects
+from modules.projects.tables import project_deliveries, projects
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.git_objects import managed_repository_slot
-from modules.workspaces.git_url_import import _prepare_git_auth_env
-from modules.workspaces.safe_paths import PrivateRoot, exists_at
+from modules.workflow.tables import workflow_bindings
+from modules.workspaces.git_objects import GitObjectStore
+from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.source_requests import (
@@ -38,19 +39,18 @@ from packages.contracts.p1.source_requests import (
     SourcePushView,
     UpdateGitPushConfigRequest,
 )
-from packages.contracts.p1.workspace_git import RegisteredGitSource, content_digest
+from packages.contracts.p1.workspace_git import GitObjectId, RegisteredGitSource, content_digest
 
-GIT_SOURCE_PUSH_SCHEMA = "p1-source-git-push-r1"
+GIT_SOURCE_PUSH_SCHEMA = "p1-source-git-push-r2"
 GIT_PUSH_CONFIG_SCHEMA = "p1-source-git-push-config-r1"
 PUSH_AGGREGATE_KIND = "git_push"
 PUSH_CONFIG_AGGREGATE_KIND = "git_push_config"
 PUSH_ACCEPTED_EVENT = "project.source_push_accepted"
+PUSH_STARTED_EVENT = "project.source_push_started"
+PUSH_UNKNOWN_EVENT = "project.source_push_unknown"
 PUSH_FINISHED_EVENT = "project.source_push_finished"
 PUSH_CONFIG_EVENT = "project.source_push_config_updated"
 MAX_REVISION = 9007199254740991
-
-_URL_CREDS_RE = re.compile(r"(https?://)([^/@\s]+)@")
-_SECRET_TOKEN_RE = re.compile(r"(gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})")
 
 
 class _PushIntentPayload(Contract):
@@ -59,22 +59,31 @@ class _PushIntentPayload(Contract):
     auth_command_id: Identifier
     project_id: Identifier
     source: RegisteredGitSource
-    trigger: str = "manual"
+    trigger: Literal["manual", "auto_merge"] = "manual"
     source_branch: str
+    source_commit: GitObjectId
+    attempt_id: Identifier | None = None
+    project_destination: bool = True
     remote_branch: str
     repository_url: str
     credential_id: Identifier | None = None
     force_with_lease: bool = False
     accepted_at: str
 
+    @property
+    def execution_digest(self) -> str:
+        # 命令幂等仍比较用户原始请求，工作流则绑定受理时解析出的提交、仓库和目标分支。
+        body = self.model_dump(mode="json", exclude={"accepted_at", "command_id"})
+        return content_digest(rfc8785.dumps(body))
 
-class _PushFinishedPayload(Contract):
+
+class _PushProgressPayload(Contract):
     operation_id: Identifier
-    state: str
+    state: Literal["accepted", "pushed", "failed"]
     code: Identifier
     pushed_commit: str | None = None
     detail: str | None = None
-    finished_at: str
+    finished_at: str | None = None
 
 
 class _PushConfigPayload(Contract):
@@ -93,34 +102,6 @@ def _now_iso() -> str:
 
 def _short_branch(ref: str) -> str:
     return ref.removeprefix("refs/heads/")
-
-
-def _sanitize_git_stderr(raw: str) -> str:
-    cleaned = _URL_CREDS_RE.sub(r"\1***@", raw or "")
-    cleaned = _SECRET_TOKEN_RE.sub("[REDACTED]", cleaned)
-    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    joined = " | ".join(lines[-4:])
-    return joined[:320] if joined else ""
-
-
-def _classify_push_error(stderr: str) -> str:
-    lower = (stderr or "").lower()
-    if any(m in lower for m in (
-        "non-fast-forward", "fetch first", "stale info", "updates were rejected", "cannot lock ref",
-    )):
-        return "git_push_non_fast_forward"
-    if any(m in lower for m in (
-        "authentication failed", "permission denied", "could not read username",
-        "403", "401", "invalid username or password", "write access to repository not granted",
-        "host key verification failed", "publickey",
-    )):
-        return "git_push_auth_failed"
-    if any(m in lower for m in (
-        "could not resolve host", "failed to connect", "timed out", "connection reset",
-        "network is unreachable", "proxy", "gnutls", "openssl", "ssl", "tls",
-    )):
-        return "git_push_network_failed"
-    return "git_push_failed"
 
 
 def _latest_push_config_row(connection, project_id: str):
@@ -281,6 +262,7 @@ def accept_git_source_push(
     request: PushGitSourceRequest,
     *,
     idempotency_key: str,
+    engineering_registration,
     enqueue_operation=None,
 ) -> SourcePushHttpResult:
     from modules.projects.source_commands import current_project_access
@@ -317,11 +299,8 @@ def accept_git_source_push(
     _, saved_cfg = read_push_config_in_uow(uow.connection, project_id)
 
     source = RegisteredGitSource.model_validate(stored["source_json"]) if stored is not None else None
-    repository_url = (
-        request.repository_url
-        or (saved_cfg.repository_url if saved_cfg else None)
-        or (stored["repository_url"] if stored else None)
-    )
+    project_url = (saved_cfg and saved_cfg.repository_url) or (stored and stored["repository_url"])
+    repository_url = request.repository_url or project_url
     credential_id = (
         request.credential_id
         if request.credential_id is not None
@@ -331,19 +310,12 @@ def accept_git_source_push(
             else (stored["credential_id"] if stored else None)
         )
     )
-    source_branch = (request.source_branch or source.target_branch) if source is not None else None
-    remote_branch = (
-        request.remote_branch
-        or (saved_cfg.remote_branch if saved_cfg and saved_cfg.remote_branch else None)
-        or (_short_branch(source_branch) if source_branch else None)
-    )
-
     code = None
     if project["revision"] != request.expected_project_revision:
         code = "resource_revision_conflict"
     elif project["revision"] >= MAX_REVISION:
         code = "revision_limit_reached"
-    elif stored is None or source is None or source_branch is None or remote_branch is None:
+    elif source is None:
         code = "project_source_not_registered"
     elif not repository_url:
         code = "project_source_remote_unconfigured"
@@ -351,6 +323,48 @@ def accept_git_source_push(
         code = check_git_credential_in_uow(
             uow.connection, project_id, credential_id, repository_url=repository_url,
         )
+
+    attempt_id = None
+    if code is None and request.delivery_id is not None:
+        # 任务页推送本次交付最后一次合入的提交，分支可能已被后续任务推进。
+        d, m, e = project_deliveries.c, merge_queue.c, event_log.c
+        merged = uow.connection.execute(select(
+            m.target_branch, e.event_id, e.payload["snapshot"]["candidate_commit"].astext.label("commit"),
+        ).select_from(project_deliveries.join(merge_queue, m.task_id == d.task_id)
+                      .join(event_log, e.event_id == m.record_json["attempt_id"].astext)).where(
+            d.delivery_id == request.delivery_id, d.project_id == project_id, d.source_id == source.source_id,
+            m.project_id == project_id, m.source_id == d.source_id, m.target_branch == d.target_branch,
+            m.state == "merged", e.project_id == project_id, e.event_type == "integration.prepared",
+        ).order_by(m.position.desc()).limit(1)).one_or_none()
+        if merged is None or (request.source_branch and request.source_branch != merged.target_branch):
+            code = "git_push_delivery_mismatch"
+        else:
+            source_branch, attempt_id, source_commit = merged
+    elif code is None:
+        source_branch = request.source_branch or source.target_branch
+        registry = import_module("services.dev-runner.engineering_registry")
+        try:
+            with (
+                registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
+                closing(GitObjectStore(storage.git_root)) as git,
+            ):
+                # 指定完整分支名，分支缺失时不能改读 HEAD 或登记时的旧提交。
+                head = git.read_commit_metadata(source, commit=source_branch)
+        except (registry.DevelopmentStorageError, registry.EngineeringRegistryError, WorkspaceFileError, OSError):
+            raise TaskBoundaryError("git_source_storage_unavailable") from None
+        if head is None:
+            code = "git_push_branch_missing"
+        else:
+            source_commit = head.sha
+
+    if code is None:
+        configured_branch = saved_cfg.remote_branch if saved_cfg and source_branch == source.target_branch else None
+        target = configured_branch or _short_branch(source_branch)
+        remote_branch = request.remote_branch or target
+        project_destination = (_short_branch(remote_branch) == _short_branch(target)
+                               and repository_url == (project_url or repository_url))
+        if request.delivery_id is not None and not project_destination:
+            code = "git_push_delivery_mismatch"
 
     if code is not None:
         result = SourcePushCommandResult(
@@ -362,7 +376,7 @@ def accept_git_source_push(
         )
         status = 409
     else:
-        assert source is not None and source_branch is not None and remote_branch is not None and repository_url is not None
+        assert source is not None and repository_url is not None
         new_revision = int(project["revision"]) + 1
         operation_id = "source-push-" + envelope.command_id
         uow.connection.execute(
@@ -378,6 +392,9 @@ def accept_git_source_push(
             source=source,
             trigger="manual",
             source_branch=source_branch,
+            source_commit=source_commit,
+            attempt_id=attempt_id,
+            project_destination=project_destination,
             remote_branch=remote_branch,
             repository_url=repository_url,
             credential_id=credential_id,
@@ -416,7 +433,7 @@ def accept_git_source_push(
             envelope.command_id,
             project_id,
             result.project_revision,
-            envelope.request_digest,
+            payload.execution_digest,
         )
     return SourcePushHttpResult(status_code=status, body=result)
 
@@ -427,10 +444,11 @@ def enqueue_auto_push_after_merge_in_uow(
     *,
     project_id: str,
     source: RegisteredGitSource,
+    integrated_commit: str,
     attempt_id: str,
     merge_command_id: str,
 ) -> str | None:
-    """若项目开启了“合并后自动推送”，在合并落库同一事务内排入受控推送任务。"""
+    """在合并登记事务内排入本次合入提交的推送任务。"""
     require_transaction(uow.connection)
     if client is None:
         return None
@@ -456,23 +474,6 @@ def enqueue_auto_push_after_merge_in_uow(
     if project is None or int(project["revision"]) >= MAX_REVISION:
         return None
     operation_id = "source-push-auto-" + content_digest(attempt_id.encode("utf-8"))[7:39]
-    e = event_log.c
-    already = uow.connection.scalar(
-        select(e.event_id).where(
-            e.project_id == project_id,
-            e.aggregate_kind == PUSH_AGGREGATE_KIND,
-            e.aggregate_id == operation_id,
-            e.aggregate_version == 1,
-        )
-    )
-    if already is not None:
-        return operation_id
-    new_revision = int(project["revision"]) + 1
-    uow.connection.execute(
-        update(projects)
-        .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
-        .values(revision=new_revision)
-    )
     payload = _PushIntentPayload(
         operation_id=operation_id,
         command_id=merge_command_id,
@@ -481,11 +482,32 @@ def enqueue_auto_push_after_merge_in_uow(
         source=stored_source,
         trigger="auto_merge",
         source_branch=source.target_branch,
+        source_commit=integrated_commit,
+        attempt_id=attempt_id,
         remote_branch=remote_branch,
         repository_url=repository_url,
         credential_id=credential_id,
         force_with_lease=False,
         accepted_at=_now_iso(),
+    )
+    e = event_log.c
+    already = uow.connection.scalar(
+        select(e.payload).where(
+            e.project_id == project_id,
+            e.aggregate_kind == PUSH_AGGREGATE_KIND,
+            e.aggregate_id == operation_id,
+            e.aggregate_version == 1,
+        )
+    )
+    if already is not None:
+        if _PushIntentPayload.model_validate(already).execution_digest != payload.execution_digest:
+            raise TaskBoundaryError("git_push_request_digest_conflict")
+        return operation_id
+    new_revision = int(project["revision"]) + 1
+    uow.connection.execute(
+        update(projects)
+        .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
+        .values(revision=new_revision)
     )
     append_event(
         uow.connection,
@@ -498,267 +520,147 @@ def enqueue_auto_push_after_merge_in_uow(
         schema_version=GIT_SOURCE_PUSH_SCHEMA,
         payload=payload,
     )
-    digest = content_digest(rfc8785.dumps(payload.model_dump(mode="json")))
     from modules.workflow.engineering_enqueuers import engineering_enqueuer
 
     enqueue = engineering_enqueuer(client, "project")
-    enqueue(uow, operation_id, merge_command_id, project_id, new_revision, digest)
+    enqueue(uow, operation_id, merge_command_id, project_id, new_revision, payload.execution_digest)
     return operation_id
+
+
+def read_push_views(
+    connection, project_id: str, *, limit: int, operation_id: str | None = None,
+) -> tuple[SourcePushView, ...]:
+    e = event_log.c
+    accepted = select(e.payload).where(
+        e.project_id == project_id, e.aggregate_kind == PUSH_AGGREGATE_KIND,
+        e.event_type == PUSH_ACCEPTED_EVENT,
+    )
+    if operation_id is not None:
+        accepted = accepted.where(e.aggregate_id == operation_id)
+    intents = [
+        _PushIntentPayload.model_validate(payload)
+        for payload in connection.scalars(accepted.order_by(e.created_at.desc(), e.aggregate_id.desc()).limit(limit))
+    ]
+    if not intents:
+        return ()
+    latest = {
+        row.aggregate_id: _PushProgressPayload.model_validate(row.payload)
+        for row in connection.execute(select(e.aggregate_id, e.payload).where(
+            e.project_id == project_id, e.aggregate_kind == PUSH_AGGREGATE_KIND,
+            e.aggregate_id.in_([intent.operation_id for intent in intents]), e.aggregate_version > 1,
+        ).order_by(e.aggregate_version))
+    }
+    items = []
+    for intent in intents:
+        progress = latest.get(intent.operation_id)
+        items.append(SourcePushView(
+            operation_id=intent.operation_id, command_id=intent.command_id, project_id=project_id,
+            source_id=intent.source.source_id, trigger=intent.trigger,
+            source_branch=intent.source_branch, remote_branch=intent.remote_branch,
+            repository_url=intent.repository_url, credential_id=intent.credential_id,
+            force_with_lease=intent.force_with_lease, accepted_at=intent.accepted_at,
+            state=progress.state if progress else "accepted",
+            code=progress.code if progress else "source_push_awaiting_executor",
+            pushed_commit=progress.pushed_commit if progress else None,
+            detail=progress.detail if progress else None,
+            finished_at=progress.finished_at if progress else None,
+        ))
+    return tuple(items)
 
 
 def list_git_source_pushes(engine, actor, project_id: str, *, limit: int = 30) -> SourcePushListView:
     with UnitOfWork(engine) as uow:
         validate_actor(actor)
         authorize_current(uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read")
-        e = event_log.c
-        rows = uow.connection.execute(
-            select(e.aggregate_id, e.aggregate_version, e.event_type, e.payload, e.created_at)
-            .where(e.project_id == project_id, e.aggregate_kind == PUSH_AGGREGATE_KIND)
-            .order_by(e.created_at.desc(), e.aggregate_version.desc())
-            .limit(min(max(1, limit), 100) * 2)
-        ).mappings().all()
-        accepted: dict[str, _PushIntentPayload] = {}
-        finished: dict[str, _PushFinishedPayload] = {}
-        order: list[str] = []
-        for row in rows:
-            op_id = row["aggregate_id"]
-            if row["event_type"] == PUSH_ACCEPTED_EVENT and op_id not in accepted:
-                accepted[op_id] = _PushIntentPayload.model_validate(row["payload"])
-                order.append(op_id)
-            elif row["event_type"] == PUSH_FINISHED_EVENT and op_id not in finished:
-                finished[op_id] = _PushFinishedPayload.model_validate(row["payload"])
-        items: list[SourcePushView] = []
-        for op_id in order[: min(max(1, limit), 100)]:
-            intent = accepted[op_id]
-            done = finished.get(op_id)
-            items.append(SourcePushView(
-                operation_id=intent.operation_id,
-                command_id=intent.command_id,
-                project_id=intent.project_id,
-                source_id=intent.source.source_id,
-                trigger="auto_merge" if intent.trigger == "auto_merge" else "manual",
-                source_branch=intent.source_branch,
-                remote_branch=intent.remote_branch,
-                repository_url=intent.repository_url,
-                credential_id=intent.credential_id,
-                force_with_lease=intent.force_with_lease,
-                state=done.state if done else "accepted",
-                code=done.code if done else "source_push_awaiting_executor",
-                pushed_commit=done.pushed_commit if done else None,
-                detail=done.detail if done else None,
-                accepted_at=intent.accepted_at,
-                finished_at=done.finished_at if done else None,
-            ))
-        return SourcePushListView(items=tuple(items))
+        return SourcePushListView(items=read_push_views(uow.connection, project_id, limit=min(max(1, limit), 100)))
 
 
-def _record_push_finished(
-    engine,
-    intent: _PushIntentPayload,
-    *,
-    state: str,
-    code: str,
-    pushed_commit: str | None = None,
-    detail: str | None = None,
-) -> dict:
-    done = _PushFinishedPayload(
-        operation_id=intent.operation_id,
-        state=state,
-        code=code,
-        pushed_commit=pushed_commit,
-        detail=(detail[:320] if detail else None),
-        finished_at=_now_iso(),
+def _lock_push_events(connection, operation_id: str):
+    # 同一操作只有首次执行能写入开始事件。事务在请求远端前结束。
+    connection.execute(select(func.pg_advisory_xact_lock(func.hashtext(operation_id))))
+    e = event_log.c
+    return connection.execute(select(e.aggregate_version, e.event_type, e.payload).where(
+        e.aggregate_kind == PUSH_AGGREGATE_KIND, e.aggregate_id == operation_id,
+    ).order_by(e.aggregate_version)).all()
+
+
+def _record_push_progress(connection, intent, latest, state, code, detail=None) -> dict:
+    if latest.event_type == PUSH_FINISHED_EVENT:
+        saved = _PushProgressPayload.model_validate(latest.payload)
+        return saved.model_dump(include={"operation_id", "state", "code", "pushed_commit"})
+    event_type = {"running": PUSH_STARTED_EVENT, "unknown": PUSH_UNKNOWN_EVENT}.get(state, PUSH_FINISHED_EVENT)
+    finished = event_type == PUSH_FINISHED_EVENT
+    progress = _PushProgressPayload(
+        operation_id=intent.operation_id, state=state if finished else "accepted", code=code,
+        pushed_commit=intent.source_commit if state == "pushed" else None,
+        detail=detail, finished_at=_now_iso() if finished else None,
     )
-    with UnitOfWork(engine) as uow:
-        e = event_log.c
-        existing = uow.connection.scalar(
-            select(e.event_id).where(
-                e.project_id == intent.project_id,
-                e.aggregate_kind == PUSH_AGGREGATE_KIND,
-                e.aggregate_id == intent.operation_id,
-                e.aggregate_version == 2,
-            )
+    if event_type != latest.event_type:
+        append_event(
+            connection, command_id=intent.command_id, project_id=intent.project_id,
+            aggregate_kind=PUSH_AGGREGATE_KIND, aggregate_id=intent.operation_id,
+            aggregate_version=latest.aggregate_version + 1, event_type=event_type,
+            schema_version=GIT_SOURCE_PUSH_SCHEMA, payload=progress,
         )
-        if existing is None:
-            append_event(
-                uow.connection,
-                command_id=intent.command_id,
-                project_id=intent.project_id,
-                aggregate_kind=PUSH_AGGREGATE_KIND,
-                aggregate_id=intent.operation_id,
-                aggregate_version=2,
-                event_type=PUSH_FINISHED_EVENT,
-                schema_version=GIT_SOURCE_PUSH_SCHEMA,
-                payload=done,
-            )
-            if state == "pushed":
-                # 首次从空白仓库推送成功后，记住远端地址和凭据，方便后续一键拉取与推送。
-                stored = uow.connection.execute(
-                    select(project_git_sources.c.repository_url, project_git_sources.c.credential_id)
-                    .where(project_git_sources.c.project_id == intent.project_id)
-                ).mappings().one_or_none()
-                if stored is not None and not stored["repository_url"]:
-                    uow.connection.execute(
-                        update(project_git_sources)
-                        .where(project_git_sources.c.project_id == intent.project_id)
-                        .values(
-                            repository_url=intent.repository_url,
-                            credential_id=intent.credential_id or stored["credential_id"],
-                        )
-                    )
-    return {
-        "operation_id": intent.operation_id,
-        "state": state,
-        "code": code,
-        "pushed_commit": pushed_commit,
-    }
-
-
-def _run_controlled_git(args: list[str], *, cwd: Path, credential=None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    git_bin = shutil.which("git")
-    if not git_bin:
-        raise RuntimeError("git_binary_unavailable")
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "HOME": "/nonexistent",
-        "XDG_CONFIG_HOME": "/nonexistent",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_ATTR_NOSYSTEM": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": "/bin/false",
-        "GIT_ALLOW_PROTOCOL": "https:http:ssh",
-    }
-    explicit_proxy = os.environ.get("CLOUDHELM_GIT_PROXY", "").strip()
-    if explicit_proxy and not any(ch in explicit_proxy for ch in ("\r", "\n", "\x00")):
-        env["HTTP_PROXY"] = explicit_proxy
-        env["HTTPS_PROXY"] = explicit_proxy
-        env["http_proxy"] = explicit_proxy
-        env["https_proxy"] = explicit_proxy
-    else:
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-            value = os.environ.get(key, "").strip()
-            if value and not any(ch in value for ch in ("\r", "\n", "\x00")):
-                env[key] = value
-    no_proxy = (
-        os.environ.get("CLOUDHELM_GIT_NO_PROXY", "").strip()
-        or os.environ.get("NO_PROXY", "").strip()
-        or os.environ.get("no_proxy", "").strip()
-        or "127.0.0.1,localhost"
-    )
-    if not any(ch in no_proxy for ch in ("\r", "\n", "\x00")):
-        env["NO_PROXY"] = no_proxy
-        env["no_proxy"] = no_proxy
-    tmp_dir: Path | None = None
-    try:
-        if credential is not None:
-            tmp_dir = _prepare_git_auth_env(env, credential)
-        return subprocess.run(
-            [git_bin, "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false",
-             "-c", "credential.helper=", *args],
-            cwd=cwd, env=env, stdin=subprocess.DEVNULL, umask=0o077,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, check=False,
-        )
-    finally:
-        if tmp_dir is not None:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+    if state == "pushed":
+        # 空白仓库首次推送成功后记住远端地址和凭据。
+        s = project_git_sources.c
+        connection.execute(update(project_git_sources).where(
+            s.project_id == intent.project_id, s.source_id == intent.source.source_id, s.repository_url.is_(None),
+        ).values(repository_url=intent.repository_url, credential_id=intent.credential_id or s.credential_id))
+    return {"operation_id": intent.operation_id, "state": state, "code": code, "pushed_commit": progress.pushed_commit}
 
 
 def execute_source_push(runtime, operation_id: str) -> dict:
-    """在 Hub Worker 侧执行受控 git push，凭据仅在 Worker 内存解密并立即销毁。"""
-    with UnitOfWork(runtime.control_engine) as uow:
-        e = event_log.c
-        rows = uow.connection.execute(
-            select(e.aggregate_version, e.event_type, e.payload)
-            .where(e.aggregate_kind == PUSH_AGGREGATE_KIND, e.aggregate_id == operation_id)
-            .order_by(e.aggregate_version.asc())
-        ).mappings().all()
-        accepted_row = next((r for r in rows if r["event_type"] == PUSH_ACCEPTED_EVENT), None)
-        if accepted_row is None:
+    """先登记推送开始。恢复时沿用原操作核对远端，绝不重发推送。"""
+    with UnitOfWork(runtime.engine) as uow:
+        db = uow.connection
+        events = _lock_push_events(db, operation_id)
+        if not events or events[0].event_type != PUSH_ACCEPTED_EVENT:
             return {"operation_id": operation_id, "state": "failed", "code": "source_push_not_found"}
-        intent = _PushIntentPayload.model_validate(accepted_row["payload"])
-        finished_row = next((r for r in rows if r["event_type"] == PUSH_FINISHED_EVENT), None)
-        if finished_row is not None:
-            done = _PushFinishedPayload.model_validate(finished_row["payload"])
-            return {
-                "operation_id": operation_id,
-                "state": done.state,
-                "code": done.code,
-                "pushed_commit": done.pushed_commit,
-            }
+        intent = _PushIntentPayload.model_validate(events[0].payload)
+        latest = events[-1]
+        if latest.event_type == PUSH_FINISHED_EVENT:
+            saved = _PushProgressPayload.model_validate(latest.payload)
+            return saved.model_dump(include={"operation_id", "state", "code", "pushed_commit"})
+        reconcile = latest.event_type != PUSH_ACCEPTED_EVENT
         try:
             actor = actor_for_command(uow, intent.auth_command_id)
             resource = AuthoritativeResource(intent.project_id, "project", intent.project_id)
             authorize_current(uow, actor, resource, "project.manage")
             authorize_current(uow, actor, resource, "resource.read")
-        except Exception:
-            return _record_push_finished(
-                runtime.engine, intent, state="failed", code="git_push_not_authorized",
-                detail="授权用户已失效或不再具备项目管理权限。",
+            binding = db.scalar(select(workflow_bindings.c.request_digest).where(
+                workflow_bindings.c.workflow_id == "engineering-" + operation_id,
+            ))
+            if binding != intent.execution_digest:
+                raise TaskBoundaryError("git_push_request_digest_conflict")
+            if intent.trigger == "auto_merge" and not reconcile:
+                _, cfg = read_push_config_in_uow(db, intent.project_id)
+                if cfg is None or not cfg.auto_push_on_merge or cfg.command_id != intent.auth_command_id:
+                    raise TaskBoundaryError("git_push_config_changed")
+            credential = None
+            if intent.credential_id is not None:
+                credential = runtime.sources.resolve_git_credential(intent.project_id, intent.credential_id)
+        except (IdentityError, TaskBoundaryError) as error:
+            if reconcile:
+                return _record_push_progress(db, intent, latest, "unknown", "git_push_result_unknown",
+                                             "无法核对远端分支，请检查项目权限和 Git 凭据。")
+            code = "git_push_not_authorized" if isinstance(error, IdentityError) else error.code
+            return _record_push_progress(db, intent, latest, "failed", code)
+        if not reconcile:
+            _record_push_progress(db, intent, latest, "running", "git_push_running", "正在推送到远端仓库。")
+
+    result = push_or_reconcile(runtime.registry, intent, credential, reconcile=reconcile)
+    with UnitOfWork(runtime.engine) as uow:
+        latest = _lock_push_events(uow.connection, operation_id)[-1]
+        progress = _record_push_progress(uow.connection, intent, latest, *result)
+        if (latest.event_type != PUSH_FINISHED_EVENT and progress["state"] == "pushed"
+                and intent.project_destination and runtime.client is not None):
+            from modules.delivery.release_requests import resume_after_push_in_uow
+
+            resume_after_push_in_uow(
+                uow, runtime.client, project_id=intent.project_id,
+                source_id=intent.source.source_id, source_commit=intent.source_commit,
+                target_branch=intent.source_branch, attempt_id=intent.attempt_id,
             )
-
-    credential = None
-    if intent.credential_id is not None:
-        try:
-            credential = runtime.sources.resolve_git_credential(intent.project_id, intent.credential_id)
-        except Exception as exc:
-            code = getattr(exc, "code", None)
-            return _record_push_finished(
-                runtime.engine, intent, state="failed",
-                code=code if isinstance(code, str) and code else "git_credential_unavailable",
-                detail="无法加载或解密所选 Git 访问凭据，请检查凭据是否已撤销。",
-            )
-
-    with runtime.registry.admit(0) as storage:
-        slot = managed_repository_slot(intent.source)
-        root = PrivateRoot(storage.git_root)
-        try:
-            with root.exclusive() as root_fd:
-                if not exists_at(root_fd, slot):
-                    return _record_push_finished(
-                        runtime.engine, intent, state="failed", code="source_import_repository_missing",
-                        detail="托管 Git 仓库不存在，请先导入源码。",
-                    )
-                repo_path = Path(storage.git_root) / slot
-                rev = _run_controlled_git(
-                    ["rev-parse", "--verify", f"{intent.source_branch}^{{commit}}"],
-                    cwd=repo_path, timeout=30,
-                )
-                if rev.returncode != 0:
-                    return _record_push_finished(
-                        runtime.engine, intent, state="failed", code="git_push_branch_missing",
-                        detail=f"托管仓库中找不到分支 {intent.source_branch}。",
-                    )
-                commit = rev.stdout.strip()
-                remote_ref = (
-                    intent.remote_branch
-                    if intent.remote_branch.startswith("refs/")
-                    else f"refs/heads/{intent.remote_branch}"
-                )
-                push_args = ["push"]
-                if intent.force_with_lease:
-                    push_args.append("--force-with-lease")
-                push_args.extend(["--", intent.repository_url, f"{commit}:{remote_ref}"])
-                try:
-                    pushed = _run_controlled_git(push_args, cwd=repo_path, credential=credential, timeout=120)
-                except subprocess.TimeoutExpired:
-                    return _record_push_finished(
-                        runtime.engine, intent, state="failed", code="git_push_timeout",
-                        detail="推送远端仓库超时（超过 120 秒），请检查网络或代理配置。",
-                    )
-        finally:
-            root.close()
-
-    if pushed.returncode != 0:
-        detail = _sanitize_git_stderr(pushed.stderr or pushed.stdout)
-        return _record_push_finished(
-            runtime.engine, intent, state="failed", code=_classify_push_error(detail), detail=detail,
-        )
-    return _record_push_finished(
-        runtime.engine, intent, state="pushed", code="source_push_succeeded", pushed_commit=commit,
-    )
+        return progress

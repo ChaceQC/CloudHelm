@@ -606,7 +606,7 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                 log_level="CRITICAL", console_log_level="CRITICAL",
             ))
             register_task_workflows(worker_tasks)
-            register_source_workflows(engineering.source_import)
+            register_source_workflows(engineering)
             register_workspace_workflows(engineering.workspace_operation)
             register_agent_workflows(agent_runtime)
             DBOS.listen_queues(QUEUES)

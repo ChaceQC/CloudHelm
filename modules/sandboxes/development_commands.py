@@ -1,4 +1,4 @@
-"""Command identity, trusted spec conversion, and atomic development intent writes."""
+"""登记开发环境命令，在同一事务中保存操作及任务事件。"""
 
 import re
 
@@ -7,11 +7,11 @@ from sqlalchemy import func, insert, update
 from database.commands import save_result
 from modules.collaboration.command_support import TaskCommandContext, update_task
 from modules.sync.events import append_event
-from modules.workspaces.development_queries import (
+from modules.sandboxes.development_queries import (
     DEVELOPMENT_OPERATION_EVENT, DEVELOPMENT_OPERATION_EVENT_PREFIX, DEVELOPMENT_OPERATION_SCHEMA,
     WorkspaceDevelopmentError, development_command_digest,
 )
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as operation_table,
     workspace_development_environments as environment_table,
 )
@@ -60,7 +60,7 @@ def prepare_development_command_context(
     from modules.collaboration.guards import task_resource
     from modules.identity.actors import AuthoritativeResource
     from modules.identity.authorization import authorize_current
-    from modules.workspaces.development_queries import DEVELOPMENT_OPERATION_ACTION
+    from modules.sandboxes.development_queries import DEVELOPMENT_OPERATION_ACTION
 
     task, authorization = lock_task_access(uow, actor, task_id, DEVELOPMENT_OPERATION_ACTION)
     resource = task_resource(task)

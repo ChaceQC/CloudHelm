@@ -16,7 +16,7 @@ from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_fact_source, read_registered_reference, register_fact_source
 from modules.delivery.commands import BuildApplication
 from modules.delivery.release_recipe import delivery_digest
-from modules.execution.node_checks import NodeChecks, node_runner
+from modules.execution.node_checks import NodeChecks, node_runner, verification_stopped
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.candidates import FixedCandidateApplication, _ref, archive_reference as _archive
@@ -142,26 +142,50 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
     return candidate, entry, source.source_id, execution
 
 
-def finish_verification_group(resources, binding, group=None):
+def finish_verification_group(resources, binding, reservation_id, group=None):
     """启动失败或 Worker 重启后，只按本轮预留确认资源已停止并回收。"""
+    recovering = group is None
     try:
         group = group or resources.binding(**binding, start=False)
         if group is None:
+            if resources._existing(reservation_id) is not None:
+                raise TaskBoundaryError("verification_resource_stop_unconfirmed")
             return
-        reservation_id = group.request.resources.identity.reservation_id
-        if not group.stopped:
+        resource = group.request.resources
+        if resource.identity.reservation_id != reservation_id:
+            raise TaskBoundaryError("verification_resource_stop_unconfirmed")
+        dispatcher = group.dispatcher
+        receipt = dispatcher.runner.query(reservation_id)
+        if receipt is None:
+            # Hub 已预留但尚未送达。只登记原预留以取得未启动的停止记录。
+            _, allocation = resources._existing(reservation_id)
+            if allocation.state != "reserved" or group.path.exists() or group.socket.parent.exists():
+                raise TaskBoundaryError("verification_resource_stop_unconfirmed")
+            dispatcher.deliver(reservation_id)
+        elif receipt.identity != resource.identity or receipt.request_digest != resource.request_digest:
+            raise TaskBoundaryError("verification_resource_stop_unconfirmed")
+        if receipt is None or receipt.state not in {"stopped", "closed_unstarted"}:
             group.stop()
-        receipt = group.dispatcher.runner.query(reservation_id)
-        if receipt and receipt.state in {"stopped", "closed_unstarted"} and receipt.disk_reclaimed:
-            return
+            receipt = dispatcher.runner.query(reservation_id)
+        if receipt is None or (receipt.state != "closed_unstarted" and (
+                not verification_stopped(receipt) or receipt.process_binding != group.binding)):
+            raise TaskBoundaryError("verification_resource_stop_unconfirmed")
+        if dispatcher.reconcile(reservation_id, receipt=receipt).state != "released":
+            raise TaskBoundaryError("verification_resource_stop_unconfirmed")
     except (OSError, ValueError, DatabaseFailure):
         raise TaskBoundaryError("verification_resource_stop_unconfirmed") from None
-    raise TaskBoundaryError("verification_resource_stop_unconfirmed")
+    if recovering and receipt.state == "stopped":
+        runner = import_module("services.dev-runner.candidate_verification")
+        stack = import_module("services.dev-runner.candidate_stack")
+        with resources.admitted() as storage:
+            stack.reclaim_stopped_data(storage.admission, runner.CandidateVerification.operation_prefix,
+                                       binding["key"], group.binding)
 
 
 @contextmanager
 def _instance(engineering, resources, build, entry, candidate, entry_id, run_id, progress, checks, spec: VerificationSpec):
     if checks is not None:
+        progress("preparing", reservation_id=checks.first.step.reservation_id)
         ready = checks.send("open")
         try:
             yield None, ready.origin
@@ -172,6 +196,10 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, run_id,
 
     runner = import_module("services.dev-runner.candidate_verification")
     operation_id = runner.CandidateVerification.operation_prefix + run_id
+    reservation_id = import_module("services.hub-worker.engineering_resources")._reservation_id(
+        operation_id, resources.registry.registration.storage,
+    )
+    progress("preparing", reservation_id=reservation_id)
     needs_source = any(cmd.service is None for cmd in spec.acceptance.commands)
     with resources.registry.admit(0) as storage:
         candidate_files = (
@@ -204,7 +232,7 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, run_id,
                     yield instance, origin
                     progress("cleaning")
         finally:
-            finish_verification_group(resources, binding, group)
+            finish_verification_group(resources, binding, reservation_id, group)
 
 
 def run_final_verification(
@@ -248,7 +276,6 @@ def run_final_verification(
     binding = dict(candidate_id=candidate.candidate_id, round_id=run_id, source_id=source_id)
     phase_ids: list[str] = []
     previous = None
-    progress("preparing")
     checks = None
     if node is not None:
         checks = NodeChecks(

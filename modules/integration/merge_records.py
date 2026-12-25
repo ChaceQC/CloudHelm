@@ -9,8 +9,16 @@ from packages.contracts.p2.merge_queue import (
     IntegrationAttempt, IntegrationReview, MergeQueueEntry, MergeQueuePage,
 )
 
-_ACTIVE_STATES = ("queued", "preparing", "awaiting_evidence", "applying", "conflict")
+IN_PROGRESS = ("preparing", "applying")
+_ACTIVE_STATES = ("queued", "awaiting_evidence", "conflict", *IN_PROGRESS)
 _ALL_STATES = frozenset((*_ACTIVE_STATES, "merged", "withdrawn"))
+
+
+def active_task_entries(task_id, *, ids_only=False):
+    return select(merge_queue.c.entry_id if ids_only else merge_queue.c.record_json).where(
+        merge_queue.c.task_id == task_id,
+        merge_queue.c.state.in_(_ACTIVE_STATES),
+    ).order_by(merge_queue.c.position)
 
 
 def read_entry(connection, entry_id, *, for_update=False):
@@ -47,21 +55,21 @@ def read_review(connection, review_id):
 def queue_head(connection, project_id, source_id=None, target_branch=None):
     filters = [
         merge_queue.c.project_id == project_id,
-        merge_queue.c.state.not_in(("merged", "withdrawn")),
+        merge_queue.c.state.in_(_ACTIVE_STATES),
     ]
     if source_id is not None:
         filters.append(merge_queue.c.source_id == source_id)
     if target_branch is not None:
         filters.append(merge_queue.c.target_branch == target_branch)
-    entry_id = connection.scalar(select(merge_queue.c.entry_id).where(
+    payload = connection.scalar(select(merge_queue.c.record_json).where(
         *filters,
     ).order_by(merge_queue.c.position).limit(1))
-    return None if entry_id is None else read_entry(connection, entry_id)
+    return None if payload is None else MergeQueueEntry.model_validate(payload)
 
 
 def queue_rank_for_entry(connection, entry: MergeQueueEntry) -> tuple[int | None, bool]:
     """按所属 (project_id, source_id, target_branch) 分支队列计算当前排位与是否队首。"""
-    if entry.state in {"merged", "withdrawn"}:
+    if entry.state not in _ACTIVE_STATES:
         return None, False
     pos = connection.scalar(select(merge_queue.c.position).where(
         merge_queue.c.entry_id == entry.entry_id,
@@ -72,7 +80,7 @@ def queue_rank_for_entry(connection, entry: MergeQueueEntry) -> tuple[int | None
         merge_queue.c.project_id == entry.project_id,
         merge_queue.c.source_id == entry.source.source_id,
         merge_queue.c.target_branch == entry.source.target_branch,
-        merge_queue.c.state.not_in(("merged", "withdrawn")),
+        merge_queue.c.state.in_(_ACTIVE_STATES),
         merge_queue.c.position <= pos,
     ))
     if not rank:
@@ -101,7 +109,7 @@ def list_entries_page(
     if target_branch is not None:
         filters.append(merge_queue.c.target_branch == target_branch)
     if state is None:
-        filters.append(merge_queue.c.state.not_in(("merged", "withdrawn")))
+        filters.append(merge_queue.c.state.in_(_ACTIVE_STATES))
     elif state == "all":
         pass
     elif state in _ALL_STATES:

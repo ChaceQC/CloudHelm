@@ -23,7 +23,6 @@ class MergeTaskRevision(Contract):
 
 class EnqueueMergeRequest(MergeTaskRevision):
     candidate_id: Identifier
-    target_branch: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class AdvanceMergeRequest(MergeTaskRevision):

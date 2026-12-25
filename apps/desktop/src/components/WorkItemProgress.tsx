@@ -32,6 +32,12 @@ function waitingFor(work: WorkItem, agent: AgentSummary) {
   }
   for (const wait of agent.waits) {
     if (wait.state !== "waiting") continue;
+    if (wait.resume_blocked_reason) {
+      if (agent.sessions.some(s => s.work_item_id === work.work_item_id && s.runs.some(r => r.run_id === wait.from_run_id))) {
+        reasons.push("已收到结果，" + explainCode(wait.resume_blocked_reason).title);
+      }
+      continue;
+    }
     const question = agent.messages.find(m => m.message_id === wait.operation_id);
     if (question) {
       if (question.sender_key !== work.assignment?.key) continue;

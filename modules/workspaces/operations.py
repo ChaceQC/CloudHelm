@@ -12,17 +12,18 @@ from database.commands import get_by_id
 from database.uow import require_transaction
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import require_ordinary_progress
+from modules.collaboration.guards import check_ordinary_progress
 from modules.collaboration.initial_inputs import validate_initial_input_set
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs, work_items
+from modules.collaboration.tables import task_inputs
+from modules.collaboration.task_source import matches_task_source, task_source
+from modules.collaboration.work_item_mutations import workspace_operation_item
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.identity.actors import actor_for_command
-from modules.operations.repair_source import matches_task_source, task_source
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.tables import event_log
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.decision_common import Contract, Identifier
+from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import ResourceScope
 from packages.contracts.p0.task_control_contracts import OperationClosureFact
@@ -31,7 +32,7 @@ from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBi
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceRequest
 
-OPERATION_SCHEMA = "p1-workspace-operation-event-r1"
+OPERATION_SCHEMA = "p1-workspace-operation-event-r2"
 REQUEST_SCHEMAS = {kind: "p1-workspace-" + kind + "-r1" for kind in ("create", "materialize", "mutate", "candidate")}
 
 
@@ -42,6 +43,8 @@ class WorkspaceError(TaskBoundaryError):
 class WorkspaceOperationIntent(Contract):
     request: WorkspaceRequest
     result: WorkspaceCommandResult
+    work_item_revision: Revision
+    owner_session_id: Identifier | None
     materialization_operation_id: Identifier | None = None
     runtime_scope_id: Identifier | None = None
     composition_command_id: Identifier | None = None
@@ -261,8 +264,8 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
         from modules.workspaces.handoff_gates import require_workspace_writer
 
         require_workspace_writer(uow.connection, workspace, actor, intent.request.kind, executing=True)
-        require_ordinary_progress(
-            uow.connection, task["task_id"], expected_version=task["version"],
+        check_ordinary_progress(
+            task, expected_version=task["version"],
             expected_control_revision=intent.request.expected_control_revision,
             expected_input_validity_revision=intent.request.expected_input_validity_revision,
             allowed_states=("draft", "active"),
@@ -270,17 +273,19 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
         registration = current_engineering_input(uow.connection, task, intent.request.input_set_ref)
         if WorkspaceBinding.model_validate(workspace["binding_json"]) != intent.result.binding:
             raise WorkspaceError("workspace_operation_binding_stale")
+        item = workspace_operation_item(uow.connection, task, workspace["work_item_id"],
+                                        intent.work_item_revision, intent.owner_session_id)
+        if item is None:
+            raise WorkspaceError("work_item_revision_conflict")
         if intent.composition_command_id:
             from modules.integration.composition import require_composition_workspace
 
             require_composition_workspace(uow.connection, task, intent.result.binding, intent.composition_command_id,
                                           path=intent.request.path if intent.request.kind == "mutate" else None)
         elif intent.request.kind == "mutate":
-            requirements = uow.connection.execute(select(work_items.c.run_requirements_json).where(
-                work_items.c.task_id == task["task_id"], work_items.c.work_item_id == workspace["work_item_id"],
-            )).scalar_one()
             require_assigned_path(
-                (registration.writable_globs, registration.protected_globs), requirements, intent.request.path,
+                (registration.writable_globs, registration.protected_globs), item["run_requirements_json"],
+                intent.request.path,
             )
         from modules.workspaces.receipts import read_workspace_registration
 

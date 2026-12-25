@@ -37,6 +37,7 @@ def create_backmerge(uow, actor, authorization, task, entry, source):
                                      datetime.now(UTC), authorization.envelope)
     original = read_declaration(db, task)
     declaration = linked_declaration(db, envelope, authorization.envelope, original, reference,
+        target_branch=source.main_branch,
         title="回合并修复：" + original.title,
         goal=(f"将故障 {source.incident_id} 在 {entry.source.target_branch} 上的修复提交 "
               f"{source.integrated_commit} 合入 {source.main_branch}。保留主分支已有改动，"

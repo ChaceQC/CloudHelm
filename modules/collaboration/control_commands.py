@@ -5,12 +5,13 @@ from uuid import uuid4
 
 from sqlalchemy import case, func, insert, select, update
 
+from modules.agent_runtime.tables import agent_sessions
 from modules.collaboration.command_support import (
     command_result, normalized_request, record_event, update_task, visible_blockers,
 )
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import (
-    _read_task_operation_projection, load_cancellation_facts, load_task_control_facts,
+    _read_task_operation_projection, cancellation_blockers, load_cancellation_facts, load_task_control_facts,
     read_completion_report, read_control_head,
 )
 from modules.collaboration.guards import check_task_revisions
@@ -61,8 +62,9 @@ def _completion_command(context, request):
 
 def _completion_rejection(context, decision, blockers):
     values = list(blockers)
+    known = {blocker.object_id for blocker in blockers if blocker.object_kind == "operation"}
     values.extend(TaskBlocker(code=decision.code, object_kind="operation", object_id=identity)
-                  for identity in decision.blocking_operation_ids)
+                  for identity in decision.blocking_operation_ids if identity not in known)
     if not values:
         values.append(TaskBlocker(code=decision.code, object_id=context.task["task_id"]))
     unique = tuple(dict.fromkeys(values))
@@ -103,6 +105,10 @@ def complete_task(context, request):
 
 
 def _dispatch_control(context, client):
+    if context.task["cancel_requested_at"] is not None:
+        from modules.integration.merge_queue import cancel_task_merges
+
+        cancel_task_merges(context, client)
     workflow_id = "task-control-" + context.envelope.command_id
     bind_and_enqueue(context.uow.connection, client, WorkflowDispatch(
         command_id=context.envelope.command_id, workflow_id=workflow_id, task_id=context.task["task_id"],
@@ -130,14 +136,14 @@ def set_task_paused(context, request: PauseTaskRequest | ResumeTaskRequest, clie
         record_event(context, result, "task.paused")
         return result, 202
 
-    from modules.agent_runtime.operations import resume_task_waits_in_uow
-
     if task["input_status"] != "valid":
         raise TaskBoundaryError("input_not_current")
     update_task(context, state="active")
+    context.uow.connection.execute(update(agent_sessions).where(
+        agent_sessions.c.task_id == task["task_id"], agent_sessions.c.deleted_at.is_(None),
+    ).values(auto_continue_rounds=0))
     result = command_result(context, "resumed", "task_resumed")
     record_event(context, result, "task.resumed")
-    resume_task_waits_in_uow(context.uow, client, context.task)
     return result, 200
 
 
@@ -222,17 +228,14 @@ def _advance_cancellation(context, request):
     facts = load_cancellation_facts(context.uow.connection, context.task["task_id"])
     decision = cancellation_readiness(facts)
     if decision.outcome != "cancellation_eligible":
-        blockers = tuple(TaskBlocker(code=decision.code, object_kind="operation", object_id=identity)
-                         for identity in decision.blocking_operation_ids)
-        if not blockers:
-            blockers = (TaskBlocker(code=decision.code, object_id=context.task["task_id"]),)
+        blockers = cancellation_blockers(facts, decision)
         return command_result(context, "blocked", decision.code,
                               blockers=visible_blockers(context, blockers)), 200
     update_task(context, state="cancelled")
     context.uow.connection.execute(update(work_items).where(
         work_items.c.task_id == context.task["task_id"],
         work_items.c.state.not_in(("accepted", "failed", "cancelled")),
-    ).values(state="cancelled", blocked_reason=None))
+    ).values(state="cancelled", blocked_reason=None, revision=work_items.c.revision + 1))
     result = command_result(context, "cancelled", "task_cancelled",
                             original_command_id=context.task["cancel_command_id"])
     record_event(context, result, "task.cancelled", source_command_id=request.source_command_id)

@@ -30,6 +30,7 @@ import { ReasoningEffortSelect, ServiceTierSelect } from "./ServiceTierField";
 const SOURCE_LABELS: Record<ReworkIssueView["source_kind"], string> = {
   review: "代码审查",
   verification: "正式验证",
+  integration: "集成检查",
   human_test: "人工测试",
 };
 

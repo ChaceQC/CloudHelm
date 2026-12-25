@@ -18,7 +18,7 @@ from modules.operations.restart_tables import incident_restarts
 from modules.sync.tables import outbox
 from modules.workflow.preflight import workflow_inventory
 from modules.workspaces.handoff_tables import workspace_handoffs
-from modules.workspaces.preview_access_tables import preview_authorizations, preview_environments
+from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 
 
 def _rows(connection, statement):

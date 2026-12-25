@@ -132,6 +132,7 @@ CREATE TABLE cloudhelm.agent_sessions (
     task_id character varying(160) NOT NULL,
     source_command_id character varying(160) NOT NULL,
     version bigint DEFAULT 0 NOT NULL,
+    auto_continue_rounds integer DEFAULT 0 NOT NULL,
     state character varying(16) DEFAULT 'idle'::character varying NOT NULL,
     epoch_id character varying(160) NOT NULL,
     history_key character varying(71),
@@ -984,6 +985,7 @@ CREATE TABLE cloudhelm.task_wait_conditions (
     input_set_key character varying(71),
     conclusion_evidence_key character varying(71),
     closed_control_revision bigint,
+    resume_blocked_reason character varying(160),
     CONSTRAINT ck_task_wait_conditions_wait_conclusion_required CHECK ((((state)::text <> 'satisfied'::text) OR ((input_set_key IS NOT NULL) AND (conclusion_evidence_key IS NOT NULL)))),
     CONSTRAINT ck_task_wait_conditions_wait_control_revision CHECK (((closed_control_revision >= 0) AND (closed_control_revision <= '9007199254740991'::bigint))),
     CONSTRAINT ck_task_wait_conditions_wait_state CHECK (((state)::text = ANY ((ARRAY['waiting'::character varying, 'satisfied'::character varying, 'closed'::character varying])::text[])))
@@ -1002,6 +1004,7 @@ CREATE TABLE cloudhelm.tasks (
     ordinary_progress_closed boolean DEFAULT false NOT NULL,
     is_internal boolean DEFAULT false NOT NULL,
     collaboration_mode character varying(16) DEFAULT 'single'::character varying NOT NULL,
+    rework_base_commit character varying(64),
     cancel_command_id character varying(160),
     cancel_requested_at timestamp with time zone,
     cancel_requested_by jsonb,

@@ -17,7 +17,7 @@ from modules.collaboration.writable_paths import (
     DEFAULT_PROTECTED_GLOBS, assigned_paths, read_writable_policy,
 )
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
-from modules.workspaces.preview_environments import work_item_environment_ready
+from modules.sandboxes.preview_environments import work_item_environment_ready
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.task_facts import AcceptanceMetadata, EvidenceMetadata, InputSetMetadata
 from packages.contracts.p1.task_requests import TaskDeclaration

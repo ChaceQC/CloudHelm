@@ -60,14 +60,14 @@ def _local_environment() -> None:
 
 def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime, *,
                 experimental_parallel_models: bool, enable_autopilot: bool = True) -> None:
+    from modules.collaboration.development_workflow import register_development_autopilot_handlers
     from modules.collaboration.workflows import register_task_workflows
     from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
     from modules.delivery.workflows import register_build_workflows
     from modules.delivery.deployment_workflows import register_deployment_workflows
-    from modules.projects.workflows import register_source_workflows
+    from modules.projects.workflows import PUSH_RECONCILIATION_WORKFLOW, reconcile_push, register_source_workflows
     from modules.workspaces.workflows import register_workspace_workflows
-    from modules.workspaces.development_workflows import register_development_environment_workflows
-    from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers, register_candidate_ready_hook
+    from modules.sandboxes.development_workflows import register_development_environment_workflows
     from modules.agent_runtime.workflows import (
         MODEL_PROBE_WORKFLOW, REPLY_TIMEOUT_WORKFLOW, model_probe, register_agent_workflows, reply_timeouts,
     )
@@ -78,7 +78,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.workflow.autopilot import (
         AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows,
     )
-    from modules.workspaces.preview_workflows import preview_maintenance, register_preview_workflows
+    from modules.sandboxes.preview_workflows import preview_maintenance, register_preview_workflows
 
     engineering_concurrency = _engineering_concurrency()
     executor_threads = _executor_threads(
@@ -104,7 +104,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
 
     check = partial(execute_check, engineering)
     register_task_workflows(application)
-    register_source_workflows(engineering.source_import)
+    register_source_workflows(engineering)
     register_workspace_workflows(engineering.workspace_operation)
     register_build_workflows(engineering.build, check)
     register_deployment_workflows(application.control_engine)
@@ -114,9 +114,8 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
     register_operations_workflows(application.engine, client=application.dbos_client)
     clear_autopilot_handlers()
-    register_candidate_ready_hook(None)
     if enable_autopilot:
-        register_agent_autopilot_handlers()
+        register_development_autopilot_handlers()
         register_integration_autopilot_handlers()
         register_delivery_autopilot_handlers()
         register_operations_autopilot_handlers()
@@ -151,11 +150,12 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         REPLY_TIMEOUT_WORKFLOW: reply_timeouts,
         EXTERNAL_PROBE_WORKFLOW: external_probe,
         NOTIFICATIONS_WORKFLOW: notifications,
+        PUSH_RECONCILIATION_WORKFLOW: reconcile_push,
     }
-    for name, workflow_name in MAINTENANCE_SCHEDULES.items():
+    for name, (workflow_name, queue_name) in MAINTENANCE_SCHEDULES.items():
         if DBOS.get_schedule(name) is None:
             DBOS.create_schedule(schedule_name=name, workflow_fn=maintenance[workflow_name],
-                                 schedule="* * * * *", queue_name="maintenance")
+                                 schedule="* * * * *", queue_name=queue_name)
 
 
 def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,

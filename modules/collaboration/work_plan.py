@@ -20,7 +20,7 @@ from modules.collaboration.writable_paths import (
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.receipts import RECEIPT_SCHEMA
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p1.task_results import TaskBlocker
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 from packages.contracts.p2.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
@@ -97,12 +97,12 @@ def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
     return tuple(sorted(paths))
 
 
-def _check_expansion(connection, item, workspace, declaration, plan, protected_globs):
+def _check_expansion(connection, item, workspace, declaration, plan, protected_globs, base_commit):
     if workspace is None:
         raise TaskBoundaryError("work_plan_not_started")
     if item["state"] not in {"ready", "running", "submitted"}:
         raise TaskBoundaryError("agent_work_item_not_current")
-    if workspace.base_commit != declaration.source_ref.revision:
+    if workspace.base_commit != base_commit:
         raise TaskBoundaryError("workspace_source_input_mismatch")
     if item["revision"] == MAX_REVISION:
         raise TaskBoundaryError("revision_exhausted")
@@ -158,9 +158,10 @@ def _save_plan(context, request, *, expanding):
     if not project_globs:
         raise TaskBoundaryError("deployment_analysis_read_only", status_code=403)
     initial, requirements, workspace = _initial_item(connection, task)
+    base_commit = task["rework_base_commit"] or declaration.source_ref.revision
     budget = declaration.budget.amount
     if expanding:
-        budget = _check_expansion(connection, initial, workspace, declaration, plan, protected_globs)
+        budget = _check_expansion(connection, initial, workspace, declaration, plan, protected_globs, base_commit)
     elif initial["state"] not in {"pending", "ready"} or initial["owner_session_id"] or workspace is not None:
         raise TaskBoundaryError("work_plan_already_started")
     conflict = _plan_conflict(plan, budget, project_globs, protected_globs)
@@ -171,7 +172,7 @@ def _save_plan(context, request, *, expanding):
         return command_result(context, "rejected", code, blockers=blockers), 422
 
     update_task(context)
-    common = dict(plan_revision=context.task["version"], base_commit=declaration.source_ref.revision,
+    common = dict(plan_revision=context.task["version"], base_commit=base_commit,
                   contract=plan.contract, contract_revision=1,
                   reply_timeout_minutes=plan.reply_timeout_minutes, rework_limit=plan.rework_limit,
                   confirmed_by=context.actor.principal.subject_id, command_id=context.envelope.command_id)

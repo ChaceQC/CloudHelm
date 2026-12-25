@@ -1,4 +1,4 @@
-"""Workspace-owned durable handoff for bounded environment transitions."""
+"""执行开发环境操作的 DBOS 工作流。"""
 
 from dbos import DBOS, WorkflowSerializationFormat
 

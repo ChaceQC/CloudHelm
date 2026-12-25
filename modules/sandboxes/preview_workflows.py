@@ -1,4 +1,4 @@
-"""Durable preview handoff and bounded periodic reconciliation."""
+"""执行预览操作并定期核对状态的 DBOS 工作流。"""
 
 from datetime import datetime
 

@@ -2,16 +2,18 @@
 
 from hashlib import sha256
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from database.commands import save_result
 from database.uow import UnitOfWork
 from modules.collaboration.agent_start import lock_agent_start, start_agent_in_uow
+from modules.collaboration.agent_waits import has_open_agent_wait
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress, task_resource
-from modules.collaboration.tables import task_wait_conditions, work_items
+from modules.collaboration.guards import check_ordinary_progress, task_resource
+from modules.collaboration.tables import work_items
 from modules.collaboration.records import contract_digest
+from modules.collaboration.work_item_mutations import start_developer_work
 from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
@@ -20,7 +22,7 @@ from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input
 from modules.workspaces.queries import workspace_read_spec_in_uow
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.core_contracts import RuntimeInput
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
@@ -33,7 +35,6 @@ from packages.contracts.p2.tool_protocol import (
 )
 from .admission import check_new_run_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
-from .operation_tables import agent_operation_waits
 from .registration import active_work_item_run, enqueue_prepared_run_in_uow, lock_run_work_item, read_agent_workspace
 from .source_context import safe_context_text
 from .tables import agent_runs, agent_sessions
@@ -55,7 +56,7 @@ class TaskAgentApplication:
     def start(self, actor, task_id, request, *, idempotency_key):
         with UnitOfWork(self.engine) as uow:
             access = lock_agent_start(uow, actor, task_id, self.runtime_role)
-            return start_agent_in_uow(access, request, idempotency_key, self)
+            return start_agent_in_uow(access, request, idempotency_key, self, manual=True)
 
     def queue_run_in_uow(self, context, request):
         """调查、开发和协调共用同一套运行检查、命令记录与工作流队列。"""
@@ -205,12 +206,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
                               decision_session_id=request.session_id if decision else None)
     if active_work_item_run(uow.connection, task["task_id"], request.work_item_id, request.session_id) is not None:
         raise TaskBoundaryError("agent_work_item_has_active_run")
-    waiting = select(agent_operation_waits.c.wait_condition_id).join(agent_runs,
-        agent_runs.c.run_id == agent_operation_waits.c.from_run_id).join(task_wait_conditions).where(
-        task_wait_conditions.c.task_id == task["task_id"], task_wait_conditions.c.state != "closed",
-        agent_runs.c.start_json["context"]["work_item_id"].astext == request.work_item_id,
-        agent_operation_waits.c.continuation_run_id.is_(None))
-    if uow.connection.scalar(waiting.limit(1)):
+    if has_open_agent_wait(uow.connection, task["task_id"], request.work_item_id):
         raise TaskBoundaryError("agent_operation_waiting")
     # 调查入口已在检查幂等键前核对查询权限，重发同一请求也需要该权限。
     if request.role != "operator":
@@ -218,14 +214,9 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     inputs = read_work_item_run_inputs(uow.connection, task, item, role=request.role)
     write_access = None
     if request.role == "developer":
-        if item["revision"] == MAX_REVISION:
-            raise TaskBoundaryError("revision_exhausted")
-        if (inputs.requirements.assignment is not None and item["owner_session_id"] is not None
-                and request.session_id is None):
-            raise TaskBoundaryError("agent_session_work_item_mismatch")
         write_access = authorize_current(uow, context.actor, task_resource(task), "workspace.write")
     session_id, version, history_key, policy, tools, binding = _session_for_run(
-        context, request, item, declaration=inputs.declaration,
+        context, request, declaration=inputs.declaration,
     )
     input_ref, declaration = inputs.input_set_ref, inputs.declaration
     check_new_run_budget(uow.connection, task, declaration.budget, policy,
@@ -242,6 +233,9 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
         require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                       preview_installation=preview_installation)
         workspace = read_agent_workspace(uow.connection, task["task_id"], item["work_item_id"])
+        work_item_revision = start_developer_work(
+            uow.connection, task, item, session_id, new_session=request.session_id is None,
+        )
         if workspace is None:
             workspace_context = TaskCommandContext(uow, context.actor, task, write_access, context.envelope)
             workspace_request = CreateWorkspaceRequest(expected_version=task["version"],
@@ -254,9 +248,6 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
             context.task = workspace_context.task
         else:
             update_task(context)
-        work_item_revision = item["revision"] + 1
-        uow.connection.execute(update(work_items).where(work_items.c.work_item_id == item["work_item_id"]).values(
-            revision=work_item_revision, state="running", blocked_reason=None, owner_session_id=session_id))
     history = EngineeringRef(kind="history", object_id=session_id, revision=str(version), digest=history_key,
                              digest_algorithm="sha256")
     run_id = "agent-run-" + context.envelope.command_id
@@ -277,7 +268,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     return RuntimeStartRequest(runtime_input=incoming, context=package, policy=policy)
 
 
-def _session_for_run(context, request, item, *, declaration):
+def _session_for_run(context, request, *, declaration):
     uow, task = context.uow, context.task
     if request.session_id is not None:
         session = uow.connection.execute(select(agent_sessions).where(
@@ -285,8 +276,7 @@ def _session_for_run(context, request, item, *, declaration):
             agent_sessions.c.task_id == task["task_id"],
             agent_sessions.c.deleted_at.is_(None),
         ).with_for_update()).mappings().one_or_none()
-        if (session is None or session["version"] != request.expected_session_version
-                or item["owner_session_id"] not in {None, session["session_id"]}):
+        if session is None or session["version"] != request.expected_session_version:
             raise TaskBoundaryError("agent_session_version_conflict")
         previous = uow.connection.scalar(select(agent_runs.c.start_json).where(
             agent_runs.c.session_id == session["session_id"]).order_by(

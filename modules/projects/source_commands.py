@@ -322,6 +322,7 @@ class SourceImportApplication:
         with UnitOfWork(self.engine) as uow:
             return accept_git_source_push(
                 uow, actor, project_id, request, idempotency_key=idempotency_key,
+                engineering_registration=self.engineering_registration,
                 enqueue_operation=self.enqueue_operation,
             )
 

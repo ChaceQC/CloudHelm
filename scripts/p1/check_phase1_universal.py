@@ -59,7 +59,7 @@ from modules.projects.deployment_requirements import read_deployment_requirement
 from modules.projects.source_commands import SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
-from modules.workspaces.development_application import WorkspaceDevelopmentApplication
+from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.operations import pending_workspace_operations

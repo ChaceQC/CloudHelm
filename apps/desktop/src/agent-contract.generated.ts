@@ -104,6 +104,7 @@ type TaskAgentWait = {
   "operation_id": string;
   "state": "waiting" | "satisfied" | "closed";
   "continuation_run_id": string | null;
+  "resume_blocked_reason": string | null;
   "required_for_completion": boolean;
   "reply_deadline": string | null;
   "timed_out_at": string | null;

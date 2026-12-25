@@ -9,7 +9,7 @@ import sys
 import time
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -499,16 +499,6 @@ def _normalize_committed_message(msg: ModelMessage) -> ModelMessage | None:
     return msg
 
 
-def _committed_messages(captured: Sequence[ModelMessage], history_length: int) -> tuple[ModelMessage, ...]:
-    """Commit completed messages and preserve thinking-only truncated output for seamless continuation."""
-    committed: list[ModelMessage] = []
-    for msg in captured[history_length:]:
-        normalized = _normalize_committed_message(msg)
-        if normalized is not None:
-            committed.append(normalized)
-    return tuple(committed)
-
-
 async def _emit_safe(callback: StreamEventCallback | None, event: dict[str, Any]) -> None:
     if callback is None:
         return
@@ -748,40 +738,33 @@ def _is_incomplete_turn_result(
     return False
 
 
-def _is_output_retry_request(msg: ModelMessage) -> bool:
-    if not isinstance(msg, ModelRequest) or not msg.parts:
-        return False
-    return all(isinstance(part, RetryPromptPart) and part.tool_name in (None, "final_result") for part in msg.parts)
-
-
 def _extract_retry_committed(
     attempt_captured: Sequence[ModelMessage],
     fallback_history: Sequence[ModelMessage],
     *,
-    drop_last_response: bool,
-    drop_output_retry_tail: bool,
+    drop_last_response: bool = False,
 ) -> list[ModelMessage]:
-    if not attempt_captured:
-        return list(fallback_history)
-    committed = list(_committed_messages(attempt_captured, 0))
-    if len(committed) < len(fallback_history):
-        return list(fallback_history)
+    """重试和异常退出都只清理本次尝试新增的消息，保留此前成功的交接。"""
+    committed = list(fallback_history)
+    new_messages = attempt_captured[len(committed):]
     if drop_last_response:
-        for idx in range(len(committed) - 1, len(fallback_history) - 1, -1):
-            if isinstance(committed[idx], ModelResponse):
-                committed = committed[:idx]
+        for idx in range(len(new_messages) - 1, -1, -1):
+            msg = new_messages[idx]
+            if isinstance(msg, ModelResponse):
+                if not any(call.tool_name != "final_result" for call in msg.tool_calls):
+                    new_messages = new_messages[:idx]
                 break
-    if drop_output_retry_tail:
-        floor = len(fallback_history)
-        while len(committed) > floor:
-            tail = committed[-1]
-            if isinstance(tail, ModelResponse) and all(tc.tool_name == "final_result" for tc in tail.tool_calls):
-                committed.pop()
-                continue
-            if _is_output_retry_request(tail):
-                committed.pop()
-                continue
-            break
+    for msg in new_messages:
+        normalized = _normalize_committed_message(msg)
+        if normalized is None:
+            continue
+        # final_result 是 SDK 的内部输出校验。同一条消息里可能还有真正的工具调用或结果。
+        parts = [part for part in normalized.parts if not (
+            isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart))
+            and part.tool_name in (None, "final_result")
+        )]
+        if parts:
+            committed.append(normalized if len(parts) == len(normalized.parts) else replace(normalized, parts=parts))
     return committed
 
 
@@ -1022,11 +1005,8 @@ async def run_turn(
     admitted: _AdmittedTransport | None = None
 
     def _current_committed() -> tuple[ModelMessage, ...]:
-        if attempt_captured:
-            captured_all = _committed_messages(attempt_captured, 0)
-            if len(captured_all) >= len(latest_committed):
-                return captured_all[initial_history_len:]
-        return _committed_messages(latest_committed, initial_history_len)
+        committed = _extract_retry_committed(attempt_captured, latest_committed)
+        return tuple(committed[initial_history_len:])
 
     try:
         _validate_deferred_frontier(message_history, deferred_results)
@@ -1083,7 +1063,6 @@ async def run_turn(
                     retry_error: Exception | None = None
                     retry_reason: str | None = None
                     drop_last_response = False
-                    drop_output_retry_tail = False
                     attempt_captured = []
                     try:
                         with capture_run_messages() as captured:
@@ -1109,7 +1088,6 @@ async def run_turn(
                         if retry_reason is None:
                             raise
                         retry_error = error
-                        drop_output_retry_tail = isinstance(error, UnexpectedModelBehavior)
                     else:
                         if not _is_incomplete_turn_result(result, admitted, api_protocol):
                             return _build_turn_output(result, initial_history_len)
@@ -1121,7 +1099,6 @@ async def run_turn(
                         attempt_captured,
                         current_history,
                         drop_last_response=drop_last_response,
-                        drop_output_retry_tail=drop_output_retry_tail,
                     )
                     latest_committed = committed
                     attempt_captured = []
@@ -1136,7 +1113,7 @@ async def run_turn(
                         if retry_error is not None:
                             raise retry_error
                         _log_model_failure(None, model_name=model_name, api_protocol=api_protocol, transport=admitted)
-                        raise RuntimeFailure("model_request_failed", _committed_messages(latest_committed, initial_history_len))
+                        raise RuntimeFailure("model_request_failed")
 
                     step_retries += 1
                     total_retries += 1
@@ -1144,6 +1121,9 @@ async def run_turn(
                     calls, returned_ids = tool_call_frontier(current_history)
                     if not ({call.tool_call_id for call in calls} - returned_ids):
                         current_deferred = None
+                    elif committed_responses > prev_responses:
+                        # 新工具调用缺少结果。先结束本轮，续跑时按原操作核对，避免 SDK 重做写入。
+                        raise RuntimeFailure("model_request_failed")
                     if had_captured and current_history and isinstance(current_history[-1], ModelRequest):
                         current_prompt = None
                     delay = _compute_retry_delay(step_retries, admitted)

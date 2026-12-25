@@ -42,6 +42,7 @@ tasks = Table(
     Column("ordinary_progress_closed", Boolean, nullable=False, server_default="false"),
     Column("is_internal", Boolean, nullable=False, server_default="false"),
     Column("collaboration_mode", String(16), nullable=False, server_default="single"),
+    Column("rework_base_commit", String(64)),
     Column("cancel_command_id", String(160), ForeignKey(
         "cloudhelm.commands.command_id", use_alter=True, name="fk_tasks_cancel_command_id_commands",
         deferrable=True, initially="DEFERRED",
@@ -123,6 +124,7 @@ task_wait_conditions = Table(
     Column("input_set_key", String(71), ForeignKey("cloudhelm.task_reference_records.reference_key")),
     Column("conclusion_evidence_key", String(71), ForeignKey("cloudhelm.task_reference_records.reference_key")),
     Column("closed_control_revision", BigInteger),
+    Column("resume_blocked_reason", String(160)),
     CheckConstraint("state IN ('waiting', 'satisfied', 'closed')", name="wait_state"),
     CheckConstraint("state <> 'satisfied' OR (input_set_key IS NOT NULL AND conclusion_evidence_key IS NOT NULL)", name="wait_conclusion_required"),
     CheckConstraint("closed_control_revision BETWEEN 0 AND 9007199254740991", name="wait_control_revision"),

@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import reference_key
+from modules.collaboration.task_source import task_source
 from modules.delivery.commands import _candidate
 from modules.delivery.tables import build_runs
 from modules.integration.candidates import _current_input
@@ -13,12 +14,11 @@ from modules.integration.merge_validity import (
     current_merge_candidates, merge_composition, require_merged_build, task_acceptance_mode,
     verified_final, verified_final_build,
 )
-from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from modules.workspaces.operations import read_workspace_operation
 from modules.workspaces.receipts import read_workspace_registration
-from modules.workspaces.tables import workspace_candidates, workspaces
+from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
 from packages.contracts.p1.workspace_git import RegisteredGitSource
 from packages.contracts.p1.workspace_records import workspace_metadata_digest
 from packages.contracts.p2.merge_queue import MergeQueueEntry, TaskMergeQueueView
@@ -34,6 +34,8 @@ __all__ = [
 
 def _workspace_candidate(connection, task, candidate_id):
     candidate = _candidate(connection, task, candidate_id)
+    if task["rework_base_commit"] and candidate.parent_commit != task["rework_base_commit"]:
+        raise TaskBoundaryError("merge_source_input_mismatch")
     if candidate.freeze_operation_id.startswith("merge-attempt-"):
         raise TaskBoundaryError("merge_original_candidate_required")
     accepted, _ = read_workspace_operation(connection, candidate.freeze_operation_id)
@@ -62,11 +64,11 @@ def _workspace_candidate(connection, task, candidate_id):
 def original_candidate(connection, task, candidate_id):
     composition = merge_composition(connection, task)
     if composition is None:
-        return (*_workspace_candidate(connection, task, candidate_id), False)
+        return _workspace_candidate(connection, task, candidate_id)
     candidate, source, inputs, _ = composition
     if candidate.candidate_id != candidate_id:
         raise TaskBoundaryError("merge_inputs_not_current")
-    return candidate, source, inputs, True
+    return candidate, source, inputs
 
 
 def _task_candidates_page(connection, task):

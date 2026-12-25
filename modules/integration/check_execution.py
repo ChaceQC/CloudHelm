@@ -4,7 +4,8 @@ from importlib import import_module
 from pathlib import Path
 import re
 
-from sqlalchemy import select
+from dbos import DBOS
+from sqlalchemy import and_, or_, select
 
 from database.connection import BusinessPools
 from database.uow import UnitOfWork
@@ -15,18 +16,20 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.tables import tasks as tasks_table
 from modules.delivery.commands import accept_build
 from modules.delivery.queries import build_view, read_build_intent
+from modules.delivery.release_recipe import build_runtime
 from modules.delivery.target_build import resolve_build_runner
 from modules.execution.node_checks import recover_node_check
 from modules.identity.actors import actor_for_command
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.product_checks import final_inputs, last_check, record_check
 from modules.integration.verification import VerificationApplication
+from modules.integration.verification_cleanup import latest_final_checks
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import build_enqueuer
 from packages.contracts.p1.build_requests import RequestBuildRequest
 from packages.contracts.p1.delivery_requests import CreateReleaseRequest
-from packages.contracts.p2.product_checks import FinalCheckRequest
+from packages.contracts.p2.product_checks import CandidateConfiguration, FinalCheckRequest
 from packages.contracts.p2.verification import FinalizeVerificationRequest
 
 
@@ -76,13 +79,15 @@ def _report_result(view):
 def _recover(runtime, run, actor, progress):
     request = None
     with UnitOfWork(runtime.control_engine) as uow:
-        lock_task_access(uow, actor, run.task_id, "operation.query")
         if isinstance(run.request, FinalCheckRequest):
             # 原请求在资源回收后登记。按它取回或生成报告，不能重跑四阶段。
             request = uow.connection.scalar(select(event_log.c.payload).where(
                 event_log.c.event_id == "report-input-" + run.command_id,
                 event_log.c.command_id == run.command_id, event_log.c.project_id == run.project_id))
+            if request:
+                lock_task_access(uow, actor, run.task_id, "operation.query")
         else:
+            lock_task_access(uow, actor, run.task_id, "operation.query")
             result = uow.connection.scalar(select(event_log.c.payload).where(
                 event_log.c.project_id == run.project_id, event_log.c.event_type == "release.runtime_verified",
                 event_log.c.event_id == "artifact-runtime-" + run.command_id))
@@ -93,15 +98,19 @@ def _recover(runtime, run, actor, progress):
         report = verifier.finalize(actor, run.task_id, FinalizeVerificationRequest.model_validate(request),
                                    idempotency_key=run.command_id + "-report")
         return _report_result(verifier.query(actor, run.task_id, report.report_id))
-    node = recover_node_check(runtime.resources, run, progress)
     if isinstance(run.request, FinalCheckRequest):
         from modules.integration.final_verification import finish_verification_group
 
-        if not node:
+        if not run.reservation_id:
+            return dict(state="failed", reason_code="verification_round_interrupted")
+        if run.stage != "cleanup":
+            progress("cleanup")
+        if not recover_node_check(runtime.resources, run, progress):
             prefix = import_module("services.dev-runner.candidate_verification").CandidateVerification.operation_prefix
             finish_verification_group(runtime.resources, dict(key=prefix + run.command_id, task_id=run.task_id,
-                command_id=run.command_id, storage=None, deadline=None))
+                command_id=run.command_id, storage=None, deadline=None), run.reservation_id)
         return dict(state="failed", reason_code="verification_round_interrupted")
+    recover_node_check(runtime.resources, run, progress)
     return dict(state="unknown", reason_code="validation_interrupted")
 
 
@@ -117,21 +126,23 @@ def _await_build(runtime, run):
         view = build_view(uow.connection, record)
     if view.state != "succeeded":
         if view.state == "failed":
-            return dict(state="failed", reason_code="final_build_failed"), record
-        return dict(state="unknown", reason_code="final_build_unconfirmed"), record
-    return None, record
+            return dict(state="failed", reason_code="final_build_failed"), None
+        return dict(state="unknown", reason_code="final_build_unconfirmed"), None
+    return None, view
 
 
 def execute_check(runtime, command_id):
     with UnitOfWork(runtime.control_engine) as uow:
         run = last_check(uow.connection, event_log.c.command_id == command_id)
-        if run.state not in {"queued", "running"}:
+        final = isinstance(run.request, FinalCheckRequest)
+        cleaning = final and run.state == "unknown" and run.stage == "cleanup"
+        if run.state not in {"queued", "running"} and not cleaning:
             return run.state
         actor = actor_for_command(uow, command_id)
-        project_actor = actor_for_command(uow, command_id + "-project")
-        final = isinstance(run.request, FinalCheckRequest)
-        if not final:
-            resource_actor = actor_for_command(uow, command_id + "-resources")
+        if run.stage in {"queued", "building"}:
+            project_actor = actor_for_command(uow, command_id + "-project")
+            if not final:
+                resource_actor = actor_for_command(uow, command_id + "-resources")
 
     def progress(stage, *, report_request=None, **changes):
         nonlocal run
@@ -143,24 +154,23 @@ def execute_check(runtime, command_id):
                     aggregate_id=command_id, aggregate_version=1, event_type="verification.ready_for_report",
                     schema_version="p2-verification-r1", payload=report_request)
             record_check(uow, next_run)
-            if runtime.client is not None and next_run.state in {"succeeded", "failed", "unknown"}:
-                task_row = uow.connection.execute(select(
-                    tasks_table.c.state, tasks_table.c.is_internal,
-                    tasks_table.c.deleted_at, tasks_table.c.cancel_requested_at,
-                    tasks_table.c.ordinary_progress_closed,
-                ).where(tasks_table.c.task_id == run.task_id)).mappings().one_or_none()
-                if (final and task_row is not None and task_row["deleted_at"] is None
-                        and not task_row["is_internal"] and task_row["state"] == "active"
-                        and task_row["cancel_requested_at"] is None
-                        and not task_row["ordinary_progress_closed"]):
-                    enqueue_autopilot(
-                        uow, runtime.client, "task.after_final_check",
-                        run.task_id, command_id, f"auto-after-final-check-{command_id}",
-                    )
+            if runtime.client is not None and next_run.state in {"succeeded", "failed", "unknown"} and not (
+                    final and next_run.state == "unknown" and next_run.stage == "cleanup"):
+                task_row = uow.connection.execute(select(tasks_table).where(
+                    tasks_table.c.task_id == run.task_id, tasks_table.c.deleted_at.is_(None),
+                    tasks_table.c.is_internal.is_(False),
+                ).with_for_update()).mappings().one_or_none()
+                if final and task_row is not None:
+                    from modules.collaboration.autopilot_completion import enqueue_after_cleanup_in_uow
+
+                    resumed = enqueue_after_cleanup_in_uow(uow, runtime.client, task_row, command_id)
+                    if not resumed and task_row["state"] == "active" and not task_row["ordinary_progress_closed"]:
+                        enqueue_autopilot(
+                            uow, runtime.client, "task.after_final_check",
+                            run.task_id, command_id, f"auto-after-final-check-{command_id}",
+                        )
                 elif (not final and next_run.state == "succeeded" and task_row is not None
-                        and task_row["deleted_at"] is None and not task_row["is_internal"]
-                        and task_row["state"] == "completed"
-                        and task_row["cancel_requested_at"] is None):
+                        and task_row["state"] == "completed" and task_row["cancel_requested_at"] is None):
                     enqueue_autopilot(
                         uow, runtime.client, "task.after_release_check",
                         run.task_id, command_id + "-project", f"auto-after-release-check-{command_id}",
@@ -176,9 +186,16 @@ def execute_check(runtime, command_id):
 
             if not run.build_operation_id:
                 run = _submit_build(runtime, run, actor)
-            result, build_record = _await_build(runtime, run)
+            result, build = _await_build(runtime, run)
             if not result:
-                skip_verification = build_record.fixed_inputs.definition.acceptance.mode == "none"
+                fixed = build.record.fixed_inputs
+                spec = build_runtime(fixed.definition, build.content.artifacts)
+                configuration = CandidateConfiguration(
+                    commit=fixed.candidate.candidate_commit, compose_path=fixed.definition.compose.path,
+                    inputs=spec.runtime_inputs(),
+                )
+                run = run.model_copy(update={"configuration": configuration})
+                skip_verification = fixed.definition.acceptance.mode == "none"
                 if not skip_verification:
                     with UnitOfWork(runtime.control_engine) as uow:
                         task_row = uow.connection.execute(select(tasks_table).where(
@@ -207,6 +224,34 @@ def execute_check(runtime, command_id):
         if not isinstance(code, str) or not re.fullmatch("[a-z][a-z0-9_]{0,95}", code):
             code = "validation_execution_error"
         uncertain = code.endswith(("_unconfirmed", "_reconciliation_required", "_requires_reconciliation", "_unknown"))
+        if final and run.reservation_id and (run.stage in {"cleaning", "cleanup"} or code in {
+            "verification_resource_stop_unconfirmed", "verification_cleanup_unconfirmed",
+            "verification_round_reconciliation_required", "runner_check_unconfirmed", "runner_check_stop_unconfirmed",
+        }):
+            progress("cleanup", state="unknown", reason_code=code)
+            return run.state
         result = dict(state="unknown" if uncertain else "failed", reason_code=code)
     progress(run.stage, **result)
     return run.state
+
+
+def maintain_verification_cleanup(runtime):
+    """只核对中断的验收，不重新提交构建、运行测试或生成报告。"""
+    checks = latest_final_checks()
+    state, stage = checks.c.payload["state"].astext, checks.c.payload["stage"].astext
+    with UnitOfWork(runtime.control_engine) as uow:
+        commands = uow.connection.execute(select(checks.c.command_id, state).where(or_(
+            and_(state == "unknown", stage == "cleanup"),
+            and_(state == "running", checks.c.payload["reservation_id"].astext.is_not(None),
+                 stage.not_in(("queued", "building", "reporting"))),
+        )).order_by(checks.c.created_at, checks.c.command_id).limit(16)).all()
+    recovered = 0
+    for command_id, current in commands:
+        if current == "running":
+            # Worker 可能在写入清理结果前退出。原工作流仍在执行或等待 DBOS 恢复时不抢先停止实例。
+            workflow = DBOS.get_workflow_status("engineering-" + command_id)
+            if workflow is not None and workflow.status in {"ENQUEUED", "PENDING", "DELAYED"}:
+                continue
+        execute_check(runtime, command_id)
+        recovered += 1
+    return recovered

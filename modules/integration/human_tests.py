@@ -12,7 +12,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
-from modules.collaboration.tables import task_wait_conditions
+from modules.collaboration.wait_conditions import finish_wait, open_wait
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import _current_role, authorize_current
 from modules.identity.errors import IdentityError
@@ -117,9 +117,7 @@ def _latest(connection, session):
 
 def _close_wait(connection, session):
     if session.wait_condition_id is not None:
-        connection.execute(update(task_wait_conditions).where(
-            task_wait_conditions.c.wait_condition_id == session.wait_condition_id,
-            task_wait_conditions.c.state == "waiting").values(state="closed"))
+        finish_wait(connection, session.wait_condition_id)
 
 
 def _live_access(readiness, uow, actor, session):
@@ -227,7 +225,7 @@ class HumanTestApplication:
                 if error.code != "permission_denied":
                     raise
                 raise TaskBoundaryError("human_test_tester_not_authorized") from None
-            from modules.workspaces.preview_profiles import describe_preview_profile
+            from modules.sandboxes.preview_profiles import describe_preview_profile
 
             profile = describe_preview_profile(uow.connection, profile_subject)
             if (request.test_config_ref, request.dataset_ref) != (profile.test_config_ref, profile.dataset_ref):
@@ -248,10 +246,7 @@ class HumanTestApplication:
             wait_id = None
             if review:
                 wait_id = "human-wait-" + command.command_id
-                uow.connection.execute(insert(task_wait_conditions).values(
-                    wait_condition_id=wait_id, task_id=task_id, required_for_completion=False,
-                    state="waiting", input_set_key=reference_key(task["project_id"], source_input_set_ref),
-                ))
+                open_wait(uow.connection, task_id, wait_id, reference_key(task["project_id"], source_input_set_ref))
             session = HumanTestSession(session_id=session_id, command_id=command.command_id,
                 project_id=task["project_id"], task_id=task_id, round_id=session_id, revision=1,
                 task_version=context.task["version"], control_revision=task["control_revision"],
@@ -310,9 +305,8 @@ class HumanTestApplication:
             if environment.metadata.record_kind != "environment" or "human_test" not in environment.metadata.support_scope:
                 raise TaskBoundaryError("human_test_environment_evidence_required")
             wait_id = "human-wait-" + session.command_id
-            uow.connection.execute(insert(task_wait_conditions).values(wait_condition_id=wait_id,
-                task_id=task["task_id"], required_for_completion=False, state="waiting",
-                input_set_key=reference_key(task["project_id"], session.source_input_set_ref)))
+            open_wait(uow.connection, task["task_id"], wait_id,
+                      reference_key(task["project_id"], session.source_input_set_ref))
             session = save_session(uow.connection, session, state="awaiting_human", environment_id=environment_id,
                 environment_ref=environment_ref, wait_condition_id=wait_id,
                 access_authorization_decision_id=auth.envelope.decision_id, ready_at=at,
@@ -373,7 +367,7 @@ class HumanTestApplication:
             record_session(uow.connection, session, "human_test.concluded", command.command_id)
             saved = _save_command(uow, command, auth, session)
             if self.client is not None and context.task["state"] != "completed":
-                from modules.integration.autopilot_completion import enqueue_after_human_test_in_uow
+                from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
 
                 prefix = ("auto-human-test-rework" if request.conclusion == "changes_requested"
                           else "auto-after-human-test")

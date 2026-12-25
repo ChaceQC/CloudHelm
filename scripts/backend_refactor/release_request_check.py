@@ -1,0 +1,162 @@
+"""AUTO-02。用临时 Hub 和本地裸仓库验证完成报告、推送结果和发布验证的先后顺序。"""
+
+import argparse
+from contextlib import nullcontext
+from importlib import import_module
+import os
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from sqlalchemy import select
+
+from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery import release_validation
+from modules.integration.product_checks import last_check
+from modules.projects import source_push_git
+from modules.projects.commands import ProjectApplication
+from modules.projects.deployment_adoption import create_project_task
+from modules.projects.delivery_progress import delivery_progress
+from modules.projects.source_commands import SourceImportApplication
+from modules.sync.tables import event_log
+from modules.workflow.engineering_enqueuers import engineering_enqueuer
+from modules.workflow.tables import autopilot_jobs
+from packages.contracts.p1.projects import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
+from packages.contracts.p1.source_requests import PushGitSourceRequest, UpdateGitPushConfigRequest
+from scripts.backend_refactor import task_fixture
+from scripts.backend_refactor.development_check import PAGE, _human_test, _start_site, _wait, _worker
+from scripts.backend_refactor.fixtures.__main__ import git
+from scripts.backend_refactor.task_fixture import PROJECT, task_project
+from scripts.p4_sessions_fixture import isolated_hub, services
+from scripts.p4_sessions_workspace import TemporaryRegistry, engineering
+from scripts.p6_autopilot_completion_check import _wait_until
+
+
+def _submit(hub, app, case):
+    site = patch.object(task_fixture, "start", _start_site) if case == "push_first" else nullcontext()
+    with site, task_project(hub) as body:
+        revision = body.expected_project_revision
+        if case == "push_first":
+            config = app.update_push_config(hub.actor, PROJECT, UpdateGitPushConfigRequest(
+                expected_project_revision=revision, auto_push_on_merge=True, remote_branch="publish",
+            ), idempotency_key="configure")
+            revision = config.project_revision
+        policy = DeliveryPolicy(release="after_push" if case.startswith("push_") else case)
+        updated = ProjectApplication(hub.api.normal).update_automation(
+            hub.actor, PROJECT, UpdateProjectAutomationRequest(expected_project_revision=revision,
+                automation=ProjectAutomationSettings(delivery_policy=policy)), idempotency_key="policy",
+        )
+        assert updated.status_code == 200, updated.body.code
+        body = body.model_copy(update={"expected_project_revision": updated.body.project.revision,
+                                       "human_test": "required" if case == "push_first" else "disabled",
+                                       "writable_globs": (PAGE,)})
+        return create_project_task(hub.agents, hub.actor, PROJECT, body, "develop")
+
+
+def _manual_push(hub, app, branch, *, delivery_id=None):
+    request = PushGitSourceRequest(expected_project_revision=app.get_push_config(hub.actor, PROJECT).project_revision,
+                                   remote_branch=branch, delivery_id=delivery_id)
+    registry = import_module("services.dev-runner.engineering_registry")
+    with engineering(hub) as executor, patch.object(registry, "EngineeringRegistry", return_value=executor.registry):
+        push = app.push_git_repository(hub.actor, PROJECT, request, idempotency_key=branch).body
+    assert push.outcome == "accepted", push.code
+    return hub.client.retrieve_workflow("engineering-" + push.operation_id).get_result(polling_interval_sec=0.1)
+
+
+def check(fixture, hub, case):
+    app = SourceImportApplication(hub.api.normal, hub.api.control,
+                                  enqueue_operation=engineering_enqueuer(hub.client, "project"))
+    created = _submit(hub, app, case)
+    task_id = created.task.task_id
+    remote = hub.directory / "remote.git"
+    git(hub.directory, "init", "--quiet", "--bare", str(remote))
+
+    def jobs():
+        j = autopilot_jobs.c
+        with hub.api.control.connect() as db:
+            return db.execute(select(j.source_command_id, j.state, j.reason_code).where(
+                j.subject_id == task_id, j.action == "task.after_completed",
+            )).all()
+
+    def local_git(args, *, cwd, credential, timeout=120):
+        assert args[-2] == "https://example.invalid/handbook.git" and credential is None
+        return subprocess.run(["git", *args[:-2], str(remote), args[-1]], cwd=cwd, capture_output=True,
+                              encoding="utf-8", umask=0o077, check=True, timeout=timeout)
+
+    def release_finished():
+        with hub.api.control.connect() as db:
+            run = last_check(db, event_log.c.payload["task_id"].astext == task_id,
+                             event_log.c.payload["request"]["report_id"].astext.is_not(None))
+        return run if run and run.state == "failed" else None
+
+    # 真实登记并派发发布验证。测试在容器启动前注入失败，检查开发结果是否保持完成。
+    with (
+        patch.object(TemporaryRegistry, "pin", lambda self: self.admit(0)),
+        patch.object(source_push_git, "_run_controlled_git", local_git),
+        patch.object(release_validation, "validate_release", side_effect=TaskBoundaryError("test_release_failed")) as verify,
+        _worker(fixture, hub),
+    ):
+        if case == "push_first":
+            _wait(hub, task_id, human=True)
+            _wait_until(lambda: any(item.state == "pushed" for item in app.list_pushes(hub.actor, PROJECT).items),
+                        label="auto_push")
+            assert not jobs()
+            _human_test(hub, task_id)
+        _wait(hub, task_id)
+        report = hub.tasks.report(hub.actor, task_id)
+        commit = report.basis.integrated_source_ref.revision
+        with hub.api.control.connect() as db:
+            event = db.execute(select(event_log.c.event_type, event_log.c.command_id, event_log.c.payload).where(
+                event_log.c.aggregate_id == created.delivery_id,
+            )).one()
+        assert event.command_id == report.completion_command.envelope.command_id
+        assert event.payload["completion_report_id"] == report.report_id and event.payload["integrated_commit"] == commit
+        assert event.payload["wait_for_push"] == case.startswith("push_")
+        if case == "manual":
+            assert event.event_type == "delivery.development_completed"
+            assert not jobs()
+            print("只开发的任务记录完成报告和交付事件，不发起发布。")
+            return
+        assert event.event_type == "delivery.release_requested"
+        if case == "push_last":
+            assert not jobs()
+            assert _manual_push(hub, app, "other")["pushed_commit"] == commit
+            assert not jobs()
+            progress = delivery_progress(hub.api.control, hub.actor, PROJECT, created.delivery_id)
+            assert progress.current.kind == "git_push" and progress.current.reason_code == "git_push_required"
+            # 任务完成后，另一次合入已经推进托管分支。任务页仍只推送原交付。
+            bare, = (hub.directory / "git").glob("repo-*")
+            newer = git(bare, "commit-tree", commit + "^{tree}", "-p", commit, "-m", "后续任务")
+            git(bare, "update-ref", "refs/heads/main", newer, commit)
+            assert git(bare, "rev-parse", "refs/heads/main") == newer != commit
+            invalid = PushGitSourceRequest(
+                expected_project_revision=app.get_push_config(hub.actor, PROJECT).project_revision,
+                delivery_id=created.delivery_id, source_branch="dev",
+            )
+            rejected = app.push_git_repository(hub.actor, PROJECT, invalid, idempotency_key="wrong-branch")
+            assert rejected.status_code == 409 and rejected.body.code == "git_push_delivery_mismatch"
+            pushed = _manual_push(hub, app, "main", delivery_id=created.delivery_id)
+            assert pushed["pushed_commit"] == commit
+            with engineering(hub) as recovered:
+                assert recovered.source_import(pushed["operation_id"]) == pushed
+        if case.startswith("push_"):
+            target = "publish" if case == "push_first" else "main"
+            assert git(remote, "rev-parse", "refs/heads/" + target) == commit
+        run = _wait_until(release_finished, timeout=15, label="release", on_timeout=jobs)
+        assert run.reason_code == "test_release_failed", run.reason_code
+        verify.assert_called_once()
+        assert verify.call_args.kwargs["operation_id"] == run.command_id
+        job, = jobs()
+        assert job.source_command_id == event.command_id
+        assert hub.tasks.query(hub.actor, task_id).state == "completed"
+        assert hub.tasks.report(hub.actor, task_id) == report
+        print(case, "按完成命令发起一次发布验证，模拟验证失败后任务和报告保持不变。")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=("manual", "after_acceptance", "push_first", "push_last"))
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="ch-release-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
+        with isolated_hub() as source, services(*source) as hub:
+            check(source[0], hub, args.case)

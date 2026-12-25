@@ -1,4 +1,4 @@
-"""结构化自动返工配额、合并撤回、通用失败归因与工作项唤醒。"""
+"""分析组合、合并和最终检查失败的原因，定位责任候选和证据。"""
 
 from __future__ import annotations
 
@@ -7,45 +7,45 @@ import hashlib
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select
 import yaml
 
-from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.agent_runtime.autopilot_handlers import _agent_starter, _has_open_wait
 from modules.agent_runtime.registration import active_work_item_run
 from modules.agent_runtime.source_context import safe_context_text
-from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.agent_start import start_work_item_run
-from modules.collaboration.autopilot import has_active_handoff, task_is_current
-from modules.collaboration.command_support import TaskCommandContext, command_result, lock_task_access, update_task
+from modules.collaboration.agent_waits import has_open_agent_wait
+from modules.collaboration.command_support import TaskCommandContext, command_result, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import MAX_REVISION
+from modules.collaboration.guards import MAX_REVISION, task_resource
 from modules.collaboration.tables import tasks, work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
+from modules.collaboration.work_dependencies import assign_delivery_paths
 from modules.collaboration.writable_paths import (
     glob_covered_by, globs_overlap, is_glob_allowed, is_path_allowed, path_matches_any, read_writable_policy,
 )
 from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.queries import read_build_intent
-from modules.integration.composition import latest_composition
-from modules.integration.merge_queue import MergeQueueApplication
-from modules.integration.merge_records import read_attempt, read_entry
-from modules.projects.tables import projects
+from modules.identity.authorization import authorize_current
+from modules.integration.candidates import _ref
+from modules.integration.composition import SCHEMA as COMPOSITION_SCHEMA, current_selection, latest_composition
+from modules.integration.merge_queue import MergeQueueApplication, finish_entry, start_head
+from modules.integration.merge_records import IN_PROGRESS, read_attempt, read_entry
+from modules.integration.merge_validity import current_merge_candidates
+from modules.integration.product_checks import SCHEMA as CHECK_SCHEMA, last_check
+from modules.integration.rework_sources import _fingerprint, _truncate_reason, feedback_work_item
+from modules.integration.verification import report_evidence_ref
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
+from modules.workflow.autopilot import AutopilotContext
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from modules.workflow.tables import autopilot_jobs
+from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
 from packages.contracts.p1.task_internal import TaskChangedEvent
 from packages.contracts.p2.composition import CompositionSource, CompositionView
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest, IntegrationAttempt, MergeQueueEntry
+from packages.contracts.p2.merge_queue import MERGE_SCHEMA, AdvanceMergeRequest, IntegrationAttempt, MergeQueueEntry
 from packages.contracts.p2.product_checks import ProductCheck
 from packages.contracts.p2.verification import VerificationReport
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 
-AUTO_REWORK_QUEUED_CODE = "auto_rework_queued"
 _MAX_DETAIL_LOG_CHARS = 800
 _MAX_DETAIL_PATHS = 24
 _DELIVERY_CONFIG_GLOBS = ("cloudhelm.project.json", "compose.yaml", "Dockerfile", ".dockerignore", "nginx.conf")
@@ -70,23 +70,22 @@ def merge_app(ctx: AutopilotContext) -> MergeQueueApplication:
     )
 
 
-def auto_rework_attempts_used(connection, task: Mapping[str, Any]) -> int:
-    count = connection.scalar(select(func.count()).select_from(autopilot_jobs).where(
-        autopilot_jobs.c.subject_kind == "task",
-        autopilot_jobs.c.subject_id == task["task_id"],
-        autopilot_jobs.c.expected_control_revision == task["control_revision"],
-        autopilot_jobs.c.expected_input_validity_revision == task["input_validity_revision"],
-        autopilot_jobs.c.state == "waiting_external",
-        autopilot_jobs.c.reason_code == AUTO_REWORK_QUEUED_CODE,
-    ))
-    return int(count or 0)
-
-
-def project_rework_limit(connection, project_id: str) -> int:
-    limit = connection.scalar(select(projects.c.max_auto_rework_attempts).where(
-        projects.c.project_id == project_id,
-    ))
-    return int(limit) if limit is not None else 0
+def current_workspace_candidate(connection, task_id: str, item_id: str) -> str | None:
+    """迟到的结果也会归档。只选择已被工作项采纳且工作区未变的候选。"""
+    candidate = workspace_candidates.c
+    return connection.scalar(
+        select(candidate.candidate_id)
+        .join(workspaces, workspaces.c.workspace_id == candidate.workspace_id)
+        .join(event_log, event_log.c.event_id == "workspace-receipt-" + candidate.created_by_command_id)
+        .where(
+            candidate.task_id == task_id, candidate.work_item_id == item_id,
+            candidate.workspace_revision == workspaces.c.workspace_revision,
+            candidate.write_generation == workspaces.c.write_generation,
+            event_log.c.payload["applicable"].as_boolean().is_(True),
+        )
+        .order_by(candidate.created_at.desc(), candidate.candidate_id.desc())
+        .limit(1)
+    )
 
 
 def composition_conflict_targets(composition: CompositionView) -> tuple[str, ...]:
@@ -199,22 +198,6 @@ def _sources_for_directory(
     return _sources_matching_path(sources, clean)
 
 
-def _coordinator_work_item_id(connection, task: Mapping[str, Any]) -> str | None:
-    row = connection.execute(select(work_items.c.work_item_id, work_items.c.owner_session_id).where(
-        work_items.c.task_id == task["task_id"],
-        work_items.c.declaration_id == task["declaration_id"],
-        work_items.c.state != "cancelled",
-        work_items.c.run_requirements_json["assignment"]["key"].astext == "integration",
-    ).limit(1)).mappings().one_or_none()
-    if row is None or not row["owner_session_id"]:
-        return None
-    has_coord_run = connection.scalar(select(agent_runs.c.run_id).where(
-        agent_runs.c.session_id == row["owner_session_id"],
-        agent_runs.c.start_json["policy"]["role"].astext == "coordinator",
-    ).limit(1))
-    return row["work_item_id"] if has_coord_run is not None else None
-
-
 def final_check_failure_targets(
     connection,
     task: Mapping[str, Any],
@@ -273,9 +256,7 @@ def final_check_failure_targets(
         if changed_owners:
             return tuple(dict.fromkeys(changed_owners))
 
-    coord_id = _coordinator_work_item_id(connection, task)
-    if coord_id is not None:
-        return (coord_id,)
+    # 归因不明确时交给原开发项。组合工作项没有可直接修改的开发目录。
     return tuple(dict.fromkeys(src.work_item_id for src in composition.sources))
 
 
@@ -332,57 +313,12 @@ def final_check_failure_details(
     return details
 
 
-def _augment_rework_details(connection, entry: MergeQueueEntry, trigger_id: str, details: Sequence[str]) -> list[str]:
-    merged = [line.strip() for line in details if line and line.strip()]
-    joined = "\n".join(merged)
-    if "日志片段：" not in joined:
-        report_payload = connection.scalar(
-            select(event_log.c.payload)
-            .where(
-                event_log.c.project_id == entry.project_id,
-                event_log.c.event_type == "verification.reported",
-                event_log.c.payload["task_id"].astext == entry.task_id,
-                event_log.c.payload["round_id"].astext == trigger_id,
-            )
-            .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
-            .limit(1)
-        )
-        if report_payload is not None:
-            report = VerificationReport.model_validate(report_payload)
-            for phase in report.phases:
-                for item in phase.checks:
-                    if item.status not in {"failed", "error"}:
-                        continue
-                    code_info = (
-                        f"HTTP {item.http_status}" if item.http_status is not None
-                        else (f"退出码 {item.exit_code}" if item.exit_code is not None else "执行异常")
-                    )
-                    line = f"- [{item.check_id}]（{code_info}）{safe_context_text(item.summary)}"
-                    if line not in merged:
-                        merged.append(line)
-                    log_snippet = _trim_snippet(item.stderr_tail) or _trim_snippet(item.stdout_tail)
-                    if log_snippet:
-                        merged.append(f"  日志片段：{log_snippet}")
-                if not phase.checks:
-                    log_snippet = _trim_snippet(phase.stderr_tail) or _trim_snippet(phase.stdout_tail)
-                    if log_snippet:
-                        merged.append(f"  阶段 {phase.phase} 日志片段：{log_snippet}")
-    if "候选变更文件：" not in joined:
-        attempt = read_attempt(connection, entry.attempt_id)
-        changed_paths = attempt.changed_paths if attempt is not None else ()
-        if changed_paths:
-            shown = ", ".join(changed_paths[:_MAX_DETAIL_PATHS])
-            suffix = f" 等共 {len(changed_paths)} 个文件" if len(changed_paths) > _MAX_DETAIL_PATHS else ""
-            merged.append(f"候选变更文件：{shown}{suffix}")
-    return merged
-
-
 def withdraw_merge_entry(ctx: AutopilotContext, entry: MergeQueueEntry, *, key_suffix: str) -> bool:
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         current = read_entry(uow.connection, entry.entry_id)
         if current.state == "withdrawn":
             return True
-        if current.state in {"merged", "applying"} or current.attempt_id != entry.attempt_id:
+        if current.state == "merged" or current.state in IN_PROGRESS or current.attempt_id != entry.attempt_id:
             return False
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
@@ -401,35 +337,6 @@ def withdraw_merge_entry(ctx: AutopilotContext, entry: MergeQueueEntry, *, key_s
         idempotency_key=f"auto-withdraw-{short_hash(key_suffix)}",
     )
     return updated.state == "withdrawn"
-
-
-def _resolvable_dev_targets(
-    connection, task_id: str, work_item_ids: Sequence[str],
-) -> list[tuple[str, str, int, str]]:
-    targets: list[tuple[str, str, int, str]] = []
-    for item_id in dict.fromkeys(work_item_ids):
-        row = connection.execute(select(work_items).where(
-            work_items.c.task_id == task_id,
-            work_items.c.work_item_id == item_id,
-        )).mappings().one_or_none()
-        if row is None or row["state"] not in {"ready", "running", "submitted"}:
-            continue
-        session_id = row["owner_session_id"]
-        if not session_id:
-            continue
-        if active_work_item_run(connection, task_id, item_id, session_id) is not None:
-            continue
-        if _has_open_wait(connection, task_id, item_id):
-            continue
-        session = connection.execute(select(
-            agent_sessions.c.state, agent_sessions.c.version, agent_sessions.c.deleted_at,
-        ).where(agent_sessions.c.session_id == session_id)).mappings().one_or_none()
-        if session is None or session["deleted_at"] is not None or session["state"] not in {"idle", "paused"}:
-            continue
-        assignment = (row["run_requirements_json"] or {}).get("assignment") or {}
-        role = "coordinator" if assignment.get("key") == "integration" else "developer"
-        targets.append((item_id, session_id, int(session["version"]), role))
-    return targets
 
 
 def _pick_delivery_owner(
@@ -460,185 +367,154 @@ def _pick_delivery_owner(
     return dev_items[-1]
 
 
-def ensure_delivery_config_target(
-    ctx: AutopilotContext,
-    entry: MergeQueueEntry,
-    *,
-    reason_code: str,
+def _delivery_config_target(
+    context: TaskCommandContext, entry: MergeQueueEntry, reason_code: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """为缺少/异常的构建与项目描述配置自动选定唯一负责开发项，并补齐非重叠的可写路径。"""
-    with UnitOfWork(ctx.runtime.control_engine) as uow:
-        task = uow.connection.execute(select(tasks).where(
-            tasks.c.task_id == ctx.subject_id,
-        )).mappings().one_or_none()
-        if not task_is_current(task, ctx):
-            return (), ()
-        if auto_rework_attempts_used(uow.connection, task) >= project_rework_limit(uow.connection, task["project_id"]):
-            return (), ()
-        composition = latest_composition(uow.connection, task, candidate_id=entry.candidate.candidate_id)
+    """在返工事务里为构建配置选一个开发项，只增加允许且未分配的路径。"""
+    task, uow = context.task, context.uow
+    composition = latest_composition(uow.connection, task, candidate_id=entry.candidate.candidate_id)
     if composition is None:
         return (entry.candidate.binding.work_item_id,), ()
 
-    with UnitOfWork(ctx.runtime.engine) as uow:
-        task, auth = lock_task_access(uow, ctx.actor, ctx.subject_id, "task.command")
-        if not task_is_current(task, ctx):
-            return (), ()
-        if auto_rework_attempts_used(uow.connection, task) >= project_rework_limit(uow.connection, task["project_id"]):
-            return (), ()
-        rows = uow.connection.execute(select(work_items).where(
-            work_items.c.task_id == task["task_id"],
-            work_items.c.declaration_id == task["declaration_id"],
-            work_items.c.state != "cancelled",
-        ).with_for_update()).mappings().all()
-        dev_items: list[tuple[Mapping[str, Any], WorkItemRequirements]] = []
-        for row in rows:
-            req = WorkItemRequirements.model_validate(row["run_requirements_json"])
-            assignment = req.assignment
-            if (
-                assignment is None
-                or assignment.key == "integration"
-                or assignment.transferred_to is not None
-                or row["state"] not in {"ready", "running", "submitted"}
-                or not row["owner_session_id"]
-            ):
-                continue
-            dev_items.append((row, req))
-        chosen = _pick_delivery_owner(dev_items, composition.sources, reason_code=reason_code)
-        if chosen is None:
-            return (), ()
-        target_row, target_req = chosen
-        target_id = target_row["work_item_id"]
+    rows = uow.connection.execute(select(work_items).where(
+        work_items.c.task_id == task["task_id"],
+        work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.state != "cancelled",
+    ).with_for_update()).mappings().all()
+    dev_items: list[tuple[Mapping[str, Any], WorkItemRequirements]] = []
+    for row in rows:
+        req = WorkItemRequirements.model_validate(row["run_requirements_json"])
+        assignment = req.assignment
         if (
-            active_work_item_run(uow.connection, task["task_id"], target_id, target_row["owner_session_id"]) is not None
-            or _has_open_wait(uow.connection, task["task_id"], target_id)
-            or target_row["revision"] >= MAX_REVISION
+            assignment is None
+            or assignment.key == "integration"
+            or assignment.transferred_to is not None
+            or row["state"] not in {"ready", "running", "submitted"}
+            or not row["owner_session_id"]
         ):
-            return (target_id,), ()
+            continue
+        dev_items.append((row, req))
+    chosen = _pick_delivery_owner(dev_items, composition.sources, reason_code=reason_code)
+    if chosen is None:
+        return (), ()
+    target_row, target_req = chosen
+    target_id = target_row["work_item_id"]
+    if (
+        active_work_item_run(uow.connection, task["task_id"], target_id, target_row["owner_session_id"]) is not None
+        or has_open_agent_wait(uow.connection, task["task_id"], target_id)
+        or target_row["revision"] >= MAX_REVISION
+    ):
+        return (target_id,), ()
 
-        declaration = read_declaration(uow.connection, task)
-        project_globs, protected_globs = read_writable_policy(uow.connection, task["project_id"], declaration)
-        other_globs = tuple(
-            pattern
-            for row, req in dev_items
-            if row["work_item_id"] != target_id and req.assignment is not None
-            for pattern in req.assignment.writable_globs
-        )
-        current_globs = target_req.assignment.writable_globs
-        to_add: list[str] = []
-        for pattern in _DELIVERY_CONFIG_GLOBS:
-            if glob_covered_by(pattern, current_globs):
-                continue
-            if not is_glob_allowed(pattern, project_globs, protected_globs):
-                continue
-            if any(globs_overlap(pattern, other) for other in other_globs):
-                continue
-            if len(current_globs) + len(to_add) >= 128:
-                break
-            to_add.append(pattern)
-
-        if to_add:
-            envelope = get_by_id(uow.connection, ctx.source_command_id).envelope
-            task_ctx = TaskCommandContext(uow, ctx.actor, task, auth, envelope)
-            update_task(task_ctx)
-            new_assignment = target_req.assignment.model_copy(update={
-                "writable_globs": (*current_globs, *to_add),
-                "plan_revision": task_ctx.task["version"],
-            })
-            updated_req = target_req.model_copy(update={
-                "assignment": new_assignment,
-                "submitted_candidate_id": None,
-            })
-            uow.connection.execute(update(work_items).where(
-                work_items.c.work_item_id == target_id,
-            ).values(
-                revision=target_row["revision"] + 1,
-                state="ready",
-                blocked_reason=None,
-                run_requirements_json=updated_req.model_dump(mode="json"),
-            ))
-            refresh_work_dependencies(uow.connection, task["task_id"])
-            append_event(
-                uow.connection,
-                command_id=ctx.source_command_id,
-                project_id=task_ctx.task["project_id"],
-                aggregate_kind="task",
-                aggregate_id=task_ctx.task["task_id"],
-                aggregate_version=task_ctx.task["version"],
-                event_id=f"auto-rework-globs-{short_hash(ctx.workflow_id + ':' + target_id)}",
-                event_type="task.work_plan_updated",
-                schema_version="p1-task-event-r1",
-                payload=TaskChangedEvent(
-                    result=command_result(task_ctx, "planned", "work_plan_delivery_paths_assigned"),
-                ),
-            )
-        return (target_id,), tuple(to_add)
-
-
-def _format_rework_message(
-    reason_title: str, details: Sequence[str], *, attempt_no: int, max_attempts: int,
-) -> str:
-    lines = [f"【自动返工 第 {attempt_no}/{max_attempts} 次】{reason_title}"]
-    lines.extend(safe_context_text(line.strip()) for line in details if line and line.strip())
-    lines.append(
-        "请根据上述失败检查项、日志片段和变更范围修改代码，仅修改当前工作项允许的 writable_globs，"
-        "完成必要自检后重新提交有效候选版本。"
+    declaration = read_declaration(uow.connection, task)
+    project_globs, protected_globs = read_writable_policy(uow.connection, task["project_id"], declaration)
+    other_globs = tuple(
+        pattern
+        for row, req in dev_items
+        if row["work_item_id"] != target_id and req.assignment is not None
+        for pattern in req.assignment.writable_globs
     )
-    message = "\n".join(lines).replace("\x00", "")
-    return message if len(message) <= 3800 else message[:3799] + "…"
+    current_globs = target_req.assignment.writable_globs
+    to_add: list[str] = []
+    for pattern in _DELIVERY_CONFIG_GLOBS:
+        if glob_covered_by(pattern, current_globs):
+            continue
+        if not is_glob_allowed(pattern, project_globs, protected_globs):
+            continue
+        if any(globs_overlap(pattern, other) for other in other_globs):
+            continue
+        if len(current_globs) + len(to_add) >= 128:
+            break
+        to_add.append(pattern)
 
-
-def trigger_auto_rework(
-    ctx: AutopilotContext,
-    *,
-    trigger_id: str,
-    reason_title: str,
-    details: Sequence[str],
-    target_work_item_ids: Sequence[str],
-    merge_entry: MergeQueueEntry | None = None,
-) -> AutopilotOutcome:
-    with UnitOfWork(ctx.runtime.control_engine) as uow:
-        task = uow.connection.execute(select(tasks).where(
-            tasks.c.task_id == ctx.subject_id,
-        )).mappings().one_or_none()
-        if not task_is_current(task, ctx):
-            return AutopilotOutcome("completed", "task_not_current")
-        if has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
-        used = auto_rework_attempts_used(uow.connection, task)
-        limit = project_rework_limit(uow.connection, task["project_id"])
-        targets = _resolvable_dev_targets(uow.connection, ctx.subject_id, target_work_item_ids)
-        enriched_details = (
-            _augment_rework_details(uow.connection, merge_entry, trigger_id, details)
-            if merge_entry is not None else list(details)
+    if to_add:
+        update_task(context)
+        assign_delivery_paths(uow.connection, context.task, target_row, target_req, to_add)
+        append_event(
+            uow.connection,
+            command_id=context.envelope.command_id,
+            project_id=context.task["project_id"],
+            aggregate_kind="task",
+            aggregate_id=context.task["task_id"],
+            aggregate_version=context.task["version"],
+            event_id=f"auto-rework-globs-{short_hash(entry.attempt_id + ':' + target_id)}",
+            event_type="task.work_plan_updated",
+            schema_version="p1-task-event-r1",
+            payload=TaskChangedEvent(
+                result=command_result(context, "planned", "work_plan_delivery_paths_assigned"),
+            ),
         )
+    return (target_id,), tuple(to_add)
 
-    if used >= limit:
-        if merge_entry is not None:
-            withdraw_merge_entry(ctx, merge_entry, key_suffix=f"limit:{trigger_id}")
-        return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
 
-    if not targets:
-        if merge_entry is not None:
-            withdraw_merge_entry(ctx, merge_entry, key_suffix=f"no-target:{trigger_id}")
-        return AutopilotOutcome("waiting_user", "auto_rework_target_unavailable")
+def integration_failure_sources(
+    context: TaskCommandContext, failure: CompositionView | IntegrationAttempt | ProductCheck,
+    entry: MergeQueueEntry | None, report: VerificationReport | None, targets: Sequence[str],
+    title: str, details: list[str], *, delivery_config: bool,
+) -> list[dict]:
+    """先核对本轮候选并保存全部归属，再退回工作项，避免上游退回后找不到下游原候选。"""
+    connection, task = context.uow.connection, context.task
+    check_ids = ()
+    if isinstance(failure, CompositionView):
+        if (failure != latest_composition(connection, task)
+                or failure.control_revision != task["control_revision"]
+                or failure.input_validity_revision != task["input_validity_revision"]):
+            return []
+        selected = {src.key: src.candidate_id for src in failure.sources}
+        _, _, sources, selections, _, inputs = current_selection(connection, task, selected)
+        if sources != failure.sources or inputs != failure.input_set_ref:
+            return []
+        candidates = {snap.binding.work_item_id: snap for snap, _ in selections.values()}
+        source_id = failure.operation_id
+        refs = [_ref("evidence", source_id + "-result", COMPOSITION_SCHEMA, "integration", failure)]
+    else:
+        current = read_entry(connection, entry.entry_id, for_update=True)
+        if (current != entry or entry.control_revision != task["control_revision"]
+                or entry.input_validity_revision != task["input_validity_revision"]):
+            return []
+        authorize_current(context.uow, context.actor, task_resource(task), "candidate.submit")
+        candidates = current_merge_candidates(connection, task, entry.candidate)
+        if len(candidates) == 1 and current_workspace_candidate(
+            connection, task["task_id"], entry.candidate.binding.work_item_id,
+        ) != entry.candidate.candidate_id:
+            return []
+        inputs = entry.source_input_set_ref
+        if isinstance(failure, IntegrationAttempt):
+            source_id = failure.attempt_id
+            refs = [_ref("evidence", source_id, MERGE_SCHEMA, "integration", failure)]
+        else:
+            latest = last_check(connection, event_log.c.project_id == task["project_id"],
+                event_log.c.payload["subject_id"].astext == entry.attempt_id)
+            if failure != latest:
+                return []
+            source_id = failure.command_id
+            event_id = f"check-{source_id}-{failure.sequence}"
+            refs = [_ref("evidence", event_id, CHECK_SCHEMA, "integration", failure)]
+            if report:
+                refs.append(report_evidence_ref(report))
+                check_ids = tuple(dict.fromkeys((*report.failed_check_ids, *report.missing_check_ids)))
+    if delivery_config:
+        delivery_targets, paths = _delivery_config_target(context, entry, failure.reason_code)
+        targets = delivery_targets or targets
+        if paths:
+            details.insert(1, f"已为当前工作项增加可写路径：{', '.join(paths)}。")
 
-    if merge_entry is not None:
-        if not withdraw_merge_entry(ctx, merge_entry, key_suffix=f"rework:{trigger_id}"):
-            return AutopilotOutcome("failed", "merge_withdraw_failed")
+    issue = dict(title=title, reason=_truncate_reason("\n".join(details)), severity="blocking",
+                 check_ids=check_ids, fingerprint=_fingerprint("integration", title, *sorted(check_ids)))
+    result = []
+    for item_id in targets:
+        candidate = candidates[item_id]
+        _, owner = feedback_work_item(connection, task, candidate, submitted=not delivery_config)
+        result.append(dict(
+            source_kind="integration", source_id=source_id, issues=[issue],
+            candidate_id=candidate.candidate_id, candidate_commit=candidate.candidate_commit,
+            source_input_set_ref=inputs, evidence_refs=refs, work_item_id=item_id, owner_session_id=owner,
+            control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
+        ))
+    return result
 
-    message = _format_rework_message(
-        reason_title, enriched_details, attempt_no=used + 1, max_attempts=limit,
-    )
-    starter = _agent_starter(ctx)
-    queued = False
-    for item_id, session_id, session_version, role in targets:
-        outcome = start_work_item_run(
-            ctx, starter, item_id, role=role,
-            session_id=session_id, expected_session_version=session_version,
-            idempotency_key=f"auto-rework-{short_hash(trigger_id + ':' + item_id)}",
-            human_message=message, queued_code=AUTO_REWORK_QUEUED_CODE,
-        )
-        if outcome.state in {"waiting_user", "failed"}:
-            return outcome
-        queued |= outcome.reason_code == AUTO_REWORK_QUEUED_CODE
-    return AutopilotOutcome("waiting_external", AUTO_REWORK_QUEUED_CODE) if queued else outcome
+
+def withdraw_failed_entry(context: TaskCommandContext, entry: MergeQueueEntry, client) -> None:
+    """与返工登记同一事务撤回失败尝试，并启动这个分支的下一项。"""
+    finish_entry(context.uow, entry, "withdrawn", context.envelope.command_id, context.task["version"])
+    start_head(context.uow, engineering_enqueuer(client, "integration"), entry)

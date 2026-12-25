@@ -185,18 +185,37 @@ export function AgentWaitCard({
 }) {
   const preparingFiles = wait.operation_id.startsWith("workspace-materialize-");
   const message = wait.operation_id.startsWith("msg-");
-  const waitingForBuild = wait.state === "waiting" && wait.operation_id.startsWith("build-operation-");
+  const blocked = wait.state === "waiting" ? wait.resume_blocked_reason : null;
+  const reason = blocked ? explainCode(blocked) : null;
+  const waitingForBuild = !blocked && wait.state === "waiting" && wait.operation_id.startsWith("build-operation-");
+  const model = blocked?.startsWith("agent_model_") || blocked === "model_pricing_unavailable"
+    || blocked === "agent_budget_currency_unsupported";
+  const permission = blocked && ["permission_denied", "permission_revision_changed", "identity_not_current"].includes(blocked);
   return (
     <div className="ch-blocker-card">
       <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 13 }}>
-            {message ? "等待开发会话回复" : preparingFiles ? "等待准备工作区代码" : waitingForBuild ? "等待构建结果" : "等待外部操作完成"}
+            {blocked ? "结果已返回，会话暂时无法继续" : wait.state !== "waiting" ? "等待已结束"
+              : message ? "等待开发会话回复" : preparingFiles ? "等待准备工作区代码" : waitingForBuild ? "等待构建结果" : "等待外部操作完成"}
           </strong>
-          <StatusBadge value={wait.state} />
+          <StatusBadge value={blocked ? "blocked" : wait.state} />
           {wait.required_for_completion && <span className="ch-code-tag">完成任务必需</span>}
         </div>
-        {message && wait.timed_out_at && wait.state === "waiting" && (
+        {reason && (
+          <div className="ch-btn-group">
+            <span title={blocked ?? undefined}>{reason.title}</span>
+            {reason.hint && <span className="ch-muted">{reason.hint}</span>}
+            {model || permission ? (
+              <button className="ch-btn ch-btn-sm" onClick={() => nav.openSettings(model ? "models" : "members")}>
+                {model ? "模型配置" : "成员权限"}
+              </button>
+            ) : (
+              <button className="ch-btn ch-btn-sm" onClick={() => nav.openTask(taskId, "overview")}>查看任务</button>
+            )}
+          </div>
+        )}
+        {!blocked && message && wait.timed_out_at && wait.state === "waiting" && (
           <span className="ch-muted">等待已超时，请查看原问题和收件方进度，必要时补充说明。</span>
         )}
         {waitingForBuild && (

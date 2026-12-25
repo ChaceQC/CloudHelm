@@ -19,7 +19,8 @@ export function repositoryLabel(item: SourceImportView) {
 export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: ProjectAutomationSettings }) {
   const { delivery_policy: policy, default_deployment_binding_ids: ids } = settings;
   if (policy.release === "manual") return <strong>开发完成后结束，发布需手动发起。</strong>;
-  if (!ids.length) return <strong>验收、合入并通过发布验证后生成 Release，不部署。</strong>;
+  const condition = policy.release === "after_push" ? "合入并推送成功" : "验收并合入";
+  if (!ids.length) return <strong>{condition}后进行发布验证，通过后生成 Release，不部署。</strong>;
 
   const targets = ids.map(id => {
     const env = hub.snapshot?.objects.find(item => item.kind === "environment" && item.object_id === id);
@@ -31,7 +32,7 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
     .map(([, label]) => label);
   return (
     <>
-      <strong>验收、合入并通过发布验证后生成 Release，按顺序准备部署计划</strong>
+      <strong>{condition}后进行发布验证，通过后生成 Release，按顺序准备部署计划</strong>
       <span>{targets.join(" → ")}</span>
       <span>{policy.auto_deploy ? "仅符合环境预授权的计划可自动部署，其余需人工审批。" : "每份部署计划都需人工审批。"}</span>
       <span>监测设置 · {policy.monitoring === "environment" ? "采用环境策略，当前需手动启用" : "不随部署启用监测"}</span>
@@ -105,8 +106,10 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
           <select className="ch-select" disabled={disabled} value={policy.release}
             onChange={e => updatePolicy({ release: e.target.value as ProjectDeliveryPolicy["release"] })}>
             <option value="after_acceptance">验收、合入后自动发布</option>
+            <option value="after_push">合入并推送成功后自动发布</option>
             <option value="manual">开发完成后手动发布</option>
           </select>
+          {policy.release === "after_push" && <span className="ch-field-hint">仓库默认分支可在「代码仓库」开启自动推送。其他分支请在任务完成报告中点「推送远端」。</span>}
         </label>
       </div>
       <div className="ch-field">

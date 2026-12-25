@@ -8,8 +8,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import work_items
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
-from modules.workspaces.development_queries import read_development_environment
-from modules.workspaces.development_tables import workspace_development_environment_operations as environment_operations
+from modules.sandboxes.development_queries import read_development_environment
+from modules.sandboxes.development_tables import workspace_development_environment_operations as environment_operations
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError

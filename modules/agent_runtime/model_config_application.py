@@ -16,6 +16,7 @@ from database.commands import CommandConflict
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.tables import task_wait_conditions
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -38,6 +39,7 @@ from .model_config_tables import (
     model_config_commands, model_config_defaults, model_config_revisions, model_config_secrets,
 )
 from .model_secrets import encrypt_api_key
+from .operation_tables import agent_operation_waits
 from .tables import agent_runs
 
 
@@ -456,8 +458,15 @@ class ModelConfigApplication:
                     current_revision = int(latest["revision"])
                     if request.expected_revision is not None and request.expected_revision != current_revision:
                         raise TaskBoundaryError("resource_revision_conflict", status_code=409)
+                    # 等待结束后，新 Run 仍会沿用发起等待的 Run 的模型配置。
+                    waits = agent_operation_waits.c
+                    open_wait = select(waits.wait_condition_id).join(task_wait_conditions).where(
+                        waits.from_run_id == agent_runs.c.run_id,
+                        waits.continuation_run_id.is_(None),
+                        task_wait_conditions.c.state != "closed",
+                    ).exists()
                     in_use = uow.connection.scalar(select(agent_runs.c.run_id).where(
-                        agent_runs.c.state.in_(("queued", "running")),
+                        agent_runs.c.state.in_(("queued", "running")) | open_wait,
                         agent_runs.c.start_json["policy"]["model_config_id"].astext == config_id,
                     ).limit(1))
                     if in_use is not None:

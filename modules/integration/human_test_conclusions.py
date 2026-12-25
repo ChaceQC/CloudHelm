@@ -7,7 +7,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import (
     contract_digest, read_fact_source, read_registered_reference, reference_key, register_human_test_reference,
 )
-from modules.collaboration.tables import task_inputs, task_wait_conditions
+from modules.collaboration.tables import task_inputs
+from modules.collaboration.wait_conditions import finish_wait
 from modules.integration.candidates import _ref
 from modules.integration.merge_validity import BuildEvidenceProjection
 from packages.contracts.p0.engineering_contracts import EvidenceRecord
@@ -97,10 +98,7 @@ def archive_conclusion(uow, task, session, request, authorization, view, at):
             task_inputs.c.input_validity_revision == task["input_validity_revision"]).values(
             human_conclusion_key=reference_key(task["project_id"], conclusion_ref)))
     if session.wait_condition_id is not None:
-        values = {"state": "satisfied" if request.conclusion in {"passed", "skipped"} else "closed"}
-        if values["state"] == "satisfied":
-            values["conclusion_evidence_key"] = reference_key(task["project_id"], evidence_ref)
-        uow.connection.execute(update(task_wait_conditions).where(
-            task_wait_conditions.c.wait_condition_id == session.wait_condition_id,
-            task_wait_conditions.c.state == "waiting").values(**values))
+        evidence_key = (reference_key(task["project_id"], evidence_ref)
+                        if request.conclusion in {"passed", "skipped"} else None)
+        finish_wait(uow.connection, session.wait_condition_id, evidence_key=evidence_key)
     return conclusion, conclusion_ref

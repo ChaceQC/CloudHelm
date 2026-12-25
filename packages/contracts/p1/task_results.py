@@ -56,6 +56,7 @@ class TaskBlocker(Contract):
     code: Identifier
     object_kind: Identifier = "task"
     object_id: Identifier | None = None
+    environment_id: Identifier | None = None
 
 
 class WorkItemView(Contract):

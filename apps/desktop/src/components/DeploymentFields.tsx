@@ -6,18 +6,19 @@ export interface PolicySelection {
   skip_allowed?: boolean;
 }
 
-export function DevelopmentPolicies({ settings, value, onChange, preview, acceptance }: {
+export function DevelopmentPolicies({ settings, value, onChange, preview, acceptance, followLatest }: {
   settings: ProjectAutomationSettings | undefined;
   value: PolicySelection;
   onChange: (value: PolicySelection) => void;
   preview?: ProjectPreviewConfig | null;
   acceptance?: ProjectAcceptanceConfig | null;
+  followLatest?: boolean;
 }) {
   const previewHint = describeProjectPreview(preview);
   const humanTestRequired = settings?.default_human_test === "required";
   const skipForbidden = humanTestRequired && !settings.default_human_test_skip_allowed;
   const acceptanceSummary = settings?.delivery_policy.acceptance === "required" && acceptance?.mode === "none"
-    ? "项目要求至少一项验收检查。请确认目标分支已在 cloudhelm.project.json 中声明检查项。"
+    ? "项目要求至少一项验收检查。请确认所选提交的 cloudhelm.project.json 中已声明检查项。"
     : describeProjectAcceptance(acceptance);
   const commandCount = acceptance?.commands?.length ?? 0;
   const httpCount = acceptance?.http_checks?.length ?? 0;
@@ -37,7 +38,7 @@ export function DevelopmentPolicies({ settings, value, onChange, preview, accept
             <span className="ch-code-tag">附带命令 · {commandCount} 条</span>
           )}
         </div>
-        <span className="ch-muted">{acceptanceSummary}</span>
+        <span className="ch-muted">{followLatest ? "提交需求时读取目标分支最新提交的验收配置。" : acceptanceSummary}</span>
       </div>
       <div className="ch-form-row">
         <label className="ch-field">
@@ -72,7 +73,7 @@ export function DevelopmentPolicies({ settings, value, onChange, preview, accept
         </label>
       )}
       {previewHint && <span className="ch-field-hint">{previewHint}</span>}
-      <span className="ch-field-hint">以上预览来自所选提交的 cloudhelm.project.json。</span>
+      {!followLatest && <span className="ch-field-hint">以上预览来自所选提交的 cloudhelm.project.json。</span>}
     </div>
   );
 }

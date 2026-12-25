@@ -53,6 +53,7 @@ class ProjectDevelopment(Contract):
 class CreateProjectTask(ProjectDevelopment):
     expected_project_revision: Revision
     source_ref: EngineeringRef
+    follow_latest: bool = Field(default=False, strict=True)
     writable_globs: tuple[WritableGlob, ...] = Field(default=("**/*",), min_length=1, max_length=128)
     target_branch: str | None = Field(default=None, min_length=1, max_length=200)
 

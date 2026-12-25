@@ -135,6 +135,32 @@ def _remove_private_tree(target: Path) -> None:
         raise ProbeFailure("candidate_stack_cleanup_failed") from None
 
 
+def _stored_binding(admission, directory):
+    admission.observe()
+    info = directory.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_dev != os.fstat(admission.directory_fd).st_dev):
+        raise ProbeFailure("candidate_stack_directory_invalid")
+    return read(directory / "binding.json")
+
+
+def _remove_data(admission, directory):
+    for name in _CLEANUP_DIRS:
+        _remove_private_tree(directory / name)
+    admission.observe()
+
+
+def reclaim_stopped_data(admission, operation_prefix, operation_id, resource_binding):
+    """执行器已停止时，按原操作和资源绑定清理共享盘上的实例数据。"""
+    directory = admission.directory / (operation_prefix + hashlib.sha256(operation_id.encode()).hexdigest()[:32])
+    if not directory.exists():
+        return
+    binding = _stored_binding(admission, directory)
+    if binding["operation_id"] != operation_id or binding["resource_binding"] != resource_binding:
+        raise ProbeFailure("candidate_stack_operation_identity_conflict")
+    _remove_data(admission, directory)
+
+
 def _invoke_runtime_factory(lifecycle: CandidateStackLifecycle, factory):
     sig = inspect.signature(factory)
     params = list(sig.parameters.values())
@@ -266,16 +292,7 @@ class CandidateStackLifecycle:
         self.group.observe()
 
     def check_directory(self) -> None:
-        self.admission.observe()
-        info = self.directory.lstat()
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-            or info.st_dev != os.fstat(self.admission.directory_fd).st_dev
-        ):
-            raise ProbeFailure("candidate_stack_directory_invalid")
-        if read(self.directory / "binding.json") != self.binding:
+        if _stored_binding(self.admission, self.directory) != self.binding:
             raise ProbeFailure("candidate_stack_operation_identity_conflict")
 
     def identity(self) -> dict:
@@ -338,9 +355,7 @@ class CandidateStackLifecycle:
         if self.runtime is None:
             raise ProbeFailure("candidate_stack_runtime_required")
         facts = self.runtime.stop()
-        for name in _CLEANUP_DIRS:
-            _remove_private_tree(self.directory / name)
-        self.admission.observe()
+        _remove_data(self.admission, self.directory)
         result = {
             "binding_digest": self.binding_digest,
             "state": "stopped",

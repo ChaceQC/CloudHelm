@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from database.commands import get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS
-from modules.collaboration.autopilot import enqueue_autopilot
+from modules.collaboration.agent_waits import resume_ready_waits_in_uow
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.command_support import (
     TaskCommandContext, command_result, lock_task_access, update_task,
@@ -28,7 +28,7 @@ from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from modules.tool_gateway.web_tools import WebToolGateway
 from modules.workspaces.safe_paths import WorkspaceFileError
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from pydantic_ai.tools import DeferredToolResults
 from packages.contracts.p0.core_contracts import TurnResult
 from packages.contracts.p0.engineering_contracts import EngineeringRef
@@ -63,7 +63,7 @@ from .model_config_store import effective_request_options, load_binding_for_poli
 from .source_context import safe_context_text
 from .operations import (
     OperationGateway, load_deferred_results_in_uow, load_interrupted_tool_results_in_uow,
-    register_wait_in_uow, resume_ready_waits_in_uow,
+    register_wait_in_uow,
 )
 from .peer_diff import developer_collaboration, read_peer_diff
 from .registration import WORKSPACE_PREPARATION_CALL, start_run
@@ -173,7 +173,7 @@ class AgentRuntimeApplication:
             if task_row is None:
                 return "agent_run_not_current"
             if (
-                task_row["state"] != "active"
+                task_row["state"] not in {"active", "paused"}
                 or task_row["ordinary_progress_closed"]
                 or task_row["cancel_requested_at"] is not None
                 or task_row["input_status"] != "valid"
@@ -186,6 +186,8 @@ class AgentRuntimeApplication:
                     continued_work_item(uow.connection, task_row, request)
                 except TaskBoundaryError:
                     return "agent_result_requires_review"
+            if task_row["state"] == "paused":
+                return "task_paused"
         return None
 
     def advance_session(self, run_id):
@@ -558,6 +560,8 @@ class AgentRuntimeApplication:
                 handoff["reason"] = "agent_" + handoff["reason"]
                 if len(json.dumps(handoff, ensure_ascii=False).encode("utf-8")) > 65536:
                     failure, handoff = "work_plan_too_large", None
+            elif output.stop_reason in AUTO_CONTINUE_REASONS:
+                handoff = {"reason": output.stop_reason}
             elif not failure:
                 failure = output.stop_reason or "agent_coordinator_output_missing"
         else:
@@ -595,7 +599,7 @@ class AgentRuntimeApplication:
                 or failure == "agent_run_cancelled"
                 or (handoff is not None and handoff.get("reason") == "agent_run_cancelled")
             )
-            current = (not run_cancelled and authorized and task["state"] == "active"
+            current = (not run_cancelled and authorized and task["state"] in {"active", "paused"}
                 and not task["ordinary_progress_closed"]
                 and task["cancel_requested_at"] is None and task["input_status"] == "valid"
                 and task["control_revision"] == request.runtime_input.expected_task_control_revision)
@@ -604,12 +608,25 @@ class AgentRuntimeApplication:
                     request = request_for_current_input(uow.connection, task, request)
                 except TaskBoundaryError:
                     current = False
-            if current and request.policy.role == "developer":
+            # 轮询后权限、输入或写入权仍可能变化，以本次事务的核对结果为准。
+            interruption = None
+            if run_cancelled:
+                interruption = "agent_run_cancelled"
+            elif not current:
+                interruption = "agent_result_requires_review"
+            elif request.policy.role == "developer":
                 from modules.workspaces.handoff_gates import active_handoff
 
                 workspace_id = uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"], workspaces.c.work_item_id == request.context.work_item_id))
-                current = workspace_id is None or active_handoff(uow.connection, workspace_id) is None
+                if workspace_id is not None and active_handoff(uow.connection, workspace_id) is not None:
+                    interruption = "workspace_handoff_active"
+            # 已经提交的工具调用仍要登记等待。任务暂停时，等待的派发入口会拦住下一轮。
+            if interruption is None and not pending and (
+                task["state"] == "paused" or failure == "task_paused" or (handoff and handoff["reason"] == "task_paused")
+            ):
+                interruption = "task_paused"
+            current = interruption is None
             key = request.runtime_input.committed_history.digest
             if history is not None:
                 key = "sha256:" + hashlib.sha256(history).hexdigest()
@@ -634,7 +651,7 @@ class AgentRuntimeApplication:
                        {"review": None} if request.context.review else {"candidate_operation_id": None}),
                 }
             elif not current and handoff is not None:
-                handoff = {**handoff, "reason": "agent_result_requires_review"}
+                handoff = {**handoff, "reason": interruption}
             candidate_state_restored = False
             if current and handoff is not None and request.policy.role not in {"coordinator", "operator", "deployment_planner"}:
                 try:
@@ -704,7 +721,7 @@ class AgentRuntimeApplication:
                 "agent_review_feedback_ready", "agent_review_continue_required",
                 "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready", "deployment_analysis_ready",
                 *AUTO_CONTINUE_REASONS}
-            state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
+            state = "interrupted" if interruption else ("failed" if failure else "succeeded")
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
             uow.connection.execute(update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
@@ -714,9 +731,8 @@ class AgentRuntimeApplication:
             if current and pending:
                 try:
                     with uow.connection.begin_nested():
-                        waits = tuple(register_wait_in_uow(uow, self.client, run_id, tool_call_id, operation_id,
-                            engineering_registration=self.engineering_registration,
-                            preview_installation=self.preview_installation) for tool_call_id, operation_id in pending)
+                        waits = tuple(register_wait_in_uow(uow, run_id, tool_call_id, operation_id)
+                                      for tool_call_id, operation_id in pending)
                 except (IdentityError, TaskBoundaryError) as error:
                     if preparation_uow is not None:
                         raise
@@ -732,12 +748,12 @@ class AgentRuntimeApplication:
             turn = TurnResult(run_id=run_id, outcome="waiting_condition" if waits else
                 "submitted" if delivery_refs else "continue_required",
                 history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
-                reason_code="agent_run_cancelled" if run_cancelled else (failure or (
+                reason_code=interruption or failure or (
                     "agent_workspace_preparing" if waits and preparation_uow is not None else
                     "agent_reply_waiting" if waits and pending[0][1].startswith("msg-") else
                     "agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else
-                    "agent_turn_committed" if current else "agent_result_requires_review")))
+                    "agent_turn_committed" if current else "agent_result_requires_review"))
             result = {"state": state, "turn": turn.model_dump(mode="json"),
                       "fenced_control_revision": task["control_revision"]}
             if handoff is not None:
@@ -764,17 +780,8 @@ class AgentRuntimeApplication:
                 resumed_run_id = resume_ready_waits_in_uow(uow, self.client, session["session_id"],
                     engineering_registration=self.engineering_registration,
                     preview_installation=self.preview_installation)
-            if current and self.client is not None and not waits and failure is None and not task["is_internal"]:
-                reason = turn.reason_code
-                should_autopilot = (
-                    (request.policy.role == "coordinator" and reason == "agent_plan_ready")
-                    or (request.policy.role == "developer" and reason == "agent_candidate_ready")
-                    or (request.policy.role in {"developer", "coordinator"} and resumed_run_id is None
-                        and reason in AUTO_CONTINUE_REASONS)
-                )
-                if should_autopilot:
-                    enqueue_autopilot(
-                        uow, self.client, "task.after_agent_run", task["task_id"],
-                        stored["source_command_id"], f"auto-after-run-{run_id}",
-                    )
+            if not waits and resumed_run_id is None and self.client is not None:
+                from modules.collaboration.development_workflow import enqueue_after_agent_run_in_uow
+
+                enqueue_after_agent_run_in_uow(uow, self.client, task, run, request.policy.role, state, turn.reason_code)
             return result

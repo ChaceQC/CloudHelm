@@ -21,8 +21,8 @@ def require_resource_progress(uow, actor, task, request, *, at_start=False):
         raise ValueError("resource_completed_task_closed")
     from modules.integration.human_test_records import current_verification
     from modules.integration.human_test_tables import human_test_sessions
-    from modules.workspaces.preview_access_tables import preview_environments
-    from modules.workspaces.preview_environment_tables import preview_environment_intents
+    from modules.sandboxes.preview_access_tables import preview_environments
+    from modules.sandboxes.preview_environment_tables import preview_environment_intents
     from packages.contracts.p2.human_tests import HumanTestSession
     from packages.contracts.p2.previews import PreviewEnvironmentRecord
 

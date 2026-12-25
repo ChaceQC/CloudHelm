@@ -22,9 +22,9 @@ from modules.integration.validity import VerificationImpactApplication
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.integration.merge_queue import MergeQueueApplication
 from modules.integration.human_test_wiring import human_test_application
-from modules.workspaces.preview_access import PreviewAccessApplication
-from modules.workspaces.preview_environments import PreviewEnvironmentApplication
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_access import PreviewAccessApplication
+from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
+from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.p0.preview_contracts import PreviewProxyIdentity
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.ssh_bootstrap import RemoteBootstrapApplication
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from modules.delivery.commands import BuildApplication
     from modules.projects.source_commands import SourceImportApplication
     from modules.workspaces.application import WorkspaceApplication
-    from modules.workspaces.development_application import WorkspaceDevelopmentApplication
+    from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
 
 
 _SAFE_STARTUP_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -107,7 +107,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
         from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
         from modules.workflow.engineering_enqueuers import development_environment_enqueuer
         from modules.workspaces.application import WorkspaceApplication
-        from modules.workspaces.development_application import WorkspaceDevelopmentApplication
+        from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
         from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
         from importlib import import_module
 

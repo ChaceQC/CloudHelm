@@ -10,7 +10,8 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_task_revisions, task_resource
-from modules.collaboration.tables import task_wait_conditions, work_items
+from modules.collaboration.tables import task_wait_conditions
+from modules.collaboration.work_item_mutations import release_session_work
 from modules.identity.actors import validate_actor
 from modules.sync.events import append_event
 from packages.contracts.p0.decision_common import Contract, Identifier
@@ -110,12 +111,7 @@ def delete_agent_session(
                         deleted_at=now,
                     )
                 )
-                uow.connection.execute(
-                    update(work_items).where(
-                        work_items.c.task_id == task_id,
-                        work_items.c.owner_session_id == session_id,
-                    ).values(owner_session_id=None)
-                )
+                release_session_work(uow.connection, task, session_id)
                 update_task(context)
                 result = DeleteAgentSessionResult(
                     command_id=envelope.command_id,

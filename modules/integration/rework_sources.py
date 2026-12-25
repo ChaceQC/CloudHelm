@@ -10,15 +10,13 @@ from sqlalchemy import select
 from modules.agent_runtime.source_context import safe_context_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.records import read_registered_reference, reference_key
+from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
-from modules.delivery.queries import build_view, read_build_intent
+from modules.delivery.queries import read_build_intent
 from modules.integration.candidates import _current_input, _operation_access, _read
 from modules.integration.validity import verification_view
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.core_contracts import TurnResult
-from packages.contracts.p1.task_facts import AcceptanceMetadata
 from packages.contracts.p2.review_agent import ReviewFinding
 from packages.contracts.p2.runtime import RuntimeStartRequest
 
@@ -105,9 +103,9 @@ def _run_source(uow, task, run_id):
     return kind, request, handoff
 
 
-def _work_item(uow, task, snapshot):
+def feedback_work_item(connection, task, snapshot, *, submitted=False):
     binding = snapshot.binding
-    row = uow.connection.execute(select(work_items.c.work_item_id, work_items.c.owner_session_id).select_from(
+    row = connection.execute(select(work_items.c.work_item_id, work_items.c.owner_session_id, work_items.c.state).select_from(
         workspaces.join(work_items, (workspaces.c.task_id == work_items.c.task_id)
                         & (workspaces.c.work_item_id == work_items.c.work_item_id)),
     ).where(
@@ -116,9 +114,11 @@ def _work_item(uow, task, snapshot):
         workspaces.c.task_id == task["task_id"],
         workspaces.c.work_item_id == binding.work_item_id,
         work_items.c.task_id == task["task_id"],
+        work_items.c.declaration_id == task["declaration_id"],
         work_items.c.run_requirements_json["assignment"]["transferred_to"].astext.is_(None),
     )).mappings().one_or_none()
-    if row is None or binding.project_id != task["project_id"] or binding.task_id != task["task_id"]:
+    if (row is None or binding.project_id != task["project_id"] or binding.task_id != task["task_id"]
+            or submitted and row["state"] not in {"submitted", "accepted"}):
         raise TaskBoundaryError("rework_source_work_item_unavailable")
     return row["work_item_id"], row["owner_session_id"]
 
@@ -308,7 +308,7 @@ def load_feedback_source(uow, actor, task, *, source_run_id=None, verification_r
             )
     else:
         candidate, snapshot, original, result = _verification(uow, actor, task, verification_report_id)
-    work_item_id, owner_session_id = _work_item(uow, task, original)
+    work_item_id, owner_session_id = feedback_work_item(uow.connection, task, original)
     result.update(
         candidate_commit=snapshot.candidate_commit,
         source_input_set_ref=candidate.source_input_set_ref.model_dump(mode="json"),
@@ -347,70 +347,25 @@ def human_rework_composition(connection, task, session_id):
     return latest_composition(connection, task, candidate_id=candidate_id) if candidate_id else None
 
 
-def _human_build_source(uow, task, session):
-    """当 acceptance_mode 为 none 时，按合并队列的 build_operation_id 校验人工测试返工来源。"""
-    from modules.integration.merge_records import entry_for_attempt
-
-    declaration = read_declaration(uow.connection, task)
-    acceptance = read_registered_reference(uow.connection, task["project_id"], declaration.acceptance_assets_ref).metadata
-    if not isinstance(acceptance, AcceptanceMetadata) or acceptance.acceptance_mode != "none":
-        raise TaskBoundaryError("human_test_candidate_not_current")
-    if (task["input_status"] != "valid" or task["cancel_requested_at"] is not None
-            or task["input_validity_revision"] != session.input_validity_revision
-            or _current_input(uow.connection, task) != reference_key(task["project_id"], session.source_input_set_ref)
-            or (task["state"] != "completed" and task["control_revision"] != session.control_revision)
-            or session.build_operation_id is None or session.build_evidence_ref is None):
-        raise TaskBoundaryError("human_test_candidate_not_current")
-    _, build = read_build_intent(uow.connection, session.build_operation_id)
-    bview = build_view(uow.connection, build)
-    if (build.task_id != task["task_id"] or build.project_id != task["project_id"]
-            or build.fixed_inputs.source_input_set_ref != session.source_input_set_ref
-            or bview.state != "succeeded" or bview.content is None or not bview.content.applicable
-            or bview.execution is None or not bview.execution.applicable):
-        raise TaskBoundaryError("human_test_candidate_not_current")
-    snapshot = build.fixed_inputs.candidate
-    entry = entry_for_attempt(uow.connection, snapshot.freeze_operation_id)
-    if (entry.state != "merged" or entry.task_id != task["task_id"]
-            or entry.build_operation_id != session.build_operation_id):
-        raise TaskBoundaryError("rework_source_work_item_unavailable")
-    return snapshot, entry, [
-        session.conclusion.evidence_ref.model_dump(mode="json"),
-        session.build_evidence_ref.model_dump(mode="json"),
-    ], build.control_revision, build.input_validity_revision
-
-
 def load_human_feedback_source(uow, task, session):
     """按已保存的人工测试结论和合并队列原开发工作项构造返工来源。"""
     from modules.integration.human_test_records import current_verification
-    from modules.integration.merge_records import entry_for_attempt
+    from modules.integration.merge_validity import require_merged_build, require_merged_report
 
     if (session.task_id != task["task_id"] or session.project_id != task["project_id"]
             or session.state != "completed" or session.conclusion is None
             or session.conclusion.conclusion != "changes_requested" or session.feedback is None):
         raise TaskBoundaryError("rework_human_conclusion_required")
 
+    view = current_verification(uow.connection, task, session)
     if session.verification_report_id is not None:
-        view = current_verification(uow.connection, task, session)
-        candidate = _read(uow.connection, task, session.candidate_id)
-        _, build = read_build_intent(uow.connection, candidate.build_operation_id)
-        snapshot = build.fixed_inputs.candidate
-        entry = entry_for_attempt(uow.connection, snapshot.freeze_operation_id)
-        if entry.state != "merged" or entry.task_id != task["task_id"]:
-            raise TaskBoundaryError("rework_source_work_item_unavailable")
-        evidence_refs = [
-            session.conclusion.evidence_ref.model_dump(mode="json"),
-            view.evidence_ref.model_dump(mode="json"),
-        ]
-        control_revision = candidate.control_revision
-        input_validity_revision = candidate.input_validity_revision
-        source_input_set_ref = candidate.source_input_set_ref
+        entry = require_merged_report(uow.connection, task, view)
+        commit = view.report.source_ref.revision
     else:
-        snapshot, entry, evidence_refs, control_revision, input_validity_revision = _human_build_source(
-            uow, task, session,
-        )
-        source_input_set_ref = session.source_input_set_ref
-
-    work_item_id, owner_session_id = _work_item(uow, task, entry.candidate)
+        entry = require_merged_build(uow.connection, task, session.build_operation_id)
+        commit = view.commit
+    evidence_refs = [session.conclusion.evidence_ref.model_dump(mode="json"), view.evidence_ref.model_dump(mode="json")]
+    work_item_id, owner_session_id = feedback_work_item(uow.connection, task, entry.candidate)
     feedback = session.feedback
     detail = "\n".join(text for text in (
         feedback.summary,
@@ -427,8 +382,8 @@ def load_human_feedback_source(uow, task, session):
     }
     return {
         "source_id": session.session_id, "source_kind": "human_test", "issues": [issue],
-        "candidate_id": session.candidate_id, "candidate_commit": snapshot.candidate_commit,
-        "source_input_set_ref": source_input_set_ref.model_dump(mode="json"),
+        "candidate_id": session.candidate_id, "candidate_commit": commit,
+        "source_input_set_ref": entry.source_input_set_ref.model_dump(mode="json"),
         "evidence_refs": evidence_refs, "work_item_id": work_item_id, "owner_session_id": owner_session_id,
-        "control_revision": control_revision, "input_validity_revision": input_validity_revision,
+        "control_revision": entry.control_revision, "input_validity_revision": entry.input_validity_revision,
     }

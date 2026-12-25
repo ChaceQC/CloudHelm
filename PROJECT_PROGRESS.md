@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-26 后端重构阶段 1 完成
+
+- **开发和恢复**　[开发工作流](modules/collaboration/development_workflow.py)负责派发、暂停和恢复。上游换候选后，下游重新提交。工具结果已到但无法继续时，桌面端显示原因和处理入口。
+- **返工和合入**　任务保留开发起点、源码目录和目标分支。人工退回已合入的版本时，从受测提交新建工作区。[合并队列](docs/development/p2-merge-queue.md)按原尝试核对取消结果。任务页推送本次交付的合入提交。
+- **预览和交付**　[沙箱模块](modules/sandboxes/)管理开发环境与预览。关闭开发预览后工作区仍可编辑。交付进度显示本次集成提交的配置声明。[发布请求](modules/delivery/release_requests.py)按项目设置等待推送或直接开始发布验证。
+- **验证**　[阶段 1 记录](docs/acceptance/backend-refactor/phase-1.md)列出命令和结果。非默认分支的自动返工、两轮人工测试、推送时序、清理恢复、空库安装、接口和桌面构建均通过。使用离线模型响应和模拟构建，未测真实应用容器、公网推送与 Tauri 窗口。
+- **进行中与阻塞**　无。恢复检查曾出现一次会话认证失败，新隔离库复测通过。Vite 仍提示两处分块循环依赖。Hub API 使用 `p1-hub-api-r30`，工作流应用为 `0.17.0`。下一步做 [RUN-01](docs/implementation/backend-refactor/02-execution.md)。
+
 ## 2026-12-25 后端重构阶段 0 完成
 
 - **PRE-03**　手动启动和 Worker 通过[同一入口](modules/collaboration/agent_start.py)派发 Run。开发模块检查权限、版本和接管状态。[公共工作流](modules/workflow/autopilot.py)负责入队、去重与重放。首次派发前被撤权时，任务显示原因和恢复方法。

@@ -124,6 +124,7 @@ def _read_waits(connection, task_id, run, deferred_result):
         waits.c.wait_condition_id, waits.c.from_run_id, waits.c.tool_call_id, waits.c.operation_id,
         waits.c.reply_deadline, waits.c.timed_out_at,
         waits.c.continuation_run_id, conditions.c.state, conditions.c.required_for_completion,
+        conditions.c.resume_blocked_reason,
     ).select_from(waits.join(conditions)).where(
         scope, waits.c.session_id == run["session_id"], conditions.c.task_id == task_id,
     ).order_by(*ordering).limit(_WAIT_LIMIT + 1)).mappings().all()

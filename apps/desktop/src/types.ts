@@ -201,7 +201,7 @@ export type CollaborationMode = "single" | "multi";
 export interface ProjectDeliveryPolicy {
   target_branch: string | null;
   acceptance: "project" | "required";
-  release: "manual" | "after_acceptance";
+  release: "manual" | "after_acceptance" | "after_push";
   auto_deploy: boolean;
   monitoring: "disabled" | "environment";
   incident_actions: ("investigate" | "restart" | "rollback" | "repair")[];
@@ -283,6 +283,7 @@ export interface Task {
   declaration: {
     title: string; goal: string; budget: { amount: string; currency: string };
     acceptance_assets_ref: EngineeringRef; source_ref: EngineeringRef;
+    source_prefix: string | null; target_branch: string | null;
   };
   cancellation: Json | null; completion_report_id: string | null; blockers: Blocker[];
   latest_requirement_change: (RequirementChange & {
@@ -929,7 +930,7 @@ export interface ReworkIssueView {
   task_id: string;
   work_item_id: string;
   owner_session_id: string | null;
-  source_kind: "review" | "verification" | "human_test";
+  source_kind: "review" | "verification" | "human_test" | "integration";
   source_id: string;
   candidate_id: string;
   candidate_commit: string;

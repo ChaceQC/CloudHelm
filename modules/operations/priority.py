@@ -22,7 +22,7 @@ from modules.operations.tables import incidents
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.version import PREVIEW_WORKFLOW
-from modules.workspaces.preview_access_tables import preview_environments
+from modules.sandboxes.preview_access_tables import preview_environments
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.priority import EmergencyPriority, HeavyOccupant, PriorityApproval, PriorityOverview
 from packages.contracts.p0.decision_common import Identifier

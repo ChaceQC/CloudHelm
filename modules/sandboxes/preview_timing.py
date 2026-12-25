@@ -1,4 +1,4 @@
-"""Same-epoch preview monotonic measurements using Linux CLOCK_BOOTTIME."""
+"""用 Linux CLOCK_BOOTTIME 核对同一时钟周期内的预览撤销耗时。"""
 
 import time
 from threading import Lock

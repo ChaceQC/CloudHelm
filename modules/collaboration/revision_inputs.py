@@ -10,7 +10,6 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
 from packages.contracts.p1.task_facts import InputSetMetadata, RequirementMetadata, TaskFactSource
-from packages.contracts.p1.task_requests import TaskDeclaration
 from packages.contracts.p2.work_plan import RequirementRevision
 
 
@@ -35,16 +34,7 @@ def register_revision_inputs(
     revision_key = _identity(task["task_id"], context.envelope.command_id, statement)
     requirement = RequirementMetadata(statement=statement)
     requirement_ref = _ref("requirement", f"task-{task['task_id']}-requirement", revision_key, "projects", requirement)
-    declaration = TaskDeclaration(
-        title=previous.title,
-        goal=statement,
-        budget=previous.budget,
-        requirement_ref=requirement_ref,
-        acceptance_assets_ref=previous.acceptance_assets_ref,
-        source_ref=previous.source_ref,
-        resource_scope_ref=previous.resource_scope_ref,
-        human_test_policy_ref=previous.human_test_policy_ref,
-    )
+    declaration = previous.model_copy(update={"goal": statement, "requirement_ref": requirement_ref})
     refs = (
         requirement_ref,
         previous.acceptance_assets_ref,

@@ -6,7 +6,7 @@ from modules.collaboration.command_support import visible_blockers
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.fact_reads import FactReader, bounded_rows
 from modules.collaboration.facts import (
-    project_cancellation_facts, project_task_control_facts, read_control_head, read_declaration,
+    cancellation_blockers, project_cancellation_facts, project_task_control_facts, read_control_head, read_declaration,
 )
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
@@ -14,7 +14,7 @@ from modules.collaboration.task_stage import derive_task_stage
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.sync.tables import event_log
 from packages.contracts.p0.task_control_contracts import cancellation_readiness
-from packages.contracts.p1.task_results import TaskBlocker, TaskView, WorkItemView
+from packages.contracts.p1.task_results import TaskView, WorkItemView
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
@@ -23,12 +23,11 @@ def _control_blockers(context, declaration, head):
     if task["state"] in {"completed", "cancelled"}:
         return ()
     if task["cancel_requested_at"] is not None:
-        decision = cancellation_readiness(project_cancellation_facts(context.uow.connection, task, head))
+        facts = project_cancellation_facts(context.uow.connection, task, head)
+        decision = cancellation_readiness(facts)
         if decision.outcome == "cancellation_eligible":
             return ()
-        blocks = tuple(TaskBlocker(code=decision.code, object_kind="operation", object_id=identity)
-                       for identity in decision.blocking_operation_ids)
-        return blocks or (TaskBlocker(code=decision.code, object_id=task["task_id"]),)
+        return cancellation_blockers(facts, decision)
     return project_task_control_facts(context.uow.connection, task, declaration, head).blockers
 
 

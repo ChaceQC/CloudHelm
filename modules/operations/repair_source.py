@@ -5,52 +5,11 @@ from sqlalchemy import func, select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import _store_reference, contract_digest, read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs, task_reference_records
-from modules.operations.repair_tables import incident_repairs
 from modules.projects.source_producer import source_import_producer_id
 from modules.projects.source_tables import project_git_sources
-from modules.sync.tables import event_log
 from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.p1.task_facts import InputSetMetadata, RegisteredReference, RequirementMetadata, SourceMetadata
 from packages.contracts.p1.task_requests import TaskBudget
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-
-
-def task_source(db, task_id, source: RegisteredGitSource) -> RegisteredGitSource:
-    """合并、工作区与 Agent 只接受服务端为该任务创建的维护分支。"""
-    repair = incident_repairs.c
-    row = db.execute(select(repair.project_id, repair.repository_id, repair.maintenance_branch)
-                     .where(repair.task_id == task_id)).one_or_none()
-    if row is None:
-        return source
-    if (row.project_id, row.repository_id) != (source.project_id, source.source_id):
-        raise TaskBoundaryError("repair_repository_mismatch")
-    return source.model_copy(update={"target_branch": row.maintenance_branch})
-
-
-def matches_task_source(db, task_id, registration, source_ref):
-    imported = registration.source_ref
-    if source_ref.object_id != imported.object_id or source_ref.authority != imported.authority:
-        return False
-    project_id = registration.source_record.source.project_id
-    repair = incident_repairs.c
-    commit = db.scalar(select(repair.source_commit).where(repair.task_id == task_id,
-        repair.project_id == project_id, repair.repository_id == imported.object_id))
-    if commit is not None:
-        return source_ref.revision == commit
-    if source_ref == imported:
-        return True
-    # 项目开发可从导入后登记的提交开始。核对原仓库的登记来源和创建任务时绑定的提交。
-    initial = db.scalar(select(task_reference_records.c.source_id).join(
-        task_inputs, task_inputs.c.source_key == task_reference_records.c.reference_key,
-    ).where(task_inputs.c.task_id == task_id, task_inputs.c.input_validity_revision == 1,
-            task_inputs.c.source_key == reference_key(project_id, source_ref)))
-    if initial and initial == read_registered_reference(db, project_id, imported).source_id:
-        return True
-    # 回合并任务还可以按创建事件核对当时的主线。
-    events = event_log.c
-    return source_ref.revision == db.scalar(select(events.payload["main_commit"].astext).where(
-        events.project_id == project_id, events.event_id == "backmerge-" + task_id,
-        events.event_type == "integration.backmerge_created"))
 
 
 def register_task_commit(db, project_id, repository_id, commit, observed_at, auth):
@@ -76,7 +35,7 @@ def register_task_commit(db, project_id, repository_id, commit, observed_at, aut
     return ref
 
 
-def linked_declaration(db, envelope, auth, original, source_ref, *, title, goal, budget=None):
+def linked_declaration(db, envelope, auth, original, source_ref, *, target_branch, title, goal, budget=None):
     """Agent 从需求引用读取正文。给新任务登记自己的要求，保留独立验收资产。"""
     project_id = envelope.scope.project_id
     previous = read_registered_reference(db, project_id, original.requirement_ref)
@@ -90,7 +49,7 @@ def linked_declaration(db, envelope, auth, original, source_ref, *, title, goal,
     effective_budget = budget if budget is not None else TaskBudget(amount="0", currency=original.budget.currency)
     return original.model_copy(update={
         "title": title[:160], "goal": goal, "requirement_ref": ref, "source_ref": source_ref,
-        "budget": effective_budget,
+        "budget": effective_budget, "target_branch": target_branch,
     })
 
 

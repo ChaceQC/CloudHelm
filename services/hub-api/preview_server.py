@@ -11,8 +11,8 @@ from pathlib import Path
 
 import uvicorn
 
-from modules.workspaces.preview_environments import installation_descriptor
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_environments import installation_descriptor
+from modules.sandboxes.preview_timing import PreviewClock
 from .preview_transport import PreviewServer
 from .server import ServerArgumentParser, _safe_error_code
 

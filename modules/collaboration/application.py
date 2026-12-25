@@ -179,18 +179,9 @@ class TaskApplication:
                 if (isinstance(request, CompleteTaskRequest) and status == 200
                         and result.outcome == "completed" and self.dbos_client is not None
                         and not context.task["is_internal"]):
-                    from modules.integration.merge_tables import merge_queue
+                    from modules.delivery.release_requests import record_development_result
 
-                    has_merged = uow.connection.scalar(select(merge_queue.c.entry_id).where(
-                        merge_queue.c.task_id == context.task["task_id"],
-                        merge_queue.c.state == "merged",
-                    ).limit(1)) is not None
-                    if has_merged:
-                        enqueue_autopilot(
-                            uow, self.dbos_client, "task.after_completed",
-                            context.task["task_id"], context.envelope.command_id,
-                            f"auto-after-completed-{context.task['task_id']}",
-                        )
+                    record_development_result(uow, self.dbos_client, context.task, context.envelope.command_id)
                 elif (isinstance(request, ResumeTaskRequest) and status == 200
                         and result.outcome == "resumed" and self.dbos_client is not None
                         and not context.task["is_internal"]):

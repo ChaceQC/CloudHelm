@@ -11,7 +11,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.operations.repair_source import task_source
+from modules.collaboration.task_source import task_source
 from modules.projects.source_commands import SourceImportApplication
 from modules.projects.source_operations import SourceImportAlreadyFailed
 from modules.projects.source_tables import project_git_sources
@@ -211,12 +211,12 @@ class EngineeringRuntime:
             enqueue_operation=engineering_enqueuer(client, "integration") if client is not None else None,
             client=client)
         if client is not None:
-            from modules.agent_runtime.autopilot_handlers import enqueue_unlocked_dependents_in_uow
-            from modules.agent_runtime.operations import notify_operation_in_uow
+            from modules.collaboration.agent_waits import notify_operation_in_uow
+            from modules.collaboration.development_workflow import enqueue_candidate_progress_in_uow
 
             notify = lambda uow, operation_id: notify_operation_in_uow(uow, client, operation_id,
                 engineering_registration=registry.registration, preview_installation=self.preview_installation)
-            notify_candidate = lambda uow, operation_id, registration: enqueue_unlocked_dependents_in_uow(
+            notify_candidate = lambda uow, operation_id, registration: enqueue_candidate_progress_in_uow(
                 uow, client, operation_id, registration,
             )
         else:
@@ -234,14 +234,16 @@ class EngineeringRuntime:
         self._development.resources = self.resources
         self.development = self._development.application
         if client is not None:
-            from modules.integration.autopilot_handlers import enqueue_after_dev_env_disposed_in_uow
             from modules.workflow.engineering_enqueuers import development_environment_enqueuer
+
+            def notify_disposed(uow, operation_id, observation):
+                from modules.integration.autopilot_handlers import enqueue_after_dev_env_disposed_in_uow
+
+                return enqueue_after_dev_env_disposed_in_uow(uow, client, operation_id, observation)
 
             self.development.enqueue_operation = development_environment_enqueuer(client)
             self.development.notify_observation = notify
-            self.development.notify_disposed = lambda uow, operation_id, observation: (
-                enqueue_after_dev_env_disposed_in_uow(uow, client, operation_id, observation)
-            )
+            self.development.notify_disposed = notify_disposed
 
     def development_controller_for(self, operation_id):
         return self._development.controller_for(operation_id)
@@ -354,9 +356,10 @@ class EngineeringRuntime:
         return execute_preview(self, operation_id)
 
     def preview_maintenance(self):
+        from modules.integration.check_execution import maintain_verification_cleanup
         from .engineering_previews import maintain_previews
 
-        return maintain_previews(self)
+        return {**maintain_previews(self), "verification_cleanups": maintain_verification_cleanup(self)}
 
     def close(self):
         self._development.close()
@@ -587,7 +590,7 @@ class EngineeringRuntime:
 
 
 def create_engineering_runtime(pools, registration=None, *, development_controller_factory=None, client=None):
-    from modules.workspaces.preview_environments import installation_descriptor
+    from modules.sandboxes.preview_environments import installation_descriptor
 
     selected = registry_module.load_registration() if registration is None else registration
     return EngineeringRuntime(

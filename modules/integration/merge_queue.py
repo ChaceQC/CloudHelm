@@ -1,8 +1,6 @@
 """按 (project_id, source_id, target_branch) 分队列集成与人工审查命令。"""
 
-from contextlib import closing
 from datetime import UTC, datetime
-from importlib import import_module
 from uuid import uuid4
 
 from sqlalchemy import insert, select
@@ -16,25 +14,22 @@ from modules.collaboration.guards import check_task_revisions, require_ordinary_
 from modules.collaboration.records import read_registered_reference, reference_key
 from modules.integration.candidates import _current_input
 from modules.integration.composition import latest_composition
-from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_options import (
     eligible_build_operation_ids, eligible_report_ids, original_candidate, task_acceptance_mode, task_queue_view,
 )
 from modules.integration.merge_records import (
-    list_entries_page, queue_head, queue_rank_for_entry, read_attempt, read_entry, read_review, save_entry,
+    IN_PROGRESS, active_task_entries, list_entries_page, queue_head, queue_rank_for_entry,
+    read_attempt, read_entry, read_review, save_entry,
 )
 from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import (
     build_completion_projection, current_merge_candidates, verified_final, verified_final_build,
 )
-from modules.operations.repair_tables import incident_repairs
-from modules.projects.tables import project_deliveries
 from modules.sync.events import append_event
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_git import RegisteredGitSource, git_branch_ref
+from packages.contracts.p1.workspace_git import git_branch_ref
 from packages.contracts.p2.merge_queue import (
     MERGE_SCHEMA, AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry,
     MergeQueuePage, MergeQueueView, ReviewMergeRequest,
@@ -70,75 +65,50 @@ def _normalize_target_branch(branch: str) -> str:
         raise TaskBoundaryError("git_target_branch_invalid", status_code=422) from None
 
 
-def _verify_bare_branch_exists(source: RegisteredGitSource, *, git_root=None) -> None:
-    if git_root is not None:
-        try:
-            with closing(GitObjectStore(git_root)) as git:
-                git.register_source(source)
-                MergeGitStore(git).current_tip(source)
-            return
-        except WorkspaceFileError as error:
-            raise TaskBoundaryError(error.code, status_code=422) from None
-    registry_module = import_module("services.dev-runner.engineering_registry")
-    registration = registry_module.load_registration()
-    if registration is None:
-        raise TaskBoundaryError("git_target_branch_unavailable", status_code=422)
-    try:
-        with (
-            registry_module.EngineeringRegistry(registration).admit(0) as storage,
-            closing(GitObjectStore(storage.git_root)) as git,
-        ):
-            git.register_source(source)
-            MergeGitStore(git).current_tip(source)
-    except WorkspaceFileError as error:
-        raise TaskBoundaryError(error.code, status_code=422) from None
-    except (OSError, registry_module.DevelopmentStorageError, registry_module.EngineeringRegistryError):
-        raise TaskBoundaryError("git_target_branch_unavailable", status_code=422) from None
+def dispatch_merge(uow, enqueue_operation, entry, phase, command):
+    if enqueue_operation is None:
+        return
+    prefix = f"reconcile-{command.command_id}" if phase == "reconcile" else phase
+    operation_id = f"merge-{prefix}-{entry.attempt_id}"
+    enqueue_operation(uow, operation_id, command.command_id, operation_id, entry.version, command.request_digest)
 
 
-def _resolve_target_source(
-    connection, task_id: str, source: RegisteredGitSource, requested_branch: str | None, *, git_root=None,
-) -> RegisteredGitSource:
-    target = connection.scalar(select(project_deliveries.c.target_branch).where(
-        project_deliveries.c.task_id == task_id,
-    ))
-    if target is not None:
-        if requested_branch is not None and _normalize_target_branch(requested_branch) != target:
-            raise TaskBoundaryError("delivery_branch_mismatch", status_code=422)
-        requested_branch = target
-    if requested_branch is None:
-        return source
-    resolved_branch = _normalize_target_branch(requested_branch)
-    repair_branch = connection.scalar(select(incident_repairs.c.maintenance_branch).where(
-        incident_repairs.c.task_id == task_id,
-    ))
-    if repair_branch is not None and resolved_branch != repair_branch:
-        raise TaskBoundaryError("repair_branch_override_forbidden", status_code=422)
-    resolved_source = source.model_copy(update={"target_branch": resolved_branch})
-    if resolved_branch != source.target_branch or git_root is not None:
-        _verify_bare_branch_exists(resolved_source, git_root=git_root)
-    return resolved_source
+def start_head(uow, enqueue_operation, entry):
+    head = queue_head(uow.connection, entry.project_id, entry.source.source_id, entry.source.target_branch)
+    if head is not None and head.state == "queued":
+        head = save_entry(uow.connection, head, state="preparing")
+        command = get_by_id(uow.connection, head.command_id)
+        dispatch_merge(uow, enqueue_operation, head, "prepare", command.envelope)
+
+
+def finish_entry(uow, entry, state, command_id, version):
+    entry = save_entry(uow.connection, entry, state=state, version=version)
+    record_event(uow, entry, "merge-completed-" + entry.attempt_id, "integration." + state, entry, command_id)
+    return entry
+
+
+def cancel_task_merges(context: TaskCommandContext, client):
+    """取消命令已锁定项目和任务，先撤回本任务所有未执行条目，再唤醒对应分支。"""
+    uow, command = context.uow, context.envelope
+    enqueue = engineering_enqueuer(client, "integration")
+    queues = {}
+    statement = active_task_entries(context.task["task_id"]).with_for_update()
+    for data in uow.connection.scalars(statement):
+        entry = MergeQueueEntry.model_validate(data)
+        if entry.state in IN_PROGRESS:
+            dispatch_merge(uow, enqueue, entry, "reconcile", command)
+            continue
+        finish_entry(uow, entry, "withdrawn", command.command_id, context.task["version"])
+        queues[entry.source.source_id, entry.source.target_branch] = entry
+    for entry in queues.values():
+        start_head(uow, enqueue, entry)
 
 
 class MergeQueueApplication:
-    def __init__(self, engine, control_engine, *, enqueue_operation=None, client=None, git_root=None):
+    def __init__(self, engine, control_engine, *, enqueue_operation=None, client=None):
         self.engine, self.control_engine = engine, control_engine
         self.enqueue_operation = enqueue_operation
         self.client = client
-        self.git_root = git_root
-
-    def _dispatch(self, uow, entry, phase, command_id):
-        if self.enqueue_operation is not None:
-            command = get_by_id(uow.connection, command_id)
-            # 新命令在派发前已由同一调用方写入 commands 表。
-            self.enqueue_operation(uow, "merge-" + phase + "-" + entry.attempt_id,
-                command_id, "merge-" + phase + "-" + entry.attempt_id, entry.version, command.envelope.request_digest)
-
-    def start_head(self, uow, project_id, source_id=None, target_branch=None):
-        head = queue_head(uow.connection, project_id, source_id, target_branch)
-        if head is not None and head.state == "queued":
-            head = save_entry(uow.connection, head, state="preparing")
-            self._dispatch(uow, head, "prepare", head.command_id)
 
     def _prepare(self, uow, actor, task_id, request, key, entry_id=None):
         action = "review.submit" if isinstance(request, ReviewMergeRequest) else "candidate.submit"
@@ -160,23 +130,19 @@ class MergeQueueApplication:
             require_ordinary_progress(uow.connection, task_id, expected_version=request.expected_version,
                 expected_control_revision=request.expected_control_revision,
                 expected_input_validity_revision=request.expected_input_validity_revision)
-            candidate, source, input_set, composed = original_candidate(uow.connection, task, request.candidate_id)
-            source = _resolve_target_source(
-                uow.connection, task_id, source, request.target_branch, git_root=self.git_root,
-            )
-            if composed:
-                # _prepare 已锁住任务；同一候选在同一目标分支重复提交时只入队一次。
-                existing = uow.connection.scalar(select(merge_queue.c.record_json).where(
-                    merge_queue.c.task_id == task_id,
-                    merge_queue.c.source_id == source.source_id,
-                    merge_queue.c.target_branch == source.target_branch,
-                    merge_queue.c.state != "withdrawn",
-                    merge_queue.c.record_json["candidate"]["candidate_id"].astext == candidate.candidate_id,
-                ))
-                if existing is not None:
-                    entry = MergeQueueEntry.model_validate(existing)
-                    save_result(uow.connection, command, entry, status_code=202, authorization=context.authorization.envelope)
-                    return entry
+            candidate, source, input_set = original_candidate(uow.connection, task, request.candidate_id)
+            # 用户和 Worker 可能先后提交同一个候选。沿用原条目及其合并结果。
+            existing = uow.connection.scalar(select(merge_queue.c.record_json).where(
+                merge_queue.c.task_id == task_id,
+                merge_queue.c.source_id == source.source_id,
+                merge_queue.c.target_branch == source.target_branch,
+                merge_queue.c.state != "withdrawn",
+                merge_queue.c.record_json["candidate"]["candidate_id"].astext == candidate.candidate_id,
+            ))
+            if existing is not None:
+                entry = MergeQueueEntry.model_validate(existing)
+                save_result(uow.connection, command, entry, status_code=202, authorization=context.authorization.envelope)
+                return entry
             acceptance_mode = task_acceptance_mode(uow.connection, task)
             update_task(context)
             entry = MergeQueueEntry(
@@ -194,7 +160,7 @@ class MergeQueueApplication:
             ))
             record_event(uow, entry, "merge-enqueued-" + command.command_id, "integration.enqueued", entry, command.command_id)
             save_result(uow.connection, command, entry, status_code=202, authorization=context.authorization.envelope)
-            self.start_head(uow, entry.project_id, entry.source.source_id, entry.source.target_branch)
+            start_head(uow, self.enqueue_operation, entry)
             return entry
 
     def review(self, actor, entry_id, request, *, idempotency_key):
@@ -270,18 +236,14 @@ class MergeQueueApplication:
                 check_task_revisions(context.task, expected_version=request.expected_version,
                     expected_control_revision=request.expected_control_revision,
                     expected_input_validity_revision=request.expected_input_validity_revision)
-                if entry.attempt_id != request.attempt_id or entry.state not in {"preparing", "applying"}:
+                if entry.attempt_id != request.attempt_id or entry.state not in IN_PROGRESS:
                     raise TaskBoundaryError("merge_entry_not_reconcilable")
                 save_result(uow.connection, context.envelope, entry, status_code=202,
                             authorization=context.authorization.envelope)
-                operation_id = "merge-reconcile-" + context.envelope.command_id + "-" + entry.attempt_id
-                if self.enqueue_operation is not None:
-                    self.enqueue_operation(uow, operation_id, context.envelope.command_id, operation_id,
-                                           entry.version, context.envelope.request_digest)
+                dispatch_merge(uow, self.enqueue_operation, entry, "reconcile", context.envelope)
                 return entry
             self._guard(context, entry, request)
-            if (entry.state in {"merged", "withdrawn", "applying"}
-                    or entry.state == "preparing" and request.action != "withdraw"):
+            if entry.state in {"merged", "withdrawn"} or entry.state in IN_PROGRESS:
                 raise TaskBoundaryError("merge_entry_not_actionable")
             values = {}
             if request.action == "merge":
@@ -336,9 +298,9 @@ class MergeQueueApplication:
             save_result(uow.connection, context.envelope, entry, status_code=202,
                         authorization=context.authorization.envelope)
             if entry.state == "applying":
-                self._dispatch(uow, entry, "apply", context.envelope.command_id)
+                dispatch_merge(uow, self.enqueue_operation, entry, "apply", context.envelope)
             else:
-                self.start_head(uow, entry.project_id, entry.source.source_id, entry.source.target_branch)
+                start_head(uow, self.enqueue_operation, entry)
             return entry
 
     def query(self, actor, entry_id):

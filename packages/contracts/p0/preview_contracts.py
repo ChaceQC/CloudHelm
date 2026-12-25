@@ -267,9 +267,8 @@ class PreviewRevocation(Contract):
         return self
 
 
-def revocation_status(record: PreviewRevocation) -> str:
-    if not record.timing_evidence_current or record.hub_clock_epoch != record.observed_hub_clock_epoch:
-        return "pending_time_unknown"
+def all_preview_proxies_closed(record: PreviewRevocation) -> bool:
+    """只判断代理是否都已拒绝新访问且断开存量连接，计时结果单独核对。"""
     expected = set(record.required_proxies) | set(record.additional_possible_proxies)
     closed = {
         item.proxy for item in record.closures
@@ -277,7 +276,13 @@ def revocation_status(record: PreviewRevocation) -> str:
         and item.remaining_client_connections == item.remaining_upstream_connections == 0
         and item.denied_at is not None and item.connections_closed_at is not None
     }
-    if closed != expected:
+    return closed == expected
+
+
+def revocation_status(record: PreviewRevocation) -> str:
+    if not record.timing_evidence_current or record.hub_clock_epoch != record.observed_hub_clock_epoch:
+        return "pending_time_unknown"
+    if not all_preview_proxies_closed(record):
         return "timed_out" if record.elapsed_upper_ms >= REVOKE_TIMEOUT_MS else "pending"
     last_confirmation = max(item.received_elapsed_upper_ms for item in record.closures)
     return "effective" if last_confirmation <= REVOKE_TIMEOUT_MS else "effective_late"

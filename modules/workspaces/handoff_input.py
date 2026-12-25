@@ -1,9 +1,8 @@
 """Explicit review of the development input invalidated by one workspace return."""
 
-from graphlib import TopologicalSorter
 from uuid import uuid4
 
-from sqlalchemy import case, select, update
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from database.commands import lock_and_get, save_result
@@ -13,7 +12,7 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, task_resource
 from modules.collaboration.input_commands import advance_reviewed_handoff_input
 from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
+from modules.collaboration.work_item_mutations import continue_handoff_submissions
 from modules.collaboration.writable_paths import read_writable_policy
 from modules.identity.actors import Actor
 from modules.identity.authorization import authorize_current
@@ -45,29 +44,6 @@ class _HandoffInputInvalidated(Contract):
     handoff_id: Identifier
     input_validity_revision: Revision
     returned_snapshot_digest: Digest
-
-
-def reset_returned_work(connection, binding: WorkspaceBinding) -> None:
-    """交还会改变工作区版本。即使没改文件，本项和依赖它的开发项也要重新提交。"""
-    assignment = work_items.c.run_requirements_json["assignment"]
-    rows = connection.execute(select(work_items.c.work_item_id, assignment.label("assignment")).where(
-        work_items.c.task_id == binding.task_id, work_items.c.state != "cancelled",
-        assignment["key"].astext != "integration"))
-    plan = {row.assignment["key"]: row for row in rows}
-    affected = {binding.work_item_id}
-    graph = TopologicalSorter({key: row.assignment["depends_on"] for key, row in plan.items()})
-    for key in graph.static_order():
-        row = plan[key]
-        if any(plan[parent].work_item_id in affected for parent in row.assignment["depends_on"]):
-            affected.add(row.work_item_id)
-
-    connection.execute(update(work_items).where(
-        work_items.c.work_item_id.in_(affected), work_items.c.state != "cancelled",
-    ).values(revision=work_items.c.revision + 1, state=case((work_items.c.state == "blocked", "blocked"), else_="ready"),
-        accepted_input_set_key=None, acceptance_evidence_key=None,
-        run_requirements_json=work_items.c.run_requirements_json.delete_path(
-            ["submitted_candidate_id"]).delete_path(["dependency_candidates"])))
-    refresh_work_dependencies(connection, binding.task_id)
 
 
 def record_handoff_input_invalidation(
@@ -126,7 +102,7 @@ def confirm_handoff_input(
                 require_assigned_path(policy, requirements, change.path)
         context = TaskCommandContext(uow, actor, task, authorization, command)
         advance_reviewed_handoff_input(context)
-        _continue_submissions(connection, context.task)
+        continue_handoff_submissions(connection, context.task)
         result = WorkspaceHandoffInputConfirmationResult(command_id=command.command_id, task_id=task["task_id"],
             handoff_id=handoff_id, version=context.task["version"], control_revision=context.task["control_revision"],
             input_validity_revision=context.task["input_validity_revision"], returned_snapshot_digest=snapshot_digest)
@@ -143,33 +119,6 @@ def confirm_handoff_input(
                 f"auto-handoff-confirmed-{handoff_id}-{command.command_id}",
             )
         return result
-
-
-def _continue_submissions(connection, task):
-    """只保留未受交还影响的开发候选。上次集成的验收结论仍需重验。"""
-    revision = task["input_validity_revision"]
-    previous = revision - 2  # 交还和确认各推进一次输入版本。
-    rows = connection.execute(select(work_items.c.work_item_id, work_items.c.state, work_items.c.run_requirements_json).where(
-        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
-        work_items.c.state != "cancelled",
-        work_items.c.run_requirements_json["assignment"]["key"].astext != "integration"))
-    for row in rows:
-        requirements = row.run_requirements_json
-        continued = requirements.get("continued_through") == previous
-        values = {}
-        if row.state in ("submitted", "accepted"):
-            start = requirements["continued_from"] if continued else previous
-            if row.state == "accepted":
-                values.update(state="submitted", revision=work_items.c.revision + 1,
-                              accepted_input_set_key=None, acceptance_evidence_key=None)
-        elif continued:
-            # 保留之前确认过的接口适用性，新提交仍须来自交还后的版本。
-            start = revision
-        else:
-            continue
-        connection.execute(update(work_items).where(work_items.c.work_item_id == row.work_item_id).values(
-            **values,
-            run_requirements_json={**requirements, "continued_from": start, "continued_through": revision}))
 
 
 def _verify_current_return(

@@ -17,6 +17,7 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_ordinary_progress, read_task
 from modules.collaboration.records import contract_digest, validate_declaration_references
 from modules.collaboration.tables import task_declarations, tasks, work_items
+from modules.collaboration.task_source import bind_task_source
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject, lock_project_policy
@@ -57,14 +58,15 @@ def _insert_task(uow, envelope, project, request, *, is_internal: bool = False):
     if project["revision"] != request.expected_project_revision:
         raise TaskBoundaryError("resource_revision_conflict")
     validate_declaration_references(uow.connection, project["project_id"], request.declaration)
+    declaration = bind_task_source(uow.connection, project, request.declaration)
     assert_schema_ready(uow.connection)
     # Target remains the fixed Project until dedupe is known to be new. These IDs
     # are allocated only now, so retries never hash a fresh random Task target.
     task_id, declaration_id = uuid4().hex, uuid4().hex
     uow.connection.execute(insert(task_declarations).values(
         declaration_id=declaration_id, project_id=project["project_id"],
-        declaration_json=request.declaration.model_dump(mode="json"),
-        declaration_digest=contract_digest(request.declaration), created_by_command_id=envelope.command_id,
+        declaration_json=declaration.model_dump(mode="json"),
+        declaration_digest=contract_digest(declaration), created_by_command_id=envelope.command_id,
     ))
     uow.connection.execute(insert(tasks).values(
         task_id=task_id, project_id=project["project_id"], declaration_id=declaration_id,

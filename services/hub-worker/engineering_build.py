@@ -236,7 +236,7 @@ def _register_inspection(runtime, record, runner, group, inspection, *, actor=No
             register_verified_build_content(uow, operation_id, content, actor=actor)
         register_verified_build_observation(uow, operation_id, physical, actor=actor)
         if runtime.client is not None:
-            from modules.agent_runtime.operations import notify_operation_in_uow
+            from modules.collaboration.agent_waits import notify_operation_in_uow
 
             notify_operation_in_uow(uow, runtime.client, operation_id,
                 engineering_registration=runtime.registry.registration,

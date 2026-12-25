@@ -10,7 +10,7 @@ from modules.delivery.commands import _candidate
 from modules.integration.merge_builds import candidate_source_input_is_current, read_registered_candidate_source
 from modules.workspaces.operations import read_workspace_operation
 from modules.workspaces.receipts import read_workspace_registration
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource
 

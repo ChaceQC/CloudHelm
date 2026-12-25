@@ -17,14 +17,14 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import read_registered_reference
 from modules.collaboration.tables import work_items
+from modules.collaboration.task_source import task_source
 from modules.collaboration.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.integration.candidate_read import CandidateReadSpec, read_current_candidate_spec
-from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.safe_paths import WorkspaceFileError
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p1.build_records import BuildFixedInputs
 from packages.contracts.p1.project_descriptor import (
     DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, parse_project_descriptor_bytes,
@@ -69,7 +69,9 @@ NAMED_FULL_INSTRUCTIONS = (
     "After edits, inspect workspace_status/workspace_diff and resume the development environment before running "
     "workspace_run_test, workspace_run_lint, workspace_http_probe or allowlisted sandbox_exec "
     "inside the isolated container (never host shell). "
-    "Use compose_validate before changing service topology or Compose config, and workspace_dependency_plan before changing "
+    "增减运行参数、凭据或挂载文件时，同步更新 Compose 的 x-cloudhelm.parameters、secret_refs 或 config_files，"
+    "写清哪些服务读取它们。只写声明，别读取或填写线上密钥。提交前用 compose_validate 核对 runtime_inputs。"
+    "Use workspace_dependency_plan before changing "
     "dependency manifests or locks. Freeze a candidate with workspace_submit_candidate before build_request; on a shared host, "
     "dispose any active or suspended development environment with workspace_control_environment(action='dispose') before "
     "build_request (suspend keeps the heavy resource reservation). Await required results, and inspect build_result for diagnostics. "
@@ -134,6 +136,10 @@ class ContextReadSpec:
     app_directory: str | None = None
     deployment_changes: tuple[dict, ...] = ()
     deployment_selection: dict | None = None
+
+    @property
+    def source_commit(self) -> str:
+        return self.workspace.base_commit if self.workspace else self.request.context.baseline_commit
 
 
 def _workspace_binding(connection, task_id, work_item_id):
@@ -355,7 +361,7 @@ def _load_project_descriptor(
     if code_reader is not None:
         return _read_paginated_descriptor(
             lambda start_line, start_column: code_reader(
-                spec.source, spec.request.context.baseline_commit, "code.read_file",
+                spec.source, spec.source_commit, "code.read_file",
                 CodeReadFile(
                     path=DESCRIPTOR_FILENAME,
                     start_line=start_line,
@@ -393,7 +399,7 @@ def _load_project_descriptor(
             )
         )
         try:
-            loaded = source_loader(spec.source, spec.request.context.baseline_commit, (read_req,))
+            loaded = source_loader(spec.source, spec.source_commit, (read_req,))
         except Exception as error:
             if page_index == 0 and _is_descriptor_missing_error(error):
                 return None, False
@@ -612,7 +618,7 @@ def assemble_context(
         if spec.work_plan is not None:
             payload["source"] = read_coordinator_source(source_loader, spec.source, context)
         else:
-            payload["source"] = source_loader(spec.source, context.baseline_commit, context.source_reads)
+            payload["source"] = source_loader(spec.source, spec.source_commit, context.source_reads)
     descriptor, descriptor_present = _load_project_descriptor(
         spec, source_loader, candidate_reader, payload["source"], code_reader=code_reader,
     )

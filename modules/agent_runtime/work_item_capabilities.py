@@ -11,15 +11,15 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_fact_source, read_registered_reference
+from modules.collaboration.task_source import matches_task_source
 from modules.collaboration.writable_paths import assigned_paths
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
-from modules.operations.repair_source import matches_task_source
 from modules.projects.source_operations import SourceImportError
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
-from modules.workspaces.preview_environments import PreviewInstallation
+from modules.sandboxes.preview_environments import PreviewInstallation
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import Action
 from packages.contracts.p0.preview_contracts import check_client_route

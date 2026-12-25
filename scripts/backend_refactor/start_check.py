@@ -16,7 +16,7 @@ from sqlalchemy import event, func, select
 from database.commands import commands
 from database.connection import create_engine_from_settings
 from database.uow import DatabaseFailure, UnitOfWork
-from modules.agent_runtime import autopilot_handlers
+from modules.collaboration import development_workflow
 from modules.agent_runtime.admission import RuntimeAdmission
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.agent_runtime.tables import agent_runs, agent_sessions
@@ -254,7 +254,7 @@ def _check_permission_change(hub, original):
         job = db.scalars(select(autopilot_jobs.c.workflow_id).where(autopilot_jobs.c.subject_id == task_id)).one()
 
     # 在 Worker 领取作业后、实际派发前修改权限，原用户仍有启动权限，只有版本发生变化。
-    start = autopilot_handlers.start_work_item_run
+    start = development_workflow.start_work_item_run
 
     def change_role(*args, **kwargs):
         grant = ProjectApplication(hub.api.normal).grant_role(hub.actor, PROJECT, GrantProjectRoleRequest(
@@ -264,7 +264,7 @@ def _check_permission_change(hub, original):
         assert grant.body.project.permission_revision == project.permission_revision + 1
         return start(*args, **kwargs)
 
-    with patch.object(autopilot_handlers, "start_work_item_run", change_role):
+    with patch.object(development_workflow, "start_work_item_run", change_role):
         outcome = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, job)
     assert (outcome["state"], outcome["reason_code"]) == ("waiting_user", "permission_revision_changed")
     with hub.worker.normal.connect() as db:

@@ -242,6 +242,7 @@ class TaskAgentWait(Contract):
     operation_id: Identifier
     state: Literal["waiting", "satisfied", "closed"]
     continuation_run_id: Identifier | None
+    resume_blocked_reason: Identifier | None
     required_for_completion: bool
     reply_deadline: UtcTimestamp | None
     timed_out_at: UtcTimestamp | None

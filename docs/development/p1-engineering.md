@@ -24,7 +24,7 @@
 
 ## 4. 工程入口与本机注册
 
-工程 HTTP 接口按当前身份和资源检查权限。需要后台执行的命令在短事务内登记并入队 DBOS，单 worker 执行（`engineering` 队列并发为 `1`）。Git、文件和容器操作都在事务提交后执行。查询部署要求不需要 Task。
+工程 HTTP 接口按当前身份和资源检查权限。需要后台执行的命令在短事务内登记并入队 DBOS，单 Worker 的 `engineering` 队列默认并行处理 2 项工作。网络推送和容器操作在事务外执行。查询部署要求不需要 Task。
 
 | 用途 | HTTP 入口 |
 |---|---|
@@ -34,7 +34,6 @@
 | 发起分析、查询分析列表及可选源码 | `POST /api/projects/{project_id}/deployment-analyses`、`GET /api/projects/{project_id}/deployment-analyses` |
 | 查看建议、采纳或取消 | `GET /api/projects/{project_id}/deployment-analyses/{analysis_id}`、在该路径下 `POST /adoptions`、`POST /api/tasks/{task_id}/cancel` |
 | 为外部 Git 创建开发任务 | `POST /api/projects/{project_id}/project-tasks` |
-| 为内置便签创建开发任务 | `POST /api/projects/{project_id}/reference-tasks` |
 | 创建、查看独立工作区 | `POST /api/tasks/{task_id}/workspaces`；`GET /api/workspaces/{workspace_id}` |
 | 检出工作区、改文件、提交候选 | `POST /api/workspaces/{workspace_id}/materialize`、`/files`、`/candidates` |
 | 查工作区操作与候选内容 | `GET /api/workspaces/{workspace_id}/operations/{operation_id}`、`/candidates/{candidate_id}` |
@@ -83,9 +82,15 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 
 ### 为外部项目登记开发输入
 
-直接新建与采纳变更都需要工作区写入权限。填写标题、目标、预算、协作方式、独立验收包 `acceptance`、资源策略 `resource_policy=project-development` 和人工测试要求 `human_test`（`required` 或 `disabled`）。直接新建还需填写 `expected_project_revision`、完整 `source_ref` 和 1～64 条 `writable_paths`。采纳时由已勾选的建议决定可写文件。路径相对仓库根目录，按文件逐个授权，包括准备新增的文件。
+直接新建与采纳变更都需要工作区写入权限。填写标题、目标、预算、协作方式、资源策略 `resource_policy=project-development` 和人工测试要求 `human_test`（`required` 或 `disabled`）。采纳时由已勾选的建议决定可写文件。
 
-Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。目前开放[观星手册](../../examples/static-site/README.md)的 `handbook-v1`、`handbook-v2`，[Node 双服务](../../examples/node-pair/README.md)的 `node-pair-v1`、`node-pair-v2`，以及 `reference-notes` 便签验收包。检查方法记录独立脚本的摘要。没有对应验收包的项目仍可做只读分析。观星手册支持从开发到[独立验收和创建 Release](p1-delivery.md#1-当前支持范围)。误用便签入口返回 `project_task_inputs_required`。
+直接新建时，向 `POST /api/projects/{project_id}/project-tasks` 提交 `expected_project_revision` 和完整的 `source_ref`。
+
+- 默认使用 `source_ref.revision` 指定的已登记提交。仅当 `follow_latest=true` 时，Hub 在创建任务时读取本地托管仓库目标分支的最新提交，并登记实际采用的提交。
+- `target_branch` 指定合入分支，省略时依次使用项目设置和仓库登记的默认分支。创建任务时会把实际提交、登记的源码子目录 `source_prefix` 和合入分支写入任务声明。后续合并沿用该分支。
+- Hub 读取开发起点的 `cloudhelm.project.json`，按其中的 `acceptance` 和 `mutable_path_globs` 确定验收项及可写范围。可传 1～128 条 `writable_globs` 进一步缩小范围，路径相对源码子目录。未声明可写范围时默认允许修改该目录下所有未受保护的文件。
+
+Hub 将需求、验收资产、源码、资源策略、人工测试策略和检查方法登记为六项输入。未声明独立验收项的项目按集成构建结果检查，项目设置要求独立验收时会拒绝创建这类任务。
 
 工作项只能进一步缩小开发范围。项目描述禁止修改的路径、敏感文件和独立验收目录不可写。组合结果的 `file_owners` 记录每个改动文件来自哪个工作项，合并尝试的 `changed_paths` 列出相对目标分支的实际改动，包含删除的文件。范围外的改动会使合并停止。
 
@@ -144,4 +149,4 @@ Worker 正常关闭时会停掉自己管着的开发服务，但这不等于用�
 
 ### 5.3 已知限制
 
-底层 Git 目前只支持托管 bare 仓库和独立工作文件，不支持外部认证仓库的推送、LFS、submodule、完整 Git 权限模式和来源迁移。其余功能的当前验证进度以[支持矩阵](../acceptance/support-matrix.md)和 [PROJECT_PLAN.md](../../PROJECT_PLAN.md) 为准。
+底层 Git 使用托管裸仓库和独立工作文件，支持源码子目录和[推送指定提交](p2-merge-queue.md#推送远端)。LFS、submodule、完整 Git 权限模式和来源迁移尚未支持。验证范围见[支持矩阵](../acceptance/support-matrix.md)。

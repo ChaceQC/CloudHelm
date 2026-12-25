@@ -1,17 +1,16 @@
-"""Human feedback after completion creates a linked draft at the tested source."""
+"""已完成任务收到人工测试反馈时，从受测提交创建关联修复草稿。"""
 
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
+from modules.collaboration.facts import read_completion_report, read_declaration
 from modules.collaboration.lifecycle_commands import _insert_task
-from modules.collaboration.records import _store_reference, read_registered_reference, reference_key
-from modules.collaboration.tables import task_reference_records
+from modules.integration.merge_validity import task_acceptance_mode
+from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.task_requests import CreateTaskRequest, TaskBudget
-from packages.contracts.p1.task_facts import RegisteredReference, SourceMetadata
+from packages.contracts.p1.task_requests import CreateTaskRequest
 
 
 class HumanTestRepairLink(Contract):
@@ -22,42 +21,35 @@ class HumanTestRepairLink(Contract):
 
 
 def create_human_test_repair(uow, context, session, feedback):
-    """The authorized conclusion command owns this transaction and deduplication."""
-    source_ref = next((ref for ref in session.input_set.references
-                       if ref.kind == "source" and ref.object_id == "candidate-source-" + session.candidate_id), None)
-    if source_ref is None:
+    """提交结论时已核对会话的当前证据，这里再对照原任务的只读完成报告。"""
+    db, task = uow.connection, context.task
+    completion = read_completion_report(db, task)
+    if completion is None or completion.task_id != session.task_id:
         raise TaskBoundaryError("human_test_repair_source_unavailable")
-    import rfc8785
-
-    from modules.integration.validity import selected_verification
-
-    selected = selected_verification(uow.connection, context.task)
-    proof = read_registered_reference(uow.connection, session.project_id, selected.evidence_ref)
-    metadata = SourceMetadata(commit=source_ref.revision)
-    key = reference_key(session.project_id, source_ref)
-    existing = uow.connection.scalar(select(task_reference_records.c.reference_key).where(
-        task_reference_records.c.reference_key == key))
-    if existing is None:
-        identity = "human-repair-source-" + key[7:]
-        record = RegisteredReference(project_id=session.project_id, registration_id=identity,
-            source_id=proof.source_id, source_record_id=identity, reference=source_ref,
-            metadata=metadata, observed_at_utc=session.conclusion.concluded_at_utc)
-        _store_reference(uow.connection, record, rfc8785.dumps(metadata.model_dump(mode="json")),
-                         context.authorization.envelope)
-    elif read_registered_reference(uow.connection, session.project_id, source_ref).metadata != metadata:
+    basis = completion.basis
+    evidence = (session.build_evidence_ref if task_acceptance_mode(db, task) == "none"
+                else session.verification_report_ref)
+    tested = next((ref for ref in session.input_set.references if ref == basis.integrated_source_ref), None)
+    if (tested is None or session.candidate_ref != basis.final_candidate_ref
+            or session.final_input_set_ref != basis.input_set_ref or evidence not in basis.required_evidence_refs):
         raise TaskBoundaryError("human_test_repair_source_changed")
-    declaration = read_declaration(uow.connection, context.task)
-    declaration = declaration.model_copy(update={
-        "title": ("人测修复：" + declaration.title)[:160],
-        "goal": ("修复人测反馈（" + session.session_id + "）：\n" + feedback.summary)[:4096],
-        "source_ref": source_ref,
-        "budget": TaskBudget(amount="0", currency=declaration.budget.currency),
-    })
-    project = uow.connection.execute(select(projects).where(
+    original = read_declaration(db, task)
+    source_ref = register_task_commit(db, session.project_id, original.source_ref.object_id,
+        tested.revision, session.conclusion.concluded_at_utc, context.authorization.envelope)
+    goal = "\n".join(line for line in (
+        f"修复人工测试 {session.session_id} 发现的问题。", feedback.summary,
+        "复现步骤：" + feedback.steps if feedback.steps else "",
+        "预期结果：" + feedback.expected if feedback.expected else "",
+        "实际结果：" + feedback.actual if feedback.actual else "",
+    ) if line)
+    declaration = linked_declaration(db, context.envelope, context.authorization.envelope, original,
+        source_ref, target_branch=original.target_branch, title="人工测试修复：" + original.title, goal=goal[:4096])
+    project = db.execute(select(projects).where(
         projects.c.project_id == session.project_id,
     ).with_for_update()).mappings().one()
     request = CreateTaskRequest(expected_project_revision=project["revision"], declaration=declaration)
     result = _insert_task(uow, context.envelope, project, request)
+    bind_task_inputs(uow, context.actor, context.authorization, context.envelope, session.task_id, result, declaration)
     link = HumanTestRepairLink(session_id=session.session_id, original_task_id=session.task_id,
                               repair_task_id=result.task_id, candidate_id=session.candidate_id)
     append_event(uow.connection, command_id=context.envelope.command_id, project_id=session.project_id,

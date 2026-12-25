@@ -1,4 +1,4 @@
-"""Runner queried observations; the Hub never accepts caller supplied physical facts."""
+"""向 Runner 查询开发环境的实际状态并登记结果。"""
 
 from dataclasses import dataclass, field
 import hashlib
@@ -14,11 +14,11 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.development_queries import (
+from modules.sandboxes.development_queries import (
     WorkspaceDevelopmentError, read_development_environment,
     read_development_operation_record,
 )
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as operation_table,
     workspace_development_environments as environment_table,
 )

@@ -214,9 +214,7 @@ export function ProjectSettingsPanel({
             default_human_test_skip_allowed: nextHumanTest === "required"
               ? Boolean(form.default_human_test_skip_allowed)
               : false,
-            max_auto_continue_rounds: Number.isFinite(Number(form.max_auto_continue_rounds))
-              ? Number(form.max_auto_continue_rounds)
-              : DEFAULT_AUTOMATION.max_auto_continue_rounds,
+            max_auto_continue_rounds: Number(form.max_auto_continue_rounds),
             max_auto_rework_attempts: Number(form.max_auto_rework_attempts),
             web_access_enabled: Boolean(form.web_access_enabled),
             web_allowed_domains: parsedDomains,
@@ -484,6 +482,24 @@ export function ProjectSettingsPanel({
         {/* Card 3: Auto-advance Limits */}
         <section className="ch-card">
           <h2 className="ch-section-title">自动推进上限</h2>
+          <label className="ch-field">
+            <span className="ch-field-label">每个会话自动继续的轮数（0～32 轮）</span>
+            <input
+              className="ch-input ch-input-mono"
+              style={{ maxWidth: 260 }}
+              type="number"
+              min={0}
+              max={32}
+              disabled={!canManage || savingAll}
+              value={form.max_auto_continue_rounds}
+              onChange={e => {
+                markAutomationDirty();
+                setForm(prev => ({ ...prev, max_auto_continue_rounds: Number(e.target.value) }));
+              }}
+              required
+            />
+            <span className="ch-field-hint">设为 0 时由你手动继续。收到工具结果或同事回复后继续，不占轮数。</span>
+          </label>
           <label className="ch-field">
             <span className="ch-field-label">自动返工次数上限（0～16 次）</span>
             <input

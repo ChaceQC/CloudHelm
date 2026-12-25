@@ -68,7 +68,7 @@ class InboxGateway:
         self.preview_installation = preview_installation
 
     def send_message(self, run_id, query: SendMessage):
-        from .operations import notify_operation_in_uow
+        from modules.collaboration.agent_waits import notify_operation_in_uow
 
         with UnitOfWork(self.engine) as uow:
             # 已经开始处理的回复在暂停期间也可以入库，续接仍需任务恢复。

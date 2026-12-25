@@ -9,7 +9,7 @@ from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.collaboration.writable_paths import read_writable_paths
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
@@ -25,6 +25,7 @@ COORDINATOR_INSTRUCTIONS = (
     "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_globs。"
     "每项至少分到一个文件或路径通配规则，必须落在 work_plan.buildable_paths 允许范围内，其中可以包含待新增的文件。"
     "同一文件只交给一人。平台另建 integration，不要分配该名称。"
+    "新增服务、运行参数或凭据时，指定一个工作项同步更新 Compose 声明，写清各服务需要哪些变量和文件。"
     "只有确实需要对方先交代码才填 depends_on，不能循环依赖。可选的 budget_limit 合计不得超过任务预算。"
     "已有分工时用 rework_suggested，说明相关工作项、证据和下一步。没有返工依据时如实说明，不要重排分工。"
     "产品含义不明确或可写文件不足以分工时用 human_decision_required，列出需要用户选择的方案及影响。"

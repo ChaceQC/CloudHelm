@@ -15,11 +15,18 @@ from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, bind_
 from modules.workspaces.handoff_tables import workspace_handoffs
 
 _DEVELOPMENT_ACTIONS = {
-    "task.start_initial", "task.resume_progress", "task.after_agent_run", "task.after_composition",
+    "task.start_initial", "task.resume_progress", "task.after_agent_run", "task.after_candidate", "task.after_composition",
     "task.after_merge_prepared", "task.after_dev_env_disposed", "task.after_final_check",
     "task.after_merge_applied", "task.after_human_test",
 }
 _RELEASE_ACTIONS = {"task.after_completed", "task.after_release_check"}
+
+
+def task_app(ctx: AutopilotContext):
+    from modules.collaboration.application import TaskApplication
+
+    runtime = ctx.runtime
+    return runtime.tasks or TaskApplication(runtime.engine, runtime.control_engine, runtime.client)
 
 
 def enqueue_autopilot(

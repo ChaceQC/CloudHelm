@@ -361,6 +361,17 @@ class ComposeService(Contract):
         return value
 
 
+class RuntimeInput(Contract):
+    """服务运行时要读取的参数和文件。清单中不含配置值。"""
+    name: str
+    services: tuple[Identifier, ...]
+    kind: Literal["parameter", "secret_env", "secret_file", "config_file"]
+    target: str
+    required: bool
+    parameter_type: ParameterKind | None = None
+    mode: str | None = None
+
+
 class ComposeReleaseSpec(Contract):
     schema_revision: Literal["p1-compose-release-r1"] = "p1-compose-release-r1"
     contract: ComposeContractVersion = COMPOSE_CONTRACT
@@ -376,6 +387,21 @@ class ComposeReleaseSpec(Contract):
     parameter_contract: dict[str, ComposeParameterSlot] = Field(max_length=64)
     secret_reference_contract: dict[str, ComposeSecretSlot] = Field(max_length=64)
     config_file_contract: dict[str, ComposeEnvConfigFileSlot] = Field(default_factory=dict, max_length=64)
+
+    def runtime_inputs(self) -> tuple[RuntimeInput, ...]:
+        items = [
+            RuntimeInput(name=name, services=slot.services, kind="parameter", target=slot.target,
+                         parameter_type=slot.kind, required=slot.default is None)
+            for name, slot in self.parameter_contract.items()
+        ]
+        for name, secret in self.secret_reference_contract.items():
+            file = secret.kind == "file"
+            items.append(RuntimeInput(name=name, services=secret.services, target=secret.target,
+                kind="secret_file" if file else "secret_env", required=True, mode=secret.mode if file else None))
+        for name, config in self.config_file_contract.items():
+            items.append(RuntimeInput(name=name, services=config.services, kind="config_file",
+                target=config.target, required=config.required, mode=config.mode))
+        return tuple(items)
 
     @model_validator(mode="after")
     def validate_slots(self) -> "ComposeReleaseSpec":
@@ -467,6 +493,7 @@ class ComposeValidationReport(Contract):
     parser_revision: ComposeParserRevision
     source_digest: Digest
     build_targets: tuple[ComposeBuildSpec, ...] = ()
+    runtime_inputs: tuple[RuntimeInput, ...] = ()
     diagnostics: tuple[ComposeDiagnostic, ...] = ()
 
 

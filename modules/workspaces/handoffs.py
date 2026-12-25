@@ -13,11 +13,12 @@ from modules.collaboration.guards import MAX_REVISION, check_task_revisions, req
 from modules.collaboration.input_commands import _advance_input_validity
 from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import work_items
+from modules.collaboration.work_item_mutations import reset_returned_work
 from modules.identity.actors import actor_for_command
 from modules.integration.tables import verification_dependencies
 from modules.sync.events import append_event
 from modules.workspaces.handoff_gates import active_handoff, read_handoff
-from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation, reset_returned_work
+from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError, current_engineering_input, pending_workspace_operations, read_workspace_row
 from modules.workspaces.queries import lock_workspace_read
@@ -113,6 +114,8 @@ class WorkspaceHandoffApplication:
         current_engineering_input(connection, task, request.input_set_ref)
         binding = WorkspaceBinding.model_validate(workspace["binding_json"])
         if request.action == "takeover":
+            if task["rework_base_commit"] and binding.base_commit != task["rework_base_commit"]:
+                raise WorkspaceError("workspace_source_input_mismatch")
             assignment = connection.scalar(select(work_items.c.run_requirements_json["assignment"]).where(
                 work_items.c.work_item_id == binding.work_item_id))
             if assignment and (assignment["transferred_to"] or assignment["key"] == "integration"):
@@ -123,9 +126,9 @@ class WorkspaceHandoffApplication:
         if workspace["files_json"] is None:
             raise WorkspaceError("workspace_not_materialized")
         # Existing writes must first reach their original terminal receipt; never cancel or replay unknown work.
-        from modules.workspaces.development_queries import pending_development_operations
+        from modules.sandboxes.development_queries import pending_development_operations
         from modules.workspaces.operations import read_workspace_operation
-        from modules.workspaces.development_tables import workspace_development_environment_operations
+        from modules.sandboxes.development_tables import workspace_development_environment_operations
 
         for fact in pending_workspace_operations(connection, task["task_id"]):
             value, _ = read_workspace_operation(connection, fact.operation_ref.object_id)
@@ -253,7 +256,7 @@ class WorkspaceHandoffApplication:
                 _advance_input_validity(context, operation_set_revision=task["operation_set_revision"] + 1)
                 uow.connection.execute(update(verification_dependencies).where(
                     verification_dependencies.c.task_id == record.task_id).values(applicability="needs_review"))
-                reset_returned_work(uow.connection, binding)
+                reset_returned_work(uow.connection, context.task, binding.work_item_id)
             else:
                 update_task(context, operation_set_revision=task["operation_set_revision"] + 1)
             record = record.model_copy(update={"state": "agent_owned" if returning else "human_owned",

@@ -1,4 +1,4 @@
-"""Durable preparation and cleanup intents share the existing DBOS handoff."""
+"""记录预览准备与停止操作，供 Worker 按原操作 ID 执行和核对。"""
 
 from sqlalchemy import Column, DateTime, ForeignKey, String, Table, func
 from sqlalchemy.dialects.postgresql import JSONB

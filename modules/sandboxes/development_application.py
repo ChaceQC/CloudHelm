@@ -1,4 +1,4 @@
-"""Workspace development application facade, preflight, and current Task guards."""
+"""受理开发环境的准备、暂停、恢复、数据重置和销毁请求。"""
 
 from uuid import uuid4
 
@@ -12,16 +12,16 @@ from modules.collaboration.facts import read_task
 from modules.collaboration.guards import MAX_REVISION, check_task_revisions, require_ordinary_progress
 from modules.collaboration.tables import work_items
 from modules.identity.actors import validate_actor
-from modules.workspaces.development_commands import (
+from modules.sandboxes.development_commands import (
     development_command_result, development_operation_request, prepare_development_command_context,
     prepared_development_spec, store_development_operation, validated_development_request,
 )
-from modules.workspaces.development_queries import (
+from modules.sandboxes.development_queries import (
     WorkspaceDevelopmentError, list_task_development_environments,
     pending_development_operations, query_development_environment_in_uow,
     query_development_operation_in_uow, read_development_environment, read_development_operation_record,
 )
-from modules.workspaces.development_tables import workspace_development_environments as environment_table
+from modules.sandboxes.development_tables import workspace_development_environments as environment_table
 from modules.workspaces.operations import (
     current_engineering_input, pending_workspace_operations, read_workspace_operation, read_workspace_row,
 )
@@ -81,7 +81,7 @@ def _guard(context, request, workspace_id, *, environment=None):
     if not cleanup:
         source = registration.source
         if (source.source_id != binding.source_id or source.source_revision != binding.source_revision
-                or registration.source_ref.revision != binding.base_commit):
+                or (task["rework_base_commit"] or registration.source_ref.revision) != binding.base_commit):
             raise WorkspaceDevelopmentError("workspace_development_source_input_mismatch")
     for pending in pending_workspace_operations(connection, task["task_id"]):
         operation, _ = read_workspace_operation(connection, pending.operation_ref.object_id)
@@ -283,14 +283,14 @@ class WorkspaceDevelopmentApplication:
             return query_development_operation_in_uow(uow, actor, environment_id, operation_id)
 
     def read_operation(self, operation_id, *, reconciliation=False):
-        from modules.workspaces.development_queries import read_development_operation
+        from modules.sandboxes.development_queries import read_development_operation
 
         with UnitOfWork(self.control_engine) as uow:
             assert_schema_ready(uow.connection)
             return read_development_operation(uow, operation_id, reconciliation=reconciliation)
 
     def register_observation(self, operation_id):
-        from modules.workspaces.development_receipts import register_development_observation
+        from modules.sandboxes.development_receipts import register_development_observation
 
         if self.runtime_for is None:
             raise WorkspaceDevelopmentError("workspace_development_controller_unavailable")

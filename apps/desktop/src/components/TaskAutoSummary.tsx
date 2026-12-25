@@ -169,7 +169,7 @@ export function TaskAutoSummary({
   }>({
     hub,
     enabled: confirmPushOpen && Boolean(projectId),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-push-target`,
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${task.task_id}\0git-push-target`,
     deps: [hub.domainRevs.mergeQueue, hub.domainRevs.project, confirmPushOpen],
     fetcher: async isCurrent => {
       const [cfg, imports] = await Promise.all([
@@ -187,10 +187,10 @@ export function TaskAutoSummary({
       const remoteUrl = cfg?.repository_url
         || registered.find(item => item.repository_url)?.repository_url
         || null;
-      const sourceBranch = shortBranch(latestRegistered?.source?.target_branch);
-      const remoteBranch = shortBranch(
-        cfg?.remote_branch || latestRegistered?.source?.target_branch || latestRegistered?.git_ref,
-      );
+      const registeredBranch = shortBranch(latestRegistered?.source?.target_branch);
+      const sourceBranch = shortBranch(task.declaration.target_branch ?? registeredBranch);
+      const remoteBranch = sourceBranch === registeredBranch && cfg?.remote_branch
+        ? shortBranch(cfg.remote_branch) : sourceBranch;
       return {
         remoteUrl,
         sourceBranch,
@@ -210,7 +210,7 @@ export function TaskAutoSummary({
     const expectedProjectRevision = Math.max(project.revision, pushTargetInfo?.projectRevision ?? 0);
     const outcome = await pushAction.run(
       `/api/projects/${encodeURIComponent(project.project_id)}/git-source-pushes`,
-      { expected_project_revision: expectedProjectRevision },
+      { expected_project_revision: expectedProjectRevision, delivery_id: task.delivery_id, source_branch: task.declaration.target_branch },
       "POST",
       { actionKey: "push", lockKey: pushLockKey },
     );
@@ -292,6 +292,8 @@ export function TaskAutoSummary({
     if (task.delivery_id && !delivery) return deliveryQuery.error ? "读取失败" : "正在读取…";
     if (delivery?.release_id) return "已生成 Release";
     if (delivery?.policy.release === "manual" && delivery.current?.kind !== "release_check") return "需手动发布";
+    if (delivery?.current?.kind === "git_push") return "等待推送成功";
+    if (delivery?.policy.release === "after_push" && task.state !== "completed") return "推送成功后发布";
     if (task.state !== "completed") return "合入后自动打包";
     if (stage === "preparing_release") return "正在打包 Release";
     if (stage === "needs_attention") return "打包待处理";
@@ -487,6 +489,14 @@ export function TaskAutoSummary({
 
       <CollapsibleGoalBox goal={task.declaration.goal} />
 
+      {task.declaration.target_branch && (
+        <KeyValueGrid items={[
+          { label: "开发起点", value: <code title={task.declaration.source_ref.revision}>{task.declaration.source_ref.revision.slice(0, 12)}</code> },
+          { label: "源码目录", value: task.declaration.source_prefix || "根目录" },
+          { label: "合入分支", value: shortBranch(task.declaration.target_branch) },
+        ]} />
+      )}
+
       <div className="ch-stat-strip">
         <button
           type="button"
@@ -664,7 +674,7 @@ export function TaskAutoSummary({
 
       <ConfirmDialog
         open={confirmPushOpen}
-        title="确认推送主分支到远端仓库？"
+        title="确认推送到远端仓库？"
         confirmLabel="确认推送"
         danger
         busy={pushingRemote}
@@ -673,7 +683,7 @@ export function TaskAutoSummary({
         description={
           <div className="ch-form-stack">
             <p style={{ margin: 0 }}>
-              确认后将把项目主分支的最新合入提交推送到以下远端仓库，请核对目标分支与地址：
+              {task.delivery_id ? "将推送本次交付的合入提交。" : "将推送目标分支的最新提交。"}请核对分支和远端地址。
             </p>
             {pushTargetLoading ? (
               <p className="ch-muted" style={{ margin: 0 }}>正在读取项目远端地址与目标分支…</p>
@@ -692,7 +702,7 @@ export function TaskAutoSummary({
                             </span>
                           )
                       )
-                      : <span className="ch-code-inline">main</span>,
+                      : shortBranch(task.declaration.target_branch),
                   },
                   {
                     label: "远端地址",
@@ -706,7 +716,7 @@ export function TaskAutoSummary({
             {pushAction.error && (
               <ErrorNotice
                 code={pushAction.error}
-                prefix="推送主分支失败"
+                prefix="推送失败"
                 action={livePushPending ? (
                   <button
                     type="button"

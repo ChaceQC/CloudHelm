@@ -8,7 +8,7 @@ from database.commands import save_result
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import update_task
 from modules.integration.git_merge import MergeGitStore
-from modules.integration.merge_queue import MergeQueueApplication
+from modules.integration.merge_queue import MergeQueueApplication, dispatch_merge
 from modules.integration.merge_records import save_entry
 from modules.integration.merge_validity import pending_merges
 from modules.sync.tables import event_log
@@ -36,7 +36,7 @@ def seed_applying(hub, queue, entry):
         applying = save_entry(uow.connection, entry, version=context.task["version"],
                               state="applying", apply_command_id=command.command_id)
         save_result(uow.connection, command, applying, status_code=202, authorization=context.authorization.envelope)
-        queue._dispatch(uow, applying, "apply", command.command_id)
+        dispatch_merge(uow, queue.enqueue_operation, applying, "apply", command)
 
 
 def publish(hub):

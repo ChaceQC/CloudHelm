@@ -9,7 +9,7 @@ from modules.collaboration.guards import read_task
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import submit_work_item_candidate
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
-from modules.workspaces.tables import workspace_candidates, workspaces
+from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
 from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceBinding
 from .operations import _digest, _result_in_uow
 from .source_context import safe_context_text
@@ -102,6 +102,7 @@ def resolve_candidate_handoff_in_uow(uow, run, request, handoff, *, task=None) -
     registration = result["registration"]
     workspace = read_workspace_row(uow.connection, intent.result.workspace_id, for_update=True)
     if (not registration["applicable"] or workspace["binding_json"] != registration["binding_after"]
+            or intent.result.workspace_id != request.context.work_item_spec.workspace.workspace_id
             or intent.request.input_set_ref != request.context.input_set_ref
             or intent.request.expected_control_revision != request.runtime_input.expected_task_control_revision
             or intent.request.expected_input_validity_revision != request.runtime_input.expected_input_validity_revision):
@@ -115,7 +116,11 @@ def resolve_candidate_handoff_in_uow(uow, run, request, handoff, *, task=None) -
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_candidate_not_current")
-    current_submitted = (item["run_requirements_json"] or {}).get("submitted_candidate_id")
+    requirements = item["run_requirements_json"]
+    current_submitted = requirements.get("submitted_candidate_id")
+    # 上游更换候选时会清掉下游提交。旧 Run 不能用原冻结记录恢复它。
+    if requirements.get("assignment") and current_submitted != snapshot.candidate_id:
+        raise TaskBoundaryError("agent_candidate_not_current")
     restored = False
     if item["state"] != "submitted" or current_submitted != snapshot.candidate_id:
         task_row = task if task is not None else read_task(uow.connection, snapshot.binding.task_id)

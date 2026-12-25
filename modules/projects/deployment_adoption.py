@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from importlib import import_module
+from typing import Literal
 
 from sqlalchemy import func, insert, select
 
@@ -52,8 +53,7 @@ def _check_head(
     globs,
     directory=".",
     *,
-    allow_default: bool = False,
-    allow_advance: bool = False,
+    selection: Literal["pinned", "latest", "adoption"] = "pinned",
     target_branch: str | None = None,
 ) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
     registry = import_module("services.dev-runner.engineering_registry")
@@ -65,12 +65,13 @@ def _check_head(
         ):
             git.register_source(effective_source)
             current_tip = MergeGitStore(git).current_tip(effective_source)
-            if current_tip != commit:
-                if not allow_advance:
+            if selection == "adoption":
+                if current_tip != commit:
                     raise TaskBoundaryError("deployment_source_changed")
+                if not globs:
+                    return commit, (), DEFAULT_PROTECTED_GLOBS, None
+            elif selection == "latest":
                 commit = current_tip
-            if not globs and not allow_default:
-                return commit, (), DEFAULT_PROTECTED_GLOBS, None
             resolved_globs: tuple[str, ...] = ()
             merged_protected: list[str] = list(DEFAULT_PROTECTED_GLOBS)
             seen_protected = {item.casefold() for item in merged_protected}
@@ -115,7 +116,7 @@ def _target_branch(connection, project_id, source, requested):
 
 def _start_development(
     uow, agents, actor, project_id, revision, command, ref, checks, globs, protected_globs,
-    development, *, descriptor: ProjectDescriptor | None = None, target_branch: str, origin: str,
+    development, *, target_branch: str, origin: str,
 ):
     policy = uow.connection.execute(select(
         projects.c.delivery_policy, projects.c.default_human_test, projects.c.default_human_test_skip_allowed,
@@ -129,7 +130,7 @@ def _start_development(
     result = create_bound_task(
         uow, actor, project_id, revision, command.command_id, ref, checks,
         title=development.title, goal=development.goal, budget=development.budget,
-        paths=globs, protected_globs=protected_globs, descriptor=descriptor,
+        paths=globs, protected_globs=protected_globs,
         target_branch=target_branch, human_test=development.human_test,
         skip_allowed=development.skip_allowed, mode=development.collaboration_mode,
         client=agents.client,
@@ -150,7 +151,7 @@ def create_project_task(agents, actor, project_id, body, key):
     requested = body.writable_globs if "writable_globs" in body.model_fields_set else ()
     resolved_commit, writable_globs, protected_globs, descriptor = _check_head(
         agents.engineering_registration, source, body.source_ref.revision,
-        requested, allow_default=True, allow_advance=True, target_branch=normalized_branch,
+        requested, selection="latest" if body.follow_latest else "pinned", target_branch=normalized_branch,
     )
     checks = project_checks(descriptor)
     with UnitOfWork(agents.engine) as uow:
@@ -168,7 +169,7 @@ def create_project_task(agents, actor, project_id, body, key):
         result = _start_development(
             uow, agents, actor, project_id, body.expected_project_revision, command,
             effective_ref, checks, writable_globs, protected_globs, body,
-            descriptor=descriptor, target_branch=normalized_branch, origin="requirement",
+            target_branch=normalized_branch, origin="requirement",
         )
         save_result(uow.connection, command, result, status_code=201, authorization=auth)
         return result
@@ -208,7 +209,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         branch = _target_branch(uow.connection, project_id, source, None) if body.development else source.target_branch
     _, writable_globs, protected_globs, descriptor = _check_head(
         agents.engineering_registration, source, body.expected_source_ref.revision,
-        body.selected_paths, row.app_directory, target_branch=branch,
+        body.selected_paths, row.app_directory, selection="adoption", target_branch=branch,
     )
     checks = project_checks(descriptor) if body.development else None
     with UnitOfWork(agents.engine) as uow:
@@ -221,7 +222,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
             result = _start_development(
                 uow, agents, actor, project_id, auth.resource_revision, command,
                 body.expected_source_ref, checks, writable_globs, protected_globs, body.development,
-                descriptor=descriptor, target_branch=branch, origin="adoption",
+                target_branch=branch, origin="adoption",
             )
             task_id = result.task.task_id
             work_item_id = db.execute(select(work_items.c.work_item_id).where(

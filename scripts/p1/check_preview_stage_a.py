@@ -31,7 +31,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+from modules.collaboration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.workflows import register_agent_workflows
 from modules.collaboration.application import TaskApplication
@@ -63,10 +63,10 @@ from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handler
 from modules.workflow.tables import autopilot_jobs
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
-from modules.workspaces.preview_access import PreviewAccessApplication
-from modules.workspaces.preview_environments import PreviewEnvironmentApplication
-from modules.workspaces.preview_profiles import describe_preview_profile, resolve_preview_profile
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_access import PreviewAccessApplication
+from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
+from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
+from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.workflows import register_workspace_workflows
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.preview_contracts import PreviewClientRoute, PreviewProxyIdentity
@@ -682,7 +682,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
         (node_rec, "web_http", "web", 8080, None, 2),
         (api_rec, "api_http", "api", 8000, "/docs", 1),
     ):
-        with patch("modules.workspaces.preview_profiles.read_build_intent", return_value=(None, rec)):
+        with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, rec)):
             profile = resolve_preview_profile(None, cand)
             assert profile.mode == expected_mode
             assert profile.entry_service == expected_entry
@@ -692,7 +692,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
             assert profile.test_config_ref.object_id == "candidate-preview-config-r2"
             assert profile.dataset_ref.object_id == "candidate-preview-dataset-r2"
 
-    with patch("modules.workspaces.preview_profiles.read_build_intent", return_value=(None, none_rec)):
+    with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, none_rec)):
         desc = describe_preview_profile(None, cand)
         assert desc.mode == "none"
         assert desc.entries == ()
@@ -712,7 +712,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
         ),
         preview=ProjectPreviewConfig(mode="web_http", entry_service="web", container_port=80, health_path="/"),
     )
-    with patch("modules.workspaces.preview_profiles.read_build_intent", return_value=(None, db_rec)):
+    with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, db_rec)):
         db_profile = resolve_preview_profile(None, cand)
         assert db_profile.mode == "web_http" and db_profile.entry_service == "web" and db_profile.container_port == 80
         assert db_profile.has_migrations is True
@@ -1122,7 +1122,7 @@ def check_a5_artifact_review_e2e() -> dict[str, object]:
                     register_build_workflows(build_op, check_op)
                     register_agent_workflows(worker_agents)
                     register_merge_workflows(engineering.merge_operation, check_op, lambda op: None)
-                    register_agent_autopilot_handlers()
+                    register_development_autopilot_handlers()
                     register_integration_autopilot_handlers()
                     register_autopilot_workflows(AutopilotRuntime(
                         engine=hub.worker.normal, control_engine=hub.worker.control, client=hub.client,

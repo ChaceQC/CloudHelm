@@ -27,6 +27,11 @@ def read_human_fact(
     if record is None:
         return HumanTestCompletionFact(**fields)
     conclusion = record.metadata
+    # 上一轮的结论仍可查阅。新报告换了受测输入，需要测试人员重新确认。
+    if inputs.input_set is not None and conclusion.input_set_ref != inputs.input_set.reference:
+        if policy and policy.is_completion_gate:
+            reader.block("human_test_not_current", conclusion.session_id, "human_test")
+        return HumanTestCompletionFact(**fields)
     evidence = reader.read(conclusion.evidence_ref, "evidence")
     audit = reader.connection.execute(select(
         audit_records.c.caller_kind, audit_records.c.subject_id, audit_records.c.project_id,
@@ -91,7 +96,6 @@ def read_human_fact(
         return HumanTestCompletionFact(**fields)
     applicable = (inputs.current and inputs.input_set is not None and inputs.candidate is not None
                   and conclusion.policy_ref == declaration.human_test_policy_ref
-                  and conclusion.input_set_ref == inputs.input_set.reference
                   and proof.evidence.subject_ref == inputs.candidate.reference)
     if policy and policy.is_completion_gate:
         if not applicable:

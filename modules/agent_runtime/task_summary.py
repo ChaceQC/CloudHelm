@@ -13,7 +13,7 @@ from modules.collaboration.messages import task_messages
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.handoff_tables import workspace_handoffs
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.identity_contracts import canonical_decimal
 from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p2.task_agent import (
@@ -215,7 +215,8 @@ def query_agent_summary_in_uow(
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
     waits = connection.execute(select(
         wait.wait_condition_id, wait.from_run_id, wait.tool_call_id, wait.operation_id, condition.state,
-        wait.continuation_run_id, condition.required_for_completion, wait.reply_deadline, wait.timed_out_at,
+        wait.continuation_run_id, condition.required_for_completion, condition.resume_blocked_reason,
+        wait.reply_deadline, wait.timed_out_at,
     ).select_from(task_wait_conditions.join(agent_operation_waits)).where(
         condition.task_id == task_id, condition.state.in_(("waiting", "satisfied")),
         wait.continuation_run_id.is_(None),

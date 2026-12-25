@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.16.0"
+    "version": "0.17.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -40594,6 +40594,34 @@
         ],
         "title": "CancellationIntent"
       },
+      "CandidateConfiguration": {
+        "properties": {
+          "commit": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+            "title": "Commit"
+          },
+          "compose_path": {
+            "type": "string",
+            "title": "Compose Path"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeInput"
+            },
+            "type": "array",
+            "title": "Inputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "commit",
+          "compose_path",
+          "inputs"
+        ],
+        "title": "CandidateConfiguration"
+      },
       "CandidateEvidenceLink": {
         "properties": {
           "scope": {
@@ -43323,6 +43351,11 @@
           "source_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
           },
+          "follow_latest": {
+            "type": "boolean",
+            "title": "Follow Latest",
+            "default": false
+          },
           "writable_globs": {
             "items": {
               "type": "string"
@@ -44293,7 +44326,8 @@
             "type": "string",
             "enum": [
               "manual",
-              "after_acceptance"
+              "after_acceptance",
+              "after_push"
             ],
             "title": "Release",
             "default": "after_acceptance"
@@ -44470,6 +44504,16 @@
             ],
             "title": "Build Operation Id"
           },
+          "configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CandidateConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "final_check": {
             "anyOf": [
               {
@@ -44566,6 +44610,7 @@
           "merge_entry_id",
           "merge_state",
           "build_operation_id",
+          "configuration",
           "final_check",
           "release_check",
           "release_id",
@@ -44665,6 +44710,7 @@
               "agent_run",
               "autopilot",
               "merge",
+              "git_push",
               "final_check",
               "release_check",
               "release",
@@ -47542,19 +47588,6 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Candidate Id"
-          },
-          "target_branch": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 200,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Branch"
           }
         },
         "additionalProperties": false,
@@ -56709,6 +56742,29 @@
             ],
             "title": "Build Operation Id"
           },
+          "configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CandidateConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reservation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reservation Id"
+          },
           "report_id": {
             "anyOf": [
               {
@@ -58209,6 +58265,19 @@
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Expected Project Revision"
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
           },
           "source_branch": {
             "anyOf": [
@@ -61663,7 +61732,8 @@
             "enum": [
               "review",
               "verification",
-              "human_test"
+              "human_test",
+              "integration"
             ],
             "title": "Source Kind"
           },
@@ -62204,6 +62274,81 @@
           "code"
         ],
         "title": "RollbackPlanResult"
+      },
+      "RuntimeInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "services": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Services"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "parameter",
+              "secret_env",
+              "secret_file",
+              "config_file"
+            ],
+            "title": "Kind"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "parameter_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "enum",
+                  "string",
+                  "integer",
+                  "boolean",
+                  "url"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parameter Type"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "services",
+          "kind",
+          "target",
+          "required"
+        ],
+        "title": "RuntimeInput",
+        "description": "服务运行时要读取的参数和文件。清单中不含配置值。"
       },
       "ServiceLogTailResponse": {
         "properties": {
@@ -66318,6 +66463,19 @@
             ],
             "title": "Continuation Run Id"
           },
+          "resume_blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Blocked Reason"
+          },
           "required_for_completion": {
             "type": "boolean",
             "title": "Required For Completion"
@@ -66356,6 +66514,7 @@
           "operation_id",
           "state",
           "continuation_run_id",
+          "resume_blocked_reason",
           "required_for_completion",
           "reply_deadline",
           "timed_out_at"
@@ -66586,6 +66745,19 @@
               }
             ],
             "title": "Object Id"
+          },
+          "environment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Id"
           }
         },
         "additionalProperties": false,
@@ -66979,6 +67151,30 @@
           },
           "source_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "source_prefix": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Prefix"
+          },
+          "target_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Branch"
           },
           "budget": {
             "$ref": "#/components/schemas/TaskBudget"
@@ -70685,5 +70881,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r29"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r30"
 }

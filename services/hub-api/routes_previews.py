@@ -27,8 +27,8 @@ from modules.integration.merge_validity import (
 )
 from modules.integration.validity import selected_verification
 from modules.projects.tables import projects
-from modules.workspaces.preview_access import _environment
-from modules.workspaces.preview_profiles import describe_preview_profile
+from modules.sandboxes.preview_access import _environment
+from modules.sandboxes.preview_profiles import describe_preview_profile
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.task_facts import HumanPolicyMetadata
 from packages.contracts.p2.human_tests import (
@@ -55,6 +55,7 @@ _HUMAN_OPTION_SOFT_ERRORS = {
     "integration_final_evidence_required",
     "verification_not_applicable",
     "preview_profile_not_supported",
+    "preview_environment_binding_forbidden",
 }
 
 

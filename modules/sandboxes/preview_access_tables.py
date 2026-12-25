@@ -1,4 +1,4 @@
-"""Preview instances and atomic one-ticket/one-session authorizations."""
+"""预览环境、一次性票据及访问会话记录。"""
 
 from sqlalchemy import (
     CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Table, func, text,

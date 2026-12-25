@@ -13,7 +13,7 @@ from modules.delivery.queries import build_view, read_build_intent
 from modules.integration.candidates import _current_input
 from modules.integration.composition import current_selection, latest_composition
 from modules.integration.developer_candidate import read_developer_candidate
-from modules.integration.merge_records import entry_for_attempt, read_attempt, read_review
+from modules.integration.merge_records import IN_PROGRESS, entry_for_attempt, read_attempt, read_review
 from modules.integration.merge_tables import merge_queue
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
 from packages.contracts.p1.build_records import BuildView, build_digest
@@ -296,6 +296,8 @@ def require_merged_report(connection, task, view):
     if not snapshot.freeze_operation_id.startswith("merge-attempt-"):
         raise TaskBoundaryError("project_integration_required")
     entry = entry_for_attempt(connection, snapshot.freeze_operation_id)
+    if task["rework_base_commit"] and entry.candidate.parent_commit != task["rework_base_commit"]:
+        raise TaskBoundaryError("project_integration_not_accepted")
     attempt, checked = verified_final(connection, task, entry, view.report.report_id)
     review = read_review(connection, entry.review_id)
     review_rejected = (
@@ -320,6 +322,8 @@ def require_merged_build(connection, task, build_operation_id: str | None) -> Me
     if not snapshot.freeze_operation_id.startswith("merge-attempt-"):
         raise TaskBoundaryError("project_integration_required")
     entry = entry_for_attempt(connection, snapshot.freeze_operation_id)
+    if task["rework_base_commit"] and entry.candidate.parent_commit != task["rework_base_commit"]:
+        raise TaskBoundaryError("project_integration_not_accepted")
     verified_final_build(connection, task, entry, build_operation_id)
     attempt = read_attempt(connection, entry.attempt_id)
     review = read_review(connection, entry.review_id)
@@ -358,7 +362,7 @@ def pending_merges(connection, task_id):
 
     statement = select(merge_queue.c.record_json).where(
         merge_queue.c.task_id == task_id,
-        merge_queue.c.state == "applying",
+        merge_queue.c.state.in_(IN_PROGRESS),
     ).order_by(merge_queue.c.position).execution_options(yield_per=128)
     facts = []
     with connection.execute(statement) as rows:

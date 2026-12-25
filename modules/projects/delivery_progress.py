@@ -48,10 +48,12 @@ def _delivery(connection, project_id, delivery_id):
         t.cancel_requested_at, a.run_id, a.state.label("run_state"), a.created_at.label("run_created_at"),
         a.result_json["turn"]["reason_code"].astext.label("run_reason"), m.entry_id,
         m.state.label("merge_state"), m.record_json["attempt_id"].astext.label("attempt"),
+        event_log.c.payload["snapshot"]["candidate_commit"].astext.label("integration_commit"),
         r.release_id, func.coalesce(r.value_json["build_operation_id"].astext,
                                     m.record_json["build_operation_id"].astext).label("build_id"),
     ).select_from(project_deliveries.join(tasks, t.task_id == d.task_id))
         .outerjoin(agent_runs, a.run_id == run).outerjoin(merge_queue, m.entry_id == entry)
+        .outerjoin(event_log, event_log.c.event_id == m.record_json["attempt_id"].astext)
         .outerjoin(releases, r.release_id == release)
         .where(d.project_id == project_id, d.delivery_id == delivery_id, t.project_id == project_id,
                t.deleted_at.is_(None), t.is_internal.is_(False))).one_or_none()
@@ -70,11 +72,13 @@ def _checks(connection, row):
         current = or_(current, and_(e.payload["request"]["entry_id"].astext == row.entry_id,
                                     e.payload["request"]["attempt_id"].astext == row.attempt))
     checks = {}
+    configuration = None
     build_id = row.build_id
     for check in connection.execute(select(
         release.label("is_release"), e.command_id, e.payload["state"].astext.label("state"),
         e.payload["stage"].astext.label("stage"), e.payload["reason_code"].astext.label("code"),
         e.payload["build_operation_id"].astext.label("build_id"),
+        e.payload["configuration"].label("configuration"),
     ).where(e.project_id == row.project_id, e.aggregate_kind == "product_check",
             e.payload["task_id"].astext == row.task_id, current)
         .distinct(release).order_by(release, e.created_at.desc(), e.aggregate_version.desc())):
@@ -83,7 +87,11 @@ def _checks(connection, row):
         checks[kind] = DeliveryStep(kind=kind, object_id=check.command_id, state=check.state,
                                     action=check.stage, reason_code=check.code, resume_by=resume.get(check.state))
         build_id = build_id or check.build_id
-    return checks.get("final_check"), checks.get("release_check"), build_id
+        # 目标分支前进后会重新准备合入，界面只展示当前提交对应的构建声明。
+        if (not check.is_release and check.configuration and check.build_id == build_id
+                and check.configuration["commit"] == row.integration_commit):
+            configuration = check.configuration
+    return checks.get("final_check"), checks.get("release_check"), build_id, configuration
 
 
 def _automatic_step(connection, row):
@@ -113,6 +121,8 @@ def _automatic_step(connection, row):
         if row.run_reason in ("agent_human_decision_required", "agent_no_progress", "agent_rework_suggested"):
             return DeliveryStep(kind="agent_run", object_id=row.run_id, state="waiting_user",
                                 reason_code=row.run_reason, resume_by="项目成员在开发会话中回复后继续")
+    if (not job and row.state == "completed" and not row.release_id and row.policy_json["release"] == "after_push"):
+        return _pending_push(connection, row)
     if not job or job.state == "completed":
         return None
     resume = {
@@ -132,6 +142,31 @@ def _automatic_step(connection, row):
         }.get(job.reason_code, resume)
     return DeliveryStep(kind="autopilot", object_id=job.workflow_id, action=job.action, state=job.state,
                         reason_code=job.reason_code, resume_by=resume)
+
+
+def _pending_push(connection, row):
+    from modules.projects.source_push import PUSH_ACCEPTED_EVENT, PUSH_FINISHED_EVENT, PUSH_UNKNOWN_EVENT
+
+    accepted, progress = event_log.alias("intent"), event_log.alias("progress")
+    intent = accepted.c.payload
+    push = connection.execute(select(
+        progress.c.aggregate_id, progress.c.event_type, progress.c.payload["code"].astext.label("code"),
+    ).select_from(accepted.join(progress, progress.c.aggregate_id == accepted.c.aggregate_id)).where(
+        accepted.c.project_id == row.project_id, accepted.c.event_type == PUSH_ACCEPTED_EVENT,
+        intent["project_destination"].as_boolean(), intent["source"]["source_id"].astext == row.source_id,
+        intent["source_branch"].astext == row.target_branch, intent["source_commit"].astext == row.integration_commit,
+    ).order_by(accepted.c.created_at.desc(), progress.c.aggregate_version.desc()).limit(1)).one_or_none()
+    if push is None:
+        return DeliveryStep(kind="git_push", object_id=row.entry_id, state="waiting_user",
+            reason_code="git_push_required", resume_by=f"将 {row.target_branch} 的合入提交推送到项目远端")
+    if push.event_type == PUSH_UNKNOWN_EVENT:
+        return DeliveryStep(kind="git_push", object_id=push.aggregate_id, state="waiting_user",
+            reason_code=push.code, resume_by="核对原推送操作和远端分支")
+    if push.event_type == PUSH_FINISHED_EVENT:
+        return DeliveryStep(kind="git_push", object_id=push.aggregate_id, state="failed",
+            reason_code=push.code, resume_by="检查推送失败原因，修复后推送本次合入的提交")
+    return DeliveryStep(kind="git_push", object_id=push.aggregate_id, state="waiting_external",
+                        resume_by="推送成功后自动开始发布验证")
 
 
 def _deployments(connection, row):
@@ -349,7 +384,7 @@ def delivery_progress(engine: Engine, actor: Actor, project_id: str, delivery_id
         row = _delivery(uow.connection, project_id, delivery_id)
         authorize_current(uow, actor, task_resource(row._mapping), "operation.query")
         policy = DeliveryPolicy.model_validate(row.policy_json)
-        final_check, release_check, build_id = _checks(uow.connection, row)
+        final_check, release_check, build_id, configuration = _checks(uow.connection, row)
         job = _automatic_step(uow.connection, row)
         targets = _deployments(uow.connection, row)
         last, current, result = _summary(row, policy, final_check, release_check, job, targets)
@@ -358,7 +393,8 @@ def delivery_progress(engine: Engine, actor: Actor, project_id: str, delivery_id
             source_commit=row.source_commit, target_branch=row.target_branch, project_revision=row.project_revision,
             policy=policy, binding_ids=row.binding_ids, task_id=row.task_id, task_state=row.state,
             completion_report_id=row.completion_report_id, merge_entry_id=row.entry_id, merge_state=row.merge_state,
-            build_operation_id=build_id, final_check=final_check, release_check=release_check, release_id=row.release_id,
+            build_operation_id=build_id, configuration=configuration,
+            final_check=final_check, release_check=release_check, release_id=row.release_id,
             deployments=targets, related=_related(uow.connection, row), last_completed=last,
             current=current, final_result=result,
         )

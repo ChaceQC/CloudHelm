@@ -13,15 +13,17 @@ from modules.workflow.version import (
 EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
 NOTIFICATIONS_WORKFLOW = "operations.notifications.v1"
 MODEL_PROBE_WORKFLOW = "agent_runtime.model_probe.v1"
+PUSH_RECONCILIATION_WORKFLOW = "projects.reconcile_push.v1"
 MODEL_PROBE_QUEUE = "model_probe"
 UNBOUND_EPHEMERAL_WORKFLOWS = {
     MODEL_PROBE_WORKFLOW: MODEL_PROBE_QUEUE,
 }
 MAINTENANCE_SCHEDULES = {
-    "cloudhelm-preview-maintenance-v1": "workspaces.preview.maintenance.v1",
-    "cloudhelm-reply-timeouts-v1": "agent_runtime.reply_timeouts.v1",
-    "cloudhelm-external-probe-v1": EXTERNAL_PROBE_WORKFLOW,
-    "cloudhelm-notifications-v1": NOTIFICATIONS_WORKFLOW,
+    "cloudhelm-preview-maintenance-v1": ("workspaces.preview.maintenance.v1", "maintenance"),
+    "cloudhelm-reply-timeouts-v1": ("agent_runtime.reply_timeouts.v1", "maintenance"),
+    "cloudhelm-external-probe-v1": (EXTERNAL_PROBE_WORKFLOW, "maintenance"),
+    "cloudhelm-notifications-v1": (NOTIFICATIONS_WORKFLOW, "maintenance"),
+    "cloudhelm-push-reconciliation-v1": (PUSH_RECONCILIATION_WORKFLOW, "engineering"),
 }
 
 
@@ -32,8 +34,8 @@ def workflow_inventory(connection: Connection, client: DBOSClient, installation_
         issues.append("dbos_latest_version_incompatible")
     for schedule in client.list_schedules(application_name=[]):
         if (schedule["application_name"] != APPLICATION_NAME or schedule["status"] != "ACTIVE"
-                or MAINTENANCE_SCHEDULES.get(schedule["schedule_name"]) != schedule["workflow_name"]
-                or schedule["queue_name"] != "maintenance" or schedule["schedule"] != "* * * * *"
+                or MAINTENANCE_SCHEDULES.get(schedule["schedule_name"]) != (schedule["workflow_name"], schedule["queue_name"])
+                or schedule["schedule"] != "* * * * *"
                 or schedule["automatic_backfill"]):
             issues.append("dbos_schedule_incompatible")
 
@@ -49,8 +51,7 @@ def workflow_inventory(connection: Connection, client: DBOSClient, installation_
         compatible = (item.application_name == APPLICATION_NAME and item.app_version == APPLICATION_VERSION
                       and (item.status != "PENDING" or item.executor_id == f"cloudhelm-hub-{installation_id}"))
         if item.schedule_name:
-            compatible &= (binding is None and item.queue_name == "maintenance"
-                           and MAINTENANCE_SCHEDULES.get(item.schedule_name) == item.name)
+            compatible &= (binding is None and MAINTENANCE_SCHEDULES.get(item.schedule_name) == (item.name, item.queue_name))
         elif item.name in UNBOUND_EPHEMERAL_WORKFLOWS:
             compatible &= (binding is None and item.queue_name == UNBOUND_EPHEMERAL_WORKFLOWS[item.name])
         else:

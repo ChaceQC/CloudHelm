@@ -26,17 +26,40 @@
 
 环境类型与网络隔离：
 
-- **增量预览**：调开发环境命令加 `preview=true`，用原 `prepare_operation_id` 关联预览记录（目前只含后端 HTTP，不含 HMR）。
+- **开发预览**借用已有开发环境。准备开发环境时传 `preview=true`，再用原 `prepare_operation_id` 申请预览。停止预览只撤销访问，开发环境继续运行，工作区文件和资源预留都保留。重新申请会得到新的预览 ID 和地址。要释放开发环境的资源，请单独销毁开发环境。
 - **候选临时环境**：按 Compose `services`、依赖顺序、`database_mode` 和 `preview` 参数启动，支持单服务静态站、多服务无库应用、纯后端 API 和带 PostgreSQL 迁移的应用。预览网络创建时写入 `cloudhelm.preview-topology` 标签，宿主侧只放行代理 cgroup 访问入口端口，容器间只放行声明的依赖端口。
 - **预览槽位（`preview_slots=1`）**：在线预览与在线人工测试共用 1 个预览槽。已有环境没配槽位时，要先停掉再申请；Runner 和资源池须提前登记槽位（见 [本机记录](../acceptance/p2/p2-4-02-closeout.md#原账本与受控代理)）。
 - **租约与维护**：等待测试期间在线环境继续占整组物理配额。增量环境沿用 2 小时期限；候选人测自申请准备起定死截止时间。
 
-本地验证脚本：
+### 候选预览和人工测试的输入
+
+预览可以在尚未创建部署环境时启动。候选预览请求里的 `binding_id` 和项目描述里的 `preview.env_binding_id` 都不能指向部署环境。提供任一非空绑定时，服务端拒绝启动在线预览并返回 `preview_environment_binding_forbidden`。
+
+普通参数只接受 Compose 已声明的变量。依次取本次候选预览请求的 `parameters`、项目的 `preview.parameters` 和 Compose 默认值。缺少必填值时补充测试参数，密钥和 `secret://` 引用都不能填在这里。临时数据库连接串和随机凭据只供当前预览使用。
+
+需要测试证书、指定测试令牌或单独的配置文件时，由管理员将测试材料放到仓库外的专用只读目录，在 Hub Worker 设置 `CLOUDHELM_PREVIEW_TEST_INPUTS_FILE`。它指向该目录下 UTF-8 JSON 清单的绝对路径。清单按项目 ID 和候选 ID 选择文件，示例如下。
+
+```json
+{
+  "<项目 ID>": {
+    "<候选 ID>": {
+      "secrets": { "<密钥声明名>": "test-credential.bin" },
+      "config_files": { "<配置文件声明名>": "test-settings.json" }
+    }
+  }
+}
+```
+
+只填写同目录文件名，不允许子目录、绝对路径或符号链接。密钥变量从 UTF-8 文件读取，去掉末尾换行。机密文件按原始字节挂载，服务、挂载位置和权限沿用该候选的 Compose 声明。每个密钥文件最多 256 KiB，普通配置文件最多 64 KiB。不要把线上凭据放到测试目录。
+
+缺必填文件时预览保持准备中，补齐后由维护任务重新检查。首次启动时记录文件摘要，观察和停止现有实例时不再读取这些文件。已开始准备后如需更换测试材料，请停止预览，再发起一次新预览。
+
+### 本地验证与停止
 
 - 契约、代理路由、防火墙规则与产物核验端到端：`uv run --locked --offline --no-sync python -B -m scripts.p1.check_preview_stage_a`
 - 真实 Docker 容器、iptables 隔离和 TLS 代理（在 WSL root 下通过临时 systemd 单元运行 `scripts.p1.check_preview_containers`）：覆盖静态站、Node 双服务和纯 FastAPI API。
 
-执行意图和 DBOS 入队同事务写库，维护任务每轮最多扫 16 个环境；取消、失效、到期或让出时先撤访问入口再停进程。停止不明保持 `stopping` 和原配额占用，等进程组退出和磁盘回收分别确认。环境回收不会删掉已提交的通过记录。
+预览请求和 DBOS 入队在同一事务内写库，维护任务每轮最多检查 16 个环境。取消、失效、到期或让出时先禁止兑换和新请求，等待所有代理确认已断开连接。只要有代理未确认，预览就保持 `stopping`，原因显示 `preview_proxy_revocation_pending`。收齐确认后，只清理本次候选预览或人工测试创建的实例，按原操作和预留核对进程停止与磁盘回收。环境回收保留已提交的测试结论。
 
 ## 访问隔离与鉴权
 
@@ -55,7 +78,7 @@
 
 ### 单调时钟校验
 
-- [`PreviewClock`](../../modules/workspaces/preview_timing.py) 直接用当前 Linux 进程的 `CLOCK_BOOTTIME` 单调时钟和默认误差余量（两端各 `1 µs`、`2,000 ppm` 相对速率余量，与普通部署一致），不再要求外部硬件时钟证明或 `cloudhelm_preview_clock` 模块。不支持 `CLOCK_BOOTTIME` 或检测到时钟回拨时，当前时钟周期立刻作废。
+- [`PreviewClock`](../../modules/sandboxes/preview_timing.py) 使用 Linux 的 `CLOCK_BOOTTIME` 单调时钟。两端各留 `1 µs` 的误差和 `2,000 ppm` 的速率余量。不支持 `CLOCK_BOOTTIME` 或检测到时钟回拨时，当前时钟周期立刻作废。
 - 同进程内的 Hub 和代理分别维护自己的计时周期（不做跨机或跨周期相减）：
   - Hub 从撤销提交前读数算到收齐确认，在同周期内按保守上界核对 10 秒上限（跨进程或重启后仍可核对关闭，时限标 `pending_time_unknown`，不刷新截止）。
   - 代理用自身读数核对 3 秒控制间隔、首次失败后 2 秒断连和最后有效控制后 5 秒上限；上报里的 `proxy_timing` 记上界与异常，重发沿用原记录。

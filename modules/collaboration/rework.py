@@ -1,18 +1,19 @@
-"""Feedback -> original developer work item -> new, evidenced rework closure."""
+"""登记返工问题，退回责任工作项，并根据新候选的验收结果解决问题。"""
 
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress, task_resource
+from modules.collaboration.guards import require_ordinary_progress, task_resource
 from modules.collaboration.rework_records import read_rework_issues, rework_needs_decision, rework_view
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import refresh_work_dependencies
+from modules.collaboration.work_item_mutations import update_work_item
 from modules.identity.actors import actor_for_command
 from modules.integration.rework_resolution import verify_rework_resolution_in_uow
 from modules.integration.rework_sources import human_rework_composition, load_feedback_source, load_human_feedback_source
@@ -27,11 +28,60 @@ from packages.contracts.p2.work_item_run import WorkItemRequirements
 
 
 def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_id=None, human_session=None):
-    """The caller owns Task authorization, ordinary-progress admission and transaction."""
+    """调用方负责检查任务权限和当前版本。"""
     uow, task = context.uow, context.task
     source = (load_human_feedback_source(uow, task, human_session) if human_session is not None else
               load_feedback_source(uow, context.actor, task, source_run_id=source_run_id,
                                    verification_report_id=verification_report_id))
+    return record_feedback_in_uow(context, source, human_session=human_session)
+
+
+def _return_work_item(connection, task, previous, blocking, human_session):
+    item = connection.execute(select(work_items).where(
+        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.work_item_id == blocking[0].work_item_id,
+    ).with_for_update()).mappings().one()
+    requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
+    assignment = requirements.assignment
+    stalled = assignment is not None and rework_needs_decision(
+        connection, task, previous, blocking, assignment.rework_limit)
+    updated = requirements.model_copy(update={"submitted_candidate_id": None})
+    if human_session and assignment:
+        updated = updated.model_copy(update={
+            "assignment": assignment.model_copy(update={"base_commit": blocking[0].candidate_commit}),
+            "dependency_candidates": {},
+        })
+    update_work_item(connection, task, item, state="blocked" if stalled else "ready", required=True,
+        blocked_reason="rework_needs_decision" if stalled else None,
+        accepted_input_set_key=None, acceptance_evidence_key=None,
+        run_requirements_json=updated.model_dump(mode="json"))
+    if assignment is None:
+        return
+    if human_session and assignment.key == "integration":
+        composition = human_rework_composition(connection, task, human_session.session_id)
+        if composition is None or composition.candidate_id != requirements.submitted_candidate_id:
+            raise TaskBoundaryError("rework_source_work_item_unavailable")
+        # 人工反馈记在集成项，参与本轮的开发项按依赖顺序重提。
+        sources = connection.execute(select(work_items).where(
+            work_items.c.task_id == task["task_id"],
+            work_items.c.work_item_id.in_([src.work_item_id for src in composition.sources]),
+            work_items.c.state.in_(("submitted", "accepted")),
+        ).with_for_update()).mappings()
+        for source in sources:
+            plan = WorkItemRequirements.model_validate(source["run_requirements_json"])
+            plan = plan.model_copy(update={
+                "assignment": plan.assignment.model_copy(update={"base_commit": blocking[0].candidate_commit}),
+                "submitted_candidate_id": None, "dependency_candidates": {},
+            })
+            update_work_item(connection, task, source, state="ready",
+                accepted_input_set_key=None, acceptance_evidence_key=None,
+                run_requirements_json=plan.model_dump(mode="json"))
+    refresh_work_dependencies(connection, task["task_id"])
+
+
+def record_feedback_in_uow(context, source, *, human_session=None):
+    """同一次检查可能需要多个工作项分别修复，按来源、工作项和问题序号去重。"""
+    uow, task = context.uow, context.task
     previous = read_rework_issues(uow.connection, task)
     existing_ids = {issue.issue_id for issue in previous}
     common = {key: source[key] for key in (
@@ -40,6 +90,8 @@ def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_
     issues = []
     for index, finding in enumerate(source["issues"]):
         identity = f"{source['source_kind']}:{source['source_id']}:{index}"
+        if source["source_kind"] == "integration":
+            identity += ":" + source["work_item_id"]
         issue_id = "rework-issue-" + sha256(identity.encode("utf-8")).hexdigest()
         recurrence = tuple(issue.issue_id for issue in previous
             if issue.work_item_id == source["work_item_id"] and issue.fingerprint == finding["fingerprint"]
@@ -52,35 +104,11 @@ def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_
     if new:
         blocking = [issue for issue in new if issue.severity == "blocking"]
         if blocking:
-            item = uow.connection.execute(select(work_items).where(
-                work_items.c.task_id == task["task_id"],
-                work_items.c.work_item_id == source["work_item_id"]).with_for_update()).mappings().one()
-            if item["revision"] == MAX_REVISION:
-                raise TaskBoundaryError("revision_exhausted")
-            requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
-            assignment = requirements.assignment
-            stalled = assignment is not None and rework_needs_decision(
-                uow.connection, task, previous, blocking, assignment.rework_limit)
-            uow.connection.execute(update(work_items).where(
-                work_items.c.work_item_id == item["work_item_id"]).values(
-                state="blocked" if stalled else "ready", revision=item["revision"] + 1, required=True,
-                blocked_reason="rework_needs_decision" if stalled else None,
-                accepted_input_set_key=None, acceptance_evidence_key=None))
-            if human_session and not stalled and assignment and assignment.key == "integration":
-                composition = human_rework_composition(uow.connection, task, human_session.session_id)
-                if composition is None or composition.candidate_id != requirements.submitted_candidate_id:
-                    raise TaskBoundaryError("rework_source_work_item_unavailable")
-                # 反馈只登记在集成项。原开发项按依赖顺序重提，不能拿旧候选提前组合。
-                uow.connection.execute(update(work_items).where(
-                    work_items.c.task_id == task["task_id"],
-                    work_items.c.work_item_id.in_([src.work_item_id for src in composition.sources]),
-                    work_items.c.state.in_(("submitted", "accepted")),
-                ).values(state="ready", revision=work_items.c.revision + 1,
-                    accepted_input_set_key=None, acceptance_evidence_key=None,
-                    run_requirements_json=work_items.c.run_requirements_json.delete_path(
-                        ["submitted_candidate_id"]).delete_path(["dependency_candidates"])))
-                refresh_work_dependencies(uow.connection, task["task_id"])
-        update_task(context)
+            _return_work_item(uow.connection, task, previous, blocking, human_session)
+        if human_session and blocking:
+            update_task(context, rework_base_commit=blocking[0].candidate_commit)
+        else:
+            update_task(context)
         for issue in new:
             append_event(uow.connection, command_id=context.envelope.command_id,
                 project_id=task["project_id"], aggregate_kind="rework_issue", aggregate_id=issue.issue_id,

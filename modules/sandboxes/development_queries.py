@@ -1,4 +1,4 @@
-"""Authorized reads and current-authority gates for Workspace environments."""
+"""查询开发环境和操作，执行前核对当前授权、工作区写入权及环境版本。"""
 
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -14,7 +14,7 @@ from modules.collaboration.guards import require_ordinary_progress
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.tables import event_log
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as operation_table,
     workspace_development_environments as environment_table,
 )
@@ -238,26 +238,20 @@ def read_development_operation(uow: UnitOfWork, operation_id: str, *, reconcilia
         raise WorkspaceDevelopmentError("workspace_development_operation_not_pending")
     if environment["environment_revision"] != intent.accepted_environment_revision and not reconciliation:
         raise WorkspaceDevelopmentError("workspace_development_revision_stale")
-    if not reconciliation:
-        cleanup = client_request.action in {"suspend", "dispose"}
-        if not cleanup:
-            from modules.workspaces.handoff_gates import require_workspace_writer
+    if not reconciliation and client_request.action not in {"suspend", "dispose"}:
+        from modules.workspaces.handoff_gates import require_workspace_writer
 
-            require_workspace_writer(uow.connection, workspace, actor, "development")
-            task = require_ordinary_progress(
-                uow.connection, row["task_id"], expected_version=task["version"],
-                expected_control_revision=client_request.expected_control_revision,
-                expected_input_validity_revision=client_request.expected_input_validity_revision,
-                allowed_states=("draft", "active"),
-            )
-            current_engineering_input(uow.connection, task, client_request.input_set_ref)
+        require_workspace_writer(uow.connection, workspace, actor, "development")
+        task = require_ordinary_progress(
+            uow.connection, row["task_id"], expected_version=task["version"],
+            expected_control_revision=client_request.expected_control_revision,
+            expected_input_validity_revision=client_request.expected_input_validity_revision,
+            allowed_states=("draft", "active"),
+        )
+        current_engineering_input(uow.connection, task, client_request.input_set_ref)
         current_binding = WorkspaceBinding.model_validate(workspace["binding_json"])
-        cleanup = client_request.action in {"suspend", "dispose"}
-        if client_request.action in {"prepare", "resume", "reset_data"} and current_binding != intent.request.binding:
+        if current_binding != intent.request.binding:
             raise WorkspaceDevelopmentError("workspace_development_binding_stale")
-        if not cleanup and (current_binding.workspace_revision != client_request.expected_workspace_revision
-                or current_binding.write_generation != client_request.expected_write_generation):
-            raise WorkspaceDevelopmentError("workspace_development_workspace_generation_stale")
     return DevelopmentOperationAccess(
         intent=intent, client_request=client_request, task=task, workspace=workspace,
         environment=environment, authorization=authorization, reconciliation_only=reconciliation,

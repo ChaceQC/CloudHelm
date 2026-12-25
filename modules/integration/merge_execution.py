@@ -6,9 +6,11 @@ from typing import Literal
 
 from sqlalchemy import func, select
 
+from database.commands import get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.command_support import lock_task_access
+from modules.collaboration.engineering_operations import enqueue_cancellation_if_ready
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import require_ordinary_progress
@@ -17,9 +19,9 @@ from modules.identity.actors import actor_for_command
 from modules.identity.tables import users
 from modules.integration.composition import latest_composition
 from modules.integration.git_merge import MergeGitStore
-from modules.integration.merge_queue import check_entry_task, record_event
+from modules.integration.merge_queue import check_entry_task, finish_entry, record_event, start_head
 from modules.integration.merge_records import (
-    entry_for_attempt, queue_head, read_attempt, read_entry, read_review, save_entry,
+    IN_PROGRESS, entry_for_attempt, queue_head, read_attempt, read_entry, read_review, save_entry,
 )
 from modules.integration.merge_validity import verified_final, verified_final_build
 from modules.operations.backmerge import BackmergeSource, create_backmerge
@@ -29,6 +31,7 @@ from modules.projects.source_push import enqueue_auto_push_after_merge_in_uow
 from modules.sync.tables import event_log
 from modules.workspaces.candidate_view import retain_candidate_manifest
 from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
+from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p1.workspace_git import CandidateSnapshot, MAX_SOURCE_BYTES, content_digest
 from packages.contracts.p2.merge_queue import IntegrationAttempt
@@ -47,15 +50,27 @@ class _MergeOutcomeUnknown(Contract):
     reason_code: Identifier
 
 
-def _record_unknown(application, original, phase: Literal["prepare", "apply"], command_id: str, reason_code: str) -> None:
-    expected_state = "applying" if phase == "apply" else "preparing"
+def _lock_merge_task(uow, entry, command_id):
+    actor = actor_for_command(uow, command_id)
+    action = "candidate.submit"
+    if command_id not in (entry.command_id, entry.apply_command_id):
+        # 取消任务只要求 task.cancel，核对不需要获得提交候选的权限。
+        action = get_by_id(uow.connection, command_id).envelope.action
+        if action not in ("task.cancel", "candidate.submit"):
+            raise TaskBoundaryError("merge_operation_invalid")
+    task, authorization = lock_task_access(uow, actor, entry.task_id, action)
+    return actor, task, authorization
+
+
+def _record_unknown(application, original, command_id, reason_code=None):
+    phase = "apply" if original.state == "applying" else "prepare"
     event_type = f"integration.{phase}_unknown"
+    result = {"entry_id": original.entry_id, "state": "unknown"}
     with UnitOfWork(application.engine) as uow:
-        actor = actor_for_command(uow, command_id)
-        lock_task_access(uow, actor, original.task_id, "candidate.submit")
+        _lock_merge_task(uow, original, command_id)
         entry = read_entry(uow.connection, original.entry_id, for_update=True)
-        if entry.attempt_id != original.attempt_id or entry.state != expected_state:
-            return
+        if entry.attempt_id != original.attempt_id or entry.state != original.state:
+            return {"entry_id": entry.entry_id, "state": entry.state}
         latest = uow.connection.execute(select(event_log.c.event_type, event_log.c.payload).where(
             event_log.c.project_id == entry.project_id,
             event_log.c.aggregate_kind == "integration",
@@ -64,15 +79,16 @@ def _record_unknown(application, original, phase: Literal["prepare", "apply"], c
         if (latest is not None and latest["event_type"] == event_type
                 and isinstance(latest["payload"], dict)
                 and latest["payload"].get("attempt_id") == entry.attempt_id):
-            return
+            return result
         record_event(
             uow, entry, None, event_type,
             _MergeOutcomeUnknown(
                 entry_id=entry.entry_id, attempt_id=entry.attempt_id,
-                phase=phase, reason_code=reason_code,
+                phase=phase, reason_code=reason_code or f"merge_{phase}_unknown",
             ),
             command_id,
         )
+    return result
 
 
 def _merge_author(connection, actor) -> tuple[str, str]:
@@ -90,8 +106,7 @@ def _merge_author(connection, actor) -> tuple[str, str]:
 def _access(uow, attempt_id, phase, *, starting=False, command_id=None):
     entry = entry_for_attempt(uow.connection, attempt_id)
     command_id = command_id or (entry.apply_command_id if phase == "apply" else entry.command_id)
-    actor = actor_for_command(uow, command_id)
-    task, _ = lock_task_access(uow, actor, entry.task_id, "candidate.submit")
+    actor, task, _ = _lock_merge_task(uow, entry, command_id)
     entry = read_entry(uow.connection, entry.entry_id)
     if entry.attempt_id != attempt_id:
         raise TaskBoundaryError("integration_attempt_not_current")
@@ -119,7 +134,7 @@ def _access(uow, attempt_id, phase, *, starting=False, command_id=None):
         require_ordinary_progress(uow.connection, task["task_id"], expected_version=task["version"],
             expected_control_revision=entry.control_revision,
             expected_input_validity_revision=entry.input_validity_revision)
-    return entry
+    return entry, actor, task
 
 
 def execute_merge(runtime, operation_id):
@@ -137,41 +152,45 @@ def execute_merge(runtime, operation_id):
         attempt_id = operation_id[len(prefix):]
     application = runtime.merges
     with UnitOfWork(application.control_engine) as uow:
-        entry = _access(uow, attempt_id, phase, command_id=reconcile_command_id)
-        actor = actor_for_command(uow, reconcile_command_id or entry.command_id)
+        entry, actor, task = _access(uow, attempt_id, phase, command_id=reconcile_command_id)
+        cancelled = task["cancel_requested_at"] is not None
+        if entry.state not in IN_PROGRESS:
+            return {"entry_id": entry.entry_id, "state": entry.state}
         author_name, author_email = _merge_author(uow.connection, actor)
-        repair_branch = uow.connection.scalar(select(incident_repairs.c.maintenance_branch).where(
-            incident_repairs.c.task_id == entry.task_id,
-        ))
         incident_id = None
-        if entry.state == "applying":
+        if entry.state == "applying" and not cancelled:
             incident_id = uow.connection.scalar(select(incident_repairs.c.incident_id).where(
                 incident_repairs.c.task_id == entry.task_id))
-    if entry.state in {"merged", "withdrawn"}:
-        return {"entry_id": entry.entry_id, "state": entry.state}
     if reconciling:
         phase = "apply" if entry.state == "applying" else "prepare"
+    command_id = reconcile_command_id or entry.apply_command_id or entry.command_id
     with runtime.registry.admit(MAX_SOURCE_BYTES) as storage:
         with runtime._git(storage, entry.project_id, entry.task_id, source_id=entry.source.source_id) as reg_git:
             registered = reg_git.resolve_source(entry.project_id, entry.source.source_id, entry.source.source_revision)
-            if repair_branch is not None:
-                source_ok = registered == entry.source
-            else:
-                source_ok = registered.model_copy(update={"target_branch": entry.source.target_branch}) == entry.source
-            if not source_ok:
+            if registered != entry.source:
                 raise TaskBoundaryError("merge_source_changed")
         with runtime._git_for_source(storage, entry.source) as git:
             source = entry.source
             store = MergeGitStore(git)
-            fixed = store.query(source, attempt_id)
+            try:
+                fixed = store.query(source, attempt_id)
+            except WorkspaceFileError as error:
+                return _record_unknown(application, entry, command_id, error.code)
+            if cancelled:
+                if fixed is not None and fixed.state == "prepared":
+                    outcome = store.close_apply(source, attempt_id)
+                elif entry.state == "preparing":
+                    # Git 已确认没有写分支的记录。准备中断可能只留下意图，没有结果。
+                    outcome = "closed"
+                else:
+                    outcome = "unknown"
+                return _finish_apply(
+                    application, entry, outcome, command_id, integrated_commit=fixed.integrated_commit if fixed else None,
+                )
             if phase == "prepare":
                 if fixed is None:
                     if reconciling:
-                        _record_unknown(
-                            application, entry, "prepare",
-                            reconcile_command_id or entry.command_id, "merge_prepare_unknown",
-                        )
-                        return {"entry_id": entry.entry_id, "state": "unknown"}
+                        return _record_unknown(application, entry, command_id)
                     with UnitOfWork(application.control_engine) as uow:
                         _access(uow, attempt_id, phase, starting=True)
                     fixed = store.prepare(
@@ -180,42 +199,41 @@ def execute_merge(runtime, operation_id):
                         timestamp=int(entry.created_at.timestamp()),
                     )
                 if fixed.state == "pending":
-                    _record_unknown(
-                        application, entry, "prepare",
-                        reconcile_command_id or entry.command_id, "merge_prepare_unknown",
-                    )
-                    return {"entry_id": entry.entry_id, "state": "unknown"}
-                snapshot = None
-                changed = ()
-                if fixed.state == "prepared":
-                    with git.integration_repository(source) as directory:
-                        # 目标分支可能已经重命名文件，只核对本次合并相对目标分支新增的差异。
-                        deadline = time.monotonic() + 60
-                        before = read_commit_entries(directory, fixed.base_commit, source.source_prefix, deadline)
-                        _, files = read_commit_files(directory, fixed.integrated_commit, source.source_prefix, deadline)
-                        after = {item.path: GitTreeEntry(item.path, item.mode, item.blob_id) for item in files}
-                        changed = tuple(sorted(path for path in before.keys() | after.keys()
-                                               if before.get(path) != after.get(path)))
-                        manifest_digest = retain_candidate_manifest(directory, files)
-                    suffix = content_digest(attempt_id.encode("utf-8"))[7:]
-                    snapshot = CandidateSnapshot(binding=entry.candidate.binding,
-                        candidate_id="integration-candidate-" + suffix, candidate_commit=fixed.integrated_commit,
-                        parent_commit=fixed.base_commit, freeze_operation_id=attempt_id,
-                        storage_id="candidate-" + suffix, manifest_digest=manifest_digest)
-                attempt = IntegrationAttempt(attempt_id=attempt_id, entry_id=entry.entry_id,
-                    project_id=entry.project_id, task_id=entry.task_id, base_commit=fixed.base_commit,
-                    candidate_commit=fixed.candidate_commit, state=fixed.state, snapshot=snapshot, changed_paths=changed,
-                    conflict_paths=fixed.conflict_paths, conflict_paths_truncated=fixed.conflict_paths_truncated,
-                    reason_code=fixed.reason_code)
-                return _finish_prepare(application, entry, attempt, reconcile_command_id or entry.command_id)
+                    return _record_unknown(application, entry, command_id)
+                return _finish_prepare(application, entry, _integration_attempt(git, entry, fixed), command_id)
             return _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, incident_id)
 
 
+def _integration_attempt(git, entry, fixed):
+    source, attempt_id = entry.source, entry.attempt_id
+    snapshot = None
+    changed = ()
+    if fixed.state == "prepared":
+        with git.integration_repository(source) as directory:
+            # 目标分支可能已经重命名文件，只核对本次合并相对目标分支新增的差异。
+            deadline = time.monotonic() + 60
+            before = read_commit_entries(directory, fixed.base_commit, source.source_prefix, deadline)
+            _, files = read_commit_files(directory, fixed.integrated_commit, source.source_prefix, deadline)
+            after = {item.path: GitTreeEntry(item.path, item.mode, item.blob_id) for item in files}
+            changed = tuple(sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)))
+            manifest_digest = retain_candidate_manifest(directory, files)
+        suffix = content_digest(attempt_id.encode("utf-8"))[7:]
+        snapshot = CandidateSnapshot(binding=entry.candidate.binding,
+            candidate_id="integration-candidate-" + suffix, candidate_commit=fixed.integrated_commit,
+            parent_commit=fixed.base_commit, freeze_operation_id=attempt_id,
+            storage_id="candidate-" + suffix, manifest_digest=manifest_digest)
+    return IntegrationAttempt(attempt_id=attempt_id, entry_id=entry.entry_id,
+        project_id=entry.project_id, task_id=entry.task_id, base_commit=fixed.base_commit,
+        candidate_commit=fixed.candidate_commit, state=fixed.state, snapshot=snapshot, changed_paths=changed,
+        conflict_paths=fixed.conflict_paths, conflict_paths_truncated=fixed.conflict_paths_truncated,
+        reason_code=fixed.reason_code)
+
+
 def _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, incident_id):
-    if fixed is None or fixed.state != "prepared":
-        raise TaskBoundaryError("integration_final_candidate_required")
     application, source = runtime.merges, entry.source
     command_id = reconcile_command_id or entry.apply_command_id
+    if fixed is None or fixed.state != "prepared":
+        return _record_unknown(application, entry, command_id)
 
     @contextmanager
     def start_gate():
@@ -254,8 +272,7 @@ def _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, 
 
 def _finish_prepare(application, original, attempt, command_id):
     with UnitOfWork(application.engine) as uow:
-        actor = actor_for_command(uow, command_id)
-        task, _ = lock_task_access(uow, actor, original.task_id, "candidate.submit")
+        _, task, _ = _lock_merge_task(uow, original, command_id)
         entry = read_entry(uow.connection, original.entry_id, for_update=True)
         if entry.attempt_id != attempt.attempt_id:
             raise TaskBoundaryError("integration_attempt_not_current")
@@ -288,8 +305,13 @@ def _finish_prepare(application, original, attempt, command_id):
                     })
             record_event(uow, entry, attempt.attempt_id, "integration.prepared", attempt, original.command_id)
         if entry.state == "preparing":
-            entry = save_entry(uow.connection, entry,
-                state="awaiting_evidence" if attempt.state == "prepared" else "conflict")
+            if task["cancel_requested_at"] is not None:
+                entry = finish_entry(uow, entry, "withdrawn", command_id, task["version"])
+                start_head(uow, application.enqueue_operation, entry)
+                enqueue_cancellation_if_ready(uow, application.client, task)
+            else:
+                entry = save_entry(uow.connection, entry,
+                    state="awaiting_evidence" if attempt.state == "prepared" else "conflict")
         if (application.client is not None and not task["is_internal"]
                 and task["state"] == "active" and task["cancel_requested_at"] is None
                 and not task["ordinary_progress_closed"]
@@ -301,37 +323,36 @@ def _finish_prepare(application, original, attempt, command_id):
         return {"entry_id": entry.entry_id, "state": entry.state}
 
 
-def _finish_apply(application, original, outcome, command_id, tip, backmerge, *, integrated_commit: str | None = None):
+def _finish_apply(application, original, outcome, command_id, tip=None, backmerge=None, *, integrated_commit=None):
     if outcome == "unknown":
-        _record_unknown(application, original, "apply", command_id, "merge_apply_unknown")
-        return {"entry_id": original.entry_id, "state": "unknown"}
+        return _record_unknown(application, original, command_id)
     with UnitOfWork(application.engine) as uow:
-        actor = actor_for_command(uow, command_id)
-        task, authorization = lock_task_access(uow, actor, original.task_id, "candidate.submit")
+        actor, task, authorization = _lock_merge_task(uow, original, command_id)
         entry = read_entry(uow.connection, original.entry_id, for_update=True)
         if entry.attempt_id != original.attempt_id:
             raise TaskBoundaryError("integration_attempt_not_current")
         if entry.state in {"merged", "withdrawn"}:
             return {"entry_id": entry.entry_id, "state": entry.state}
-        if outcome in {"merged", "closed"}:
+        cancelled = task["cancel_requested_at"] is not None
+        if outcome in {"merged", "closed"} or cancelled:
             state = "merged" if outcome == "merged" else "withdrawn"
-            entry = save_entry(uow.connection, entry, state=state)
+            entry = finish_entry(uow, entry, state, command_id, task["version"])
             if outcome == "merged" and integrated_commit:
                 observed_at = uow.connection.scalar(select(func.clock_timestamp()))
                 register_task_commit(
                     uow.connection, entry.project_id, entry.source.source_id,
                     integrated_commit, observed_at, authorization.envelope,
                 )
-                enqueue_auto_push_after_merge_in_uow(
-                    uow, application.client,
-                    project_id=entry.project_id,
-                    source=entry.source,
-                    attempt_id=original.attempt_id,
-                    merge_command_id=command_id,
-                )
-            record_event(uow, entry, "merge-completed-" + original.attempt_id, "integration." + state,
-                         entry, command_id)
-            if backmerge:
+                if not cancelled:
+                    enqueue_auto_push_after_merge_in_uow(
+                        uow, application.client,
+                        project_id=entry.project_id,
+                        source=entry.source,
+                        integrated_commit=integrated_commit,
+                        attempt_id=original.attempt_id,
+                        merge_command_id=command_id,
+                    )
+            if backmerge and not cancelled:
                 create_backmerge(uow, actor, authorization, task, entry, backmerge)
             if (outcome == "merged" and application.client is not None
                     and not task["is_internal"] and task["state"] == "active"
@@ -349,6 +370,8 @@ def _finish_apply(application, original, outcome, command_id, tip, backmerge, *,
             )
             record_event(uow, entry, "merge-requeued-" + suffix, "integration.baseline_changed",
                          entry, original.apply_command_id)
-        application.start_head(uow, entry.project_id, entry.source.source_id, entry.source.target_branch)
+        start_head(uow, application.enqueue_operation, entry)
+        if cancelled:
+            enqueue_cancellation_if_ready(uow, application.client, task)
         entry = read_entry(uow.connection, entry.entry_id)
         return {"entry_id": entry.entry_id, "state": entry.state, "attempt_id": entry.attempt_id}

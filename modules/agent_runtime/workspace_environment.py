@@ -8,11 +8,11 @@ from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
-from modules.workspaces.development_queries import (
+from modules.sandboxes.development_queries import (
     query_development_environment_in_uow, query_development_operation_in_uow,
     read_development_environment,
 )
-from modules.workspaces.development_tables import workspace_development_environments as environments
+from modules.sandboxes.development_tables import workspace_development_environments as environments
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.core_contracts import AcceptedReceipt

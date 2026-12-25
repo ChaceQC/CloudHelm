@@ -86,7 +86,8 @@ def _create(context, incident, source, criteria, *, budget=None, collaboration_m
         f"受影响服务：{'、'.join(incident.affected_services)}。\n"
         if incident.affected_services else ""
     )
-    declaration = linked_declaration(db, envelope, auth, original, reference,
+    branch = "refs/heads/cloudhelm/repair-" + delivery_digest([incident.incident_id, source.source_commit])[7:]
+    declaration = linked_declaration(db, envelope, auth, original, reference, target_branch=branch,
         title="修复线上故障：" + incident.impact,
         goal=(f"修复故障 {incident.incident_id}。{incident.impact}。\n"
               f"{affected_line}"
@@ -98,7 +99,6 @@ def _create(context, incident, source, criteria, *, budget=None, collaboration_m
     )
     created = _insert_task(uow, envelope, project, create_request)
     bind_task_inputs(uow, context.actor, context.authorization, envelope, source.original_task_id, created, declaration)
-    branch = "refs/heads/cloudhelm/repair-" + delivery_digest([incident.incident_id, source.source_commit])[7:]
     record_delivery(db, project_id, envelope.command_id, created.task_id, "incident_repair", reference,
                     branch, binding_id=incident.binding_id)
     result = IncidentRepair(incident_id=incident.incident_id, project_id=project_id, command_id=envelope.command_id,

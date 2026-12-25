@@ -8,6 +8,7 @@ from sqlalchemy import insert, or_, select, update
 
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import has_active_handoff
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_ordinary_progress, task_resource
@@ -22,7 +23,7 @@ from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import WorkspaceBinding
 from packages.contracts.p2.runtime import RuntimeStartRequest
@@ -205,19 +206,18 @@ def enqueue_prepared_run_in_uow(uow, client, source_command_id, request, *, new_
     return workflow_id
 
 
-def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
+def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_digest, *,
                                     engineering_registration=None, preview_installation=None):
     """Enqueue one new Run using committed history, current authorization and the original result."""
-    previous = uow.connection.execute(select(agent_runs).where(
-        agent_runs.c.run_id == wait["from_run_id"])).mappings().one()
-    old = RuntimeStartRequest.model_validate(previous["start_json"])
     actor = actor_for_command(uow, previous["source_command_id"])
     task, authorization = lock_task_access(uow, actor, old.runtime_input.task_id, "task.command")
     check_ordinary_progress(task, expected_version=task["version"],
         expected_control_revision=wait["control_revision"],
         expected_input_validity_revision=task["input_validity_revision"])
+    if has_active_handoff(uow.connection, task["task_id"]):
+        raise TaskBoundaryError("workspace_handoff_active")
     work_item_id = old.context.work_item_id
-    item = lock_run_work_item(uow.connection, task["task_id"], work_item_id)
+    item = lock_run_work_item(uow.connection, task["task_id"], work_item_id, role=old.policy.role)
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == wait["session_id"]).with_for_update()).mappings().one()
     if session.get("deleted_at") is not None or session["state"] != "idle" or active_work_item_run(
@@ -230,7 +230,8 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, result_digest, *,
     if uow.connection.scalar(select(agent_operation_waits.c.continuation_run_id).where(
             agent_operation_waits.c.wait_condition_id == wait["wait_condition_id"])) is not None:
         return None
-    inputs = read_work_item_run_inputs(uow.connection, task, item)
+    authorize_current(uow, actor, task_resource(task), "operation.query")
+    inputs = read_work_item_run_inputs(uow.connection, task, item, role=old.policy.role)
     old = request_for_current_input(uow.connection, task, old, item=item, inputs=inputs)
     declaration = inputs.declaration
     if (old.context.input_set_ref != inputs.input_set_ref

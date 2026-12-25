@@ -67,6 +67,10 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 
 任务页的暂停和恢复分别调用 `POST /api/tasks/{task_id}/pause` 和 `POST /api/tasks/{task_id}/resume`，要求 `task.command`、当前三个任务版本和幂等键。暂停返回 202，停止派发并排队核对已有操作。已经在途的回复仍可保存。恢复返回 200，Hub 会复查已满足的等待，过期输入、撤权或预算不足都不会启动新一轮。
 
+暂停保留 `control_revision`。模型生成中被暂停时，原会话会记下 `task_paused`。恢复时先接收已经返回的结果，再继续其他能独立开发的工作项。一个会话等工具结果时，其他会话可以继续。
+
+如果结果已到但会话无法继续，在「开发与会话」查看 `resume_blocked_reason`。按提示检查模型、成员权限或预算，处理后暂停再恢复任务。需要核对写操作时，使用原操作 ID 查询。
+
 ### 中途更改便签需求或调整分工
 
 在“Agent 推进”选择本轮适用的独立检查。标题搜索和标题加正文搜索都用 `q`，另有单独的 `keyword` 参数演练。提交前核对新目标、接口说明、每个开发项的处理方式和已发出的写入。任务可以保持暂停，确认新要求不会自动恢复任务。
@@ -94,7 +98,7 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 |`POST /api/tasks/{task_id}/agent-sessions/{session_id}/delete`|校验三个任务版本、`expected_session_version` 和 `task.command`。会话没有活跃 Run 和未结束的等待时可以删除，删除后清空 `work_items.owner_session_id`。保留历史审计，已发生的费用仍计入任务预算|
 |`POST /api/tasks/{task_id}/review-runs` / `verification-runs`|启动或续接只读审查（`named-review-r1`，5 工具）或独立验证（`named-verify-r1`，6 工具，需额外 `fact.archive`，支持可选 `setup`），绑定候选及可选报告/轮次|
 |`GET /api/tasks/{task_id}/rework` 及 `POST .../rework/{receive,resolve}`|查返工队列（`open`/`needs_review`/`resolved`），接收问题或凭新候选验证证据关闭返工|
-|`GET/POST /api/model-configs`、`.../secrets`、`.../test`、`.../{config_id}/delete`（含项目级）|管理模型配置、默认项、加密密钥和只读探测。活跃 Run 使用的配置不能删除。删除时追加带 `deleted_at` 的修订、吊销密钥，只有被删项是默认配置时才清空默认选择。重用 ID 不会恢复旧会话的调用权限。`/test` 支持 `GET /models`（≤ 1 MiB）和流式推理探测，拒绝云元数据和保留地址，项目级默认拒绝内网（除非设置 `CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1`）|
+|`GET/POST /api/model-configs`、`.../secrets`、`.../test`、`.../{config_id}/delete`（含项目级）|管理模型配置、默认项、加密密钥和只读探测。Run 还在排队、执行或等待结果时，删除所用配置会返回 `model_config_in_use`。删除时追加带 `deleted_at` 的修订、吊销密钥，只有被删项是默认配置时才清空默认选择。重用 ID 不会恢复旧会话的调用权限。`/test` 支持 `GET /models`（≤ 1 MiB）和流式推理探测，拒绝云元数据和保留地址，项目级默认拒绝内网（除非设置 `CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS=1`）|
 |`GET /api/tasks/{task_id}/agent-summary`|需 `resource.read`、`operation.query`。返回 Task 版本、工作项与能力（优先读工作区 `cloudhelm.project.json`）、Session、近期 Run、未完等待和费用汇总。`work_items` 带最近的 `handoff_id` 和 `handoff_state`。任务与工作项的 `budget.known_calculated_cost`、`budget.known_billed_cost` 各自汇总所有请求，缺金额时返回 `null`。协调者费用只计入任务，`fees` 仍限已列轮次|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}`|同权限，核对 Run 归属后返回终止原因、结构化 `handoff`、工具时间线、请求摘要、等待和引用|
 |`GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0`|建立最长 25 秒的 SSE 流（`p2-agent-stream-r1`，最多 512 帧，每 250ms 轮询且不占 DB 连接），推脱敏实时展示增量|
@@ -236,7 +240,7 @@ worker 通过平台存储和 `GitObjectStore` 从精确 commit 装配上下文�
 |`candidate_ready`|回查候选操作、binding 和当前 InputSet 后写入交接，返回 `submitted`（不含验证、审查或 Task 完成结论）|
 |`human_decision_required`|保存具体问题和影响，Session 置 `paused`，等用户决定后手动开新 Run|
 |`no_progress` / `agent_no_progress`|记重复次数和最近反馈，Session 置 `paused`，排查后手动继续|
-|`continue_required` 或达输出上限|存进展和原因，不自动续跑也不自动扩预算|
+|`continue_required` 或达输出上限|按项目的 `max_auto_continue_rounds` 继续，默认 8 轮，可设 0～32。设为 0 或达到上限后等用户决定。手动继续后重新计数，等待外部结果后继续不占轮数|
 |预算、权限、超时或未知失败|记原因、请求 ID、费用和已捕获历史，Session 置 `paused`（不可恢复标 `failed`）；超时不代表底层操作已停|
 
 - **历史压缩**：SDK 历史和数据库上限 256KiB（Run 结果 16KiB），`modules/agent_runtime/compaction.py` 在落库超 196KiB 软阈值时把早先轮次折叠为确定性摘要（标记 `cloudhelm_history_compaction_v1`，保留文件路径、关键 ID 和工具计数，不额外调模型）并递增 `epoch_id`（`:e1`/`:e2`）。

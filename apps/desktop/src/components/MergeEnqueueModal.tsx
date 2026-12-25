@@ -32,13 +32,11 @@ export function MergeEnqueueModal({
   });
   const [taskId, setTaskId] = useState(initialDefaultTask);
   const [candidateId, setCandidateId] = useState(initialCandidateId ?? "");
-  const [targetBranch, setTargetBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   const dirty = taskId !== initialDefaultTask
-    || candidateId !== (initialCandidateId ?? "")
-    || targetBranch.trim() !== "";
+    || candidateId !== (initialCandidateId ?? "");
 
   const selectedTask = tasks.find(t => t.task_id === taskId);
   const { view, available, error: loadError } = useTaskMergeQueue(hub, selectedTask);
@@ -70,13 +68,11 @@ export function MergeEnqueueModal({
     if (!selectedTask || !candidate || disabledReason) return;
     setError("");
     setSubmitting(true);
-    const trimmedBranch = targetBranch.trim();
     const outcome = await hub.command(`${taskPath(selectedTask.task_id)}/merge-queue`, {
       expected_version: selectedTask.version,
       expected_control_revision: selectedTask.control_revision,
       expected_input_validity_revision: selectedTask.input_validity_revision,
       candidate_id: candidate.candidate_id,
-      ...(trimmedBranch ? { target_branch: trimmedBranch } : {}),
     });
     setSubmitting(false);
     if (outcome.ok) {
@@ -153,22 +149,11 @@ export function MergeEnqueueModal({
               <span className="ch-field-hint">当前仅展示最近候选版本。</span>
             )}
           </label>
-          <label className="ch-field">
-            <span className="ch-field-label">目标分支（选填）</span>
-            <input
-              className="ch-input ch-input-sm ch-input-mono"
-              value={targetBranch}
-              maxLength={200}
-              disabled={submitting}
-              placeholder="留空则合入源码默认分支"
-              onChange={e => setTargetBranch(e.target.value)}
-            />
-            <span className="ch-field-hint">不同目标分支各自独立排队与计算队首。</span>
-          </label>
         </>
       )}
       {candidate && (
         <KeyValueGrid items={[
+          { label: "目标分支", value: selectedTask?.declaration.target_branch?.replace(/^refs\/heads\//, "") },
           { label: hasIntegration ? "组合候选" : "原始候选", value: <IdChip value={candidate.candidate_id} /> },
           { label: "提交", value: <IdChip value={candidate.candidate_commit} /> },
           { label: "工作项", value: <IdChip value={candidate.binding.work_item_id} /> },

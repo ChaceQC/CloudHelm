@@ -76,7 +76,7 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
                 source_text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 raise WorkspaceFileError("workspace_code_not_text") from None
-        report = validate_compose_source(source_text, allow_build=query.allow_build)
+        report = validate_compose_source(source_text, allow_build=query.allow_build, descriptor=descriptor)
         return {**base, "path": target_path, "report": report.model_dump(mode="json")}
     if name == "workspace.dependency_plan":
         items = []

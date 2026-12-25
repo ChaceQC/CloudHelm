@@ -2,11 +2,12 @@
 
 from sqlalchemy import (
     BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
-    String, Table, UniqueConstraint, func,
+    String, Table, UniqueConstraint, func, or_, select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.metadata import metadata
+from modules.collaboration.tables import tasks
 
 
 workspaces = Table(
@@ -92,6 +93,12 @@ workspaces = Table(
         name="files_receipt_complete",
     ),
 )
+
+# 任务声明始终保留用户选的起点。人工退回已合入的版本后，旧工作区只供历史查询。
+current_workspaces = select(workspaces).join(tasks, tasks.c.task_id == workspaces.c.task_id).where(
+    or_(tasks.c.rework_base_commit.is_(None), workspaces.c.base_commit == tasks.c.rework_base_commit),
+).subquery("current_workspaces")
+
 
 workspace_candidates = Table(
     "workspace_candidates", metadata,

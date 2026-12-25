@@ -3,7 +3,7 @@
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.readiness import assert_runtime_ready
@@ -20,6 +20,7 @@ from modules.collaboration.records import validate_declaration_references
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import validate_actor
 from modules.operations.investigation_tables import incident_investigations
+from modules.projects.tables import projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p2.task_agent import StartTaskAgentRequest, TaskAgentCommandResult
@@ -29,6 +30,21 @@ AUTO_CONTINUE_REASONS = frozenset({
 })
 
 
+def agent_starter(ctx: AutopilotContext):
+    from modules.agent_runtime.task_entry import TaskAgentApplication
+
+    runtime = ctx.runtime
+    if runtime.engineering is not None:
+        registry = getattr(runtime.engineering, "registry", None)
+        registration = getattr(registry, "registration", None)
+        preview = getattr(runtime.engineering, "preview_installation", None)
+    else:
+        registration = getattr(runtime.agent_runtime, "engineering_registration", None)
+        preview = getattr(runtime.agent_runtime, "preview_installation", None)
+    return TaskAgentApplication(runtime.engine, runtime.control_engine, runtime.client,
+        engineering_registration=registration, preview_installation=preview, runtime_role="worker")
+
+
 def lock_agent_start(uow, actor, task_id, runtime_role) -> TaskAccessContext:
     validate_actor(actor)
     assert_runtime_ready(uow.connection, role=runtime_role)
@@ -36,7 +52,7 @@ def lock_agent_start(uow, actor, task_id, runtime_role) -> TaskAccessContext:
     return TaskAccessContext(uow, actor, task, authorization)
 
 
-def start_agent_in_uow(access, request, key, starter, *, command_id=None, pending=False):
+def start_agent_in_uow(access, request, key, starter, *, command_id=None, pending=False, manual=False):
     uow, task = access.uow, access.task
     resource = task_resource(task)
     intent = CommandIntent(
@@ -61,7 +77,12 @@ def start_agent_in_uow(access, request, key, starter, *, command_id=None, pendin
                 declaration = read_declaration(uow.connection, task)
                 validate_declaration_references(uow.connection, task["project_id"], declaration)
                 ready_initial_work_item(uow.connection, task)
-            return 202, starter.queue_run_in_uow(context, request)
+            result = starter.queue_run_in_uow(context, request)
+            if manual and request.session_id is not None:
+                uow.connection.execute(update(agent_sessions).where(
+                    agent_sessions.c.session_id == request.session_id,
+                ).values(auto_continue_rounds=0))
+            return 202, result
     except TaskBoundaryError as error:
         result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=task["task_id"],
                                         code=error.code, state="rejected")
@@ -127,6 +148,7 @@ def start_work_item_run(
     ctx: AutopilotContext, starter, work_item_id: str | None = None, *, role: str | None = None,
     session_id: str | None = None, expected_session_version: int = 0, idempotency_key: str,
     human_message: str | None = None, queued_code: str = "agent_run_queued",
+    automatic_continuation: bool = False,
 ) -> AutopilotOutcome:
     with UnitOfWork(starter.engine) as uow:
         access = lock_agent_start(uow, ctx.actor, ctx.subject_id, starter.runtime_role)
@@ -143,6 +165,14 @@ def start_work_item_run(
         previous = recover_work_item_run(uow.connection, ctx, idempotency_key, queued_code)
         if previous is not None:
             return previous
+        if automatic_continuation:
+            remaining = uow.connection.scalar(select(
+                projects.c.max_auto_continue_rounds - agent_sessions.c.auto_continue_rounds,
+            ).select_from(projects.join(
+                agent_sessions, agent_sessions.c.session_id == session_id,
+            )).where(projects.c.project_id == task["project_id"]))
+            if remaining is not None and remaining <= 0:
+                return AutopilotOutcome("waiting_user", "auto_continue_limit_reached")
         pending = False
         if initial:
             if uow.connection.scalar(select(incident_investigations.c.incident_id).where(
@@ -170,4 +200,8 @@ def start_work_item_run(
         )
         if status != 202:
             return _rejection(result.code)
+        if automatic_continuation:
+            uow.connection.execute(update(agent_sessions).where(
+                agent_sessions.c.session_id == result.session_id,
+            ).values(auto_continue_rounds=agent_sessions.c.auto_continue_rounds + 1))
         return AutopilotOutcome("waiting_external", queued_code)

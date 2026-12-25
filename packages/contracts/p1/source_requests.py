@@ -262,6 +262,7 @@ class SourceImportListView(Contract):
 
 class PushGitSourceRequest(Contract):
     expected_project_revision: Revision
+    delivery_id: Identifier | None = None
     source_branch: str | None = Field(default=None, min_length=1, max_length=200)
     remote_branch: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._/-]+$")
     repository_url: GitRepositoryUrl | None = None

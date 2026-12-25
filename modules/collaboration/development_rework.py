@@ -1,0 +1,144 @@
+"""登记集成返工，按项目次数和工作项依赖派发下一轮开发。"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from sqlalchemy import func, select
+
+from database.commands import get_by_id
+from database.uow import UnitOfWork
+from modules.agent_runtime.registration import active_work_item_run
+from modules.agent_runtime.source_context import safe_context_text
+from modules.agent_runtime.tables import agent_sessions
+from modules.collaboration.agent_start import agent_starter, start_work_item_run
+from modules.collaboration.agent_waits import has_open_agent_wait
+from modules.collaboration.autopilot import has_active_handoff, task_is_current
+from modules.collaboration.command_support import TaskCommandContext, lock_task_access
+from modules.collaboration.rework import record_feedback_in_uow
+from modules.collaboration.tables import work_items
+from modules.integration.autopilot_rework import integration_failure_sources, short_hash, withdraw_failed_entry
+from modules.projects.tables import projects
+from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
+from modules.workflow.tables import autopilot_jobs
+from packages.contracts.p2.composition import CompositionView
+from packages.contracts.p2.merge_queue import IntegrationAttempt, MergeQueueEntry
+from packages.contracts.p2.product_checks import ProductCheck
+from packages.contracts.p2.verification import VerificationReport
+
+AUTO_REWORK_QUEUED_CODE = "auto_rework_queued"
+
+
+def auto_rework_attempts_used(connection, task: Mapping[str, Any]) -> int:
+    count = connection.scalar(select(func.count()).select_from(autopilot_jobs).where(
+        autopilot_jobs.c.subject_kind == "task",
+        autopilot_jobs.c.subject_id == task["task_id"],
+        autopilot_jobs.c.expected_control_revision == task["control_revision"],
+        autopilot_jobs.c.expected_input_validity_revision == task["input_validity_revision"],
+        autopilot_jobs.c.state == "waiting_external",
+        autopilot_jobs.c.reason_code == AUTO_REWORK_QUEUED_CODE,
+    ))
+    return int(count or 0)
+
+
+def project_rework_limit(connection, project_id: str) -> int:
+    limit = connection.scalar(select(projects.c.max_auto_rework_attempts).where(
+        projects.c.project_id == project_id,
+    ))
+    return int(limit) if limit is not None else 0
+
+
+def _ready_targets(connection, task, work_item_ids):
+    targets = []
+    rows = connection.execute(select(
+        work_items.c.work_item_id, work_items.c.owner_session_id, work_items.c.state, work_items.c.blocked_reason,
+        agent_sessions.c.state.label("session_state"), agent_sessions.c.version, agent_sessions.c.deleted_at,
+    ).outerjoin(agent_sessions, agent_sessions.c.session_id == work_items.c.owner_session_id).where(
+        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.work_item_id.in_(work_item_ids),
+    ).order_by(work_items.c.work_item_id))
+    for row in rows:
+        if row.blocked_reason == "rework_needs_decision":
+            return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
+        if row.state != "ready" or row.deleted_at is not None or row.session_state not in {"idle", "paused"}:
+            continue
+        if active_work_item_run(connection, task["task_id"], row.work_item_id, row.owner_session_id):
+            continue
+        if not has_open_agent_wait(connection, task["task_id"], row.work_item_id):
+            targets.append((row.work_item_id, row.owner_session_id, row.version))
+    return targets
+
+
+def _format_rework_message(
+    reason_title: str, details: Sequence[str], *, attempt_no: int, max_attempts: int,
+) -> str:
+    lines = [f"【自动返工 第 {attempt_no}/{max_attempts} 次】{reason_title}"]
+    lines.extend(safe_context_text(line.strip()) for line in details if line and line.strip())
+    lines.append(
+        "请根据上述失败检查项、日志片段和变更范围修改代码，仅修改当前工作项允许的 writable_globs，"
+        "完成必要自检后重新提交有效候选版本。"
+    )
+    message = "\n".join(lines).replace("\x00", "")
+    return message if len(message) <= 3800 else message[:3799] + "…"
+
+
+def trigger_auto_rework(
+    ctx: AutopilotContext,
+    *,
+    trigger_id: str,
+    reason_title: str,
+    details: Sequence[str],
+    target_work_item_ids: Sequence[str],
+    failure: CompositionView | IntegrationAttempt | ProductCheck | None = None,
+    merge_entry: MergeQueueEntry | None = None,
+    report: VerificationReport | None = None,
+    delivery_config: bool = False,
+) -> AutopilotOutcome:
+    guidance = list(details)
+    with UnitOfWork(ctx.runtime.engine) as uow:
+        task, auth = lock_task_access(uow, ctx.actor, ctx.subject_id, "task.command")
+        if auth.envelope.permission_revision != ctx.expected_permission_revision:
+            return AutopilotOutcome("waiting_user", "permission_revision_changed")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
+        used = auto_rework_attempts_used(uow.connection, task)
+        limit = project_rework_limit(uow.connection, task["project_id"])
+        # 人工测试已在提交结论时登记返工。集成失败则先保留证据，即使次数用完也能交给用户处理。
+        if failure is not None:
+            envelope = get_by_id(uow.connection, ctx.source_command_id).envelope
+            context = TaskCommandContext(uow, ctx.actor, task, auth, envelope)
+            sources = integration_failure_sources(
+                context, failure, merge_entry, report, target_work_item_ids, reason_title, guidance,
+                delivery_config=delivery_config and used < limit,
+            )
+            if not sources:
+                return AutopilotOutcome("completed", "integration_attempt_not_current")
+            for source in sources:
+                record_feedback_in_uow(context, source)
+            if merge_entry is not None:
+                withdraw_failed_entry(context, merge_entry, ctx.runtime.client)
+            target_work_item_ids = tuple(source["work_item_id"] for source in sources)
+
+        if used >= limit:
+            return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
+        targets = _ready_targets(uow.connection, task, target_work_item_ids)
+        if isinstance(targets, AutopilotOutcome):
+            return targets
+        if not targets:
+            return AutopilotOutcome("waiting_user", "auto_rework_target_unavailable")
+
+    message = _format_rework_message(reason_title, guidance, attempt_no=used + 1, max_attempts=limit)
+    starter = agent_starter(ctx)
+    for item_id, session_id, session_version in targets:
+        outcome = start_work_item_run(
+            ctx, starter, item_id, role="developer",
+            session_id=session_id, expected_session_version=session_version,
+            idempotency_key=f"auto-rework-{short_hash(trigger_id + ':' + item_id)}",
+            human_message=message, queued_code=AUTO_REWORK_QUEUED_CODE,
+        )
+        if outcome.reason_code != AUTO_REWORK_QUEUED_CODE:
+            return outcome
+    return AutopilotOutcome("waiting_external", AUTO_REWORK_QUEUED_CODE)

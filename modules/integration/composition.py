@@ -1,6 +1,6 @@
 """保存用户选定的开发候选。运行时和合入时都核对原选择。"""
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from modules.collaboration.command_support import TaskCommandContext, command_result, update_task
 from modules.collaboration.errors import TaskBoundaryError
@@ -8,7 +8,7 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_ordinary_progress, task_resource
 from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import current_submissions
+from modules.collaboration.work_dependencies import current_submissions, select_composition_inputs
 from modules.collaboration.writable_paths import assigned_paths, is_path_allowed, read_writable_policy
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
@@ -16,7 +16,7 @@ from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input, pending_workspace_operations
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p1.task_results import TaskBlocker
 from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.composition import CompositionSource, CompositionView
@@ -100,14 +100,13 @@ def select_composition(context, request, client):
         missing = tuple(TaskBlocker(code=error.code, object_kind="assignment", object_id=key)
                         for key in error.object_ids)
         return command_result(context, "blocked", error.code, blockers=missing), 409
-    if row["state"] == "accepted":
-        raise TaskBoundaryError("workspace_work_item_closed")
-    if previous and previous.state == "ready" and previous.sources == sources and (
+    if row["state"] == "submitted" and previous and previous.state == "ready" and previous.sources == sources and (
             previous.candidate_id == plan.submitted_candidate_id):
         return command_result(context, "ready", "composition_ready",
                               workflow_id="engineering-" + previous.operation_id), 200
     if pending_workspace_operations(uow.connection, task["task_id"]):
         raise TaskBoundaryError("workspace_operation_pending")
+    select_composition_inputs(uow.connection, task, row, plan, request.candidate_ids)
     workspace_id = uow.connection.scalar(select(workspaces.c.workspace_id).where(
         workspaces.c.work_item_id == row["work_item_id"]))
     if workspace_id is None:
@@ -126,10 +125,6 @@ def select_composition(context, request, client):
         input_set_ref=input_ref, contract_revision=plan.assignment.contract_revision,
         base_commit=plan.assignment.base_commit, work_item_id=row["work_item_id"], workspace_id=workspace_id,
         sources=sources, state="queued", code="composition_queued")
-    selected = plan.model_copy(update={"dependency_candidates": request.candidate_ids, "submitted_candidate_id": None})
-    uow.connection.execute(update(work_items).where(work_items.c.work_item_id == row["work_item_id"]).values(
-        revision=row["revision"] + 1, state="ready", blocked_reason=None,
-        run_requirements_json=selected.model_dump(mode="json")))
     record_composition(uow.connection, context.task, selection)
     workflow_id = engineering_enqueuer(client, "composition")(uow, operation_id, selection.command_id,
         operation_id, selection.version, contract_digest(selection))

@@ -11,9 +11,9 @@ from modules.collaboration.facts import _read_task_operation_projection
 from modules.collaboration.guards import check_task_revisions
 from modules.delivery.deployment_tables import releases
 from modules.integration.human_test_tables import human_test_sessions
-from modules.integration.merge_tables import merge_queue
-from modules.workspaces.development_tables import workspace_development_environments
-from modules.workspaces.preview_access_tables import preview_environments
+from modules.integration.merge_records import active_task_entries
+from modules.sandboxes.development_tables import workspace_development_environments
+from modules.sandboxes.preview_access_tables import preview_environments
 from packages.contracts.p0.task_control_contracts import _settled
 from packages.contracts.p1.task_requests import DeleteTaskRequest
 from packages.contracts.p1.task_results import TaskBlocker
@@ -72,12 +72,7 @@ def _deletion_blockers(context: TaskCommandContext) -> tuple[str, tuple[TaskBloc
             for sid in active_human_tests
         )
 
-    active_queue = connection.scalars(
-        select(merge_queue.c.entry_id).where(
-            merge_queue.c.task_id == task_id,
-            merge_queue.c.state.in_(("queued", "preparing", "awaiting_evidence", "applying")),
-        ).limit(8)
-    ).all()
+    active_queue = connection.scalars(active_task_entries(task_id, ids_only=True).limit(8)).all()
     if active_queue:
         return "task_has_active_merge_queue", tuple(
             TaskBlocker(code="task_has_active_merge_queue", object_kind="merge_queue", object_id=eid)

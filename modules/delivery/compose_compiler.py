@@ -420,10 +420,12 @@ def validate_compose_source(
     diagnostics.extend(prep_diags)
     contract = COMPOSE_CONTRACT
     parser_revision = PARSER_REVISION
+    runtime_inputs = ()
     if not diagnostics:
         try:
             spec = compile_runtime_spec(compiled, build_targets, descriptor)
             contract, parser_revision = spec.contract, spec.parser_revision
+            runtime_inputs = spec.runtime_inputs()
         except ComposeParseError as error:
             diagnostics.append(_diagnostic(error.path, error.code, detail=error.detail))
     return ComposeValidationReport(
@@ -432,6 +434,7 @@ def validate_compose_source(
         parser_revision=parser_revision,
         source_digest=source_digest,
         build_targets=tuple(build_targets),
+        runtime_inputs=runtime_inputs,
         diagnostics=tuple(diagnostics),
     )
 

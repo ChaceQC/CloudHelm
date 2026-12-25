@@ -6,8 +6,8 @@ import { statusInfo } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { mergeItemName } from "../lib/useTaskMergeQueue";
 import type {
-  DevelopmentEnvironmentListView, DevelopmentEnvironmentView, EnvironmentListView,
-  EnvironmentView, HumanTestEnvironment, HumanTestOptions, Task, VerificationListView,
+  DevelopmentEnvironmentListView, DevelopmentEnvironmentView,
+  HumanTestEnvironment, HumanTestOptions, Task, VerificationListView,
 } from "../types";
 import type { Hub } from "../useHub";
 import { IconChevronDown, IconPlay, IconRefresh } from "./Icons";
@@ -22,7 +22,7 @@ function parsePreviewParameters(raw: string): { ok: true; value: Record<string, 
     if (!clean) continue;
     const eq = clean.indexOf("=");
     if (eq <= 0) {
-      return { ok: false, message: `参数格式有误：「${clean}」，请使用每行 KEY=VALUE` };
+      return { ok: false, message: "参数格式有误，请每行填写一条 KEY=VALUE" };
     }
     const key = clean.slice(0, eq).trim();
     const val = clean.slice(eq + 1);
@@ -58,13 +58,11 @@ export function StandalonePreviewStartForm({
 
   const [mode, setMode] = useState<"candidate" | "development">("candidate");
   const [candidateId, setCandidateId] = useState(previewable[0]?.candidate_id ?? "");
-  const [bindingId, setBindingId] = useState("");
   const [parametersText, setParametersText] = useState("");
   const [memoryMibInput, setMemoryMibInput] = useState("");
   const [prepareOpId, setPrepareOpId] = useState("");
   const [selectedDevEnvId, setSelectedDevEnvId] = useState("");
   const [verifiedIds, setVerifiedIds] = useState<string[]>([]);
-  const [projectEnvs, setProjectEnvs] = useState<EnvironmentView[]>([]);
   const [devEnvs, setDevEnvs] = useState<DevelopmentEnvironmentView[]>([]);
   const [devEnvReloadTick, setDevEnvReloadTick] = useState(0);
   const [loadingHints, setLoadingHints] = useState(false);
@@ -91,19 +89,6 @@ export function StandalonePreviewStartForm({
     });
     return () => { current = false; };
   }, [route, canQuery, hub.generation]);
-
-  useEffect(() => {
-    if (!canRead || !task.project_id) return;
-    let current = true;
-    void hub.query<EnvironmentListView>(
-      `/api/projects/${encodeURIComponent(task.project_id)}/environments`,
-      () => current,
-    ).then(
-      data => { if (current) setProjectEnvs(data.items ?? []); },
-      () => {},
-    );
-    return () => { current = false; };
-  }, [task.project_id, canRead, hub.generation]);
 
   useEffect(() => {
     if (!canRead || !canQuery || !task.project_id) return;
@@ -208,7 +193,6 @@ export function StandalonePreviewStartForm({
     const body = isCandidate ? {
       ...guard,
       candidate_id: value,
-      ...(bindingId ? { binding_id: bindingId } : {}),
       ...(parsedParams.ok && Object.keys(parsedParams.value).length > 0 ? { parameters: parsedParams.value } : {}),
       ...(memoryMib.ok && memoryMib.value !== null ? { memory_mib: memoryMib.value } : {}),
     } : {
@@ -303,7 +287,7 @@ export function StandalonePreviewStartForm({
 
           <details className="ch-disclosure">
             <summary>
-              <span>高级预览选项（复用环境、内存配额与自定义参数）</span>
+              <span>高级预览选项（内存上限与测试参数）</span>
               <IconChevronDown size={13} />
             </summary>
             <div className="ch-disclosure-body ch-form-stack">
@@ -319,37 +303,20 @@ export function StandalonePreviewStartForm({
                   />
                 </label>
               )}
-              <div className="ch-form-row">
-                <label className="ch-field">
-                  <span className="ch-field-label">复用环境绑定（选填）</span>
-                  <select
-                    className="ch-select"
-                    value={bindingId}
-                    onChange={e => setBindingId(e.target.value)}
-                  >
-                    <option value="">不复用项目环境绑定</option>
-                    {projectEnvs.map(env => (
-                      <option key={env.value.binding_id} value={env.value.binding_id}>
-                        {env.value.environment_id} · {env.value.namespace}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="ch-field-hint">选择后可复用该环境已托管的密钥与配置文件。</span>
-                </label>
-                <label className="ch-field">
-                  <span className="ch-field-label">内存上限 MiB（选填，64～4096）</span>
-                  <input
-                    className="ch-input ch-input-mono"
-                    inputMode="numeric"
-                    value={memoryMibInput}
-                    onChange={e => setMemoryMibInput(e.target.value)}
-                    placeholder="留空使用默认配置"
-                  />
-                  {!memoryMib.ok && <span className="ch-field-hint" role="alert">{memoryMib.message}</span>}
-                </label>
-              </div>
               <label className="ch-field">
-                <span className="ch-field-label">自定义预览参数（选填，每行一条 KEY=VALUE）</span>
+                <span className="ch-field-label">内存上限 MiB（选填，64～4096）</span>
+                <input
+                  className="ch-input ch-input-mono"
+                  inputMode="numeric"
+                  value={memoryMibInput}
+                  onChange={e => setMemoryMibInput(e.target.value)}
+                  placeholder="留空使用默认配置"
+                />
+                {!memoryMib.ok && <span className="ch-field-hint" role="alert">{memoryMib.message}</span>}
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">测试参数（选填，每行一条 KEY=VALUE）</span>
+                <span className="ch-field-hint">只填项目声明的普通参数。预览不读取线上配置，请勿在这里填写密钥或证书。</span>
                 <textarea
                   className="ch-textarea ch-input-mono"
                   rows={2}

@@ -48,7 +48,7 @@ class ReworkIssue(Contract):
     task_id: Identifier
     work_item_id: Identifier
     owner_session_id: Identifier | None
-    source_kind: Literal["review", "verification", "human_test"]
+    source_kind: Literal["review", "verification", "human_test", "integration"]
     source_id: Identifier
     candidate_id: Identifier
     candidate_commit: GitObjectId

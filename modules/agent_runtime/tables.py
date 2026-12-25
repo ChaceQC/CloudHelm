@@ -17,6 +17,7 @@ agent_sessions = Table(
         "cloudhelm.commands.command_id", deferrable=True, initially="DEFERRED",
     ), nullable=False),
     Column("version", BigInteger, nullable=False, server_default="0"),
+    Column("auto_continue_rounds", Integer, nullable=False, server_default="0"),
     Column("state", String(16), nullable=False, server_default="idle"),
     Column("epoch_id", String(160), nullable=False),
     Column("history_key", String(71)),

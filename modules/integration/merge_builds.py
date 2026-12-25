@@ -10,9 +10,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_inputs
+from modules.collaboration.task_source import task_source
 from modules.integration.merge_records import read_attempt, read_entry
-from modules.operations.repair_source import task_source
-from modules.operations.repair_tables import incident_repairs
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, WorkspaceBinding, content_digest
@@ -65,15 +64,6 @@ def read_registered_candidate_source(connection, binding: WorkspaceBinding) -> R
     raise TaskBoundaryError("candidate_read_git_source_unregistered")
 
 
-def _matches_registered_source(connection, task_id: str, registered: RegisteredGitSource, entry_source: RegisteredGitSource) -> bool:
-    repair_branch = connection.scalar(select(incident_repairs.c.maintenance_branch).where(
-        incident_repairs.c.task_id == task_id,
-    ))
-    if repair_branch is not None:
-        return registered == entry_source
-    return registered.model_copy(update={"target_branch": entry_source.target_branch}) == entry_source
-
-
 def read_current_integration_snapshot(
     connection, task, snapshot: CandidateSnapshot,
 ) -> tuple[IntegrationAttempt, MergeQueueEntry]:
@@ -110,7 +100,7 @@ def read_current_integration_snapshot(
             or not candidate_source_input_is_current(connection, task, entry.source_input_set_ref)):
         raise TaskBoundaryError("candidate_read_binding_mismatch")
     registered = read_registered_candidate_source(connection, binding)
-    if not _matches_registered_source(connection, binding.task_id, registered, source):
+    if registered != source:
         raise TaskBoundaryError("candidate_read_git_source_unregistered")
     return attempt, entry
 

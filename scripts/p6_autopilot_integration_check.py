@@ -26,7 +26,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+from modules.collaboration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.agent_runtime.workflows import register_agent_workflows
@@ -51,13 +51,13 @@ from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows
 from modules.workflow.tables import autopilot_jobs
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
-from modules.workspaces.development_receipts import (
+from modules.sandboxes.development_receipts import (
     _VERIFIED, _VerifiedDevelopmentObservation, observation_digest, register_verified_observation_in_uow,
 )
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environments as dev_environments,
 )
-from modules.workspaces.development_workflows import register_development_environment_workflows
+from modules.sandboxes.development_workflows import register_development_environment_workflows
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.source_import import ReferenceSourceImporter
@@ -617,7 +617,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
         headers = {
             "Authorization": f"Bearer {owner_token}",
-            "X-CloudHelm-Api-Schema": "p1-hub-api-r29",
+            "X-CloudHelm-Api-Schema": "p1-hub-api-r30",
         }
 
         registry = TemporaryRegistry(hub.directory)
@@ -881,7 +881,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                         partial(check_execution.execute_check, worker_eng),
                         partial(composition_runtime.execute_composition, worker_eng),
                     )
-                    register_agent_autopilot_handlers()
+                    register_development_autopilot_handlers()
                     register_integration_autopilot_handlers()
                     register_autopilot_workflows(AutopilotRuntime(
                         engine=hub.worker.normal,

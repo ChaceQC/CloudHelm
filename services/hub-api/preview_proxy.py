@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 from modules.identity.errors import IdentityError
 from modules.workspaces.operations import WorkspaceError
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.p0.preview_contracts import CONNECTION_CLEANUP_MS, CONTROL_MAX_GAP_MS
 from .preview_headers import (
     cookie_and_headers, normalize_http_scheme, origin, platform_headers, request_allowed,

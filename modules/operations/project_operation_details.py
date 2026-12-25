@@ -21,17 +21,11 @@ from modules.operations.project_operation_support import (
 )
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import import_view, read_import_intent
-from modules.projects.source_push import (
-    PUSH_ACCEPTED_EVENT,
-    PUSH_AGGREGATE_KIND,
-    PUSH_FINISHED_EVENT,
-    _PushFinishedPayload,
-    _PushIntentPayload,
-)
+from modules.projects.source_push import read_push_views
 from modules.projects.source_receipts import read_source_registration
 from modules.sync.tables import event_log
-from modules.workspaces.development_queries import read_development_operation_record
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_queries import read_development_operation_record
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_ops,
     workspace_development_environments as dev_envs,
 )
@@ -41,7 +35,6 @@ from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.p1.actions_operations import ActionsOperation
 from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentObservation
 from packages.contracts.p1.project_operations import ProjectOperationDetailView, ProjectOperationSummary
-from packages.contracts.p1.source_requests import SourcePushView
 from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentOperationView
 
 _WORKSPACE_OP_RE = re.compile(r"^workspace-(materialize|mutate|candidate)-([0-9a-f]{32})$")
@@ -200,34 +193,11 @@ def detail_source(uow, actor, project_id: str, operation_id: str) -> ProjectOper
 
 
 def detail_source_push(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db, ev = uow.connection, event_log.c
-    rows = db.execute(
-        select(ev.event_type, ev.payload, ev.created_at)
-        .where(
-            ev.project_id == project_id,
-            ev.aggregate_kind == PUSH_AGGREGATE_KIND,
-            ev.aggregate_id == operation_id,
-        )
-        .order_by(ev.aggregate_version.asc())
-    ).mappings().all()
-    accepted_row = next((r for r in rows if r["event_type"] == PUSH_ACCEPTED_EVENT), None)
-    if accepted_row is None:
+    db = uow.connection
+    views = read_push_views(db, project_id, operation_id=operation_id, limit=1)
+    if not views:
         return None
-    intent = _PushIntentPayload.model_validate(accepted_row["payload"])
-    finished_row = next((r for r in rows if r["event_type"] == PUSH_FINISHED_EVENT), None)
-    done = _PushFinishedPayload.model_validate(finished_row["payload"]) if finished_row else None
-    view = SourcePushView(
-        operation_id=intent.operation_id, command_id=intent.command_id, project_id=intent.project_id,
-        source_id=intent.source.source_id,
-        trigger="auto_merge" if intent.trigger == "auto_merge" else "manual",
-        source_branch=intent.source_branch, remote_branch=intent.remote_branch,
-        repository_url=intent.repository_url, credential_id=intent.credential_id,
-        force_with_lease=intent.force_with_lease, state=done.state if done else "accepted",
-        code=done.code if done else "source_push_awaiting_executor",
-        pushed_commit=done.pushed_commit if done else None, detail=done.detail if done else None,
-        accepted_at=to_utc(intent.accepted_at) or to_utc(accepted_row["created_at"]),
-        finished_at=to_utc(done.finished_at) if done else None,
-    )
+    view = views[0]
     summary_text = f"推送 {view.source_branch} -> {view.remote_branch}" + (f"：{view.detail}" if view.detail else "")
     summary = ProjectOperationSummary(
         operation_id=view.operation_id, kind="source_push", owner_kind="project", owner_id=project_id,

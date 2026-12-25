@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
-from importlib import import_module
 from typing import Literal
 
 import rfc8785
@@ -25,13 +23,7 @@ from modules.integration.verification import acceptance_bundle_digest
 from modules.projects.tables import projects
 from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.p1.engineering_commands import ProjectTaskResult
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME,
-    MAX_DESCRIPTOR_BYTES,
-    ProjectAcceptanceConfig,
-    ProjectDescriptor,
-    parse_project_descriptor_bytes,
-)
+from packages.contracts.p1.project_descriptor import ProjectAcceptanceConfig, ProjectDescriptor
 from packages.contracts.p1.task_facts import (
     BUILD_VERIFIED_CHECK_ID,
     DEFAULT_PROTECTED_GLOBS,
@@ -150,68 +142,9 @@ def project_checks(descriptor: ProjectDescriptor | ProjectAcceptanceConfig | Non
     )
 
 
-def _load_source_descriptor(
-    connection, project_id: str, source_ref: EngineeringRef, *, target_branch: str | None = None,
-) -> ProjectDescriptor | None:
-    """尽力从已登记托管仓库读取根目录 cloudhelm.project.json，用于合并验收保护路径。"""
-    if source_ref.kind != "source":
-        return None
-    from modules.projects.source_tables import project_git_sources
-    from modules.workspaces.git_objects import GitObjectStore
-    from modules.workspaces.safe_paths import WorkspaceFileError
-    from packages.contracts.p1.workspace_git import RegisteredGitSource
-
-    row = connection.execute(select(project_git_sources.c.source_json).where(
-        project_git_sources.c.project_id == project_id,
-        project_git_sources.c.source_id == source_ref.object_id,
-    )).mappings().one_or_none()
-    if row is None:
-        return None
-    registry_module = import_module("services.dev-runner.engineering_registry")
-    try:
-        registration = registry_module.load_registration()
-        if registration is None:
-            return None
-        source = RegisteredGitSource.model_validate(row["source_json"])
-        if target_branch is not None:
-            source = source.model_copy(update={"target_branch": target_branch})
-        with (
-            registry_module.EngineeringRegistry(registration).admit(0) as storage,
-            closing(GitObjectStore(storage.git_root)) as git,
-        ):
-            git.register_source(source)
-            with git.open_commit(source, source_ref.revision) as (tree, read_file):
-                entry = next((item for item in tree.files if item.path == DESCRIPTOR_FILENAME), None)
-                if entry is None or entry.size_bytes > MAX_DESCRIPTOR_BYTES:
-                    return None
-                return parse_project_descriptor_bytes(read_file(entry))
-    except (
-        OSError, ValueError, WorkspaceFileError,
-        registry_module.DevelopmentStorageError, registry_module.EngineeringRegistryError,
-    ):
-        return None
-
-
-def _merge_acceptance_protected_globs(
-    protected_globs,
-    descriptor: ProjectDescriptor | None,
-) -> tuple[str, ...]:
-    merged = list(protected_globs)
-    if descriptor is None or not descriptor.acceptance.protected_paths:
-        return tuple(merged)
-    seen = {item.casefold() for item in merged}
-    for pattern in descriptor.acceptance.protected_paths:
-        key = pattern.casefold()
-        if key not in seen:
-            seen.add(key)
-            merged.append(pattern)
-    return tuple(merged)
-
-
 def register_project_inputs(
     uow, actor, project_id, revision, source_ref, checks: ProjectChecks, goal, paths, human_test,
     *, skip_allowed: bool = False, protected_globs=DEFAULT_PROTECTED_GLOBS,
-    descriptor: ProjectDescriptor | None = None, target_branch: str | None = None,
 ):
     project = AuthoritativeResource(project_id, "project", project_id)
     manage = authorize_current(uow, actor, project, "project.manage")
@@ -227,12 +160,6 @@ def register_project_inputs(
         )
         sources[domain] = register_fact_source(uow.connection, source, authorization=manage.envelope)
     readonly = checks is ANALYSIS_CHECKS
-    effective_descriptor = descriptor
-    if not readonly and effective_descriptor is None:
-        effective_descriptor = _load_source_descriptor(
-            uow.connection, project_id, source_ref, target_branch=target_branch,
-        )
-    effective_protected = _merge_acceptance_protected_globs(protected_globs, effective_descriptor)
     requirement = RequirementMetadata(statement=goal)
     assets = AcceptanceMetadata(
         required_check_ids=checks.check_ids,
@@ -249,7 +176,7 @@ def register_project_inputs(
         allowed_capabilities=capabilities,
         task_mode="read_only" if readonly else "develop",
         writable_globs=() if readonly else (tuple(paths) if paths else ("**/*",)),
-        protected_globs=effective_protected,
+        protected_globs=protected_globs,
     )
     human = HumanPolicyMetadata(is_completion_gate=human_test == "required", skip_allowed=skip_allowed)
     requirement_ref = _ref("requirement", name + "-goal", revision, "projects", requirement)
@@ -275,15 +202,15 @@ def register_project_inputs(
 def create_bound_task(
     uow, actor, project_id, project_revision, command_id, source_ref, checks: ProjectChecks,
     *, title, goal, budget, paths=(), protected_globs=DEFAULT_PROTECTED_GLOBS,
-    descriptor: ProjectDescriptor | None = None, target_branch: str | None = None,
+    target_branch: str | None = None,
     human_test="disabled", skip_allowed=False, mode="single", client=None,
 ):
     input_ref, refs = register_project_inputs(
         uow, actor, project_id, command_id, source_ref, checks, goal,
         paths, human_test, skip_allowed=skip_allowed,
-        protected_globs=protected_globs, descriptor=descriptor, target_branch=target_branch,
+        protected_globs=protected_globs,
     )
-    declaration = TaskDeclaration(title=title, goal=goal, budget=budget, **refs)
+    declaration = TaskDeclaration(title=title, goal=goal, budget=budget, target_branch=target_branch, **refs)
     result = create_task(
         uow, actor, project_id, CreateTaskRequest(
             expected_project_revision=project_revision,

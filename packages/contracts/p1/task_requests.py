@@ -8,6 +8,7 @@ from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, expect_kind
 from packages.contracts.p0.identity_contracts import canonical_decimal
 from packages.contracts.p1.projects import CollaborationMode
+from packages.contracts.p1.source_requests import normalize_target_branch
 
 TASK_API_SCHEMA_REVISION = "p1-task-api-r1"
 PublicTitle = Annotated[str, Field(min_length=1, max_length=160)]
@@ -35,9 +36,16 @@ class TaskDeclaration(Contract):
     requirement_ref: EngineeringRef
     acceptance_assets_ref: EngineeringRef
     source_ref: EngineeringRef
+    source_prefix: str | None = Field(default=None, max_length=1024)
+    target_branch: str | None = Field(default=None, max_length=200)
     budget: TaskBudget
     resource_scope_ref: EngineeringRef
     human_test_policy_ref: EngineeringRef
+
+    @field_validator("target_branch")
+    @classmethod
+    def check_branch(cls, value):
+        return normalize_target_branch(value) if value is not None else None
 
     @model_validator(mode="after")
     def check_references(self):

@@ -359,8 +359,8 @@ def create_deployment_rework(
             source = source.model_copy(update={"target_branch": original.target_branch})
         budget, human_mode, skip_allowed = _inherit_task_policy(uow.connection, project_id, diag.original_task_id)
 
-    current_tip, writable_globs, protected_globs, descriptor = _check_head(
-        agents.engineering_registration, source, diag.source_commit, (), allow_default=True, allow_advance=True,
+    commit, writable_globs, protected_globs, descriptor = _check_head(
+        agents.engineering_registration, source, diag.source_commit, (),
     )
     checks = project_checks(descriptor)
     title, goal, summary = _build_rework_task_text(diag, request.reason)
@@ -396,7 +396,7 @@ def create_deployment_rework(
                                    for_repair=True)
         now = uow.connection.scalar(select(func.clock_timestamp()))
         source_ref = register_task_commit(
-            uow.connection, project_id, source.source_id, current_tip, now, decision.envelope,
+            uow.connection, project_id, source.source_id, commit, now, decision.envelope,
         )
         project_rev = int(uow.connection.scalar(select(projects.c.revision).where(
             projects.c.project_id == project_id,
@@ -404,7 +404,7 @@ def create_deployment_rework(
         created = create_bound_task(
             uow, actor, project_id, project_rev, command.command_id, source_ref, checks,
             title=title, goal=goal, budget=budget,
-            paths=writable_globs, protected_globs=protected_globs, descriptor=descriptor,
+            paths=writable_globs, protected_globs=protected_globs, target_branch=source.target_branch,
             human_test=human_mode, skip_allowed=skip_allowed,
             mode=request.collaboration_mode, client=agents.client,
         )

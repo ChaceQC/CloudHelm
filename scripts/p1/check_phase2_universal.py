@@ -10,7 +10,8 @@ Part 1 — 真实多服务交互型通用应用 `chatboard`（零旧便签/内�
   - 通用正式验收（故意触发 v1 失败）-> 验证 VerificationCheckResult/stdout_tail/stderr_tail 与 autopilot_rework
     通用归因（零便签硬编码）-> 通用 RequirementRevision 推进输入版本 -> 修复后构建 v2 并跑通 commands（项目内 E2E 脚本）
     + http_checks（含 json_path/json_equals）并生成可读 Markdown 验收报告；
-  - 真实 CandidatePreview（解密注入 env/file 密钥与参数、非 root 只读验证、binding.json 与数据库零明文泄漏）
+  - 真实 CandidatePreview（拒绝部署环境绑定、按候选注入专用 env/file 测试密钥与参数、非 root 只读验证、
+    binding.json 与数据库零明文泄漏）
     + 真实 Uvicorn PreviewServer & PreviewProxy（非 443 端口本机 HTTP 回环模式、双入口 web+api、URL 带票据拒绝、
     POST /__cloudhelm/redeem、并发无锁 authenticate_readonly 认证缓存零 FOR UPDATE、Bearer+X-Forwarded-* 透传、
     WebSocket 双向文本/二进制帧、SSE 流式接收、1.6 MiB 上传与超限 413、OAuth 302 与自定义 CSP 保留、
@@ -43,6 +44,7 @@ import shutil
 import socket
 import struct
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace
@@ -61,6 +63,8 @@ from websockets.exceptions import ConnectionClosed
 
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
+from modules.collaboration.application import TaskApplication
+from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import (
@@ -107,12 +111,12 @@ from modules.workspaces.git_objects import GitObjectStore, managed_repository_sl
 from modules.workspaces.git_store import _write_object
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.operations import pending_workspace_operations
-from modules.workspaces.preview_access import PreviewAccessApplication
-from modules.workspaces.preview_access_tables import preview_authorizations, preview_environments
-from modules.workspaces.preview_environment_tables import preview_environment_intents
-from modules.workspaces.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
-from modules.workspaces.preview_profiles import describe_preview_profile, resolve_preview_profile
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_access import PreviewAccessApplication
+from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
+from modules.sandboxes.preview_environment_tables import preview_environment_intents
+from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
+from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
+from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.tables import workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.preview_contracts import (
@@ -1132,6 +1136,14 @@ def _verified_client_route() -> PreviewClientRoute:
     )
 
 
+def _create_ready_task(hub, project_id: str, request: CreateProjectTask, key: str):
+    created = create_project_task(hub.agents, hub.actor, project_id, request, key)
+    worker_tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
+    initial = worker_tasks.run_initial(created.task.command_id)
+    assert initial.outcome == "ready", initial.code
+    return created
+
+
 def _materialize_and_edit_candidate(
     hub,
     worker,
@@ -1163,11 +1175,7 @@ def _materialize_and_edit_candidate(
             wi_row = uow.connection.execute(select(work_items).where(
                 work_items.c.work_item_id == work_item.work_item_id,
             ).with_for_update()).mappings().one()
-            if wi_row["state"] not in {"ready", "running", "submitted"}:
-                from sqlalchemy import update
-                uow.connection.execute(update(work_items).where(
-                    work_items.c.work_item_id == work_item.work_item_id,
-                ).values(state="ready"))
+            assert wi_row["state"] == "ready"
             created_ws, status_code = _create(ctx, create_req, reg, work_item=wi_row)
             save_result(uow.connection, ctx.envelope, created_ws, status_code=status_code,
                         authorization=ctx.authorization.envelope)
@@ -1232,17 +1240,12 @@ def _materialize_and_edit_candidate(
     assert saved.applicable and saved.receipt.snapshot is not None
     snapshot = saved.receipt.snapshot
 
-    # 将工作项推进到 submitted（与正常开发提交保持一致）
-    with UnitOfWork(hub.api.normal) as uow:
-        wi_row = uow.connection.execute(select(work_items).where(
-            work_items.c.work_item_id == work_item.work_item_id,
-        )).mappings().one()
-        req_json = dict(wi_row["run_requirements_json"] or {})
-        req_json["submitted_candidate_id"] = snapshot.candidate_id
-        from sqlalchemy import update
-        uow.connection.execute(update(work_items).where(
-            work_items.c.work_item_id == work_item.work_item_id,
-        ).values(state="submitted", run_requirements_json=req_json))
+    # 由工作区提交更新工作项。只有已分工的工作项还会记录供下游使用的候选编号。
+    submitted = hub.tasks.query(hub.actor, task_id).work_items[0]
+    assert submitted.work_item_id == snapshot.binding.work_item_id == work_item.work_item_id
+    assert submitted.state == "submitted" and submitted.revision > work_item.revision
+    if submitted.assignment is not None:
+        assert submitted.submitted_candidate_id == snapshot.candidate_id
 
     return workspace_id, snapshot
 
@@ -1547,9 +1550,7 @@ def _run_live_preview_verification(
     task_id: str,
     candidate,
     bview,
-    preview_binding_id: str,
-    env_secret_plain: str,
-    file_secret_plain: bytes,
+    deployment_binding_id: str,
 ) -> dict:
     """启动真实 CandidatePreview + 真实 Uvicorn PreviewServer/PreviewProxy，实测全部现代 Web 代理能力与强断撤销。"""
     clock = PreviewClock()
@@ -1583,16 +1584,26 @@ def _run_live_preview_verification(
     preview_env_app.installation = installation
     preview_env_app.start_blocker = lambda _uow: None
 
-    # 1. 经真实 PreviewEnvironmentApplication.start 创建预览意图（携带 binding_id 与自定义参数）
+    # 1. 拒绝读取部署环境，再仅带普通参数启动预览。
     custom_greeting = "Hello ChatBoard Phase2 Live"
     start_req = StartCandidatePreviewRequest(
         **guard(hub.tasks.query(hub.actor, task_id)),
         candidate_id=candidate.candidate_id,
-        binding_id=preview_binding_id,
         parameters={"APP_GREETING": custom_greeting},
     )
+    try:
+        preview_env_app.start(
+            hub.actor, task_id, start_req.model_copy(update={"binding_id": deployment_binding_id}),
+            idempotency_key="phase2-reject-deployment-binding",
+        )
+    except TaskBoundaryError as error:
+        assert error.status_code == 422 and error.code == "preview_environment_binding_forbidden"
+    else:
+        raise AssertionError("预览不应接受部署环境绑定")
+    assert not enqueued_ops
     started = preview_env_app.start(hub.actor, task_id, start_req, idempotency_key="phase2-start-preview")
     env_id = started.environment.environment_id
+    assert enqueued_ops == [env_id]
     cleaner.operation_ids.add(env_id)
 
     with UnitOfWork(hub.api.control) as uow:
@@ -1605,10 +1616,28 @@ def _run_live_preview_verification(
         env_record = PreviewEnvironmentRecord.model_validate(env_row)
         profile = resolve_preview_profile(uow.connection, candidate)
 
-    # 2. 用真实 engineering_previews._resolve_preview_inputs 解密数据库密钥并装配参数
-    resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
-        worker, env_record, dict(intent_row), bview, materialize_secrets=True,
-    )
+    # 2. 使用只属于该项目和候选的测试文件，槽名与部署环境相同，内容独立。
+    assert "binding_id" not in intent_row["request_json"]
+    env_secret_plain = "preview-signing-" + token_hex(24)
+    file_secret_plain = ("preview-tls-" + token_hex(24)).encode("utf-8")
+    with TemporaryDirectory(dir=hub.directory) as directory:
+        folder = Path(directory)
+        index = folder / "inputs.json"
+        (folder / "signing.txt").write_text(env_secret_plain, encoding="utf-8")
+        (folder / "tls_key.pem").write_bytes(file_secret_plain)
+        index.write_text(json.dumps({
+            project_id: {candidate.candidate_id: {
+                "secrets": {"API_SIGNING_SECRET": "signing.txt", "tls_key": "tls_key.pem"},
+            }},
+        }), encoding="utf-8")
+        with patch.dict(os.environ, CLOUDHELM_PREVIEW_TEST_INPUTS_FILE=str(index)):
+            resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
+                worker, env_record, dict(intent_row), bview, materialize_secrets=True,
+            )
+    assert resolved["test_inputs"] == {"secrets": {
+        "API_SIGNING_SECRET": hashlib.sha256(env_secret_plain.encode("utf-8")).hexdigest(),
+        "tls_key": hashlib.sha256(file_secret_plain).hexdigest(),
+    }}
     assert resolved["runtime_env"]["api"]["APP_GREETING"] == custom_greeting
     assert resolved["runtime_env"]["api"]["API_SIGNING_SECRET"] == env_secret_plain
     assert resolved["secret_files"]["api"][0]["content"] == file_secret_plain
@@ -2044,7 +2073,6 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     fd = os.open(delivery_key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(secrets.token_urlsafe(48))
-    os.environ["CLOUDHELM_DELIVERY_SECRET_KEY_FILE"] = str(delivery_key_file)
 
     delivery_app = DeliveryApplication(hub.api.normal, hub.api.control, enqueue_deployment=lambda *a, **kw: None)
     reg_target = TargetRegistration(
@@ -2063,22 +2091,19 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
         idempotency_key="p2-env-binding",
     ).body.object_id
 
-    env_secret_plain = "cb-super-secret-signing-key-" + token_hex(12)
-    file_secret_plain = (
-        "-----BEGIN PRIVATE KEY-----\nCHATBOARD-PREVIEW-TLS-KEY-" + token_hex(12) + "\n-----END PRIVATE KEY-----\n"
-    ).encode("utf-8")
-    create_environment_secret(
-        hub.api.normal, hub.actor, project_id, env_binding_id,
-        CreateEnvironmentSecretRequest(name="API_SIGNING_SECRET", kind="env", value=SecretStr(env_secret_plain)),
-    )
-    create_environment_secret(
-        hub.api.normal, hub.actor, project_id, env_binding_id,
-        CreateEnvironmentSecretRequest(
-            name="tls_key", kind="file",
-            content_base64=SecretStr(base64.b64encode(file_secret_plain).decode("ascii")),
-            filename="tls_key.pem",
-        ),
-    )
+    with patch.dict(os.environ, CLOUDHELM_DELIVERY_SECRET_KEY_FILE=str(delivery_key_file)):
+        create_environment_secret(
+            hub.api.normal, hub.actor, project_id, env_binding_id,
+            CreateEnvironmentSecretRequest(name="API_SIGNING_SECRET", kind="env", value=SecretStr(token_hex(24))),
+        )
+        create_environment_secret(
+            hub.api.normal, hub.actor, project_id, env_binding_id,
+            CreateEnvironmentSecretRequest(
+                name="tls_key", kind="file",
+                content_base64=SecretStr(base64.b64encode(secrets.token_bytes(48)).decode("ascii")),
+                filename="tls_key.pem",
+            ),
+        )
 
     # 2. 导入源码仓库并建任务
     sources = SourceImportApplication(hub.api.normal, hub.api.control)
@@ -2101,8 +2126,8 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
 
     hub.agents.engineering_registration = registry.registration
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-        task_res = create_project_task(
-            hub.agents, hub.actor, project_id,
+        task_res = _create_ready_task(
+            hub, project_id,
             CreateProjectTask(
                 title="ChatBoard 交互升级与通用验收",
                 goal="升级 ChatBoard 接口就绪状态并通过自定义 E2E 与 HTTP 验收",
@@ -2275,7 +2300,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     # 6. 真实预览启动 + 现代 Web 反代全链路实测（WebSocket/SSE/1.6MiB上传/413/OAuth302/CSP/非root密钥/revoke强断）
     preview_summary = _run_live_preview_verification(
         hub, worker, registry, cleaner, project_id, task_id, cand_v2, bview_v2,
-        env_binding_id, env_secret_plain, file_secret_plain,
+        env_binding_id,
     )
 
     # 7. 审查并合入目标分支 refs/heads/main，校验真实三方合并提交的作者与真实 UTC 时间戳
@@ -2493,8 +2518,8 @@ networks:
     source_ref = sources.query(hub.actor, project_id, imp.body.operation_id).registration.source_ref
 
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-        created = create_project_task(
-            hub.agents, hub.actor, project_id,
+        created = _create_ready_task(
+            hub, project_id,
             CreateProjectTask(
                 title="Worker 升级（acceptance.mode=none）",
                 goal="更新 worker/main.py 输出版本，不生成伪造验收报告直接走人测产物核验并完成任务",
@@ -2733,8 +2758,8 @@ networks:
         subprocess.run(["git", "update-ref", "refs/heads/release/v1", base_commit], cwd=bare_path, check=True)
 
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-        task_main = create_project_task(
-            hub.agents, hub.actor, project_id,
+        task_main = _create_ready_task(
+            hub, project_id,
             CreateProjectTask(
                 title="Main 分支任务", goal="更新 main 分支版本",
                 budget={"amount": "2", "currency": "USD"},
@@ -2745,8 +2770,8 @@ networks:
             ),
             "s22-task-main",
         )
-        task_rel = create_project_task(
-            hub.agents, hub.actor, project_id,
+        task_rel = _create_ready_task(
+            hub, project_id,
             CreateProjectTask(
                 title="Release/v1 分支任务", goal="更新 release/v1 分支版本",
                 budget={"amount": "2", "currency": "USD"},
@@ -2774,7 +2799,6 @@ networks:
         EnqueueMergeRequest(
             **guard(hub.tasks.query(hub.actor, task_main.task.task_id)),
             candidate_id=snap_main.candidate_id,
-            target_branch="refs/heads/main",
         ),
         idempotency_key="s22-enq-main",
     )
@@ -2783,7 +2807,6 @@ networks:
         EnqueueMergeRequest(
             **guard(hub.tasks.query(hub.actor, task_rel.task.task_id)),
             candidate_id=snap_rel.candidate_id,
-            target_branch="refs/heads/release/v1",
         ),
         idempotency_key="s22-enq-rel",
     )
@@ -3135,7 +3158,6 @@ def main() -> None:
                 hub.api.normal, hub.api.control,
                 enqueue_operation=queue_mod.engineering_enqueuer(hub.client, "integration"),
                 client=hub.client,
-                git_root=registry.storage.git_root,
             )
             worker = _ENG_RUNTIME_MOD.EngineeringRuntime(
                 hub.worker.normal, hub.worker.control, registry, client=hub.client,

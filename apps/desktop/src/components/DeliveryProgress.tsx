@@ -4,9 +4,13 @@ import type { DeliverySummaryItem, Deployment, ProjectDeliveryPolicy } from "../
 import { IdChip, StatusBadge } from "./Primitives";
 
 const STEP_NAMES = {
-  task: "开发", agent_run: "Agent 执行", autopilot: "自动流程", merge: "合入",
+  task: "开发", agent_run: "Agent 执行", autopilot: "自动流程", merge: "合入", git_push: "推送合入提交",
   final_check: "正式验收", release_check: "发布验证", release: "发布版本",
   deployment_plan: "部署计划", deployment: "部署", monitoring: "上线观察",
+};
+
+const INPUT_NAMES = {
+  parameter: "参数", secret_env: "密钥变量", secret_file: "机密文件", config_file: "配置文件",
 };
 
 const STATE_LABELS: Record<string, string> = {
@@ -33,6 +37,20 @@ interface DeploymentProgress extends StepDetails {
 export interface DeliveryProgressView {
   delivery_id: string;
   policy: ProjectDeliveryPolicy;
+  merge_state: string | null;
+  configuration: {
+    commit: string;
+    compose_path: string;
+    inputs: {
+      name: string;
+      services: string[];
+      kind: keyof typeof INPUT_NAMES;
+      target: string;
+      required: boolean;
+      parameter_type: string | null;
+      mode: string | null;
+    }[];
+  } | null;
   release_id: string | null;
   binding_ids: string[];
   deployments: DeploymentProgress[];
@@ -59,6 +77,7 @@ export function DeliveryProgress({ delivery, objects, nav }: {
 }) {
   const { last_completed: last, current, final_result: result, release_id: releaseId } = delivery;
   const step = current ?? result;
+  const config = delivery.configuration;
   const environments = new Map(objects.filter(o => o.kind === "environment").map(o => [o.object_id, o.environment_id]));
   const targets = new Map(delivery.deployments.map(target => [target.binding_id, target]));
 
@@ -79,6 +98,31 @@ export function DeliveryProgress({ delivery, objects, nav }: {
           {result?.kind === "task" && result.state === "completed" && <span>如需发布，请手动发起。</span>}
           {result?.kind === "release" && <span>本次未选择部署环境。</span>}
         </div>
+      )}
+      {config && config.inputs.length > 0 && (
+        <details>
+          <summary>
+            {delivery.merge_state === "merged" ? "合入版本" : "集成候选"} · 运行配置 {config.inputs.length} 项
+            {" · "}<code title={config.commit}>{config.commit.slice(0, 12)}</code>
+          </summary>
+          <div className="ch-table-wrap">
+            <table className="ch-table" aria-label="运行配置清单">
+              <caption>{config.compose_path}</caption>
+              <thead><tr><th>服务</th><th>配置项</th><th>类型</th><th>读取位置</th><th>上线时</th></tr></thead>
+              <tbody>
+                {config.inputs.map(input => (
+                  <tr key={input.kind + ":" + input.name}>
+                    <td>{input.services.join("、")}</td>
+                    <td><code>{input.name}</code></td>
+                    <td>{INPUT_NAMES[input.kind]} {input.parameter_type ?? input.mode}</td>
+                    <td><code>{input.target.replace(/^environment\./, "")}</code></td>
+                    <td>{input.required ? "必填" : input.kind === "parameter" ? "有默认值" : "可选"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
       {delivery.binding_ids.map((id, index) => {
         const target = targets.get(id);

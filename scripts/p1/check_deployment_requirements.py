@@ -24,13 +24,14 @@ from scripts.p4_sessions_fixture import isolated_hub, services
 from scripts.static_site.prepare import prepare
 
 
-def _import(hub, repo):
+def _import(hub, repo, *, source_prefix=""):
     project = ProjectApplication(hub.api.normal).create_project(
         hub.actor, CreateProjectApiRequest(project_id="handbook", name="观星手册"), idempotency_key="project",
     ).body.project
     source = SourceImportApplication(hub.api.normal, hub.api.control).import_git_repository(
         hub.actor, project.project_id, ImportGitSourceRequest(expected_project_revision=project.revision,
-            repository_url="https://example.invalid/handbook.git", git_ref="dev"), idempotency_key="source",
+            repository_url="https://example.invalid/handbook.git", git_ref="dev", source_prefix=source_prefix),
+        idempotency_key="source",
     ).body
     executor = SourceImportApplication(hub.worker.normal, hub.worker.control)
     with closing(ExternalGitSourceImporter(hub.directory / "git", executor.resolve_import_operation)) as importer:

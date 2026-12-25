@@ -7,8 +7,8 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
+from modules.collaboration.task_source import task_source
 from modules.identity.authorization import authorize_current
-from modules.operations.repair_source import task_source
 from modules.projects.source_tables import project_git_sources
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import GitObjectStore

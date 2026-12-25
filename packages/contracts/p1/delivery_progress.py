@@ -8,10 +8,11 @@ from packages.contracts.p0.task_control_contracts import TaskState
 from packages.contracts.p1.delivery_records import DeploymentStatus
 from packages.contracts.p1.projects import DeliveryPolicy
 from packages.contracts.p2.merge_queue import MergeQueueState
+from packages.contracts.p2.product_checks import CandidateConfiguration
 
 
 class DeliveryStep(Contract):
-    kind: Literal["task", "agent_run", "autopilot", "merge", "final_check", "release_check", "release", "deployment_plan",
+    kind: Literal["task", "agent_run", "autopilot", "merge", "git_push", "final_check", "release_check", "release", "deployment_plan",
                   "deployment", "monitoring"]
     object_id: Identifier
     state: Identifier
@@ -55,6 +56,7 @@ class DeliveryProgress(Contract):
     merge_entry_id: Identifier | None
     merge_state: MergeQueueState | None
     build_operation_id: Identifier | None
+    configuration: CandidateConfiguration | None
     final_check: DeliveryStep | None
     release_check: DeliveryStep | None
     release_id: Identifier | None

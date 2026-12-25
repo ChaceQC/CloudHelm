@@ -127,16 +127,16 @@ from modules.projects.source_commands import SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.commands import _create as ws_create, _guard as ws_guard, _prepare as ws_prepare
-from modules.workspaces.development_application import WorkspaceDevelopmentApplication
+from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import managed_repository_slot
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
-from modules.workspaces.preview_access import PreviewAccessApplication
-from modules.workspaces.preview_access_tables import preview_environments
-from modules.workspaces.preview_environment_tables import preview_environment_intents
-from modules.workspaces.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
-from modules.workspaces.preview_profiles import resolve_preview_profile
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_access import PreviewAccessApplication
+from modules.sandboxes.preview_access_tables import preview_environments
+from modules.sandboxes.preview_environment_tables import preview_environment_intents
+from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
+from modules.sandboxes.preview_profiles import resolve_preview_profile
+from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
 from packages.contracts.p0.permit_contracts import (
     ONLINE_RATE_MARGIN_PPM,
@@ -263,7 +263,7 @@ PYTHON_IMAGE = "python:3.12.13-slim-bookworm"
 
 NPM_CACHE_DIR = Path("/tmp/cloudhelm-p5-npm-cache")
 NPM_REGISTRY = "https://registry.npmmirror.com"
-API_SCHEMA = "p1-hub-api-r29"
+API_SCHEMA = "p1-hub-api-r30"
 
 
 # ==============================================================================
@@ -2111,9 +2111,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             hub.spaces = WorkspaceApplication(
                 hub.api.normal, hub.api.control, runtime_scope_for=workspace_runtime_scope_id,
             )
-            hub.merges = MergeQueueApplication(
-                hub.api.normal, hub.api.control, git_root=registry.storage.git_root,
-            )
+            hub.merges = MergeQueueApplication(hub.api.normal, hub.api.control)
             eng_worker = _ENG_RUNTIME_MOD.EngineeringRuntime(
                 hub.worker.normal, hub.worker.control, registry, client=hub.client,
             )
@@ -3753,9 +3751,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             hub.spaces = WorkspaceApplication(
                 hub.api.normal, hub.api.control, runtime_scope_for=workspace_runtime_scope_id,
             )
-            hub.merges = MergeQueueApplication(
-                hub.api.normal, hub.api.control, git_root=registry.storage.git_root,
-            )
+            hub.merges = MergeQueueApplication(hub.api.normal, hub.api.control)
             eng_worker = _ENG_RUNTIME_MOD.EngineeringRuntime(
                 hub.worker.normal, hub.worker.control, registry, client=hub.client,
             )
@@ -4605,9 +4601,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             hub.spaces = WorkspaceApplication(
                 hub.api.normal, hub.api.control, runtime_scope_for=workspace_runtime_scope_id,
             )
-            hub.merges = MergeQueueApplication(
-                hub.api.normal, hub.api.control, git_root=registry.storage.git_root,
-            )
+            hub.merges = MergeQueueApplication(hub.api.normal, hub.api.control)
             eng_worker = _ENG_RUNTIME_MOD.EngineeringRuntime(
                 hub.worker.normal, hub.worker.control, registry, client=hub.client,
             )

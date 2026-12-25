@@ -134,7 +134,7 @@ export const PREVIEW_REVOCATION_STATES: Record<string, string> = {
   effective: "已确认",
   effective_late: "已确认 · 超时后完成",
   pending: "待确认",
-  pending_time_unknown: "待确认 · 时间未知",
+  pending_time_unknown: "无法核对断开耗时",
   timed_out: "待确认 · 已超时",
 };
 
@@ -150,6 +150,7 @@ export const PREVIEW_START_HINTS: Record<string, string> = {
   project_integration_required: "请先将候选提交到项目合并队列，完成最终验收和合入。",
   project_integration_not_accepted: "最终候选尚未获批并合入。请先查看合并队列。",
   preview_profile_not_supported: "当前候选没有可用的预览配置，请核对项目的预览与运行配置。",
+  preview_environment_binding_forbidden: "预览不能使用部署环境。请移除项目描述中的 preview.env_binding_id，再构建候选版本。",
   preview_not_applicable: "该项目不提供在线预览，请通过验证报告与构建产物完成核验。",
   formal_preview_not_registered: "当前 Hub 未启用正式预览。请连接已登记隔离路线和 HTTPS 入口的 Hub。",
   formal_preview_runner_not_registered: "请联系管理员核对预览 Runner 和存储登记。",

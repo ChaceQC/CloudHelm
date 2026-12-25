@@ -303,7 +303,7 @@ def main():
             auth = import_module("services.hub-api.auth")
             server.dependency_overrides[auth.control_actor] = server.dependency_overrides[auth.normal_actor] = lambda: hub.actor
             with _worker(source[0], hub), ExitStack() as stack:
-                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": "p1-hub-api-r29"})
+                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": "p1-hub-api-r30"})
                 stack.callback(api.close)
                 _check(hub, app, remote, api, empty, delivery_id, scope, staging, production)
 

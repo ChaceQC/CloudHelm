@@ -1,4 +1,4 @@
-"""根据候选构建定义解析通用多入口预览配置或产物核验摘要。"""
+"""根据候选构建定义解析多入口预览配置或产物核验摘要。"""
 
 from __future__ import annotations
 
@@ -38,7 +38,6 @@ class PreviewProfile:
     migration_config: ProjectMigrationConfig | None = None
     resources: dict[str, ProjectPreviewResourceLimit] = field(default_factory=dict)
     default_resources: ProjectPreviewResourceLimit | None = None
-    env_binding_id: str | None = None
     parameters: dict[str, str] = field(default_factory=dict)
     seed_command: ProjectCommandSpec | None = None
 
@@ -81,6 +80,8 @@ def describe_preview_profile(connection, candidate) -> PreviewProfile:
             dataset_ref=_ref("artifact", "artifact-review-dataset-r1", ARTIFACT_REVIEW_DATASET),
         )
 
+    if declared.env_binding_id is not None:
+        raise TaskBoundaryError("preview_environment_binding_forbidden", status_code=422)
     entries = declared.all_entries()
     role_set = set(definition.output_roles)
     if not entries or any(entry.service not in role_set for entry in entries):
@@ -106,10 +107,8 @@ def describe_preview_profile(connection, candidate) -> PreviewProfile:
         }
     if declared.default_resources is not None:
         config_payload["default_resources"] = declared.default_resources.model_dump(mode="json")
-    if declared.env_binding_id is not None:
-        config_payload["env_binding_id"] = declared.env_binding_id
     if declared.parameters:
-        config_payload["parameter_keys"] = sorted(declared.parameters)
+        config_payload["parameters"] = dict(declared.parameters)
     if migration_config is not None:
         config_payload["migration"] = {
             "service": migration_config.service,
@@ -144,7 +143,6 @@ def describe_preview_profile(connection, candidate) -> PreviewProfile:
         migration_config=migration_config,
         resources=dict(declared.resources),
         default_resources=declared.default_resources,
-        env_binding_id=declared.env_binding_id,
         parameters=dict(declared.parameters),
         seed_command=declared.seed_command,
         test_config_ref=_ref("environment_config", "candidate-preview-config-r2", config_payload),

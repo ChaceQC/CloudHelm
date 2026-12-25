@@ -514,6 +514,21 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "该开发环境已登记预览实例",
     hint: "请直接使用已生成的预览环境 ID 刷新或打开。",
   },
+  preview_environment_binding_forbidden: {
+    title: "预览不能使用部署环境",
+    hint: "请移除请求中的 binding_id 或项目描述中的 preview.env_binding_id，改用测试参数和专用测试凭据。",
+  },
+  preview_proxy_revocation_pending: { title: "正在等待预览代理确认所有连接已断开" },
+  preview_parameters_contain_secret: { title: "普通测试参数不能包含密钥或密钥引用" },
+  preview_parameter_undeclared: { title: "请只填写当前候选声明的普通参数" },
+  preview_parameter_required: { title: "缺少必填测试参数，请补全预览参数后再启动" },
+  preview_parameter_invalid: { title: "请核对测试参数的类型和取值范围" },
+  preview_test_secret_required: { title: "缺少专用测试凭据，请联系管理员配置当前候选的测试文件" },
+  preview_config_file_unavailable: { title: "缺少必填的测试配置文件" },
+  preview_test_inputs_invalid: { title: "请联系管理员核对预览测试文件清单" },
+  preview_test_file_unavailable: { title: "预览测试文件不存在或无法读取" },
+  preview_test_file_invalid: { title: "请联系管理员核对预览测试文件的内容和大小" },
+  preview_test_inputs_changed: { title: "测试文件已变化，请停止本次预览后重新启动" },
   preview_profile_not_supported: {
     title: "当前候选没有可用的预览配置",
     hint: "请核对项目的预览与运行配置后再试。",
@@ -648,6 +663,11 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "历史请求超出原预留上限",
     hint: "请在 Run 明细里核对对应请求记录。",
   },
+  task_paused: { title: "任务已暂停", hint: "恢复任务后会继续处理已收到的结果。" },
+  workspace_handoff_active: { title: "工作区正在由用户接管", hint: "交还工作区并确认改动后可继续。" },
+  permission_denied: { title: "发起人缺少执行权限" },
+  permission_revision_changed: { title: "发起人的权限已变更" },
+  identity_not_current: { title: "发起人的账号已失效" },
   agent_budget_currency_unsupported: {
     title: "当前所选模型计价币种与 Task 预算币种不匹配",
     hint: "请选用同币种、免费或未定价模型配置，或在模型配置页调整该模型定价币种。",
@@ -988,13 +1008,14 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   project_acceptance_unavailable: { title: "无法读取项目的验收配置，请检查 cloudhelm.project.json" },
   project_acceptance_required: {
     title: "项目要求至少一项自动验收检查",
-    hint: "请在目标分支的 cloudhelm.project.json 中声明命令或 HTTP 检查后重试。",
+    hint: "请确认开发起点的 cloudhelm.project.json 已声明命令或 HTTP 检查。",
   },
   project_human_test_required: {
     title: "人工测试要求与项目设置不符",
     hint: "请按项目设置启用人工测试，并核对是否允许跳过。",
   },
   git_target_branch_invalid: { title: "目标分支名无效，请填写分支名或 refs/heads/ 开头的完整引用" },
+  task_source_prefix_mismatch: { title: "任务的源码子目录与项目登记的目录不一致" },
   git_target_branch_unavailable: { title: "无法读取目标分支，请核对仓库和分支名" },
   git_target_branch_symbolic: { title: "目标分支是符号引用，请改用实际的分支名" },
   source_registration_fact_invalid: {
@@ -1003,7 +1024,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   source_commit_unavailable: {
     title: "无法读取指定提交",
-    hint: "请检查托管仓库是否可读，以及目标分支是否仍包含这个提交。",
+    hint: "请检查托管仓库是否可读，以及所选提交和源码子目录是否存在。",
   },
   source_storage_unavailable: {
     title: "源码存储暂时不可用",
@@ -1168,6 +1189,18 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   git_import_fetch_failed: {
     title: "Git 拉取失败，未发布源码",
     hint: "请检查仓库地址、访问凭据、网络代理以及填写的分支或标签是否存在后重试。",
+  },
+  git_push_delivery_mismatch: {
+    title: "推送目标与本次交付不符",
+    hint: "请核对任务的合入记录、源码仓库和远端分支。",
+  },
+  git_push_required: {
+    title: "合入提交尚未推送",
+    hint: "在完成报告中点击「推送远端」。",
+  },
+  git_push_result_unknown: {
+    title: "暂时无法确认推送结果",
+    hint: "请检查远端分支和仓库访问权限，等待后台核对原操作。",
   },
   git_push_auth_failed: {
     title: "推送远端仓库认证失败",

@@ -12,7 +12,7 @@ from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.collaboration.work_dependencies import refresh_work_dependencies
 from modules.collaboration.writable_paths import glob_covered_by, is_glob_allowed, read_writable_policy
-from modules.workspaces.development_tables import workspace_development_environment_operations as development_operations
+from modules.sandboxes.development_tables import workspace_development_environment_operations as development_operations
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation
 from packages.contracts.p2.work_item_run import WorkItemRequirements
 from packages.contracts.p2.work_plan import TransferPathRequest

@@ -10,6 +10,7 @@ from sqlalchemy import exists, select
 from sqlalchemy.engine import Connection
 
 from modules.collaboration.completion_facts import read_acceptance_facts, read_completion_inputs
+from modules.collaboration.engineering_operations import operation_blocker, read_engineering_operation_blockers
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.fact_reads import FactReader, bounded_rows
 from modules.collaboration.guards import read_task
@@ -151,8 +152,6 @@ def _read_task_operation_projection(
     for_cancellation: bool = False,
 ) -> tuple[OperationClosureFact, ...]:
     """Combine Task, engineering and Task-owned resource facts under one bound."""
-    from modules.collaboration.engineering_operations import read_engineering_operation_blockers
-
     try:
         task_operations = read_operation_facts(
             connection, task, input_set_ref, for_cancellation=for_cancellation,
@@ -219,7 +218,9 @@ def project_task_control_facts(
         if operation.affects_completion and (operation.closure not in {
             "closed_unstarted", "ended_reconciled", "safely_stopped",
         } or not operation.effects_recorded or operation.closure_evidence_ref is None):
-            reader.block("writes_unsettled", operation.operation_ref.object_id, "operation")
+            reader.blockers.append(operation_blocker(operation, "writes_unsettled"))
+    if len(reader.blockers) > 128:
+        raise TaskBoundaryError("task_fact_projection_scope_too_large")
     basis = _completion_basis(reader, inputs, acceptance, human, operations, task["input_validity_revision"])
     data = head.model_dump()
     data.update(
@@ -239,6 +240,12 @@ def load_cancellation_facts(connection: Connection, task_id: str) -> TaskControl
     """Cancellation needs physical closure and history, not a completed delivery input."""
     task = read_task(connection, task_id, for_update=True)
     return project_cancellation_facts(connection, task, read_control_head(connection, task))
+
+
+def cancellation_blockers(facts, decision):
+    pending = set(decision.blocking_operation_ids)
+    return tuple(operation_blocker(op, decision.code) for op in facts.operations
+                 if op.operation_ref.object_id in pending) or (TaskBlocker(code=decision.code, object_id=facts.task_id),)
 
 
 def project_cancellation_facts(

@@ -6,7 +6,7 @@ from datetime import UTC, timedelta
 import rfc8785
 from pydantic import ValidationError
 from pydantic_ai.exceptions import CallDeferred, ToolFailed
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select
 
 from database.commands import commands, get_by_id
 from database.uow import UnitOfWork, require_transaction
@@ -16,14 +16,14 @@ from modules.collaboration.guards import require_ordinary_progress
 from modules.collaboration.messages import read_answer
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_wait_conditions
+from modules.collaboration.wait_conditions import open_wait
 from modules.identity.actors import actor_for_command
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
 from modules.delivery.queries import build_view, read_build_intent
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
-from modules.workspaces.development_queries import (
+from modules.sandboxes.development_queries import (
     query_development_operation_in_uow, read_development_operation_record,
 )
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
@@ -40,7 +40,7 @@ from .admission import current_run
 from .inbox import check_reply_cycle, require_inbox_access
 from .input_scope import request_for_current_input
 from .operation_tables import agent_operation_waits
-from .registration import WORKSPACE_PREPARATION_CALL, enqueue_wait_continuation_in_uow
+from .registration import WORKSPACE_PREPARATION_CALL
 from .tables import agent_runs, agent_sessions
 
 
@@ -201,8 +201,7 @@ def _wait_result_in_uow(uow, run, request, operation_id, *, process=False):
     return answer.model_dump(mode="json") if answer is not None else None
 
 
-def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
-                         engineering_registration=None, preview_installation=None):
+def register_wait_in_uow(uow, run_id, tool_call_id, operation_id):
     """Call after saving the old Run history and releasing its active state in this transaction."""
     require_transaction(uow.connection)
     wait_id = "agent-wait-" + _identity(run_id, tool_call_id)
@@ -212,6 +211,7 @@ def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
     task, _ = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")
     request = request_for_current_input(uow.connection, task, request)
     require_ordinary_progress(uow.connection, task["task_id"], expected_version=task["version"],
+        allowed_states=("active", "paused"),
         expected_control_revision=request.runtime_input.expected_task_control_revision,
         expected_input_validity_revision=request.runtime_input.expected_input_validity_revision)
     session = uow.connection.execute(select(agent_sessions).where(
@@ -229,74 +229,15 @@ def register_wait_in_uow(uow, client, run_id, tool_call_id, operation_id, *,
                 check_reply_cycle(uow.connection, task["task_id"], operation_id)
             minutes = request.context.work_item_spec.assignment.reply_timeout_minutes
             reply_deadline = func.statement_timestamp() + timedelta(minutes=minutes)
-        uow.connection.execute(insert(task_wait_conditions).values(wait_condition_id=wait_id,
-            task_id=task["task_id"], required_for_completion=False, state="waiting",
-            input_set_key=reference_key(task["project_id"], request.context.input_set_ref)))
+        open_wait(uow.connection, task["task_id"], wait_id,
+                  reference_key(task["project_id"], request.context.input_set_ref))
         uow.connection.execute(insert(agent_operation_waits).values(wait_condition_id=wait_id,
             session_id=session["session_id"], from_run_id=run_id, tool_call_id=tool_call_id,
             operation_id=operation_id, reply_deadline=reply_deadline, control_revision=task["control_revision"],
             input_validity_revision=task["input_validity_revision"]))
     elif previous["operation_id"] != operation_id:
         raise TaskBoundaryError("agent_wait_identity_conflict")
-    resume_ready_waits_in_uow(uow, client, session["session_id"],
-                              engineering_registration=engineering_registration,
-                              preview_installation=preview_installation)
     return EngineeringRef(kind="wait_condition", object_id=wait_id, revision="1")
-
-
-def resume_ready_waits_in_uow(uow, client, session_id, *,
-                              engineering_registration=None, preview_installation=None):
-    """Merge ready notifications when another Run is active; otherwise queue one continuation."""
-    require_transaction(uow.connection)
-    waits = uow.connection.execute(select(agent_operation_waits).join(task_wait_conditions).where(
-        agent_operation_waits.c.session_id == session_id,
-        agent_operation_waits.c.continuation_run_id.is_(None),
-        task_wait_conditions.c.state == "waiting").order_by(agent_operation_waits.c.wait_condition_id)).mappings().all()
-    for wait in waits:
-        try:
-            with uow.connection.begin_nested():
-                run = uow.connection.execute(select(agent_runs).where(
-                    agent_runs.c.run_id == wait["from_run_id"])).mappings().one()
-                request = RuntimeStartRequest.model_validate(run["start_json"])
-                result = _wait_result_in_uow(uow, run, request, wait["operation_id"])
-                if result is None:
-                    continue
-                values = {wait["tool_call_id"]: result}
-                continuation = enqueue_wait_continuation_in_uow(uow, client, wait, _digest(values),
-                    engineering_registration=engineering_registration, preview_installation=preview_installation)
-                if continuation is None:
-                    return None
-                uow.connection.execute(update(agent_operation_waits).where(
-                    agent_operation_waits.c.wait_condition_id == wait["wait_condition_id"]).values(
-                    continuation_run_id=continuation))
-                uow.connection.execute(update(task_wait_conditions).where(
-                    task_wait_conditions.c.wait_condition_id == wait["wait_condition_id"],
-                    task_wait_conditions.c.state == "waiting").values(state="closed"))
-                return continuation
-        except (IdentityError, TaskBoundaryError):
-            # Late results remain archived; a denied or fenced continuation is not reopened.
-            continue
-    return None
-
-
-def notify_operation_in_uow(uow, client, operation_id, *, engineering_registration=None, preview_installation=None):
-    require_transaction(uow.connection)
-    sessions = uow.connection.scalars(select(agent_operation_waits.c.session_id).join(task_wait_conditions).where(
-        agent_operation_waits.c.operation_id == operation_id,
-        agent_operation_waits.c.continuation_run_id.is_(None), task_wait_conditions.c.state == "waiting").distinct())
-    for session_id in sessions:
-        resume_ready_waits_in_uow(uow, client, session_id, engineering_registration=engineering_registration,
-                                  preview_installation=preview_installation)
-
-
-def resume_task_waits_in_uow(uow, client, task):
-    """任务恢复时按原等待检查到达的回复和操作结果，沿用原会话的授权。"""
-    waits = agent_operation_waits.c
-    sessions = uow.connection.scalars(select(waits.session_id).join(task_wait_conditions).where(
-        task_wait_conditions.c.task_id == task["task_id"], task_wait_conditions.c.state == "waiting",
-        waits.continuation_run_id.is_(None), waits.control_revision == task["control_revision"]).distinct())
-    for session_id in sessions:
-        resume_ready_waits_in_uow(uow, client, session_id)
 
 
 def load_deferred_results_in_uow(uow, run, request):
@@ -309,17 +250,22 @@ def load_deferred_results_in_uow(uow, run, request):
         agent_operation_waits.c.continuation_run_id == run["run_id"])).mappings().one_or_none()
     if wait is None or wait["session_id"] != request.runtime_input.session_id:
         raise TaskBoundaryError("agent_deferred_results_not_found")
+    values = _verified_wait_results(uow, run, request, wait, reference.digest)
+    if reference.authority == "agent-workspace":
+        # There was no SDK tool call. A verified preparation starts the first prompt.
+        if not values[wait["tool_call_id"]]["registration"]["applicable"]:
+            raise TaskBoundaryError("agent_result_requires_review")
+        return None
+    return values
+
+
+def _verified_wait_results(uow, run, request, wait, digest):
     result = _wait_result_in_uow(uow, run, request, wait["operation_id"], process=True)
     if result is None:
         raise TaskBoundaryError("agent_operation_unsettled")
     values = {wait["tool_call_id"]: result}
-    if _digest(values) != reference.digest:
+    if _digest(values) != digest:
         raise TaskBoundaryError("agent_deferred_results_digest_mismatch")
-    if reference.authority == "agent-workspace":
-        # There was no SDK tool call. A verified preparation starts the first prompt.
-        if not result["registration"]["applicable"]:
-            raise TaskBoundaryError("agent_result_requires_review")
-        return None
     return values
 
 
@@ -443,16 +389,23 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
                 return None
             resolved[call.tool_call_id] = recovered
         elif action == "await_operation":
-            has_wait = uow.connection.scalar(select(agent_operation_waits.c.wait_condition_id).join(task_wait_conditions).where(
-                agent_operation_waits.c.from_run_id == origin.run_id,
-                agent_operation_waits.c.tool_call_id == call.tool_call_id,
-                task_wait_conditions.c.state != "closed",
-            ).limit(1))
-            if has_wait is not None:
+            # 上次续跑可能在读取工具结果前被暂停。沿用登记的操作和摘要，不能要求模型重做写入。
+            wait = agent_operation_waits.c
+            saved = uow.connection.execute(select(
+                wait.tool_call_id, wait.operation_id, task_wait_conditions.c.state,
+                agent_runs.c.start_json["runtime_input"]["deferred_results"]["digest"].astext.label("digest"),
+            ).select_from(agent_operation_waits.join(task_wait_conditions)
+                .outerjoin(agent_runs, agent_runs.c.run_id == wait.continuation_run_id)).where(
+                wait.from_run_id == origin.run_id, wait.tool_call_id == call.tool_call_id,
+            )).mappings().one_or_none()
+            if saved is not None and saved["state"] != "closed":
                 return None
-            resolved[call.tool_call_id] = ToolFailed(
-                "tool_execution_interrupted: await did not register; query_operation before awaiting again"
-            )
+            if saved is not None and saved["digest"] is not None:
+                resolved.update(_verified_wait_results(uow, run, request, saved, saved["digest"]))
+            else:
+                resolved[call.tool_call_id] = ToolFailed(
+                    "tool_execution_interrupted: await did not register; query_operation before awaiting again"
+                )
         else:
             return None
     return resolved if len(resolved) == len(pending) else None

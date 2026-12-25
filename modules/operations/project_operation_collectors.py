@@ -19,9 +19,9 @@ from modules.operations.project_operation_support import (
     to_utc,
 )
 from modules.projects.source_import_tables import project_source_imports
-from modules.projects.source_push import PUSH_ACCEPTED_EVENT, PUSH_AGGREGATE_KIND, PUSH_FINISHED_EVENT
+from modules.projects.source_push import read_push_views
 from modules.sync.tables import event_log
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_ops,
     workspace_development_environments as dev_envs,
 )
@@ -216,51 +216,15 @@ def collect_source_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
 
 
 def collect_source_push_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
-    ev = event_log.c
-    accepted_rows = db.execute(
-        select(ev.aggregate_id.label("operation_id"), ev.payload, ev.created_at)
-        .where(
-            ev.project_id == ctx.project_id,
-            ev.aggregate_kind == PUSH_AGGREGATE_KIND,
-            ev.event_type == PUSH_ACCEPTED_EVENT,
-        )
-        .order_by(ev.created_at.desc(), ev.aggregate_id.desc())
-        .limit(limit)
-    ).mappings().all()
-    if not accepted_rows:
-        return []
-    finished_rows = {
-        r["operation_id"]: r
-        for r in db.execute(
-            select(ev.aggregate_id.label("operation_id"), ev.payload, ev.created_at).where(
-                ev.project_id == ctx.project_id,
-                ev.aggregate_kind == PUSH_AGGREGATE_KIND,
-                ev.event_type == PUSH_FINISHED_EVENT,
-                ev.aggregate_id.in_([r["operation_id"] for r in accepted_rows]),
-            )
-        ).mappings().all()
-    }
     items: list[ProjectOperationSummary] = []
-    for row in accepted_rows:
-        payload = row["payload"] or {}
-        fin_row = finished_rows.get(row["operation_id"])
-        fin = (fin_row["payload"] or {}) if fin_row else None
-        source_obj = payload.get("source") or {}
-        detail = fin.get("detail") if fin else None
-        summary = f"推送 {payload.get('source_branch') or ''} -> {payload.get('remote_branch') or ''}" + (
-            f"：{detail}" if detail else ""
-        )
+    for view in read_push_views(db, ctx.project_id, limit=limit):
+        summary = f"推送 {view.source_branch} -> {view.remote_branch}" + (f"：{view.detail}" if view.detail else "")
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="source_push", owner_kind="project",
+            operation_id=view.operation_id, kind="source_push", owner_kind="project",
             owner_id=ctx.project_id, owner_name=ctx.project_name,
-            object_id=clean_identifier(source_obj.get("source_id")),
-            object_name=clean_text(payload.get("repository_url"), 160),
-            action=clean_text(payload.get("trigger") or "manual", 64),
-            state=clean_text(fin.get("state"), 64) if fin and fin.get("state") else "accepted",
-            code=clean_text(fin.get("code"), 128) if fin else "source_push_awaiting_executor",
-            summary=clean_text(summary, 512),
-            created_at=to_utc(payload.get("accepted_at")) or to_utc(row["created_at"]),
-            updated_at=to_utc(fin.get("finished_at") or fin_row["created_at"]) if fin_row else None,
+            object_id=view.source_id, object_name=clean_text(view.repository_url, 160),
+            action=view.trigger, state=view.state, code=view.code, summary=clean_text(summary, 512),
+            created_at=to_utc(view.accepted_at), updated_at=to_utc(view.finished_at),
         ))
     return items
 

@@ -2,17 +2,16 @@
 
 from uuid import uuid4
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import MAX_REVISION, read_task, require_ordinary_progress, task_resource
+from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress, read_task, task_resource
 from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
+from modules.collaboration.work_item_mutations import create_workspace_work_item, start_workspace_operation
 from modules.sync.events import append_event
 from modules.workspaces.operations import (
     OPERATION_SCHEMA, REQUEST_SCHEMAS, WorkspaceError, WorkspaceOperationIntent, current_engineering_input,
@@ -68,8 +67,8 @@ def _result(context, request, outcome, code, **values):
 
 
 def _guard(context, request, workspace):
-    context.task = require_ordinary_progress(
-        context.uow.connection, context.task["task_id"], expected_version=request.expected_version,
+    check_ordinary_progress(
+        context.task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
         expected_input_validity_revision=request.expected_input_validity_revision, allowed_states=("draft", "active"),
     )
@@ -86,7 +85,7 @@ def _guard(context, request, workspace):
         raise WorkspaceError("workspace_write_generation_conflict")
     source = registration.source
     if (source.source_id != binding.source_id or source.source_revision != binding.source_revision
-            or registration.source_ref.revision != binding.base_commit):
+            or (context.task["rework_base_commit"] or registration.source_ref.revision) != binding.base_commit):
         raise WorkspaceError("workspace_source_input_mismatch")
     pending = pending_workspace_operations(context.uow.connection, context.task["task_id"])
     if any(value.operation_ref.object_id.startswith("workspace-") and _belongs_to_workspace(
@@ -111,9 +110,7 @@ def _guard(context, request, workspace):
         require_assigned_path(
             (registration.writable_globs, registration.protected_globs), item["run_requirements_json"], request.path,
         )
-    if item["state"] not in {"ready", "running", "submitted"}:
-        raise WorkspaceError("workspace_work_item_closed")
-    if max(item["revision"], binding.workspace_revision, binding.write_generation) == MAX_REVISION:
+    if max(binding.workspace_revision, binding.write_generation) == MAX_REVISION:
         raise WorkspaceError("revision_exhausted")
     return item
 
@@ -133,20 +130,10 @@ def _create(context, request, registration, *, work_item=None):
         work_item_id=work_item["work_item_id"] if work_item is not None else "work-item-" + command.command_id,
         owner_user_id=context.actor.principal.delegator_id or context.actor.principal.subject_id,
         source_id=source.source_id, source_revision=source.source_revision,
-        base_commit=registration.source_ref.revision, workspace_revision=1, write_generation=1,
+        base_commit=task["rework_base_commit"] or registration.source_ref.revision, workspace_revision=1, write_generation=1,
     )
     if work_item is None:
-        assigned_item = context.uow.connection.scalar(select(work_items.c.work_item_id).where(
-            work_items.c.task_id == task["task_id"],
-            work_items.c.run_requirements_json["assignment"].astext.is_not(None),
-        ).limit(1))
-        if assigned_item is not None:
-            raise WorkspaceError("workspace_path_not_assigned")
-        goal = request.goal or read_declaration(context.uow.connection, task).goal
-        context.uow.connection.execute(insert(work_items).values(
-            work_item_id=binding.work_item_id, task_id=task["task_id"], declaration_id=task["declaration_id"],
-            revision=1, state="ready", required=True, goal=goal,
-        ))
+        create_workspace_work_item(context.uow.connection, task, binding.work_item_id, request.goal)
     context.uow.connection.execute(insert(workspaces).values(
         **binding.model_dump(), binding_json=binding.model_dump(mode="json"),
         binding_digest=workspace_metadata_digest(binding), created_by_command_id=command.command_id,
@@ -170,16 +157,8 @@ def _accept(context, request, workspace, item, runtime_scope_for, has_enqueue):
         runtime_scope = runtime_scope_for(binding)
         if not isinstance(runtime_scope, str):
             raise WorkspaceError("workspace_runtime_scope_unavailable")
+    revision = start_workspace_operation(context.uow.connection, context.task, item, request.kind)
     update_task(context, operation_set_revision=context.task["operation_set_revision"] + 1)
-    # This item remains unaccepted; physical capture never supplies acceptance.
-    change = update(work_items).where(work_items.c.work_item_id == binding.work_item_id)
-    invalidate_candidate = request.kind == "mutate" and item["run_requirements_json"].get("submitted_candidate_id")
-    if invalidate_candidate:
-        change = change.values(run_requirements_json=work_items.c.run_requirements_json.delete_path(
-            ["submitted_candidate_id"]))
-    context.uow.connection.execute(change.values(revision=work_items.c.revision + 1, state="running"))
-    if invalidate_candidate:
-        refresh_work_dependencies(context.uow.connection, binding.task_id)
     provisional = _result(
         context, request, "accepted", "workspace_operation_queued" if has_enqueue else "workspace_awaiting_executor",
         workspace_id=binding.workspace_id, binding=binding, operation_id=operation_id,
@@ -187,6 +166,7 @@ def _accept(context, request, workspace, item, runtime_scope_for, has_enqueue):
     )
     value = WorkspaceOperationIntent(
         request=request, result=provisional, materialization_operation_id=workspace["materialization_operation_id"],
+        work_item_revision=revision, owner_session_id=item["owner_session_id"],
         runtime_scope_id=runtime_scope,
         composition_command_id=context.actor.command_id if (
             (item["run_requirements_json"].get("assignment") or {}).get("key") == "integration") else None,

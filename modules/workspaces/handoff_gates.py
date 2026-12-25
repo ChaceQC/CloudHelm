@@ -50,7 +50,7 @@ def require_workspace_writer(connection, workspace, actor, kind, *, executing=Fa
 
 
 def require_agent_workspace(connection, task_id, work_item_id):
-    from modules.workspaces.tables import workspaces
+    from modules.workspaces.tables import current_workspaces as workspaces
 
     workspace_id = connection.scalar(select(workspaces.c.workspace_id).where(
         workspaces.c.task_id == task_id, workspaces.c.work_item_id == work_item_id))

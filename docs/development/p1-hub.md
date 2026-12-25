@@ -57,11 +57,11 @@ $UV run --locked python -m database.manage status
 $UV run --locked python -m database.manage initialize
 ```
 
-Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r29`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
+Hub API 提供只读健康汇总接口 `GET /api/health/stack`（`p1-hub-api-r30`），通过非阻塞 `fcntl.flock` 检查 Worker 进程锁，汇总数据库版本、ResourceHost 连通性和远端节点心跳。启动配置或数据库检查失败时，进程以退出码 `2` 退出，并输出脱敏错误码 JSON（如 `database_credential_source_required`）。
 
-新安装使用[初装脚本](../../database/migrations/versions/) `0001_hub_baseline`。Hub 在维护锁下建表、登记安装和操作 ID，初始化 DBOS 并分配权限后进入 `ready`。本版新增 `project_deliveries` 和 `environment_authorizations`，分别保存每次提交的交付目标和各环境的授权历史。
+新安装使用[初装脚本](../../database/migrations/versions/) `0001_hub_baseline`。Hub 在维护锁下建表、登记安装和操作 ID，初始化 DBOS 并分配权限后进入 `ready`。阶段 1 在 `tasks`、`agent_sessions` 和 `task_wait_conditions` 中分别记录人工退回时的受测提交、自动继续轮数和会话无法继续的原因。
 
-工作流应用为 `cloudhelm-hub/0.16.0`，DBOS SDK 为 `3.2.0`。Hub、Worker、Desktop、Runner 和 Remote Agent 使用同版代码。新环境从独立空库安装，另接执行器。切换前先停止旧环境派发并核对原操作，保留原库、账本与归档。
+工作流应用为 `cloudhelm-hub/0.17.0`，DBOS SDK 为 `3.2.0`。Hub、Worker、Desktop、Runner 和 Remote Agent 使用同版代码。新环境从独立空库安装，另接执行器。切换前先停止旧环境派发并核对原操作，保留原库、账本与归档。
 
 Worker 在独立 `autopilot` 队列执行 `workflow.autopilot.v1`，每分钟检查机外入口和到期通知。只读部署分析复用 `models` 队列，使用 [`deployment-tools-r2`](p2-runtime.md#只读部署分析) 查询获准的目标和结果。
 
@@ -116,7 +116,7 @@ worker 就绪后打印带 UTC 时间的 `ready`。同一实例在同一账号下
 
 管理接口调用规则：
 - **认证**：`Authorization: Bearer` 传令牌；客户端直接读受保护凭据文件，不放进 URL、命令行参数或日志。
-- 写请求带**幂等键** `Idempotency-Key`（重试保持原请求体，改参数换新键）。JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r29`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
+- 写请求带**幂等键** `Idempotency-Key`（重试保持原请求体，改参数换新键）。JSON 请求带 `Content-Type: application/json` 和 `X-CloudHelm-Api-Schema: p1-hub-api-r30`。旧版本报 `api_schema_not_supported`，重复 JSON 键、未知字段和超长请求体均拒收。
 - **客户端配对**：Desktop 与 Hub 同版配对；Agent 统计真实请求数并通过短窗口 SSE 推脱敏展示流；人测选项只列可测候选和测试者。
 
 | 用途 | 入口 |

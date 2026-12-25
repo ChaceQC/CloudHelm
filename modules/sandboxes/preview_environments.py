@@ -1,4 +1,4 @@
-"""预览环境意图事务、多入口装配与进程内失效通知；物理容器操作由现有 Worker 与 Runner 执行。"""
+"""管理开发环境的预览入口，以及候选预览和人工测试的独立实例。"""
 
 from __future__ import annotations
 
@@ -19,20 +19,21 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
-from modules.delivery.queries import read_build_intent
+from modules.delivery.queries import read_build_content, read_build_intent
+from modules.delivery.release_recipe import build_runtime
 from modules.execution.tables import resource_reservations
 from modules.integration.candidates import _read, _ref
 from modules.integration.human_test_records import now_utc
 from modules.sync.events import append_event
 from modules.workspaces.operations import read_workspace_row
-from modules.workspaces.preview_access import (
+from modules.sandboxes.preview_access import (
     _environment, require_current_preview_access, require_preview_device, revoke_environment_in_uow,
     schedule_after_commit,
 )
-from modules.workspaces.preview_access_tables import preview_authorizations, preview_environments
-from modules.workspaces.preview_environment_tables import preview_environment_intents as intents
-from modules.workspaces.preview_profiles import PreviewProfile, resolve_preview_profile
-from modules.workspaces.preview_timing import PreviewClock, preview_clock
+from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
+from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
+from modules.sandboxes.preview_profiles import PreviewProfile, resolve_preview_profile
+from modules.sandboxes.preview_timing import PreviewClock, preview_clock
 from packages.contracts.p0.decision_common import Contract
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -52,7 +53,7 @@ from packages.contracts.p2.previews import (
 _PREPARE_DIGEST_KEYS = (
     "environment_id", "purpose", "candidate_id", "session_id",
     "prepare_operation_id", "control_revision", "input_validity_revision",
-    "binding_id", "parameters", "memory_mib",
+    "parameters", "memory_mib",
 )
 
 
@@ -203,6 +204,8 @@ def _resolve_development_preview_entries(connection, dev_intent, row) -> tuple[P
         descriptor = None
 
     if descriptor is not None:
+        if descriptor.preview.env_binding_id is not None:
+            raise TaskBoundaryError("preview_environment_binding_forbidden", status_code=422)
         if descriptor.preview.mode == "none":
             raise TaskBoundaryError("preview_not_applicable")
         entries = descriptor.preview.all_entries()
@@ -489,16 +492,20 @@ class PreviewEnvironmentApplication:
 
     def _create(self, uow, context, *, candidate=None, session=None, development=None,
                 preview_profile: PreviewProfile | None = None,
-                declared_entries: tuple[ProjectPreviewEntry, ...] = (),
-                binding_id: str | None = None,
                 parameters: dict[str, str] | None = None,
                 memory_mib: int | None = None):
         task = context.task
         if development is not None:
-            environment_id = development["environment_id"]
-            if uow.connection.scalar(select(preview_environments.c.environment_id).where(
-                    preview_environments.c.environment_id == environment_id)):
+            # 每次借用都分配新入口，已撤销的地址和票据不能在下次预览中复用。
+            if uow.connection.scalar(select(intents.c.operation_id).join(
+                    preview_environments, preview_environments.c.environment_id == intents.c.environment_id,
+            ).where(
+                preview_environments.c.task_id == task["task_id"],
+                preview_environments.c.state != "stopped", intents.c.action == "prepare",
+                intents.c.request_json["prepare_operation_id"].astext == development["operation_id"],
+            )):
                 raise TaskBoundaryError("preview_development_already_registered")
+            environment_id = "dev-preview-" + uuid4().hex
         elif session is None:
             environment_id = "candidate-preview-" + uuid4().hex
         else:
@@ -524,8 +531,7 @@ class PreviewEnvironmentApplication:
             entry_service = preview_profile.entry_service
             health_path = preview_profile.health_path
             docs_path = preview_profile.docs_path
-            if not declared_entries and candidate is not None:
-                declared_entries = _resolve_candidate_preview_entries(uow.connection, candidate)
+            declared_entries = preview_profile.entries
         else:
             raise TaskBoundaryError("preview_not_applicable")
         details = {"environment_id": environment_id, "purpose": purpose,
@@ -554,8 +560,6 @@ class PreviewEnvironmentApplication:
                              "input_validity_revision": task["input_validity_revision"]}
         if declared_entries:
             payload["preview_entries"] = [item.model_dump(mode="json") for item in declared_entries]
-        if binding_id is not None:
-            payload["binding_id"] = binding_id
         if parameters:
             payload["parameters"] = dict(parameters)
         if memory_mib is not None:
@@ -566,15 +570,10 @@ class PreviewEnvironmentApplication:
                      event_type="preview.requested", schema_version="p2-preview-r1", payload=record)
         return record
 
-    def prepare_human(self, uow, context, session, *, binding_id: str | None = None,
-                      parameters: dict[str, str] | None = None, memory_mib: int | None = None):
+    def prepare_human(self, uow, context, session):
         candidate = _read(uow.connection, context.task, session.candidate_id)
         profile = resolve_preview_profile(uow.connection, candidate)
-        entries = _resolve_candidate_preview_entries(uow.connection, candidate)
-        return self._create(
-            uow, context, candidate=candidate, session=session, preview_profile=profile,
-            declared_entries=entries, binding_id=binding_id, parameters=parameters, memory_mib=memory_mib,
-        )
+        return self._create(uow, context, candidate=candidate, session=session, preview_profile=profile)
 
     def start(self, actor, task_id, request, *, idempotency_key, development=False):
         with UnitOfWork(self.engine) as uow:
@@ -592,39 +591,46 @@ class PreviewEnvironmentApplication:
                 expected_input_validity_revision=request.expected_input_validity_revision)
             context = TaskCommandContext(uow, actor, task, authorization, envelope)
             if development:
-                from modules.workspaces.development_queries import read_development_operation_record
+                from modules.sandboxes.development_queries import read_development_operation_record
 
                 dev_intent, client_request, row, _, _ = read_development_operation_record(
                     uow.connection, request.prepare_operation_id,
                 )
-                if row["task_id"] != task_id or not client_request.preview or client_request.action != "prepare":
+                if row["task_id"] != task_id or client_request.action != "prepare" or not client_request.preview:
                     raise TaskBoundaryError("preview_development_operation_invalid")
                 dev_entries = _resolve_development_preview_entries(uow.connection, dev_intent, row)
                 record = self._create(uow, context, development={
                     "operation_id": request.prepare_operation_id,
-                    "environment_id": row["environment_id"],
                     "workspace_id": row["workspace_id"],
                     "entries": dev_entries,
                 })
             else:
+                if request.binding_id is not None:
+                    raise TaskBoundaryError("preview_environment_binding_forbidden", status_code=422)
                 candidate = _read(uow.connection, task, request.candidate_id)
                 profile = resolve_preview_profile(uow.connection, candidate)
                 blocker = self.start_blocker(uow)
                 if blocker:
                     raise TaskBoundaryError(blocker)
-                parameters = dict(getattr(request, "parameters", None) or {})
+                parameters = request.parameters
                 if parameters:
-                    from modules.agent_runtime.context import safe_context_value
+                    from modules.agent_runtime.source_context import safe_context_text
 
-                    if safe_context_value(parameters) != parameters:
+                    # 启动意图会持久化，只允许用户在这里填写已声明的普通参数。
+                    _, build = read_build_intent(uow.connection, candidate.build_operation_id)
+                    content = read_build_content(uow.connection, build)
+                    if content is None:
+                        raise TaskBoundaryError("preview_profile_not_supported")
+                    spec = build_runtime(build.fixed_inputs.definition, content.artifacts)
+                    if parameters.keys() - spec.parameter_contract.keys():
+                        raise TaskBoundaryError("preview_parameter_undeclared", status_code=422)
+                    if any("secret://" in value or safe_context_text(f"{key}={value}") != f"{key}={value}"
+                           for key, value in parameters.items()):
                         raise TaskBoundaryError("preview_parameters_contain_secret", status_code=422)
-                entries = _resolve_candidate_preview_entries(uow.connection, candidate)
                 record = self._create(
                     uow, context, candidate=candidate, preview_profile=profile,
-                    declared_entries=entries,
-                    binding_id=getattr(request, "binding_id", None),
                     parameters=parameters,
-                    memory_mib=getattr(request, "memory_mib", None),
+                    memory_mib=request.memory_mib,
                 )
             update_task(context)
             result = PreviewEnvironmentResult(command_id=envelope.command_id, environment=self.view(uow, record))

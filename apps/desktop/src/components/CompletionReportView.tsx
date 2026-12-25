@@ -213,7 +213,7 @@ export function CompletionReportView({
       {pushError && (
         <ErrorNotice
           code={pushError}
-          prefix="推送主分支失败"
+          prefix="推送失败"
           tone="warn"
           action={livePushPending && onRetryPendingPush ? (
             <button

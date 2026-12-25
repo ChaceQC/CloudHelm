@@ -1,4 +1,4 @@
-"""当前预览授权、一次性事务兑换、无锁只读验权与主动撤销失效通知。"""
+"""签发和兑换一次性预览票据，核对访问权限和各代理的断开确认。"""
 
 from __future__ import annotations
 
@@ -35,12 +35,13 @@ from modules.integration.human_test_tables import human_test_sessions
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.workspaces.operations import WorkspaceError, read_workspace_row
-from modules.workspaces.preview_access_tables import preview_authorizations, preview_environments
-from modules.workspaces.preview_timing import PreviewClock, preview_clock
+from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
+from modules.sandboxes.preview_timing import PreviewClock, preview_clock
 from packages.contracts.p0.decision_common import Contract, Identifier
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p0.preview_contracts import (
-    PreviewBinding, PreviewProxyClosure, PreviewRevocation, REVOKE_TIMEOUT_MS, check_client_route, revocation_status,
+    PreviewBinding, PreviewProxyClosure, PreviewRevocation, REVOKE_TIMEOUT_MS, all_preview_proxies_closed,
+    check_client_route,
 )
 from packages.contracts.p2.human_tests import HumanTestSession
 from packages.contracts.p2.preview_environments import PreviewRevocationResult
@@ -641,37 +642,23 @@ class PreviewAccessApplication:
                 upstream_connections=0, transport_receipt_digest=digest)
             if previous is not None and previous.transport_receipt_digest is not None and previous != fact:
                 raise WorkspaceError("preview_proxy_closure_conflict")
-            if previous != fact:
-                record = record.model_copy(update={"local_closures": tuple(
-                    item for item in record.local_closures if item.proxy != proxy) + (fact,)})
-                _save(uow.connection, record)
-            existing = next((item for item in revocation.closures if item.proxy == proxy), None)
-            if existing is not None:
+            if any(item.proxy == proxy for item in revocation.closures):
                 return record
-            observed = self.clock.observe(record)
-            closure = PreviewProxyClosure(proxy=proxy, binding=record.binding,
-                revoke_revision=revocation.revoke_revision, hub_clock_epoch=revocation.hub_clock_epoch,
-                received_elapsed_upper_ms=observed.revocation.elapsed_upper_ms, new_access_denied=True,
-                all_routes_closed=True, sessions_disabled=True, remaining_client_connections=0,
-                remaining_upstream_connections=0, denied_at=fact.denied_at, connections_closed_at=fact.closed_at)
-        return self.confirm_proxy_closure(authorization_id, closure)
-
-    def confirm_proxy_closure(self, authorization_id, closure: PreviewProxyClosure):
-        with UnitOfWork(self.engine) as uow:
-            _, record = _authorization(uow.connection, authorization_id, lock=True)
-            if record.revocation is None:
-                raise WorkspaceError("preview_proxy_closure_binding_invalid")
+            # 断开证据和确认一起提交。代理重启后不能用新的启动身份补交旧连接的确认。
             record = self.clock.observe(record)
             revocation = record.revocation
-            previous = next((item for item in revocation.closures if item.proxy == closure.proxy), None)
-            if previous is not None and previous != closure:
-                raise WorkspaceError("preview_proxy_closure_conflict")
-            if previous is None:
-                revocation = PreviewRevocation.model_validate({**revocation.model_dump(),
-                    "closures": (*revocation.closures, closure),
-                    "elapsed_upper_ms": max(revocation.elapsed_upper_ms, closure.received_elapsed_upper_ms)})
-                record = record.model_copy(update={"revocation": revocation})
-            if revocation_status(revocation) in {"effective", "effective_late"}:
-                record = record.model_copy(update={"state": "revoked"})
+            closure = PreviewProxyClosure(proxy=proxy, binding=record.binding,
+                revoke_revision=revocation.revoke_revision, hub_clock_epoch=revocation.hub_clock_epoch,
+                received_elapsed_upper_ms=revocation.elapsed_upper_ms, new_access_denied=True,
+                all_routes_closed=True, sessions_disabled=True, remaining_client_connections=0,
+                remaining_upstream_connections=0, denied_at=fact.denied_at, connections_closed_at=fact.closed_at)
+            revocation = PreviewRevocation.model_validate({
+                **revocation.model_dump(), "closures": (*revocation.closures, closure),
+            })
+            record = record.model_copy(update={
+                "local_closures": tuple(item for item in record.local_closures if item.proxy != proxy) + (fact,),
+                "revocation": revocation,
+                "state": "revoked" if all_preview_proxies_closed(revocation) else "revoking",
+            })
             _save(uow.connection, record)
             return record

@@ -30,7 +30,7 @@ from modules.operations.tables import incidents
 from modules.sync.snapshot import task_views
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
-from modules.workspaces.tables import workspaces
+from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p1.delivery_records import EnvironmentBinding, ReleaseManifest
 from packages.contracts.p1.inbox import (
     InboxConfigNeeded, InboxHumanTest, InboxIncidentAction, InboxPendingApproval,

@@ -11,12 +11,13 @@ from sqlalchemy.engine import Connection
 
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.autopilot import has_active_handoff
+from modules.collaboration.tables import task_wait_conditions
 from modules.delivery.deployment_tables import releases
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
-from modules.workspaces.development_tables import (
+from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_operations,
 )
 from packages.contracts.p1.task_results import TaskAttention, TaskBlocker, TaskStage, WorkItemView
@@ -520,6 +521,18 @@ def _merge_stage(
 
         blocker_codes = {blocker.code for blocker in blockers}
         all_required_delivered = all(item.state in {"submitted", "accepted"} for item in work_items if item.required)
+        # 复测结论也是解决返工项的条件。先告诉测试人员该测哪一轮。
+        if all_required_delivered and (
+            has_active_human_test or blocker_codes & {
+                "human_test_required", "human_conclusion_missing", "human_test_gate_unresolved",
+                "human_test_not_current", "human_skip_not_authorized_by_policy",
+            } or autopilot_attention and autopilot_attention.code == "human_test_required"
+        ):
+            return "needs_attention", TaskAttention(
+                kind="human_test", code="human_test_required",
+                summary="代码已合入，等待人工复测。" if "rework_unresolved" in blocker_codes else "代码已合入，等待人工测试。",
+                next_action="请测试人员在「验收与测试」检查本次合入的版本并提交结论。",
+            )
         if "rework_unresolved" in blocker_codes or not all_required_delivered:
             if autopilot_attention is not None:
                 return "needs_attention", autopilot_attention
@@ -531,18 +544,15 @@ def _merge_stage(
                 )
             return "developing", None
 
-        if has_active_human_test or blocker_codes & {
-            "human_test_required", "human_conclusion_missing",
-            "human_test_gate_unresolved", "human_test_not_current",
-            "human_skip_not_authorized_by_policy",
-        }:
-            return "needs_attention", TaskAttention(
-                kind="human_test", code="human_test_required",
-                summary="代码已合入目标分支，正在等待测试人员完成人工测试并提交结论。",
-                next_action="打开隔离预览完成测试后提交通过或跳过结论。",
-            )
         if pending_completion_autopilot:
             return "completing", None
+        environment = next((item for item in blockers if item.environment_id), None)
+        if environment:
+            return "needs_attention", TaskAttention(
+                kind="operation_unknown", code=environment.code,
+                summary=f"环境 {environment.environment_id} 仍在使用或等待清理，暂不能完成任务。",
+                next_action="停止仍在使用的预览，等待代理确认断开和执行器回收实例。",
+            )
         if "writes_unsettled" in blocker_codes:
             return "needs_attention", TaskAttention(
                 kind="operation_unknown", code="writes_unsettled",
@@ -661,6 +671,23 @@ def derive_task_stage(
         )
     if state == "draft":
         return "starting", None
+
+    wait = task_wait_conditions.c
+    reason = connection.scalar(select(wait.resume_blocked_reason).where(
+        wait.task_id == task["task_id"], wait.state == "waiting", wait.resume_blocked_reason.is_not(None),
+    ).order_by(wait.wait_condition_id).limit(1))
+    if reason:
+        action = "请在「开发与会话」查看原因，处理后暂停再恢复任务。"
+        if reason in _BUDGET_CODES:
+            action = "请核对本轮用量、任务预算和模型定价。"
+        elif reason in _MODEL_CONFIG_CODES:
+            action = "请在「模型配置」检查原会话使用的模型，修复后暂停再恢复任务。"
+        elif reason in _PERMISSION_STOP_CODES:
+            action = "请管理员核对原发起人的账号和成员权限，修复后暂停再恢复任务。"
+        return "needs_attention", TaskAttention(
+            kind="budget_exhausted" if reason in _BUDGET_CODES else "blocked", code=reason,
+            summary="已收到操作结果，原会话暂时无法继续。", next_action=action,
+        )
 
     active_roles, latest_runs = _agent_activity(connection, task["task_id"])
     run_attention = _attention_from_run(latest_runs, work_items)

@@ -24,7 +24,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+from modules.collaboration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.agent_runtime.task_entry import TaskAgentApplication
@@ -428,7 +428,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
 
         def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
+            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
             if key:
                 out["Idempotency-Key"] = key
             return out
@@ -484,7 +484,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 register_agent_workflows(worker_agents)
                 register_merge_workflows(engineering.merge_operation, check_op, lambda op: {})
                 register_operations_workflows(hub.worker.normal, client=hub.client)
-                register_agent_autopilot_handlers()
+                register_development_autopilot_handlers()
                 register_integration_autopilot_handlers()
                 register_operations_autopilot_handlers()
                 register_autopilot_workflows(AutopilotRuntime(

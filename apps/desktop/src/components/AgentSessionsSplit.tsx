@@ -394,7 +394,7 @@ export function AgentSessionsSplit({
       {visibleWaits.length > 0 && (
         <details className="ch-disclosure" open>
           <summary>
-            <span>等待中的操作与回复 ({visibleWaits.length})</span>
+            <span>操作结果与会话回复 ({visibleWaits.length})</span>
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body ch-blocker-list">
@@ -466,6 +466,10 @@ export function AgentSessionsSplit({
               const roleCanContinue = isCoordinator ? roleCanCoordinate : canAdvance;
               const roleDisabledReason = isCoordinator ? roleCoordinateDisabledReason : advanceDisabledReason;
               const menuOpen = openMenuSessionId === session.session_id;
+                const blocked = visibleWaits.find(w => w.resume_blocked_reason && session.runs.some(
+                  r => r.run_id === w.from_run_id,
+                ))?.resume_blocked_reason;
+                const waitHint = blocked ? explainCode(blocked).title : "等待外部操作完成后会自动继续";
               const deleteDisabled = !hub.can("task.command", `agent-session-delete:${session.session_id}`)
                 || active || waiting || deletingThis;
               const deleteDisabledReason = deletingThis ? "正在删除会话…"
@@ -480,14 +484,14 @@ export function AgentSessionsSplit({
                   : nonDeveloper ? `请到「审查与返工」继续${roleLabel}`
                     : terminal ? `会话已结束（${statusInfo(session.state, "run").label}）`
                       : active ? "已有运行中的轮次"
-                        : waiting ? "等待外部操作完成后会自动继续"
+                        : waiting ? waitHint
                           : !canResumeThis ? (resumeReason ?? "当前工作项暂不可启动") : undefined);
 
               const specialistDisabledReason = !canCancelRun
                 ? (hub.whyCannot("task.command") ?? "当前任务不可继续")
                 : terminal ? `会话已结束（${statusInfo(session.state, "run").label}）`
                   : active ? "已有运行中的轮次"
-                    : waiting ? "等待外部操作完成后会自动继续"
+                    : waiting ? waitHint
                       : !specialistResumable ? "当前暂不可继续" : undefined;
 
               return (

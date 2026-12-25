@@ -8,8 +8,8 @@ import hashlib
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.autopilot_handlers import _agent_starter
 from modules.agent_runtime.model_config_store import resolve_selection_in_uow
+from modules.collaboration.agent_start import agent_starter
 from modules.collaboration.errors import TaskBoundaryError
 from modules.operations.application import read_incident
 from modules.operations.autopilot import admit_incident
@@ -64,7 +64,7 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
             budget=TaskBudget(amount=budget_amount, currency=project["default_budget_currency"]),
         )
 
-    starter = _agent_starter(ctx)
+    starter = agent_starter(ctx)
     start_investigation(
         starter,
         ctx.actor,

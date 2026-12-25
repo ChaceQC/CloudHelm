@@ -134,7 +134,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT UPDATE (human_conclusion_key) ON cloudhelm.task_inputs TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_sessions, cloudhelm.agent_runs TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (continuation_run_id) ON cloudhelm.agent_operation_waits TO {name}")
-            connection.exec_driver_sql(f"GRANT UPDATE (state, version, deleted_at) ON cloudhelm.agent_sessions TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT UPDATE (state, version, deleted_at, auto_continue_rounds) ON cloudhelm.agent_sessions TO {name}"
+            )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (state, result_json, cancel_requested_at, cancel_reason) ON cloudhelm.agent_runs TO {name}"
             )

@@ -38,15 +38,21 @@ def node_runner(connection, build) -> RunnerRegistration | None:
     return process
 
 
-def stop_receipt(row):
+def verification_stopped(receipt: ExecutorReceipt) -> bool:
+    return (receipt.state == "stopped" and receipt.disk_reclaimed and receipt.disk_remaining_bytes == 0
+            and all(receipt.evidence.get(key) is True for key in
+                    ("process_group_removed", "runtime_tmpfs_reclaimed", "backing_owner_retained")))
+
+
+def stop_receipt(row, *, allow_unstarted=False):
     if row["allocation_json"]["state"] != "released" or not row["receipt_json"]:
         raise TaskBoundaryError("runner_check_stop_unconfirmed")
     receipt = ExecutorReceipt.model_validate(row["receipt_json"])
     if receipt.state == "closed_unstarted":
+        if allow_unstarted:
+            return receipt
         raise TaskBoundaryError("runner_check_start_rejected")
-    if (receipt.state != "stopped" or not receipt.disk_reclaimed or receipt.disk_remaining_bytes != 0
-            or not all(receipt.evidence.get(key) is True for key in
-                       ("process_group_removed", "runtime_tmpfs_reclaimed", "backing_owner_retained"))):
+    if not verification_stopped(receipt):
         raise TaskBoundaryError("runner_check_stop_unconfirmed")
     return receipt
 
@@ -64,7 +70,11 @@ def recover_node_check(resources, run, progress):
             return True
     first = NodeCheckJob.model_validate(data)
     reservation = first.step.reservation_id
-    progress("cleanup")
+    if first.step.build_operation_id != run.build_operation_id or (
+            first.step.action == "open" and reservation != run.reservation_id):
+        raise TaskBoundaryError("runner_check_stop_unconfirmed")
+    if first.step.action == "runtime" and run.stage != "cleanup":
+        progress("cleanup")
     while True:
         with UnitOfWork(application.engine) as uow:
             # 先查待办，再查停止记录。节点回报终态之前必须先交回停止记录。
@@ -72,7 +82,7 @@ def recover_node_check(resources, run, progress):
                 steps.c.reservation_id == reservation, steps.c.report_json.is_(None)))
             row = read_reservation(uow, reservation)
             if row["allocation_json"]["state"] == "released":
-                stop_receipt(row)
+                stop_receipt(row, allow_unstarted=True)
                 return True
             if needs_close:
                 close = NodeCheckJob(step=first.step.model_copy(update={"action": "close", "phase": None}))
@@ -80,7 +90,8 @@ def recover_node_check(resources, run, progress):
                     reservation_id=reservation, run_id=run.command_id,
                     step_key="close", job_json=close.model_dump(mode="json"),
                 ))
-        if datetime.now(UTC) >= first.resources.expires_at_utc:
+        # 验收清理由定时维护继续核对，不占用 Worker 等到节点租约到期。
+        if first.step.action == "open" or datetime.now(UTC) >= first.resources.expires_at_utc:
             raise TaskBoundaryError("runner_check_stop_unconfirmed")
         sleep(1)
 

@@ -17,7 +17,7 @@ try:
 except ImportError:
     from uvicorn.protocols.websockets.websockets_impl import WebSocketProtocol as _BaseWSProtocol
 
-from modules.workspaces.preview_timing import PreviewClock
+from modules.sandboxes.preview_timing import PreviewClock
 
 
 EXTENSION = "cloudhelm.preview.transport"
