@@ -22,9 +22,10 @@
 | `development_storage.py`、`development_environment.py` | 开发实例修订、存储空间检查与开发环境生命周期；注册记录不能替代实际磁盘与进程核验 |
 | `compose_contracts.py` | `p1-compose-parser-r2` 支持的 Compose 子集（含内联 `configs`、`env`/`file` 两类密钥槽、按环境变化的配置文件槽）、环境配置和 DeploymentPlan 结构 |
 | `environment_secrets.py` | Hub 托管环境密钥（环境变量文本与 ≤ 256 KiB 机密文件）和环境配置文件（UTF-8 ≤ 64 KiB）的创建、列表与撤销请求/视图结构 |
-| `delivery_records.py`、`delivery_requests.py` | `p1-release-manifest-r1`、`p1-environment-config-r1`、`p1-deployment-plan-r1`、人工批准记录及目标主机状态回报；统一使用 `compose-archive-linux-amd64-r1` 变体，入口与限制见 [交付说明](../../../docs/development/p1-delivery.md) |
+| `delivery_records.py`、`delivery_requests.py` | `p1-release-manifest-r1`、`p1-environment-config-r1`、`p1-deployment-plan-r1`、逐次审批与预授权记录及目标主机状态回报；统一使用 `compose-archive-linux-amd64-r1` 变体，入口与限制见 [交付说明](../../../docs/development/p1-delivery.md) |
+| `projects.py`、`delivery_progress.py`、`preauthorization.py` | 项目默认交付目标、按 `delivery_id` 查询的进度、分环境设置和撤销预授权 |
 | `workspace_development_requests.py` | 可变 Workspace 开发环境的创建、休眠、恢复、数据重置、销毁与操作查询请求；公开接口不接收客户端自报 Runner 就绪 |
-| `hub-openapi.json` | 由 FastAPI 工厂函数直接导出的 `p1-hub-api-r28` 接口定义文件（OpenAPI） |
+| `hub-openapi.json` | 由 FastAPI 工厂函数直接导出的 `p1-hub-api-r29` 接口定义文件（OpenAPI） |
 | `stack_health.py`、`remote_bootstrap.py` | 无密钥只读底座健康视图（数据库、Worker 进程锁探活、ResourceHost、远端主机心跳），以及 SSH 探测、自动引导安装与重启后换代协议（密钥字段使用 `SecretStr`，仅限专用的不落盘路由） |
 | `runner_channel.py`、`runner-openapi.json` | 独立开发 Runner 通信通道 `runner/v1` 的接口定义：宿主池绑定、构建交接、当前资格校验、资源回报、操作反查及源码与归档传输；见 [独立 Runner 说明](../../../docs/development/p1-independent-runner.md) |
 | `remote_delivery.py`、`remote-openapi.json` | Remote Agent 认证通道的完整计划、状态样本、具名许可及步骤结果接口定义；默认关闭，限制见 [Remote Agent 说明](../../../docs/development/p1-remote-agent.md) |

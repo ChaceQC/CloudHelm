@@ -58,7 +58,10 @@ autopilot_jobs = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("finished_at", DateTime(timezone=True)),
     CheckConstraint("subject_kind IN ('task', 'release', 'incident')", name="autopilot_subject_kind"),
-    CheckConstraint("state IN ('queued', 'running', 'succeeded', 'skipped', 'failed')", name="autopilot_state"),
+    CheckConstraint(
+        "state IN ('queued', 'running', 'waiting_user', 'waiting_external', 'ready', 'failed', 'completed')",
+        name="autopilot_state",
+    ),
     CheckConstraint(
         "expected_permission_revision BETWEEN 1 AND 9007199254740991",
         name="autopilot_permission_revision",

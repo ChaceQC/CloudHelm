@@ -453,8 +453,8 @@ x-cloudhelm:
                 ),
             )
             http = TestClient(app)
-            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
-            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
+            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
+            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
 
             # C3: 未配置 CLOUDHELM_DELIVERY_SECRET_KEY_FILE（即便配了 MODEL 密钥）必须报 delivery_secret_key_unconfigured
             r_unconf = http.post(

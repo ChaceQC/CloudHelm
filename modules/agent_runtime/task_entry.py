@@ -1,13 +1,12 @@
 """Task commands assemble current context and join the existing Run transaction."""
 
 from hashlib import sha256
-from uuid import uuid4
 
 from sqlalchemy import select, update
 
-from database.commands import lock_and_get, save_result
-from database.readiness import assert_runtime_ready
+from database.commands import save_result
 from database.uow import UnitOfWork
+from modules.collaboration.agent_start import lock_agent_start, start_agent_in_uow
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress, task_resource
@@ -24,7 +23,6 @@ from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.tables import workspaces
 from packages.contracts.p0.core_contracts import RuntimeInput
 from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
 from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.p2.task_agent import TaskAgentCommandResult
@@ -55,29 +53,9 @@ class TaskAgentApplication:
         self.runtime_role = runtime_role
 
     def start(self, actor, task_id, request, *, idempotency_key):
-        validate_actor(actor)
         with UnitOfWork(self.engine) as uow:
-            assert_runtime_ready(uow.connection, role=self.runtime_role)
-            task, authorization = lock_task_access(uow, actor, task_id, "task.command")
-            resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-task-agent-start-r3", caller=actor.principal,
-                scope=resource.scope, target=resource.target_scope, action="task.command",
-                expected_resource_revision=request.expected_version)
-            envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
-                idempotency_key=idempotency_key, request_digest=request_digest(intent, request))
-            previous = lock_and_get(uow.connection, envelope)
-            if previous is not None:
-                return previous.status_code, TaskAgentCommandResult.model_validate(previous.result)
-            context = TaskCommandContext(uow, actor, task, authorization, envelope)
-            try:
-                with uow.connection.begin_nested():
-                    return 202, self.queue_run_in_uow(context, request)
-            except TaskBoundaryError as error:
-                result = TaskAgentCommandResult(command_id=envelope.command_id, task_id=task_id,
-                    code=error.code, state="rejected")
-                save_result(uow.connection, envelope, result, status_code=error.status_code,
-                            authorization=authorization.envelope)
-                return error.status_code, result
+            access = lock_agent_start(uow, actor, task_id, self.runtime_role)
+            return start_agent_in_uow(access, request, idempotency_key, self)
 
     def queue_run_in_uow(self, context, request):
         """调查、开发和协调共用同一套运行检查、命令记录与工作流队列。"""

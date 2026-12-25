@@ -1,4 +1,4 @@
-"""人工审批与部署前在线核对；均不代表目标机已实际启动变更。"""
+"""部署计划的逐次审批、环境预授权和执行前复核。"""
 
 from datetime import UTC, timedelta
 
@@ -15,12 +15,14 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import validate_binding_references
+from modules.delivery.preauthorization import covers_plan, current_authorization
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_build import check_target_archive, check_target_installation
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions
 from modules.integration.validity import require_release_verification
 from modules.operations.restart_tables import restart_unconfirmed
@@ -178,13 +180,21 @@ def validate_preflight(context, plan_object):
 
 
 def approve_plan(context, plan_id, request):
-    if context.actor.principal.kind != "human" or not isinstance(context.actor, AuthenticatedActor):
+    revision = context.preauthorization_revision
+    if context.actor.principal.kind != "human" or (revision is None and not isinstance(context.actor, AuthenticatedActor)):
         raise TaskBoundaryError("deployment_approval_requires_human", status_code=403)
     plan = read_object(context.uow.connection, context.project_id, "plan", plan_id)
     if request.plan_digest != plan.digest:
         raise TaskBoundaryError("deployment_approval_digest_mismatch", status_code=422)
     manifest, now = validate_preflight(context, plan)
-    if request.expires_at is None:
+    if revision is not None:
+        db = context.uow.connection
+        grant = current_authorization(db, context.project_id, plan.value.binding.binding_id)
+        if (grant.revision != revision or grant.command_id != context.actor.command_id
+                or not covers_plan(db, grant, plan.value, manifest, now)):
+            raise TaskBoundaryError("deployment_manual_approval_required")
+        expires_at = min(plan.value.start_before, grant.scope.expires_at)
+    elif request.expires_at is None:
         session_expires_at = context.uow.connection.scalar(select(device_sessions.c.expires_at).where(
             device_sessions.c.session_id == context.actor.audit_session_id,
             device_sessions.c.user_id == context.actor.principal.subject_id,
@@ -206,6 +216,9 @@ def approve_plan(context, plan_id, request):
     ))
     if exists is not None:
         previous = read_object(context.uow.connection, context.project_id, "approval", plan_id)
+        # 原审批和操作不可改写。改用人工审批或新版预授权时，需要先重新准备计划。
+        if previous.value.preauthorization_revision != revision:
+            raise TaskBoundaryError("replan_required")
         if request.expires_at is not None and previous.value.expires_at != expires_at:
             raise TaskBoundaryError("deployment_approval_immutable")
         return previous
@@ -231,6 +244,7 @@ def approve_plan(context, plan_id, request):
         raise TaskBoundaryError("deployment_handoff_unavailable")
     value = DeploymentApproval(
         approval_id="approval-" + plan.digest[7:],
+        preauthorization_revision=revision,
         plan_id=plan_id,
         plan_digest=plan.digest,
         binding_id=plan.value.binding.binding_id,
@@ -271,7 +285,7 @@ def approved_preflight(context, plan_id, digest):
     )
 
 
-def check_approval_current(context, plan, approval, now):
+def check_approval_current(context, plan, approval, now, *, for_repair=False):
     """同样用于执行登记后的复核，不重复校验初始运行状态。"""
     if approval.plan_digest != plan.digest or now >= plan.value.start_before:
         raise TaskBoundaryError("deployment_plan_expired_or_changed")
@@ -281,19 +295,30 @@ def check_approval_current(context, plan, approval, now):
     row = context.uow.connection.execute(select(deployment_approvals.c.command_id).where(
         deployment_approvals.c.plan_id == plan.object_id,
     )).one()
-    actor = actor_for_command(context.uow, row.command_id)
-    decision = authorize_current(
-        context.uow,
-        actor,
-        AuthoritativeResource(context.project_id, "project", context.project_id),
-        "deployment.approve",
-    )
+    resource = AuthoritativeResource(context.project_id, "project", context.project_id)
+    try:
+        actor = actor_for_command(context.uow, row.command_id)
+        decision = authorize_current(context.uow, actor, resource, "deployment.approve")
+        if approval.preauthorization_revision is not None:
+            authorize_current(context.uow, actor, resource, "project.manage")
+    except IdentityError:
+        raise TaskBoundaryError("deployment_approval_credential_not_current") from None
     if (
         decision.envelope.policy_revision != approval.policy_revision
         or decision.envelope.permission_revision != approval.authorization_revision
     ):
         raise TaskBoundaryError("deployment_policy_changed")
     validate_registry_credentials(context.uow.connection, context.project_id, plan.value.registry_sources)
+    if approval.preauthorization_revision is not None:
+        db = context.uow.connection
+        grant = current_authorization(db, context.project_id, approval.binding_id)
+        manifest = read_object(db, context.project_id, "release", plan.value.release_id).value
+        if (grant.revision != approval.preauthorization_revision or grant.updated_by != approval.approver_user_id
+                or not covers_plan(db, grant, plan.value, manifest, now, for_repair=for_repair)):
+            raise TaskBoundaryError("deployment_policy_changed")
+        return
+    if for_repair:
+        raise TaskBoundaryError("deployment_auto_rework_disabled")
     session = context.uow.connection.execute(select(device_sessions).where(
         device_sessions.c.session_id == actor.audit_session_id,
     )).mappings().one_or_none()

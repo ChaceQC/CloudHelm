@@ -8,6 +8,7 @@ import {
 } from "./components/Icons";
 import { ModalShell } from "./components/ModalShell";
 import { ActionButton, Callout, ErrorNotice, TimeText } from "./components/Primitives";
+import { DeliveryDestination, repositoryLabel } from "./components/ProjectDeliveryFields";
 import { formatLocalTime } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
 import { useProjectPreview } from "./lib/preview";
@@ -43,21 +44,15 @@ const COMMIT_SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const BUDGET_PRESETS = ["5", "10", "20", "50"];
 
 function shortBranch(ref?: string | null): string {
-  if (!ref) return "main";
-  return ref.replace(/^refs\/heads\//, "");
+  return ref?.replace(/^refs\/heads\//, "") || "未登记";
 }
 
 function sourceDisplayLabel(item: SourceImportView): string {
-  const branch = shortBranch(item.source.target_branch || item.git_ref);
-  const repo = item.repository_url
-    ? item.repository_url.replace(/\.git$/i, "").split("/").slice(-2).join("/")
-    : item.source_kind === "empty_repo"
-      ? "空白仓库"
-      : item.source.source_id;
+  const branch = shortBranch(item.source.target_branch);
   const sha = item.latest_commit?.sha?.slice(0, 7)
     ?? item.registration?.source_ref.revision.slice(0, 7)
     ?? "";
-  return `${branch} · ${repo}${sha ? ` (${sha})` : ""}`;
+  return `${branch} · ${repositoryLabel(item)}${sha ? ` (${sha})` : ""}`;
 }
 
 export function CreateTaskModal({
@@ -200,7 +195,7 @@ export function CreateTaskModal({
     () => availableRefs.find(ref => ref.revision === commit) ?? availableRefs[0],
     [availableRefs, commit],
   );
-  const preview = useProjectPreview(hub, advancedOpen && mode === "auto" ? sourceRef : undefined, selectedSourceKey || undefined);
+  const preview = useProjectPreview(hub, mode === "auto" ? sourceRef : undefined, selectedSourceKey || undefined);
   const writableGlobs = paths.split("\n").map(path => path.trim()).filter(Boolean);
 
   const jsonValidation = useMemo(() => {
@@ -240,6 +235,9 @@ export function CreateTaskModal({
 
   if (!project) return null;
 
+  const policy = project.automation.delivery_policy;
+  const defaultTargetBranch = policy.target_branch ?? registeredSources[0]?.source.target_branch;
+  const effectiveTargetBranch = targetBranch.trim() || defaultTargetBranch;
   const sourcesLoading = sourcesQuery.loading && !sourcesQuery.data;
   const noRegisteredSource = Boolean(sourcesQuery.data) && registeredSources.length === 0;
   const noAvailableModel = Boolean(modelsQuery.data) && !modelsQuery.data?.effective_default;
@@ -271,7 +269,6 @@ export function CreateTaskModal({
     e.preventDefault();
     if (disabledReason || submitting) return;
     const endpoint = mode === "declaration" ? "tasks" : "project-tasks";
-    const trimmedBranch = targetBranch.trim();
     const body = mode === "declaration" ? {
       expected_project_revision: project.revision,
       declaration: jsonValidation?.declaration,
@@ -286,7 +283,7 @@ export function CreateTaskModal({
       skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
       resource_policy: "project-development",
       writable_globs: writableGlobs,
-      ...(trimmedBranch ? { target_branch: trimmedBranch } : {}),
+      target_branch: effectiveTargetBranch,
     };
 
     const route = objectPath(project.project_id, endpoint, "").slice(0, -1);
@@ -317,17 +314,18 @@ export function CreateTaskModal({
     || budget.amount !== defaultBudgetAmount
     || activeCurrency !== baselineCurrency;
 
-  const currentBranch = shortBranch(selectedSource?.source.target_branch || selectedSource?.git_ref);
+  const currentBranch = shortBranch(selectedSource?.source.target_branch);
   const currentSha = sourceRef?.revision.slice(0, 7) ?? "";
   const matchedLatestCommit = selectedSource?.latest_commit && sourceRef?.revision === selectedSource.latest_commit.sha
     ? selectedSource.latest_commit
     : null;
-  const branchSummary = targetBranch.trim()
-    ? `${currentBranch} → ${targetBranch.trim()}`
-    : currentBranch;
   const humanTestSummary = policies.human_test === "required"
-    ? (policies.skip_allowed ? "需人工测试（可跳过）" : "需人工测试")
+    ? (policies.skip_allowed ? "需人工测试，允许填写原因后跳过" : "需人工测试，不可跳过")
     : "无需人工测试";
+  const acceptance = preview.acceptance;
+  const checks = (acceptance?.commands?.length ?? 0) + (acceptance?.http_checks?.length ?? 0);
+  const modelName = effectiveModelInfo?.selection.model_name
+    ?? (modelsQuery.loading ? "正在读取模型…" : noAvailableModel ? "未配置默认模型" : "模型未知");
   const writableSummary = writableGlobs.length === 1 && writableGlobs[0] === "**/*"
     ? "全仓可写"
     : `限定 ${writableGlobs.length} 条路径`;
@@ -416,7 +414,7 @@ export function CreateTaskModal({
           </div>
           <h3 className="ch-create-gate-title">请先为项目接入代码仓库</h3>
           <p className="ch-create-gate-desc">
-            当前项目还没有已登记的代码源码。先在设置中导入 Git 仓库或创建空白仓库，再回来提交研发需求。
+            请先在设置中导入 Git 仓库或创建空白仓库，再回来提交研发需求。
           </p>
           <button type="button" className="ch-btn ch-btn-primary" onClick={goSourceSettings}>
             <span>前往代码仓库设置</span>
@@ -493,18 +491,7 @@ export function CreateTaskModal({
           </div>
 
           <div className="ch-create-summary-bar">
-            <div className="ch-create-summary-items">
-              <span>
-                源码 <strong className="ch-mono">{branchSummary}</strong>
-                {currentSha ? <span className="ch-mono"> ({currentSha})</span> : null}
-              </span>
-              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
-              <span>预算 <strong>{effectiveBudget.amount || "—"} {effectiveBudget.currency}</strong></span>
-              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
-              <span>{humanTestSummary}</span>
-              <span className="ch-create-summary-sep" aria-hidden="true">·</span>
-              <span>{writableSummary}</span>
-            </div>
+            <strong>本次交付目标</strong>
             <button
               type="button"
               className="ch-btn ch-btn-sm ch-btn-ghost"
@@ -520,13 +507,33 @@ export function CreateTaskModal({
                 }}
               />
             </button>
+            <dl className="ch-create-summary-items">
+              <dt>仓库</dt>
+              <dd className="ch-mono">{selectedSource && repositoryLabel(selectedSource)} · {currentBranch} ({currentSha})</dd>
+              <dt>合入分支</dt>
+              <dd><strong className="ch-mono">{shortBranch(effectiveTargetBranch)}</strong> · {writableSummary}</dd>
+              <dt>模型预算</dt>
+              <dd>{modelName} · 上限 {effectiveBudget.amount || "—"} {effectiveBudget.currency}</dd>
+              <dt>自动验收</dt>
+              <dd>
+                {policy.acceptance === "required" ? "必须声明验收项" : "按项目声明"}
+                {acceptance && (acceptance.mode === "none" ? " · 所选提交未声明验收项" : ` · 所选提交有 ${checks} 项检查`)}
+              </dd>
+              <dt>人工测试</dt>
+              <dd>{humanTestSummary}</dd>
+              <dt>交付终点</dt>
+              <dd className="ch-field"><DeliveryDestination hub={hub} settings={project.automation} /></dd>
+            </dl>
+            <span className="ch-field-hint">所选提交用于预览。提交需求时，Hub 按目标分支的最新提交确定开发起点和验收项。</span>
           </div>
+          {preview.hint && <span className="ch-field-hint">{preview.hint}</span>}
+          {preview.error && <ErrorNotice code={preview.error} prefix="读取所选提交的验收配置失败" tone="warn" />}
 
           {advancedOpen && (
             <div className="ch-create-advanced-box">
               {registeredSources.length > 1 && (
                 <label className="ch-field">
-                  <span className="ch-field-label">代码仓库来源</span>
+                  <span className="ch-field-label">已登记的源码记录</span>
                   <select
                     className="ch-select ch-select-sm"
                     value={selectedSourceKey}
@@ -542,7 +549,7 @@ export function CreateTaskModal({
               )}
 
               <label className="ch-field">
-                <span className="ch-field-label">开发起点提交</span>
+                <span className="ch-field-label">预览验收配置的提交</span>
                 <select
                   className="ch-select ch-select-sm ch-input-mono"
                   value={sourceRef?.revision ?? ""}
@@ -577,19 +584,18 @@ export function CreateTaskModal({
                   className="ch-input ch-input-sm ch-input-mono"
                   value={targetBranch}
                   maxLength={200}
-                  placeholder={`留空则合入默认分支 ${currentBranch}`}
+                  placeholder={`留空则合入默认分支 ${shortBranch(defaultTargetBranch)}`}
                   onChange={e => setTargetBranch(e.target.value)}
                 />
               </label>
 
               <DevelopmentPolicies
+                settings={project.automation}
                 value={policies}
                 onChange={setPolicies}
                 preview={preview.preview}
                 acceptance={preview.acceptance}
               />
-              {preview.hint && <span className="ch-field-hint">{preview.hint}</span>}
-              {preview.error && <ErrorNotice code={preview.error} prefix="读取项目配置失败" tone="warn" />}
 
               <label className="ch-field">
                 <span className="ch-field-label">允许修改的路径范围（Glob 规则）</span>

@@ -18,6 +18,7 @@ from modules.delivery.deployment_tables import (
 from modules.identity.authorization import authorize_current
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
 from modules.identity.tables import role_bindings
+from modules.projects.tables import project_deliveries
 from packages.contracts.p1.sync import SyncObject, SyncSnapshot
 
 
@@ -103,13 +104,16 @@ def bounded(connection, statement):
 
 def task_views(uow, actor, project_id):
     views = []
-    for task in bounded(uow.connection, select(tasks).where(
+    query = select(tasks, project_deliveries.c.delivery_id).outerjoin(
+        project_deliveries, project_deliveries.c.task_id == tasks.c.task_id,
+    ).where(
         tasks.c.project_id == project_id,
         tasks.c.deleted_at.is_(None),
         tasks.c.is_internal.is_(False),
-    ).order_by(tasks.c.task_id)):
+    ).order_by(tasks.c.task_id)
+    for task in bounded(uow.connection, query):
         decision = authorize_current(uow, actor, task_resource(task), "resource.read")
-        views.append(task_view(TaskAccessContext(uow, actor, task, decision)))
+        views.append(task_view(TaskAccessContext(uow, actor, task, decision), task["delivery_id"]))
     return tuple(views)
 
 

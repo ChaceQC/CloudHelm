@@ -76,6 +76,7 @@ class WorkItemView(Contract):
 class TaskView(Contract):
     task_id: Identifier
     project_id: Identifier
+    delivery_id: Identifier | None
     state: TaskState
     version: Revision
     control_revision: Revision

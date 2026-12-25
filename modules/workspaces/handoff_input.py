@@ -135,7 +135,7 @@ def confirm_handoff_input(
             aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
             event_type="task.handoff_input_confirmed", schema_version=_SCHEMA, payload=result)
         if client is not None and context.task["state"] == "active" and not context.task["is_internal"]:
-            from modules.workflow.autopilot import enqueue_autopilot
+            from modules.collaboration.autopilot import enqueue_autopilot
 
             enqueue_autopilot(
                 uow, client, "task.resume_progress",

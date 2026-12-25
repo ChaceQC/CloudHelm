@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.engine import Connection
 
 from modules.agent_runtime.tables import agent_runs, agent_sessions
+from modules.collaboration.autopilot import has_active_handoff
 from modules.delivery.deployment_tables import releases
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_tables import merge_queue
@@ -18,7 +19,6 @@ from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.development_tables import (
     workspace_development_environment_operations as dev_operations,
 )
-from modules.workspaces.handoff_tables import workspace_handoffs
 from packages.contracts.p1.task_results import TaskAttention, TaskBlocker, TaskStage, WorkItemView
 from packages.contracts.p2.composition import CompositionView
 from packages.contracts.p2.merge_queue import MergeQueueEntry
@@ -112,10 +112,6 @@ _PIPELINE_WAIT_BLOCK_REASONS = frozenset({
     "work_item_integration_pending",
 })
 _UNKNOWN_SUFFIXES = ("_unknown", "_unconfirmed", "_reconciliation_required", "_requires_reconciliation")
-_NORMAL_RELEASE_SKIP_CODES = frozenset({
-    "merged_verification_report_missing",
-    "release_already_created",
-})
 _MERGE_UNKNOWN_EVENTS = ("integration.apply_unknown", "integration.prepare_unknown")
 
 
@@ -189,13 +185,6 @@ def _work_item_attention(work_items: Sequence[WorkItemView]) -> TaskAttention | 
                 next_action="查看失败详情后决定重试或人工接管。",
             )
     return None
-
-
-def _has_active_handoff(connection: Connection, task_id: str) -> bool:
-    return connection.scalar(select(workspace_handoffs.c.handoff_id).where(
-        workspace_handoffs.c.task_id == task_id,
-        workspace_handoffs.c.state != "agent_owned",
-    ).limit(1)) is not None
 
 
 def _has_active_human_test(connection: Connection, task_id: str) -> bool:
@@ -291,13 +280,16 @@ def _attention_from_autopilot(
     ).where(
         autopilot_jobs.c.subject_kind == "task",
         autopilot_jobs.c.subject_id == task["task_id"],
-        autopilot_jobs.c.state.in_(("succeeded", "skipped", "failed")),
+        autopilot_jobs.c.finished_at.is_not(None),
         autopilot_jobs.c.expected_control_revision == task["control_revision"],
         autopilot_jobs.c.expected_input_validity_revision == task["input_validity_revision"],
     ).order_by(
         autopilot_jobs.c.finished_at.desc().nullslast(), autopilot_jobs.c.created_at.desc(),
     ).limit(1)).mappings().one_or_none()
-    if job is None or job["state"] == "succeeded":
+    if job is None or job["state"] in {"ready", "completed"}:
+        return None
+    reason = job["reason_code"] or ""
+    if job["state"] == "waiting_external" and not reason.endswith(_UNKNOWN_SUFFIXES):
         return None
     # 合并队列只存入队时间，后续的准备、核对和合入时间以对应事件为准。
     latest_merge_at = connection.scalar(
@@ -314,7 +306,6 @@ def _attention_from_autopilot(
     latest_progress_at = max((ts for ts in progress if ts is not None), default=None)
     if latest_progress_at is not None and job["finished_at"] is not None and latest_progress_at > job["finished_at"]:
         return None
-    reason = job["reason_code"] or ""
     if reason == "auto_continue_limit_reached":
         return TaskAttention(
             kind="blocked", code=reason,
@@ -375,6 +366,12 @@ def _attention_from_autopilot(
             summary="后台自动推进步骤执行失败，已暂停继续调度。",
             next_action="查看执行明细定位原因后决定重试或接管处理。",
         )
+    if job["state"] == "waiting_user":
+        return TaskAttention(
+            kind="blocked", code=reason or "task_action_required",
+            summary="任务正在等待你处理。",
+            next_action="查看当前工作项和最近的执行记录，处理待办后继续。",
+        )
     return None
 
 
@@ -414,7 +411,7 @@ def _completed_stage(
         autopilot_jobs.c.subject_kind == "task",
         autopilot_jobs.c.subject_id == task["task_id"],
         autopilot_jobs.c.action.in_(("task.after_completed", "task.after_release_check")),
-        autopilot_jobs.c.state.in_(("failed", "skipped", "succeeded")),
+        autopilot_jobs.c.finished_at.is_not(None),
         autopilot_jobs.c.expected_control_revision == task["control_revision"],
     ).order_by(autopilot_jobs.c.finished_at.desc().nullslast(), autopilot_jobs.c.created_at.desc()).limit(1)).mappings().one_or_none()
     if latest_release_job is not None:
@@ -425,10 +422,10 @@ def _completed_stage(
                 summary="任务已完成，但自动打包 Release 步骤执行失败。",
                 next_action="查看发布验证与构建记录，确认原因后重试创建 Release。",
             )
-        if latest_release_job["state"] == "skipped" and reason not in _NORMAL_RELEASE_SKIP_CODES:
+        if latest_release_job["state"] == "waiting_user":
             return "needs_attention", TaskAttention(
-                kind="blocked", code=reason or "release_autopilot_skipped",
-                summary="任务已完成，但自动打包 Release 未执行，后台已停止后续准备。",
+                kind="blocked", code=reason or "release_action_required",
+                summary="任务已完成，打包 Release 还需要你处理。",
                 next_action="核对发起人权限与发布条件后，手动完成发布打包。",
             )
     return "done", None
@@ -589,8 +586,28 @@ def _merge_stage(
                 if pending_check_autopilot:
                     return "verifying", None
                 return "needs_attention", _final_check_failure_attention(final_check.reason_code)
+        if autopilot_attention is not None:
+            return "needs_attention", autopilot_attention
         return "verifying", None
     return "merging", None
+
+
+def initial_permission_attention(connection: Connection, task: Mapping[str, Any]) -> TaskAttention | None:
+    if task["state"] != "active":
+        return None
+    reason = connection.scalar(select(event_log.c.payload["reason"].astext).where(
+        event_log.c.project_id == task["project_id"], event_log.c.aggregate_kind == "task",
+        event_log.c.aggregate_id == task["task_id"], event_log.c.aggregate_version == task["version"],
+        event_log.c.event_type == "task.initial_permission_denied",
+    ))
+    if reason is None:
+        return None
+    return TaskAttention(
+        kind="blocked", code=reason,
+        summary="发起人的账号已停用，任务未能启动。" if reason == "identity_not_current"
+        else "发起人已没有启动任务的权限。",
+        next_action="请有权限的项目成员先暂停任务，再恢复任务。",
+    )
 
 
 def derive_task_stage(
@@ -630,7 +647,7 @@ def derive_task_stage(
             summary="任务输入已变更或尚未确认有效，自动流程已暂停。",
             next_action="核对并确认最新任务输入后再继续推进。",
         )
-    if _has_active_handoff(connection, task["task_id"]):
+    if has_active_handoff(connection, task["task_id"]):
         return "needs_attention", TaskAttention(
             kind="human_handoff", code="workspace_handoff_active",
             summary="当前工作区已由人工接管，自动推进已暂停等待交还。",
@@ -704,6 +721,9 @@ def derive_task_stage(
         return "needs_attention", autopilot_attention
 
     if not work_items or all(item.state == "pending" for item in work_items):
+        attention = initial_permission_attention(connection, task)
+        if attention is not None:
+            return "needs_attention", attention
         return "starting", None
     assigned = [item for item in work_items if item.assignment is not None]
     if task.get("collaboration_mode") == "multi" and not assigned:

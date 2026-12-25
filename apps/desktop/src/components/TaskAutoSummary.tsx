@@ -18,6 +18,7 @@ import type { Hub } from "../useHub";
 import { AgentRunLiveStream } from "./AgentRunLiveStream";
 import { CompletionReportView } from "./CompletionReportView";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { DeliveryProgress, type DeliveryProgressView } from "./DeliveryProgress";
 import { IconAlert, IconArrowUpRight, IconFileCheck, IconPlay } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 import { ActionButton, Callout, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
@@ -37,7 +38,7 @@ const PIPELINE_STEPS = [
 
 type StepState = "done" | "active" | "pending" | "warn";
 
-function computeSteps(task: Task): StepState[] {
+function computeSteps(task: Task, hasRelease: boolean): StepState[] {
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
   const activeStep = (() => {
     switch (stage) {
@@ -66,7 +67,8 @@ function computeSteps(task: Task): StepState[] {
     }
   })();
 
-  return PIPELINE_STEPS.map((_, idx) => {
+  return PIPELINE_STEPS.map((step, idx) => {
+    if (step.key === "release" && task.delivery_id && stage === "done" && !hasRelease) return "pending";
     if (stage === "done" && task.state === "completed") return "done";
     if (stage === "needs_attention") {
       if (idx < activeStep) return "done";
@@ -230,17 +232,27 @@ export function TaskAutoSummary({
   });
   const reports = verificationsQuery.data?.items ?? [];
 
+  const deliveryQuery = useScopedQuery<DeliveryProgressView>({
+    hub,
+    route: task.delivery_id && canRead
+      ? `/api/projects/${encodeURIComponent(task.project_id)}/deliveries/${encodeURIComponent(task.delivery_id)}`
+      : undefined,
+    deps: [task.version, hub.domainRevs.tasks, hub.domainRevs.mergeQueue, hub.domainRevs.delivery],
+  });
+  const delivery = canRead && deliveryQuery.data?.delivery_id === task.delivery_id ? deliveryQuery.data : undefined;
   const releasesQuery = useScopedQuery<ReleaseListView>({
     hub,
     route: `/api/projects/${encodeURIComponent(task.project_id)}/releases`,
-    enabled: task.state === "completed" && canReadResource,
+    enabled: !task.delivery_id && task.state === "completed" && canReadResource,
     resetKey: `${hub.generation ?? ""}\0${task.project_id}\0${task.task_id}`,
     deps: [hub.domainRevs.tasks, hub.domainRevs.delivery],
   });
-  const matchedRelease = task.state === "completed"
-    ? releasesQuery.data?.items.find(rel => rel.value.task_id === task.task_id) ?? null
-    : null;
-  const taskHasRelease = Boolean(matchedRelease);
+  const releaseId = task.delivery_id
+    ? delivery?.release_id
+    : task.state === "completed" && canReadResource
+      ? releasesQuery.data?.items.find(rel => rel.value.task_id === task.task_id)?.object_id
+      : null;
+  const taskHasRelease = Boolean(releaseId);
 
   const materializedItems = useMemo(
     () => (agent?.work_items ?? []).filter(item => !!item.materialization_operation_id),
@@ -273,8 +285,18 @@ export function TaskAutoSummary({
     }
   }, [diffIntent, task.task_id, task.declaration.title, task.work_items, canRead, materializedItems, nav, onOpenDiff]);
 
-  const stepStates = computeSteps(task);
+  const stepStates = computeSteps(task, taskHasRelease);
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
+  const releaseStatus = (() => {
+    if (task.delivery_id && !canRead) return "无权查看交付进度";
+    if (task.delivery_id && !delivery) return deliveryQuery.error ? "读取失败" : "正在读取…";
+    if (delivery?.release_id) return "已生成 Release";
+    if (delivery?.policy.release === "manual" && delivery.current?.kind !== "release_check") return "需手动发布";
+    if (task.state !== "completed") return "合入后自动打包";
+    if (stage === "preparing_release") return "正在打包 Release";
+    if (stage === "needs_attention") return "打包待处理";
+    return taskHasRelease ? "已打包，可上线" : "未生成 Release";
+  })();
   const requiredItems = task.work_items.filter(item => item.required && !item.assignment?.transferred_to);
   const doneItems = requiredItems.filter(item => item.state === "submitted" || item.state === "accepted").length;
   const latestReport = reports[0];
@@ -428,7 +450,7 @@ export function TaskAutoSummary({
           ))}
         </div>
         <span className="ch-muted" style={{ fontSize: 12 }}>
-          当前：<strong>{TASK_STAGE_LABELS[stage] ?? stage}</strong>
+          当前：<strong>{task.delivery_id && task.state === "completed" ? "开发已完成" : TASK_STAGE_LABELS[stage] ?? stage}</strong>
         </span>
       </section>
 
@@ -523,19 +545,19 @@ export function TaskAutoSummary({
             <span className="ch-stat-label">发布准备</span>
             <IconArrowUpRight size={12} className="ch-stat-tile-arrow" />
           </span>
-          <span className="ch-stat-value">
-            {task.state === "completed"
-              ? stage === "preparing_release"
-                ? "正在打包 Release"
-                : stage === "needs_attention"
-                  ? "打包待处理"
-                  : taskHasRelease
-                    ? "已打包，可上线"
-                    : "未生成 Release"
-              : "合入后自动打包"}
-          </span>
+          <span className="ch-stat-value">{releaseStatus}</span>
         </button>
       </div>
+
+      {task.delivery_id && canRead && (deliveryQuery.error || deliveryQuery.refreshError) && (
+        <ErrorNotice
+          code={deliveryQuery.error || deliveryQuery.refreshError}
+          prefix={delivery ? "交付进度刷新失败，仍显示上次结果" : "读取交付进度失败"}
+          tone={delivery ? "warn" : "danger"}
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={deliveryQuery.reload}>重试</button>}
+        />
+      )}
+      {delivery && <DeliveryProgress delivery={delivery} objects={hub.snapshot!.objects} nav={nav} />}
 
       {showCompletionCard && (
         <CompletionReportView
@@ -544,7 +566,7 @@ export function TaskAutoSummary({
           agent={agent}
           latestReport={latestReport}
           taskHasRelease={taskHasRelease}
-          releaseId={matchedRelease?.object_id ?? null}
+          releaseId={releaseId}
           canPushRemote={hub.can("project.manage", pushLockKey)}
           pushingRemote={pushingRemote}
           pushNotice={pushNotice}

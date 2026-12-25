@@ -487,6 +487,14 @@
   font-size: var(--text-xs);
 }
 
+.ch-delivery-fields {
+  overflow-wrap: anywhere;
+}
+
+.ch-delivery-fields .ch-check-row .ch-btn-group {
+  flex-shrink: 0;
+}
+
 .ch-p4-inline-actions {
   display: inline-flex;
   align-items: center;

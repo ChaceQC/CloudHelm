@@ -1,0 +1,29 @@
+.ch-env-auth .ch-section-head {
+  flex-wrap: wrap;
+}
+
+.ch-env-auth-summary {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  border-block: 1px solid var(--border-subtle);
+}
+
+.ch-env-auth fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.ch-env-auth fieldset .ch-btn-group {
+  gap: var(--space-4);
+}
+
+.ch-env-auth .ch-form-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.ch-env-auth .ch-form-row-3 {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+}

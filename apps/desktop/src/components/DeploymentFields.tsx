@@ -1,19 +1,24 @@
 import { describeProjectAcceptance, describeProjectPreview } from "../lib/preview";
-import type { BudgetCurrency, ProjectAcceptanceConfig, ProjectPreviewConfig } from "../types";
+import type { BudgetCurrency, ProjectAcceptanceConfig, ProjectAutomationSettings, ProjectPreviewConfig } from "../types";
 
 export interface PolicySelection {
   human_test: "" | "required" | "disabled";
   skip_allowed?: boolean;
 }
 
-export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
+export function DevelopmentPolicies({ settings, value, onChange, preview, acceptance }: {
+  settings: ProjectAutomationSettings | undefined;
   value: PolicySelection;
   onChange: (value: PolicySelection) => void;
   preview?: ProjectPreviewConfig | null;
   acceptance?: ProjectAcceptanceConfig | null;
 }) {
   const previewHint = describeProjectPreview(preview);
-  const acceptanceSummary = describeProjectAcceptance(acceptance);
+  const humanTestRequired = settings?.default_human_test === "required";
+  const skipForbidden = humanTestRequired && !settings.default_human_test_skip_allowed;
+  const acceptanceSummary = settings?.delivery_policy.acceptance === "required" && acceptance?.mode === "none"
+    ? "项目要求至少一项验收检查。请确认目标分支已在 cloudhelm.project.json 中声明检查项。"
+    : describeProjectAcceptance(acceptance);
   const commandCount = acceptance?.commands?.length ?? 0;
   const httpCount = acceptance?.http_checks?.length ?? 0;
 
@@ -50,7 +55,7 @@ export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
             }}
           >
             {value.human_test === "" && <option value="">请选择测试要求</option>}
-            <option value="disabled">无需人工测试</option>
+            <option value="disabled" disabled={humanTestRequired}>无需人工测试</option>
             <option value="required">完成任务前需要人工测试</option>
           </select>
         </label>
@@ -59,14 +64,15 @@ export function DevelopmentPolicies({ value, onChange, preview, acceptance }: {
         <label className="ch-check" style={{ fontSize: 12 }}>
           <input
             type="checkbox"
+            disabled={skipForbidden}
             checked={!!value.skip_allowed}
             onChange={e => onChange({ ...value, skip_allowed: e.target.checked })}
           />
-          <span>允许测试人员填写原因后跳过人工测试</span>
+          <span>{skipForbidden ? "项目要求完成人工测试，不允许跳过" : "允许测试人员填写原因后跳过人工测试"}</span>
         </label>
       )}
       {previewHint && <span className="ch-field-hint">{previewHint}</span>}
-      <span className="ch-field-hint">验收规则会自动读取所选提交中的 cloudhelm.project.json。</span>
+      <span className="ch-field-hint">以上预览来自所选提交的 cloudhelm.project.json。</span>
     </div>
   );
 }

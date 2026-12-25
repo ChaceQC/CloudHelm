@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 
 from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_ordinary_progress, read_task, task_resource
@@ -15,7 +16,6 @@ from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row

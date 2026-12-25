@@ -16,9 +16,11 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, project_writable_globs
 from modules.integration.git_merge import MergeGitStore
 from modules.operations.repair_source import register_task_commit
+from modules.projects.deliveries import record_delivery
 from modules.projects.deployment_analysis import project_command, read_adoption, registered_source
 from modules.projects.deployment_inventory import _read_descriptor
 from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
+from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -103,11 +105,28 @@ def _check_head(
         raise TaskBoundaryError("source_storage_unavailable", status_code=503) from None
 
 
+def _target_branch(connection, project_id, source, requested):
+    if requested is not None:
+        return _validate_target_branch(requested)
+    return connection.scalar(select(projects.c.delivery_policy["target_branch"].astext).where(
+        projects.c.project_id == project_id,
+    )) or source.target_branch
+
+
 def _start_development(
     uow, agents, actor, project_id, revision, command, ref, checks, globs, protected_globs,
-    development, *, descriptor: ProjectDescriptor | None = None, target_branch: str | None = None,
+    development, *, descriptor: ProjectDescriptor | None = None, target_branch: str, origin: str,
 ):
-    return create_bound_task(
+    policy = uow.connection.execute(select(
+        projects.c.delivery_policy, projects.c.default_human_test, projects.c.default_human_test_skip_allowed,
+    ).where(projects.c.project_id == project_id)).one()
+    if policy.delivery_policy.get("acceptance") == "required" and checks.acceptance_mode == "none":
+        raise TaskBoundaryError("project_acceptance_required", status_code=422)
+    if policy.default_human_test == "required" and (
+        development.human_test != "required" or development.skip_allowed and not policy.default_human_test_skip_allowed
+    ):
+        raise TaskBoundaryError("project_human_test_required", status_code=422)
+    result = create_bound_task(
         uow, actor, project_id, revision, command.command_id, ref, checks,
         title=development.title, goal=development.goal, budget=development.budget,
         paths=globs, protected_globs=protected_globs, descriptor=descriptor,
@@ -115,15 +134,19 @@ def _start_development(
         skip_allowed=development.skip_allowed, mode=development.collaboration_mode,
         client=agents.client,
     )
+    delivery_id = record_delivery(
+        uow.connection, project_id, command.command_id, result.task.task_id, origin, ref, target_branch,
+    )
+    return result.model_copy(update={"delivery_id": delivery_id})
 
 
 def create_project_task(agents, actor, project_id, body, key):
-    normalized_branch = _validate_target_branch(body.target_branch)
     with UnitOfWork(agents.engine) as uow:
         _, _, previous = project_command(uow, actor, project_id, body, key, "project-development-r1", write=True)
         if previous:
             return ProjectTaskResult.model_validate(previous.result)
         source, _ = registered_source(uow.connection, project_id, body.source_ref)
+        normalized_branch = _target_branch(uow.connection, project_id, source, body.target_branch)
     requested = body.writable_globs if "writable_globs" in body.model_fields_set else ()
     resolved_commit, writable_globs, protected_globs, descriptor = _check_head(
         agents.engineering_registration, source, body.source_ref.revision,
@@ -145,7 +168,7 @@ def create_project_task(agents, actor, project_id, body, key):
         result = _start_development(
             uow, agents, actor, project_id, body.expected_project_revision, command,
             effective_ref, checks, writable_globs, protected_globs, body,
-            descriptor=descriptor, target_branch=normalized_branch,
+            descriptor=descriptor, target_branch=normalized_branch, origin="requirement",
         )
         save_result(uow.connection, command, result, status_code=201, authorization=auth)
         return result
@@ -182,9 +205,10 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         if previous:
             return previous
         source, _ = registered_source(uow.connection, project_id, body.expected_source_ref)
+        branch = _target_branch(uow.connection, project_id, source, None) if body.development else source.target_branch
     _, writable_globs, protected_globs, descriptor = _check_head(
         agents.engineering_registration, source, body.expected_source_ref.revision,
-        body.selected_paths, row.app_directory,
+        body.selected_paths, row.app_directory, target_branch=branch,
     )
     checks = project_checks(descriptor) if body.development else None
     with UnitOfWork(agents.engine) as uow:
@@ -197,7 +221,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
             result = _start_development(
                 uow, agents, actor, project_id, auth.resource_revision, command,
                 body.expected_source_ref, checks, writable_globs, protected_globs, body.development,
-                descriptor=descriptor,
+                descriptor=descriptor, target_branch=branch, origin="adoption",
             )
             task_id = result.task.task_id
             work_item_id = db.execute(select(work_items.c.work_item_id).where(

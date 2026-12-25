@@ -953,6 +953,14 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   duplicate_deployment_binding_ids: {
     title: "默认部署环境列表中包含重复项",
   },
+  deployment_binding_not_found: { title: "未找到所选环境，请刷新后重新选择" },
+  environment_authorization_missing: { title: "这个环境没有可以撤销的预授权" },
+  environment_authorization_source_invalid: { title: "授权仓库与项目当前仓库不一致，请重新选择" },
+  environment_authorization_plan_mismatch: { title: "请选择属于当前环境的部署计划" },
+  deployment_approval_expiry_invalid: { title: "授权到期时间无效，请核对当前时间和计划执行期限" },
+  deployment_manual_approval_required: { title: "这份部署计划需要人工审批" },
+  deployment_policy_changed: { title: "原审批所用的权限或预授权已变更" },
+  deployment_approval_expired: { title: "部署审批已过期" },
   source_import_not_found: {
     title: "项目还没有可用的已登记源码",
     hint: "请先在「新建需求」的高级选项或「项目自动化设置」中导入源码仓库。",
@@ -978,6 +986,17 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   project_writable_path_not_allowed: { title: "可写文件重复、受保护或超出项目允许的范围" },
   project_task_inputs_required: { title: "创建任务需选择源码、可写范围和人工测试要求" },
   project_acceptance_unavailable: { title: "无法读取项目的验收配置，请检查 cloudhelm.project.json" },
+  project_acceptance_required: {
+    title: "项目要求至少一项自动验收检查",
+    hint: "请在目标分支的 cloudhelm.project.json 中声明命令或 HTTP 检查后重试。",
+  },
+  project_human_test_required: {
+    title: "人工测试要求与项目设置不符",
+    hint: "请按项目设置启用人工测试，并核对是否允许跳过。",
+  },
+  git_target_branch_invalid: { title: "目标分支名无效，请填写分支名或 refs/heads/ 开头的完整引用" },
+  git_target_branch_unavailable: { title: "无法读取目标分支，请核对仓库和分支名" },
+  git_target_branch_symbolic: { title: "目标分支是符号引用，请改用实际的分支名" },
   source_registration_fact_invalid: {
     title: "源码登记记录与导入结果不一致",
     hint: "请让管理员核对导入记录和托管仓库中的文件清单。",

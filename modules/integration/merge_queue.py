@@ -28,6 +28,7 @@ from modules.integration.merge_validity import (
     build_completion_projection, current_merge_candidates, verified_final, verified_final_build,
 )
 from modules.operations.repair_tables import incident_repairs
+from modules.projects.tables import project_deliveries
 from modules.sync.events import append_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
@@ -98,6 +99,13 @@ def _verify_bare_branch_exists(source: RegisteredGitSource, *, git_root=None) ->
 def _resolve_target_source(
     connection, task_id: str, source: RegisteredGitSource, requested_branch: str | None, *, git_root=None,
 ) -> RegisteredGitSource:
+    target = connection.scalar(select(project_deliveries.c.target_branch).where(
+        project_deliveries.c.task_id == task_id,
+    ))
+    if target is not None:
+        if requested_branch is not None and _normalize_target_branch(requested_branch) != target:
+            raise TaskBoundaryError("delivery_branch_mismatch", status_code=422)
+        requested_branch = target
     if requested_branch is None:
         return source
     resolved_branch = _normalize_target_branch(requested_branch)

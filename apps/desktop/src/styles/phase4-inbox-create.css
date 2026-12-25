@@ -219,16 +219,21 @@
 }
 
 .ch-create-summary-items {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  width: 100%;
+  margin: 0;
   min-width: 0;
-  flex: 1;
 }
 
-.ch-create-summary-sep {
-  color: var(--text-faint);
+.ch-create-summary-items dt {
+  color: var(--text-muted);
+}
+
+.ch-create-summary-items dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .ch-create-advanced-box {

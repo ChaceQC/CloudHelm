@@ -428,7 +428,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
 
         def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
+            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
             if key:
                 out["Idempotency-Key"] = key
             return out
@@ -665,11 +665,13 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     inc_items = http.get(f"/api/projects/{PROJECT}/incidents", headers=_hdr(owner_token)).json()["items"]
                     inc2 = next(i for i in inc_items if i["incident_id"] != inc1_id)
                     inc2_id = inc2["incident_id"]
-                    skip_job = _wait_until(
+                    waiting_job = _wait_until(
                         lambda: _latest_incident_job(hub.api.control, inc2_id),
-                        label="disabled_auto_investigation_skipped",
+                        label="disabled_auto_investigation_waiting_user",
                     )
-                    assert skip_job["state"] == "skipped" and skip_job["reason_code"] == "incident_auto_investigation_disabled"
+                    assert (waiting_job["state"], waiting_job["reason_code"]) == (
+                        "waiting_user", "incident_auto_investigation_disabled",
+                    )
                     inv2 = http.get(f"/api/projects/{PROJECT}/incidents/{inc2_id}/investigation",
                                     headers=_hdr(owner_token)).json()
                     assert inv2["task_id"] is None
@@ -761,7 +763,7 @@ def _latest_incident_job(engine, incident_id: str) -> dict | None:
         ).where(
             autopilot_jobs.c.subject_kind == "incident",
             autopilot_jobs.c.subject_id == incident_id,
-            autopilot_jobs.c.state.in_(("succeeded", "skipped", "failed")),
+            autopilot_jobs.c.finished_at.is_not(None),
         ).limit(1)).mappings().one_or_none()
         return dict(row) if row is not None else None
 

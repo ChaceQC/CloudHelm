@@ -719,6 +719,7 @@ CREATE TABLE cloudhelm.projects (
     max_auto_rework_attempts integer DEFAULT 3 NOT NULL,
     incident_investigation_budget_amount character varying(25) DEFAULT '2'::character varying NOT NULL,
     default_deployment_binding_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    delivery_policy jsonb DEFAULT '{}'::jsonb NOT NULL,
     web_access_enabled boolean DEFAULT false NOT NULL,
     web_allowed_domains jsonb,
     default_human_test character varying(16) DEFAULT 'disabled'::character varying NOT NULL,
@@ -2586,7 +2587,7 @@ CREATE TABLE cloudhelm.autopilot_jobs (
     CONSTRAINT pk_autopilot_jobs PRIMARY KEY (workflow_id),
     CONSTRAINT uq_autopilot_jobs_dedupe_key UNIQUE (dedupe_key),
     CONSTRAINT ck_autopilot_jobs_autopilot_subject_kind CHECK (subject_kind IN ('task', 'release', 'incident')),
-    CONSTRAINT ck_autopilot_jobs_autopilot_state CHECK (state IN ('queued', 'running', 'succeeded', 'skipped', 'failed')),
+    CONSTRAINT ck_autopilot_jobs_autopilot_state CHECK (state IN ('queued', 'running', 'waiting_user', 'waiting_external', 'ready', 'failed', 'completed')),
     CONSTRAINT ck_autopilot_jobs_autopilot_permission_revision CHECK (expected_permission_revision BETWEEN 1 AND 9007199254740991),
     CONSTRAINT ck_autopilot_jobs_autopilot_control_revision CHECK (expected_control_revision IS NULL OR expected_control_revision BETWEEN 0 AND 9007199254740991),
     CONSTRAINT ck_autopilot_jobs_autopilot_input_revision CHECK (expected_input_validity_revision IS NULL OR expected_input_validity_revision BETWEEN 0 AND 9007199254740991),
@@ -2643,4 +2644,30 @@ CREATE TABLE cloudhelm.deployment_adoptions (
     CONSTRAINT fk_deployment_adoptions_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_deployment_adoptions_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
     CONSTRAINT fk_deployment_adoptions_work_item_id_work_items FOREIGN KEY(work_item_id) REFERENCES cloudhelm.work_items (work_item_id)
+);
+
+CREATE TABLE cloudhelm.project_deliveries (
+    delivery_id varchar(160) PRIMARY KEY,
+    project_id varchar(160) NOT NULL REFERENCES cloudhelm.projects(project_id),
+    task_id varchar(160) NOT NULL UNIQUE REFERENCES cloudhelm.tasks(task_id),
+    command_id varchar(160) NOT NULL UNIQUE REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED,
+    origin varchar(32) NOT NULL,
+    source_id varchar(160) NOT NULL,
+    source_commit varchar(64) NOT NULL,
+    target_branch varchar(200) NOT NULL,
+    project_revision bigint NOT NULL,
+    policy_json jsonb NOT NULL,
+    binding_ids jsonb NOT NULL,
+    created_at timestamptz DEFAULT now() NOT NULL
+);
+
+CREATE TABLE cloudhelm.environment_authorizations (
+    binding_id varchar(160) NOT NULL REFERENCES cloudhelm.environment_bindings(binding_id),
+    revision bigint NOT NULL,
+    project_id varchar(160) NOT NULL REFERENCES cloudhelm.projects(project_id),
+    command_id varchar(160) NOT NULL UNIQUE REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED,
+    scope jsonb,
+    updated_by varchar(160) NOT NULL REFERENCES cloudhelm.users(user_id),
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY(binding_id, revision)
 );

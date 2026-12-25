@@ -416,7 +416,9 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
                 <h3 className="ch-section-title">批准记录</h3>
                 <KeyValueGrid items={[
                   { label: "批准记录", value: <IdChip value={approval.approval_id} /> },
-                  { label: "批准人", value: approverLabel },
+                  { label: "批准方式", value: approval.preauthorization_revision == null
+                    ? "人工审批" : `环境预授权 · r${approval.preauthorization_revision}` },
+                  { label: approval.preauthorization_revision == null ? "批准人" : "授权人", value: approverLabel },
                   { label: "批准时间", value: <TimeText value={approval.approved_at} /> },
                   { label: "批准有效期", value: <TimeText value={approval.expires_at} mode={inProgress ? "countdown" : "auto"} /> },
                   ...(operationId ? [{

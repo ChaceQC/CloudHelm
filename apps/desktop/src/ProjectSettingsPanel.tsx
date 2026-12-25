@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { EnvironmentAuthorizationPanel } from "./EnvironmentAuthorizationPanel";
 import { IconCheck, IconCode, IconRefresh, IconSettings } from "./components/Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./components/Primitives";
+import { ProjectDeliveryFields } from "./components/ProjectDeliveryFields";
 import { SourceImportSelector } from "./components/SourceImportSelector";
-import { shortenId } from "./lib/format";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { CollaborationMode, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
+import type { CollaborationMode, Project, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/phase4-ops-settings.css";
 
@@ -22,6 +23,14 @@ const DEFAULT_AUTOMATION: ProjectAutomationSettings = {
   max_auto_rework_attempts: 3,
   incident_investigation_budget_amount: "2",
   default_deployment_binding_ids: [],
+  delivery_policy: {
+    target_branch: null,
+    acceptance: "project",
+    release: "after_acceptance",
+    auto_deploy: false,
+    monitoring: "disabled",
+    incident_actions: ["investigate"],
+  },
   web_access_enabled: false,
   web_allowed_domains: [],
 };
@@ -38,13 +47,6 @@ function parseDomainList(raw: string): string[] {
   return result;
 }
 
-function extractProjectRevision(result: unknown): number | null {
-  if (!result || typeof result !== "object") return null;
-  const project = (result as { project?: { revision?: unknown } }).project;
-  if (!project || typeof project.revision !== "number" || !Number.isFinite(project.revision)) return null;
-  return project.revision;
-}
-
 export function ProjectSettingsPanel({
   hub,
   section = "all",
@@ -55,11 +57,6 @@ export function ProjectSettingsPanel({
   const snapshot = hub.snapshot;
   const project = snapshot?.project;
   const projectId = project?.project_id ?? "";
-
-  const environments = useMemo(
-    () => (snapshot?.objects ?? []).filter(o => o.kind === "environment"),
-    [snapshot?.objects],
-  );
 
   const [projectName, setProjectName] = useState<string>(() => project?.name ?? "");
   const [nameDirty, setNameDirty] = useState(false);
@@ -167,17 +164,6 @@ export function ProjectSettingsPanel({
   const currencySymbol = form.default_budget_currency === "CNY" ? "¥" : "$";
   const humanTestMode = form.default_human_test ?? "disabled";
 
-  const toggleBinding = (bindingId: string) => {
-    markAutomationDirty();
-    setForm(prev => {
-      const has = prev.default_deployment_binding_ids.includes(bindingId);
-      const next = has
-        ? prev.default_deployment_binding_ids.filter(id => id !== bindingId)
-        : [...prev.default_deployment_binding_ids, bindingId];
-      return { ...prev, default_deployment_binding_ids: next };
-    });
-  };
-
   const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage || savingAll || !hasAnyChange) return;
@@ -199,13 +185,13 @@ export function ProjectSettingsPanel({
         "PATCH",
         { lockKey: renameLockKey, actionKey: renameLockKey },
       );
-      if (!renameOutcome.ok) return;
+      if (!renameOutcome.ok || !renameOutcome.receipt) return;
+      const renamed = renameOutcome.receipt.result.project as Project;
       savedName = true;
       nameDirtyRef.current = false;
       setNameDirty(false);
-      setProjectName(trimmedName);
-      const nextRev = extractProjectRevision(renameOutcome.receipt?.result) ?? (workingRevision + 1);
-      workingRevision = Math.max(workingRevision + 1, nextRev);
+      setProjectName(renamed.name);
+      workingRevision = renamed.revision;
       setProjectRev(prev => Math.max(prev, workingRevision));
     }
 
@@ -218,6 +204,10 @@ export function ProjectSettingsPanel({
           expected_project_revision: workingRevision,
           automation: {
             ...form,
+            delivery_policy: {
+              ...form.delivery_policy,
+              target_branch: form.delivery_policy.target_branch?.trim() || null,
+            },
             default_budget_amount: form.default_budget_amount.trim(),
             incident_investigation_budget_amount: form.incident_investigation_budget_amount.trim(),
             default_human_test: nextHumanTest,
@@ -235,7 +225,7 @@ export function ProjectSettingsPanel({
         "POST",
         { lockKey: saveLockKey, actionKey: saveLockKey },
       );
-      if (!automationOutcome.ok) {
+      if (!automationOutcome.ok || !automationOutcome.receipt) {
         if (savedName) {
           setPartialNotice("项目名称已保存，但自动化设置提交失败，请查看错误并重试。");
           settingsQuery.reload();
@@ -245,6 +235,12 @@ export function ProjectSettingsPanel({
       savedAutomation = true;
       formDirtyRef.current = false;
       setAutomationDirty(false);
+      const saved = automationOutcome.receipt.result.project as Project;
+      settingsQuery.setData({
+        project_id: saved.project_id,
+        project_revision: saved.revision,
+        automation: saved.automation,
+      });
     }
 
     if (savedName && savedAutomation) {
@@ -254,7 +250,6 @@ export function ProjectSettingsPanel({
     } else if (savedAutomation) {
       setSavedMessage("自动化设置已保存，将应用于后续任务和发布。");
     }
-    settingsQuery.reload();
   };
 
   if (section === "source") {
@@ -297,7 +292,7 @@ export function ProjectSettingsPanel({
             <span>项目基本信息与自动化 · {project.name}</span>
           </h1>
           <p className="ch-muted" style={{ margin: "2px 0 0" }}>
-            统一管理项目名称、默认研发与人工测试策略、自动推进上限和默认发布环境。
+            设置新需求的开发方式、预算和交付目标。环境预授权在下方单独管理。
           </p>
         </div>
         <button type="button" className="ch-btn ch-btn-sm" disabled={loading || savingAll} onClick={reloadSettingsFromServer}>
@@ -307,7 +302,7 @@ export function ProjectSettingsPanel({
       </div>
 
       {!hub.snapshot?.available_actions.includes("project.manage") && (
-        <Callout tone="info">当前账号只有查看权限，修改设置需要项目管理权限。</Callout>
+        <Callout tone="info">修改项目名称和交付设置需要项目管理权限。</Callout>
       )}
 
       {savedMessage && <Callout tone="success">{savedMessage}</Callout>}
@@ -436,7 +431,7 @@ export function ProjectSettingsPanel({
           <div className="ch-form-row">
             <div className="ch-field">
               <span className="ch-field-label">
-                <span>默认任务预算上限（{form.default_budget_currency}）</span>
+                <span>每个任务的模型预算上限（{form.default_budget_currency}）</span>
                 <span className="ch-preset-row">
                   {BUDGET_PRESETS.map(val => (
                     <button
@@ -545,39 +540,15 @@ export function ProjectSettingsPanel({
           </div>
         </section>
 
-        {/* Card 4: Default Deployment Environments */}
-        <section className="ch-card">
-          <h2 className="ch-section-title">默认发布环境</h2>
-          {environments.length === 0 ? (
-            <span className="ch-muted">还没有绑定环境；绑定后新版本会自动为在线环境准备部署计划。</span>
-          ) : (
-            <div className="ch-form-stack">
-              {environments.map(env => {
-                const checked = form.default_deployment_binding_ids.includes(env.object_id);
-                const envName = env.environment_id?.trim() || env.target_id || shortenId(env.object_id);
-                const targetSuffix = env.environment_id && env.target_id ? ` · 节点 ${env.target_id}` : "";
-                return (
-                  <label className="ch-check" key={env.object_id}>
-                    <input
-                      type="checkbox"
-                      disabled={!canManage || savingAll}
-                      checked={checked}
-                      onChange={() => toggleBinding(env.object_id)}
-                    />
-                    <span>
-                      <strong>{envName}</strong>
-                      {targetSuffix && <span className="ch-muted">{targetSuffix}</span>}
-                      <span className="ch-muted ch-mono" style={{ marginLeft: 6, fontSize: 12 }}>
-                        ({shortenId(env.object_id, 10, 4)})
-                      </span>
-                    </span>
-                  </label>
-                );
-              })}
-              <span className="ch-field-hint">不勾选任何项时，默认覆盖所有已绑定且在线的环境。</span>
-            </div>
-          )}
-        </section>
+        <ProjectDeliveryFields
+          hub={hub}
+          settings={form}
+          disabled={!canManage || savingAll}
+          onChange={patch => {
+            markAutomationDirty();
+            setForm(prev => ({ ...prev, ...patch }));
+          }}
+        />
 
         {/* Card 5: Agent Web Access */}
         <section className="ch-card">
@@ -625,7 +596,7 @@ export function ProjectSettingsPanel({
                 有未保存修改（{changedParts.join("、")}），点击右侧按钮一并保存
               </span>
             ) : (
-              <span className="ch-muted">项目名称与全部自动化策略统一在此保存。</span>
+              <span className="ch-muted">此处保存项目名称与自动化设置，环境预授权单独保存。</span>
             )}
           </span>
           <ActionButton
@@ -635,10 +606,12 @@ export function ProjectSettingsPanel({
             disabledReason={saveAllDisabledReason}
           >
             <IconCheck size={13} />
-            <span>{savingAll ? "正在保存…" : "保存全部设置"}</span>
+            <span>{savingAll ? "正在保存…" : "保存项目设置"}</span>
           </ActionButton>
         </div>
       </form>
+
+      <EnvironmentAuthorizationPanel hub={hub} />
 
       {section === "all" && (
         <section className="ch-card">

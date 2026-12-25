@@ -10,6 +10,7 @@ from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_autopilot
 from modules.delivery.closeout_application import close_deployment
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
@@ -25,6 +26,7 @@ from modules.delivery.deployment_tables import (
     target_observations,
 )
 from modules.delivery.environment_commands import create_config, create_environment
+from modules.delivery.preauthorization import current_authorization
 from modules.delivery.environment_secrets import (
     create_environment_config_file, create_environment_secret,
     create_registry_credential, list_environment_config_files, list_environment_secrets,
@@ -35,12 +37,12 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_capacity import occupied_target_capacity, remaining_target_capacity
 from modules.delivery.ssh_tunnel import read_tunnel_endpoint
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
-from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
+from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import enqueue_autopilot
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.p1.delivery_records import (
@@ -66,6 +68,7 @@ class DeliveryContext:
     envelope: CommandEnvelope | None = None
     enqueue_deployment: object = None
     delivery_checks: tuple[DeploymentCheck, ...] = ()
+    preauthorization_revision: int | None = None
 
 
 def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
@@ -193,6 +196,32 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
             external_http=_summarize_probe_bucket(entries, frozenset({"external_http", "external_tcp"})),
         ),
     )
+
+
+def approve_prepared_plan(runtime, prepared):
+    """只由 Worker 为已通过预检的具体计划调用，沿用逐次审批的事务与队列。"""
+    from modules.workflow.engineering_enqueuers import engineering_enqueuer
+
+    with UnitOfWork(runtime.engine) as uow:
+        grant = current_authorization(uow.connection, prepared.project_id, prepared.binding_id)
+        if grant.scope is None or grant.scope.expires_at <= uow.connection.scalar(select(func.clock_timestamp())):
+            return None
+        try:
+            actor = actor_for_command(uow, grant.command_id)
+            context = delivery_context(uow, actor, prepared.project_id, "deployment.approve")
+            authorize_current(uow, actor, AuthoritativeResource(
+                prepared.project_id, "project", prepared.project_id,
+            ), "project.manage")
+        except IdentityError:
+            # 授权人失去权限后，这个环境的计划仍可由其他审批人处理。
+            return None
+        context.preauthorization_revision = grant.revision
+        context.delivery_checks = prepared.readiness.checks
+        return _execute_delivery(
+            context, ApproveDeploymentPlanRequest(plan_digest=prepared.plan_digest),
+            idempotency_key=f"auto-approve-{prepared.plan_digest[7:]}-{grant.revision}",
+            target_id=prepared.plan_id, enqueue_deployment=engineering_enqueuer(runtime.client, "deployment"),
+        )
 
 
 class DeliveryApplication:

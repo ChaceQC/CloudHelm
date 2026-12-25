@@ -21,7 +21,7 @@ interface SettingsNavItem {
 }
 
 const PROJECT_ITEMS: SettingsNavItem[] = [
-  { key: "general", label: "基本与自动化", hint: "项目名称、默认预算、协作方式与默认环境", icon: IconSettings, requiresProject: true },
+  { key: "general", label: "基本与自动化", hint: "项目名称、开发策略、交付目标和环境预授权", icon: IconSettings, requiresProject: true },
   { key: "source", label: "代码仓库", hint: "管理默认 Git 仓库、部署检查与 GitHub Actions", icon: IconCode, requiresProject: true },
   { key: "members", label: "成员与权限", hint: "查看项目成员、授予或撤销角色权限", icon: IconUsers, requiresProject: true },
 ];

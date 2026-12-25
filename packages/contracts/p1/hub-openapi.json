@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.15.0"
+    "version": "0.16.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -17407,6 +17407,475 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResourceAllocation"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/deliveries/{delivery_id}": {
+      "get": {
+        "tags": [
+          "delivery"
+        ],
+        "summary": "Delivery.Progress",
+        "operationId": "delivery_progress_api_projects__project_id__deliveries__delivery_id__get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "delivery_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Delivery Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryProgress"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/environments/{binding_id}/preauthorization": {
+      "get": {
+        "tags": [
+          "delivery"
+        ],
+        "summary": "Delivery.Preauthorization.Get",
+        "operationId": "delivery_preauthorization_get_api_projects__project_id__environments__binding_id__preauthorization_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Binding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentAuthorization"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "delivery"
+        ],
+        "summary": "Delivery.Preauthorization.Set",
+        "operationId": "delivery_preauthorization_set_api_projects__project_id__environments__binding_id__preauthorization_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetEnvironmentAuthorization"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentAuthorization"
                 }
               }
             }
@@ -43642,6 +44111,115 @@
         ],
         "title": "DeliveryCommandResult"
       },
+      "DeliveryDeployment": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approval_pending",
+                  "awaiting_remote_agent",
+                  "execution_registered",
+                  "needs_reconciliation",
+                  "failed_known",
+                  "partially_applied",
+                  "succeeded",
+                  "closeout_pending",
+                  "closed_retained"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "cancel_requested",
+                  "stopped",
+                  "config_needed",
+                  "rejected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "last_completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed At"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "resume_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id"
+        ],
+        "title": "DeliveryDeployment"
+      },
       "DeliveryObject": {
         "properties": {
           "object_id": {
@@ -43687,6 +44265,473 @@
           "value"
         ],
         "title": "DeliveryObject"
+      },
+      "DeliveryPolicy": {
+        "properties": {
+          "target_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Branch"
+          },
+          "acceptance": {
+            "type": "string",
+            "enum": [
+              "project",
+              "required"
+            ],
+            "title": "Acceptance",
+            "default": "project"
+          },
+          "release": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "after_acceptance"
+            ],
+            "title": "Release",
+            "default": "after_acceptance"
+          },
+          "auto_deploy": {
+            "type": "boolean",
+            "title": "Auto Deploy",
+            "default": false
+          },
+          "monitoring": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "environment"
+            ],
+            "title": "Monitoring",
+            "default": "disabled"
+          },
+          "incident_actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "investigate",
+                "restart",
+                "rollback",
+                "repair"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Incident Actions",
+            "default": [
+              "investigate"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DeliveryPolicy"
+      },
+      "DeliveryProgress": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "delivery_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Delivery Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "requirement",
+              "adoption",
+              "deployment_rework",
+              "incident_repair"
+            ],
+            "title": "Origin"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "source_commit": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Commit"
+          },
+          "target_branch": {
+            "type": "string",
+            "title": "Target Branch"
+          },
+          "project_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Project Revision"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/DeliveryPolicy"
+          },
+          "binding_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Binding Ids"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "task_state": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "active",
+              "paused",
+              "waiting_input",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Task State"
+          },
+          "completion_report_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Report Id"
+          },
+          "merge_entry_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Entry Id"
+          },
+          "merge_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "preparing",
+                  "awaiting_evidence",
+                  "applying",
+                  "merged",
+                  "conflict",
+                  "withdrawn"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge State"
+          },
+          "build_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Operation Id"
+          },
+          "final_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryDeployment"
+            },
+            "type": "array",
+            "title": "Deployments"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRelation"
+            },
+            "type": "array",
+            "title": "Related"
+          },
+          "last_completed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "final_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "delivery_id",
+          "origin",
+          "source_id",
+          "source_commit",
+          "target_branch",
+          "project_revision",
+          "policy",
+          "binding_ids",
+          "task_id",
+          "task_state",
+          "completion_report_id",
+          "merge_entry_id",
+          "merge_state",
+          "build_operation_id",
+          "final_check",
+          "release_check",
+          "release_id",
+          "deployments",
+          "related",
+          "last_completed",
+          "current",
+          "final_result"
+        ],
+        "title": "DeliveryProgress"
+      },
+      "DeliveryRelation": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "release_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Release Id"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id"
+          },
+          "repair_task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Task Id"
+          },
+          "repair_delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Delivery Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "release_id",
+          "plan_id",
+          "incident_id",
+          "repair_task_id",
+          "repair_delivery_id"
+        ],
+        "title": "DeliveryRelation"
+      },
+      "DeliveryStep": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "agent_run",
+              "autopilot",
+              "merge",
+              "final_check",
+              "release_check",
+              "release",
+              "deployment_plan",
+              "deployment",
+              "monitoring"
+            ],
+            "title": "Kind"
+          },
+          "object_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Object Id"
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "State"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "resume_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "object_id",
+          "state"
+        ],
+        "title": "DeliveryStep"
       },
       "DependencyImpactRequest": {
         "properties": {
@@ -43858,6 +44903,19 @@
             "minLength": 1,
             "title": "Approval Id"
           },
+          "preauthorization_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preauthorization Revision"
+          },
           "plan_id": {
             "type": "string",
             "maxLength": 160,
@@ -43940,6 +44998,19 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Approval Id"
+          },
+          "preauthorization_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preauthorization Revision"
           },
           "plan_id": {
             "type": "string",
@@ -46496,6 +47567,84 @@
         ],
         "title": "EnqueueMergeRequest"
       },
+      "EnvironmentAuthorization": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "default": 0
+          },
+          "command_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "binding_id"
+        ],
+        "title": "EnvironmentAuthorization"
+      },
       "EnvironmentBinding": {
         "properties": {
           "binding_id": {
@@ -46727,6 +47876,75 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EnvironmentListView"
+      },
+      "EnvironmentScope": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "target_branch": {
+            "type": "string",
+            "title": "Target Branch"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "deploy",
+                "restart",
+                "rollback",
+                "repair"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "configuration_plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration Plan Id"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceVector"
+          },
+          "migration": {
+            "type": "string",
+            "enum": [
+              "none",
+              "alembic"
+            ],
+            "title": "Migration"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "target_branch",
+          "actions",
+          "resources",
+          "migration",
+          "expires_at"
+        ],
+        "title": "EnvironmentScope"
       },
       "EnvironmentSecretListView": {
         "properties": {
@@ -55681,6 +56899,18 @@
             "title": "Default Deployment Binding Ids",
             "default": []
           },
+          "delivery_policy": {
+            "$ref": "#/components/schemas/DeliveryPolicy",
+            "default": {
+              "acceptance": "project",
+              "release": "after_acceptance",
+              "auto_deploy": false,
+              "monitoring": "disabled",
+              "incident_actions": [
+                "investigate"
+              ]
+            }
+          },
           "web_access_enabled": {
             "type": "boolean",
             "title": "Web Access Enabled",
@@ -56889,6 +58119,19 @@
           },
           "input_set_ref": {
             "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
           }
         },
         "additionalProperties": false,
@@ -61033,6 +62276,33 @@
         "type": "object",
         "title": "SetDefaultModelConfigRequest",
         "description": "Set or clear the explicit default model configuration in a scope."
+      },
+      "SetEnvironmentAuthorization": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "scope"
+        ],
+        "title": "SetEnvironmentAuthorization"
       },
       "SetWorkPlanRequest": {
         "properties": {
@@ -65836,6 +67106,19 @@
             "minLength": 1,
             "title": "Project Id"
           },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -65991,6 +67274,7 @@
         "required": [
           "task_id",
           "project_id",
+          "delivery_id",
           "state",
           "version",
           "control_revision",
@@ -69401,5 +70685,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r28"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r29"
 }

@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r28";
+pub const API_SCHEMA: &str = "p1-hub-api-r29";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -383,7 +383,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("PATCH", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
-            | "incidents" | "deployment-analyses" | "operations"),
+            | "incidents" | "deployment-analyses" | "operations" | "deliveries"),
+        ("GET" | "POST", ["", "api", "projects", _, "environments", _, "preauthorization"]) => true,
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _,
                "probes" | "notification-policy" | "notification-channels" | "secrets" | "config-files" | "backups" | "restores"]
@@ -559,6 +560,9 @@ mod tests {
             ("GET", "/api/projects/p1/releases"),
             ("GET", "/api/projects/p1/environments"),
             ("GET", "/api/projects/p1/environments/b1"),
+            ("GET", "/api/projects/p1/environments/b1/preauthorization"),
+            ("POST", "/api/projects/p1/environments/b1/preauthorization"),
+            ("GET", "/api/projects/p1/deliveries/d1"),
             ("GET", "/api/projects/p1/environments/b1/probes"),
             ("POST", "/api/projects/p1/environments/b1/probes"),
             ("POST", "/api/projects/p1/environments/b1/probes/trials"),
@@ -679,6 +683,8 @@ mod tests {
         assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/prepare-deployment"));
         assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/prepare-deployment"));
         assert!(!route_allowed("POST", "/api/projects/p1/inbox"));
+        assert!(!route_allowed("POST", "/api/projects/p1/deliveries/d1"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/preauthorization"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/notification-policy/webhook"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/drift/restore"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/incidents/i1/actions"));

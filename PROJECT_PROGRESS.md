@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-25 后端重构阶段 0 完成
+
+- **PRE-03**　手动启动和 Worker 通过[同一入口](modules/collaboration/agent_start.py)派发 Run。开发模块检查权限、版本和接管状态。[公共工作流](modules/workflow/autopilot.py)负责入队、去重与重放。首次派发前被撤权时，任务显示原因和恢复方法。
+- **AUTO-01**　[项目设置](apps/desktop/src/ProjectSettingsPanel.tsx)支持选择交付目标和逐环境预授权。任务详情与项目快照带回 `delivery_id`，[交付进度](modules/projects/delivery_progress.py)分开展示开发结果和部署进度。未选环境时不建计划。
+- **验证**　[命令、输入和结果](docs/acceptance/backend-refactor/phase-0.md)覆盖空库初始化、事务回滚、Worker 重启、去重、接管、取消和撤权。WSL 中同一版本在一个环境启动站点并通过 30 秒健康检查，另一个环境等待审批。三份 OpenAPI 和 Windows 桌面构建、路由权限检查通过。
+- **版本和限制**　Hub API 为 `p1-hub-api-r29`，工作流应用为 `0.16.0`。使用[新空库](docs/development/p1-hub.md#2-数据库初始化)。站点测试直接加载本机镜像，未测跨机传输、真实模型和原生窗口。Vite 有两处分块循环依赖提示。
+- **进行中与阻塞**　无。下一步从 [DEV-01](docs/implementation/backend-refactor/01-development.md) 开始整理工作项写入。
+
 ## 2026-12-25 后端重构 PRE-01、PRE-02
 
 - 确定[权限、发布与验收规则](docs/decisions/2026-12-25-backend-phase-0.md)，总体设计更新至 v4.13，详细设计对齐 v4.13.0。按设计索引保留总体设计书原路径。[旧入口清单](docs/acceptance/backend-refactor/legacy.md)列出 14 处跨模块工作项写入和各自替代步骤。

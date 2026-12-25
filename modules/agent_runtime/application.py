@@ -13,6 +13,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
+from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS
+from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.command_support import (
     TaskCommandContext, command_result, lock_task_access, update_task,
@@ -25,7 +27,6 @@ from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from modules.tool_gateway.web_tools import WebToolGateway
-from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import workspaces
 from pydantic_ai.tools import DeferredToolResults
@@ -702,8 +703,7 @@ class AgentRuntimeApplication:
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
                 "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready", "deployment_analysis_ready",
-                "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
-                "agent_output_token_limit"}
+                *AUTO_CONTINUE_REASONS}
             state = "interrupted" if run_cancelled else ("failed" if failure else ("succeeded" if current else "interrupted"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
@@ -769,10 +769,8 @@ class AgentRuntimeApplication:
                 should_autopilot = (
                     (request.policy.role == "coordinator" and reason == "agent_plan_ready")
                     or (request.policy.role == "developer" and reason == "agent_candidate_ready")
-                    or (request.policy.role in {"developer", "coordinator"} and resumed_run_id is None and reason in {
-                        "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
-                        "agent_output_token_limit",
-                    })
+                    or (request.policy.role in {"developer", "coordinator"} and resumed_run_id is None
+                        and reason in AUTO_CONTINUE_REASONS)
                 )
                 if should_autopilot:
                     enqueue_autopilot(

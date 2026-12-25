@@ -197,7 +197,7 @@ _ENG_DEF_MOD = import_module("services.dev-runner.engineering_definition")
 _DEV_STORAGE_MOD = import_module("services.dev-runner.development_storage")
 
 PROJECT = "p4-universal"
-API_SCHEMA = "p1-hub-api-r28"
+API_SCHEMA = "p1-hub-api-r29"
 MIGRATION_V1 = "20261224-v1"
 MIGRATION_V2 = "20261224-v2"
 PROBE_CUSTOM_HEADER_VALUE = "p4-probe-secret-header"

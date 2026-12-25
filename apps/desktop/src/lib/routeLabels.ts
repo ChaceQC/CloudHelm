@@ -7,7 +7,7 @@ const ROUTE_RULES: RouteRule[] = [
   // 项目与权限
   { test: (r, m) => r === "/api/projects" && m === "POST", action: "创建项目" },
   { test: (r, m) => /^\/api\/projects\/[^/]+$/.test(r) && m === "PATCH", action: "更新项目信息" },
-  { test: r => r.endsWith("/automation"), action: "保存自动化配置" },
+  { test: r => r.endsWith("/automation-settings"), action: "保存自动化设置" },
   { test: r => r.includes("/members") || r.includes("/role-bindings"), action: "更新项目成员权限" },
   { test: r => r.endsWith("/git-source-imports"), action: "导入代码仓库" },
   { test: r => r.endsWith("/git-source-fetches"), action: "同步远端代码" },
@@ -78,6 +78,7 @@ const ROUTE_RULES: RouteRule[] = [
   { test: r => r.endsWith("/rollbacks"), action: "触发版本回滚" },
   { test: r => r.endsWith("/releases"), action: "打包发布版本" },
   { test: r => r.endsWith("/configurations"), action: "保存环境运行配置" },
+  { test: r => r.endsWith("/preauthorization"), action: "更新环境预授权" },
   { test: r => r.includes("/secrets/") && r.endsWith("/revoke"), action: "撤销环境密钥" },
   { test: r => r.endsWith("/secrets"), action: "登记环境密钥" },
   { test: r => r.endsWith("/config-files"), action: "上传环境配置文件" },

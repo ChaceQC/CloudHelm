@@ -12,17 +12,12 @@ import yaml
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.agent_runtime.autopilot_handlers import (
-    _STOP_PROPAGATION_CODES,
-    _agent_starter,
-    _has_active_handoff,
-    _has_open_wait,
-    _start_work_item_run,
-    _task_is_current,
-)
+from modules.agent_runtime.autopilot_handlers import _agent_starter, _has_open_wait
 from modules.agent_runtime.registration import active_work_item_run
 from modules.agent_runtime.source_context import safe_context_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
+from modules.collaboration.agent_start import start_work_item_run
+from modules.collaboration.autopilot import has_active_handoff, task_is_current
 from modules.collaboration.command_support import TaskCommandContext, command_result, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
@@ -81,7 +76,7 @@ def auto_rework_attempts_used(connection, task: Mapping[str, Any]) -> int:
         autopilot_jobs.c.subject_id == task["task_id"],
         autopilot_jobs.c.expected_control_revision == task["control_revision"],
         autopilot_jobs.c.expected_input_validity_revision == task["input_validity_revision"],
-        autopilot_jobs.c.state == "succeeded",
+        autopilot_jobs.c.state == "waiting_external",
         autopilot_jobs.c.reason_code == AUTO_REWORK_QUEUED_CODE,
     ))
     return int(count or 0)
@@ -401,13 +396,10 @@ def withdraw_merge_entry(ctx: AutopilotContext, entry: MergeQueueEntry, *, key_s
             attempt_id=current.attempt_id,
             action="withdraw",
         )
-    try:
-        updated = merge_app(ctx).advance(
-            ctx.actor, entry.entry_id, request,
-            idempotency_key=f"auto-withdraw-{short_hash(key_suffix)}",
-        )
-    except TaskBoundaryError:
-        return False
+    updated = merge_app(ctx).advance(
+        ctx.actor, entry.entry_id, request,
+        idempotency_key=f"auto-withdraw-{short_hash(key_suffix)}",
+    )
     return updated.state == "withdrawn"
 
 
@@ -479,7 +471,7 @@ def ensure_delivery_config_target(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
+        if not task_is_current(task, ctx):
             return (), ()
         if auto_rework_attempts_used(uow.connection, task) >= project_rework_limit(uow.connection, task["project_id"]):
             return (), ()
@@ -489,7 +481,7 @@ def ensure_delivery_config_target(
 
     with UnitOfWork(ctx.runtime.engine) as uow:
         task, auth = lock_task_access(uow, ctx.actor, ctx.subject_id, "task.command")
-        if not _task_is_current(task, ctx):
+        if not task_is_current(task, ctx):
             return (), ()
         if auto_rework_attempts_used(uow.connection, task) >= project_rework_limit(uow.connection, task["project_id"]):
             return (), ()
@@ -608,10 +600,10 @@ def trigger_auto_rework(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         used = auto_rework_attempts_used(uow.connection, task)
         limit = project_rework_limit(uow.connection, task["project_id"])
         targets = _resolvable_dev_targets(uow.connection, ctx.subject_id, target_work_item_ids)
@@ -623,36 +615,30 @@ def trigger_auto_rework(
     if used >= limit:
         if merge_entry is not None:
             withdraw_merge_entry(ctx, merge_entry, key_suffix=f"limit:{trigger_id}")
-        return AutopilotOutcome("skipped", "auto_rework_limit_reached")
+        return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
 
     if not targets:
         if merge_entry is not None:
             withdraw_merge_entry(ctx, merge_entry, key_suffix=f"no-target:{trigger_id}")
-        return AutopilotOutcome("skipped", "auto_rework_target_unavailable")
+        return AutopilotOutcome("waiting_user", "auto_rework_target_unavailable")
 
     if merge_entry is not None:
         if not withdraw_merge_entry(ctx, merge_entry, key_suffix=f"rework:{trigger_id}"):
-            return AutopilotOutcome("skipped", "merge_withdraw_failed")
+            return AutopilotOutcome("failed", "merge_withdraw_failed")
 
     message = _format_rework_message(
         reason_title, enriched_details, attempt_no=used + 1, max_attempts=limit,
     )
     starter = _agent_starter(ctx)
-    queued = 0
-    last_skip: str | None = None
+    queued = False
     for item_id, session_id, session_version, role in targets:
-        outcome, code = _start_work_item_run(
+        outcome = start_work_item_run(
             ctx, starter, item_id, role=role,
             session_id=session_id, expected_session_version=session_version,
             idempotency_key=f"auto-rework-{short_hash(trigger_id + ':' + item_id)}",
-            human_message=message,
+            human_message=message, queued_code=AUTO_REWORK_QUEUED_CODE,
         )
-        if outcome == "succeeded":
-            queued += 1
-        else:
-            last_skip = code
-            if code in _STOP_PROPAGATION_CODES:
-                break
-    if queued:
-        return AutopilotOutcome("succeeded", AUTO_REWORK_QUEUED_CODE)
-    return AutopilotOutcome("skipped", last_skip or "auto_rework_target_unavailable")
+        if outcome.state in {"waiting_user", "failed"}:
+            return outcome
+        queued |= outcome.reason_code == AUTO_REWORK_QUEUED_CODE
+    return AutopilotOutcome("waiting_external", AUTO_REWORK_QUEUED_CODE) if queued else outcome

@@ -8,6 +8,7 @@ import type { AnalysisDetail, DeploymentAdoption, VerifiedDeploymentHandoff } fr
 import { BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection } from "./DeploymentFields";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip } from "./Primitives";
+import { DeliveryDestination } from "./ProjectDeliveryFields";
 
 function Findings({ handoff }: { handoff: VerifiedDeploymentHandoff }) {
   return (
@@ -150,8 +151,14 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState<CollaborationMode>(defaults?.default_collaboration_mode ?? "single");
-  const [policies, setPolicies] = useState<PolicySelection>({ human_test: "", skip_allowed: false });
-  const [budget, setBudget] = useState<DeploymentBudget>({ amount: "", currency: defaults?.default_budget_currency ?? "USD" });
+  const [policies, setPolicies] = useState<PolicySelection>({
+    human_test: defaults?.default_human_test ?? "disabled",
+    skip_allowed: defaults?.default_human_test_skip_allowed ?? false,
+  });
+  const [budget, setBudget] = useState<DeploymentBudget>({
+    amount: defaults?.default_budget_amount ?? "",
+    currency: defaults?.default_budget_currency ?? "USD",
+  });
   const adoptAction = useCommandAction(hub);
   const adoptLockKey = `deployment-adoption:${route}`;
   const adopting = adoptAction.isRunning("adopt");
@@ -210,12 +217,19 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
               placeholder="说明如何修改选中的文件，以及要达到的效果" />
           </label>
           <DevelopmentPolicies
+            settings={defaults}
             value={policies}
             onChange={setPolicies}
             preview={projectPreview.preview}
             acceptance={projectPreview.acceptance}
           />
           <BudgetFields label="开发预算上限" value={budget} onChange={setBudget} />
+          {defaults && (
+            <div className="ch-field ch-card-subtle">
+              <span className="ch-field-label">合入分支 · {defaults.delivery_policy.target_branch ?? "仓库登记的分支"}</span>
+              <DeliveryDestination hub={hub} settings={defaults} />
+            </div>
+          )}
           <label className="ch-field">
             <span className="ch-field-label">协作方式</span>
             <select className="ch-select ch-select-sm" value={mode} onChange={e => setMode(e.target.value as CollaborationMode)}>

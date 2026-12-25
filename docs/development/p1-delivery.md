@@ -37,6 +37,9 @@
 
 | 方法与路径 | 用途 |
 |---|---|
+| `GET /deliveries/{delivery_id}` | 查询一次需求的开发结果、发布验证、各环境部署进度和相关故障，需 `resource.read` 和 `operation.query` |
+| `GET /environments/{binding_id}/preauthorization` | 读取当前预授权。未设置过时 `revision` 为 0 |
+| `POST /environments/{binding_id}/preauthorization` | 带 `expected_revision` 设置或修改授权，传 `scope: null` 撤销 |
 | `POST /environments` | 在已登记的目标和安装上建逻辑环境，返回 `binding_id` |
 | `GET /environments/{binding_id}` | 查环境绑定、命名空间、期望与配置修订号、当前 active Operation、最近节点观测和起始状态摘要 |
 | `POST /environments/{binding_id}/configurations` | 建新配置版本，验 `expected_config_revision`，不覆写旧版本 |
@@ -59,7 +62,7 @@
 
 Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`cloudhelm.sh up` 自动在实例 `secrets/delivery_secret_key` 生成 `0600` 文件并传给 `hub-api`、`hub-worker` 和 `remote-http`）。部署期间，Remote Agent 凭有效步骤许可拉取计划绑定的内容。环境变量密钥进入对应服务的进程环境，机密文件和普通配置文件只读挂载。具体权限限制见[节点说明](p1-remote-agent.md#2-维护ssh-自动引导与重启后重新登记)。
 
-建 Release、环境、配置和计划需 `project.manage`，查看交付记录需 `resource.read`。批准部署必须由当前会话中有 `deployment.approve` 权限的用户提交（项目所有者可自批，也可单授 `deployment_approver` 角色，`developer`/`reviewer` 和 Agent 都没有此权限）。
+建 Release、环境、配置和计划需 `project.manage`。逐次人工审批需 `deployment.approve`，审批人要保持原登录会话有效。
 
 首装或升级在迁移前中断时，维护人员可先按 [Remote Agent 清理入口](p1-remote-agent.md#21-核对迁移前中断的首装和升级)在节点端永久作废原操作并上传清理记录。计划变为 `closeout_pending` 后，有 `deployment.approve` 权限的用户向 `/deployment-plans/{plan_id}/closeout` 提交 `Idempotency-Key`、计划摘要和清理记录摘要。
 
@@ -105,7 +108,17 @@ Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`c
 
 预检不启停业务服务。若看到 `deployment_entry_port_conflict`，先按提示的端口核对占用者，等冲突解除且节点重新上报后再检查。需要更换站点端口时，修改源 Compose，重新构建、验收和发布，同时核对 [SSH 隧道允许的端口](p1-remote-agent.md#2-维护ssh-自动引导与重启后重新登记)。
 
-批准记录锁定审批人、计划、目标、配置、secret 引用、策略和有效期，连同事件、Outbox、`WorkflowBinding` 和 DBOS 入队在同一事务里提交（同幂等键重发返回上次结果，摘要不同拒绝）。预检 `preflight` 重新查原审批人权限、原设备会话、策略、节点状态和截止时间，返回值 `grants_start_permission` 永远为 `false`。
+### 环境预授权
+
+有 `project.manage` 和 `deployment.approve` 两项权限的用户可以提前批准一个环境内的部署。先在项目设置里选环境并开启自动部署，再到「环境预授权」选环境，设置来源仓库、分支、动作、资源上限、迁移范围和到期时间。每次修改、撤销都会留下版本、操作者和时间。
+
+- 需要自动部署时勾选「部署」。项目和环境都允许的操作才会执行。重启、回滚和故障修复的自动串联留到运维阶段。
+- 不选参考计划时，仅允许无需运行参数、密钥和外部配置文件的版本。选了参考计划，可以更换镜像，但服务配置、读取密钥的服务、挂载位置或健康检查命令变化时，要重新审批。
+- 迁移选 `alembic` 时只接受有迁移链的 `alembic upgrade head`。恢复计划、重启数据库和从镜像仓库拉取制品仍需人工审批。
+
+Worker 只审批通过预检的具体计划，批准记录包含计划摘要和 `preauthorization_revision`。批准记录、事件和 DBOS 入队在同一个事务提交。执行前及每次发许可时，Hub 都检查授权人权限、授权版本和有效期。关闭 Desktop 不会中断预授权部署。
+
+授权变更后，尚未启动的计划需重新准备。已经启动的步骤先上报结果，节点按原操作 ID 核对停止情况。预检接口只返回检查结果，启动每一步仍须领取许可。
 
 只有拿到目标执行权、准备动首个普通变更前，`begin_deployment` 才通过 CAS 写入新的期望修订和 `active_deployment`。结果不明时一直占着绑定，没有强制清锁的公开接口。`A → B` 占了执行权后，基于 `A` 编的其他计划会被挡掉。目标加载镜像前还要实测确认镜像和临时解包文件同时放得进磁盘硬限，不按拍脑袋倍数估。
 

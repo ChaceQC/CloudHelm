@@ -252,7 +252,7 @@ def _scenario(hub, http, engineering, revision, case):
                 assert (usage["input_tokens"], usage["output_tokens"]) == (100, 25)
             _post(http, f"tasks/{task_id}/pause", f"pause-{task_id}", guard(hub.tasks.query(hub.actor, task_id)), 202)
     reason = "workspace_handoff_active" if handoff else "task_paused"
-    _wait_until(lambda: _jobs(hub, task_id, action)[0][:2] == ("skipped", reason), label=reason, on_timeout=debug)
+    _wait_until(lambda: _jobs(hub, task_id, action)[0][:2] == ("waiting_user", reason), label=reason, on_timeout=debug)
     if handoff:
         command_id = _confirm_return(hub, http, engineering, taken, created["input_set_ref"], paused)
     if paused:
@@ -265,7 +265,7 @@ def _scenario(hub, http, engineering, revision, case):
 
     _wait_until(lambda: hub.tasks.query(hub.actor, task_id).state == "completed", label=case, on_timeout=debug)
     expected = "initial_developer_queued" if initial else "developer_continuation_queued"
-    assert _jobs(hub, task_id, "task.resume_progress") == [("succeeded", expected, command_id)]
+    assert _jobs(hub, task_id, "task.resume_progress") == [("waiting_external", expected, command_id)]
     after = _runs(hub, task_id)
     assert len({run.session_id for run in after}) == 1 and all(run.state == "succeeded" for run in after), after
     assert after[:len(before)] == before and len(after) > len(before)
@@ -276,7 +276,7 @@ def _scenario(hub, http, engineering, revision, case):
     with UnitOfWork(hub.api.control) as uow:
         assert uow.connection.scalar(select(merge_queue.c.state).where(merge_queue.c.task_id == task_id)) == "merged"
     assert _target_branch_tip(hub.directory / "git", hub.api.control, PROJECT) != tip
-    return {"skipped": reason, "runs_before": len(before), "runs_after": len(after), "completed": True}
+    return {"waiting_user": reason, "runs_before": len(before), "runs_after": len(after), "completed": True}
 
 
 def main() -> int:

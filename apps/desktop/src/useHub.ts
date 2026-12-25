@@ -69,7 +69,7 @@ const INCIDENT_AGGREGATE_KINDS = new Set([
 const PROJECT_AGGREGATE_KINDS = new Set(["project", "project_source", "deployment_analysis"]);
 const ENV_RELATED_KINDS = new Set([
   "delivery", "delivery_config", "deployment", "deployment_plan",
-  "environment_backup", "environment_restore", "probe-policy",
+  "environment_backup", "environment_restore", "environment_authorization", "probe-policy",
   "incident", "incident_repair", "incident_restart",
 ]);
 

@@ -54,6 +54,7 @@ def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object
         "max_auto_rework_attempts": settings.max_auto_rework_attempts,
         "incident_investigation_budget_amount": settings.incident_investigation_budget_amount,
         "default_deployment_binding_ids": list(settings.default_deployment_binding_ids),
+        "delivery_policy": settings.delivery_policy.model_dump(mode="json"),
         "web_access_enabled": settings.web_access_enabled,
         "web_allowed_domains": list(settings.web_allowed_domains) if settings.web_allowed_domains else None,
         "default_human_test": settings.default_human_test,

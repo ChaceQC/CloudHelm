@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
-from modules.agent_runtime.autopilot_handlers import _has_active_handoff, _task_app, _task_is_current
-from modules.collaboration.errors import TaskBoundaryError
+from modules.agent_runtime.autopilot_handlers import _task_app
+from modules.collaboration.autopilot import enqueue_autopilot, has_active_handoff, task_is_current
 from modules.collaboration.facts import project_task_control_facts, read_control_head, read_declaration
 from modules.collaboration.records import read_registered_reference
 from modules.collaboration.rework_records import read_rework_issues
@@ -26,7 +26,7 @@ from modules.integration.merge_validity import (
 from modules.integration.rework_sources import human_rework_composition
 from modules.integration.validity import require_verified_report, selected_verification
 from modules.integration.verification import VerificationApplication
-from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, enqueue_autopilot
+from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
 from packages.contracts.p0.task_control_contracts import _human_gate_problem
 from packages.contracts.p1.task_requests import AcceptWorkItemResultRequest, CompleteTaskRequest
 from packages.contracts.p2.merge_queue import AdvanceMergeRequest, MergeQueueEntry
@@ -47,23 +47,20 @@ def trigger_auto_merge_after_final_check(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         head = queue_head(
             uow.connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
         )
         if (head is None or head.entry_id != entry.entry_id
                 or head.attempt_id != entry.attempt_id or head.state != "awaiting_evidence"):
-            return AutopilotOutcome("skipped", "merge_entry_not_head")
+            return AutopilotOutcome("waiting_external", "merge_entry_not_head")
         if report_id is not None:
-            try:
-                _, view = verified_final(uow.connection, task, head, report_id)
-            except TaskBoundaryError as error:
-                return AutopilotOutcome("skipped", error.code)
+            _, view = verified_final(uow.connection, task, head, report_id)
             if not view.usable or len(view.report.failed_check_ids) != 0:
-                return AutopilotOutcome("skipped", "verification_not_applicable")
+                return AutopilotOutcome("failed", "verification_not_applicable")
             evidence_tag = report_id
             request = AdvanceMergeRequest(
                 expected_version=task["version"],
@@ -74,10 +71,7 @@ def trigger_auto_merge_after_final_check(
                 verification_report_id=report_id,
             )
         elif head.acceptance_mode == "none" and build_operation_id is not None:
-            try:
-                verified_final_build(uow.connection, task, head, build_operation_id)
-            except TaskBoundaryError as error:
-                return AutopilotOutcome("skipped", error.code)
+            verified_final_build(uow.connection, task, head, build_operation_id)
             evidence_tag = build_operation_id
             request = AdvanceMergeRequest(
                 expected_version=task["version"],
@@ -88,13 +82,13 @@ def trigger_auto_merge_after_final_check(
                 build_operation_id=build_operation_id,
             )
         else:
-            return AutopilotOutcome("skipped", "integration_final_evidence_required")
+            return AutopilotOutcome("failed", "integration_final_evidence_required")
 
     merge_app(ctx).advance(
         ctx.actor, head.entry_id, request,
         idempotency_key=f"auto-merge-{short_hash(head.attempt_id + ':' + evidence_tag)}",
     )
-    return AutopilotOutcome("succeeded", "merge_apply_queued")
+    return AutopilotOutcome("waiting_external", "merge_apply_queued")
 
 
 def _latest_merged_entry(connection, task_id: str) -> MergeQueueEntry | None:
@@ -115,10 +109,10 @@ def _select_report_if_needed(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         selected = selected_verification(uow.connection, task)
         if selected is not None and selected.usable and selected.report.report_id == report_id:
             return None
@@ -152,10 +146,10 @@ def _accept_required_work_items(
             task = uow.connection.execute(select(tasks).where(
                 tasks.c.task_id == ctx.subject_id,
             )).mappings().one_or_none()
-            if not _task_is_current(task, ctx):
-                return AutopilotOutcome("skipped", "task_not_current")
-            if _has_active_handoff(uow.connection, ctx.subject_id):
-                return AutopilotOutcome("skipped", "workspace_handoff_active")
+            if not task_is_current(task, ctx):
+                return AutopilotOutcome("completed", "task_not_current")
+            if has_active_handoff(uow.connection, ctx.subject_id):
+                return AutopilotOutcome("waiting_user", "workspace_handoff_active")
             if report_id is not None:
                 view = require_verified_report(uow.connection, task, report_id)
                 input_set_ref = view.report.evidence.input_set_ref
@@ -168,7 +162,7 @@ def _accept_required_work_items(
                 )
                 input_set_ref = build_completion_projection(bview, merged_entry, acceptance).input_set_ref
             else:
-                return AutopilotOutcome("skipped", "merge_not_completed")
+                return AutopilotOutcome("waiting_external", "merge_not_completed")
             by_item = current_merge_candidates(uow.connection, task, entry.candidate)
             rows = uow.connection.execute(select(work_items).where(
                 work_items.c.task_id == ctx.subject_id,
@@ -181,7 +175,7 @@ def _accept_required_work_items(
             item = rows[0]
             candidate = by_item.get(item["work_item_id"])
             if item["state"] != "submitted" or candidate is None:
-                return AutopilotOutcome("skipped", "required_work_items_unaccepted")
+                return AutopilotOutcome("waiting_user", "required_work_items_unaccepted")
             req = AcceptWorkItemResultRequest(
                 expected_version=task["version"],
                 expected_control_revision=task["control_revision"],
@@ -200,7 +194,7 @@ def _accept_required_work_items(
         req, key = next_request
         accepted = app.accept_work_item(ctx.actor, ctx.subject_id, req, idempotency_key=key)
         if accepted.status_code != 200:
-            return AutopilotOutcome("skipped", accepted.body.code)
+            return AutopilotOutcome("failed", accepted.body.code)
 
 
 def _complete_after_merge(
@@ -217,10 +211,10 @@ def _complete_after_merge(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         entry = (
             entry_for_attempt(uow.connection, attempt_id)
             if attempt_id is not None
@@ -229,7 +223,7 @@ def _complete_after_merge(
         has_report = bool(entry and entry.verification_report_id)
         has_build = bool(entry and entry.acceptance_mode == "none" and entry.build_operation_id)
         if entry is None or entry.task_id != ctx.subject_id or entry.state != "merged" or not (has_report or has_build):
-            return AutopilotOutcome("skipped", "merge_not_completed")
+            return AutopilotOutcome("waiting_external", "merge_not_completed")
         report_id = entry.verification_report_id
         build_op_id = entry.build_operation_id
 
@@ -246,10 +240,10 @@ def _complete_after_merge(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         declaration = read_declaration(uow.connection, task)
         snapshot = project_task_control_facts(
             uow.connection, task, declaration, read_control_head(uow.connection, task),
@@ -257,7 +251,7 @@ def _complete_after_merge(
         if snapshot.facts.basis is not None:
             human_problem = _human_gate_problem(snapshot.facts.basis.human_test)
             if human_problem is not None:
-                return AutopilotOutcome("skipped", "human_test_required")
+                return AutopilotOutcome("waiting_user", "human_test_required")
         complete_request = CompleteTaskRequest(
             expected_version=task["version"],
             expected_control_revision=task["control_revision"],
@@ -269,13 +263,13 @@ def _complete_after_merge(
         idempotency_key=f"auto-complete-{short_hash(key_tag + ':' + entry.attempt_id)}",
     )
     if completed.status_code == 200:
-        return AutopilotOutcome("succeeded", "task_completed")
-    return AutopilotOutcome("skipped", completed.body.code)
+        return AutopilotOutcome("completed", "task_completed")
+    return AutopilotOutcome("failed", completed.body.code)
 
 
 def handle_after_merge_applied(ctx: AutopilotContext) -> AutopilotOutcome:
     if not ctx.dedupe_key.startswith("auto-after-merge-"):
-        return AutopilotOutcome("skipped", "autopilot_merge_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_merge_key_unrecognized")
     attempt_id = ctx.dedupe_key.removeprefix("auto-after-merge-")
     return _complete_after_merge(ctx, attempt_id=attempt_id, key_tag=f"merge:{attempt_id}")
 
@@ -287,25 +281,25 @@ def _handle_human_test_rework(ctx: AutopilotContext) -> AutopilotOutcome:
     suffix = ctx.dedupe_key.removeprefix("auto-human-test-rework-")
     session_id, sep, _ = suffix.rpartition("-")
     if not sep or not session_id:
-        return AutopilotOutcome("skipped", "autopilot_human_test_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
 
     with UnitOfWork(runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         session = read_session(uow.connection, session_id)
         if session.task_id != ctx.subject_id:
-            return AutopilotOutcome("skipped", "human_test_not_found")
+            return AutopilotOutcome("failed", "human_test_not_found")
         if (session.conclusion is None or session.conclusion.conclusion != "changes_requested"
                 or session.feedback is None):
-            return AutopilotOutcome("skipped", "human_test_rework_not_requested")
+            return AutopilotOutcome("completed", "human_test_rework_not_requested")
 
         issue = next((item for item in read_rework_issues(uow.connection, task)
                       if item.source_kind == "human_test" and item.source_id == session_id), None)
         if issue is None:
-            return AutopilotOutcome("skipped", "human_test_rework_issue_not_found")
+            return AutopilotOutcome("failed", "human_test_rework_issue_not_found")
 
         owners = {issue.work_item_id: issue.owner_session_id}
         if issue.owner_session_id is None:
@@ -317,7 +311,7 @@ def _handle_human_test_rework(ctx: AutopilotContext) -> AutopilotOutcome:
         ).where(work_items.c.task_id == ctx.subject_id,
                 work_items.c.work_item_id.in_([issue.work_item_id, *owners]))).all()
         if any(row.state == "blocked" and row.blocked_reason == "rework_needs_decision" for row in rows):
-            return AutopilotOutcome("skipped", "auto_rework_limit_reached")
+            return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
         ready_ids = tuple(row.work_item_id for row in rows if row.state == "ready"
                           and row.owner_session_id and row.owner_session_id == owners.get(row.work_item_id))
 
@@ -343,7 +337,7 @@ def handle_after_human_test(ctx: AutopilotContext) -> AutopilotOutcome:
     if ctx.dedupe_key.startswith("auto-human-test-rework-"):
         return _handle_human_test_rework(ctx)
     if not ctx.dedupe_key.startswith(("auto-after-human-test-", "auto-after-human-preview-stopped-")):
-        return AutopilotOutcome("skipped", "autopilot_human_test_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
     return _complete_after_merge(ctx, attempt_id=None, key_tag=ctx.dedupe_key)
 
 

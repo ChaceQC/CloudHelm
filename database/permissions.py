@@ -9,7 +9,7 @@ IMMUTABLE_TABLES = (
     "commands", "event_log", "workflow_bindings", "audit_records", "task_declarations",
     "task_inputs", "task_completion_reports", "task_reference_records", "task_evidence_links",
     "task_operation_links", "task_operation_observations",
-    "build_runs",
+    "build_runs", "project_deliveries",
     "releases", "environment_configs", "deployment_plans", "deployment_approvals", "environment_revisions",
 )
 TASK_MUTABLE_TABLES = ("tasks", "work_items", "task_wait_conditions", "task_run_links")
@@ -44,7 +44,7 @@ _IDENTITY_UPDATES = {
         "projects": (
             "name", "revision", "default_budget_amount", "default_budget_currency",
             "default_collaboration_mode", "max_auto_continue_rounds", "max_auto_rework_attempts",
-            "incident_investigation_budget_amount", "default_deployment_binding_ids",
+            "incident_investigation_budget_amount", "default_deployment_binding_ids", "delivery_policy",
             "web_access_enabled", "web_allowed_domains",
             "default_human_test", "default_human_test_skip_allowed",
         ),
@@ -223,6 +223,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT INSERT, UPDATE (revoked) ON cloudhelm.delivery_remote_credentials TO {name}"
             )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_bindings TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_authorizations TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.deployment_closeouts TO {name}")
             connection.exec_driver_sql(
                 "GRANT UPDATE (config_revision, active_operation_id, release_id, config_revision_id) "

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 import os
 from typing import Literal
 from uuid import uuid4
@@ -22,6 +20,7 @@ from modules.collaboration.project_inputs import create_bound_task, project_chec
 from modules.collaboration.tables import tasks
 from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.deployment_application import delivery_context
+from modules.delivery.deployment_control import check_approval_current
 from modules.delivery.deployment_readiness import inspect_delivery, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import deployment_approvals
@@ -29,15 +28,13 @@ from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import fresh_target
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.integration.git_merge import MergeGitStore
 from modules.operations.repair_source import register_task_commit
 from modules.projects.deployment_adoption import _check_head
 from modules.projects.deployment_analysis import registered_source
-from modules.projects.tables import projects
+from modules.projects.deliveries import record_delivery
+from modules.projects.tables import project_deliveries, projects
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.delivery_requests import (
     CreateDeploymentReworkRequest,
@@ -126,17 +123,16 @@ def _diagnose_plan_in_uow(
     except TaskBoundaryError:
         occupied_ports = ()
 
-    approval = connection.execute(select(deployment_approvals).where(
+    operation_id = connection.scalar(select(deployment_approvals.c.value_json["operation_id"].astext).where(
         deployment_approvals.c.project_id == project_id,
         deployment_approvals.c.plan_id == plan_id,
-    )).mappings().one_or_none()
+    ))
 
     reason_codes: list[str] = []
     problem_lines: list[str] = []
     auto_fixable = False
 
-    if approval is not None:
-        operation_id = approval["operation_id"]
+    if operation_id is not None:
         results = step_results(connection, operation_id)
         for step in plan.steps:
             res = results.get(step.step_id)
@@ -174,7 +170,7 @@ def _diagnose_plan_in_uow(
         release_id=plan.release_id,
         source_commit=release.source_commit,
         original_task_id=release.task_id,
-        approved=approval is not None,
+        approved=operation_id is not None,
         reason_codes=tuple(dict.fromkeys(reason_codes)),
         problem_lines=tuple(problem_lines),
         occupied_ports=occupied_ports,
@@ -300,7 +296,7 @@ def create_deployment_rework(
     idempotency_key: str,
     trigger: Literal["manual", "auto"] = "manual",
 ) -> DeploymentReworkResult:
-    """检查部署计划失败原因，自动或人工创建一个绑定最新主线提交的修复研发任务并立即启动。"""
+    """检查部署失败原因，从原交付分支的最新提交启动修复。"""
     # 1. 先检查幂等与权限，按需收集无事务外部检查（HTTPS / 归档）。
     with UnitOfWork(agents.control_engine) as uow:
         _authorize_rework_project(uow, actor, project_id)
@@ -354,24 +350,17 @@ def create_deployment_rework(
             raise TaskBoundaryError("deployment_rework_reason_required", status_code=422)
 
         source, _ = registered_source(uow.connection, project_id)
+        original = uow.connection.execute(select(
+            project_deliveries.c.source_id, project_deliveries.c.target_branch,
+        ).where(project_deliveries.c.task_id == diag.original_task_id)).one_or_none()
+        if original:
+            if original.source_id != source.source_id:
+                raise TaskBoundaryError("repair_repository_mismatch")
+            source = source.model_copy(update={"target_branch": original.target_branch})
         budget, human_mode, skip_allowed = _inherit_task_policy(uow.connection, project_id, diag.original_task_id)
 
-    # 3. 从托管 Git 读取当前主线最新提交并解析项目可写范围与描述符。
-    registry_mod = import_module("services.dev-runner.engineering_registry")
-    try:
-        with (
-            registry_mod.EngineeringRegistry(agents.engineering_registration).admit(0) as storage,
-            closing(GitObjectStore(storage.git_root)) as git,
-        ):
-            git.register_source(source)
-            current_tip = MergeGitStore(git).current_tip(source)
-    except WorkspaceFileError as error:
-        raise TaskBoundaryError(error.code, status_code=422) from None
-    except (OSError, registry_mod.DevelopmentStorageError, registry_mod.EngineeringRegistryError):
-        raise TaskBoundaryError("source_storage_unavailable", status_code=503) from None
-
     current_tip, writable_globs, protected_globs, descriptor = _check_head(
-        agents.engineering_registration, source, current_tip, (), allow_default=True, allow_advance=True,
+        agents.engineering_registration, source, diag.source_commit, (), allow_default=True, allow_advance=True,
     )
     checks = project_checks(descriptor)
     title, goal, summary = _build_rework_task_text(diag, request.reason)
@@ -399,6 +388,12 @@ def create_deployment_rework(
         existing = existing_rework_for_plan(uow.connection, project_id, plan_id)
         if existing is not None:
             return existing
+        if trigger == "auto":
+            context = delivery_context(uow, actor, project_id, "resource.read")
+            lock_binding(uow.connection, project_id, diag.binding_id)
+            approval = read_object(uow.connection, project_id, "approval", plan_id).value
+            check_approval_current(context, plan_obj, approval, uow.connection.scalar(select(func.clock_timestamp())),
+                                   for_repair=True)
         now = uow.connection.scalar(select(func.clock_timestamp()))
         source_ref = register_task_commit(
             uow.connection, project_id, source.source_id, current_tip, now, decision.envelope,
@@ -413,6 +408,8 @@ def create_deployment_rework(
             human_test=human_mode, skip_allowed=skip_allowed,
             mode=request.collaboration_mode, client=agents.client,
         )
+        record_delivery(uow.connection, project_id, command.command_id, created.task.task_id,
+                        "deployment_rework", source_ref, source.target_branch, binding_id=diag.binding_id)
         rework_result = DeploymentReworkResult(
             command_id=command.command_id,
             plan_id=plan_id,

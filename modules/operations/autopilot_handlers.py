@@ -12,6 +12,7 @@ from modules.agent_runtime.autopilot_handlers import _agent_starter
 from modules.agent_runtime.model_config_store import resolve_selection_in_uow
 from modules.collaboration.errors import TaskBoundaryError
 from modules.operations.application import read_incident
+from modules.operations.autopilot import admit_incident
 from modules.operations.investigation import start_investigation
 from modules.operations.investigation_tables import incident_investigations
 from modules.projects.tables import projects
@@ -33,31 +34,32 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
     with UnitOfWork(runtime.control_engine) as uow:
         item = read_incident(uow.connection, ctx.project_id, ctx.subject_id)
         if item.status not in {"investigating", "observing"}:
-            return AutopilotOutcome("skipped", "incident_not_active")
+            return AutopilotOutcome("completed", "incident_not_active")
         link = uow.connection.execute(
             select(incident_investigations).where(
                 incident_investigations.c.incident_id == ctx.subject_id,
             )
         ).mappings().one_or_none()
         if link is None or not (link["report_json"] or {}).get("release_id"):
-            return AutopilotOutcome("skipped", "investigation_release_missing")
+            return AutopilotOutcome("waiting_user", "investigation_release_missing")
         if link["task_id"]:
-            return AutopilotOutcome("skipped", "investigation_already_started")
+            return AutopilotOutcome("completed", "investigation_already_started")
         project = uow.connection.execute(
             select(
                 projects.c.incident_investigation_budget_amount,
                 projects.c.default_budget_currency,
+                projects.c.delivery_policy,
             ).where(projects.c.project_id == ctx.project_id)
         ).mappings().one_or_none()
         if project is None:
-            return AutopilotOutcome("skipped", "project_not_found")
+            return AutopilotOutcome("failed", "project_not_found")
         budget_amount = project["incident_investigation_budget_amount"]
-        if Decimal(budget_amount) <= 0:
-            return AutopilotOutcome("skipped", "incident_auto_investigation_disabled")
+        if "investigate" not in project["delivery_policy"].get("incident_actions", ["investigate"]) or Decimal(budget_amount) <= 0:
+            return AutopilotOutcome("waiting_user", "incident_auto_investigation_disabled")
         try:
             resolve_selection_in_uow(uow.connection, ctx.project_id)
         except TaskBoundaryError as error:
-            return AutopilotOutcome("skipped", error.code)
+            return AutopilotOutcome("waiting_user", error.code)
         body = InvestigationRequest(
             budget=TaskBudget(amount=budget_amount, currency=project["default_budget_currency"]),
         )
@@ -71,8 +73,8 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
         body,
         key=f"auto-investigate-{_short_hash(ctx.subject_id)}",
     )
-    return AutopilotOutcome("succeeded", "incident_investigation_queued")
+    return AutopilotOutcome("waiting_external", "incident_investigation_queued")
 
 
 def register_operations_autopilot_handlers() -> None:
-    register_autopilot_handler("incident.auto_investigate", handle_incident_auto_investigate)
+    register_autopilot_handler("incident.auto_investigate", handle_incident_auto_investigate, admit_incident)

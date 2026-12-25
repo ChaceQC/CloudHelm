@@ -12,6 +12,7 @@ from packages.contracts.p1.task_results import TaskCommandResult
 class ProjectTaskResult(Contract):
     task: TaskCommandResult
     input_set_ref: EngineeringRef
+    delivery_id: Identifier | None = None
 
 EngineeringWorkflowName = Literal[
     "projects.source_import.v1", "workspaces.operation.v1", "delivery.build.v1",

@@ -160,7 +160,7 @@ def persist_incident(connection, incident: Incident, change: str, *, command_id=
     if change == "opened" and client is not None and _can_enqueue_autopilot(
         connection, incident.project_id, event_command_id
     ):
-        from modules.workflow.autopilot import enqueue_autopilot
+        from modules.operations.autopilot import enqueue_autopilot
 
         enqueue_autopilot(
             SimpleNamespace(connection=connection),

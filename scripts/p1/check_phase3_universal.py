@@ -113,7 +113,7 @@ remote_obs = import_module("services.remote-agent.observations")
 remote_release_val = import_module("services.remote-agent.release_validation")
 
 PROJECT = "p3-universal"
-API_SCHEMA = "p1-hub-api-r28"
+API_SCHEMA = "p1-hub-api-r29"
 CUSTOM_MIGRATION_VERSION = "20261224-go-001"
 CUSTOM_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
 

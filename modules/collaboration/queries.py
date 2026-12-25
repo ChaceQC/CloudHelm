@@ -32,7 +32,7 @@ def _control_blockers(context, declaration, head):
     return project_task_control_facts(context.uow.connection, task, declaration, head).blockers
 
 
-def task_view(context) -> TaskView:
+def task_view(context, delivery_id: str | None) -> TaskView:
     from modules.integration.composition import latest_composition
 
     task = context.task
@@ -74,6 +74,7 @@ def task_view(context) -> TaskView:
     visible = visible_blockers(context, blockers)
     stage, attention = derive_task_stage(context.uow.connection, task, items, visible, composition)
     return TaskView(
+        delivery_id=delivery_id,
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
         declaration=declaration, latest_requirement_change=last_change,

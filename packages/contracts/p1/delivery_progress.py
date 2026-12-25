@@ -1,0 +1,65 @@
+"""单次交付的进度和相关故障、修复记录。"""
+
+from typing import Literal
+
+from packages.contracts.p0.decision_common import Contract, Identifier, Revision
+from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.p0.task_control_contracts import TaskState
+from packages.contracts.p1.delivery_records import DeploymentStatus
+from packages.contracts.p1.projects import DeliveryPolicy
+from packages.contracts.p2.merge_queue import MergeQueueState
+
+
+class DeliveryStep(Contract):
+    kind: Literal["task", "agent_run", "autopilot", "merge", "final_check", "release_check", "release", "deployment_plan",
+                  "deployment", "monitoring"]
+    object_id: Identifier
+    state: Identifier
+    action: Identifier | None = None
+    reason_code: Identifier | None = None
+    resume_by: str | None = None
+
+
+class DeliveryDeployment(Contract):
+    binding_id: Identifier
+    plan_id: Identifier | None = None
+    operation_id: Identifier | None = None
+    state: DeploymentStatus | Literal["cancel_requested", "stopped", "config_needed", "rejected"] | None = None
+    last_completed_at: UtcTimestamp | None = None
+    reason_code: Identifier | None = None
+    resume_by: str | None = None
+
+
+class DeliveryRelation(Contract):
+    binding_id: Identifier
+    release_id: Identifier
+    plan_id: Identifier | None
+    incident_id: Identifier | None
+    repair_task_id: Identifier | None
+    repair_delivery_id: Identifier | None
+
+
+class DeliveryProgress(Contract):
+    project_id: Identifier
+    delivery_id: Identifier
+    origin: Literal["requirement", "adoption", "deployment_rework", "incident_repair"]
+    source_id: Identifier
+    source_commit: Identifier
+    target_branch: str
+    project_revision: Revision
+    policy: DeliveryPolicy
+    binding_ids: tuple[Identifier, ...]
+    task_id: Identifier
+    task_state: TaskState
+    completion_report_id: Identifier | None
+    merge_entry_id: Identifier | None
+    merge_state: MergeQueueState | None
+    build_operation_id: Identifier | None
+    final_check: DeliveryStep | None
+    release_check: DeliveryStep | None
+    release_id: Identifier | None
+    deployments: tuple[DeliveryDeployment, ...]
+    related: tuple[DeliveryRelation, ...]
+    last_completed: DeliveryStep | None
+    current: DeliveryStep | None
+    final_result: DeliveryStep | None

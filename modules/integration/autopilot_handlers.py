@@ -12,11 +12,12 @@ from database.commands import commands
 from database.connection import BusinessPools
 from database.uow import UnitOfWork, require_transaction
 from modules.agent_runtime.autopilot_handlers import (
-    _agent_starter, _has_active_handoff, _has_open_wait, _start_work_item_run, _task_app, _task_is_current,
-    register_candidate_ready_hook,
+    _agent_starter, _has_open_wait, _task_app, register_candidate_ready_hook,
 )
 from modules.agent_runtime.registration import active_work_item_run
 from modules.agent_runtime.tables import agent_sessions
+from modules.collaboration.agent_start import start_work_item_run
+from modules.collaboration.autopilot import admit_task, enqueue_autopilot, has_active_handoff, task_is_current
 from modules.collaboration.tables import task_declarations, tasks, work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.identity.actors import actor_for_command
@@ -33,9 +34,7 @@ from modules.integration.merge_records import entry_for_attempt, queue_head, rea
 from modules.integration.merge_tables import merge_queue
 from modules.integration.product_checks import last_check, start_check
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import (
-    AutopilotContext, AutopilotOutcome, enqueue_autopilot, register_autopilot_handler,
-)
+from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
 from modules.workspaces.development_tables import (
     workspace_development_environment_operations as dev_operations,
     workspace_development_environments as dev_environments,
@@ -115,12 +114,12 @@ def _enqueue_candidate(ctx: AutopilotContext, candidate_id: str, *, key_source: 
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         if _has_active_merge_candidate(uow.connection, ctx.subject_id, candidate_id):
-            return AutopilotOutcome("skipped", "merge_candidate_already_enqueued")
+            return AutopilotOutcome("waiting_external", "merge_candidate_already_enqueued")
         request = EnqueueMergeRequest(
             expected_version=task["version"],
             expected_control_revision=task["control_revision"],
@@ -131,7 +130,7 @@ def _enqueue_candidate(ctx: AutopilotContext, candidate_id: str, *, key_source: 
         ctx.actor, ctx.subject_id, request,
         idempotency_key=f"auto-enqueue-{short_hash(key_source)}",
     )
-    return AutopilotOutcome("succeeded", "merge_enqueued")
+    return AutopilotOutcome("waiting_external", "merge_enqueued")
 
 
 def _refresh_stale_submitted_dependents(
@@ -166,8 +165,8 @@ def _refresh_stale_submitted_dependents(
         locked_task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         ).with_for_update()).mappings().one_or_none()
-        if not _task_is_current(locked_task, ctx):
-            return None
+        if not task_is_current(locked_task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         for item_id, _, _, refreshed, req in stale:
             updated = req.model_copy(update={"dependency_candidates": refreshed})
             uow.connection.execute(update(work_items).where(
@@ -177,24 +176,23 @@ def _refresh_stale_submitted_dependents(
                 run_requirements_json=updated.model_dump(mode="json"),
             ))
     starter = _agent_starter(ctx)
-    queued = 0
+    queued = False
     for item_id, session_id, session_version, refreshed, _ in stale:
         deps_text = ", ".join(f"{k}={v}" for k, v in sorted(refreshed.items()))
         msg = (
             f"【上游候选已更新】依赖工作项已提交新候选（{deps_text}）。"
             "请查看最新上游差异，核对当前工作区是否需要同步适配并重新提交有效候选版本。"
         )
-        outcome, _ = _start_work_item_run(
+        outcome = start_work_item_run(
             ctx, starter, item_id, role="developer",
             session_id=session_id, expected_session_version=session_version,
             idempotency_key=f"auto-dep-refresh-{short_hash(run_id + ':' + item_id)}",
-            human_message=msg,
+            human_message=msg, queued_code="dependent_rework_queued",
         )
-        if outcome == "succeeded":
-            queued += 1
-    if queued:
-        return AutopilotOutcome("succeeded", "dependent_rework_queued")
-    return None
+        if outcome.state in {"waiting_user", "failed"}:
+            return outcome
+        queued |= outcome.reason_code == "dependent_rework_queued"
+    return AutopilotOutcome("waiting_external", "dependent_rework_queued") if queued else outcome
 
 
 def _handle_multi_candidate_ready(
@@ -208,26 +206,26 @@ def _handle_multi_candidate_ready(
         return refreshed
     needed = integration_req.assignment.depends_on
     if not needed or not all(key in submitted for key in needed):
-        return AutopilotOutcome("skipped", "composition_sources_not_ready")
+        return AutopilotOutcome("waiting_external", "composition_sources_not_ready")
 
     candidate_ids = {key: submitted[key] for key in needed}
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         fresh_task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(fresh_task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(fresh_task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         for key in needed:
             row, _ = items_by_key[key]
             if row["state"] not in {"submitted", "accepted"}:
-                return AutopilotOutcome("skipped", "composition_sources_not_ready")
+                return AutopilotOutcome("waiting_external", "composition_sources_not_ready")
             if active_work_item_run(uow.connection, ctx.subject_id, row["work_item_id"], row["owner_session_id"]):
-                return AutopilotOutcome("skipped", "waiting_other_work_items")
+                return AutopilotOutcome("waiting_external", "waiting_other_work_items")
         if pending_workspace_operations(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_operation_pending")
+            return AutopilotOutcome("waiting_external", "workspace_operation_pending")
         latest = latest_composition(uow.connection, fresh_task)
         if latest is not None and latest.state == "queued":
-            return AutopilotOutcome("skipped", "composition_pending")
+            return AutopilotOutcome("waiting_external", "composition_pending")
         if (latest is not None and latest.state == "ready" and latest.candidate_id
                 and {src.key: src.candidate_id for src in latest.sources} == candidate_ids
                 and integration_req.submitted_candidate_id == latest.candidate_id):
@@ -254,14 +252,14 @@ def _handle_multi_candidate_ready(
         idempotency_key=f"auto-compose-{short_hash(compose_sig)}",
     )
     if composed.status_code == 202:
-        return AutopilotOutcome("succeeded", "composition_queued")
+        return AutopilotOutcome("waiting_external", "composition_queued")
     if composed.status_code == 200:
         with UnitOfWork(ctx.runtime.control_engine) as uow:
             cur_task = uow.connection.execute(select(tasks).where(tasks.c.task_id == ctx.subject_id)).mappings().one()
             latest = latest_composition(uow.connection, cur_task)
         if latest is not None and latest.state == "ready" and latest.candidate_id:
             return _enqueue_candidate(ctx, latest.candidate_id, key_source=latest.operation_id)
-    return AutopilotOutcome("skipped", composed.body.code)
+    return AutopilotOutcome("failed", composed.body.code)
 
 
 def handle_candidate_ready(
@@ -271,8 +269,8 @@ def handle_candidate_ready(
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         rows = uow.connection.execute(select(work_items).where(
             work_items.c.task_id == ctx.subject_id,
             work_items.c.declaration_id == task["declaration_id"],
@@ -308,7 +306,7 @@ def handle_candidate_ready(
     if multi:
         return _handle_multi_candidate_ready(ctx, run_id, task, items_by_key)
     if not candidate_id:
-        return AutopilotOutcome("skipped", "candidate_not_found")
+        return AutopilotOutcome("failed", "candidate_not_found")
     return _enqueue_candidate(ctx, candidate_id, key_source=candidate_id)
 
 
@@ -330,22 +328,22 @@ def handle_composition_conflict(ctx: AutopilotContext, latest) -> AutopilotOutco
 
 def handle_after_composition(ctx: AutopilotContext) -> AutopilotOutcome:
     if not ctx.dedupe_key.startswith("auto-after-compose-"):
-        return AutopilotOutcome("skipped", "autopilot_composition_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_composition_key_unrecognized")
     operation_id = ctx.dedupe_key.removeprefix("auto-after-compose-")
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         latest = latest_composition(uow.connection, task)
     if latest is None or latest.operation_id != operation_id:
-        return AutopilotOutcome("skipped", "composition_not_current")
+        return AutopilotOutcome("completed", "composition_not_current")
     if latest.state == "ready" and latest.candidate_id:
         return _enqueue_candidate(ctx, latest.candidate_id, key_source=latest.operation_id)
     if latest.state == "blocked" and latest.code in _REWORKABLE_COMPOSITION_CODES:
         return handle_composition_conflict(ctx, latest)
-    return AutopilotOutcome("skipped", latest.code)
+    return AutopilotOutcome("failed", latest.code)
 
 
 def _resolve_project_actor_in_uow(uow: UnitOfWork, task: Mapping[str, Any], task_actor):
@@ -387,16 +385,16 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
-        if _has_active_handoff(uow.connection, ctx.subject_id):
-            return AutopilotOutcome("skipped", "workspace_handoff_active")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if has_active_handoff(uow.connection, ctx.subject_id):
+            return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         head = queue_head(
             uow.connection, entry.project_id, entry.source.source_id, entry.source.target_branch,
         )
         if (head is None or head.entry_id != entry.entry_id
                 or head.attempt_id != entry.attempt_id or head.state != "awaiting_evidence"):
-            return AutopilotOutcome("skipped", "merge_entry_not_head")
+            return AutopilotOutcome("waiting_external", "merge_entry_not_head")
 
         open_envs = uow.connection.execute(select(dev_environments).where(
             dev_environments.c.task_id == ctx.subject_id,
@@ -409,13 +407,13 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
                 dev_operations.c.operation_state == "unknown",
             ).limit(1)) is not None
             if has_unknown:
-                return AutopilotOutcome("skipped", "workspace_development_operation_unknown")
+                return AutopilotOutcome("waiting_external", "workspace_development_operation_unknown")
             has_pending = uow.connection.scalar(select(dev_operations.c.operation_id).where(
                 dev_operations.c.task_id == ctx.subject_id,
                 dev_operations.c.operation_state == "pending",
             ).limit(1)) is not None
             if has_pending or pending_workspace_operations(uow.connection, ctx.subject_id):
-                return AutopilotOutcome("skipped", "workspace_development_operation_pending")
+                return AutopilotOutcome("waiting_external", "workspace_development_operation_pending")
             env = open_envs[0]
             ws = read_workspace_row(uow.connection, env["workspace_id"])
             dispose_req = DisposeWorkspaceDevelopmentRequest(
@@ -439,10 +437,10 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
                 event_log.c.payload["subject_id"].astext == head.attempt_id,
             )
             if existing is not None:
-                return AutopilotOutcome("skipped", "final_check_already_started")
+                return AutopilotOutcome("waiting_external", "final_check_already_started")
             project_actor = _resolve_project_actor_in_uow(uow, task, ctx.actor)
             if project_actor is None:
-                return AutopilotOutcome("skipped", "verification_product_source_required")
+                return AutopilotOutcome("waiting_user", "verification_product_source_required")
             final_request = (
                 FinalCheckRequest(
                     expected_version=task["version"],
@@ -455,12 +453,12 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
 
     if dispose_target is not None:
         if runtime.engineering is None or getattr(runtime.engineering, "development", None) is None:
-            return AutopilotOutcome("skipped", "workspace_development_unavailable")
+            return AutopilotOutcome("failed", "workspace_development_unavailable")
         env_id, dispose_req, key = dispose_target
         res = runtime.engineering.development.control(ctx.actor, env_id, dispose_req, key)
         if res.status_code == 202:
-            return AutopilotOutcome("succeeded", "dev_env_dispose_queued")
-        return AutopilotOutcome("skipped", res.body.code)
+            return AutopilotOutcome("waiting_external", "dev_env_dispose_queued")
+        return AutopilotOutcome("failed", res.body.code)
 
     assert final_request is not None
     req, project_actor, key = final_request
@@ -469,7 +467,7 @@ def _dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry)
         client=runtime.client,
     )
     start_check(check_runtime, ctx.actor, ctx.subject_id, req, key, project_actor=project_actor)
-    return AutopilotOutcome("succeeded", "final_check_queued")
+    return AutopilotOutcome("waiting_external", "final_check_queued")
 
 
 def handle_merge_conflict_for_entry(ctx: AutopilotContext, entry: MergeQueueEntry) -> AutopilotOutcome:
@@ -477,8 +475,8 @@ def handle_merge_conflict_for_entry(ctx: AutopilotContext, entry: MergeQueueEntr
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         attempt = read_attempt(uow.connection, entry.attempt_id)
         targets = merge_conflict_targets(uow.connection, task, entry, attempt)
     paths = attempt.conflict_paths if attempt is not None else ()
@@ -499,23 +497,23 @@ def handle_merge_conflict_for_entry(ctx: AutopilotContext, entry: MergeQueueEntr
 
 def handle_after_merge_prepared(ctx: AutopilotContext) -> AutopilotOutcome:
     if not ctx.dedupe_key.startswith("auto-merge-prepared-"):
-        return AutopilotOutcome("skipped", "autopilot_merge_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_merge_key_unrecognized")
     attempt_id = ctx.dedupe_key.removeprefix("auto-merge-prepared-")
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         entry = entry_for_attempt(uow.connection, attempt_id)
         if entry.task_id != ctx.subject_id or entry.attempt_id != attempt_id:
-            return AutopilotOutcome("skipped", "integration_attempt_not_current")
+            return AutopilotOutcome("completed", "integration_attempt_not_current")
 
     if entry.state == "conflict":
         return handle_merge_conflict_for_entry(ctx, entry)
     if entry.state == "awaiting_evidence":
         return _dispose_or_start_final_check(ctx, entry)
-    return AutopilotOutcome("skipped", "merge_entry_not_actionable")
+    return AutopilotOutcome("completed", "merge_entry_not_actionable")
 
 
 def _task_head_awaiting_evidence(connection, task_id: str) -> MergeQueueEntry | None:
@@ -538,11 +536,11 @@ def handle_after_dev_env_disposed(ctx: AutopilotContext) -> AutopilotOutcome:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         head = _task_head_awaiting_evidence(uow.connection, ctx.subject_id)
     if head is None:
-        return AutopilotOutcome("skipped", "merge_entry_not_head")
+        return AutopilotOutcome("waiting_external", "merge_entry_not_head")
     return _dispose_or_start_final_check(ctx, head)
 
 
@@ -551,8 +549,8 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         report: VerificationReport | None = None
         if check.report_id:
             payload = uow.connection.scalar(select(event_log.c.payload).where(
@@ -565,7 +563,7 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
 
     reason = check.reason_code or ""
     if check.state == "unknown" or reason.endswith(_UNKNOWN_SUFFIXES):
-        return AutopilotOutcome("skipped", reason or "verification_result_unknown")
+        return AutopilotOutcome("waiting_external", reason or "verification_result_unknown")
     if check.state == "succeeded":
         if check.report_id and report is not None:
             return trigger_auto_merge_after_final_check(ctx, entry, check.report_id)
@@ -573,15 +571,15 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
             return trigger_auto_merge_after_final_check(
                 ctx, entry, None, build_operation_id=check.build_operation_id,
             )
-        return AutopilotOutcome("skipped", "verification_report_missing")
+        return AutopilotOutcome("failed", "verification_report_missing")
     if check.state != "failed":
-        return AutopilotOutcome("skipped", "final_check_not_finished")
+        return AutopilotOutcome("waiting_external", "final_check_not_finished")
 
     if check.report_id is not None:
         if report is None or report.evidence.result in {"unknown", "not_run"}:
-            return AutopilotOutcome("skipped", "verification_result_unknown")
+            return AutopilotOutcome("waiting_external", "verification_result_unknown")
         if report.evidence.result != "failed":
-            return AutopilotOutcome("skipped", reason or "verification_failed")
+            return AutopilotOutcome("failed", reason or "verification_failed")
         details = [
             f"验收报告：{report.report_id}（合并尝试 {check.request.attempt_id}）",
             f"失败检查项：{', '.join(report.failed_check_ids) if report.failed_check_ids else '无'}",
@@ -625,25 +623,25 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
             target_work_item_ids=delivery_targets or targets,
             merge_entry=entry,
         )
-    return AutopilotOutcome("skipped", reason or "verification_failed")
+    return AutopilotOutcome("failed", reason or "verification_failed")
 
 
 def handle_after_final_check(ctx: AutopilotContext) -> AutopilotOutcome:
     if not ctx.dedupe_key.startswith("auto-after-final-check-"):
-        return AutopilotOutcome("skipped", "autopilot_check_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_check_key_unrecognized")
     check_command_id = ctx.dedupe_key.removeprefix("auto-after-final-check-")
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if not _task_is_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_current")
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
         check = last_check(uow.connection, event_log.c.command_id == check_command_id)
         if check is None or check.task_id != ctx.subject_id or not isinstance(check.request, FinalCheckRequest):
-            return AutopilotOutcome("skipped", "final_check_not_found")
+            return AutopilotOutcome("failed", "final_check_not_found")
         entry = read_entry(uow.connection, check.request.entry_id)
         if entry.attempt_id != check.request.attempt_id or entry.state != "awaiting_evidence":
-            return AutopilotOutcome("skipped", "integration_attempt_not_current")
+            return AutopilotOutcome("completed", "integration_attempt_not_current")
     return process_final_check_outcome(ctx, entry, check)
 
 
@@ -676,9 +674,9 @@ def enqueue_after_dev_env_disposed_in_uow(uow: UnitOfWork, client, operation_id:
 
 def register_integration_autopilot_handlers() -> None:
     register_candidate_ready_hook(handle_candidate_ready)
-    register_autopilot_handler("task.after_composition", handle_after_composition)
-    register_autopilot_handler("task.after_merge_prepared", handle_after_merge_prepared)
-    register_autopilot_handler("task.after_dev_env_disposed", handle_after_dev_env_disposed)
-    register_autopilot_handler("task.after_final_check", handle_after_final_check)
-    register_autopilot_handler("task.after_merge_applied", handle_after_merge_applied)
-    register_autopilot_handler("task.after_human_test", handle_after_human_test)
+    register_autopilot_handler("task.after_composition", handle_after_composition, admit_task)
+    register_autopilot_handler("task.after_merge_prepared", handle_after_merge_prepared, admit_task)
+    register_autopilot_handler("task.after_dev_env_disposed", handle_after_dev_env_disposed, admit_task)
+    register_autopilot_handler("task.after_final_check", handle_after_final_check, admit_task)
+    register_autopilot_handler("task.after_merge_applied", handle_after_merge_applied, admit_task)
+    register_autopilot_handler("task.after_human_test", handle_after_human_test, admit_task)

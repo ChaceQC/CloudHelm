@@ -7,6 +7,7 @@ from typing import Literal
 from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
@@ -26,7 +27,6 @@ from modules.operations.repair_source import register_task_commit
 from modules.operations.repair_tables import incident_repairs
 from modules.projects.source_push import enqueue_auto_push_after_merge_in_uow
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import enqueue_autopilot
 from modules.workspaces.candidate_view import retain_candidate_manifest
 from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
 from packages.contracts.p0.decision_common import Contract, Identifier

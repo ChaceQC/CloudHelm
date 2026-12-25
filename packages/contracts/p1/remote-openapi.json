@@ -2729,6 +2729,19 @@
             "minLength": 1,
             "title": "Approval Id"
           },
+          "preauthorization_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preauthorization Revision"
+          },
           "plan_id": {
             "type": "string",
             "maxLength": 160,

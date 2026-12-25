@@ -341,11 +341,10 @@ def _collect_delivery_sections(
     if latest_release_id is not None:
         manifest = _read_release_cached(connection, project.project_id, latest_release_id, release_cache)
         task_title = _task_title(connection, manifest.task_id, title_cache)
-        default_ids = project.automation.default_deployment_binding_ids
-        target_rows = (
-            [bindings_by_id[bid] for bid in default_ids if bid in bindings_by_id]
-            if default_ids else list(env_rows)
-        )
+        from modules.projects.deliveries import delivery_targets
+
+        default_ids = delivery_targets(connection, manifest.task_id)
+        target_rows = [bindings_by_id[bid] for bid in default_ids if bid in bindings_by_id]
         for binding_row in target_rows:
             binding_id = binding_row["binding_id"]
             if (binding_row["release_id"] == latest_release_id

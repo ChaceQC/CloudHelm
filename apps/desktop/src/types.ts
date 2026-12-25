@@ -198,6 +198,14 @@ export interface PrepareDeploymentResult {
 }
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
 export type CollaborationMode = "single" | "multi";
+export interface ProjectDeliveryPolicy {
+  target_branch: string | null;
+  acceptance: "project" | "required";
+  release: "manual" | "after_acceptance";
+  auto_deploy: boolean;
+  monitoring: "disabled" | "environment";
+  incident_actions: ("investigate" | "restart" | "rollback" | "repair")[];
+}
 export interface ProjectAutomationSettings {
   default_budget_amount: string;
   default_budget_currency: "USD" | "CNY";
@@ -206,16 +214,17 @@ export interface ProjectAutomationSettings {
   max_auto_rework_attempts: number;
   incident_investigation_budget_amount: string;
   default_deployment_binding_ids: string[];
+  delivery_policy: ProjectDeliveryPolicy;
   web_access_enabled: boolean;
   web_allowed_domains: string[];
-  default_human_test?: "disabled" | "required";
-  default_human_test_skip_allowed?: boolean;
+  default_human_test: "disabled" | "required";
+  default_human_test_skip_allowed: boolean;
 }
 export interface Project {
   schema_revision: "p1-identity-r1";
   project_id: string; name: string; owner_user_id: string;
   revision: number; permission_revision: number; policy_revision: number;
-  automation?: ProjectAutomationSettings;
+  automation: ProjectAutomationSettings;
 }
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
 export interface WorkAssignment {
@@ -266,6 +275,7 @@ export interface TaskAttention {
   next_action: string;
 }
 export interface Task {
+  delivery_id: string | null;
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
   is_internal?: boolean; collaboration_mode?: CollaborationMode;
@@ -771,6 +781,7 @@ export interface Deployment extends Json {
   } };
   approval: {
     approval_id: string; approver_user_id: string; approver_display_name?: string | null;
+    preauthorization_revision: number | null;
     approved_at: string; expires_at: string; operation_id: string;
   } | null;
   operation_id: string | null;
@@ -1157,7 +1168,7 @@ export interface RegisteredGitSourceView {
   source_id: string;
   source_revision: number;
   kind?: "managed_bare" | "external";
-  target_branch?: string;
+  target_branch: string;
   source_prefix?: string;
   object_format?: "sha1" | "sha256";
   access_mode?: "read_only" | "read_write";

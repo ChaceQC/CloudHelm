@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from database.connection import BusinessPools
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
@@ -22,7 +23,6 @@ from modules.integration.product_checks import final_inputs, last_check, record_
 from modules.integration.verification import VerificationApplication
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.engineering_enqueuers import build_enqueuer
 from packages.contracts.p1.build_requests import RequestBuildRequest
 from packages.contracts.p1.delivery_requests import CreateReleaseRequest

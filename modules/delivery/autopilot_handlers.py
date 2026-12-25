@@ -9,9 +9,11 @@ from sqlalchemy import select
 
 from database.connection import BusinessPools
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import admit_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
-from modules.delivery.deployment_application import execute_delivery
+from modules.delivery.autopilot import admit_release, enqueue_autopilot
+from modules.delivery.deployment_application import approve_prepared_plan, execute_delivery
 from modules.delivery.deployment_prepare import prepare_deployment
 from modules.delivery.deployment_tables import environment_bindings, releases
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
@@ -23,11 +25,10 @@ from modules.integration.merge_validity import (
 from modules.integration.product_checks import last_check, start_check
 from modules.integration.validity import require_verified_report, selected_verification
 from modules.operations.restart_tables import restart_unconfirmed
-from modules.projects.tables import projects
+from modules.projects.deliveries import delivery_targets
+from modules.projects.tables import project_deliveries, projects
 from modules.sync.tables import event_log
-from modules.workflow.autopilot import (
-    AutopilotContext, AutopilotOutcome, enqueue_autopilot, register_autopilot_handler,
-)
+from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
 from packages.contracts.p1.delivery_records import EnvironmentBinding
 from packages.contracts.p1.delivery_requests import CreateDeploymentReworkRequest
 from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest
@@ -102,17 +103,22 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
         if not _task_completed_and_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_completed")
+            return AutopilotOutcome("completed", "task_not_completed")
+        release_policy = uow.connection.scalar(select(project_deliveries.c.policy_json["release"].astext).where(
+            project_deliveries.c.task_id == ctx.subject_id,
+        ))
+        if release_policy == "manual":
+            return AutopilotOutcome("completed", "development_only")
         resolved = _resolve_completed_release_subject(uow.connection, task)
         if resolved is None:
-            return AutopilotOutcome("skipped", "merged_verification_report_missing")
+            return AutopilotOutcome("failed", "merged_verification_report_missing")
         build_operation_id, subject_id = resolved
         existing_release = uow.connection.scalar(select(releases.c.release_id).where(
             releases.c.project_id == ctx.project_id,
             releases.c.value_json["build_operation_id"].astext == build_operation_id,
         ).limit(1))
         if existing_release is not None:
-            return AutopilotOutcome("skipped", "release_already_created")
+            return AutopilotOutcome("completed", "release_already_created")
         existing_check = last_check(
             uow.connection,
             event_log.c.project_id == ctx.project_id,
@@ -121,20 +127,20 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
         )
         if existing_check is not None:
             if existing_check.state in {"queued", "running", "unknown"}:
-                return AutopilotOutcome("skipped", "release_check_already_pending")
+                return AutopilotOutcome("waiting_external", "release_check_already_pending")
             if existing_check.state == "succeeded":
-                return AutopilotOutcome("skipped", "release_check_already_succeeded")
+                return AutopilotOutcome("completed", "release_check_already_succeeded")
         project_rev = uow.connection.scalar(select(projects.c.revision).where(
             projects.c.project_id == ctx.project_id,
         ))
         if project_rev is None:
-            return AutopilotOutcome("skipped", "project_not_found")
+            return AutopilotOutcome("failed", "project_not_found")
         if ctx.actor.source_scope.resource_kind == "project":
             project_actor = ctx.actor
         else:
             project_actor = _resolve_project_actor_in_uow(uow, task, ctx.actor)
         if project_actor is None:
-            return AutopilotOutcome("skipped", "project_actor_unavailable")
+            return AutopilotOutcome("failed", "project_actor_unavailable")
         request = ReleaseCheckRequest(
             expected_version=task["version"],
             report_id=subject_id,
@@ -151,7 +157,7 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
         key=f"auto-release-check-{_short_hash(ctx.subject_id + ':' + request.report_id)}",
         project_actor=project_actor,
     )
-    return AutopilotOutcome("succeeded", "release_check_queued")
+    return AutopilotOutcome("waiting_external", "release_check_queued")
 
 
 def handle_after_release_check(ctx: AutopilotContext) -> AutopilotOutcome:
@@ -160,7 +166,7 @@ def handle_after_release_check(ctx: AutopilotContext) -> AutopilotOutcome:
     if runtime is None:
         raise RuntimeError("autopilot_runtime_missing")
     if not ctx.dedupe_key.startswith("auto-after-release-check-"):
-        return AutopilotOutcome("skipped", "autopilot_release_check_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_release_check_key_unrecognized")
     check_command_id = ctx.dedupe_key.removeprefix("auto-after-release-check-")
 
     with UnitOfWork(runtime.control_engine) as uow:
@@ -168,13 +174,13 @@ def handle_after_release_check(ctx: AutopilotContext) -> AutopilotOutcome:
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
         if not _task_completed_and_current(task, ctx):
-            return AutopilotOutcome("skipped", "task_not_completed")
+            return AutopilotOutcome("completed", "task_not_completed")
         check = last_check(uow.connection, event_log.c.command_id == check_command_id)
         if (check is None or check.task_id != ctx.subject_id
                 or not isinstance(check.request, ReleaseCheckRequest)):
-            return AutopilotOutcome("skipped", "release_check_not_found")
+            return AutopilotOutcome("failed", "release_check_not_found")
         if check.state != "succeeded" or check.release_request is None:
-            return AutopilotOutcome("skipped", check.reason_code or "release_check_not_succeeded")
+            return AutopilotOutcome("failed", check.reason_code or "release_check_not_succeeded")
         release_request = check.release_request
 
     with UnitOfWork(runtime.engine) as uow:
@@ -184,80 +190,63 @@ def handle_after_release_check(ctx: AutopilotContext) -> AutopilotOutcome:
             autopilot_client=runtime.client,
         )
     if res.status_code == 201 and res.body.outcome == "created":
-        return AutopilotOutcome("succeeded", "release_created")
-    return AutopilotOutcome("skipped", res.body.code)
+        return AutopilotOutcome("ready", "release_created")
+    return AutopilotOutcome("failed", res.body.code)
 
 
 def handle_release_prepare_deployments(ctx: AutopilotContext) -> AutopilotOutcome:
-    """Prepare pending deployment plans + L3 readiness for online default target environments."""
+    """按本次需求选定的顺序准备环境，只有预检和授权都通过才入队。"""
     runtime = ctx.runtime
-    if runtime is None:
-        raise RuntimeError("autopilot_runtime_missing")
     release_id = ctx.subject_id
-
-    eligible_bindings: list[str] = []
     with UnitOfWork(runtime.control_engine) as uow:
-        default_ids = uow.connection.scalar(select(projects.c.default_deployment_binding_ids).where(
-            projects.c.project_id == ctx.project_id,
+        task_id = uow.connection.scalar(select(releases.c.value_json["task_id"].astext).where(
+            releases.c.project_id == ctx.project_id, releases.c.release_id == release_id,
         ))
+        targets = delivery_targets(uow.connection, task_id)
+        if not targets:
+            return AutopilotOutcome("completed", "release_without_deployment_targets")
         rows = uow.connection.execute(select(environment_bindings).where(
             environment_bindings.c.project_id == ctx.project_id,
-        ).order_by(environment_bindings.c.environment_id.asc())).mappings().all()
-        rows_by_id = {row["binding_id"]: row for row in rows}
-        if default_ids:
-            ordered_rows = [rows_by_id[bid] for bid in default_ids if bid in rows_by_id]
-        else:
-            ordered_rows = list(rows)
-        for row in ordered_rows:
-            if row["active_operation_id"] is not None or row["release_id"] == release_id:
+            environment_bindings.c.binding_id.in_(targets),
+        )).mappings()
+        bindings = {row["binding_id"]: row for row in rows}
+        eligible = []
+        for binding_id in targets:
+            row = bindings[binding_id]
+            if row["release_id"] == release_id or row["active_operation_id"] is not None:
                 continue
             binding = EnvironmentBinding.model_validate(row["value_json"])
-            if (restart_unconfirmed(uow.connection, binding.binding_id)
+            if (restart_unconfirmed(uow.connection, binding_id)
                     or target_reconciliation_pending(uow.connection, binding.installation_id)):
                 continue
             try:
                 fresh_target(uow.connection, binding)
-            except TaskBoundaryError:
-                continue
-            eligible_bindings.append(binding.binding_id)
+            except TaskBoundaryError as error:
+                return AutopilotOutcome("waiting_external", error.code)
+            eligible.append(binding_id)
 
-    if not eligible_bindings:
-        return AutopilotOutcome("skipped", "no_online_target_environments")
-
-    planned_ids: list[str] = []
-    config_needed_count = 0
-    last_rejected_code: str | None = None
-    for binding_id in eligible_bindings:
-        res = prepare_deployment(
+    pending = None
+    for binding_id in eligible:
+        prepared = prepare_deployment(
             runtime.engine, runtime.control_engine, ctx.actor, ctx.project_id, binding_id,
             PrepareDeploymentRequest(release_id=release_id),
             idempotency_key=f"auto-prepare-plan-{_short_hash(release_id + ':' + binding_id)}",
-        )
-        if res.body.outcome == "planned":
-            if res.body.plan_id:
-                planned_ids.append(res.body.plan_id)
-        elif res.body.outcome == "config_needed":
-            config_needed_count += 1
+        ).body
+        if prepared.outcome == "rejected":
+            return AutopilotOutcome("failed", prepared.code)
+        if prepared.outcome == "config_needed":
+            pending = "deployment_configuration_required"
+        elif not prepared.readiness.ready:
+            pending = next(check.code for check in prepared.readiness.checks if not check.passed)
         else:
-            last_rejected_code = res.body.code
-
-    if planned_ids and runtime.client is not None:
-        with UnitOfWork(runtime.engine) as uow:
-            for plan_id in planned_ids:
-                enqueue_autopilot(
-                    uow,
-                    runtime.client,
-                    "release.deployment_rework",
-                    release_id,
-                    ctx.source_command_id,
-                    f"auto-deploy-rework-{plan_id}",
-                )
-
-    if planned_ids:
-        return AutopilotOutcome("succeeded", "deployment_plans_prepared")
-    if config_needed_count > 0:
-        return AutopilotOutcome("skipped", "deployment_configuration_required")
-    return AutopilotOutcome("skipped", last_rejected_code or "deployment_prepare_skipped")
+            result = approve_prepared_plan(runtime, prepared)
+            if result is None or result.body.code == "deployment_manual_approval_required":
+                pending = "deployment_manual_approval_required"
+            elif result.body.outcome != "approved":
+                return AutopilotOutcome("failed", result.body.code)
+    if pending:
+        return AutopilotOutcome("waiting_user", pending)
+    return AutopilotOutcome("waiting_external", "deployment_queued" if eligible else "environment_execution_pending")
 
 
 def handle_deployment_rework(ctx: AutopilotContext) -> AutopilotOutcome:
@@ -267,13 +256,13 @@ def handle_deployment_rework(ctx: AutopilotContext) -> AutopilotOutcome:
 
     runtime = ctx.runtime
     if runtime is None or runtime.engineering is None:
-        return AutopilotOutcome("skipped", "deployment_rework_runtime_unavailable")
+        return AutopilotOutcome("failed", "deployment_rework_runtime_unavailable")
     if ctx.dedupe_key.startswith("auto-deploy-rework-"):
         plan_id = ctx.dedupe_key.removeprefix("auto-deploy-rework-")
     elif ctx.dedupe_key.startswith("auto-deploy-failed-"):
         plan_id = ctx.dedupe_key.removeprefix("auto-deploy-failed-")
     else:
-        return AutopilotOutcome("skipped", "autopilot_deploy_rework_key_unrecognized")
+        return AutopilotOutcome("failed", "autopilot_deploy_rework_key_unrecognized")
 
     agents_proxy = SimpleNamespace(
         engine=runtime.engine,
@@ -292,14 +281,14 @@ def handle_deployment_rework(ctx: AutopilotContext) -> AutopilotOutcome:
             trigger="auto",
         )
     except (TaskBoundaryError, IdentityError) as error:
-        return AutopilotOutcome("skipped", error.code)
+        return AutopilotOutcome("waiting_user", error.code)
     if result.already_exists:
-        return AutopilotOutcome("skipped", "deployment_rework_already_exists")
-    return AutopilotOutcome("succeeded", "deployment_rework_queued")
+        return AutopilotOutcome("completed", "deployment_rework_already_exists")
+    return AutopilotOutcome("ready", "deployment_rework_queued")
 
 
 def register_delivery_autopilot_handlers() -> None:
-    register_autopilot_handler("task.after_completed", handle_after_completed)
-    register_autopilot_handler("task.after_release_check", handle_after_release_check)
-    register_autopilot_handler("release.prepare_deployments", handle_release_prepare_deployments)
-    register_autopilot_handler("release.deployment_rework", handle_deployment_rework)
+    register_autopilot_handler("task.after_completed", handle_after_completed, admit_task)
+    register_autopilot_handler("task.after_release_check", handle_after_release_check, admit_task)
+    register_autopilot_handler("release.prepare_deployments", handle_release_prepare_deployments, admit_release)
+    register_autopilot_handler("release.deployment_rework", handle_deployment_rework, admit_release)

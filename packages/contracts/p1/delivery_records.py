@@ -214,6 +214,7 @@ class DeploymentPlan(Contract):
 
 class DeploymentApproval(Contract):
     approval_id: Identifier
+    preauthorization_revision: Revision | None = None
     plan_id: Identifier
     plan_digest: Digest
     binding_id: Identifier

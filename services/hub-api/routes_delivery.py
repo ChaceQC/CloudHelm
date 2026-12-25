@@ -6,6 +6,10 @@ from fastapi.responses import JSONResponse
 from modules.delivery.cancel_application import cancel_deployment
 from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
+from modules.delivery.preauthorization import environment_authorization
+from modules.projects.delivery_progress import delivery_progress
+from packages.contracts.p1.delivery_progress import DeliveryProgress
+from packages.contracts.p1.preauthorization import EnvironmentAuthorization, SetEnvironmentAuthorization
 from packages.contracts.p0.decision_common import Identifier
 from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest, DeploymentCancellation
 from packages.contracts.p1.deployment_readiness import DeploymentReadiness
@@ -40,6 +44,26 @@ from .requests import MAX_CONFIG_FILE_BODY_BYTES, MAX_SECRET_BODY_BYTES, strict_
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["delivery"])
+
+
+@router.get("/deliveries/{delivery_id}", response_model=DeliveryProgress, name="delivery.progress")
+def progress(request: Request, project_id: Identifier, delivery_id: Identifier, actor: ControlActor):
+    return delivery_progress(get_runtime(request).delivery.control_engine, actor, project_id, delivery_id)
+
+
+@router.get("/environments/{binding_id}/preauthorization", response_model=EnvironmentAuthorization,
+            name="delivery.preauthorization.get")
+def authorization(request: Request, project_id: Identifier, binding_id: Identifier, actor: ControlActor):
+    return environment_authorization(get_runtime(request).delivery.control_engine, actor, project_id, binding_id)
+
+
+@router.post("/environments/{binding_id}/preauthorization", response_model=EnvironmentAuthorization,
+             name="delivery.preauthorization.set")
+def set_authorization(request: Request, project_id: Identifier, binding_id: Identifier, actor: NormalActor,
+                      idempotency_key: IdempotencyKey,
+                      body: SetEnvironmentAuthorization = Depends(strict_body(SetEnvironmentAuthorization))):
+    return environment_authorization(get_runtime(request).delivery.engine, actor, project_id, binding_id,
+                                     body, idempotency_key)
 
 
 def _command(request, actor, project_id, body, idempotency_key, target_id=None):

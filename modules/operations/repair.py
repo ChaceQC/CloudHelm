@@ -19,6 +19,7 @@ from modules.operations.investigation_tables import incident_investigations
 from modules.operations.repair_live import ensure_branch, live_source, verified_repository
 from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.operations.repair_tables import incident_repairs
+from modules.projects.deliveries import record_delivery
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -98,6 +99,8 @@ def _create(context, incident, source, criteria, *, budget=None, collaboration_m
     created = _insert_task(uow, envelope, project, create_request)
     bind_task_inputs(uow, context.actor, context.authorization, envelope, source.original_task_id, created, declaration)
     branch = "refs/heads/cloudhelm/repair-" + delivery_digest([incident.incident_id, source.source_commit])[7:]
+    record_delivery(db, project_id, envelope.command_id, created.task_id, "incident_repair", reference,
+                    branch, binding_id=incident.binding_id)
     result = IncidentRepair(incident_id=incident.incident_id, project_id=project_id, command_id=envelope.command_id,
         task_id=created.task_id, source=source, maintenance_branch=branch, acceptance_criteria=criteria,
         created_at=db.scalar(select(func.clock_timestamp())))

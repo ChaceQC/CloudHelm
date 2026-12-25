@@ -15,6 +15,24 @@ ProjectBudgetAmount = Annotated[
 ProjectBudgetCurrency = Literal["USD", "CNY"]
 
 
+class DeliveryPolicy(Contract):
+    target_branch: str | None = Field(default=None, max_length=200)
+    acceptance: Literal["project", "required"] = "project"
+    release: Literal["manual", "after_acceptance"] = "after_acceptance"
+    auto_deploy: StrictBool = False
+    monitoring: Literal["disabled", "environment"] = "disabled"
+    incident_actions: tuple[Literal["investigate", "restart", "rollback", "repair"], ...] = Field(
+        default=("investigate",), max_length=4,
+    )
+
+    @field_validator("target_branch")
+    @classmethod
+    def branch(cls, value: str | None) -> str | None:
+        from packages.contracts.p1.source_requests import normalize_target_branch
+
+        return normalize_target_branch(value) if value is not None else None
+
+
 class ProjectAutomationSettings(Contract):
     """Default automation parameters stored on a Project."""
 
@@ -25,6 +43,7 @@ class ProjectAutomationSettings(Contract):
     max_auto_rework_attempts: int = Field(default=3, strict=True, ge=0, le=16)
     incident_investigation_budget_amount: ProjectBudgetAmount = "2"
     default_deployment_binding_ids: tuple[Identifier, ...] = Field(default=(), max_length=32)
+    delivery_policy: DeliveryPolicy = DeliveryPolicy()
     web_access_enabled: StrictBool = False
     web_allowed_domains: tuple[str, ...] = Field(default=(), max_length=32)
     default_human_test: Literal["disabled", "required"] = "disabled"

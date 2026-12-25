@@ -58,6 +58,17 @@ environment_bindings = Table("environment_bindings", metadata,
                     "AND config_revision BETWEEN 0 AND 9007199254740991", name="revisions"),
 )
 
+environment_authorizations = Table("environment_authorizations", metadata,
+    Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), primary_key=True),
+    Column("revision", BigInteger, primary_key=True),
+    Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
+    Column("command_id", String(160), ForeignKey("cloudhelm.commands.command_id", deferrable=True,
+           initially="DEFERRED"), nullable=False, unique=True),
+    Column("scope", JSONB(none_as_null=True)),
+    Column("updated_by", String(160), ForeignKey("cloudhelm.users.user_id"), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 target_observations = Table("delivery_target_observations", metadata,
     Column("observation_id", String(160), primary_key=True),
     Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), nullable=False),

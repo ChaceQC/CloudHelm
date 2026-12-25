@@ -25,6 +25,7 @@ def project_automation_from_row(row: Mapping[str, Any]) -> ProjectAutomationSett
         max_auto_rework_attempts=row["max_auto_rework_attempts"],
         incident_investigation_budget_amount=row["incident_investigation_budget_amount"],
         default_deployment_binding_ids=tuple(row["default_deployment_binding_ids"] or ()),
+        delivery_policy=row["delivery_policy"],
         web_access_enabled=bool(row.get("web_access_enabled", False)),
         web_allowed_domains=tuple(row.get("web_allowed_domains") or ()),
         default_human_test=row.get("default_human_test") or "disabled",

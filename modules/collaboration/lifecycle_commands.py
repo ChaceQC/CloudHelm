@@ -7,13 +7,14 @@ from sqlalchemy import insert, select, update
 from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
+from modules.collaboration.autopilot import enqueue_autopilot, has_active_handoff
 from modules.collaboration.command_support import (
     assert_result_read_access, command_result, persist_result, prepare_task_command,
     record_event, rejected_result, update_task,
 )
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task, require_ordinary_progress
+from modules.collaboration.guards import check_ordinary_progress, read_task
 from modules.collaboration.records import contract_digest, validate_declaration_references
 from modules.collaboration.tables import task_declarations, tasks, work_items
 from modules.identity.actors import AuthoritativeResource, validate_actor
@@ -22,7 +23,6 @@ from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.operations.investigation_tables import incident_investigations
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from modules.workflow.autopilot import enqueue_autopilot
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import INITIAL_WORKFLOW
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -101,14 +101,21 @@ def create_task(uow, actor, project_id, request, key, *, is_internal: bool = Fal
     return TaskHttpResult(status_code=status, body=result)
 
 
-def start_task(context, request, client):
-    context.task = require_ordinary_progress(
-        context.uow.connection, context.task["task_id"], expected_version=request.expected_version,
+def _check_start(context, request, state):
+    check_ordinary_progress(
+        context.task, expected_version=request.expected_version,
         expected_control_revision=request.expected_control_revision,
-        expected_input_validity_revision=request.expected_input_validity_revision, allowed_states=("draft",),
+        expected_input_validity_revision=request.expected_input_validity_revision, allowed_states=(state,),
     )
+    if has_active_handoff(context.uow.connection, context.task["task_id"]):
+        raise TaskBoundaryError("workspace_handoff_active")
     declaration = read_declaration(context.uow.connection, context.task)
     validate_declaration_references(context.uow.connection, context.task["project_id"], declaration)
+    return declaration
+
+
+def start_task(context, request, client):
+    declaration = _check_start(context, request, "draft")
     update_task(context, state="active")
     context.uow.connection.execute(insert(work_items).values(
         work_item_id=uuid4().hex, task_id=context.task["task_id"], declaration_id=context.task["declaration_id"],
@@ -128,7 +135,7 @@ def start_task(context, request, client):
 def start_task_in_uow(
     uow, actor, task_id: str, request: StartTaskRequest, client, *, idempotency_key: str,
 ) -> TaskHttpResult:
-    """Start a newly created Task inside the caller's UoW with full command idempotency."""
+    """手动启动和创建任务后自动启动都在调用方事务中处理去重、写入和入队。"""
     require_transaction(uow.connection)
     if type(request) is not StartTaskRequest:
         raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
@@ -150,21 +157,20 @@ def start_task_in_uow(
         raise TaskBoundaryError(str(error)) from None
 
 
-def advance_initial(context, request, client=None):
-    context.task = require_ordinary_progress(
-        context.uow.connection, context.task["task_id"], expected_version=request.expected_version,
-        expected_control_revision=request.expected_control_revision,
-        expected_input_validity_revision=request.expected_input_validity_revision,
-    )
-    declaration = read_declaration(context.uow.connection, context.task)
-    validate_declaration_references(context.uow.connection, context.task["project_id"], declaration)
-    update_task(context)
-    initial = context.uow.connection.execute(update(work_items).where(
-        work_items.c.task_id == context.task["task_id"], work_items.c.state == "pending",
+def ready_initial_work_item(connection, task):
+    initial = connection.execute(update(work_items).where(
+        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.state == "pending",
         work_items.c.run_requirements_json["assignment"].astext.is_(None),
     ).values(state="ready"))
-    if not initial.rowcount:
+    if initial.rowcount != 1:
         raise TaskBoundaryError("initial_work_item_missing")
+
+
+def advance_initial(context, request, client=None):
+    _check_start(context, request, "active")
+    ready_initial_work_item(context.uow.connection, context.task)
+    update_task(context)
     result = command_result(context, "ready", "work_item_ready")
     record_event(context, result, "task.initial_work_item_ready", source_command_id=request.source_command_id)
     if client is not None and not context.task["is_internal"]:

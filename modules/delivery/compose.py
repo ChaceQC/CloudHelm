@@ -1054,6 +1054,12 @@ def _validate_rendered_env_value(
     bound_secret_refs: dict[str, str],
 ) -> None:
     path = f"$.services.{service_name}.environment.{env_key}"
+    # 节点会解析这个前缀。普通参数和常量不能借它向服务传递密钥。
+    if actual_value.startswith("secret://") and (
+        env_key not in env_secrets or service_name not in env_secrets[env_key].services
+        or original_value != f"${{{env_key}}}"
+    ):
+        _fail(path, "secret_marker_required")
     matches = list(CONTROLLED_VAR_TOKEN.finditer(original_value))
     if not matches:
         if actual_value != original_value:

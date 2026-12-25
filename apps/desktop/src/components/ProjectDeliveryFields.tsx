@@ -1,0 +1,181 @@
+import { shortenId } from "../lib/format";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type { ProjectAutomationSettings, ProjectDeliveryPolicy, SourceImportListView, SourceImportView } from "../types";
+import type { Hub } from "../useHub";
+import { ErrorNotice } from "./Primitives";
+
+const INCIDENT_ACTIONS = [
+  ["investigate", "调查故障"],
+  ["restart", "重启服务"],
+  ["rollback", "回滚版本"],
+  ["repair", "创建修复任务"],
+] as const;
+
+export function repositoryLabel(item: SourceImportView) {
+  const name = item.repository_url?.replace(/\.git$/i, "").split("/").slice(-2).join("/");
+  return name || item.source.source_id;
+}
+
+export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: ProjectAutomationSettings }) {
+  const { delivery_policy: policy, default_deployment_binding_ids: ids } = settings;
+  if (policy.release === "manual") return <strong>开发完成后结束，发布需手动发起。</strong>;
+  if (!ids.length) return <strong>验收、合入并通过发布验证后生成 Release，不部署。</strong>;
+
+  const targets = ids.map(id => {
+    const env = hub.snapshot?.objects.find(item => item.kind === "environment" && item.object_id === id);
+    return env?.environment_id || id;
+  });
+  const investigate = policy.incident_actions.includes("investigate") && settings.incident_investigation_budget_amount !== "0";
+  const manualActions = INCIDENT_ACTIONS
+    .filter(([key]) => key !== "investigate" && policy.incident_actions.includes(key))
+    .map(([, label]) => label);
+  return (
+    <>
+      <strong>验收、合入并通过发布验证后生成 Release，按顺序准备部署计划</strong>
+      <span>{targets.join(" → ")}</span>
+      <span>{policy.auto_deploy ? "仅符合环境预授权的计划可自动部署，其余需人工审批。" : "每份部署计划都需人工审批。"}</span>
+      <span>监测设置 · {policy.monitoring === "environment" ? "采用环境策略，当前需手动启用" : "不随部署启用监测"}</span>
+      <span>自动调查故障 · {investigate
+        ? `每次上限 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
+      {!!manualActions.length && <span>项目允许但仍需手动发起 · {manualActions.join("、")}</span>}
+    </>
+  );
+}
+
+export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
+  hub: Hub;
+  settings: ProjectAutomationSettings;
+  disabled: boolean;
+  onChange: (patch: Partial<ProjectAutomationSettings>) => void;
+}) {
+  const { project, objects, available_actions } = hub.snapshot!;
+  const canReadSource = available_actions.includes("resource.read");
+  const sources = useScopedQuery<SourceImportListView>({
+    hub,
+    route: `/api/projects/${encodeURIComponent(project.project_id)}/source-imports`,
+    enabled: canReadSource,
+    deps: [hub.domainRevs.project],
+  });
+  const source = sources.data?.items.find(item => item.state === "registered");
+  const { delivery_policy: policy, default_deployment_binding_ids: selected } = settings;
+  const updatePolicy = (patch: Partial<ProjectDeliveryPolicy>) => onChange({ delivery_policy: { ...policy, ...patch } });
+  const environments = new Map(objects.filter(o => o.kind === "environment").map(o => [o.object_id, o]));
+  const ordered = [...selected, ...Array.from(environments.keys()).filter(id => !selected.includes(id))];
+
+  const move = (from: number, to: number) => {
+    const next = [...selected];
+    [next[from], next[to]] = [next[to], next[from]];
+    onChange({ default_deployment_binding_ids: next });
+  };
+
+  return (
+    <section className="ch-card ch-delivery-fields">
+      <h2 className="ch-section-title">默认交付目标</h2>
+      <div className="ch-field">
+        <span className="ch-field-label">项目仓库</span>
+        {!canReadSource ? <span className="ch-muted">查看仓库需要项目读取权限。</span>
+          : sources.error ? <ErrorNotice code={sources.error} prefix="读取项目仓库失败"
+              action={<button className="ch-btn ch-btn-sm" type="button" onClick={sources.reload}>重试</button>} />
+          : source ? <span className="ch-mono">{repositoryLabel(source)} · {source.source.target_branch}</span>
+          : <span className="ch-muted">{sources.data ? "请在「代码仓库」中接入项目仓库。" : "正在读取仓库…"}</span>}
+      </div>
+      <label className="ch-field">
+        <span className="ch-field-label">默认目标分支</span>
+        <input
+          className="ch-input ch-input-mono"
+          maxLength={200}
+          disabled={disabled}
+          value={policy.target_branch ?? ""}
+          placeholder={source?.source.target_branch ?? "使用仓库登记的分支"}
+          onChange={e => updatePolicy({ target_branch: e.target.value || null })}
+        />
+        <span className="ch-field-hint">可填分支名或 refs/heads/ 开头的完整引用。留空时使用仓库登记的分支。</span>
+      </label>
+      <div className="ch-form-row">
+        <label className="ch-field">
+          <span className="ch-field-label">自动验收</span>
+          <select className="ch-select" disabled={disabled} value={policy.acceptance}
+            onChange={e => updatePolicy({ acceptance: e.target.value as ProjectDeliveryPolicy["acceptance"] })}>
+            <option value="project">按项目声明验收</option>
+            <option value="required">项目必须声明验收项</option>
+          </select>
+        </label>
+        <label className="ch-field">
+          <span className="ch-field-label">发布条件</span>
+          <select className="ch-select" disabled={disabled} value={policy.release}
+            onChange={e => updatePolicy({ release: e.target.value as ProjectDeliveryPolicy["release"] })}>
+            <option value="after_acceptance">验收、合入后自动发布</option>
+            <option value="manual">开发完成后手动发布</option>
+          </select>
+        </label>
+      </div>
+      <div className="ch-field">
+        <span className="ch-field-label">部署环境与顺序</span>
+        <span className="ch-field-hint">
+          {ordered.length ? "按勾选顺序排列，最多选择 32 个环境。" : "尚未绑定环境。"}未选择环境时不部署。
+        </span>
+        {ordered.map((id, index) => {
+          const env = environments.get(id);
+          const checked = index < selected.length;
+          const name = env?.environment_id || id;
+          return (
+            <div className="ch-check-row" key={id}>
+              <label className="ch-check">
+                <input type="checkbox" disabled={disabled || (!checked && selected.length >= 32)} checked={checked}
+                  onChange={() => onChange({
+                    default_deployment_binding_ids: checked ? selected.filter(value => value !== id) : [...selected, id],
+                  })} />
+                <span>
+                  <strong>{checked && `${index + 1}. `}{name}</strong>
+                  <span className="ch-muted">
+                    {env?.target_id && ` · 节点 ${env.target_id}`}{env ? ` · ${shortenId(id, 10, 4)}` : " · 未找到绑定"}
+                  </span>
+                </span>
+              </label>
+              {checked && selected.length > 1 && (
+                <div className="ch-btn-group">
+                  <button type="button" className="ch-btn ch-btn-sm" disabled={disabled || index === 0}
+                    aria-label={`上移 ${name}`} onClick={() => move(index, index - 1)}>上移</button>
+                  <button type="button" className="ch-btn ch-btn-sm" disabled={disabled || index === selected.length - 1}
+                    aria-label={`下移 ${name}`} onClick={() => move(index, index + 1)}>下移</button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <label className="ch-check">
+        <input type="checkbox" disabled={disabled} checked={policy.auto_deploy}
+          onChange={e => updatePolicy({ auto_deploy: e.target.checked })} />
+        允许在环境预授权范围内自动部署
+      </label>
+      <span className="ch-field-hint">每个环境需单独授权。没有匹配的有效预授权时，部署计划仍需人工审批。</span>
+      <label className="ch-field">
+        <span className="ch-field-label">部署后的监测</span>
+        <select className="ch-select" disabled={disabled} value={policy.monitoring}
+          onChange={e => updatePolicy({ monitoring: e.target.value as ProjectDeliveryPolicy["monitoring"] })}>
+          <option value="disabled">不随部署启用监测</option>
+          <option value="environment">使用环境监测策略</option>
+        </select>
+        <span className="ch-field-hint">当前只保存监测设置，部署后请在环境中配置探针。</span>
+      </label>
+      <div className="ch-field">
+        <span className="ch-field-label">允许自动处理故障的方式</span>
+        <div className="ch-btn-group">
+          {INCIDENT_ACTIONS.map(([action, label]) => (
+            <label key={action} className="ch-check">
+              <input type="checkbox" disabled={disabled} checked={policy.incident_actions.includes(action)}
+                onChange={e => updatePolicy({
+                  incident_actions: e.target.checked
+                    ? [...policy.incident_actions, action]
+                    : policy.incident_actions.filter(item => item !== action),
+                })} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <span className="ch-field-hint">自动调查需要可用模型和大于 0 的调查预算。重启、回滚和修复只记录允许的范围，仍需手动发起。</span>
+      </div>
+    </section>
+  );
+}

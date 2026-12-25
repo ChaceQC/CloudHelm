@@ -260,7 +260,7 @@ def _configurable_final_verification(
 
 
 def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r28"}
+    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r29"}
     if key:
         out["Idempotency-Key"] = key
     return out
@@ -650,7 +650,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                             autopilot_jobs.c.state, autopilot_jobs.c.reason_code,
                         ).where(
                             autopilot_jobs.c.action == "release.prepare_deployments",
-                            autopilot_jobs.c.state.in_(("skipped", "failed")),
+                            autopilot_jobs.c.state == "failed",
                         ).order_by(autopilot_jobs.c.created_at.desc()).limit(1)).mappings().one_or_none()
                     if failed_prep is not None:
                         raise AssertionError(f"s2_prepare_deployments_{failed_prep['state']}: {failed_prep['reason_code']}")

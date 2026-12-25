@@ -67,7 +67,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.projects.workflows import register_source_workflows
     from modules.workspaces.workflows import register_workspace_workflows
     from modules.workspaces.development_workflows import register_development_environment_workflows
-    from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers
+    from modules.agent_runtime.autopilot_handlers import register_agent_autopilot_handlers, register_candidate_ready_hook
     from modules.agent_runtime.workflows import (
         MODEL_PROBE_WORKFLOW, REPLY_TIMEOUT_WORKFLOW, model_probe, register_agent_workflows, reply_timeouts,
     )
@@ -75,7 +75,9 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.integration.workflows import register_merge_workflows
     from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
     from modules.operations.workflows import external_probe, notifications, register_operations_workflows
-    from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows
+    from modules.workflow.autopilot import (
+        AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows,
+    )
     from modules.workspaces.preview_workflows import preview_maintenance, register_preview_workflows
 
     engineering_concurrency = _engineering_concurrency()
@@ -111,14 +113,13 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     register_merge_workflows(engineering.merge_operation, check, compose)
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
     register_operations_workflows(application.engine, client=application.dbos_client)
+    clear_autopilot_handlers()
+    register_candidate_ready_hook(None)
     if enable_autopilot:
         register_agent_autopilot_handlers()
         register_integration_autopilot_handlers()
         register_delivery_autopilot_handlers()
         register_operations_autopilot_handlers()
-    else:
-        # 专项演练自行推进。仍消费已入队的工作流，将作业记为 skipped，避免备份时留下未完成项。
-        clear_autopilot_handlers()
     register_autopilot_workflows(AutopilotRuntime(
         engine=application.engine,
         control_engine=application.control_engine,
@@ -126,6 +127,8 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         tasks=application,
         engineering=engineering,
         agent_runtime=agent_runtime,
+        # 专项演练自行推进，每条唤醒记录都明确标注等待手动操作。
+        suspended=None if enable_autopilot else AutopilotOutcome("waiting_user", "autopilot_disabled"),
     ))
     _ = (MODEL_PROBE_WORKFLOW, model_probe)
     DBOS.listen_queues(WORKER_QUEUES)

@@ -263,7 +263,7 @@ PYTHON_IMAGE = "python:3.12.13-slim-bookworm"
 
 NPM_CACHE_DIR = Path("/tmp/cloudhelm-p5-npm-cache")
 NPM_REGISTRY = "https://registry.npmmirror.com"
-API_SCHEMA = "p1-hub-api-r28"
+API_SCHEMA = "p1-hub-api-r29"
 
 
 # ==============================================================================

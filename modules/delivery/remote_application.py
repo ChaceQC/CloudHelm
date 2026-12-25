@@ -112,7 +112,8 @@ class RemoteApplication:
                     if not requested:
                         try:
                             context = approval_context(uow, original)
-                            check_approval_current(context, plan, approval, uow.connection.scalar(select(func.now())))
+                            now = uow.connection.scalar(select(func.clock_timestamp()))
+                            check_approval_current(context, plan, approval, now)
                         except TaskBoundaryError as error:
                             denied = error.code
                     row, _ = lock_binding(uow.connection, credential["project_id"], approval.binding_id)
@@ -120,8 +121,11 @@ class RemoteApplication:
                         continue
                     active = row["active_operation_id"] == operation
                     cancellation = cancellation_status(uow.connection, operation)
-                    if active and not cancellation and denied in {
-                            "deployment_approval_credential_not_current", "deployment_policy_changed"}:
+                    expired = approval.preauthorization_revision is not None and denied in {
+                        "deployment_approval_expired", "deployment_plan_expired_or_changed",
+                    }
+                    if active and not cancellation and (expired or denied in {
+                            "deployment_approval_credential_not_current", "deployment_policy_changed"}):
                         cancellation = request_stop(uow.connection, plan, operation, original["command_id"],
                             denied, active=True).status
                     if cancellation:
@@ -387,19 +391,12 @@ class RemoteApplication:
                     environment_bindings.c.active_operation_id == result.operation_id,
                 ).values(active_operation_id=None))
             elif not closed and not cancellation and result.status == "failed_known" and self.client is not None:
-                from modules.workflow.autopilot import enqueue_autopilot
+                from modules.delivery.autopilot import enqueue_autopilot
 
-                try:
-                    enqueue_autopilot(
-                        uow,
-                        self.client,
-                        "release.deployment_rework",
-                        plan.value.release_id,
-                        command_id,
-                        f"auto-deploy-failed-{plan.object_id}",
-                    )
-                except TaskBoundaryError:
-                    pass
+                enqueue_autopilot(
+                    uow, self.client, "release.deployment_rework",
+                    plan.value.release_id, command_id, f"auto-deploy-failed-{plan.object_id}",
+                )
             return {"digest": digest, "status": result.status}
 
     def open_artifact(self, token, operation, storage_id):
@@ -408,6 +405,7 @@ class RemoteApplication:
             context, plan, approval = approved_operation(uow, credential, operation)
             lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
             require_open_operation(uow.connection, operation)
+            check_approval_current(context, plan, approval, uow.connection.scalar(select(func.clock_timestamp())))
             deployment = package_plan(uow.connection, plan, approval)
             if deployment.manifest.node_runner_id is not None:
                 raise TaskBoundaryError("remote_artifact_node_only", status_code=403)

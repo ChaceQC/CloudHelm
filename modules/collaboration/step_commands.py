@@ -16,10 +16,13 @@ from modules.collaboration.guards import read_task, task_resource
 from modules.collaboration.lifecycle_commands import advance_initial
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
+from modules.sync.events import append_event
+from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, CONTROL_WORKFLOW, INITIAL_WORKFLOW, queue_for
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.task_internal import TaskAdvanceRequest, TaskWorkflowRecord
+from packages.contracts.p1.task_internal import TaskAdvanceRequest, TaskChangedEvent, TaskWorkflowRecord
 from packages.contracts.p1.task_results import TaskCommandResult
 
 
@@ -147,28 +150,60 @@ def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[s
         return tuple((operation_id, generation) for operation_id, generation in uow.connection.execute(attempts))
 
 
+def _initial_denial(connection, identity):
+    return connection.scalar(select(event_log.c.payload["reason"].astext).where(
+        event_log.c.event_id == identity,
+    ))
+
+
+def _run_step(uow, source_command_id, workflow_name, client) -> TaskCommandResult | IdentityError:
+    binding, original, purpose = _source(uow, source_command_id, workflow_name)
+    actor = actor_for_command(uow, source_command_id)
+    identity = "task-step-" + hashlib.sha256((workflow_name + "\0" + source_command_id).encode("utf-8")).hexdigest()
+    try:
+        task, resource, authorization = _context(uow, actor, binding, original.task_id, purpose)
+    except IdentityError as error:
+        if purpose != "initial" or error.code not in {"identity_not_current", "permission_denied"}:
+            raise
+        task = read_task(uow.connection, original.task_id, for_update=True)
+        if task["version"] != original.version or get_by_id(uow.connection, identity) is not None:
+            raise
+        # 未获授权时只能在原启动命令下记录原因，不能创建已授权的步骤命令。
+        if _initial_denial(uow.connection, identity) is None:
+            append_event(
+                uow.connection, event_id=identity, command_id=source_command_id, project_id=task["project_id"],
+                aggregate_kind="task", aggregate_id=original.task_id, aggregate_version=original.version,
+                event_type="task.initial_permission_denied", schema_version="p1-task-event-r1",
+                payload=TaskChangedEvent(result=original, reason=error.code),
+            )
+        return error
+    stored = get_by_id(uow.connection, identity)
+    if stored is not None:
+        context = TaskCommandContext(uow, actor, task, authorization, stored.envelope)
+        return _restore_record(uow, context, stored, source_command_id, purpose)
+    if purpose == "initial" and (reason := _initial_denial(uow.connection, identity)):
+        raise IdentityError(reason)
+    invocation = _new_invocation(source_command_id, original, task, purpose)
+    schema, body = normalized_request(invocation)
+    intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
+                           scope=resource.scope, target=resource.target_scope, action=authorization.envelope.action,
+                           expected_resource_revision=invocation.expected_version)
+    envelope = CommandEnvelope(**intent.model_dump(), command_id=identity, idempotency_key="advance",
+                               request_digest=request_digest(intent, body))
+    context = TaskCommandContext(uow, actor, task, authorization, envelope)
+    existing = lock_and_get(uow.connection, envelope)
+    if existing is not None:
+        return _restore_record(uow, context, existing, source_command_id, purpose)
+    result, status = _apply_step(context, invocation, client=client)
+    record = TaskWorkflowRecord(invocation=invocation, result=result, status_code=status)
+    save_result(uow.connection, envelope, record, status_code=status, authorization=authorization.envelope)
+    return result
+
+
 def run_step(engine, source_command_id: str, workflow_name: str, *, client=None) -> TaskCommandResult:
     with UnitOfWork(engine) as uow:
-        binding, original, purpose = _source(uow, source_command_id, workflow_name)
-        actor = actor_for_command(uow, source_command_id)
-        task, resource, authorization = _context(uow, actor, binding, original.task_id, purpose)
-        identity = "task-step-" + hashlib.sha256((workflow_name + "\0" + source_command_id).encode("utf-8")).hexdigest()
-        stored = get_by_id(uow.connection, identity)
-        if stored is not None:
-            context = TaskCommandContext(uow, actor, task, authorization, stored.envelope)
-            return _restore_record(uow, context, stored, source_command_id, purpose)
-        invocation = _new_invocation(source_command_id, original, task, purpose)
-        schema, body = normalized_request(invocation)
-        intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
-                               scope=resource.scope, target=resource.target_scope, action=authorization.envelope.action,
-                               expected_resource_revision=invocation.expected_version)
-        envelope = CommandEnvelope(**intent.model_dump(), command_id=identity, idempotency_key="advance",
-                                   request_digest=request_digest(intent, body))
-        context = TaskCommandContext(uow, actor, task, authorization, envelope)
-        existing = lock_and_get(uow.connection, envelope)
-        if existing is not None:
-            return _restore_record(uow, context, existing, source_command_id, purpose)
-        result, status = _apply_step(context, invocation, client=client)
-        record = TaskWorkflowRecord(invocation=invocation, result=result, status_code=status)
-        save_result(uow.connection, envelope, record, status_code=status, authorization=authorization.envelope)
-        return result
+        result = _run_step(uow, source_command_id, workflow_name, client)
+    # 先提交事件，再让 DBOS 记录原来的权限错误。
+    if isinstance(result, IdentityError):
+        raise result
+    return result

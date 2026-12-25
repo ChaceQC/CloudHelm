@@ -6,6 +6,7 @@ from sqlalchemy.engine import Engine
 
 from database.commands import CommandConflict
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import enqueue_autopilot
 from modules.collaboration.command_support import (
     TaskAccessContext, assert_result_read_access, lock_task_access, persist_result,
     prepare_task_command, rejected_result,
@@ -16,7 +17,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_completion_report
 from modules.collaboration.guards import read_task
 from modules.collaboration.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
-from modules.collaboration.lifecycle_commands import create_task, start_task
+from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
 from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
 from modules.collaboration.step_commands import pending_cancellation_builds, run_step
@@ -24,6 +25,7 @@ from modules.collaboration.work_item_acceptance import accept_work_item
 from modules.collaboration.work_plan import expand_plan, set_work_plan
 from modules.identity.actors import Actor, validate_actor
 from modules.identity.errors import IdentityError
+from modules.projects.tables import project_deliveries
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
 from packages.contracts.p0.task_control_contracts import TaskCompletionReport
 from packages.contracts.p1.task_internal import (
@@ -58,7 +60,10 @@ class TaskApplication:
             raise TaskBoundaryError(str(error)) from None
 
     def start(self, actor: Actor, task_id: str, request: StartTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, StartTaskRequest, idempotency_key, self.engine)
+        with UnitOfWork(self.engine) as uow:
+            return start_task_in_uow(
+                uow, actor, task_id, request, self.dbos_client, idempotency_key=idempotency_key,
+            )
 
     def pause(self, actor: Actor, task_id: str, request: PauseTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, PauseTaskRequest, idempotency_key, self.control_engine)
@@ -134,8 +139,6 @@ class TaskApplication:
             return set_work_plan(context, request)
         if isinstance(request, TransferPathRequest):
             return transfer_path(context, request)
-        if isinstance(request, StartTaskRequest):
-            return start_task(context, request, self.dbos_client)
         if isinstance(request, (PauseTaskRequest, ResumeTaskRequest)):
             return set_task_paused(context, request, self.dbos_client)
         if isinstance(request, CompleteTaskRequest):
@@ -177,7 +180,6 @@ class TaskApplication:
                         and result.outcome == "completed" and self.dbos_client is not None
                         and not context.task["is_internal"]):
                     from modules.integration.merge_tables import merge_queue
-                    from modules.workflow.autopilot import enqueue_autopilot
 
                     has_merged = uow.connection.scalar(select(merge_queue.c.entry_id).where(
                         merge_queue.c.task_id == context.task["task_id"],
@@ -192,8 +194,6 @@ class TaskApplication:
                 elif (isinstance(request, ResumeTaskRequest) and status == 200
                         and result.outcome == "resumed" and self.dbos_client is not None
                         and not context.task["is_internal"]):
-                    from modules.workflow.autopilot import enqueue_autopilot
-
                     enqueue_autopilot(
                         uow, self.dbos_client, "task.resume_progress",
                         context.task["task_id"], context.envelope.command_id,
@@ -208,7 +208,10 @@ class TaskApplication:
         try:
             with UnitOfWork(self.control_engine) as uow:
                 task, authorization = lock_task_access(uow, actor, task_id, "resource.read")
-                return task_view(TaskAccessContext(uow, actor, task, authorization))
+                delivery_id = uow.connection.scalar(select(project_deliveries.c.delivery_id).where(
+                    project_deliveries.c.task_id == task_id,
+                ))
+                return task_view(TaskAccessContext(uow, actor, task, authorization), delivery_id)
         except TaskBoundaryError as error:
             raise TaskBoundaryError(error.code, status_code=error.status_code) from None
 

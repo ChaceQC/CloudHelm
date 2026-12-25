@@ -21,6 +21,7 @@ projects = Table(
     Column("max_auto_rework_attempts", Integer, nullable=False, server_default="3"),
     Column("incident_investigation_budget_amount", String(25), nullable=False, server_default="2"),
     Column("default_deployment_binding_ids", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("delivery_policy", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("web_access_enabled", Boolean, nullable=False, server_default=text("false")),
     Column("web_allowed_domains", JSONB(none_as_null=True), nullable=True),
     Column("default_human_test", String(16), nullable=False, server_default="disabled"),
@@ -59,4 +60,22 @@ projects = Table(
         "default_human_test = 'required' OR NOT default_human_test_skip_allowed",
         name="project_default_human_test_skip_allowed",
     ),
+)
+
+project_deliveries = Table(
+    "project_deliveries", metadata,
+    Column("delivery_id", String(160), primary_key=True),
+    Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
+    Column("task_id", String(160), ForeignKey("cloudhelm.tasks.task_id"), nullable=False, unique=True),
+    Column("command_id", String(160), ForeignKey(
+        "cloudhelm.commands.command_id", deferrable=True, initially="DEFERRED",
+    ), nullable=False, unique=True),
+    Column("origin", String(32), nullable=False),
+    Column("source_id", String(160), nullable=False),
+    Column("source_commit", String(64), nullable=False),
+    Column("target_branch", String(200), nullable=False),
+    Column("project_revision", BigInteger, nullable=False),
+    Column("policy_json", JSONB, nullable=False),
+    Column("binding_ids", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )

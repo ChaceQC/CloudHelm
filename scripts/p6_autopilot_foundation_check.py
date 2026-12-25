@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import time
 from types import SimpleNamespace
+from unittest import TestCase
 
 from dbos import DBOS, DBOSConfig, DBOSPortableJSONSerializer
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from sqlalchemy import func, insert, select
 
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
+from modules.collaboration.autopilot import admit_task, enqueue_autopilot
 from modules.collaboration.input_commands import bind_initial_input_in_uow
 from modules.collaboration.lifecycle_commands import create_task
 from modules.collaboration.reference_inputs import register_reference_inputs_in_uow
@@ -28,7 +30,7 @@ from modules.projects.reference_assets import load_reference_assets
 from modules.projects.source_commands import SourceImportApplication
 from modules.sync.application import SyncApplication
 from modules.workflow.autopilot import (
-    AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers, enqueue_autopilot,
+    AutopilotFailure, AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers,
     register_autopilot_handler, register_autopilot_workflows, run_autopilot_job,
 )
 from modules.workflow.preflight import workflow_inventory
@@ -122,11 +124,11 @@ def _check_project_automation(hub, owner_token: str, outsider_token: str):
     client = TestClient(app)
     owner_headers = {
         "Authorization": f"Bearer {owner_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r28",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r29",
     }
     outsider_headers = {
         "Authorization": f"Bearer {outsider_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r28",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r29",
     }
     try:
         resp = client.get(f"/api/projects/{PROJECT}/automation-settings", headers=owner_headers)
@@ -140,6 +142,14 @@ def _check_project_automation(hub, owner_token: str, outsider_token: str):
             "max_auto_rework_attempts": 3,
             "incident_investigation_budget_amount": "2",
             "default_deployment_binding_ids": [],
+            "delivery_policy": {
+                "target_branch": None, "acceptance": "project", "release": "after_acceptance",
+                "auto_deploy": False, "monitoring": "disabled", "incident_actions": ["investigate"],
+            },
+            "web_access_enabled": False,
+            "web_allowed_domains": [],
+            "default_human_test": "disabled",
+            "default_human_test_skip_allowed": False,
         }, defaults
 
         assert client.get(f"/api/projects/{PROJECT}/automation-settings", headers=outsider_headers).status_code == 403
@@ -211,7 +221,8 @@ def _check_real_dbos_execution(fixture, hub, task_id: str, source_command_id: st
     clear_autopilot_handlers()
     register_autopilot_handler(
         "task.after_agent_run",
-        lambda ctx: (calls.append(ctx.workflow_id), AutopilotOutcome("succeeded", "test_applied"))[1],
+        lambda ctx: (calls.append(ctx.workflow_id), AutopilotOutcome("completed", "test_applied"))[1],
+        admit_task,
     )
     with UnitOfWork(hub.api.normal) as uow:
         wf_id = enqueue_autopilot(
@@ -276,12 +287,12 @@ def _check_real_dbos_execution(fixture, hub, task_id: str, source_command_id: st
         system_engine.dispose()
 
     row = _job_row(hub.worker.control, wf_id)
-    assert row["state"] == "succeeded" and row["reason_code"] == "test_applied" and row["attempts"] == 1, dict(row)
+    assert row["state"] == "completed" and row["reason_code"] == "test_applied" and row["attempts"] == 1, dict(row)
     assert calls == [wf_id], calls
 
     # Simulate duplicate delivery / replay after completion: handler must not run again.
     replay = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_id)
-    assert replay["state"] == "succeeded" and calls == [wf_id], (replay, calls)
+    assert replay["state"] == "completed" and calls == [wf_id], (replay, calls)
     with UnitOfWork(hub.worker.control) as uow:
         assert uow.connection.scalar(select(func.count()).select_from(autopilot_jobs).where(
             autopilot_jobs.c.dedupe_key == "auto-dbos-real-1",
@@ -378,7 +389,8 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             clear_autopilot_handlers()
             register_autopilot_handler(
                 "task.after_agent_run",
-                lambda ctx: (blocked_calls.append(ctx.workflow_id), AutopilotOutcome("succeeded", "should_not_run"))[1],
+                lambda ctx: (blocked_calls.append(ctx.workflow_id), AutopilotOutcome("completed", "should_not_run"))[1],
+                admit_task,
             )
 
             # 3a. Pause brake + stage check
@@ -396,7 +408,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert paused_view.stage == "needs_attention" and paused_view.attention is not None
             assert paused_view.attention.kind == "paused" and paused_view.attention.code == "task_paused"
             res_pause = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_pause)
-            assert res_pause["state"] == "skipped" and res_pause["reason_code"] == "task_paused", res_pause
+            assert res_pause["state"] == "waiting_user" and res_pause["reason_code"] == "task_paused", res_pause
 
             # Resume for handoff & cancel checks
             resumed = hub.tasks.resume(
@@ -446,7 +458,9 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert handoff_view.stage == "needs_attention" and handoff_view.attention is not None
             assert handoff_view.attention.kind == "human_handoff"
             res_handoff = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_handoff)
-            assert res_handoff["state"] == "skipped" and res_handoff["reason_code"] == "workspace_handoff_active", res_handoff
+            assert (res_handoff["state"], res_handoff["reason_code"]) == (
+                "waiting_user", "workspace_handoff_active",
+            ), res_handoff
 
             # 3c. Cancel brake + stage check
             cancel_bound = _create_bound_task(
@@ -473,7 +487,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert cancelling_view.stage == "needs_attention" and cancelling_view.attention is not None
             assert cancelling_view.attention.kind == "cancelling"
             res_cancel = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_cancel)
-            assert res_cancel["state"] == "skipped" and res_cancel["reason_code"] == "task_cancelled", res_cancel
+            assert res_cancel["state"] == "completed" and res_cancel["reason_code"] == "task_cancelled", res_cancel
 
             # 3d. Role revocation & permission_revision change brake
             proj_now = sync.snapshot(hub.actor, PROJECT).project
@@ -513,7 +527,9 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert revoke_a.status_code == 200, revoke_a.body.code
             proj_now = revoke_a.body.project
             res_revoke = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_revoke)
-            assert res_revoke["state"] == "skipped" and res_revoke["reason_code"] == "permission_revision_changed", res_revoke
+            assert (res_revoke["state"], res_revoke["reason_code"]) == (
+                "waiting_user", "permission_revision_changed",
+            ), res_revoke
 
             # 3e. Disabled user brake (permission_revision unchanged)
             grant_b = projects_app.grant_role(
@@ -539,8 +555,12 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     dev_b_start.command_id, "auto-brake-disable",
                 )
             maintenance.disable_user(DisableUserRequest(user_id="dev-b"))
-            res_disable = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_disable)
-            assert res_disable["state"] == "skipped" and res_disable["reason_code"] == "identity_not_current", res_disable
+            with TestCase().assertRaisesRegex(AutopilotFailure, "^identity_not_current$"):
+                run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_disable)
+            with hub.worker.control.connect() as db:
+                assert db.execute(select(autopilot_jobs.c.state, autopilot_jobs.c.reason_code).where(
+                    autopilot_jobs.c.workflow_id == wf_disable,
+                )).one() == ("failed", "identity_not_current")
 
             # 3f. Input invalidation brake
             inv_bound = _create_bound_task(
@@ -567,7 +587,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert inv_view.stage == "needs_attention" and inv_view.attention is not None
             assert inv_view.attention.kind == "input_review"
             res_input = run_autopilot_job(hub.worker.normal, hub.worker.control, hub.client, wf_input)
-            assert res_input["state"] == "skipped" and res_input["reason_code"] == "input_not_current", res_input
+            assert res_input["state"] == "waiting_user" and res_input["reason_code"] == "input_not_current", res_input
 
             assert not blocked_calls, blocked_calls
             return {

@@ -1,0 +1,104 @@
+import type { AppNavigation } from "../lib/navigation";
+import { explainCode } from "../lib/status";
+import type { DeliverySummaryItem, Deployment, ProjectDeliveryPolicy } from "../types";
+import { IdChip, StatusBadge } from "./Primitives";
+
+const STEP_NAMES = {
+  task: "开发", agent_run: "Agent 执行", autopilot: "自动流程", merge: "合入",
+  final_check: "正式验收", release_check: "发布验证", release: "发布版本",
+  deployment_plan: "部署计划", deployment: "部署", monitoring: "上线观察",
+};
+
+const STATE_LABELS: Record<string, string> = {
+  created: "已生成", planned: "已生成", approval_pending: "待审批", config_needed: "待补配置",
+  rejected: "计划未通过", waiting_external: "等待结果", waiting_user: "等待处理",
+};
+
+interface StepDetails {
+  reason_code: string | null;
+  resume_by: string | null;
+}
+
+interface DeliveryStep extends StepDetails {
+  kind: keyof typeof STEP_NAMES;
+  state: string;
+}
+
+interface DeploymentProgress extends StepDetails {
+  binding_id: string;
+  plan_id: string | null;
+  state: Deployment["status"] | Deployment["cancellation_status"] | "config_needed" | "rejected";
+}
+
+export interface DeliveryProgressView {
+  delivery_id: string;
+  policy: ProjectDeliveryPolicy;
+  release_id: string | null;
+  binding_ids: string[];
+  deployments: DeploymentProgress[];
+  last_completed: DeliveryStep | null;
+  current: DeliveryStep | null;
+  final_result: DeliveryStep | null;
+}
+
+function StepDetails({ reason_code: code, resume_by: next }: StepDetails) {
+  const reason = code && explainCode(code).title;
+  return (
+    <>
+      {reason && reason !== code && code !== "deployment_manual_approval_required" && <span>{reason}</span>}
+      {next && <span title={code ?? undefined}>下一步 · {next}</span>}
+      {code && !next && reason === code && <span className="ch-code-tag">{code}</span>}
+    </>
+  );
+}
+
+export function DeliveryProgress({ delivery, objects, nav }: {
+  delivery: DeliveryProgressView;
+  objects: DeliverySummaryItem[];
+  nav: AppNavigation;
+}) {
+  const { last_completed: last, current, final_result: result, release_id: releaseId } = delivery;
+  const step = current ?? result;
+  const environments = new Map(objects.filter(o => o.kind === "environment").map(o => [o.object_id, o.environment_id]));
+  const targets = new Map(delivery.deployments.map(target => [target.binding_id, target]));
+
+  return (
+    <section className="ch-card" aria-label="交付进度">
+      <div className="ch-section-head">
+        <div className="ch-btn-group">
+          <h3 className="ch-section-title">交付进度</h3>
+          <IdChip value={delivery.delivery_id} />
+        </div>
+        {last && last.kind !== result?.kind && <span className="ch-muted">最近完成 · {STEP_NAMES[last.kind]}</span>}
+      </div>
+      {step && step.kind !== "deployment" && step.kind !== "deployment_plan" && (
+        <div className="ch-btn-group">
+          <strong>{current ? "当前" : "结果"} · {STEP_NAMES[step.kind]}</strong>
+          <StatusBadge value={step.state} label={STATE_LABELS[step.state]} />
+          <StepDetails {...step} />
+          {result?.kind === "task" && result.state === "completed" && <span>如需发布，请手动发起。</span>}
+          {result?.kind === "release" && <span>本次未选择部署环境。</span>}
+        </div>
+      )}
+      {delivery.binding_ids.map((id, index) => {
+        const target = targets.get(id);
+        const planId = target?.plan_id;
+        const state = target?.state;
+        return (
+          <div className="ch-btn-group" key={id}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDeploy(id)}>
+              {index + 1}. {environments.get(id) || id}
+            </button>
+            {state
+              ? <StatusBadge value={state} domain="deployment" label={STATE_LABELS[state]} />
+              : <span className="ch-muted">{releaseId ? "尚未生成计划" : "尚未发布"}</span>}
+            {target && <StepDetails {...target} />}
+            {planId && (
+              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(planId)}>查看计划</button>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
