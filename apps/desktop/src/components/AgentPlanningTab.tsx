@@ -29,6 +29,7 @@ export function AgentPlanningTab({
   section = "all",
   onSelectWorkItem,
   onOpenWorkspace,
+  onCoordinatorStarted,
   onReloadSummary,
 }: {
   hub: Hub;
@@ -53,6 +54,7 @@ export function AgentPlanningTab({
   section?: PlanningSection;
   onSelectWorkItem: (id: string | null) => void;
   onOpenWorkspace: (workspaceId: string) => void;
+  onCoordinatorStarted?: (receipt: CommandOutcome["receipt"], workItemId: string, sessionId?: string) => void;
   onReloadSummary: () => void;
 }) {
   const showWorkPlan = section === "all" || section === "work_plan";
@@ -100,9 +102,53 @@ export function AgentPlanningTab({
             run: coordinatorRun,
             result: coordinatorResult,
             disabledReason: coordinating ? "协调 Agent 正在生成分工建议" : coordinateDisabledReason,
-            onStart: async (workItemId): Promise<CommandOutcome> => {
-              const outcome = await hub.command(runRoute, { ...version, work_item_id: workItemId, role: "coordinator" });
-              if (outcome.ok) onReloadSummary();
+            onStart: async (workItemId, options): Promise<CommandOutcome> => {
+              const targetWorkItem = task.work_items.find(item => item.work_item_id === workItemId);
+              const summaryWorkItem = agent?.work_items.find(item => item.work_item_id === workItemId);
+              const ownerSessionId = targetWorkItem?.owner_session_id ?? summaryWorkItem?.owner_session_id ?? null;
+              const latestRunOf = (session: AgentSummary["sessions"][number]) =>
+                [...session.runs].sort((a, b) =>
+                  (Date.parse(b.created_at) - Date.parse(a.created_at)) || b.run_id.localeCompare(a.run_id),
+                )[0];
+              const resumableCoordinator = agent?.sessions
+                .map(session => ({ session, latestRun: latestRunOf(session) }))
+                .filter(({ session, latestRun }) => {
+                  if (session.work_item_id !== workItemId || session.policy?.role !== "coordinator") return false;
+                  if (!latestRun) return false;
+                  if (["running", "queued", "completed", "failed", "cancelled"].includes(session.state)) return false;
+                  if (session.runs.some(run => run.state === "running" || run.state === "queued")) return false;
+                  if (agent.waits.some(wait => session.runs.some(run => run.run_id === wait.from_run_id))) return false;
+                  // 已有其他会话（例如单人扩展场景中的开发会话）占用了工作项时，不能复用协调会话 ID
+                  if (ownerSessionId !== null && ownerSessionId !== session.session_id) return false;
+                  // 分工已变更或工作项修订已推进时，不复用旧阶段的协调会话
+                  if (targetWorkItem && latestRun.work_item_revision !== targetWorkItem.revision) return false;
+                  // 已成功产出完整规划或返工建议的协调会话不再复用，由用户重发时开启全新会话
+                  const completedPlan = latestRun.state === "succeeded"
+                    && (latestRun.reason_code === "agent_plan_ready"
+                      || latestRun.reason_code === "agent_rework_suggested");
+                  return !completedPlan;
+                })
+                .sort((a, b) =>
+                  (Date.parse(b.latestRun!.created_at) - Date.parse(a.latestRun!.created_at))
+                  || b.latestRun!.run_id.localeCompare(a.latestRun!.run_id),
+                )[0]?.session;
+              const body: Record<string, unknown> = {
+                ...version,
+                work_item_id: workItemId,
+                role: "coordinator",
+              };
+              if (resumableCoordinator) {
+                body.session_id = resumableCoordinator.session_id;
+                body.expected_session_version = resumableCoordinator.version;
+              }
+              const outcome = await hub.command(runRoute, body, "POST", options);
+              if (outcome.ok) {
+                if (onCoordinatorStarted) {
+                  onCoordinatorStarted(outcome.receipt, workItemId, resumableCoordinator?.session_id);
+                } else {
+                  onReloadSummary();
+                }
+              }
               return outcome;
             },
           }}

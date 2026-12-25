@@ -164,6 +164,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
   const [planningModal, setPlanningModal] = useState<PlanningSection | null>(null);
   const [specialistResume, setSpecialistResume] = useState<{ role: "reviewer" | "verifier"; sessionId: string } | null>(null);
   const [replyTarget, setReplyTarget] = useState<AgentReplyTarget | null>(null);
+  const [submittedRepliesByRunId, setSubmittedRepliesByRunId] = useState<Record<string, string>>({});
   const [cancelTarget, setCancelTarget] = useState<{ runId: string } | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; version: number; runIds: string[] } | null>(null);
@@ -196,6 +197,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
     setCancelReason("");
     setDeleteTarget(null);
     setReplyTarget(null);
+    setSubmittedRepliesByRunId({});
   }, [taskId, runAction.clearError, cancelRunAction.clearError, deleteSessionAction.clearError]);
 
   const coordinatorRun = currentAgent?.sessions
@@ -217,6 +219,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
         : task.input_status !== "valid" ? `输入状态为「${statusInfo(task.input_status).label}」，需先确认有效`
           : task.ordinary_progress_closed || task.cancellation ? "任务已结束或正在取消"
             : !currentAgent ? "正在加载 Agent 状态" : undefined);
+  const canCoordinate = !coordinateDisabledReason;
   const advanceDisabledReason = coordinateDisabledReason ?? hub.whyCannot("workspace.write");
   const canAdvance = !advanceDisabledReason;
 
@@ -256,9 +259,26 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
     if (canQuery) detail.load(`${runRoute}/${encodeURIComponent(runId)}`);
   }, [canQuery, detail, runRoute]);
 
-  const followCreatedRun = useCallback((receipt?: CommandReceipt, fallbackWorkItemId?: string) => {
+  const followCreatedRun = useCallback((
+    receipt?: CommandReceipt,
+    fallbackWorkItemId?: string,
+    fallbackSessionId?: string,
+  ) => {
+    const { runId, sessionId } = extractCreatedRunInfo(receipt);
+    const resolvedSessionId = sessionId ?? fallbackSessionId;
     if (receipt?.idempotency_key) {
-      if (handledCommandKeysRef.current.has(receipt.idempotency_key)) return;
+      if (handledCommandKeysRef.current.has(receipt.idempotency_key)) {
+        if (followNextActiveRunRef.current) {
+          if (resolvedSessionId && !pendingSessionIdRef.current) {
+            pendingSessionIdRef.current = resolvedSessionId;
+            setSelectedSessionId(resolvedSessionId);
+          }
+          if (fallbackWorkItemId && selectedWorkItemId && selectedWorkItemId !== fallbackWorkItemId) {
+            setSelectedWorkItemId(fallbackWorkItemId);
+          }
+        }
+        return;
+      }
       handledCommandKeysRef.current.add(receipt.idempotency_key);
       if (handledCommandKeysRef.current.size > 64) {
         const first = handledCommandKeysRef.current.values().next().value;
@@ -268,12 +288,11 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
     baselineRunIdsRef.current = new Set(
       currentAgentRef.current?.sessions.flatMap(s => s.runs.map(r => r.run_id)) ?? [],
     );
-    const { runId, sessionId } = extractCreatedRunInfo(receipt);
     followNextActiveRunRef.current = true;
     pendingRunIdRef.current = runId ?? null;
-    pendingSessionIdRef.current = sessionId ?? null;
+    pendingSessionIdRef.current = resolvedSessionId ?? null;
     setFollowPending(true);
-    if (sessionId) setSelectedSessionId(sessionId);
+    if (resolvedSessionId) setSelectedSessionId(resolvedSessionId);
     if (fallbackWorkItemId && selectedWorkItemId && selectedWorkItemId !== fallbackWorkItemId) {
       setSelectedWorkItemId(fallbackWorkItemId);
     }
@@ -366,28 +385,92 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
     const active = ["queued", "running"].includes(session.state)
       || session.runs.some(r => ["queued", "running"].includes(r.state));
     const terminal = ["completed", "failed", "cancelled"].includes(session.state);
-    const nonDeveloper = !!session.policy && session.policy.role !== "developer";
-    const ok = launchItems.some(item => item.work_item_id === session.work_item_id)
-      && !!session.policy && !nonDeveloper && !terminal && !active && !waiting;
+    const role = session.policy?.role;
+    const isCoordinator = role === "coordinator";
+    const nonDeveloper = !!session.policy && role !== "developer" && !isCoordinator;
+
+    let coordinatorOk = false;
+    let reason: string | undefined;
+    if (isCoordinator && session.work_item_id) {
+      const work = task.work_items.find(w => w.work_item_id === session.work_item_id);
+      const summaryItem = currentAgent?.work_items.find(w => w.work_item_id === session.work_item_id);
+      const ownerSessionId = work?.owner_session_id ?? summaryItem?.owner_session_id ?? null;
+      const workItemActive = currentAgent?.sessions.some(other =>
+        other.work_item_id === session.work_item_id
+        && other.runs.some(r => r.state === "queued" || r.state === "running"),
+      ) ?? false;
+      const workItemWaiting = currentAgent?.waits.some(w =>
+        currentAgent.sessions.some(other =>
+          other.work_item_id === session.work_item_id
+          && other.runs.some(r => r.run_id === w.from_run_id),
+        ),
+      ) ?? false;
+      if (!work) {
+        reason = "未找到关联的工作项";
+      } else if (work.assignment && work.assignment.key !== "integration") {
+        reason = "分工已更新，请到分工规划重新发起协调";
+      } else if (work.assignment && work.state !== "blocked") {
+        reason = "仅在集成工作项等待开发交付时可继续协调";
+      } else if (!work.assignment && !["pending", "ready", "running", "submitted"].includes(work.state)) {
+        reason = "关联工作项当前不可继续协调";
+      } else if (ownerSessionId !== null && ownerSessionId !== session.session_id) {
+        reason = "该工作项已由开发会话负责，请到分工规划重新发起协调";
+      } else if (workItemActive) {
+        reason = "该工作项已有运行中的轮次";
+      } else if (workItemWaiting) {
+        reason = "该工作项有等待中的后台操作";
+      } else {
+        coordinatorOk = true;
+      }
+    }
+
+    const ok = !!session.work_item_id && !!session.policy && !terminal && !active && !waiting
+      && (isCoordinator ? coordinatorOk : (!nonDeveloper && launchItems.some(item => item.work_item_id === session.work_item_id)));
     const specialistResumable = !!session.work_item_id
-      && (session.policy?.role === "reviewer" || session.policy?.role === "verifier")
+      && (role === "reviewer" || role === "verifier")
       && !terminal && !active && !waiting;
-    return { waiting, active, terminal, nonDeveloper, ok, specialistResumable };
-  }, [currentAgent?.waits, launchItems]);
+    return { waiting, active, terminal, nonDeveloper, ok, specialistResumable, reason };
+  }, [currentAgent, launchItems, task.work_items]);
 
   const resumableSession = useMemo(() => {
     if (!currentAgent) return null;
-    return currentAgent.sessions.find(session =>
-      (!selectedWorkItemId || session.work_item_id === selectedWorkItemId)
-      && sessionResumeState(session).ok
-      && !currentAgent.work_items.some(item => item.work_item_id === session.work_item_id
-        && (item.blocked_reason === "rework_needs_decision" || item.state === "submitted")),
-    ) ?? null;
-  }, [currentAgent, selectedWorkItemId, sessionResumeState]);
+    const latestRunOf = (session: AgentSummary["sessions"][number]) =>
+      [...session.runs].sort((a, b) =>
+        (Date.parse(b.created_at) - Date.parse(a.created_at)) || b.run_id.localeCompare(a.run_id),
+      )[0];
+    const candidates = currentAgent.sessions.filter(session => {
+      if (selectedWorkItemId && session.work_item_id !== selectedWorkItemId) return false;
+      if (!sessionResumeState(session).ok) return false;
+      if (session.policy?.role === "coordinator") {
+        const latestRun = latestRunOf(session);
+        if (!latestRun) return false;
+        const alreadyProducedOutput = latestRun.state === "succeeded"
+          && (latestRun.reason_code === "agent_plan_ready" || latestRun.reason_code === "agent_rework_suggested");
+        return !alreadyProducedOutput;
+      }
+      return !currentAgent.work_items.some(item => item.work_item_id === session.work_item_id
+        && (item.blocked_reason === "rework_needs_decision" || item.state === "submitted"));
+    });
+    if (candidates.length === 0) return null;
+    if (selectedSessionId) {
+      const selected = candidates.find(session => session.session_id === selectedSessionId);
+      if (selected) return selected;
+    }
+    const developer = candidates.find(session => session.policy?.role === "developer");
+    if (developer) return developer;
+    const failedCoordinator = candidates.find(session =>
+      session.policy?.role === "coordinator"
+      && session.runs.some(run => run.state === "failed" || run.state === "interrupted"),
+    );
+    return failedCoordinator ?? candidates[0];
+  }, [currentAgent, selectedWorkItemId, selectedSessionId, sessionResumeState]);
 
   const resumableLabel = useMemo(() => {
     if (!resumableSession?.work_item_id) return undefined;
     const work = task.work_items.find(w => w.work_item_id === resumableSession.work_item_id);
+    if (resumableSession.policy?.role === "coordinator") {
+      return work?.assignment?.key ? `协调 · ${workItemName(work.assignment.key)}` : "协调规划";
+    }
     if (work?.assignment?.key) return workItemName(work.assignment.key);
     return isMultiMode ? shortenId(resumableSession.work_item_id, 6, 4) : "单人开发";
   }, [resumableSession, task.work_items, isMultiMode]);
@@ -432,6 +515,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
     const outcome = await runAction.run(runRoute, {
       ...version,
       work_item_id: session.work_item_id,
+      role: session.policy?.role ?? "developer",
       session_id: session.session_id,
       expected_session_version: session.version,
     }, "POST", {
@@ -439,7 +523,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
       lockKey: `agent-run:${session.session_id}`,
     });
     if (outcome.ok) {
-      followCreatedRun(outcome.receipt, session.work_item_id);
+      followCreatedRun(outcome.receipt, session.work_item_id, session.session_id);
     }
   };
 
@@ -519,6 +603,12 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
 
   const workspaceItems = currentAgent?.work_items.filter(item => item.workspace_id) ?? [];
   const topContinuing = Boolean(resumableSession && runAction.isRunning(`continue:${resumableSession.session_id}`));
+  const resumableIsCoordinator = resumableSession?.policy?.role === "coordinator";
+  const topCanContinue = resumableIsCoordinator ? canCoordinate : canAdvance;
+  const topContinueDisabledReason = topContinuing
+    ? "正在提交继续推进请求…"
+    : (resumableIsCoordinator ? coordinateDisabledReason : advanceDisabledReason);
+  const replyIsCoordinator = replyTarget?.role === "coordinator";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -527,8 +617,8 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
         agent={currentAgent}
         resumable={Boolean(resumableSession?.work_item_id)}
         resumableLabel={resumableLabel}
-        canAdvance={canAdvance && !topContinuing}
-        advanceDisabledReason={topContinuing ? "正在提交继续推进请求…" : advanceDisabledReason}
+        canAdvance={topCanContinue && !topContinuing}
+        advanceDisabledReason={topContinueDisabledReason}
         canLaunch={canLaunch}
         launchDisabledReason={advanceDisabledReason ?? (coordinating && task.work_items.length === 1
           ? "协调 Agent 正在拆分方案" : "请继续已有会话，或选择可启动的工作项")}
@@ -678,12 +768,15 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
           canQuery={canQuery}
           canAdvance={canAdvance}
           advanceDisabledReason={advanceDisabledReason}
+          canCoordinate={canCoordinate}
+          coordinateDisabledReason={coordinateDisabledReason}
           canCancelRun={canCancelRun}
           deletingSession={deletingSession}
           isContinuingSession={sessionId => runAction.isRunning(`continue:${sessionId}`) || runAction.isRunning(`reply:${sessionId}`)}
           isCancellingRun={runId => cancelRunAction.isRunning(`cancel:${runId}`)}
           isDeletingSession={sessionId => deleteSessionAction.isRunning(`delete:${sessionId}`)}
           hasLaunchableItems={newItems.length > 0}
+          submittedRepliesByRunId={submittedRepliesByRunId}
           getResumeState={sessionResumeState}
           onContinueSession={session => { void continueSession(session); }}
           onOpenReply={setReplyTarget}
@@ -766,6 +859,9 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
                 onOpenTakeover?.(item.work_item_id);
               }
             }}
+            onCoordinatorStarted={(receipt, workItemId, sessionId) => {
+              followCreatedRun(receipt, workItemId, sessionId);
+            }}
             onReloadSummary={() => summary.load(summaryRoute)}
           />
         )}
@@ -774,8 +870,8 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
       <AgentReplyModal
         target={replyTarget}
         busy={replySubmitting}
-        disabled={!canAdvance}
-        disabledReason={advanceDisabledReason}
+        disabled={replyIsCoordinator ? !canCoordinate : !canAdvance}
+        disabledReason={replyIsCoordinator ? coordinateDisabledReason : advanceDisabledReason}
         onClose={() => setReplyTarget(null)}
         onSubmit={async msg => {
           if (!replyTarget) return false;
@@ -783,6 +879,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
           const outcome = await runAction.run(runRoute, {
             ...version,
             work_item_id: target.workItemId,
+            role: target.role ?? "developer",
             session_id: target.sessionId,
             expected_session_version: target.version,
             human_message: msg,
@@ -792,7 +889,11 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
             suppressErrorToast: false,
           });
           if (outcome.ok) {
-            followCreatedRun(outcome.receipt, target.workItemId);
+            const { runId } = extractCreatedRunInfo(outcome.receipt);
+            if (runId) {
+              setSubmittedRepliesByRunId(prev => ({ ...prev, [runId]: msg }));
+            }
+            followCreatedRun(outcome.receipt, target.workItemId, target.sessionId);
           }
           return outcome.ok;
         }}

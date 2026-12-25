@@ -33,6 +33,7 @@ export interface SessionResumeInfo {
   nonDeveloper: boolean;
   ok: boolean;
   specialistResumable: boolean;
+  reason?: string;
 }
 
 function RunProgress({ run }: { run: AgentRunDetail }) {
@@ -87,12 +88,15 @@ export function AgentSessionsSplit({
   canQuery,
   canAdvance,
   advanceDisabledReason,
+  canCoordinate,
+  coordinateDisabledReason,
   canCancelRun,
   deletingSession,
   isContinuingSession,
   isCancellingRun,
   isDeletingSession,
   hasLaunchableItems,
+  submittedRepliesByRunId,
   getResumeState,
   onContinueSession,
   onOpenReply,
@@ -116,12 +120,15 @@ export function AgentSessionsSplit({
   canQuery: boolean;
   canAdvance: boolean;
   advanceDisabledReason?: string;
+  canCoordinate?: boolean;
+  coordinateDisabledReason?: string;
   canCancelRun: boolean;
   deletingSession: boolean;
   isContinuingSession?: (sessionId: string) => boolean;
   isCancellingRun?: (runId: string) => boolean;
   isDeletingSession?: (sessionId: string) => boolean;
   hasLaunchableItems: boolean;
+  submittedRepliesByRunId?: Record<string, string>;
   getResumeState: (session: AgentSummary["sessions"][number]) => SessionResumeInfo;
   onContinueSession: (session: AgentSummary["sessions"][number]) => void;
   onOpenReply: (target: AgentReplyTarget) => void;
@@ -153,17 +160,34 @@ export function AgentSessionsSplit({
     [visibleSessions],
   );
 
-  // 为每个会话内的轮次按创建时间升序分配「第 N 轮」序号
-  const roundIndexByRunId = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const session of visibleSessions) {
-      const sorted = [...session.runs].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  // 为每个会话内的轮次按创建时间升序分配「第 N 轮」序号，并兼容列表截断与工作区准备后的首轮开发
+  const runMetaByRunId = useMemo(() => {
+    const map = new Map<string, {
+      roundNumber: number;
+      previousRun: AgentSummary["sessions"][number]["runs"][number] | null;
+      firstModelTurnAfterPrepare: boolean;
+    }>();
+    for (const session of agent.sessions) {
+      const sorted = [...session.runs].sort((a, b) =>
+        (Date.parse(a.created_at) - Date.parse(b.created_at)) || a.run_id.localeCompare(b.run_id),
+      );
+      const hasActiveRun = sorted.some(run => run.state === "running" || run.state === "queued");
+      const totalRuns = Math.max(sorted.length, session.version + (hasActiveRun ? 1 : 0));
+      const offset = Math.max(0, totalRuns - sorted.length);
       sorted.forEach((run, index) => {
-        map.set(run.run_id, index + 1);
+        const roundNumber = offset + index + 1;
+        const previousRun = index > 0 ? sorted[index - 1] : null;
+        const hadEarlierModelTurn = offset > 0 || sorted.slice(0, index).some(
+          prev => prev.request_count > 0 || prev.reason_code !== "agent_workspace_preparing",
+        );
+        const firstModelTurnAfterPrepare = index > 0
+          && !hadEarlierModelTurn
+          && previousRun?.reason_code === "agent_workspace_preparing";
+        map.set(run.run_id, { roundNumber, previousRun, firstModelTurnAfterPrepare });
       });
     }
     return map;
-  }, [visibleSessions]);
+  }, [agent.sessions]);
 
   // 仅当存在运行中的轮次时启动 1 秒计时器，驱动左侧耗时实时更新
   const hasLiveRun = useMemo(
@@ -241,18 +265,129 @@ export function AgentSessionsSplit({
     return null;
   };
 
-  const activeWorkItemPrompt = useMemo(() => {
-    if (!activeEntry) return null;
-    const workItemId = activeEntry.session.work_item_id;
+  const goalForWorkItem = (workItemId?: string | null): string | null => {
     const taskItem = workItemId ? task.work_items.find(w => w.work_item_id === workItemId) : undefined;
     const summaryItem = workItemId ? agent.work_items.find(w => w.work_item_id === workItemId) : undefined;
     return taskItem?.goal || summaryItem?.goal || task.declaration.goal || null;
-  }, [activeEntry, task.work_items, agent.work_items, task.declaration.goal]);
+  };
 
-  const activeRoundNumber = activeEntry ? (roundIndexByRunId.get(activeEntry.run.run_id) ?? 1) : null;
+  const activeWorkItemPrompt = useMemo(
+    () => activeEntry ? goalForWorkItem(activeEntry.session.work_item_id) : null,
+    [activeEntry, task.work_items, agent.work_items, task.declaration.goal],
+  );
+
+  const activeRunMeta = activeEntry ? runMetaByRunId.get(activeEntry.run.run_id) : undefined;
+  const activeRoundNumber = activeEntry ? (activeRunMeta?.roundNumber ?? 1) : null;
   const activeRoleLabel = activeEntry?.session.policy
     ? (ROLE_LABELS[activeEntry.session.policy.role] ?? activeEntry.session.policy.role)
     : "开发";
+
+  const pendingSession = !activeEntry && followPending && selectedSessionId
+    ? agent.sessions.find(s => s.session_id === selectedSessionId) ?? null
+    : null;
+  const pendingLatestRun = useMemo(() => {
+    if (!pendingSession || pendingSession.runs.length === 0) return null;
+    return [...pendingSession.runs].sort((a, b) =>
+      (Date.parse(b.created_at) - Date.parse(a.created_at)) || b.run_id.localeCompare(a.run_id),
+    )[0] ?? null;
+  }, [pendingSession]);
+  const pendingRoundNumber = pendingSession
+    ? Math.max(pendingSession.runs.length, pendingSession.version) + 1
+    : 1;
+  const pendingRoleLabel = pendingSession?.policy
+    ? (ROLE_LABELS[pendingSession.policy.role] ?? pendingSession.policy.role)
+    : "开发";
+
+  const rightRunId = activeEntry?.run.run_id ?? (followPending ? selectedRunId : null);
+  const effectivePolicy = activeEntry?.session.policy ?? pendingSession?.policy ?? null;
+  const effectiveRoundNumber = activeEntry ? (activeRoundNumber ?? 1) : pendingRoundNumber;
+  const effectiveRoleLabel = activeEntry ? activeRoleLabel : pendingRoleLabel;
+
+  const effectivePromptMeta = useMemo(() => {
+    const buildContinuationMeta = (
+      roundNum: number,
+      runId: string,
+      prevRun: AgentSummary["sessions"][number]["runs"][number] | null,
+      firstModelAfterPrepare: boolean,
+      workItemId?: string | null,
+    ): {
+      kind: "prompt" | "continuation";
+      heading: string;
+      tag: string | null;
+      text: string | null;
+      previousSummary: string | null;
+    } => {
+      if (roundNum <= 1) {
+        return {
+          kind: "prompt",
+          heading: "首轮任务指令",
+          tag: null,
+          text: workItemId !== undefined ? goalForWorkItem(workItemId) : (selectedWorkItem?.goal || task.declaration.goal || null),
+          previousSummary: null,
+        };
+      }
+      if (firstModelAfterPrepare) {
+        return {
+          kind: "prompt",
+          heading: `第 ${roundNum} 轮 · 工作区已就绪，开始开发`,
+          tag: "工作区已就绪",
+          text: goalForWorkItem(workItemId),
+          previousSummary: null,
+        };
+      }
+      const isWaitContinuation = runId.startsWith("agent-cont-");
+      const prevSummary = prevRun?.handoff_summary ? stripMarkdownPreview(prevRun.handoff_summary) : null;
+      return {
+        kind: "continuation",
+        heading: `第 ${roundNum} 轮 · 续跑上下文`,
+        tag: isWaitContinuation ? "等待完成后继续" : "沿用原会话",
+        text: isWaitContinuation
+          ? `等待的操作或回复已返回，从第 ${roundNum - 1} 轮已保存进度继续。`
+          : `从第 ${roundNum - 1} 轮已保存进度继续，沿用原会话上下文。`,
+        previousSummary: prevSummary || null,
+      };
+    };
+
+    if (activeEntry) {
+      return buildContinuationMeta(
+        activeRoundNumber ?? 1,
+        activeEntry.run.run_id,
+        activeRunMeta?.previousRun ?? null,
+        Boolean(activeRunMeta?.firstModelTurnAfterPrepare),
+        activeEntry.session.work_item_id,
+      );
+    }
+    if (rightRunId) {
+      const pendingAfterPrepare = Boolean(
+        pendingSession
+        && pendingSession.version <= pendingSession.runs.length
+        && pendingSession.runs.length > 0
+        && pendingSession.runs.every(r => r.request_count === 0 && r.reason_code === "agent_workspace_preparing"),
+      );
+      return buildContinuationMeta(
+        pendingRoundNumber,
+        rightRunId,
+        pendingLatestRun,
+        pendingAfterPrepare,
+        pendingSession?.work_item_id ?? selectedWorkItem?.work_item_id,
+      );
+    }
+    return {
+      kind: "prompt" as const,
+      heading: "本轮指令 / 目标",
+      tag: null,
+      text: activeWorkItemPrompt,
+      previousSummary: null,
+    };
+  }, [
+    activeEntry, activeRoundNumber, activeRunMeta, activeWorkItemPrompt,
+    rightRunId, pendingSession, pendingRoundNumber, pendingLatestRun,
+    selectedWorkItem?.work_item_id, selectedWorkItem?.goal, task.work_items, agent.work_items, task.declaration.goal,
+  ]);
+
+  const roleCanCoordinate = canCoordinate ?? canAdvance;
+  const roleCoordinateDisabledReason = coordinateDisabledReason ?? advanceDisabledReason;
+  const showEmptySessions = visibleSessions.length === 0 && !(followPending && selectedRunId);
 
   return (
     <div className="ch-form-stack">
@@ -282,7 +417,7 @@ export function AgentSessionsSplit({
 
       {selectedWorkItem && <AgentMessages agent={agent} workItemId={selectedWorkItem.work_item_id} />}
 
-      {visibleSessions.length === 0 ? (
+      {showEmptySessions ? (
         <>
           <EmptyState
             icon={<IconCpu size={18} />}
@@ -304,13 +439,23 @@ export function AgentSessionsSplit({
       ) : (
         <div className="ch-agent-split">
           <div className="ch-agent-left">
+            {visibleSessions.length === 0 && followPending && selectedRunId && (
+              <div className="ch-agent-session-card ch-session-card-selected">
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <StatusBadge value="queued" domain="run" label="排队中" />
+                  <span className="ch-muted" style={{ fontSize: 12 }}>正在同步新会话…</span>
+                </div>
+              </div>
+            )}
             {visibleSessions.map(session => {
               const { policy, work_item_id: workItemId } = session;
               const item = agent.work_items.find(w => w.work_item_id === workItemId);
-              const decisionRequired = item?.blocked_reason === "rework_needs_decision";
+              const isCoordinator = policy?.role === "coordinator";
+              const isSpecialist = policy?.role === "reviewer" || policy?.role === "verifier";
+              const decisionRequired = !isCoordinator && item?.blocked_reason === "rework_needs_decision";
               const prepared = item?.materialization_operation_id;
               const {
-                waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable,
+                waiting, active, terminal, nonDeveloper, ok: canResumeThis, specialistResumable, reason: resumeReason,
               } = getResumeState(session);
               const continuingThis = Boolean(isContinuingSession?.(session.session_id));
               const deletingThis = isDeletingSession ? isDeletingSession(session.session_id) : deletingSession;
@@ -318,6 +463,8 @@ export function AgentSessionsSplit({
                 || (selectedRunId != null && session.runs.some(r => r.run_id === selectedRunId));
               const usePrimaryBtn = isSelectedSession || visibleSessions.length === 1;
               const roleLabel = policy ? (ROLE_LABELS[policy.role] ?? policy.role) : "开发";
+              const roleCanContinue = isCoordinator ? roleCanCoordinate : canAdvance;
+              const roleDisabledReason = isCoordinator ? roleCoordinateDisabledReason : advanceDisabledReason;
               const menuOpen = openMenuSessionId === session.session_id;
               const deleteDisabled = !hub.can("task.command", `agent-session-delete:${session.session_id}`)
                 || active || waiting || deletingThis;
@@ -328,13 +475,20 @@ export function AgentSessionsSplit({
 
               const continueReason = continuingThis
                 ? "正在提交继续请求…"
-                : advanceDisabledReason
+                : roleDisabledReason
                 ?? (!policy ? "没有运行配置"
                   : nonDeveloper ? `请到「审查与返工」继续${roleLabel}`
                     : terminal ? `会话已结束（${statusInfo(session.state, "run").label}）`
                       : active ? "已有运行中的轮次"
                         : waiting ? "等待外部操作完成后会自动继续"
-                          : !canResumeThis ? "当前工作项暂不可启动" : undefined);
+                          : !canResumeThis ? (resumeReason ?? "当前工作项暂不可启动") : undefined);
+
+              const specialistDisabledReason = !canCancelRun
+                ? (hub.whyCannot("task.command") ?? "当前任务不可继续")
+                : terminal ? `会话已结束（${statusInfo(session.state, "run").label}）`
+                  : active ? "已有运行中的轮次"
+                    : waiting ? "等待外部操作完成后会自动继续"
+                      : !specialistResumable ? "当前暂不可继续" : undefined;
 
               return (
                 <div
@@ -433,14 +587,14 @@ export function AgentSessionsSplit({
                     </div>
                   )}
 
-                  {workItemId && policy?.role !== "coordinator" && (
+                  {workItemId && (
                     <div className="ch-btn-group">
-                      {specialistResumable && (policy?.role === "reviewer" || policy?.role === "verifier") ? (
+                      {isSpecialist ? (
                         <ActionButton
                           size="sm"
                           variant={usePrimaryBtn ? "primary" : "default"}
-                          disabled={!canCancelRun}
-                          disabledReason={hub.whyCannot("task.command") ?? "当前任务不可继续"}
+                          disabled={!canCancelRun || !specialistResumable}
+                          disabledReason={specialistDisabledReason}
                           onClick={() => onResumeSpecialist(policy.role as "reviewer" | "verifier", session.session_id)}
                         >
                           <IconPlay size={11} />
@@ -451,7 +605,7 @@ export function AgentSessionsSplit({
                           <ActionButton
                             size="sm"
                             variant={usePrimaryBtn ? "primary" : "default"}
-                            disabled={continuingThis || !canAdvance || !canResumeThis || decisionRequired}
+                            disabled={continuingThis || !roleCanContinue || !canResumeThis || decisionRequired}
                             disabledReason={decisionRequired ? "请先补充意见" : continueReason}
                             onClick={() => onContinueSession(session)}
                           >
@@ -460,7 +614,7 @@ export function AgentSessionsSplit({
                           </ActionButton>
                           <ActionButton
                             size="sm"
-                            disabled={continuingThis || !canAdvance || !canResumeThis}
+                            disabled={continuingThis || !roleCanContinue || !canResumeThis}
                             disabledReason={continueReason}
                             onClick={() => onOpenReply({
                               sessionId: session.session_id,
@@ -480,7 +634,7 @@ export function AgentSessionsSplit({
                   <div className="ch-agent-run-list">
                     {session.runs.map(run => {
                       const selected = run.run_id === selectedRunId;
-                      const roundNum = roundIndexByRunId.get(run.run_id) ?? 1;
+                      const roundNum = runMetaByRunId.get(run.run_id)?.roundNumber ?? 1;
                       const durationText = getRunDurationLabel(run);
                       const runTitle = `第 ${roundNum} 轮 · ${roleLabel}${durationText ? ` · ${durationText}` : ""}`;
                       const summaryPreview = run.handoff_summary ? stripMarkdownPreview(run.handoff_summary) : "";
@@ -525,113 +679,116 @@ export function AgentSessionsSplit({
           </div>
 
           <div className="ch-agent-right">
-            {!activeEntry ? (
-              selectedRunId && followPending ? (
-                <>
-                  <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <IdChip value={selectedRunId} label="Run" />
-                      <StatusBadge value="queued" domain="run" label="排队中" />
-                      <span className="ch-muted" style={{ fontSize: 12 }}>正在同步最新运行记录…</span>
-                    </div>
-                  </div>
-                  <AgentRunLiveStream
-                    generation={hub.generation}
-                    taskId={task.task_id}
-                    runId={selectedRunId}
-                    runState="queued"
-                    nav={nav}
-                    hub={hub}
-                    task={task}
-                    onTerminal={() => onRunTerminal(selectedRunId)}
-                    onRefresh={() => onRunTerminal(selectedRunId)}
-                  />
-                </>
-              ) : (
-                <EmptyState icon={<IconCpu size={18} />} title="选择左侧一条运行记录" description="选中后在这里查看对话流、工具执行记录和模型请求明细。" />
-              )
+            {!rightRunId ? (
+              <EmptyState icon={<IconCpu size={18} />} title="选择左侧一条运行记录" description="选中后在这里查看对话流、工具执行记录和模型请求明细。" />
             ) : (
               <>
-                <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 13 }}>
-                      第 {activeRoundNumber} 轮 · {activeRoleLabel}
-                    </strong>
-                    <IdChip value={activeEntry.run.run_id} label="Run" />
-                    <StatusBadge value={activeEntry.run.state} domain="run" />
-                    {activeEntry.run.reason_code && activeEntry.run.reason_code !== "agent_workspace_preparing" && (
-                      <span className="ch-code-tag">{explainCode(activeEntry.run.reason_code).title}</span>
-                    )}
-                    {parseNumberSafe(activeEntry.run.reserved_cost) > 0 && (
-                      <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>
-                        预留 {activeEntry.run.reserved_cost} {currency}
-                      </span>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+                    {activeEntry ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: 13 }}>
+                            第 {activeRoundNumber} 轮 · {activeRoleLabel}
+                          </strong>
+                          <IdChip value={activeEntry.run.run_id} label="Run" />
+                          <StatusBadge value={activeEntry.run.state} domain="run" />
+                          {activeEntry.run.reason_code && activeEntry.run.reason_code !== "agent_workspace_preparing" && (
+                            <span className="ch-code-tag">{explainCode(activeEntry.run.reason_code).title}</span>
+                          )}
+                          {parseNumberSafe(activeEntry.run.reserved_cost) > 0 && (
+                            <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>
+                              预留 {activeEntry.run.reserved_cost} {currency}
+                            </span>
+                          )}
+                        </div>
+                        <div className="ch-btn-group">
+                          {canQuery && (
+                            <button
+                              type="button"
+                              className="ch-btn ch-btn-sm"
+                              disabled={!!runDetail?.loading}
+                              onClick={() => onRunTerminal(activeEntry.run.run_id)}
+                            >
+                              <IconRefresh size={11} />
+                              <span>{runDetail?.loading ? "刷新中…" : "刷新详情"}</span>
+                            </button>
+                          )}
+                          {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (() => {
+                            const cancellingThis = Boolean(isCancellingRun?.(activeEntry.run.run_id));
+                            return (
+                              <ActionButton
+                                size="sm"
+                                variant="danger"
+                                disabled={cancellingThis || !canCancelRun}
+                                disabledReason={cancellingThis ? "正在取消本轮…" : hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
+                                onClick={() => onCancelRun(activeEntry.run.run_id)}
+                              >
+                                <IconClose size={11} />
+                                <span>{cancellingThis ? "取消中…" : "取消本轮"}</span>
+                              </ActionButton>
+                            );
+                          })()}
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: 13 }}>
+                          第 {effectiveRoundNumber} 轮 · {effectiveRoleLabel}
+                        </strong>
+                        <IdChip value={rightRunId} label="Run" />
+                        <StatusBadge value="queued" domain="run" label="排队中" />
+                        <span className="ch-muted" style={{ fontSize: 12 }}>
+                          {effectiveRoundNumber > 1
+                            ? `正在承接第 ${effectiveRoundNumber - 1} 轮进度…`
+                            : "正在同步最新运行记录…"}
+                        </span>
+                      </div>
                     )}
                   </div>
-                  <div className="ch-btn-group">
-                    {canQuery && (
-                      <button
-                        type="button"
-                        className="ch-btn ch-btn-sm"
-                        disabled={!!runDetail?.loading}
-                        onClick={() => onRunTerminal(activeEntry.run.run_id)}
-                      >
-                        <IconRefresh size={11} />
-                        <span>{runDetail?.loading ? "刷新中…" : "刷新详情"}</span>
-                      </button>
-                    )}
-                    {(activeEntry.run.state === "queued" || activeEntry.run.state === "running") && (() => {
-                      const cancellingThis = Boolean(isCancellingRun?.(activeEntry.run.run_id));
-                      return (
-                        <ActionButton
-                          size="sm"
-                          variant="danger"
-                          disabled={cancellingThis || !canCancelRun}
-                          disabledReason={cancellingThis ? "正在取消本轮…" : hub.whyCannot("task.command") ?? "当前任务不允许取消本轮"}
-                          onClick={() => onCancelRun(activeEntry.run.run_id)}
-                        >
-                          <IconClose size={11} />
-                          <span>{cancellingThis ? "取消中…" : "取消本轮"}</span>
-                        </ActionButton>
-                      );
-                    })()}
-                  </div>
+
+                  {effectivePolicy && (
+                    <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <span className="ch-mono">{effectivePolicy.model_name}</span>
+                      <span>·</span>
+                      <span>{apiProtocolShortLabel(effectivePolicy.api_protocol)}</span>
+                      {effectivePolicy.reasoning_effort && (
+                        <><span>·</span><span>推理 {reasoningEffortLabel(effectivePolicy.reasoning_effort)}</span></>
+                      )}
+                      {effectivePolicy.service_tier && (
+                        <><span>·</span><span>档位 {serviceTierLabel(effectivePolicy.service_tier)}</span></>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {activeEntry.session.policy && (
-                  <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <span className="ch-mono">{activeEntry.session.policy.model_name}</span>
-                    <span>·</span>
-                    <span>{apiProtocolShortLabel(activeEntry.session.policy.api_protocol)}</span>
-                    {activeEntry.session.policy.reasoning_effort && (
-                      <><span>·</span><span>推理 {reasoningEffortLabel(activeEntry.session.policy.reasoning_effort)}</span></>
-                    )}
-                    {activeEntry.session.policy.service_tier && (
-                      <><span>·</span><span>档位 {serviceTierLabel(activeEntry.session.policy.service_tier)}</span></>
-                    )}
-                  </div>
-                )}
-
                 <AgentRunLiveStream
+                  key={rightRunId}
                   generation={hub.generation}
                   taskId={task.task_id}
-                  runId={activeEntry.run.run_id}
-                  runState={activeEntry.run.state}
+                  runId={rightRunId}
+                  runState={activeEntry?.run.state ?? "queued"}
+                  roundNumber={effectiveRoundNumber}
+                  promptHeading={effectivePromptMeta.heading}
+                  promptTag={effectivePromptMeta.tag}
+                  promptKind={effectivePromptMeta.kind}
+                  promptText={effectivePromptMeta.text}
+                  humanMessage={submittedRepliesByRunId?.[rightRunId] ?? null}
+                  previousHandoffSummary={effectivePromptMeta.previousSummary}
                   nav={nav}
                   hub={hub}
                   task={task}
                   runDetail={runDetail?.value ?? null}
-                  promptText={activeWorkItemPrompt}
-                  handoffSummaryFallback={activeEntry.run.handoff_summary}
-                  onTerminal={() => onRunTerminal(activeEntry.run.run_id)}
-                  onRefresh={() => onRunTerminal(activeEntry.run.run_id)}
+                  handoffSummaryFallback={activeEntry?.run.handoff_summary ?? null}
+                  onTerminal={() => onRunTerminal(rightRunId)}
+                  onRefresh={() => onRunTerminal(rightRunId)}
                 />
 
-                {runDetail?.loading && !runDetail.value && (
+                {activeEntry && runDetail?.loading && !runDetail.value && (
                   <p className="ch-muted" style={{ margin: 0 }}>正在加载模型请求与技术明细…</p>
                 )}
-                {runDetail?.error && <ErrorNotice code={runDetail.error} prefix="读取运行明细失败" />}
-                {runDetail?.value && (
+                {activeEntry && runDetail?.error && <ErrorNotice code={runDetail.error} prefix="读取运行明细失败" />}
+                {activeEntry && runDetail?.value && (
                   <>
                     {activeEntry.session.policy?.role !== "coordinator" && <RunProgress run={runDetail.value} />}
                     <AgentRunDetailView

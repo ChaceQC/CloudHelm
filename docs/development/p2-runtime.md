@@ -102,7 +102,7 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 
 **启动、续接与中断恢复**：
 - **首次启动**：自动复用工作区创建服务给当前工作项绑工作区，把 `pending` 初始项推进到 `running`，全部写入和 DBOS 入队在同一事务提交。
-- **继续原 Session**：传 `session_id` 和 `expected_session_version` 接着已提交历史开新 Run，不能同时改策略；有活跃 Run、未完等待、版本冲突或任务已关闭时拒绝。
+- **继续原 Session**：传 `session_id` 和 `expected_session_version` 接着已提交历史开新 Run，不能同时改策略；有活跃 Run、未完等待、版本冲突或任务已关闭时拒绝。非空历史续跑不再重发首轮全量上下文：末尾为未获回复的原请求且无新补充意见时直接重发原请求；有补充意见或衔接上一轮回复时只发精简增量，必要时合并末尾未回复用户请求避免连续 `user` 消息。协调会话同样支持原会话续跑，任务级 `/resume` 也会恢复因瞬时失败、超时或任务暂停进入 `paused` 的会话。
 - **前置检查**：按 [B00 工作项规格](../implementation/b00-work-item-run.md) 校验前置证据、权限和预算余量，缺必需产物或就绪环境时不建 Run。
 - **上次中断留下未配对工具调用**：手动续跑时服务端自动按原调用核对——写命令和 `build.request` 按幂等前缀回查（已受理回原结果，未受理回 `ToolFailed`）；`verification.run_phase`/`finalize` 已启动未完保持 `verification_phase_outcome_unknown` 不自动重跑；只读工具返回安全中断失败让模型按需重试。
 - **返工联动**：验证或审查交接时同事务写问题并通知原开发 Session，阻塞问题让原工作项回到 `ready`；续跑时上下文自动带入未关闭问题。
@@ -119,7 +119,7 @@ Hub 按[结构化输出](../../packages/contracts/p2/deployment.py)核对引用�
 |模型与协议|全局/项目级版本化配置；PydanticAI 2.55.0，支持 `openai_responses`/`openai_chat_completions`、7 档 `reasoning_effort`、`service_tier` 和 `temperature`；内置 Standard r2 / Ultrafast r3 预设、自定义模型、在线探测和 `USD`/`CNY` 计价|
 |工具体系|开发 `named-r5`（29 个开发工具含可选 `web_search`/`web_fetch`，有分工时另加 5 个协作消息/差异工具）、审查 `named-review-r1`（5 工具）、验证 `named-verify-r1`（6 工具）、协调 `named-coordinator-r1`（1 基础工具 + 可选联网工具）。开启 `parallel_tool_calls=True`，只读批次最多 8 条；写入、提交、等待和验收等非只读工具须单独调|
 |单轮限制|不限单轮运行时长和单次预留上限；受 Task 总预算、输出 token 上限和防死循环限制约束；HTTP 请求体限 1 MiB，逐笔记账不限次数|
-|重试与修复|SDK 500/连接重试和工具参数修复都走同一出站层，按实际 HTTP 尝试逐笔登记|
+|重试与修复|OpenAI Responses、OpenAI Chat 与 Anthropic Messages 的偶发网络、429/5xx 和断流重试统一收口在 `run_turn()` 内原地执行（单步最多 3 次、单轮最多 6 次，指数退避并尊重 `Retry-After`），每次重试仍经过 `_AdmittedTransport` 复查权限与预算。建连前未送达或 HTTP >=400 且无 usage 的失败尝试按 0 费用结算释放预留；200 SSE 流中途断开无 usage 时保持 `unknown`|
 |流式与隔离|上游调用和探测强制 `stream=true`（Chat Completions 开 `stream_options.include_usage=true`），中断半截响应不入历史；Worker 把脱敏增量写进 `agent_run_stream_chunks`（上限 512 帧）供 SSE 推送。不开宿主 shell、数据库直连或外部 MCP；`sandbox_exec` 只在隔离容器里白名单执行，拒非流式和后台模式|
 |缓存与计费|按厂商实测 usage 算费，缺项留 `unknown`；计算费用与外部账单分开存|
 

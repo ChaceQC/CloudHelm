@@ -34,6 +34,17 @@ _AUTO_CONTINUE_REASONS = frozenset({
     "agent_run_deadline_exceeded",
     "agent_output_token_limit",
 })
+_RECOVERABLE_PAUSED_REASONS = frozenset({
+    "model_request_failed",
+    "turn_timeout",
+    "agent_turn_failed",
+    "agent_run_cancelled",
+    "task_paused",
+    "agent_output_token_limit",
+    "turn_limit_reached",
+    "agent_run_deadline_exceeded",
+    "agent_continue_required",
+})
 _WAIT_TRANSITION_REASONS = frozenset({
     "agent_workspace_preparing",
     "agent_operation_waiting",
@@ -205,8 +216,32 @@ def _consecutive_auto_continue_rounds(connection, session_id: str) -> int:
     return count
 
 
+def _session_recoverable_for_resume(connection, session_id: str) -> bool:
+    """判断 paused 会话是否由瞬时失败或可续跑中断导致，仅用于人工触发的 /resume。"""
+    latest = connection.execute(
+        select(agent_runs.c.state, agent_runs.c.result_json)
+        .where(agent_runs.c.session_id == session_id)
+        .order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc())
+        .limit(1)
+    ).mappings().one_or_none()
+    if latest is None or latest["state"] not in {"failed", "interrupted", "succeeded"}:
+        return False
+    result_json = latest["result_json"]
+    if not isinstance(result_json, dict):
+        return False
+    turn = result_json.get("turn")
+    if not isinstance(turn, dict):
+        return False
+    reason = turn.get("reason_code")
+    return isinstance(reason, str) and reason in _RECOVERABLE_PAUSED_REASONS
+
+
 def _ready_dev_targets(
-    connection, task_id: str, *, require_depends_on: bool = False,
+    connection,
+    task_id: str,
+    *,
+    require_depends_on: bool = False,
+    allow_paused_recoverable: bool = False,
 ) -> list[tuple[str, str | None, int]]:
     rows = connection.execute(
         select(work_items)
@@ -214,16 +249,19 @@ def _ready_dev_targets(
         .order_by(work_items.c.work_item_id)
     ).mappings().all()
     targets: list[tuple[str, str | None, int]] = []
+    allowed_states = {"ready", "running"} if allow_paused_recoverable else {"ready"}
     for row in rows:
         req = WorkItemRequirements.model_validate(row["run_requirements_json"])
         assignment = req.assignment
         if (assignment is None or assignment.key == "integration"
-                or assignment.transferred_to is not None or row["state"] != "ready"):
+                or assignment.transferred_to is not None or row["state"] not in allowed_states):
             continue
         if require_depends_on and not assignment.depends_on:
             continue
         item_id = row["work_item_id"]
         owner_session_id = row["owner_session_id"]
+        if owner_session_id is None and row["state"] != "ready":
+            continue
         if active_work_item_run(connection, task_id, item_id, owner_session_id) is not None:
             continue
         if _has_open_wait(connection, task_id, item_id):
@@ -234,7 +272,17 @@ def _ready_dev_targets(
         session = connection.execute(select(
             agent_sessions.c.state, agent_sessions.c.version, agent_sessions.c.deleted_at,
         ).where(agent_sessions.c.session_id == owner_session_id)).mappings().one_or_none()
-        if session is not None and session["deleted_at"] is None and session["state"] == "idle":
+        if session is None or session["deleted_at"] is not None:
+            continue
+        can_resume = (
+            session["state"] == "idle"
+            or (
+                allow_paused_recoverable
+                and session["state"] == "paused"
+                and _session_recoverable_for_resume(connection, owner_session_id)
+            )
+        )
+        if can_resume:
             targets.append((item_id, owner_session_id, session["version"]))
     return targets
 
@@ -246,15 +294,20 @@ def _start_ready_dev_work_items(
     key_prefix: str,
     require_depends_on: bool = False,
     check_continue_limit: bool = False,
+    allow_paused_recoverable: bool = False,
 ) -> AutopilotOutcome:
-    limit_skipped = False
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
         if not _task_is_current(task, ctx):
             return AutopilotOutcome("skipped", "task_not_current")
-        raw_targets = _ready_dev_targets(uow.connection, ctx.subject_id, require_depends_on=require_depends_on)
+        raw_targets = _ready_dev_targets(
+            uow.connection,
+            ctx.subject_id,
+            require_depends_on=require_depends_on,
+            allow_paused_recoverable=allow_paused_recoverable,
+        )
         targets: list[tuple[str, str | None, int]] = list(raw_targets)
     if not targets:
         return AutopilotOutcome("skipped", "no_ready_work_items")
@@ -581,6 +634,7 @@ def _resume_multi_work_items(
         key_prefix=f"auto-resume-dev-{_short_hash(ctx.workflow_id)}",
         require_depends_on=False,
         check_continue_limit=True,
+        allow_paused_recoverable=True,
     )
     if started.state == "succeeded" or started.reason_code != "no_ready_work_items":
         return started
@@ -653,7 +707,16 @@ def _resume_single_work_item(
             agent_sessions.c.session_id == session_id,
             agent_sessions.c.task_id == ctx.subject_id,
         )).mappings().one_or_none()
-        if session is None or session["deleted_at"] is not None or session["state"] != "idle":
+        if session is None or session["deleted_at"] is not None:
+            return AutopilotOutcome("skipped", "agent_session_not_idle")
+        can_resume = (
+            session["state"] == "idle"
+            or (
+                session["state"] == "paused"
+                and _session_recoverable_for_resume(uow.connection, session_id)
+            )
+        )
+        if not can_resume:
             return AutopilotOutcome("skipped", "agent_session_not_idle")
         session_version = session["version"]
 
@@ -706,8 +769,11 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
         latest_coord_run = uow.connection.execute(
             select(
                 agent_runs.c.run_id,
+                agent_runs.c.session_id,
                 agent_runs.c.state,
                 agent_runs.c.result_json,
+                agent_sessions.c.state.label("session_state"),
+                agent_sessions.c.version.label("session_version"),
             )
             .join(agent_sessions, agent_sessions.c.session_id == agent_runs.c.session_id)
             .where(
@@ -718,6 +784,23 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
             .order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc())
             .limit(1)
         ).mappings().one_or_none()
+        coord_can_continue = False
+        if latest_coord_run is not None:
+            coord_res = (
+                latest_coord_run["result_json"]
+                if isinstance(latest_coord_run["result_json"], dict)
+                else {}
+            )
+            coord_turn = coord_res.get("turn") if isinstance(coord_res.get("turn"), dict) else {}
+            coord_reason = coord_turn.get("reason_code")
+            coord_state = latest_coord_run["session_state"]
+            coord_can_continue = (
+                (coord_state == "idle" and coord_reason != "agent_rework_suggested")
+                or (
+                    coord_state == "paused"
+                    and _session_recoverable_for_resume(uow.connection, latest_coord_run["session_id"])
+                )
+            )
 
     if merge_entry is not None:
         resumed = _resume_from_merge_entry(ctx, task, merge_entry)
@@ -762,6 +845,24 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
                 if (latest_coord_run["state"] == "succeeded"
                         and handoff.get("reason") == "agent_plan_ready" and handoff.get("plan")):
                     return _handle_coordinator_plan(ctx, latest_coord_run["run_id"], latest_coord_run)
+                if coord_can_continue and initial_row["state"] in {"pending", "ready", "running", "submitted"}:
+                    coord_session_id = latest_coord_run["session_id"]
+                    coord_session_version = latest_coord_run["session_version"]
+                    outcome, code = _start_work_item_run(
+                        ctx,
+                        _agent_starter(ctx),
+                        initial_row["work_item_id"],
+                        role="coordinator",
+                        session_id=coord_session_id,
+                        expected_session_version=coord_session_version,
+                        idempotency_key=(
+                            f"auto-resume-coord-"
+                            f"{_short_hash(f'{ctx.workflow_id}:{coord_session_id}:v{coord_session_version}')}"
+                        ),
+                    )
+                    if outcome == "succeeded":
+                        return AutopilotOutcome("succeeded", "coordinator_continuation_queued")
+                    return AutopilotOutcome("skipped", code)
             return AutopilotOutcome("skipped", "task_resume_no_action")
         return _resume_single_work_item(ctx, initial_row, initial_req)
 

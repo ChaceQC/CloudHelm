@@ -48,6 +48,7 @@ class ModelUsageResult(Contract):
     billed_currency: Annotated[str, Field(strict=True, pattern=r"^[A-Z]{3}$")] | None = None
     bill_evidence_ref: SafeIdentifier | None = None
     latency_ms: Annotated[int, Field(strict=True, ge=0, le=86_400_000)] | None = None
+    no_charge_reason: SafeIdentifier | None = None
 
     @field_validator("billed_amount", mode="before")
     @classmethod
@@ -62,6 +63,19 @@ class ModelUsageResult(Contract):
                    self.bill_evidence_ref is not None)
         if any(present) and not all(present):
             raise ValueError("model_bill_evidence_incomplete")
+        if self.no_charge_reason is not None:
+            if self.usage is not None and any(
+                value is not None
+                for value in (
+                    self.usage.input_tokens,
+                    self.usage.cached_input_tokens,
+                    self.usage.cache_write_tokens,
+                    self.usage.output_tokens,
+                )
+            ):
+                raise ValueError("model_no_charge_conflicts_with_usage")
+            if self.billed_amount is not None and self.billed_amount > 0:
+                raise ValueError("model_no_charge_conflicts_with_billed_amount")
         return self
 
 

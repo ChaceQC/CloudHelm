@@ -217,8 +217,10 @@ class _AnthropicStreamedResponse(StreamedResponse):
         return []
 
     async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
+        saw_event = False
         saw_stop = False
         async for data in iter_sse_json_events(self._response):
+            saw_event = True
             ev_type = data.get("type")
             if ev_type == "message_start" and isinstance(msg := data.get("message"), Mapping):
                 self.provider_response_id = msg["id"] if isinstance(msg.get("id"), str) else self.provider_response_id
@@ -236,10 +238,17 @@ class _AnthropicStreamedResponse(StreamedResponse):
                 break
             elif ev_type == "error":
                 err = data.get("error")
-                code = err.get("type") if isinstance(err, Mapping) and err.get("type") else "anthropic_stream_error"
+                code = (
+                    (err.get("type") or err.get("code"))
+                    if isinstance(err, Mapping) and (err.get("type") or err.get("code"))
+                    else "anthropic_stream_error"
+                )
+                self.state = "incomplete"
                 raise ModelAPIError(model_name=self.model_name, message=str(code))
         if not saw_stop and not self._cancelled:
             self.state = "incomplete"
+            message = "anthropic_stream_incomplete" if saw_event else "anthropic_empty_stream"
+            raise ModelAPIError(model_name=self.model_name, message=message)
 
     model_name = property(lambda self: self._model_name)
     provider_name = property(lambda self: "anthropic")

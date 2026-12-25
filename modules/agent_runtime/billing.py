@@ -111,19 +111,39 @@ def minimum_reservation(
         return (maximum * multiplier / pricing.token_unit).quantize(_COST_UNIT, rounding=ROUND_CEILING)
 
 
+def _is_no_charge_result(result: ModelUsageResult | None) -> bool:
+    if result is None or result.no_charge_reason is None:
+        return False
+    return not _has_usage(result.usage) and not (result.billed_amount is not None and result.billed_amount > 0)
+
+
 def _merge(old: ModelUsageResult | None, incoming: ModelUsageResult) -> ModelUsageResult:
     if old is None:
         return incoming
+    old_has_usage = _has_usage(old.usage)
+    inc_has_usage = _has_usage(incoming.usage)
+    old_positive_bill = old.billed_amount is not None and old.billed_amount > 0
+    inc_positive_bill = incoming.billed_amount is not None and incoming.billed_amount > 0
+    if (old_has_usage or old_positive_bill) and incoming.no_charge_reason is not None:
+        raise TaskBoundaryError("model_result_conflict")
     merged, addition = old.model_dump(), incoming.model_dump()
+    if _is_no_charge_result(old) and (inc_has_usage or inc_positive_bill):
+        # 后续对账补录真实用量或正数账单时，推翻此前的无用量免计费推定。
+        merged["no_charge_reason"] = None
     for field, value in addition.items():
         if value is None:
             continue
-        if field == "usage" and merged[field] is not None:
-            for name, count in value.items():
-                if count is not None:
-                    if merged[field][name] is not None and merged[field][name] != count:
-                        raise TaskBoundaryError("model_result_conflict")
-                    merged[field][name] = count
+        if field == "usage":
+            if not any(count is not None for count in value.values()):
+                continue
+            if merged[field] is not None:
+                for name, count in value.items():
+                    if count is not None:
+                        if merged[field][name] is not None and merged[field][name] != count:
+                            raise TaskBoundaryError("model_result_conflict")
+                        merged[field][name] = count
+            else:
+                merged[field] = value
         elif merged[field] is not None and merged[field] != value:
             raise TaskBoundaryError("model_result_conflict")
         else:
@@ -142,12 +162,34 @@ def _model_matches(expected: str, observed: str | None, match_mode: str) -> bool
             or observed.startswith(expected + ":") or observed.endswith("/" + expected))
 
 
+def _has_usage(usage) -> bool:
+    if usage is None:
+        return False
+    return any(
+        value is not None
+        for value in (
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.cache_write_tokens,
+            usage.output_tokens,
+        )
+    )
+
+
 def _calculate_custom(
     result: ModelUsageResult, start: dict, model_spec: CustomModelSpec, *, requested_tier: str | None = None,
 ):
     """Calculate cost using the pinned model spec from the immutable config revision."""
     pricing = model_spec.pricing
     usage = result.usage
+    if _is_no_charge_result(result):
+        details = {
+            "currency": start["context"]["budget_currency"],
+            "pricing_basis": pricing.basis,
+            "no_charge_reason": result.no_charge_reason,
+            "amounts": {"uncached_input": "0", "cached_input": "0", "cache_write": "0", "output": "0"},
+        }
+        return details, Decimal("0")
     if pricing.basis == "unpriced":
         return None, None
     if pricing.basis == "free":
@@ -301,7 +343,10 @@ class RuntimeBilling:
             reserved = source["reserved_cost"]
             if reserved and calculated is not None:
                 calculated = calculated.quantize(_COST_UNIT, rounding=ROUND_CEILING)
-            if previous and previous["calculated_cost"] is not None and previous["calculated_cost"] != calculated:
+            previous_was_no_charge = _is_no_charge_result(old)
+            if (previous and previous["calculated_cost"] is not None
+                    and previous["calculated_cost"] != calculated
+                    and not previous_was_no_charge):
                 raise TaskBoundaryError("model_result_conflict")
             exceeded = reserved > 0 and (
                 (calculated is not None and calculated > reserved)

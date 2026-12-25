@@ -39,6 +39,96 @@ type ToolFeedSegment = {
   completed: boolean;
 };
 
+export interface ParsedRetrySummary {
+  reason: string;
+  reasonLabel: string;
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+}
+
+const RETRY_SUMMARY_PREFIX = "model_request_retry:";
+
+function retryReasonLabel(reason: string): string {
+  if (reason === "http_408") return "模型请求超时 (408)";
+  if (reason === "http_409") return "模型请求冲突 (409)";
+  if (reason === "http_429") return "模型接口限流 (429)";
+  if (reason === "http_500") return "模型服务内部错误 (500)";
+  const busyMatch = /^http_(502|503|504|529)$/.exec(reason);
+  if (busyMatch) return `模型服务暂时繁忙 (${busyMatch[1]})`;
+  const gatewayMatch = /^http_(52[0-8])$/.exec(reason);
+  if (gatewayMatch) return `模型网关暂时异常 (${gatewayMatch[1]})`;
+  const httpMatch = /^http_(\d{3})$/.exec(reason);
+  if (httpMatch) return `模型接口返回异常 (${httpMatch[1]})`;
+  if (reason === "connect_timeout") return "连接模型服务超时";
+  if (reason === "read_timeout") return "等待模型响应超时";
+  if (
+    reason === "request_timeout"
+    || reason === "write_timeout"
+    || reason === "pool_timeout"
+    || reason === "timeout"
+  ) {
+    return "模型请求超时";
+  }
+  if (reason === "remote_protocol_error") return "远端连接意外中断";
+  if (
+    reason === "network_error"
+    || reason === "connect_error"
+    || reason === "connection_reset"
+  ) {
+    return "网络连接中断";
+  }
+  if (reason === "empty_stream") return "模型未返回内容";
+  if (reason === "stream_incomplete") return "输出流中途断开";
+  if (reason === "stream_error") return "流式输出异常";
+  if (reason === "transient_error") return "网络或模型服务波动";
+  return reason ? `网络或模型服务异常 (${reason})` : "网络或模型服务异常";
+}
+
+export function parseRetrySummary(summary?: string | null): ParsedRetrySummary | null {
+  if (!summary || !summary.startsWith(RETRY_SUMMARY_PREFIX)) return null;
+  const payload = summary.slice(RETRY_SUMMARY_PREFIX.length);
+  const match = /^([^:]+):(\d+)\/(\d+):(\d+)$/.exec(payload);
+  let reason = "";
+  let attemptRaw = "";
+  let maxAttemptsRaw = "";
+  let delayRaw = "";
+  if (match) {
+    [, reason, attemptRaw, maxAttemptsRaw, delayRaw] = match;
+  } else {
+    const parts = payload.split(":");
+    reason = parts[0] ?? "";
+    [attemptRaw = "", maxAttemptsRaw = ""] = (parts[1] ?? "").split("/");
+    delayRaw = parts[2] ?? "";
+  }
+  const parsedAttempt = Number.parseInt(attemptRaw, 10);
+  const parsedMaxAttempts = Number.parseInt(maxAttemptsRaw, 10);
+  const parsedDelayMs = Number.parseInt(delayRaw, 10);
+  const attempt = Number.isFinite(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : 1;
+  const maxAttempts = Number.isFinite(parsedMaxAttempts) && parsedMaxAttempts > 0
+    ? Math.max(parsedMaxAttempts, attempt)
+    : attempt;
+  const delayMs = Number.isFinite(parsedDelayMs) && parsedDelayMs >= 0 ? parsedDelayMs : 0;
+  return {
+    reason,
+    reasonLabel: retryReasonLabel(reason),
+    attempt,
+    maxAttempts,
+    delayMs,
+  };
+}
+
+type RetryFeedSegment = {
+  kind: "retry";
+  key: string;
+  seq: number;
+  reason: string;
+  reasonLabel: string;
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+};
+
 type FeedSegment =
   | {
       kind: "request";
@@ -48,6 +138,7 @@ type FeedSegment =
       modelName: string | null;
       apiProtocol: string | null;
     }
+  | RetryFeedSegment
   | { kind: "thinking"; key: string; seq: number; text: string }
   | { kind: "text"; key: string; seq: number; text: string }
   | ToolFeedSegment;
@@ -139,19 +230,34 @@ function applyChunk(acc: StreamAccumulator, chunk: AgentRunStreamChunk): void {
       acc.segments.push({ kind: "text", key: `text:${chunk.seq}`, seq: chunk.seq, text: chunk.text });
     }
   } else if (chunk.kind === "request_started") {
-    const seqLabel = `\n\n--- 第 ${chunk.request_sequence ?? "?"} 次流式请求 ---\n`;
-    if (acc.thinkingText.length > 0) acc.pendingThinkingSep = seqLabel;
-    if (acc.outputText.length > 0) acc.pendingOutputSep = seqLabel;
-    acc.latestRequest = chunk;
-    acc.steps.push(chunk);
-    acc.segments.push({
-      kind: "request",
-      key: `req:${chunk.seq}`,
-      seq: chunk.seq,
-      requestSequence: chunk.request_sequence ?? null,
-      modelName: chunk.model_name ?? null,
-      apiProtocol: chunk.api_protocol ?? null,
-    });
+    const retry = parseRetrySummary(chunk.summary);
+    if (retry) {
+      acc.steps.push(chunk);
+      acc.segments.push({
+        kind: "retry",
+        key: `retry:${chunk.seq}`,
+        seq: chunk.seq,
+        reason: retry.reason,
+        reasonLabel: retry.reasonLabel,
+        attempt: retry.attempt,
+        maxAttempts: retry.maxAttempts,
+        delayMs: retry.delayMs,
+      });
+    } else {
+      const seqLabel = `\n\n--- 第 ${chunk.request_sequence ?? "?"} 次流式请求 ---\n`;
+      if (acc.thinkingText.length > 0) acc.pendingThinkingSep = seqLabel;
+      if (acc.outputText.length > 0) acc.pendingOutputSep = seqLabel;
+      acc.latestRequest = chunk;
+      acc.steps.push(chunk);
+      acc.segments.push({
+        kind: "request",
+        key: `req:${chunk.seq}`,
+        seq: chunk.seq,
+        requestSequence: chunk.request_sequence ?? null,
+        modelName: chunk.model_name ?? null,
+        apiProtocol: chunk.api_protocol ?? null,
+      });
+    }
   } else if (chunk.kind === "tool_call" || chunk.kind === "tool_result") {
     acc.steps.push(chunk);
     const callId = chunk.tool_call_id ?? null;
@@ -273,19 +379,27 @@ function isTerminalState(state: string | undefined): boolean {
   return state === "succeeded" || state === "failed" || state === "interrupted";
 }
 
-function buildWaitingPlaceholder(reduced: ReducedAgentStream): string {
+function buildWaitingPlaceholder(reduced: ReducedAgentStream, isContinuation = false): string {
   if (reduced.handoffStarted) {
     return "正在生成交接结论，完成后将更新下方交接卡片…";
   }
   const latestStep = reduced.steps.at(-1);
+  const latestRetry = latestStep?.kind === "request_started" ? parseRetrySummary(latestStep.summary) : null;
+  if (latestRetry) {
+    const waitPart = latestRetry.delayMs > 0 ? `，${formatDurationMs(latestRetry.delayMs)} 后` : "，即将";
+    return `模型请求遇到问题（${latestRetry.reasonLabel}）${waitPart}自动第 ${latestRetry.attempt}/${latestRetry.maxAttempts} 次重试…`;
+  }
   if (latestStep?.kind === "tool_call") {
     return `正在调用工具 ${latestStep.tool_name ?? "tool"}（${TOOL_STATUS_LABELS[latestStep.tool_status ?? "executing"] ?? "执行中"}）…`;
   }
   if (reduced.thinkingText) {
     return "正在思考中，等待可见输出或工具调用…";
   }
-  return reduced.latestRequest
-    ? `等待第 ${reduced.latestRequest.request_sequence ?? 1} 次模型响应…`
+  if (reduced.latestRequest) {
+    return `等待第 ${reduced.latestRequest.request_sequence ?? 1} 次模型响应…`;
+  }
+  return isContinuation
+    ? "正在承接上一轮进度并请求模型…"
     : "等待 Worker 开始推进…";
 }
 
@@ -654,12 +768,18 @@ export function AgentRunLiveStream({
   taskId,
   runId,
   runState,
+  roundNumber,
   nav,
   onTerminal,
   onRefresh,
   initialChunks,
   runDetail,
   promptText,
+  promptHeading: promptHeadingProp,
+  promptTag,
+  promptKind,
+  humanMessage,
+  previousHandoffSummary,
   handoffSummaryFallback,
   hub,
   task,
@@ -668,12 +788,18 @@ export function AgentRunLiveStream({
   taskId: string;
   runId: string;
   runState: string;
+  roundNumber?: number | null;
   nav: AppNavigation;
   onTerminal?: () => void;
   onRefresh?: () => void;
   initialChunks?: AgentRunStreamChunk[];
   runDetail?: AgentRunDetail | null;
   promptText?: string | null;
+  promptHeading?: string | null;
+  promptTag?: string | null;
+  promptKind?: "prompt" | "continuation";
+  humanMessage?: string | null;
+  previousHandoffSummary?: string | null;
   handoffSummaryFallback?: string | null;
   hub?: Hub;
   task?: Task;
@@ -966,10 +1092,34 @@ export function AgentRunLiveStream({
     }));
   };
 
+  const isContinuationRound = promptKind ? promptKind === "continuation" : (roundNumber ?? 1) > 1;
+  const promptHeading = promptHeadingProp
+    ?? (isContinuationRound
+      ? `第 ${roundNumber} 轮 · 续跑上下文`
+      : roundNumber === 1
+        ? "首轮任务指令"
+        : "本轮指令 / 目标");
+  const resolvedPromptTag = promptTag !== undefined
+    ? promptTag
+    : isContinuationRound ? "沿用原会话" : null;
+
   const hasHandoff = Boolean(runDetail?.handoff || handoffSummaryFallback);
   const visibleSegments = mergedSegments.filter(seg => seg.kind !== "request" || (seg.requestSequence ?? 1) > 1);
-  const hasConversation = Boolean(promptText || visibleSegments.length > 0 || hasHandoff || live.truncated);
+  const lastMergedSegment = mergedSegments.at(-1) ?? null;
+  const hasPromptBlock = Boolean(promptText || humanMessage || previousHandoffSummary);
+  const hasConversation = Boolean(hasPromptBlock || visibleSegments.length > 0 || hasHandoff || live.truncated);
   const toolCount = mergedSegments.filter(seg => seg.kind === "tool").length;
+  const trailingWaitText = useMemo(() => {
+    if (!isActive || visibleSegments.length === 0) return null;
+    if (live.handoffStarted && !runDetail?.handoff) {
+      return "正在生成交接结论，完成后将更新下方交接卡片…";
+    }
+    if (lastMergedSegment?.kind === "request") {
+      const seq = lastMergedSegment.requestSequence ?? live.latestRequest?.request_sequence ?? 1;
+      return `等待第 ${seq} 次模型响应…`;
+    }
+    return null;
+  }, [isActive, visibleSegments.length, live.handoffStarted, live.latestRequest?.request_sequence, runDetail?.handoff, lastMergedSegment]);
 
   if (!isActive && !hasConversation && !errorCode) {
     return (
@@ -1043,18 +1193,57 @@ export function AgentRunLiveStream({
       <div className="ch-conv-scroll-wrap">
         <div ref={scrollAreaRef} onScroll={handleFeedScroll} className="ch-conv-scroll-area">
           <div className="ch-conv-feed">
-            {promptText && (
-              <div className="ch-conv-block prompt">
+            {hasPromptBlock && (
+              <div className={`ch-conv-block ${isContinuationRound ? "continuation" : "prompt"}`}>
                 <div className="ch-conv-block-head">
-                  <strong>本轮指令 / 目标</strong>
+                  <strong>{promptHeading}</strong>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {humanMessage && <span className="ch-code-tag">含补充意见</span>}
+                    {resolvedPromptTag && <span className="ch-code-tag">{resolvedPromptTag}</span>}
+                  </div>
                 </div>
-                <div style={{ fontSize: 13, lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                  {promptText}
-                </div>
+                {promptText && (
+                  <div style={{ fontSize: 13, lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                    {promptText}
+                  </div>
+                )}
+                {humanMessage && (
+                  <div className="ch-conv-continuation-reply">
+                    <span className="ch-muted" style={{ fontSize: 12 }}>本轮补充意见</span>
+                    <div style={{ fontSize: 13, lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                      {humanMessage}
+                    </div>
+                  </div>
+                )}
+                {previousHandoffSummary && (
+                  <div className="ch-conv-continuation-prev">
+                    <span className="ch-muted" style={{ fontSize: 12 }}>上一轮交接摘要</span>
+                    <div style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-secondary)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                      {previousHandoffSummary}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {visibleSegments.map(seg => {
+              if (seg.kind === "retry") {
+                const isPendingRetry = isActive && !live.handoffStarted && seg.key === lastMergedSegment?.key;
+                const retryText = isPendingRetry
+                  ? `模型请求遇到问题（${seg.reasonLabel}），${seg.delayMs > 0 ? `${formatDurationMs(seg.delayMs)} 后` : "即将"}自动第 ${seg.attempt}/${seg.maxAttempts} 次重试…`
+                  : `模型请求遇到问题（${seg.reasonLabel}），已自动进行第 ${seg.attempt}/${seg.maxAttempts} 次重试${seg.delayMs > 0 ? `（等待 ${formatDurationMs(seg.delayMs)}）` : ""}`;
+                return (
+                  <div
+                    key={seg.key}
+                    className={`ch-conv-retry-banner ${isPendingRetry ? "pending" : "settled"}`}
+                    role="status"
+                  >
+                    <span className={`ch-conv-retry-dot ${isPendingRetry ? "pending" : ""}`} aria-hidden="true" />
+                    <span>{retryText}</span>
+                  </div>
+                );
+              }
+
               if (seg.kind === "request") {
                 return (
                   <div
@@ -1136,7 +1325,16 @@ export function AgentRunLiveStream({
             {isActive && visibleSegments.length === 0 && (
               <div className="ch-conv-block reply">
                 <span className="ch-live-placeholder">
-                  {buildWaitingPlaceholder(live)}
+                  {buildWaitingPlaceholder(live, isContinuationRound)}
+                  <span className="ch-live-cursor" aria-hidden="true">▍</span>
+                </span>
+              </div>
+            )}
+
+            {trailingWaitText && (
+              <div className="ch-conv-block reply">
+                <span className="ch-live-placeholder">
+                  {trailingWaitText}
                   <span className="ch-live-cursor" aria-hidden="true">▍</span>
                 </span>
               </div>

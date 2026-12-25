@@ -1,7 +1,11 @@
 """Outbound authenticated HTTPS, bounded JSON and content-addressed archive transfer."""
 
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 import json
+import math
 import os
+import random
 import stat
 import time
 from urllib.parse import urlsplit
@@ -24,6 +28,18 @@ from .ledger import RemoteError
 
 _JSON_LIMIT = 524_288
 _BUNDLE_JSON_LIMIT = 4 * 1024 * 1024
+_RETRY_MAX_ATTEMPTS = 3
+_RETRY_BASE_DELAY_SECONDS = 0.5
+_RETRY_MAX_DELAY_SECONDS = 4.0
+_RETRY_AFTER_MAX_SECONDS = 5.0
+# 429/503 属于上游未受理或未提交时的瞬时退避；408/502/504 可能发生在服务端处理之后，仅幂等请求重试。
+_RETRY_DEFINITE_UNSENT_STATUSES = frozenset({429, 503})
+_RETRY_AMBIGUOUS_STATUSES = frozenset({408, 502, 504})
+_RETRY_TRANSIENT_STATUSES = _RETRY_DEFINITE_UNSENT_STATUSES | _RETRY_AMBIGUOUS_STATUSES
+# 建连前失败可确认请求未到达 Hub，所有接口均可安全重试。
+_RETRY_DEFINITE_UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)
+# 读超时或连接中断时服务端可能已处理请求，仅幂等查询与幂等上报允许重试。
+_RETRY_AMBIGUOUS_IO_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 _HUB_ERROR_ACTIONS = {
     code: action
     for action, codes in {
@@ -136,6 +152,76 @@ def _reject_response(response):
     raise RemoteChannelError("remote_response_invalid")
 
 
+class _RetryableResponseError(Exception):
+    """内部标记：瞬时网关错误或 remote_channel_unavailable，可按退避策略重试。"""
+
+    def __init__(self, error: RemoteChannelError, response: httpx.Response):
+        self.error = error
+        self.response = response
+
+
+def _should_retry_response(
+    response: httpx.Response,
+    error: RemoteChannelError,
+    *,
+    retry_on_ambiguous_io: bool = True,
+) -> bool:
+    allowed = _RETRY_TRANSIENT_STATUSES if retry_on_ambiguous_io else _RETRY_DEFINITE_UNSENT_STATUSES
+    if response.status_code not in allowed:
+        return False
+    return error.code in {"remote_channel_unavailable", "remote_response_invalid"}
+
+
+def _should_retry_error(error: httpx.HTTPError, *, retry_on_ambiguous_io: bool) -> bool:
+    if isinstance(error, _RETRY_DEFINITE_UNSENT_ERRORS):
+        return True
+    return retry_on_ambiguous_io and isinstance(error, _RETRY_AMBIGUOUS_IO_ERRORS)
+
+
+def _raise_for_status(response: httpx.Response, *, retry_on_ambiguous_io: bool = True) -> None:
+    try:
+        _reject_response(response)
+    except RemoteChannelError as error:
+        if _should_retry_response(response, error, retry_on_ambiguous_io=retry_on_ambiguous_io):
+            raise _RetryableResponseError(error, response) from None
+        raise
+
+
+def _parse_retry_after(response: httpx.Response | None) -> float | None:
+    if response is None:
+        return None
+    raw = response.headers.get("retry-after")
+    if not raw:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if target is None:
+            return None
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=UTC)
+        seconds = (target - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, min(seconds, _RETRY_AFTER_MAX_SECONDS))
+
+
+def _retry_delay(attempt: int, response: httpx.Response | None = None) -> float:
+    retry_after = _parse_retry_after(response)
+    if retry_after is not None:
+        return retry_after
+    base = min(_RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)), _RETRY_MAX_DELAY_SECONDS)
+    jitter = random.uniform(0.0, min(0.25, base * 0.25))
+    return min(base + jitter, _RETRY_MAX_DELAY_SECONDS)
+
+
 def read_private(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -168,15 +254,29 @@ class Channel:
     def _headers(self):
         return {"Authorization": "Bearer " + self._token.get_secret_value(), "Accept-Encoding": "identity"}
 
-    def post(self, action, body, schema=None, *, expected_receipt=None, response_limit: int = _JSON_LIMIT):
-        try:
-            with self.client.stream("POST", "/remote/v1/" + action, headers=self._headers(),
-                    json=body.model_dump(mode="json")) as response:
-                if response.status_code != 200:
-                    _reject_response(response)
-                data = _response_data(response, limit=response_limit)
-        except httpx.HTTPError:
-            raise RemoteChannelError("remote_connection_unavailable") from None
+    def post(self, action, body, schema=None, *, expected_receipt=None, response_limit: int = _JSON_LIMIT,
+             retry_on_ambiguous_io: bool = False):
+        url = "/remote/v1/" + action
+        headers = self._headers()
+        payload = body.model_dump(mode="json")
+        attempts = max(1, _RETRY_MAX_ATTEMPTS)
+        data = None
+        for attempt in range(1, attempts + 1):
+            try:
+                with self.client.stream("POST", url, headers=headers, json=payload) as response:
+                    if response.status_code != 200:
+                        _raise_for_status(response, retry_on_ambiguous_io=retry_on_ambiguous_io)
+                    data = _response_data(response, limit=response_limit)
+                break
+            except _RetryableResponseError as retryable:
+                if attempt >= attempts:
+                    raise retryable.error from None
+                delay = _retry_delay(attempt, retryable.response)
+            except httpx.HTTPError as error:
+                if not _should_retry_error(error, retry_on_ambiguous_io=retry_on_ambiguous_io) or attempt >= attempts:
+                    raise RemoteChannelError("remote_connection_unavailable") from None
+                delay = _retry_delay(attempt)
+            time.sleep(delay)
         if schema is None:
             if _json_object(data) != expected_receipt:
                 raise RemoteChannelError("remote_response_invalid")
@@ -187,10 +287,11 @@ class Channel:
             raise RemoteChannelError("remote_response_invalid") from None
 
     def sample(self, hello):
-        return self.post("sample", hello, RemoteTimeSample)
+        return self.post("sample", hello, RemoteTimeSample, retry_on_ambiguous_io=True)
 
     def poll(self, executor, generation):
-        result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation), RemotePollResult)
+        result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation),
+            RemotePollResult, retry_on_ambiguous_io=True)
         if result.restart is not None:
             if (
                 result.status == "ready"
@@ -232,10 +333,12 @@ class Channel:
         raise RemoteChannelError("remote_response_invalid")
 
     def bindings(self, executor, generation):
-        return self.post("bindings", RemotePoll(executor_instance=executor, generation=generation), RemoteBindings)
+        return self.post("bindings", RemotePoll(executor_instance=executor, generation=generation),
+            RemoteBindings, retry_on_ambiguous_io=True)
 
     def permit(self, request):
-        return self.post("permits", request, RemotePermit)
+        # 签发部署许可会预留容量、受单步 64 次上限限制且返回短时效许可，读超时不盲目重放。
+        return self.post("permits", request, RemotePermit, retry_on_ambiguous_io=False)
 
     def bundle_inputs(self, operation_id, permit_id, executor_instance, generation):
         return self.post(
@@ -247,34 +350,41 @@ class Channel:
             ),
             RemoteBundleInputs,
             response_limit=_BUNDLE_JSON_LIMIT,
+            retry_on_ambiguous_io=True,
         )
 
     def restart_permit(self, request):
-        return self.post("restarts/permits", request, RestartPermit)
+        # 重启许可签发后状态立即从 approved 转为 issued 且无重放返回，读超时禁止重放。
+        return self.post("restarts/permits", request, RestartPermit, retry_on_ambiguous_io=False)
 
     def restart_result(self, result):
         return self.post("restarts/results", result,
-            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+            expected_receipt={"digest": delivery_digest(result), "status": result.status},
+            retry_on_ambiguous_io=True)
 
     def report_backup(self, result: RemoteBackupResult):
         return self.post("backups/results", result,
-            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+            expected_receipt={"digest": delivery_digest(result), "status": result.status},
+            retry_on_ambiguous_io=True)
 
     def report_restore(self, result: RemoteRestoreResult):
         return self.post("restores/results", result,
-            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+            expected_receipt={"digest": delivery_digest(result), "status": result.status},
+            retry_on_ambiguous_io=True)
 
     def report(self, result):
         return self.post("results", result,
-            expected_receipt={"digest": delivery_digest(result), "status": result.status})
+            expected_receipt={"digest": delivery_digest(result), "status": result.status},
+            retry_on_ambiguous_io=True)
 
     def closeout(self, receipt):
         return self.post("closeouts", receipt,
-            expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+            expected_receipt={"digest": delivery_digest(receipt), "status": "received"},
+            retry_on_ambiguous_io=True)
 
     def stop_request(self, operation_id, plan_digest):
         query = RemoteStopQuery(operation_id=operation_id, plan_digest=plan_digest)
-        result = self.post("stop-requests", query, RemotePollResult)
+        result = self.post("stop-requests", query, RemotePollResult, retry_on_ambiguous_io=True)
         if result.status == "idle" and result.code == "no_pending_plan" and result.deployment is None:
             return None
         if (result.status != "ready" or result.code != "stop_requested" or result.deployment is None
@@ -283,66 +393,82 @@ class Channel:
         return result
 
     def stop(self, receipt):
-        return self.post("stops", receipt, expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+        return self.post("stops", receipt, expected_receipt={"digest": delivery_digest(receipt), "status": "received"},
+            retry_on_ambiguous_io=True)
 
     def emergency_report(self, report):
         return self.post("emergency/reports", report,
-            expected_receipt={"digest": delivery_digest(report), "status": "received"})
+            expected_receipt={"digest": delivery_digest(report), "status": "received"},
+            retry_on_ambiguous_io=True)
 
     def emergency_decision(self, maintenance_id):
-        return self.post("emergency/decision", EmergencyDecisionQuery(maintenance_id=maintenance_id), EmergencyDecision)
+        return self.post("emergency/decision", EmergencyDecisionQuery(maintenance_id=maintenance_id),
+            EmergencyDecision, retry_on_ambiguous_io=True)
 
     def emergency_receipt(self, receipt):
         return self.post("emergency/receipts", receipt,
-            expected_receipt={"digest": delivery_digest(receipt), "status": "received"})
+            expected_receipt={"digest": delivery_digest(receipt), "status": "received"},
+            retry_on_ambiguous_io=True)
 
     def observe(self, observation, *, probes=(), evidence=()):
         return self.post(
             "observations",
             RemoteObservationRequest(observation=observation, probes=tuple(probes), evidence=tuple(evidence)),
             expected_receipt={"digest": delivery_digest(observation)},
+            retry_on_ambiguous_io=True,
         )
 
     def download(self, operation, artifact, output, *, resume_offset, work_deadline):
-        remaining = work_deadline - time.monotonic()
-        if remaining <= 0:
-            raise RemoteError("remote_archive_deadline_exceeded")
         headers = self._headers()
         if resume_offset:
             headers["Range"] = f"bytes={resume_offset}-"
-        count = resume_offset
-        try:
-            with self.client.stream("GET", f"/remote/v1/artifacts/{operation}/{artifact.storage_id}",
-                    headers=headers, timeout=httpx.Timeout(min(30, remaining), read=min(60, remaining))) as response:
-                _require_identity(response)
-                content_range = response.headers.get("content-range")
-                if resume_offset and response.status_code == 206:
-                    if content_range != f"bytes {resume_offset}-{artifact.archive_bytes - 1}/{artifact.archive_bytes}":
+        attempts = max(1, _RETRY_MAX_ATTEMPTS)
+        for attempt in range(1, attempts + 1):
+            remaining = work_deadline - time.monotonic()
+            if remaining <= 0:
+                raise RemoteError("remote_archive_deadline_exceeded")
+            count = resume_offset
+            try:
+                with self.client.stream("GET", f"/remote/v1/artifacts/{operation}/{artifact.storage_id}",
+                        headers=headers, timeout=httpx.Timeout(min(30, remaining), read=min(60, remaining))) as response:
+                    if resume_offset and response.status_code == 206:
+                        _require_identity(response)
+                        content_range = response.headers.get("content-range")
+                        if content_range != f"bytes {resume_offset}-{artifact.archive_bytes - 1}/{artifact.archive_bytes}":
+                            raise RemoteChannelError("remote_response_invalid")
+                    elif response.status_code == 200:
+                        _require_identity(response)
+                        if response.headers.get("content-range") is not None:
+                            raise RemoteChannelError("remote_response_invalid")
+                        count = 0
+                    else:
+                        _raise_for_status(response, retry_on_ambiguous_io=True)
+                    length = response.headers.get("content-length")
+                    if length is not None and length != str(artifact.archive_bytes - count):
                         raise RemoteChannelError("remote_response_invalid")
-                elif response.status_code == 200:
-                    if content_range is not None:
-                        raise RemoteChannelError("remote_response_invalid")
-                    count = 0
-                else:
-                    _reject_response(response)
-                length = response.headers.get("content-length")
-                if length is not None and length != str(artifact.archive_bytes - count):
-                    raise RemoteChannelError("remote_response_invalid")
-                if resume_offset and count == 0:
-                    # A server may ignore Range; a 200 always describes the complete body.
-                    output.seek(0)
-                    output.truncate()
-                for block in response.iter_raw():
-                    if time.monotonic() >= work_deadline:
-                        raise RemoteError("remote_archive_deadline_exceeded")
-                    count += len(block)
-                    if count > artifact.archive_bytes:
-                        raise RemoteChannelError("remote_archive_bound_exceeded")
-                    output.write(block)
-            if count != artifact.archive_bytes:
-                raise RemoteChannelError("remote_archive_incomplete")
-        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError):
-            raise RemoteChannelError("remote_archive_transfer_unknown") from None
+                    if resume_offset and count == 0:
+                        # A server may ignore Range; a 200 always describes the complete body.
+                        output.seek(0)
+                        output.truncate()
+                    for block in response.iter_raw():
+                        if time.monotonic() >= work_deadline:
+                            raise RemoteError("remote_archive_deadline_exceeded")
+                        count += len(block)
+                        if count > artifact.archive_bytes:
+                            raise RemoteChannelError("remote_archive_bound_exceeded")
+                        output.write(block)
+                if count != artifact.archive_bytes:
+                    raise RemoteChannelError("remote_archive_incomplete")
+                return
+            except _RetryableResponseError as retryable:
+                if attempt >= attempts:
+                    raise retryable.error from None
+                delay = _retry_delay(attempt, retryable.response)
+                if time.monotonic() + delay >= work_deadline:
+                    raise RemoteError("remote_archive_deadline_exceeded") from None
+                time.sleep(delay)
+            except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ProxyError):
+                raise RemoteChannelError("remote_archive_transfer_unknown") from None
 
     def close(self):
         self.client.close()

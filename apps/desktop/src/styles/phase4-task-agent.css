@@ -402,6 +402,61 @@
   border-left: 3px solid var(--accent);
 }
 
+.ch-conv-block.continuation,
+.ch-agent-right .ch-conv-block.continuation {
+  border-left: 3px solid var(--info-dot);
+  background: var(--bg-subtle);
+}
+
+.ch-conv-continuation-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs);
+  border-left: 2px solid var(--accent);
+  background: var(--bg-surface);
+}
+
+.ch-conv-continuation-prev {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.ch-conv-retry-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.ch-conv-retry-banner.settled {
+  border-color: var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.ch-conv-retry-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn-dot);
+  flex-shrink: 0;
+}
+
+.ch-conv-retry-dot.pending {
+  box-shadow: 0 0 0 3px var(--warn-border);
+}
+
 .ch-agent-right .ch-conv-block.reply {
   background: var(--bg-subtle);
 }

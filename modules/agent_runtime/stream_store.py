@@ -163,6 +163,19 @@ class AgentRunStreamWriter:
             await self._flush_locked()
             if kind == "handoff_started":
                 await self._append_locked("handoff_started", {})
+            elif kind == "request_retry":
+                raw_reason = _trim_id(event.get("reason"), limit=120) or "transient_error"
+                reason = raw_reason.replace(":", "_").replace(" ", "_")
+                attempt = event.get("attempt")
+                max_attempts = event.get("max_attempts")
+                delay_ms = event.get("delay_ms")
+                attempt_val = attempt if type(attempt) is int and attempt >= 0 else 0
+                max_val = max_attempts if type(max_attempts) is int and max_attempts >= 0 else 0
+                delay_val = min(86_400_000, delay_ms) if type(delay_ms) is int and delay_ms >= 0 else 0
+                summary = sanitize_display_text(
+                    f"model_request_retry:{reason}:{attempt_val}/{max_val}:{delay_val}"
+                )[:512]
+                await self._append_locked("request_started", {"summary": summary})
             elif kind == "tool_call":
                 args_summary = event.get("arguments_summary")
                 await self._append_locked("tool_call", {
@@ -349,6 +362,7 @@ def read_run_stream_batch(
     cursor = after
     for row in rows:
         payload = row["payload_json"] if isinstance(row["payload_json"], dict) else {}
+        raw_summary = payload.get("summary")
         raw_args_summary = payload.get("arguments_summary")
         raw_output_summary = payload.get("output_summary")
         raw_duration = payload.get("duration_ms")
@@ -369,7 +383,7 @@ def read_run_stream_batch(
             tool_name=payload.get("tool_name"),
             tool_status=payload.get("tool_status"),
             operation_id=payload.get("operation_id"),
-            summary=payload.get("summary"),
+            summary=raw_summary[:512] if isinstance(raw_summary, str) and raw_summary else None,
             arguments_summary=raw_args_summary[:512] if isinstance(raw_args_summary, str) and raw_args_summary else None,
             output_summary=raw_output_summary[:1024] if isinstance(raw_output_summary, str) and raw_output_summary else None,
             duration_ms=raw_duration if type(raw_duration) is int and 0 <= raw_duration <= 86_400_000 else None,

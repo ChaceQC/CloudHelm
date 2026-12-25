@@ -49,7 +49,10 @@ from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
 from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
 from .compose_tools import WorkspaceInspectGateway
-from .context import assemble_context, read_context_spec_in_uow, safe_context_value
+from .context import (
+    assemble_context, build_continuation_prompt, merge_continuation_into_history,
+    read_context_spec_in_uow, safe_context_value,
+)
 from .development import (
     DevelopmentLoop, resolve_candidate_handoff_in_uow, restore_untouched_candidate_in_uow,
 )
@@ -238,22 +241,27 @@ class AgentRuntimeApplication:
             if deferred_results is None:
                 calls, returned_ids = tool_call_frontier(history)
                 recovered = load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returned_ids)
-                if recovered is not None:
+                if recovered:
                     deferred_results = recovered
+                    resume_sdk_call = True
         materials = None
         if request.policy.role == "deployment_planner":
             materials = self.deployment_loader(spec.source, request.context.baseline_commit, spec.app_directory)
-        context, prompt, instructions = assemble_context(
+        context, initial_prompt, instructions = assemble_context(
             spec, self.source_loader, self.handoff_loader, self.candidate_reader,
             materials=materials, code_reader=self.code_reader,
         )
-        work_item = {key: context[key] for key in (
+        work_item = {key: context.get(key) for key in (
             "work_item", "work_item_goal", "assignment", "writable_globs", "dependency_candidates")}
         if spec.contacts is not None:
             work_item["collaboration"] = spec.contacts
-        if resume_sdk_call:
-            # Keep the tool results and refresh the assignment without resending the full source context.
-            prompt = json.dumps(work_item, ensure_ascii=False) if work_item["assignment"] is not None else None
+        prompt = build_continuation_prompt(
+            request, context, initial_prompt, history,
+            resume_sdk_call=resume_sdk_call, work_item=work_item,
+        )
+        history, prompt = merge_continuation_into_history(
+            history, prompt, initial_prompt=initial_prompt, resume_sdk_call=resume_sdk_call,
+        )
 
         coordinator_read = False
 

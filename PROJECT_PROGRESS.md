@@ -2,6 +2,32 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-25 Agent 模型请求自动重试、零费用结算、续跑上下文修复与三端同步
+
+- **已完成**：
+  - **同 Run 模型请求重试与明确失败 0 费用结算**：
+    - 在 [model_usage.py](packages/contracts/p2/model_usage.py) 和 [billing.py](modules/agent_runtime/billing.py) 新增 `no_charge_reason` 及其校验与合并规则：建连前未送达或 HTTP >=400 且无 usage 的失败尝试按 `0` 费用结算并释放预留额度；200 SSE 流中途断开无 usage 仍保持 `unknown`；后续 `reconcile` 补录真实 `usage` 或正数账单时可正常覆写先前推定。
+    - 在 [sdk.py](modules/agent_runtime/sdk.py) 与 [anthropic_model.py](modules/agent_runtime/anthropic_model.py) 将 OpenAI Responses、OpenAI Chat 和 Anthropic Messages 的偶发瞬时失败（建连/超时/断流、408/409/429/5xx、空流或未收尾的截断流）统一收口到 `run_turn()` 原地重试（`AsyncOpenAI.max_retries=0`，单步最多 3 次、单轮最多 6 次，指数退避并尊重 `Retry-After`，等待期响应取消信号）；重试仍经 `_AdmittedTransport` 复查权限与预算，并阻断 OpenAI 截断流触发 SDK 内部重复重试。
+    - 在 [stream_store.py](modules/agent_runtime/stream_store.py) 复用现有 `request_started` 分块写入 `model_request_retry:<reason>:<attempt>/<max>:<delay_ms>`（无需改动数据库表结构或迁移）。
+  - **续跑上下文修复与任务级恢复**：
+    - 在 [application.py](modules/agent_runtime/application.py) 与 [context.py](modules/agent_runtime/context.py) 修复 `load_interrupted_tool_results_in_uow` 恢复工具结果后漏设 `resume_sdk_call = True` 的问题；新增 `build_continuation_prompt()` 与 `merge_continuation_into_history()`，非空历史续跑不再重发首轮几十 KB 的初始大 JSON——末尾为未回复原请求且无新补充意见时直接传 `prompt = None` 原样重发，有补充意见或需衔接回复时只发精简增量并在末尾未回复 `user` 消息场景下就地合并，避免连续 `user` 消息被严格协议端点拒收。
+    - 在 [autopilot_handlers.py](modules/agent_runtime/autopilot_handlers.py) 支持任务级 `/resume` 恢复因 `model_request_failed`、`turn_timeout`、`task_paused`、`agent_run_cancelled` 等可恢复原因进入 `paused` 的开发和协调会话，同时继续拦截等待人工拍板、预算耗尽、无进展及等待处理的协调返工建议。
+  - **Runner 与 Remote Agent 通道重试**：
+    - 在 [runner_hub_channel.py](services/dev-runner/runner_hub_channel.py) 和 [channel.py](services/remote-agent/channel.py) 补齐对 Hub HTTP 通道的有限次指数退避重试，严格区分建连前错误与读超时/断连错误：`permit` 和 `restart_permit` 在读超时及 `408/502/504` 下禁止盲目重放，其余已核实幂等的接口支持重试；`upload_artifact` 对可 seek 流每次重试先 `seek(0)`，不可 seek 时仅发一次；`download()` 补齐首包前瞬态状态重试与 `ProxyError` 转换。
+  - **桌面端续跑体验与重试提示**：
+    - 在 [AgentPanel.tsx](apps/desktop/src/AgentPanel.tsx)、[AgentPlanningTab.tsx](apps/desktop/src/components/AgentPlanningTab.tsx)、[AgentSessionsSplit.tsx](apps/desktop/src/components/AgentSessionsSplit.tsx)、[AgentRunLiveStream.tsx](apps/desktop/src/components/AgentRunLiveStream.tsx) 和 [phase4-task-agent.css](apps/desktop/src/styles/phase4-task-agent.css) 打通协调会话的续跑和补充意见按钮（重新规划时自动复用未完成协调会话、已出计划则开新会话），修复新 Run 过渡重挂载闪烁，区分首轮指令与续跑轮次展示，并在实时流中按进行中/已完成两态展示同 Run 重试提示。
+  - **文档同步**：同步更新 [p2-runtime.md](docs/development/p2-runtime.md)。
+- **验证结果**：
+  - **WSL 后端与契约检查**：全量 Python AST 与 P0 核心模型校验、`scripts.p0.check_decisions`、`scripts.p1.check_public_contracts`（Hub 191/231/455、Remote 18、Runner 13 快照一致）、`scripts.p1.check_workspace_git`（40 用例）、`scripts.p1.check_artifact_content` 全部通过。
+  - **WSL 定向与联调测试**：三协议 `run_turn()` 同 Run 重试/截断流/取消/0 费用对账与 SQL 预算释放测试、四目标（Responses/Chat/DeepSeek/Anthropic）续跑上下文与连续 `user` 合并测试、临时 PostgreSQL `isolated_hub()` 24 组落盘与单/多/协调 `/resume` 集成测试、A+B 跨轮失败后带补充意见续跑联调测试，以及 `HubChannel`（8 组）和 `Channel`（5 组）`MockTransport` 测试全部通过。
+  - **Windows 桌面端检查与打包**：`node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm.cmd --prefix apps/desktop run build`（171 模块，0 错误）、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（25/25）、`git diff --check` 与 `npm.cmd --prefix apps/desktop run desktop:build` 全部通过，已更新本机 `apps/desktop/src-tauri/target/release/cloudhelm-desktop.exe`。
+  - **三端同步与实机探活**：
+    - **Hub（`10.8.0.88`）**：已同步 10 个后端改动文件至 `/opt/cloudhelm-hub`、同步 `runner_hub_channel.py` 至 `/var/lib/chp4-c44b71414efe/l3-80a4d8ac15a8/services/dev-runner/`、同版补齐 `/opt/cloudhelm-remote/b4-notes-7c17f7ae/app` 及 SQLite 账本缺失的两张运维表并核对 SHA-256；重启后 `cloudhelm-prod-hub.service`、`cloudhelm-hub-vpn-proxy.service`、`cloudhelm-l3-80a4d8ac15a8-runner.service`、`cloudhelm-remote-agent-b4-notes-7c17f7ae.service` 均为 `active`，`http://127.0.0.1:19080/health/live` 返回 `{"status":"alive"}`。
+    - **远程节点（`10.8.0.4`）**：已同步 `channel.py` 至 `target-s2106-b56b4b2f` 与 `target-s2106-test-59f40025` 并核对 SHA-256，重启后两个 `cloudhelm-remote-agent-*` 服务均为 `active` 且正常打印 `remote_executor_started`。
+    - **未执行**：尚未在真实线上模型波动场景和 Windows 原生桌面窗口中做人工实操验收；历史脚本 `scripts/p6_autopilot_resume_check.py` 依赖已移除的 `modules.collaboration.reference_inputs` 模块未运行，已由上述临时 PostgreSQL 集成测试覆盖等价链路。
+- **进行中与阻塞**　无。
+- **下一步**　在原生桌面端实际跑一轮开发/协调续跑，观察真实模型请求重试与续跑展示效果。
+
 ## 2026-12-25 桌面端 UI/UX 改造 Phase 5：视觉系统与桌面原生手感打磨
 
 - **已完成**　按 [桌面端 UI/UX 改造方案](docs/implementation/desktop-ui-ux-overhaul-plan.md) 完成 Phase 5 全部 3 步（纯桌面端前端 + 轻量 Tauri Rust，新增 `windowTheme.ts` 与 `ResizablePane.tsx`）：
