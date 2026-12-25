@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-25 自动部署的运行配置审查
+
+- **已完成**　按 `dev / f17bdde` 核对 Desktop、Compose、Hub 和 Remote Agent。新增[部署配置专题](docs/implementation/backend-refactor/07-deployment-config.md)，同步[重构总计划](docs/implementation/backend-refactor/README.md)、自动交付、开发、发布、环境和联验章节，以及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 第 168 次修订。沿用 38 个工作项，补充代码写完后再确定配置的验收场景 J。
+- **当前限制**　桌面端主要展示缺项，最新上传的密钥可能被误标为已生效。首装可能带入验证参数，节点无法设置文件属主时可能放宽读取权限。已在 [Desktop](docs/development/p1-desktop.md)、[交付](docs/development/p1-delivery.md)和[节点手册](docs/development/p1-remote-agent.md)标明现状。未修改业务代码、实际配置或现行设计规则。
+- **定向复现**　在 WSL Ubuntu-24.04 用 `.venv/bin/python -B -`，输入单服务 Compose、合成镜像引用及无默认值的 `SIGN_API_URL`。调用编译、生成验证配置、分析兼容性和绑定运行配置四个函数。无历史配置且请求未填时，返回缺项 0，生成 `http://validation.internal`。传入 `https://sign.example.invalid` 时使用指定地址。仅核对内存中的运行规格，未读取实际密钥。
+- **验证**　同环境用 `.venv/bin/python -B -` 检查 9 份重构文档以及计划、进度、3 份手册的改动。UTF-8、382 处相对链接及其锚点、38 个工作项编号和 A～J 场景检查通过。未执行完整部署、数据库、容器与原生界面验收，本次仅审查和修订方案。
+- **进行中与风险**　方案尚待评审。D04 所列 Compose 版本、可领取配置的步骤与实现有差异。预览可用凭据和应用变更后新增的密钥读取权限需明确。下一步由 [PRE-01](docs/implementation/backend-refactor/README.md#pre-01) 评审，PRE-02 在隔离环境记录改造前结果。
+
 ## 2026-12-25 后端模块重构与全自动交付实施提案
 
 - **已完成**　根据 `dev / 830f893` 的源码和模块依赖整理[重构总计划](docs/implementation/backend-refactor/README.md)及 7 个专题。按 8 个阶段列出 38 个工作项，明确模块归属、实施顺序、需要移除的旧逻辑和同版空库联验方法。同步更新 [PROJECT_PLAN.md](PROJECT_PLAN.md) 第 1 节。

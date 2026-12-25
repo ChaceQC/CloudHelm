@@ -56,5 +56,6 @@
 2. [预览管理](../../../modules/workspaces/preview_environments.py)按用途记录借用的开发环境或为候选、人测单独启动的实例。停止时禁止新兑换和请求，断开已有连接，逐个核对代理确认。仅清理本次预览拥有的实例。
 3. [正式验收](../../../modules/integration/final_verification.py)按本次构建和预留启动独立实例，结束时通过 `finish_verification_group` 核对停止与磁盘回收。[任务关闭检查](../../../modules/collaboration/engineering_operations.py)汇总各模块未结束的操作。RUN-02 统一处理底层预留与释放。
 4. 任务完成和取消共用关闭检查。为现有开发操作查询补上预览撤销、验收实例和未确认清理的查询，返回具体环境、操作 ID 和未完成原因。环境暂停后保留的磁盘仍计入占用，只有实际回收或转入独立保留区后才释放原额度。
+5. 按[配置用途](07-deployment-config.md#discover)分开预览、验收和正式环境的输入。调整[预览 Worker](../../../services/hub-worker/engineering_previews.py)的 `_load_binding_records` 和 `_resolve_preview_inputs`，只允许使用获准的测试材料。仓库中的 `preview.env_binding_id` 和启动请求都不能自行决定取用上线凭据。验证新功能时不要求先配置生产环境。
 
 **定向验收与恢复**　复用[开发容器场景](../../../scripts/p1/check_phase1_universal.py)和[预览断连场景](../../../scripts/p1/check_phase2_universal.py)。补测关闭开发预览后仍可编辑、代理失联和验收清理中断。未确认的操作继续阻止任务关闭，重启后按原操作与预留 ID 查询，只继续尚未完成的清理。

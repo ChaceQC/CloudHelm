@@ -12,6 +12,7 @@
 1. 将项目概览、[待办汇总](../../../modules/sync/inbox_queries.py)和[操作列表](../../../modules/operations/project_operations.py)移入查询模块。项目首页只读项目权限、摘要、首屏所需的引用和同步位置。任务、版本、计划、事故和操作各自分页，按确定的排序字段和唯一 ID 续查。项目操作按 RUN-01 的索引定位记录。
 2. 每页先限定当前用户可见的对象范围，再按本页 ID 批量读取标题、阶段、状态和需介入的原因。读取详情时才展开证据、工作项、服务和日志。查询只解释已登记的业务结果，不以展示的阶段、按钮状态或旧缓存决定可否执行命令。
 3. 在 [Hub 查询路由](../../../services/hub-api/routes_sync.py)、[同步模型](../../../packages/contracts/p1/sync.py)、[Desktop 数据入口](../../../apps/desktop/src/useHub.ts)、[待办](../../../apps/desktop/src/InboxPanel.tsx)和[操作界面](../../../apps/desktop/src/OperationPanel.tsx)一次替换。删除全量详情快照和按操作 ID 前缀逐个试查的代码。任一详情暂不可用时，其他列表仍能显示。
+4. [配置待办](07-deployment-config.md#resume)按尚未结束的交付请求查询，删除只对项目最新 Release 推算缺项的逻辑。测试同一项目有两版等待补齐时，打开任意一项都能定位原环境和版本。事件只通知重新读取，不携带输入正文。
 
 **验收与恢复**　准备超过 100 个任务和超过 100 个部署计划。首屏、下一页和指定详情分别加载，固定输入下翻到底无漏项或重复。对照相同页大小的不同项目，首屏不应按历史任务总量循环生成详情。撤权时清除已失效数据，重建允许访问的查询范围。
 
@@ -69,6 +70,7 @@ Linux 命令在 WSL Ubuntu 的仓库根目录运行，使用仓库锁定的依�
 | 决策模型与 Schema | `uv run --frozen python -B -m scripts.p0.check_decisions` | 决策规则、引用与导出模型一致 |
 | HTTP 协议 | `uv run --frozen python -B -m scripts.p1.check_public_contracts` | 三份公开接口与同版实现一致 |
 | 表和授权 | `uv run --frozen python -B -m scripts.p1.check_database` | 临时库能初始化，角色权限和事务回滚符合预期 |
+| 环境密钥和文件挂载 | `uv run --frozen python -B -m scripts.p1.check_secrets_stage_c` | 核对同版输入后在隔离库和 Docker 环境检查版本引用、许可取用、只读挂载及断网重启。新增的逐服务场景见[配置验收](07-deployment-config.md#checks) |
 | Git 或制品 | `uv run --frozen python -B -m scripts.p1.check_workspace_git` 或 `uv run --frozen python -B -m scripts.p1.check_artifact_content` | 文件归属、路径和内容校验通过 |
 | 同步 | `uv run --frozen python -B -m scripts.p1.check_sync` | 在验收方按新模型更新输入后，检查游标、权限和重连 |
 | Desktop 类型和构建 | Windows 根目录运行 `node apps/desktop/scripts/generate-agent-contract.mjs --check`，再到 `apps/desktop` 运行 `npm.cmd run build` | 生成类型与手写调用相符。Edge Playwright 辅助检查和 Tauri 原生操作另行记录 |
@@ -101,6 +103,7 @@ Linux 命令在 WSL Ubuntu 的仓库根目录运行，使用仓库锁定的依�
 | G | 未开事故时维护服务。再模拟持续故障、通知送达、人工确认、恢复和复发 | 维护独立可用，复发关联新事故，旧确认不阻断新通知，业务恢复取决于观察窗口 |
 | H | 主线已前进，线上旧版本发生故障。从受影响服务创建修复，发布并观察 | 修复从实际部署提交开始，未带入主线新功能，回合并单独留痕，未持续恢复前事故不关闭 |
 | I | 关闭 Desktop 后让任务推进，再打开大型项目，订阅日志、断线重连并撤销权限 | 无依赖客户端的推进步骤，分页与日志能补读，撤权后停止发送，查询成本满足 QRY-03 |
+| J | [代码写完后才知道要客户证书](07-deployment-config.md)。提交时不填应用配置，缺证书时登记另一版，补齐后再单独换证书 | 验证输入不进入正式环境。补齐后仍部署原版且只执行一次。换证书复用镜像，实际挂载与权限正确，无关服务不重启 |
 
 1. 逐项保存候选提交、环境与输入标识、原命令和操作 ID、观测到的结果、耗时和限制。时间线用带时区的 UTC，进度日期用 Asia/Shanghai。不得在证据中附上密钥、完整模型历史或未脱敏的请求。
 2. 分开记录代码已实现、自动检查通过、独立人工验收和未完成项。对照 PRE-02 的依赖和写入清单，核实旧实现已删、没有新旧混用。失败时定位负责模块，修正后重新锁定候选，验证受影响的输入与环境。

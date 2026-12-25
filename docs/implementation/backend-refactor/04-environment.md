@@ -4,6 +4,8 @@
 
 以下是根据 `830f893` 源码提出的改动，待评审、未实施。环境模块负责说明期望部署什么、正在变更什么、现场实际运行什么。部署模块负责计划、审批和执行，维护模块负责重启、备份和数据恢复。监测、故障与通知由 OPS-01 起接手。
 
+[部署配置专题](07-deployment-config.md)贯穿本章。用户可以等代码写完，再按版本和服务配置环境变量、密钥与文件。只改运行值时从环境页直接选择线上 Release，无需创建开发任务。
+
 每项在同一版中替换表定义、[初装 SQL](../../../database/migrations/hub_baseline.sql)、权限、Hub 与 Remote OpenAPI、工作流注册及全部调用方。用新空库和隔离的节点台账验证，删除旧实现和协议，不迁移旧数据、不双写。若需撤回平台改动，先停发新操作，核对已启动的进程和现场变化，整套恢复原版组件及其原隔离数据。业务数据库不随平台撤回。
 
 ## ENV-01 由环境模块解释每个服务的线上版本
@@ -14,6 +16,7 @@
 2. 根据 [TargetObservation 和 ObservedService](../../../packages/contracts/p1/delivery_records.py) 逐项核对执行器、采集时间、容器镜像、配置修订、来源操作和数据库版本。由 [observe](../../../services/remote-agent/observations.py) 提供现场记录，Hub 按操作追溯计划和 Release。保留沿用旧容器的来源，区分计划允许的复用、更新中断和计划外变化。过期、缺失或无法确认的字段标明原因，不用目标版本补齐。
 3. 改写 [EnvironmentView 的组装](../../../modules/delivery/deployment_application.py)，统一向环境详情、[Desktop 环境卡片](../../../apps/desktop/src/components/EnvironmentDeployCard.tsx)、部署、维护和[故障修复](../../../modules/operations/repair_live.py)提供上述结果。移除 [effective_plan_id](../../../modules/operations/drift.py) 及调用方按最近修订自行推算的逻辑。只有计划要求的步骤、健康验证及现场核对均通过时，才更新生效计划。
 4. 查询同时返回上次确认时间、当前观测编号和每个服务的来源版本。新执行器接手后，旧执行器最后一次上报只供追溯。若服务来源无法确认，指出缺少哪项记录，暂停依赖该来源的变更和修复，等节点重新采集后再判断。
+5. [密钥与文件面板](../../../apps/desktop/src/components/EnvironmentSecretsPanel.tsx)按实际来源标明哪个服务在用哪个版本。最近上传、用户选用和线上生效分别展示。将[计划对比](../../../apps/desktop/src/components/PlanReleaseComparison.tsx)的起点改为各服务最后确认的配置。只上传证书不应改变线上标记。
 
 已有 [观测检查](../../../scripts/p4_observation_check.py) 覆盖部分容器更新。补验从 A 升到 B 的两种中断。替换容器前终止并确认现场未变，仍显示 A，解除占用后可维护 A。若后端已换成 B、前端仍是 A，页面逐项显示来源，整套版本留空。保留原操作，待新观测和恢复计划核对。
 
@@ -25,6 +28,7 @@
 2. 删除 [回滚专用的计划构造](../../../modules/operations/rollback.py)。将部署、回滚和中断后的恢复请求交给 [create_plan 与 plan_steps](../../../modules/delivery/deployment_planning.py)。统一核对 Release、各服务取件路径、平台、执行器、端口、宿主余量和现场版本。将解析后的配置、受影响服务、停机范围、迁移策略、风险和期限写入只读的 `DeploymentPlan`，纳入审批摘要。
 3. 对照线上数据库版本和目标迁移链。应用回滚保留现有数据库，列出兼容风险并要求用户确认。无法核实版本或已知不兼容时阻止执行。恢复备份另走 ENV-04。
 4. Desktop 展示差异，用户可通过 [approve_plan](../../../modules/delivery/deployment_control.py) 批准计划。AUTO-04 同步接通按环境授权执行的入口。两种来源均按具体计划记录授权依据，在同一事务保存决定、事件并向 [DBOS 部署工作流](../../../modules/delivery/deployment_workflows.py) 入队。执行前重新核对，受理后按原操作 ID 查询实际步骤和阻塞原因。
+5. 让[版本库](../../../apps/desktop/src/DeployHubPanel.tsx)、环境页和待办共用[运行配置入口](07-deployment-config.md#resolve)。从预览、补齐到生成计划都带着所选版本和环境。自动准备、手动部署、回滚和修复共用解析结果。按服务启动输入差异计算 `downtime_services`，保留配置未变且无需一起重启的服务。
 
 已有 [阶段检查](../../../scripts/p1/check_phase4_universal.py) 覆盖回滚风险提示。补验两类入口在目标不符、凭据撤销或版本失效时均拒绝执行。现场变化后重建计划、重新审批，旧审批不得套用。验证回滚后应用版本已换，数据库版本和数据保持原样。
 
@@ -36,6 +40,7 @@
 2. [Agent.advance](../../../services/remote-agent/runtime.py) 在申请许可前已调用 [Ledger.receive](../../../services/remote-agent/ledger.py)。补上此时断线的重连查询。若原操作仍有效，继续用原 ID。只有 Hub 确认已取消或终止且从未签发许可、本机也没有许可和启动记录，才能清掉待执行记录。已签发但响应丢失时，先核对已发许可和本机台账。
 3. [取消操作](../../../modules/delivery/cancel_application.py) 后停止发新许可，节点作废未用许可，查询原进程、步骤和现场，回报停止结果。若已开始迁移，按原操作查询数据库版本和后置检查。部分更新走 `recovery_of` 关联的恢复计划，核对停止记录和现场后重新审批。结果不明时继续占用冲突资源，禁止重放，已经结束的操作收到迟到结果只归档。
 4. 计划生成的仓库模式是 `registry`，[archive_closeout_scope](../../../packages/contracts/p1/closeout_contracts.py) 目前只识别 `archive`、`ghcr`，升级还写死了三个服务。按当前制品来源和计划服务清单改写[节点清理](../../../services/remote-agent/closeout.py)与 [Hub 核对](../../../modules/delivery/closeout_application.py)。首步失败后核对拉取进程、临时文件和容器。确认首装无残留运行对象或升级保留原现场，再由有权限的用户结束操作。未回收的磁盘继续计入占用。
+5. 同步改造 `bundle-inputs` 的下发范围和[节点实际注入](07-deployment-config.md#apply)。让服务、迁移和初始化步骤分别取得计划允许的变量和文件。核对运行账号、只读权限及实际挂载，删除机密文件无法改属主时改用 `0444` 的分支。逐服务确认旧配置不再使用后再清理。
 
 已有 [许可演练](../../../scripts/p4_permits.py) 覆盖撤权、停止和恢复。补验首个许可前断线后取消、许可响应丢失、无数据库项目拉取镜像失败。重启节点后核对原操作，确认不会重复启动，仍有进程或现场不明时不能开始互斥操作。
 

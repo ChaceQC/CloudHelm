@@ -21,7 +21,7 @@
 | `build_operation_id` | 成功的 `BuildRun`，其内容核验和构建记录仍在有效期内 |
 | `variant_digest` | 由 `modules.delivery.release_recipe.variant_digest(record)` 计算，锁定构建定义与交付配方，不能通过运行配置换编译变体 |
 | `verification_refs` | 已登记且有效的独立验证记录引用（拒绝 `protocol_validation` 模拟来源） |
-| `verification_configuration` | 制品运行验证时用的配置，只允许声明参数和只读 secret 版本引用（不会变成其他环境的默认值） |
+| `verification_configuration` | 制品运行验证时用的参数、密钥引用和配置文件引用。首次部署前请按第 3 节核对参数来源 |
 
 建 Release 要有已合入提交的独立验收报告，以及同一构建的运行验证记录，后者的 `check_ids` 含 `artifact_runtime`。内部验证服务登记的 `EvidenceMetadata.fact_digest` 必须等于 `runtime_verification_digest(record, artifacts, verification_configuration)`，把 `BuildRun`、输入、各服务归档、镜像身份、运行规格和测试配置绑定在一起。
 
@@ -31,7 +31,9 @@
 
 ## 3. 环境、配置与计划
 
-以下路径均带前缀 `/api/projects/{project_id}`，写接口都要传 `Idempotency-Key`：
+**首次部署请核对实际运行参数。** 当前 `prepare-deployment` 在没有历史配置、请求值和声明默认值时，可能采用发布验证用的普通参数，例如测试服务地址。即使未提示缺项，也请在批准前检查选中的 Release 和计划详情中的 `plan.value.normalized_spec.services`。需要更正时，在准备请求的 `parameters` 中填写目标环境的普通参数，使用新的命令键重新生成计划。密钥只通过专用接口提交，计划使用版本引用。
+
+以下路径均带前缀 `/api/projects/{project_id}`。创建环境、配置修订、计划和审批等命令要传 `Idempotency-Key`。密钥和文件上传会各自创建版本，响应丢失时先查版本列表。
 
 | 方法与路径 | 用途 |
 |---|---|
@@ -55,7 +57,7 @@
 | `POST /deployment-plans/{plan_id}/closeout` | 核对原计划和执行器清理记录，确认保留原状态并解除占用 |
 | `GET /releases/{release_id}` | 查完整的只读 Release Manifest |
 
-Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`cloudhelm.sh up` 自动在实例 `secrets/delivery_secret_key` 生成 `0600` 文件并传给 `hub-api`、`hub-worker` 和 `remote-http`）。部署期间，Remote Agent 凭有效步级许可调用 `POST /remote/v1/operations/{operation_id}/bundle-inputs` 拉取本次计划绑定的密钥和配置文件，核对 SHA-256 后以 `0400` 原子落盘并只读挂进容器。
+Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`cloudhelm.sh up` 自动在实例 `secrets/delivery_secret_key` 生成 `0600` 文件并传给 `hub-api`、`hub-worker` 和 `remote-http`）。部署期间，Remote Agent 凭有效步骤许可拉取计划绑定的内容。环境变量密钥进入对应服务的进程环境，机密文件和普通配置文件只读挂载。具体权限限制见[节点说明](p1-remote-agent.md#2-维护ssh-自动引导与重启后重新登记)。
 
 建 Release、环境、配置和计划需 `project.manage`，查看交付记录需 `resource.read`。批准部署必须由当前会话中有 `deployment.approve` 权限的用户提交（项目所有者可自批，也可单授 `deployment_approver` 角色，`developer`/`reviewer` 和 Agent 都没有此权限）。
 

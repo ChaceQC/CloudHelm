@@ -23,7 +23,7 @@ Hub 初始化见 [Hub 开发说明](p1-hub.md#2-数据库初始化)。常规步�
 | `POST /remote/v1/stop-requests` | 维护进程用原操作 ID 和计划摘要查询已有停止请求。只能查原安装的操作，不能申请取消、领取新任务或获取新许可 |
 | `POST /remote/v1/stops` | 按原操作上报已执行步骤、关闭的许可和实际停止状态。停止后仍需按现场决定清理或恢复 |
 | `POST /remote/v1/closeouts` | 首装或升级在归档阶段中断，或已确认停止且只执行到参数检查时，上报清理结果和保留的磁盘额度。审批人确认前仍占用环境 |
-| `POST /remote/v1/operations/{operation_id}/bundle-inputs` | 凭 `artifact_prepare` 或 `runtime_input_check` 的有效步级许可，拉取本次计划绑定的 Hub 托管密钥和环境配置文件（响应上限 512 KiB） |
+| `POST /remote/v1/operations/{operation_id}/bundle-inputs` | 当前实现接受 `artifact_prepare`、`runtime_input_check`、`database_migrate` 或 `service_update` 的有效许可，返回计划绑定的密钥、环境配置文件和镜像仓库凭据，响应上限 4 MiB |
 | `GET /remote/v1/artifacts/{operation}/{storage_id}` | 流式下载计划内已验归档，支持 HTTP `Range` 续传（`206`，越界 `416`），不接宿主路径参数 |
 
 执行器用独立 `chra1_` 不透明 token，不与用户 `DeviceSession` 混用。维护角色通过 `enroll_remote` 存 token 哈希和范围，明文只留在目标机私有文件。通道强制 HTTPS 和证书校验（仅 loopback 允许 HTTP 调试），禁重定向、URL 带凭据和跳证书，错误响应不回显输入或内部栈。
@@ -57,7 +57,9 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 一台执行器同一时间只支持一个应用入口。要同时运行多个环境时，分别接入独立执行器。SSH 引导只负责安装和登记通用节点，不再按应用类型填写端口或预写应用密钥。
 
-应用所需的环境变量密钥、机密文件和环境配置文件统一在 Hub 录入和版本化托管。部署时 Remote Agent 凭有效步级许可调用 `bundle-inputs` 拉取本次计划绑定的内容，校验 SHA-256 后以 `0400` 原子落盘到节点私有目录，并以只读 bind 挂载进容器；节点断网重启直接复用本地已落盘版本。
+应用所需的环境变量密钥、机密文件和环境配置文件统一在 Hub 录入和版本化托管。Remote Agent 凭有效许可调用 `bundle-inputs`，校验 SHA-256 后以 `0400` 在节点私有目录保存副本。断网重启复用本地版本。环境变量密钥可被有权查看容器配置的人员读取，检查时不要输出完整容器配置。
+
+机密文件和环境配置文件另以只读 bind 挂载。**非 root 容器请核对挂载文件的实际属主和权限。** 当前节点在无法更改属主时可能把机密文件放宽到 `0444`。只读挂载限制写入，仍须确认哪些账号可读。无法满足声明权限时，先处理属主和运行账号问题再上线。
 
 目标机回环地址只能在本机直接访问。要在 Desktop「打开已部署应用」，安装时选择 SSH 反向隧道，引导程序会在目标机 `authorized_keys` 中写入 `permitopen="127.0.0.1:*"` 转发到部署计划声明的回环端口。
 
