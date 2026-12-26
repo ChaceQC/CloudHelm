@@ -20,6 +20,7 @@ import type { AppNavigation, TaskDiffIntent, TaskTab, VerificationJumpTarget } f
 import { buildOperationJump } from "./lib/navigation";
 import { explainCode, TASK_STAGE_LABELS } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
+import { useScopedQuery } from "./lib/useScopedQuery";
 import "./styles/task-agent.css";
 import type { Task, WorkItem } from "./types";
 import type { Hub } from "./useHub";
@@ -38,18 +39,20 @@ function resolveMainTab(tab?: TaskTab): MainTab {
 
 export function TaskPanel({
   hub,
-  task,
+  taskId,
   tabIntent,
   diffIntent,
   verificationIntent,
   nav,
+  onTaskDeleted,
 }: {
   hub: Hub;
-  task?: Task;
+  taskId?: string;
   tabIntent?: { tab: TaskTab; nonce: number } | null;
   diffIntent?: TaskDiffIntent | null;
   verificationIntent?: VerificationJumpTarget | null;
   nav: AppNavigation;
+  onTaskDeleted?: (deletedTaskId: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<MainTab>(() => resolveMainTab(tabIntent?.tab));
   const [testSubTab, setTestSubTab] = useState<TestSubTab>(() =>
@@ -59,6 +62,24 @@ export function TaskPanel({
   const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [takeoverWorkItemId, setTakeoverWorkItemId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const deletedTasks = hub.deletedIdsOf("task");
+  const isDeleted = Boolean(taskId && deletedTasks.has(taskId));
+
+  useEffect(() => {
+    if (taskId && isDeleted) {
+      onTaskDeleted?.(taskId);
+    }
+  }, [taskId, isDeleted, onTaskDeleted]);
+
+  const taskQuery = useScopedQuery<Task>({
+    hub,
+    route: taskId && !isDeleted ? taskPath(taskId) : undefined,
+    enabled: Boolean(taskId && !isDeleted && hub.availableActions.includes("resource.read")),
+    resetKey: `${hub.generation ?? ""}\0task-detail\0${taskId ?? ""}`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const task = !isDeleted ? taskQuery.data : undefined;
 
   const progress = useAgentProgress(hub, task, !!task && task.state !== "draft");
   const agent = progress.canQuery ? progress.summary.current?.value : undefined;
@@ -127,8 +148,8 @@ export function TaskPanel({
       ?? task.work_items[0]?.work_item_id;
   }, [task, materializedItems, workspaceItems]);
 
-  const canReadDiff = !!hub.snapshot?.available_actions.includes("resource.read")
-    && !!hub.snapshot?.available_actions.includes("operation.query");
+  const canReadDiff = hub.availableActions.includes("resource.read")
+    && hub.availableActions.includes("operation.query");
 
   const openDiffDrawer = useCallback((overrideWorkItemId?: string) => {
     if (!task) return;
@@ -152,7 +173,7 @@ export function TaskPanel({
     setTakeoverOpen(true);
   }, [workspaceItems, takeoverWorkItemId]);
 
-  if (!task) {
+  if (!taskId || isDeleted) {
     return (
       <div className="ch-detail-pane">
         <EmptyState
@@ -160,6 +181,22 @@ export function TaskPanel({
           title="选择一条需求查看进度"
           description="从左侧选择任务，或点「新建需求」提交目标，后台会自动推进开发、验收和合入。"
         />
+      </div>
+    );
+  }
+
+  if (!task) {
+    return (
+      <div className="ch-detail-pane" style={{ padding: 20 }}>
+        {taskQuery.error ? (
+          <ErrorNotice
+            code={taskQuery.error}
+            prefix="读取任务详情失败"
+            action={<button type="button" className="ch-btn ch-btn-sm" onClick={taskQuery.reload}>重试</button>}
+          />
+        ) : (
+          <EmptyState icon={<IconTasks size={20} />} title="正在加载任务详情…" />
+        )}
       </div>
     );
   }
@@ -297,6 +334,9 @@ export function TaskPanel({
             </h2>
             <div className="ch-detail-subtitle">
               <IdChip value={task.task_id} label="任务" />
+              {task.delivery_id && (
+                <IdChip value={task.delivery_id} label="交付" onClick={() => nav.openDelivery(task.delivery_id!)} />
+              )}
             </div>
           </div>
 
@@ -368,7 +408,7 @@ export function TaskPanel({
                     role="menuitem"
                     className="ch-menu-item"
                     disabled={!hub.identity}
-                    onClick={() => { setMenuOpen(false); void hub.refresh(); }}
+                    onClick={() => { setMenuOpen(false); taskQuery.reload(); void hub.refresh(); }}
                   >
                     <IconRefresh size={13} />
                     <span>刷新状态</span>
@@ -462,6 +502,14 @@ export function TaskPanel({
       </div>
 
       <div className="ch-detail-scroll">
+        {taskQuery.refreshError && (
+          <ErrorNotice
+            code={taskQuery.refreshError}
+            prefix="任务详情刷新失败，当前显示上次数据"
+            tone="warn"
+            action={<button type="button" className="ch-btn ch-btn-sm" onClick={taskQuery.reload}>重试</button>}
+          />
+        )}
         {taskAction.error && (
           <ErrorNotice
             code={taskAction.error}
@@ -525,7 +573,7 @@ export function TaskPanel({
               <Callout tone="info">任务启动并提交候选代码后，这里会显示合并队列进度。</Callout>
             )}
 
-            {hub.snapshot?.available_actions.includes("resource.read") && (
+            {hub.availableActions.includes("resource.read") && (
               <TaskResources hub={hub} taskId={task.task_id} />
             )}
 

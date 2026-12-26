@@ -31,7 +31,8 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 领域 | 模块路径 | 覆盖内容 |
 | --- | --- | --- |
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
-| 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目快照（`sync-r1`）、待办聚合（`inbox-r1`）、持久化事件分发、权限重建与 SSE |
+| 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
+| 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |

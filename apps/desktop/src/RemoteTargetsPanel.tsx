@@ -36,7 +36,7 @@ export function RemoteTargetsPanel({
   nav: AppNavigation;
   onCreateEnvForTarget?: (target: TargetListItemView) => void;
 }) {
-  const project = hub.snapshot?.project;
+  const project = hub.project;
   const projectId = project?.project_id ?? "";
   const [targets, setTargets] = useState<TargetListItemView[]>([]);
   const [maintenance, setMaintenance] = useState<EmergencyMaintenanceView[]>([]);
@@ -50,7 +50,7 @@ export function RemoteTargetsPanel({
   const [bootstrapOpen, setBootstrapOpen] = useState(false);
   const [reconcileTarget, setReconcileTarget] = useState<TargetListItemView | null>(null);
 
-  const canRead = !!hub.snapshot?.available_actions.includes("resource.read");
+  const canRead = hub.availableActions.includes("resource.read");
   const maintenanceEvent = hub.events.find(event => event.aggregate_kind === "maintenance")?.cursor;
 
   const mountedRef = useRef(true);
@@ -267,7 +267,7 @@ export function RemoteTargetsPanel({
         </div>
       </div>
 
-      {!hub.snapshot?.available_actions.includes("project.manage") && (
+      {!hub.availableActions.includes("project.manage") && (
         <Callout tone="info">安装节点、重连隧道、重新登记执行器和确认交还控制权需要项目管理权限。</Callout>
       )}
 

@@ -62,6 +62,26 @@ export function GlobalBanners({
     });
   }
 
+  if (hub.connection === "forbidden" || hub.projectAccessDenied) {
+    items.push({
+      key: "conn:forbidden",
+      tone: "danger",
+      role: "alert",
+      pinned: true,
+      title: hub.projectAccessError || "当前账号无权查看该项目",
+      content: <span>当前项目的本地缓存和事件订阅已断开，可切换其他项目或联系管理员确认权限。</span>,
+      actions: (
+        <button
+          type="button"
+          className="ch-btn ch-btn-sm"
+          onClick={() => { void hub.refresh(hub.selectedProjectId || undefined, undefined, { forceResubscribe: true }); }}
+        >
+          重试检查
+        </button>
+      ),
+    });
+  }
+
   if (hub.connection === "incompatible") {
     items.push({
       key: "conn:incompatible",

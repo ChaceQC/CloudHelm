@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
-import { DELIVERY_KIND_LABELS, type StatusDomain } from "../lib/status";
-import type { DeliverySummaryItem, Task } from "../types";
+import type { StatusDomain } from "../lib/status";
+import type { ProjectEnvironmentRef, TaskSummaryItem } from "../types";
 import { IconSearch } from "./Icons";
 import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
 import { StatusBadge } from "./Primitives";
@@ -19,7 +19,7 @@ interface PaletteItem {
 }
 
 const MAX_RESULTS = 36;
-const OP_PREFIX_RE = /^(?:op-|plan-|build-|workspace-|deployment-|actions-|backup-|restore-|restart-)/i;
+const OP_PREFIX_RE = /^(?:op-|plan-|build-|workspace-|deployment-|actions-|backup-|restore-|restart-|del-|delivery-)/i;
 const OP_ID_RE = /^[a-z0-9][a-z0-9_.:-]{5,}$/i;
 const HAS_CJK_OR_SPACE_RE = /[\u3400-\u9fff\uf900-\ufaff\s]/;
 
@@ -50,8 +50,7 @@ export function CommandPalette({
   open,
   onClose,
   tasks,
-  plans,
-  objects,
+  environments,
   selectedTaskId,
   hasProject,
   canCreateTask,
@@ -63,9 +62,8 @@ export function CommandPalette({
 }: {
   open: boolean;
   onClose: () => void;
-  tasks: Task[];
-  plans: DeliverySummaryItem[];
-  objects: DeliverySummaryItem[];
+  tasks: TaskSummaryItem[];
+  environments: readonly ProjectEnvironmentRef[];
   selectedTaskId: string;
   hasProject: boolean;
   canCreateTask: boolean;
@@ -117,7 +115,7 @@ export function CommandPalette({
       {
         id: "action:refresh",
         title: "刷新当前项目数据",
-        subtitle: "重新拉取当前项目快照与服务状态",
+        subtitle: "重新拉取当前项目概览与服务状态",
         keywords: "refresh reload sync 刷新",
         show: hasProject,
         run: () => { onClose(); onRefresh(); },
@@ -182,12 +180,12 @@ export function CommandPalette({
     }
 
     for (const task of tasks) {
-      const hay = `${task.declaration.title} ${task.task_id} ${task.state}`.toLowerCase();
+      const hay = `${task.title} ${task.task_id} ${task.state}`.toLowerCase();
       if (!q || hay.includes(q)) {
         list.push({
           id: `task:${task.task_id}`,
           group: "任务",
-          title: task.declaration.title,
+          title: task.title,
           subtitle: shortenId(task.task_id),
           badge: task.state,
           badgeDomain: "task",
@@ -196,41 +194,16 @@ export function CommandPalette({
       }
     }
 
-    for (const plan of plans) {
-      const envName = plan.environment_id ?? plan.target_id ?? shortenId(plan.object_id);
-      const title = plan.task_title ? `${envName} · ${plan.task_title}` : `${envName} 部署计划`;
-      const hay = `${title} ${plan.object_id} ${plan.environment_id ?? ""} ${plan.target_id ?? ""} ${plan.operation_id ?? ""}`.toLowerCase();
+    for (const env of environments) {
+      const title = `${env.environment_id}${env.target_id ? ` · ${env.target_id}` : ""}`;
+      const hay = `${title} ${env.binding_id} ${env.live_release_id ?? ""}`.toLowerCase();
       if (!q || hay.includes(q)) {
         list.push({
-          id: `plan:${plan.object_id}`,
-          group: "部署计划",
+          id: `env:${env.binding_id}`,
+          group: "发布环境",
           title,
-          subtitle: `${plan.target_id ? `${plan.target_id} · ` : ""}${shortenId(plan.object_id)}`,
-          badge: plan.status ?? (plan.approved ? "awaiting_remote_agent" : "approval_pending"),
-          badgeDomain: "deployment",
-          run: () => { nav.openPlan(plan.object_id); onClose(); },
-        });
-      }
-    }
-
-    for (const obj of objects) {
-      const kindLabel = DELIVERY_KIND_LABELS[obj.kind] ?? obj.kind;
-      const readableTitle = obj.kind === "environment"
-        ? `${obj.environment_id ?? shortenId(obj.object_id)}${obj.target_id ? ` · ${obj.target_id}` : ""}`
-        : obj.kind === "release"
-          ? (obj.task_title ? `版本 · ${obj.task_title}` : `版本 · ${shortenId(obj.object_id)}`)
-          : `${kindLabel}${obj.environment_id ? ` · ${obj.environment_id}` : ""} (r${obj.revision})`;
-      const subtitle = obj.kind === "environment"
-        ? `发布环境 · r${obj.revision}`
-        : `${kindLabel} · ${shortenId(obj.object_id)}`;
-      const hay = `${kindLabel} ${readableTitle} ${obj.object_id} ${obj.environment_id ?? ""} ${obj.target_id ?? ""} ${obj.release_id ?? ""} ${obj.task_title ?? ""}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        list.push({
-          id: `obj:${obj.object_id}`,
-          group: obj.kind === "environment" ? "发布环境" : "版本与配置",
-          title: readableTitle,
-          subtitle,
-          run: () => { nav.openObject(obj.object_id); onClose(); },
+          subtitle: `发布环境 · r${env.revision ?? 0}`,
+          run: () => { nav.openDeploy(env.binding_id, "environments"); onClose(); },
         });
       }
     }
@@ -240,7 +213,29 @@ export function CommandPalette({
       && (OP_ID_RE.test(trimmed) || OP_PREFIX_RE.test(trimmed));
 
     if (looksLikeOpId) {
-      if (q.startsWith("actions-")) {
+      if (q.startsWith("del-") || q.startsWith("delivery-")) {
+        list.push({
+          id: `delivery-lookup:${trimmed}`,
+          group: "直达对象",
+          title: `查看交付进度 · ${shortenId(trimmed, 18, 8)}`,
+          subtitle: "在右侧抽屉打开该交付的全流程进度",
+          run: () => { nav.openDelivery(trimmed); onClose(); },
+        });
+      } else if (q.startsWith("plan-")) {
+        list.push({
+          id: `plan-lookup:${trimmed}`,
+          group: "直达对象",
+          title: `查看部署计划 · ${shortenId(trimmed, 18, 8)}`,
+          run: () => { nav.openPlan(trimmed); onClose(); },
+        });
+      } else if (q.startsWith("rel-") || q.startsWith("release-")) {
+        list.push({
+          id: `rel-lookup:${trimmed}`,
+          group: "直达对象",
+          title: `查看版本详情 · ${shortenId(trimmed, 18, 8)}`,
+          run: () => { nav.openRelease(trimmed); onClose(); },
+        });
+      } else if (q.startsWith("actions-")) {
         list.push({
           id: `actions-lookup:${trimmed}`,
           group: "核对操作",
@@ -267,7 +262,7 @@ export function CommandPalette({
       items: list.slice(0, MAX_RESULTS),
       hiddenCount: Math.max(0, list.length - MAX_RESULTS),
     };
-  }, [query, tasks, plans, objects, selectedTaskId, hasProject, canCreateTask, canCreateProject, onCreateTask, onCreateProject, onRefresh, nav, onClose]);
+  }, [query, tasks, environments, selectedTaskId, hasProject, canCreateTask, canCreateProject, onCreateTask, onCreateProject, onRefresh, nav, onClose]);
 
   useEffect(() => {
     keyboardNavRef.current = false;
@@ -302,7 +297,7 @@ export function CommandPalette({
             className="ch-palette-input"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="搜索页面、任务、环境、版本，或粘贴操作 ID…"
+            placeholder="搜索页面、已加载任务、环境，或粘贴交付/计划/操作 ID…"
             onKeyDown={e => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
@@ -325,7 +320,7 @@ export function CommandPalette({
         <div className="ch-palette-list">
           {items.length === 0 && (
             <p className="ch-muted" style={{ padding: "18px 12px", textAlign: "center" }}>
-              没有找到匹配项；粘贴操作 ID 可直接查询执行状态。
+              没有找到匹配项；粘贴交付 ID、计划 ID 或操作 ID 可直接查询。
             </p>
           )}
           {items.map((item, idx) => {

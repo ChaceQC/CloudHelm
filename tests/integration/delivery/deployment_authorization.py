@@ -38,10 +38,10 @@ from modules.delivery.remote_tables import remote_grants
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.delivery_progress import _summary
+from modules.queries.application import QueryApplication
+from modules.queries.delivery_progress import _summary
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
-from modules.sync.application import SyncApplication
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from packages.contracts.deployments.preauthorization import (
@@ -316,7 +316,7 @@ def check_first_quota(hub, app, delivery_id, staging, production):
     release, outcome = _prepare(hub, delivery_id, "first-quota")
     assert outcome == ("waiting_user", "deployment_configuration_required"), outcome
     assert not app.list_deployments(hub.actor, PROJECT).items
-    inbox = SyncApplication(hub.api.control, "quota").inbox(hub.actor, PROJECT)
+    inbox = QueryApplication(hub.api.normal, "quota").inbox(hub.actor, PROJECT)
     assert len(inbox.config_needed) == 1 and inbox.config_needed[0].binding_id == staging[0]
     assert inbox.config_needed[0].missing_resources
     binding, target, _ = staging
@@ -346,9 +346,15 @@ def main():
         with isolated_hub() as source, services(*source) as hub:
             app, remote, empty, delivery_id, scope, staging, production = _project(hub, default_resources=None)
             server = import_module("services.hub-api.app").create_app()
-            server.state.runtime = SimpleNamespace(delivery=app, preview_environments=SimpleNamespace(
-                installation=SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid"),
-            ))
+            server.state.runtime = SimpleNamespace(
+                pools=hub.api,
+                sync_epoch="auto01",
+                queries=QueryApplication(hub.api.normal, "auto01"),
+                delivery=app,
+                preview_environments=SimpleNamespace(
+                    installation=SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid"),
+                ),
+            )
             auth = import_module("services.hub-api.auth")
             server.dependency_overrides[auth.control_actor] = server.dependency_overrides[auth.normal_actor] = lambda: hub.actor
             with _worker(source[0], hub), ExitStack() as stack:

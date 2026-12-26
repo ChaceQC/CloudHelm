@@ -932,7 +932,9 @@ export function EnvironmentProbes({
 }) {
   const [createOpen, setCreateOpen] = useState(false);
   const effectiveBindingId = bindingId || extractBindingId(route);
-  const envRev = effectiveBindingId ? (hub.domainRevs.environments[effectiveBindingId] ?? 0) : 0;
+  const envRev = effectiveBindingId
+    ? ((hub.domainRevs.environmentById[effectiveBindingId] ?? 0) + hub.domainRevs.environments)
+    : hub.domainRevs.environments;
   const incidentRev = hub.domainRevs.incidents;
   const notificationRoute = route.replace(/\/probes$/, "/notification-policy");
 

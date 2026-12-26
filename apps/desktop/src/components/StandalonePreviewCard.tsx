@@ -146,8 +146,8 @@ export function StandalonePreviewCard({
   embedded?: boolean;
 }) {
   const identity = hub.identity?.session_id ?? "";
-  const project = hub.snapshot?.project.project_id ?? "";
-  const canRead = hub.connection === "live" && !!hub.snapshot?.available_actions.includes("resource.read");
+  const project = hub.project?.project_id ?? "";
+  const canRead = hub.connection === "live" && hub.availableActions.includes("resource.read");
   const taskKey = `${project}:${task.task_id}`;
   const scope = JSON.stringify([identity, project, task.task_id, hub.previewRevision]);
   const scopeRef = useRef(scope);

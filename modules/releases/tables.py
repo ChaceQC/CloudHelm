@@ -129,5 +129,6 @@ releases = Table(
     ),
 )
 Index("ix_releases_project_created", releases.c.project_id, releases.c.created_at.desc())
+Index("ix_releases_project_page", releases.c.project_id, releases.c.created_at, releases.c.release_id)
 Index("ix_releases_project_task", releases.c.project_id, releases.c.task_id)
 Index("ix_releases_project_source", releases.c.project_id, releases.c.source_revision_id)

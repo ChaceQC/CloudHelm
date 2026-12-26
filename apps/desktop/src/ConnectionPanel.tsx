@@ -268,7 +268,7 @@ export function ConnectionPanel({
           </p>
         </div>
         <div className="ch-btn-group">
-          {hub.snapshot && onConnectedOpenTasks && (
+          {hub.overview && onConnectedOpenTasks && (
             <button type="button" className="ch-btn ch-btn-primary ch-btn-sm" onClick={onConnectedOpenTasks}>
               返回待办总览
             </button>
@@ -288,10 +288,10 @@ export function ConnectionPanel({
               <IconLink size={12} />
               <span>修改连接地址</span>
             </button>
-            {onOpenPermissions && hub.snapshot && (
+            {onOpenPermissions && hub.overview && (
               <button type="button" className="ch-btn ch-btn-sm" onClick={onOpenPermissions}>
                 <IconCheck size={12} />
-                <span>权限明细 ({hub.snapshot.available_actions.length})</span>
+                <span>权限明细 ({hub.availableActions.length})</span>
               </button>
             )}
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => setBackupModalOpen(true)}>
@@ -306,9 +306,9 @@ export function ConnectionPanel({
             { label: "Hub 地址", value: <span className="ch-mono">{currentHubUrl}</span> },
             { label: "当前用户", value: <strong>{hub.identity.display_name}</strong> },
             { label: "会话有效期", value: <TimeText value={hub.identity.expires_at} mode="countdown" /> },
-            ...(hub.snapshot ? [
-              { label: "当前项目", value: <strong>{hub.snapshot.project.name}</strong> },
-              { label: "最近同步", value: <TimeText value={hub.snapshot.captured_at} /> },
+            ...(hub.overview ? [
+              { label: "当前项目", value: <strong>{hub.overview.project.name}</strong> },
+              { label: "最近同步", value: <TimeText value={hub.overview.captured_at} /> },
             ] : []),
           ]}
         />
@@ -410,10 +410,10 @@ export function ConnectionPanel({
               items={[
                 { label: "用户 ID", value: <IdChip value={hub.identity.user_id} /> },
                 { label: "会话 ID", value: <IdChip value={hub.identity.session_id} /> },
-                ...(hub.snapshot ? [
-                  { label: "权限修订", value: <span className="ch-mono">r{hub.snapshot.project.permission_revision}</span> },
-                  { label: "同步流 ID", value: <IdChip value={hub.snapshot.stream_id} /> },
-                  { label: "同步游标", value: <span className="ch-mono">#{hub.snapshot.cursor}</span> },
+                ...(hub.overview ? [
+                  { label: "权限修订", value: <span className="ch-mono">r{hub.overview.permission_revision}</span> },
+                  { label: "同步流 ID", value: <IdChip value={hub.overview.stream_id} /> },
+                  { label: "同步游标", value: <span className="ch-mono">#{hub.overview.cursor}</span> },
                 ] : []),
                 ...(health ? [
                   {
@@ -450,7 +450,7 @@ export function ConnectionPanel({
           </div>
         </div>
         <div className="ch-btn-group">
-          {nav && hub.snapshot && (
+          {nav && hub.overview && (
             <>
               <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openOperation()}>
                 <IconSearch size={12} />

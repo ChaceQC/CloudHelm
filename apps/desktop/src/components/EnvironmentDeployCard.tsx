@@ -4,11 +4,13 @@ import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { STEP_KIND_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
+import { usePaginatedQuery } from "../lib/usePaginatedQuery";
 import { useScopedQuery } from "../lib/useScopedQuery";
 import "../styles/deploy.css";
 import type {
-  DeliverySummaryItem, Deployment, DeploymentReworkResult, EnvironmentView, InboxConfigNeeded,
-  InboxPendingApproval, ReleaseListItem, TargetListItemView, Task,
+  Deployment, DeploymentPlanPage, DeploymentPlanSummary, DeploymentReworkResult,
+  EnvironmentView, InboxConfigNeeded, InboxPendingApproval,
+  ProjectEnvironmentRef, ReleaseSummaryItem, TargetListItemView,
 } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
@@ -17,6 +19,7 @@ import { DeployedApp } from "./DeployedApp";
 import {
   ATTENTION_PLAN_META,
   DeploymentAttentionCallout,
+  effectivePlanState,
   pickAttentionPlan,
 } from "./DeploymentAttentionCallout";
 import { EnvironmentPlansTab } from "./EnvironmentPlansTab";
@@ -27,7 +30,7 @@ import { EnvironmentSecretsPanel } from "./EnvironmentSecretsPanel";
 import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconTerminal } from "./Icons";
 import { ApprovalChangeDetails, ApprovalDiffButton } from "./InboxDeliveryCards";
 import { MissingConfigForm } from "./MissingConfigForm";
-import { ActionButton, Callout, ErrorNotice, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
 import { ServiceLiveLogs } from "./ServiceLiveLogs";
 
 const CHECK_LABELS: Record<string, string> = {
@@ -66,27 +69,20 @@ const ACTIVE_PLAN_STATUSES = new Set([
 
 function formatReleaseMeta(
   releaseId: string | null | undefined,
-  releaseMap: Map<string, ReleaseListItem>,
-  taskTitleMap: Map<string, string>,
+  releaseMap: Map<string, ReleaseSummaryItem>,
   fallbackTitle?: string | null,
   fallbackCommit?: string | null,
 ): { title: string; shortCommit: string; createdAt?: string } | null {
   if (!releaseId) return null;
   const rel = releaseMap.get(releaseId);
   const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
-  const taskId = typeof rel?.value.task_id === "string" ? rel.value.task_id : "";
-  const commitStr = typeof rel?.value.source_commit === "string"
-    ? rel.value.source_commit
-    : (fallbackCommit ?? "");
+  const commitStr = rel?.commit_sha ?? fallbackCommit ?? "";
   const shortCommit = commitStr ? commitStr.slice(0, 8) : "";
-  const srcRev = rel?.source_revision_id ?? (typeof rel?.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
-  const fallback = !taskId
+  const srcRev = rel?.source_revision_id ?? "";
+  const fallback = !rel?.task_id
     ? (shortCommit ? `源码提交 ${shortCommit}` : srcRev ? `源码 ${shortenId(srcRev, 10)}` : shortenId(releaseId, 12, 6))
     : shortenId(releaseId, 12, 6);
-  const rawTitle = rel?.task_title
-    || fallbackTitle
-    || (taskId ? taskTitleMap.get(taskId) : undefined)
-    || fallback;
+  const rawTitle = rel?.task_title || fallbackTitle || fallback;
   const title = seq ? `${seq} ${rawTitle}` : rawTitle;
   return {
     title,
@@ -126,10 +122,9 @@ function ReleaseLinkTileValue({
 export function EnvironmentDeployCard({
   hub,
   projectId,
-  envObj,
+  envRef,
   initialEnvDetail,
   target,
-  plans,
   releaseItems = [],
   latestReleaseId,
   inboxApproval,
@@ -140,11 +135,10 @@ export function EnvironmentDeployCard({
 }: {
   hub: Hub;
   projectId: string;
-  envObj: DeliverySummaryItem;
+  envRef: ProjectEnvironmentRef;
   initialEnvDetail?: EnvironmentView;
   target?: TargetListItemView;
-  plans: DeliverySummaryItem[];
-  releaseItems?: ReleaseListItem[];
+  releaseItems?: ReleaseSummaryItem[];
   latestReleaseId?: string;
   inboxApproval?: InboxPendingApproval;
   inboxConfig?: InboxConfigNeeded;
@@ -160,54 +154,60 @@ export function EnvironmentDeployCard({
 
   const reworkAction = useCommandAction(hub);
 
-  const bindingId = envObj.object_id;
-  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+  const bindingId = envRef.binding_id;
+  const envRev = (hub.domainRevs.environmentById[bindingId] ?? 0) + hub.domainRevs.environments;
+  const deployRev = hub.domainRevs.deployments;
 
   const envDetailQuery = useScopedQuery<EnvironmentView>({
     hub,
     route: objectPath(projectId, "environments", bindingId),
     enabled: Boolean(projectId && bindingId),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0env\0${bindingId}`,
-    deps: [envRev, envObj.revision, envObj.operation_id ?? ""],
+    deps: [envRev, deployRev, envRef.revision ?? 0, envRef.active_operation_id ?? ""],
   });
   const envDetail = envDetailQuery.data ?? initialEnvDetail ?? null;
 
-  const envPlans = useMemo(() => plans.filter(p => p.binding_id === bindingId), [plans, bindingId]);
+  const recentPlanParams = useMemo(() => ({ binding_id: bindingId }), [bindingId]);
+  const recentPlansQuery = usePaginatedQuery<DeploymentPlanSummary, DeploymentPlanPage>({
+    hub,
+    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/deployment-plans` : "",
+    params: recentPlanParams,
+    limit: 8,
+    enabled: Boolean(projectId && bindingId && hub.availableActions.includes("resource.read")),
+    refreshKey: deployRev + envRev,
+    getId: item => item.object_id,
+    deletedIds: hub.deletedIdsOf("deployment_plan"),
+  });
+  const envPlans = recentPlansQuery.items;
+  const plansTotalCount = recentPlansQuery.totalCount ?? envPlans.length;
+
   const releaseMap = useMemo(
     () => new Map(releaseItems.map(item => [item.object_id, item])),
     [releaseItems],
   );
-  const taskTitleMap = useMemo(
-    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
-    [hub.tasks],
-  );
 
   const runtime = envDetail?.runtime ?? null;
   const runningPlan = envPlans.find(p =>
-    Boolean(p.status && ACTIVE_PLAN_STATUSES.has(p.status))
+    ACTIVE_PLAN_STATUSES.has(p.status)
+    || p.cancellation_status === "cancel_requested"
     || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id)
     || Boolean(runtime?.target_plan_id && p.object_id === runtime.target_plan_id && runtime.active_operation_id),
   );
-  const currentEnvRevision = envDetail?.environment_revision ?? envObj.revision;
-  const attentionPlan = pickAttentionPlan(envPlans, envObj.operation_id, currentEnvRevision);
-  // 优先按 runtime.confirmed_plan_id / confirmed_operation_id 定位已确认生效计划，避免按环境修订号粗找。
+  const currentEnvRevision = envDetail?.environment_revision ?? envRef.revision ?? 0;
+  const attentionPlan = pickAttentionPlan(envPlans, envDetail?.active_operation_id ?? envRef.active_operation_id);
+
   const confirmedPlanId = runtime?.confirmed_plan_id
     ?? (runtime?.confirmed_operation_id
       ? envPlans.find(p => p.operation_id === runtime.confirmed_operation_id)?.object_id
       : undefined)
-    ?? (currentEnvRevision > 0
-      ? envPlans.find(p => p.status === "succeeded" && p.revision === currentEnvRevision)?.object_id
-      : undefined);
-  const succeededPlan = confirmedPlanId
-    ? envPlans.find(p => p.object_id === confirmedPlanId)
-    : undefined;
+    ?? envPlans.find(p => p.status === "succeeded")?.object_id;
 
   const activeDeploymentQuery = useScopedQuery<Deployment>({
     hub,
     route: runningPlan ? objectPath(projectId, "deployment-plans", runningPlan.object_id) : undefined,
     enabled: Boolean(projectId && runningPlan),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0running-plan\0${runningPlan?.object_id ?? ""}`,
-    deps: [envRev, runningPlan?.status ?? "", runningPlan?.operation_id ?? ""],
+    deps: [envRev, deployRev, runningPlan?.status ?? "", runningPlan?.operation_id ?? ""],
   });
   const activeDeployment = runningPlan ? (activeDeploymentQuery.data ?? null) : null;
 
@@ -216,7 +216,7 @@ export function EnvironmentDeployCard({
     route: attentionPlan ? objectPath(projectId, "deployment-plans", attentionPlan.object_id) : undefined,
     enabled: Boolean(projectId && attentionPlan),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0attention-plan\0${attentionPlan?.object_id ?? ""}`,
-    deps: [envRev, attentionPlan?.status ?? "", attentionPlan?.operation_id ?? ""],
+    deps: [envRev, deployRev, attentionPlan?.status ?? "", attentionPlan?.operation_id ?? ""],
   });
   const attentionDeployment = attentionPlan ? (attentionDeploymentQuery.data ?? null) : null;
 
@@ -225,74 +225,70 @@ export function EnvironmentDeployCard({
     route: confirmedPlanId ? objectPath(projectId, "deployment-plans", confirmedPlanId) : undefined,
     enabled: Boolean(projectId && confirmedPlanId),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0live-plan\0${confirmedPlanId ?? ""}`,
-    deps: [envRev, succeededPlan?.revision ?? 0, runtime?.confirmed_operation_id ?? ""],
+    deps: [envRev, deployRev, runtime?.confirmed_operation_id ?? ""],
   });
   const liveDeployment = confirmedPlanId ? (liveDeploymentQuery.data ?? null) : null;
 
-  const latestEnvPlan = envPlans[0];
-  const latestPlanActive = Boolean(latestEnvPlan?.status && ACTIVE_PLAN_STATUSES.has(latestEnvPlan.status));
-  const activeDeploymentTerminal = Boolean(
-    activeDeployment
-    && !ACTIVE_PLAN_STATUSES.has(activeDeployment.status)
-    && activeDeployment.cancellation_status !== "cancel_requested",
-  );
   const activeDeploymentInFlight = Boolean(
     activeDeployment
     && (ACTIVE_PLAN_STATUSES.has(activeDeployment.status) || activeDeployment.cancellation_status === "cancel_requested"),
   );
   const isDeploying = Boolean(
     envDetail?.active_operation_id
+    || envRef.active_operation_id
     || activeDeploymentInFlight
-    || ((Boolean(runningPlan) || latestPlanActive) && !activeDeploymentTerminal),
+    || runningPlan,
   );
 
   const reloadEnvDetail = envDetailQuery.reload;
   const reloadActiveDeployment = activeDeploymentQuery.reload;
   const reloadAttentionDeployment = attentionDeploymentQuery.reload;
+  const refreshRecentPlans = recentPlansQuery.refresh;
   const hasRunningPlan = Boolean(runningPlan);
   const hasAttentionPlan = Boolean(attentionPlan);
 
-  // 部署处于活跃状态时，每 4 秒静默轮询当前环境与活跃计划，窗口重新聚焦时立即刷新；进入终态自动停止。
+  // 优先由 domainRevs 事件驱动刷新；仅在窗口重新获得焦点且存在进行中部署时核对一次。
   useEffect(() => {
     if (!isDeploying || !hub.generation || hub.connection === "disconnected" || hub.connection === "revoked") {
       return;
     }
-    const triggerRefresh = () => {
+    const onFocus = () => {
       reloadEnvDetail();
+      refreshRecentPlans();
       if (hasRunningPlan) reloadActiveDeployment();
       if (hasAttentionPlan) reloadAttentionDeployment();
     };
-    const timer = window.setInterval(triggerRefresh, 4000);
-    window.addEventListener("focus", triggerRefresh);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", triggerRefresh);
-    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [
     isDeploying,
     hub.generation,
     hub.connection,
     reloadEnvDetail,
+    refreshRecentPlans,
     reloadActiveDeployment,
     reloadAttentionDeployment,
     hasRunningPlan,
     hasAttentionPlan,
   ]);
 
-  useEffect(() => {
-    if (activeDeploymentTerminal && hasRunningPlan && !envDetail?.active_operation_id) {
-      void hub.refresh();
-    }
-  }, [activeDeploymentTerminal, hasRunningPlan, envDetail?.active_operation_id]);
-
-  const envName = envDetail?.value?.environment_id ?? envObj.environment_id ?? shortenId(bindingId, 14, 4);
-  const targetName = envDetail?.value?.target_id ?? envObj.target_id ?? "未绑定节点";
+  const envName = envDetail?.value?.environment_id ?? envRef.environment_id ?? shortenId(bindingId, 14, 4);
+  const targetName = envDetail?.value?.target_id ?? envRef.target_id ?? "未绑定节点";
   const isMixedVersion = runtime?.version_status === "mixed";
   const confirmedReleaseId = runtime
     ? (isMixedVersion ? null : (runtime.confirmed_release_id ?? runtime.effective_release_id ?? null))
-    : (envDetail?.observation?.state?.release_id ?? null);
+    : (envDetail?.observation?.state?.release_id ?? envRef.live_release_id ?? null);
   const activeTargetReleaseId = runtime?.active_operation_id ? (runtime.target_release_id ?? null) : null;
-  const obsStatus = runtime?.observation_status ?? envDetail?.observation_status ?? "missing";
+  const activeDeliveryId = envDetail?.active_delivery_id
+    ?? runtime?.active_delivery_id
+    ?? envRef.active_delivery_id
+    ?? null;
+  const confirmedDeliveryId = envDetail?.confirmed_delivery_id
+    ?? runtime?.confirmed_delivery_id
+    ?? envRef.confirmed_delivery_id
+    ?? null;
+  const primaryDeliveryId = activeDeliveryId || confirmedDeliveryId;
+  const obsStatus = runtime?.observation_status ?? envDetail?.observation_status ?? envRef.observation_status ?? "missing";
   const nodeOnline = target ? target.heartbeat_status === "online" : obsStatus === "current";
   const hasNewerRelease = !!latestReleaseId && !isMixedVersion && latestReleaseId !== confirmedReleaseId;
   const runtimeServiceEntries = Object.values(runtime?.services ?? {});
@@ -306,17 +302,16 @@ export function EnvironmentDeployCard({
     ? runtimeServiceEntries.filter(s => s.state === "running").length
     : obsServiceEntries.filter(([, s]) => s.state === "running").length;
   const totalServiceCount = runtimeServiceEntries.length > 0 ? runtimeServiceEntries.length : obsServiceEntries.length;
-  const attentionStatus = attentionPlan?.status ?? null;
+  const attentionStatus = attentionPlan ? effectivePlanState(attentionPlan) : null;
   const attentionMeta = attentionStatus ? ATTENTION_PLAN_META[attentionStatus] : undefined;
 
-  const currentReleaseMeta = formatReleaseMeta(confirmedReleaseId, releaseMap, taskTitleMap);
-  const activeTargetMeta = formatReleaseMeta(activeTargetReleaseId, releaseMap, taskTitleMap);
-  const latestReleaseMeta = formatReleaseMeta(latestReleaseId, releaseMap, taskTitleMap);
+  const currentReleaseMeta = formatReleaseMeta(confirmedReleaseId, releaseMap);
+  const activeTargetMeta = formatReleaseMeta(activeTargetReleaseId, releaseMap);
+  const latestReleaseMeta = formatReleaseMeta(latestReleaseId, releaseMap);
   const approvalReleaseMeta = inboxApproval
     ? formatReleaseMeta(
         inboxApproval.release_id,
         releaseMap,
-        taskTitleMap,
         inboxApproval.task_title,
         inboxApproval.source_commit,
       )
@@ -325,7 +320,6 @@ export function EnvironmentDeployCard({
     ? `${approvalReleaseMeta.title}${approvalReleaseMeta.shortCommit ? ` · ${approvalReleaseMeta.shortCommit}` : ""}`
     : undefined;
 
-  // 标题区徽章严格上限 2 个：第 1 个在线态 + 最多 1 个最关键的待办/运行态。
   const secondaryBadge = attentionStatus && attentionMeta
     ? { value: attentionStatus, label: attentionMeta.badge }
     : inboxApproval
@@ -432,6 +426,16 @@ export function EnvironmentDeployCard({
                 </>
               )}
               <span>修订 r{currentEnvRevision}</span>
+              {primaryDeliveryId && (
+                <>
+                  <span>·</span>
+                  <IdChip
+                    value={primaryDeliveryId}
+                    label={activeDeliveryId ? "当前交付" : "已确认交付"}
+                    onClick={() => nav.openDelivery(primaryDeliveryId)}
+                  />
+                </>
+              )}
               {envDetail?.observation?.observed_at && (
                 <>
                   <span>·</span>
@@ -442,6 +446,15 @@ export function EnvironmentDeployCard({
           </div>
 
           <div className="ch-btn-group">
+            {primaryDeliveryId && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openDelivery(primaryDeliveryId)}
+              >
+                <span>交付进度</span>
+              </button>
+            )}
             {onConfigureEnvironment && (
               <button
                 type="button"
@@ -495,7 +508,7 @@ export function EnvironmentDeployCard({
             onClick={() => setTab("plans")}
           >
             <span>部署记录与回滚</span>
-            {envPlans.length > 0 && <span className="ch-tab-badge">{envPlans.length}</span>}
+            {plansTotalCount > 0 && <span className="ch-tab-badge">{plansTotalCount}</span>}
           </button>
           <button
             type="button"
@@ -664,7 +677,6 @@ export function EnvironmentDeployCard({
                   detail={envDetail}
                   nav={nav}
                   releaseMap={releaseMap}
-                  taskTitleMap={taskTitleMap}
                 />
               </div>
             )}
@@ -676,9 +688,16 @@ export function EnvironmentDeployCard({
                     <strong>正在执行部署</strong>
                     <StatusBadge value={activeDeployment.status} domain="deployment" />
                   </div>
-                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(activeDeployment.plan.object_id)}>
-                    查看步骤详情
-                  </button>
+                  <div className="ch-btn-group">
+                    {activeDeployment.delivery_id && (
+                      <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDelivery(activeDeployment.delivery_id!)}>
+                        交付进度
+                      </button>
+                    )}
+                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(activeDeployment.plan.object_id)}>
+                      查看步骤详情
+                    </button>
+                  </div>
                 </div>
                 <div className="ch-workflow-steps">
                   {activeDeployment.step_progress.map((step, idx) => (
@@ -708,6 +727,11 @@ export function EnvironmentDeployCard({
                     />
                   </div>
                   <div className="ch-btn-group">
+                    {inboxApproval.delivery_id && (
+                      <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDelivery(inboxApproval.delivery_id!)}>
+                        交付进度
+                      </button>
+                    )}
                     {inboxApproval.task_id && <ApprovalDiffButton hub={hub} nav={nav} taskId={inboxApproval.task_id} />}
                     <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(inboxApproval.plan_id)}>
                       计划详情
@@ -777,9 +801,14 @@ export function EnvironmentDeployCard({
 
             {inboxConfig && (
               <div className="ch-card-subtle">
-                <strong style={{ color: "var(--warn-fg)" }}>
-                  新版本需要补充配置：{inboxConfig.task_title ?? (inboxConfig.source_revision_id ? `源码 ${shortenId(inboxConfig.source_revision_id, 10)}` : shortenId(inboxConfig.release_id, 12, 6))}
-                </strong>
+                <div className="ch-section-head">
+                  <strong style={{ color: "var(--warn-fg)" }}>
+                    新版本需要补充配置：{inboxConfig.task_title ?? (inboxConfig.source_revision_id ? `源码 ${shortenId(inboxConfig.source_revision_id, 10)}` : shortenId(inboxConfig.release_id, 12, 6))}
+                  </strong>
+                  {inboxConfig.delivery_id && (
+                    <IdChip value={inboxConfig.delivery_id} label="交付" onClick={() => nav.openDelivery(inboxConfig.delivery_id!)} />
+                  )}
+                </div>
                 <p className="ch-muted" style={{ margin: 0 }}>{inboxConfig.summary}</p>
                 <MissingConfigForm
                   hub={hub}
@@ -838,7 +867,6 @@ export function EnvironmentDeployCard({
             bindingId={bindingId}
             currentEnvRevision={currentEnvRevision}
             envDetail={envDetail}
-            plans={envPlans}
             releaseItems={releaseItems}
             nav={nav}
             onDeployOther={onDeployOther}
@@ -898,6 +926,7 @@ export function EnvironmentDeployCard({
           releaseLabel={approvalReleaseLabel}
           onApproved={() => {
             reloadEnvDetail();
+            refreshRecentPlans();
             void hub.refresh();
             void hub.refreshInbox();
           }}

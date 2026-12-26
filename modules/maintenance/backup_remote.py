@@ -299,7 +299,7 @@ def _transition_restore_closed(db, restore, plan_data: dict, *, status: str, rea
     )
 
 
-def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock) -> BackupPermit:
+def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *, client=None) -> BackupPermit:
     """在线核对备份计划、权限、预授权、现场状态与时钟后签发执行许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -402,6 +402,16 @@ def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock) ->
         code = error.code if isinstance(error, (TaskBoundaryError, IdentityError)) else None
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_backup_closed(db, backup, manifest, status=next_status, reason_code=code, now=now_inv)
+        if client is not None:
+            from modules.delivery.waking import wake_environment_waiters_in_uow
+
+            wake_environment_waiters_in_uow(
+                uow,
+                binding.project_id,
+                binding.binding_id,
+                f"backup-{backup['operation_id']}-{next_status}",
+                client=client,
+            )
         return BackupPermit(grant=None, grant_id=None, plan_digest=request.plan_digest, start_before=plan.start_before)
 
     deadline = min(_effective_deadline(plan.start_before, manifest), expiry, credential["expires_at"])
@@ -458,7 +468,7 @@ def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock) ->
     return permit
 
 
-def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock) -> RestorePermit:
+def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, *, client=None) -> RestorePermit:
     """在线核对人工批准人权限与会话、备份摘要、现场状态与时钟后签发恢复许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -556,6 +566,16 @@ def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock) 
         code = error.code if isinstance(error, (TaskBoundaryError, IdentityError)) else None
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_restore_closed(db, restore, plan_data, status=next_status, reason_code=code, now=now_inv)
+        if client is not None:
+            from modules.delivery.waking import wake_environment_waiters_in_uow
+
+            wake_environment_waiters_in_uow(
+                uow,
+                binding.project_id,
+                binding.binding_id,
+                f"restore-{restore['operation_id']}-{next_status}",
+                client=client,
+            )
         return RestorePermit(grant=None, grant_id=None, plan_digest=request.plan_digest, start_before=plan.start_before)
 
     deadline = min(_effective_deadline(plan.start_before, plan_data), expiry, credential["expires_at"])
@@ -614,7 +634,6 @@ def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock) 
 
 def report_backup_result(uow, credential, result: RemoteBackupResult, *, client=None) -> dict[str, str]:
     """核对备份执行结果、许可绑定及加密制品摘要，并更新账本与事件。"""
-    del client
     db = uow.connection if hasattr(uow, "connection") else uow
     _, binding, row = _lock_backup_for_credential(db, credential, result.backup_id, result.operation_id)
     target = read_target(db, binding.project_id, binding.target_id, binding.installation_id)
@@ -694,12 +713,21 @@ def report_backup_result(uow, credential, result: RemoteBackupResult, *, client=
         schema_version=BACKUP_EVENT_SCHEMA,
         payload=backup_view(saved),
     )
+    if result.status in {"succeeded", "failed", "not_started"} and client is not None:
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        wake_environment_waiters_in_uow(
+            uow,
+            row["project_id"],
+            binding.binding_id,
+            f"backup-{result.operation_id}-{result.status}",
+            client=client,
+        )
     return response
 
 
 def report_restore_result(uow, credential, result: RemoteRestoreResult, *, client=None) -> dict[str, str]:
     """核对恢复结果、许可与后置状态；发生部分覆盖时保留告警状态并继续阻断互斥操作。"""
-    del client
     db = uow.connection if hasattr(uow, "connection") else uow
     _, binding, row = _lock_restore_for_credential(
         db, credential, result.restore_id, result.backup_id, result.operation_id,
@@ -798,4 +826,14 @@ def report_restore_result(uow, credential, result: RemoteRestoreResult, *, clien
         schema_version=RESTORE_EVENT_SCHEMA,
         payload=restore_view(saved),
     )
+    if effective_status in {"succeeded", "failed", "not_started"} and client is not None:
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        wake_environment_waiters_in_uow(
+            uow,
+            row["project_id"],
+            binding.binding_id,
+            f"restore-{result.operation_id}-{effective_status}",
+            client=client,
+        )
     return response

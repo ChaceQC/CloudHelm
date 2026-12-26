@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
+from database.notifications import AGENT_STREAM_CHANNEL
 from database.uow import DatabaseFailure
-from modules.agent_runtime.stream_store import MAX_STREAM_CHUNKS, STREAM_READ_BATCH_LIMIT
+from modules.agent_runtime.stream_store import AgentRunStreamBatch, MAX_STREAM_CHUNKS, STREAM_READ_BATCH_LIMIT
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.errors import IdentityError
 from packages.contracts.agent.sessions import (
@@ -107,13 +108,113 @@ def query_agent_summary(request: Request, task_id: Identifier, actor: ControlAct
     return get_runtime(request).agents.summary(actor, task_id)
 
 
+_NOTIFY_IDLE_BACKOFFS = (5.0, 8.0, 12.0)
+_FALLBACK_IDLE_BACKOFFS = (1.0, 2.0, 4.0, 8.0)
+_TERMINAL_RUN_STATES = frozenset({"succeeded", "failed", "interrupted"})
+_STREAM_MAX_DURATION_SECONDS = 25.0
+
+
 def _sse_frame(event: str, value: dict) -> str:
     return "event: " + event + "\ndata: " + json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n\n"
+
+
+def _unpack_stream_batch(batch):
+    if isinstance(batch, AgentRunStreamBatch):
+        return batch.status, batch.chunks, batch.project_id
+    status, chunks = batch
+    return status, chunks, getattr(batch, "project_id", None)
+
+
+def _is_terminal_drained(status, chunks) -> bool:
+    return status.state in _TERMINAL_RUN_STATES and len(chunks) < STREAM_READ_BATCH_LIMIT
+
+
+async def _wait_stream_idle(subscription, seen_version: int, idle_step: int, remaining: float) -> None:
+    backoffs = _NOTIFY_IDLE_BACKOFFS if subscription is not None else _FALLBACK_IDLE_BACKOFFS
+    wait_seconds = min(backoffs[min(idle_step, len(backoffs) - 1)], remaining)
+    if wait_seconds <= 0:
+        return
+    if subscription is not None:
+        await subscription.wait_since(seen_version, wait_seconds)
+    else:
+        await asyncio.sleep(wait_seconds)
 
 
 @router.get("/{task_id}/agent-runs/{run_id}", response_model=TaskAgentRunDetail)
 def query_agent_run(request: Request, task_id: Identifier, run_id: Identifier, actor: ControlActor):
     return get_runtime(request).agents.run_detail(actor, task_id, run_id)
+
+
+async def _stream_run_frames(
+    request: Request,
+    agents,
+    actor: ControlActor,
+    task_id: str,
+    run_id: str,
+    *,
+    first_status,
+    first_chunks,
+    subscription,
+    initial_version: int,
+):
+    status, chunks = first_status, first_chunks
+    seen_version = initial_version
+    cursor = status.cursor
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _STREAM_MAX_DURATION_SECONDS
+    last_status_at = loop.time()
+    last_signature = (status.state, status.request_count, cursor)
+    idle_step = 0
+    try:
+        for chunk in chunks:
+            yield _sse_frame("chunk", chunk.model_dump(mode="json"))
+        yield _sse_frame("status", status.model_dump(mode="json"))
+        if _is_terminal_drained(status, chunks):
+            yield _sse_frame("done", status.model_dump(mode="json"))
+            return
+        while True:
+            now = loop.time()
+            if now >= deadline or await request.is_disconnected():
+                return
+            if len(chunks) < STREAM_READ_BATCH_LIMIT:
+                await _wait_stream_idle(subscription, seen_version, idle_step, deadline - now)
+                if await request.is_disconnected() or loop.time() >= deadline:
+                    return
+            if subscription is not None:
+                seen_version = subscription.version
+            try:
+                batch = await run_in_threadpool(
+                    agents.stream_batch, actor, task_id, run_id, after=cursor,
+                )
+            except IdentityError:
+                yield _sse_frame("access_revoked", {"code": "authorization_changed"})
+                return
+            except TaskBoundaryError as error:
+                yield _sse_frame("unavailable", {"code": error.code})
+                return
+            except DatabaseFailure:
+                yield _sse_frame("unavailable", {"code": "stream_unavailable"})
+                return
+            status, chunks, _ = _unpack_stream_batch(batch)
+            cursor = status.cursor
+            if chunks:
+                idle_step = 0
+                for chunk in chunks:
+                    yield _sse_frame("chunk", chunk.model_dump(mode="json"))
+            else:
+                idle_step += 1
+            sig = (status.state, status.request_count, cursor)
+            now = loop.time()
+            if sig != last_signature or (now - last_status_at) >= 5.0:
+                yield _sse_frame("status", status.model_dump(mode="json"))
+                last_signature = sig
+                last_status_at = now
+            if _is_terminal_drained(status, chunks):
+                yield _sse_frame("done", status.model_dump(mode="json"))
+                return
+    finally:
+        if subscription is not None:
+            subscription.close()
 
 
 @router.get(
@@ -134,59 +235,40 @@ async def stream_agent_run(
     actor: ControlActor,
     after: Annotated[int, Query(ge=0, le=MAX_STREAM_CHUNKS)] = 0,
 ):
-    agents = get_runtime(request).agents
-    # Validate auth and Run ownership before sending SSE headers so callers get 401/403/404.
-    first_status, first_chunks = await run_in_threadpool(
-        agents.stream_batch, actor, task_id, run_id, after=after,
-    )
-
-    async def generate():
-        status, chunks = first_status, first_chunks
-        cursor = status.cursor
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 25
-        last_status_at = loop.time()
-        last_signature = (status.state, status.request_count, cursor)
-        for chunk in chunks:
-            yield _sse_frame("chunk", chunk.model_dump(mode="json"))
-        yield _sse_frame("status", status.model_dump(mode="json"))
-        if status.state in {"succeeded", "failed", "interrupted"} and len(chunks) < STREAM_READ_BATCH_LIMIT:
-            yield _sse_frame("done", status.model_dump(mode="json"))
-            return
-        while True:
-            now = loop.time()
-            if now >= deadline or await request.is_disconnected():
-                return
-            if len(chunks) < STREAM_READ_BATCH_LIMIT:
-                await asyncio.sleep(0.25)
-            try:
-                status, chunks = await run_in_threadpool(
-                    agents.stream_batch, actor, task_id, run_id, after=cursor,
-                )
-            except IdentityError:
-                yield _sse_frame("access_revoked", {"code": "authorization_changed"})
-                return
-            except TaskBoundaryError as error:
-                yield _sse_frame("unavailable", {"code": error.code})
-                return
-            except DatabaseFailure:
-                yield _sse_frame("unavailable", {"code": "stream_unavailable"})
-                return
-            cursor = status.cursor
-            for chunk in chunks:
-                yield _sse_frame("chunk", chunk.model_dump(mode="json"))
-            sig = (status.state, status.request_count, cursor)
-            now = loop.time()
-            if sig != last_signature or (now - last_status_at) >= 5.0:
-                yield _sse_frame("status", status.model_dump(mode="json"))
-                last_signature = sig
-                last_status_at = now
-            if status.state in {"succeeded", "failed", "interrupted"} and len(chunks) < STREAM_READ_BATCH_LIMIT:
-                yield _sse_frame("done", status.model_dump(mode="json"))
-                return
+    runtime = get_runtime(request)
+    agents = runtime.agents
+    notifier = getattr(runtime, "notifier", None)
+    subscription = notifier.subscribe(AGENT_STREAM_CHANNEL, (run_id, "auth:*")) if notifier is not None else None
+    initial_version = subscription.version if subscription is not None else 0
+    # 发送 SSE 响应头前先校验权限与归属，保证无权或不存在时返回标准 HTTP 状态码。
+    try:
+        first_batch = await run_in_threadpool(
+            agents.stream_batch, actor, task_id, run_id, after=after,
+        )
+    except BaseException:
+        if subscription is not None:
+            subscription.close()
+        raise
+    first_status, first_chunks, project_id = _unpack_stream_batch(first_batch)
+    if _is_terminal_drained(first_status, first_chunks):
+        if subscription is not None:
+            subscription.close()
+            subscription = None
+    elif subscription is not None and project_id:
+        subscription.add_keys((f"auth:{project_id}",))
 
     return StreamingResponse(
-        generate(),
+        _stream_run_frames(
+            request,
+            agents,
+            actor,
+            task_id,
+            run_id,
+            first_status=first_status,
+            first_chunks=first_chunks,
+            subscription=subscription,
+            initial_version=initial_version,
+        ),
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},
     )

@@ -58,7 +58,7 @@ export function SettingsCenter({
   onOpenInbox: () => void;
   onOpenPermissions: () => void;
 }) {
-  const snapshot = hub.snapshot;
+  const overview = hub.overview;
   const [actionsOpen, setActionsOpen] = useState(false);
   const actionsCardRef = useRef<HTMLDivElement>(null);
 
@@ -96,14 +96,14 @@ export function SettingsCenter({
           hub={hub}
           nav={nav}
           onConnectedOpenTasks={onOpenInbox}
-          onOpenPermissions={snapshot ? onOpenPermissions : undefined}
+          onOpenPermissions={overview ? onOpenPermissions : undefined}
         />
       );
     }
     if (tab === "models") {
       return <ModelConfigPanel key={scopeKey || "global"} hub={hub} />;
     }
-    if (!snapshot) {
+    if (!overview) {
       return (
         <div className="ch-single-pane">
           <EmptyState
@@ -159,7 +159,7 @@ export function SettingsCenter({
             {actionsOpen && (
               <div style={{ borderTop: "1px solid var(--border-subtle)" }}>
                 <Suspense fallback={<EmptyState title="正在加载 GitHub Actions…" />}>
-                  <GitHubActionsPanel key={scopeKey} hub={hub} project={snapshot.project} jump={actionsJump} embedded />
+                  <GitHubActionsPanel key={scopeKey} hub={hub} project={overview.project} jump={actionsJump} embedded />
                 </Suspense>
               </div>
             )}
@@ -176,7 +176,7 @@ export function SettingsCenter({
         <div className="ch-subnav-head">
           <h2 className="ch-subnav-title">设置</h2>
           <span className="ch-muted" style={{ fontSize: 12 }}>
-            {snapshot ? snapshot.project.name : "全局配置"}
+            {overview ? overview.project.name : "全局配置"}
           </span>
         </div>
         <div className="ch-subnav-group">

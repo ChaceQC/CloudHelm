@@ -271,6 +271,8 @@ class ReleaseView(Contract):
     sequence_number: Annotated[int, Field(strict=True, ge=1)]
     source_kind: ReleaseSourceKind = "task_merge"
     source_revision_id: Identifier | None = None
+    delivery_id: Identifier | None = None
+    latest_delivery_id: Identifier | None = None
     valid: StrictBool = True
     invalid_reasons: tuple[Identifier, ...] = Field(default=(), max_length=32)
     revoked_at: UtcTimestamp | None = None
@@ -330,11 +332,13 @@ class EnvironmentRuntimeState(Contract):
     confirmed_operation_id: Identifier | None = None
     confirmed_release_id: Identifier | None = None
     confirmed_config_revision_id: Identifier | None = None
+    confirmed_delivery_id: Identifier | None = None
     confirmed_at: UtcTimestamp | None = None
     confirmed_state_source: Literal["none", "deployment", "emergency_handback"] = "none"
     adopted_config_revision: Revision = Field(default=0, ge=0)
     adopted_config_revision_id: Identifier | None = None
     active_operation_id: Identifier | None = None
+    active_delivery_id: Identifier | None = None
     target_plan_id: Identifier | None = None
     target_release_id: Identifier | None = None
     target_config_revision_id: Identifier | None = None
@@ -353,6 +357,7 @@ class EnvironmentRuntimeState(Contract):
 class DeploymentMonitoringObservationView(Contract):
     operation_id: Identifier
     binding_id: Identifier
+    delivery_id: Identifier | None = None
     plan_id: Identifier
     release_id: Identifier
     status: Literal["pending_first_sample", "passed", "failed", "gap"]
@@ -379,6 +384,8 @@ class EnvironmentView(Contract):
     environment_revision: Revision
     config_revision: Revision
     active_operation_id: Identifier | None
+    active_delivery_id: Identifier | None = None
+    confirmed_delivery_id: Identifier | None = None
     observation: TargetObservation | None
     observation_state_digest: Digest | None
     observation_status: ObservationStatus
@@ -412,6 +419,7 @@ class DeploymentStepProgress(Contract):
 
 class DeploymentView(Contract):
     plan: DeliveryObject
+    delivery_id: Identifier | None = None
     node_runner_id: Identifier | None = None
     archive_store_id: Identifier | None = None
     observed_state: EnvironmentState | None = None

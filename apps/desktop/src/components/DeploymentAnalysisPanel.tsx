@@ -170,7 +170,7 @@ function StartAnalysis({
   const [selectedModelName, setSelectedModelName] = useState("");
   const [maxTokens, setMaxTokens] = useState("4096");
   const [budget, setBudget] = useState<DeploymentBudget>({
-    amount: "", currency: hub.snapshot?.project.automation?.default_budget_currency ?? "USD",
+    amount: "", currency: hub.project?.automation?.default_budget_currency ?? "USD",
   });
   const startAction = useCommandAction(hub);
   const startLockKey = `deployment-analysis:${route}:start`;

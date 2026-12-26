@@ -1,6 +1,6 @@
 # Desktop 客户端与项目同步
 
-Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r35` 版本的 Hub API（连接时自动核对协议版本）。同步快照与事件流协议为 `sync-r1`，待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
+Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r36` 版本的 Hub API（连接时自动核对协议版本）。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`，待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
 
 ## 启动、构建与连接 Hub
 
@@ -22,7 +22,7 @@ Hub、PostgreSQL 与 Worker 运行在 WSL `Ubuntu-24.04`。按[Hub 开发与维�
 
 WSL 本机联调时，Hub API 开启 `--dev-loopback-port 19080` 后，客户端可填 `http://127.0.0.1:19080` 并勾选允许本机回环 HTTP 接口。
 
-Desktop 每次收到项目快照或待办聚合时，根据 Hub 返回的 `captured_at` 与请求往返时间校准时钟，用于显示相对时间、审批倒计时及计算提交时的审批有效期；日期按 Windows 本地时区展示，不修改系统时钟。
+Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captured_at` 与请求往返时间校准时钟，用于显示相对时间、审批倒计时及计算提交时的审批有效期；日期按 Windows 本地时区展示，不修改系统时钟。
 
 ## 界面布局与 5 项侧边栏导航
 
@@ -30,7 +30,7 @@ Desktop 每次收到项目快照或待办聚合时，根据 Hub 返回的 `captu
 
 - **顶部栏（`ShellHeader`）**：提供项目切换器（支持按名称搜项目、按项目 ID 直达、分页加载及「新建项目」，创建项目时同事务为创建人授予 `developer` 角色）、`Ctrl+K` 全局命令面板入口、Hub 与 Worker/远端节点在线状态胶囊、深浅色主题切换（同步窗口原生标题栏主题并持久化）与手动刷新按钮。
 - **侧边栏（`Sidebar`）**：采用 5 项一级导航，顶部 4 项为主工作区（**工作台** / **任务** / **发布与环境** / **故障**），底部为 **设置**，并显示实时待办角标与当前用户快捷入口。支持手动折叠，窗口宽度不超过 1120px 时自动折叠。
-- **主分栏与全局抽屉（`DrawerHost`）**：列表与详情分栏及右侧抽屉均支持拖拽调整宽度（`ResizablePane`）并记忆宽度。全局抽屉统一承载操作状态核对、业务事件流、代码差异查看、版本列表与版本详情、部署计划详情、交付对象详情和当前项目权限明细。
+- **主分栏与全局抽屉（`DrawerHost`）**：列表与详情分栏及右侧抽屉均支持拖拽调整宽度（`ResizablePane`）并记忆宽度。全局抽屉统一承载交付进度详情（支持从任务、版本、环境、计划、待办、操作与故障页一键跳转并暂停/停止或查看原操作）、操作状态核对、业务事件流、代码差异查看、版本详情、部署计划详情、交付对象详情和当前项目权限明细。
 - **底部状态栏**：左侧展示实时同步状态与上次同步时间（点击打开业务事件流），右侧显示命令记录中心（`ReceiptCenter`）入口与当前客户端版本号。
 
 ### 1. 工作台（`inbox`）
@@ -65,7 +65,7 @@ Desktop 每次收到项目快照或待办聚合时，根据 Hub 返回的 `captu
 
 ### 4. 故障（`incidents`）
 
-按全部、活跃、观察中、已关闭筛选故障单，在线每 25 秒自动刷新。选中故障后分为「诊断与处置」「日志与指标」「通知与探测」「关联与预算」4 个视图（详见[持续运维手册](operations.md)）：
+按全部、活跃、观察中、已关闭分页筛选故障单，由事件流驱动自动刷新。选中故障后分为「诊断与处置」「日志与指标」「通知与探测」「关联与预算」4 个视图（详见[持续运维手册](operations.md)）：
 
 - **诊断与处置**：展示受影响服务、未配置业务探针提示、恢复条件进度、自动处置进度（动作次数、返工与预算消耗、停止原因）以及统一处置时间线（聚合调查、重启、回滚、数据恢复、代码修复与回合并，支持直达对应对象）。支持在原预算内发起多轮只读 AI 调查、按原镜像重启服务、跳转环境回滚，或针对同一故障多次发起/补充代码修复（混合版本环境可按服务勾选目标范围）。
 - **通知与探测**：将人工确认状态与业务恢复状态拆开展示，支持事故级或单条确认；展开各通知卡片可查看逐次投递与回查记录，对结果不明（`unknown`）的通知可直接确认已送达、标为发送失败或重新向渠道回查。
@@ -94,14 +94,15 @@ Desktop 每次收到项目快照或待办聚合时，根据 Hub 返回的 `captu
 
 | 接口 | 协议与机制 |
 | --- | --- |
-| `GET /api/projects/{project_id}/snapshot` | `sync-r1`；单个 `REPEATABLE READ` 事务返回当前权限、项目设置、任务、交付对象与游标，整包上限 2 MiB |
-| `GET /api/projects/{project_id}/inbox` | `inbox-r1`；单个 `REPEATABLE READ` 只读事务汇总流水线、待批部署、缺配置、故障建议、停滞任务与待人工测试项 |
-| `GET /api/projects/{project_id}/events?stream_id=...&after=...&permission_revision=...` | `sync-r1` SSE；约 25 秒重连一次，每 2 秒在控制连接池独立短事务复验权限并拉取最多 32 条元数据事件，空闲不占数据库连接 |
-| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | `agent-stream-r1` SSE；25 秒窗口每 250ms 拉取脱敏实时增量（单 Run 上限 4096 帧、每批最多 256 帧），只做展示不改业务状态 |
+| `GET /api/projects/{project_id}/overview` | `overview-r1`；单个 `REPEATABLE READ` 只读事务返回当前权限动作、项目设置、各类计数、环境引用、`stream_id`、`cursor` 与 `permission_revision` |
+| `GET /api/projects/{project_id}/{tasks,releases,deployment-plans,incidents,operations,deliveries}` | 游标分页列表（`limit` + `after`），仅按本页 ID 批量加载摘要；点开单条记录再按需查详情，单条详情出错不影响其余列表展示 |
+| `GET /api/projects/{project_id}/inbox` | `inbox-r1`；单个 `REPEATABLE READ` 只读事务汇总活跃流水线、待批部署、按未结束交付记录的多版本缺配置待办、故障建议、停滞任务与待人工测试项 |
+| `GET /api/projects/{project_id}/events?stream_id=...&after=...&permission_revision=...` | `sync-r1` SSE；走 `normal` 连接池，由 PostgreSQL `LISTEN/NOTIFY` 实时唤醒并配合退避兜底，每次拉取最多 32 条仅含 ID 与版本的轻量元数据事件，空闲不占数据库连接 |
+| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | `agent-stream-r1` SSE；走 `normal` 连接池，由 PostgreSQL 通知唤醒并在空闲期释放连接按退避复核，每次发新批次前重新检查读取权限，撤权后立刻停发并断开 |
 | `GET /api/projects/{project_id}/environments/{binding_id}/services/{service}/logs?follow=true` | 容器实时日志 SSE；单连接最长 300 秒，按服务持续推送脱敏日志行与心跳 |
 
-- 收到增量事件或写命令完成时，客户端自动刷新受影响的待办与领域数据；API 重启或数据库从备份恢复时推送 `snapshot_required` 触发全量重建快照。
-- 切换账号、项目、流或权限修订时丢弃旧响应；会话失效或撤权时立刻清空界面并关闭在线预览窗口；断线期间保留上次快照时间并暂停写操作。任务软删除通过 `task.deleted` 与 `SyncSnapshot.tombstones` 同步。
+- 客户端收到事件批次后，按序处理全部事件（合并短时间重复刷新、立即移除已删除对象、阻止延迟返回的旧页覆盖新版本），整批完成后再推进本地游标；不再做 20 秒全量待办或 25 秒故障轮询。
+- API 重启、流 ID 变更或游标过期时收到 `snapshot_required` / `reset`，自动重新拉取 `/overview` 和新游标；项目权限变更或收到 `403` / `access_revoked` 时先通过 `hub_unsubscribe` 断开旧订阅、清空本项目本地数据再重建可见范围（仅 `401` 会话失效时退出登录）。
 
 ## 未确认写命令与本地命令日志
 

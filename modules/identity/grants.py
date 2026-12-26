@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, insert, select, update
 
+from database.notifications import AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -78,6 +79,9 @@ def _advance_permission(uow: UnitOfWork, project_id: str) -> None:
     uow.connection.execute(update(project_policies).where(
         project_policies.c.project_id == project_id,
     ).values(authorization_revision=project_policies.c.authorization_revision + 1))
+    uow.invalidate_auth_cache(project_id=project_id)
+    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, f"auth:{project_id}")
+    notify_in_uow(uow.connection, SYNC_EVENTS_CHANNEL, project_id)
 
 
 def grant_project_role(

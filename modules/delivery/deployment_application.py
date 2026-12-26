@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
@@ -44,6 +44,7 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, a
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject
+from modules.projects.tables import project_deliveries
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.deployments.prepare import EnvironmentConfigPreview
@@ -104,10 +105,23 @@ def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
 
 DELIVERY_EVENT_SCHEMA = "delivery-event-r1"
 
+def _create_plan_record(context, binding_id, request):
+    if request.delivery_id is not None:
+        exists = context.uow.connection.scalar(
+            select(project_deliveries.c.delivery_id).where(
+                project_deliveries.c.project_id == context.project_id,
+                project_deliveries.c.delivery_id == request.delivery_id,
+            )
+        )
+        if exists is None:
+            raise TaskBoundaryError("delivery_not_found", status_code=404)
+    return create_plan(context, binding_id, request)
+
+
 _REQUESTS = {
     CreateEnvironmentRequest: ("environment-create-r1", create_environment),
     CreateEnvironmentConfigRequest: ("environment-config-create-r1", create_config),
-    CreateDeploymentPlanRequest: ("deployment-plan-create-r1", create_plan),
+    CreateDeploymentPlanRequest: ("deployment-plan-create-r1", _create_plan_record),
     ApproveDeploymentPlanRequest: ("deployment-approve-r1", approve_plan),
     CloseDeploymentRequest: ("deployment-closeout-r1", close_deployment),
 }
@@ -130,6 +144,8 @@ def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target
         ):
             if autopilot_client is None:
                 return None
+            subject_kind = "delivery" if delivery_id is not None else "release"
+            subject_id = delivery_id if delivery_id is not None else release_id
             dedupe_target = delivery_id or release_id
             return enqueue_delivery_advance_in_uow(
                 inner_uow,
@@ -140,8 +156,8 @@ def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target
                 permission_revision=permission_revision,
                 action="release.prepare_deployments",
                 dedupe_key=make_bounded_dedupe_key("auto-prepare-deployments", dedupe_target),
-                subject_kind="release",
-                subject_id=release_id,
+                subject_kind=subject_kind,
+                subject_id=subject_id,
             )
 
         return create_release(
@@ -270,7 +286,10 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         object_id=row["binding_id"], digest=delivery_digest(binding), value=binding,
         resources=deployment_resources(connection, binding.project_id, config), available_capacity=available,
         environment_revision=row["environment_revision"], config_revision=row["config_revision"],
-        active_operation_id=row["active_operation_id"], observation=observation,
+        active_operation_id=row["active_operation_id"],
+        active_delivery_id=runtime.active_delivery_id,
+        confirmed_delivery_id=runtime.confirmed_delivery_id,
+        observation=observation,
         observation_state_digest=delivery_digest(observation.state) if observation else None,
         observation_status=state, reported_recently=reported_recently,
         probe_coverage=ProbeCoverage(
@@ -304,7 +323,8 @@ def approve_prepared_plan(runtime, prepared):
         context.delivery_checks = prepared.readiness.checks
         context.delivery_id = prepared.delivery_id
         return _execute_delivery(
-            context, ApproveDeploymentPlanRequest(plan_digest=prepared.plan_digest),
+            context,
+            ApproveDeploymentPlanRequest(plan_digest=prepared.plan_digest, delivery_id=prepared.delivery_id),
             idempotency_key=f"auto-approve-{prepared.plan_digest[7:]}-{grant.revision}",
             target_id=prepared.plan_id, enqueue_deployment=engineering_enqueuer(runtime.client, "deployment"),
         )

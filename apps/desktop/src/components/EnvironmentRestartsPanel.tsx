@@ -76,7 +76,7 @@ export function EnvironmentRestartsPanel({
   const listRoute = incidentId
     ? `${baseRoute}?incident_id=${encodeURIComponent(incidentId)}`
     : baseRoute;
-  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+  const envRev = (hub.domainRevs.environmentById[bindingId] ?? 0) + hub.domainRevs.environments;
 
   const internalQuery = useScopedQuery<RestartListView>({
     hub,

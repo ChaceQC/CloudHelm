@@ -97,7 +97,10 @@ export function RepairProgress({ progress, nav }: { progress: Progress; nav: App
                   />
                 ),
               }] : []),
-              ...(item.delivery_id ? [{ label: "关联交付单", value: <IdChip value={item.delivery_id} /> }] : []),
+              ...(item.delivery_id ? [{
+          label: "关联交付单",
+          value: <IdChip value={item.delivery_id} onClick={() => nav.openDelivery(item.delivery_id!)} />,
+        }] : []),
               {
                 label: "回合并主分支",
                 value: item.backmerge_task_id ? (
@@ -523,7 +526,10 @@ function RepairRecordCard({
           label: "目标服务",
           value: <span className="ch-mono">{item.source.target_services.join("、")}</span>,
         }] : []),
-        ...(item.delivery_id ? [{ label: "关联交付单", value: <IdChip value={item.delivery_id} /> }] : []),
+        ...(item.delivery_id ? [{
+          label: "关联交付单",
+          value: <IdChip value={item.delivery_id} onClick={() => nav.openDelivery(item.delivery_id!)} />,
+        }] : []),
         ...(item.created_by ? [{ label: "发起人", value: item.created_by }] : []),
       ]} />
       <div style={{ whiteSpace: "pre-wrap", fontSize: 13 }}>

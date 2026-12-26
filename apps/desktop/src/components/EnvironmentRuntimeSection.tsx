@@ -7,7 +7,7 @@ import type {
   EnvironmentRuntimeState,
   EnvironmentView,
   ObservationStatus,
-  ReleaseListItem,
+  ReleaseSummaryItem,
   ServiceRuntimeOrigin,
 } from "../types";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
@@ -58,17 +58,14 @@ const MONITORING_STATUS_LABELS: Record<DeploymentMonitoringObservationView["stat
 
 function formatShortReleaseLabel(
   releaseId: string | null | undefined,
-  releaseMap?: Map<string, ReleaseListItem>,
-  taskTitleMap?: Map<string, string>,
+  releaseMap?: Map<string, ReleaseSummaryItem>,
 ): string | null {
   if (!releaseId) return null;
   const rel = releaseMap?.get(releaseId);
   if (!rel) return shortenId(releaseId, 12, 6);
   const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
-  const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
-  const title = rel.task_title || (taskId ? taskTitleMap?.get(taskId) : undefined);
-  if (title) return seq ? `${seq} ${title}` : title;
-  const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+  if (rel.task_title) return seq ? `${seq} ${rel.task_title}` : rel.task_title;
+  const shortCommit = rel.commit_sha ? rel.commit_sha.slice(0, 8) : "";
   if (shortCommit) return seq ? `${seq} 源码 ${shortCommit}` : `源码 ${shortCommit}`;
   return seq ? `${seq} ${shortenId(releaseId, 10, 4)}` : shortenId(releaseId, 12, 6);
 }
@@ -129,12 +126,10 @@ export function EnvironmentRuntimeSection({
   detail,
   nav,
   releaseMap,
-  taskTitleMap,
 }: {
   detail: EnvironmentView;
   nav: AppNavigation;
-  releaseMap?: Map<string, ReleaseListItem>;
-  taskTitleMap?: Map<string, string>;
+  releaseMap?: Map<string, ReleaseSummaryItem>;
 }) {
   const runtime = detail.runtime ?? null;
   if (!runtime) return null;
@@ -146,10 +141,12 @@ export function EnvironmentRuntimeSection({
   const needsObservationAttention = runtime.observation_status !== "current"
     || (runtime.observation_issues?.length ?? 0) > 0;
   const prevExec = runtime.previous_executor_observation ?? null;
+  const confirmedDeliveryId = runtime.confirmed_delivery_id ?? detail.confirmed_delivery_id ?? null;
+  const activeDeliveryId = runtime.active_delivery_id ?? detail.active_delivery_id ?? null;
 
   const renderReleaseLink = (releaseId: string | null | undefined, emptyText: string) => {
     if (!releaseId) return <span className="ch-muted">{emptyText}</span>;
-    const label = formatShortReleaseLabel(releaseId, releaseMap, taskTitleMap);
+    const label = formatShortReleaseLabel(releaseId, releaseMap);
     return (
       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         {label && label !== shortenId(releaseId, 12, 6) && (
@@ -284,6 +281,10 @@ export function EnvironmentRuntimeSection({
             />
           ),
         }] : []),
+        ...(confirmedDeliveryId ? [{
+          label: "上次确认交付",
+          value: <IdChip value={confirmedDeliveryId} onClick={() => nav.openDelivery(confirmedDeliveryId)} />,
+        }] : []),
         {
           label: "已保存采用配置",
           value: runtime.adopted_config_revision_id
@@ -315,6 +316,10 @@ export function EnvironmentRuntimeSection({
               />
             ),
           }] : []),
+          ...(activeDeliveryId ? [{
+            label: "进行中交付",
+            value: <IdChip value={activeDeliveryId} onClick={() => nav.openDelivery(activeDeliveryId)} />,
+          }] : []),
         ] : []),
         {
           label: "最新采集时间",
@@ -342,7 +347,7 @@ export function EnvironmentRuntimeSection({
             </thead>
             <tbody>
               {services.map(svc => {
-                const relLabel = formatShortReleaseLabel(svc.origin_release_id, releaseMap, taskTitleMap);
+                const relLabel = formatShortReleaseLabel(svc.origin_release_id, releaseMap);
                 return (
                   <tr key={svc.service}>
                     <td className="ch-mono" style={{ fontWeight: 600 }}>{svc.service}</td>

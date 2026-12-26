@@ -117,8 +117,8 @@ export function VerificationPanel({
 
   const selectAction = useCommandAction(hub);
 
-  const canRead = !!hub.snapshot?.available_actions.includes("resource.read")
-    && !!hub.snapshot?.available_actions.includes("operation.query");
+  const canRead = hub.availableActions.includes("resource.read")
+    && hub.availableActions.includes("operation.query");
   const closed = task.ordinary_progress_closed || !!task.cancellation;
 
   const listQuery = useScopedQuery<VerificationListView>({

@@ -6,6 +6,7 @@ import json
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import contract_digest
 from modules.projects.deployment_tables import deployment_analyses
@@ -93,6 +94,7 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
     db.execute(update(agent_sessions).where(agent_sessions.c.session_id == incoming.session_id).values(
         state="completed" if state == "succeeded" else "paused", version=session["version"] + 1,
         history_key=reference.digest, epoch_id=epoch_id or request.policy.epoch_id))
+    notify_in_uow(db, AGENT_STREAM_CHANNEL, incoming.run_id)
     append_event(db, command_id=run["source_command_id"], project_id=request.context.project_id,
         aggregate_kind="agent_run", aggregate_id=incoming.run_id, aggregate_version=run["request_count"] + 2,
         event_id="agent-run-finished-" + incoming.run_id, event_type="agent_run.finished",

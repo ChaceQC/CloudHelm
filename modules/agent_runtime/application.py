@@ -11,6 +11,7 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import select, update
 
 from database.commands import get_by_id
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
 from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS
 from modules.collaboration.agent_waits import resume_ready_waits_in_uow
@@ -736,6 +737,7 @@ class AgentRuntimeApplication:
             if handoff is not None:
                 result["handoff"] = handoff
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
+            notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
             append_event(uow.connection, command_id=stored["source_command_id"], project_id=task["project_id"],
                 aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=run["request_count"] + 2,
                 event_id="agent-run-finished-" + run_id, event_type="agent_run.finished",

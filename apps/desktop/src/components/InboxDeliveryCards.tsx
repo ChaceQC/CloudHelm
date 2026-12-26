@@ -4,12 +4,12 @@ import { objectPath, taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval, Task } from "../types";
+import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
 import { IconAlert, IconArrowUpRight, IconCheckCircle, IconChevronDown, IconCode, IconRocket } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
-import { ActionButton, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, IdChip, StatusBadge, TimeText } from "./Primitives";
 
 const CHECK_LABELS: Record<string, string> = {
   https: "HTTPS 服务",
@@ -19,15 +19,6 @@ const CHECK_LABELS: Record<string, string> = {
   callback: "节点回连",
   plan: "计划与环境",
 };
-
-function pickPrimaryWorkItemId(task?: Task): string | undefined {
-  if (!task) return undefined;
-  if (task.latest_composition?.work_item_id) return task.latest_composition.work_item_id;
-  return task.work_items.find(w => w.assignment?.key === "integration")?.work_item_id
-    ?? task.work_items.find(w => Boolean(w.submitted_candidate_id))?.work_item_id
-    ?? task.work_items.find(w => w.state === "accepted" || w.state === "submitted")?.work_item_id
-    ?? task.work_items[0]?.work_item_id;
-}
 
 export function ApprovalDiffButton({
   hub,
@@ -58,12 +49,8 @@ export function ApprovalDiffButton({
 
   if (!taskId) return null;
 
-  const canRead = Boolean(
-    hub.snapshot?.available_actions.includes("operation.query")
-    && hub.snapshot?.available_actions.includes("resource.read"),
-  );
-  const task = hub.tasks.find(item => item.task_id === taskId);
-  const primaryWorkItemId = pickPrimaryWorkItemId(task);
+  const canRead = hub.availableActions.includes("operation.query")
+    && hub.availableActions.includes("resource.read");
   const reason = !canRead
     ? "当前账号没有查看代码差异的权限"
     : !hub.generation
@@ -72,36 +59,20 @@ export function ApprovalDiffButton({
 
   const handleOpenDiff = async () => {
     if (reason || resolving) return;
-    const drawerTitle = title ?? (task ? `${task.declaration.title} · 代码差异` : "代码差异");
-    if (task && task.work_items.length === 1 && primaryWorkItemId) {
-      nav.openDrawer({
-        kind: "diff",
-        taskId,
-        workItemId: primaryWorkItemId,
-        title: drawerTitle,
-      });
-      return;
-    }
-
+    const drawerTitle = title ?? "代码差异";
     setResolving(true);
-    let targetWorkItemId = primaryWorkItemId;
+    let targetWorkItemId: string | undefined;
     try {
       const summary = await hub.query<AgentSummary>(
         `${taskPath(taskId)}/agent-summary`,
         () => mountedRef.current,
       );
       const materialized = summary.work_items.filter(item => Boolean(item.materialization_operation_id));
-      const integrationId = task?.latest_composition?.work_item_id
-        ?? task?.work_items.find(w => w.assignment?.key === "integration")?.work_item_id;
-      const matchedIntegration = integrationId
-        ? materialized.find(item => item.work_item_id === integrationId)?.work_item_id
-        : undefined;
-      targetWorkItemId = matchedIntegration
-        ?? materialized[0]?.work_item_id
-        ?? primaryWorkItemId
+      targetWorkItemId = materialized[0]?.work_item_id
+        ?? summary.work_items.find(item => item.state === "accepted" || item.state === "submitted")?.work_item_id
         ?? summary.work_items[0]?.work_item_id;
     } catch {
-      // 查询摘要失败时回退到任务主工作项
+      targetWorkItemId = undefined;
     } finally {
       if (mountedRef.current) setResolving(false);
     }
@@ -289,7 +260,7 @@ export function ApprovalInboxCard({
           )}
         </span>
         {item.delivery_id && (
-          <span className="ch-code-tag">交付 {shortenId(item.delivery_id, 12, 4)}</span>
+          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
         )}
         <span>截止 <TimeText value={item.start_before} mode="countdown" /></span>
       </div>
@@ -348,7 +319,7 @@ export function ConfigNeededInboxCard({
     hub,
     route: objectPath(projectId, "environments", item.binding_id),
     enabled: formOpen,
-    deps: [hub.domainRevs.environments[item.binding_id]],
+    deps: [hub.domainRevs.environmentById[item.binding_id], hub.domainRevs.environments],
   });
 
   const workerOffline = hub.stackHealth?.worker.online === false;
@@ -411,8 +382,9 @@ export function ConfigNeededInboxCard({
 
       <div className="ch-inbox-meta-row">
         <span>环境 <strong>{item.environment_id}</strong> ({item.target_id})</span>
+        <IdChip value={item.release_id} label="版本" onClick={() => nav.openRelease(item.release_id)} />
         {item.delivery_id && (
-          <span className="ch-code-tag">交付 {shortenId(item.delivery_id, 12, 4)}</span>
+          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
         )}
         {affectedServices.length > 0 && (
           <span>服务：{affectedServices.join("、")}</span>

@@ -14,7 +14,8 @@ export const STATUS_META: Record<string, StatusInfo> = {
   syncing: { label: "同步中", tone: "info" },
   live: { label: "实时同步", tone: "success" },
   offline: { label: "离线 · 只读", tone: "warn" },
-  revoked: { label: "权限已撤销", tone: "danger" },
+  revoked: { label: "登录已失效", tone: "danger" },
+  forbidden: { label: "无权访问项目", tone: "danger" },
   incompatible: { label: "协议不兼容", tone: "danger" },
 
   // Task & WorkItem
@@ -381,23 +382,20 @@ export const AGGREGATE_LABELS: Record<string, string> = {
 
 export function canJumpEvent(
   ev: { aggregate_kind: string; aggregate_id: string },
-  objects?: Array<{ kind: string; object_id: string; operation_id?: string | null }>,
 ): boolean {
-  if (
+  return (
     ev.aggregate_kind === "task"
     || ev.aggregate_kind === "integration"
     || ev.aggregate_kind === "delivery"
+    || ev.aggregate_kind === "release"
+    || ev.aggregate_kind === "deployment_plan"
+    || ev.aggregate_kind === "deployment"
+    || ev.aggregate_kind === "delivery_config"
     || ev.aggregate_kind === "maintenance"
     || ev.aggregate_kind === "github_actions"
     || ev.aggregate_kind === "incident"
     || ev.aggregate_kind === "incident_repair"
-  ) {
-    return true;
-  }
-  if (ev.aggregate_kind === "deployment") {
-    return Boolean(objects?.some(o => o.kind === "plan" && o.operation_id === ev.aggregate_id));
-  }
-  return false;
+  );
 }
 
 export const ROLE_LABELS: Record<string, string> = {

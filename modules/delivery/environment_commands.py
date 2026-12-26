@@ -175,6 +175,19 @@ def _resolve_and_wake_config_todos(
             dedupe_key=dedupe_key,
         )
 
+    if any(row["delivery_id"] is None for row in matched_rows):
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        wake_environment_waiters_in_uow(
+            context.uow,
+            context.project_id,
+            binding_id,
+            f"cfg-{new_config_revision_id}",
+            client=autopilot_client,
+            wake_deliveries=False,
+            wake_incidents=True,
+        )
+
 
 def create_config(context, binding_id, request, *, resume_todos: bool = True):
     release = read_object(context.uow.connection, context.project_id, "release", request.release_id).value

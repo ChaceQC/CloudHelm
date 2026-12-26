@@ -258,7 +258,11 @@ def _save(runtime, operation_id, observation, reason, *, stopped=False):
             enqueue_after_cleanup_in_uow(uow, runtime.client, task, operation_id)
         elif changes.get("state") == "stopped" and runtime.client is not None:
             session = read_session(uow.connection, record.human_test_session_id)
-            if session.state == "completed" and session.conclusion and session.conclusion.conclusion in {"passed", "skipped"}:
+            if (
+                session.state == "completed"
+                and session.conclusion
+                and session.conclusion.conclusion in {"passed", "skipped", "changes_requested"}
+            ):
                 from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
 
                 enqueue_after_human_test_in_uow(

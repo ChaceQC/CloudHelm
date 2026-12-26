@@ -48,6 +48,73 @@ def confirmed_plan_record(connection, binding_row: Mapping[str, Any]) -> Deliver
     return read_object(connection, binding_row["project_id"], "plan", plan_id)
 
 
+def resolve_plan_delivery_id(
+    connection,
+    project_id: str,
+    *,
+    plan_id: str | None = None,
+    operation_id: str | None = None,
+    release_id: str | None = None,
+) -> str | None:
+    """按部署计划、审批记录和发布记录的顺序解析交付 ID。"""
+    resolved_plan_id = plan_id
+    approval_delivery_id: str | None = None
+
+    if operation_id is not None:
+        app_row = connection.execute(
+            select(
+                deployment_approvals.c.plan_id,
+                deployment_approvals.c.value_json["delivery_id"].astext.label("delivery_id"),
+            ).where(
+                deployment_approvals.c.project_id == project_id,
+                deployment_approvals.c.value_json["operation_id"].astext == operation_id,
+            )
+        ).one_or_none()
+        if app_row is not None:
+            resolved_plan_id = resolved_plan_id or app_row.plan_id
+            approval_delivery_id = app_row.delivery_id
+        elif resolved_plan_id is None:
+            resolved_plan_id = connection.scalar(
+                select(environment_revisions.c.plan_id).where(
+                    environment_revisions.c.operation_id == operation_id,
+                )
+            )
+
+    resolved_release_id = release_id
+    if resolved_plan_id is not None:
+        plan_row = connection.execute(
+            select(
+                deployment_plans.c.delivery_id,
+                deployment_plans.c.value_json["release_id"].astext.label("release_id"),
+            ).where(
+                deployment_plans.c.project_id == project_id,
+                deployment_plans.c.plan_id == resolved_plan_id,
+            )
+        ).one_or_none()
+        if plan_row is not None:
+            if plan_row.delivery_id:
+                return plan_row.delivery_id
+            resolved_release_id = resolved_release_id or plan_row.release_id
+        if approval_delivery_id is None:
+            approval_delivery_id = connection.scalar(
+                select(deployment_approvals.c.value_json["delivery_id"].astext).where(
+                    deployment_approvals.c.project_id == project_id,
+                    deployment_approvals.c.plan_id == resolved_plan_id,
+                )
+            )
+
+    if approval_delivery_id:
+        return approval_delivery_id
+    if resolved_release_id is not None:
+        return connection.scalar(
+            select(releases.c.delivery_id).where(
+                releases.c.project_id == project_id,
+                releases.c.release_id == resolved_release_id,
+            )
+        )
+    return None
+
+
 def _adopted_config_revision_id(connection, binding_row: Mapping[str, Any]) -> str | None:
     adopted_id = binding_row.get("adopted_config_revision_id")
     if adopted_id:
@@ -251,17 +318,41 @@ def resolve_environment_runtime(
     target_plan_id = binding_row.get("target_plan_id")
     target_release_id = binding_row.get("target_release_id")
     target_config_revision_id = binding_row.get("target_config_revision_id")
+    active_delivery_id = (
+        resolve_plan_delivery_id(
+            connection,
+            project_id,
+            plan_id=target_plan_id,
+            operation_id=active_operation_id,
+            release_id=target_release_id,
+        )
+        if active_operation_id is not None
+        else None
+    )
+    confirmed_delivery_id = (
+        resolve_plan_delivery_id(
+            connection,
+            project_id,
+            plan_id=confirmed_plan_id,
+            operation_id=confirmed_operation_id,
+            release_id=confirmed_release_id,
+        )
+        if (confirmed_plan_id is not None or confirmed_operation_id is not None)
+        else None
+    )
 
     base_fields: dict[str, Any] = dict(
         confirmed_plan_id=confirmed_plan_id,
         confirmed_operation_id=confirmed_operation_id,
         confirmed_release_id=confirmed_release_id,
         confirmed_config_revision_id=confirmed_config_revision_id,
+        confirmed_delivery_id=confirmed_delivery_id,
         confirmed_at=confirmed_at,
         confirmed_state_source=confirmed_state_source,
         adopted_config_revision=adopted_config_revision,
         adopted_config_revision_id=adopted_config_revision_id,
         active_operation_id=active_operation_id,
+        active_delivery_id=active_delivery_id,
         target_plan_id=target_plan_id,
         target_release_id=target_release_id,
         target_config_revision_id=target_config_revision_id,

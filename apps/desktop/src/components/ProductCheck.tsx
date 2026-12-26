@@ -45,7 +45,7 @@ const STAGES: Record<string, string> = {
 };
 
 export function useProductCheck(hub: Hub, taskId: string, subject: string, _kind: "final" = "final") {
-  const projectId = hub.snapshot?.project.project_id ?? "";
+  const projectId = hub.project?.project_id ?? "";
   const base = taskPath(taskId);
   const [latest, setLatest] = useState<Check | null>(null);
   const [error, setError] = useState("");
@@ -55,7 +55,7 @@ export function useProductCheck(hub: Hub, taskId: string, subject: string, _kind
   const run = latest?.subject_id === subject && latest.task_id === taskId ? latest : null;
   const active = run?.state === "queued" || run?.state === "running";
   const refresh = () => setRevision(v => v + 1);
-  const allowed = hub.snapshot?.available_actions.includes("operation.query") && hub.connection !== "offline";
+  const allowed = hub.availableActions.includes("operation.query") && hub.connection !== "offline";
   useEffect(() => {
     setError("");
     if (!subject || !taskId || !projectId || !allowed) return;
@@ -90,7 +90,7 @@ export function useProductCheck(hub: Hub, taskId: string, subject: string, _kind
 
 /** 独立发布验证查询与启动钩子，按 operation_id 或 build_operation_id 追踪，不要求绑定任务。 */
 export function useReleaseValidation(hub: Hub, buildOperationId?: string) {
-  const projectId = hub.snapshot?.project.project_id ?? "";
+  const projectId = hub.project?.project_id ?? "";
   const base = projectId ? `/api/projects/${encodeURIComponent(projectId)}/release-validations` : "";
   const [trackedOpId, setTrackedOpId] = useState("");
   const [record, setRecord] = useState<ReleaseValidationRecord | null>(null);
@@ -108,7 +108,7 @@ export function useReleaseValidation(hub: Hub, buildOperationId?: string) {
   const active = record?.state === "queued" || record?.state === "running";
   const refresh = () => setRevision(v => v + 1);
   const allowed = Boolean(
-    hub.snapshot?.available_actions.includes("operation.query")
+    hub.availableActions.includes("operation.query")
     && hub.connection !== "offline"
     && base,
   );

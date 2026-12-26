@@ -1,14 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation, OperationJumpTarget } from "../lib/navigation";
-import { KIND_LABELS, OperationSummary } from "./OperationSummary";
-import { useScopedQuery } from "../lib/useScopedQuery";
+import { usePaginatedQuery } from "../lib/usePaginatedQuery";
 import type {
-  Deployment, ProjectOperationDetailView, ProjectOperationListView,
+  Deployment, ProjectOperationDetailView, ProjectOperationListView, ProjectOperationSummary,
 } from "../types";
 import type { Hub } from "../useHub";
 import { IconRefresh, IconSearch } from "./Icons";
+import { KIND_LABELS, OperationSummary } from "./OperationSummary";
 import { PlanObservation } from "./PlanObservation";
 import { PlanStepperSection } from "./PlanReviewSections";
 import {
@@ -26,8 +26,8 @@ export function OperationDrawerBody({
   nav: AppNavigation;
   onClose: () => void;
 }) {
-  const projectId = hub.snapshot?.project.project_id ?? "";
-  const canQuery = hub.can("resource.read") && hub.can("operation.query");
+  const projectId = hub.project?.project_id ?? "";
+  const canQuery = hub.availableActions.includes("resource.read") && hub.availableActions.includes("operation.query");
 
   const [operationId, setOperationId] = useState(target?.operationId ?? "");
   const [kindFilter, setKindFilter] = useState<string>("all");
@@ -35,16 +35,19 @@ export function OperationDrawerBody({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const listRoute = projectId && canQuery
-    ? `/api/projects/${encodeURIComponent(projectId)}/operations?limit=25${kindFilter !== "all" ? `&kind=${encodeURIComponent(kindFilter)}` : ""}`
-    : undefined;
+  const listParams = useMemo(
+    () => (kindFilter !== "all" ? { kind: kindFilter } : undefined),
+    [kindFilter],
+  );
 
-  const listQuery = useScopedQuery<ProjectOperationListView>({
+  const listQuery = usePaginatedQuery<ProjectOperationSummary, ProjectOperationListView>({
     hub,
-    route: listRoute,
-    enabled: Boolean(listRoute),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0ops-drawer\0${kindFilter}`,
-    deps: [hub.domainRevs.delivery, hub.domainRevs.tasks, hub.domainRevs.incidents],
+    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/operations` : "",
+    params: listParams,
+    limit: 25,
+    enabled: Boolean(projectId && canQuery),
+    refreshKey: hub.domainRevs.operations,
+    getId: item => `${item.kind}:${item.operation_id}`,
   });
 
   const lookupById = (rawId: string) => {
@@ -77,7 +80,7 @@ export function OperationDrawerBody({
 
   const activeState = directResult?.summary.state ?? "";
   const isUnknown = activeState === "unknown" || activeState === "needs_reconciliation";
-  const recentItems = listQuery.data?.items ?? [];
+  const recentItems = listQuery.items;
 
   const jumpFromSummary = (summary: ProjectOperationDetailView["summary"]) => {
     if (summary.owner_kind === "task") { nav.openTask(summary.owner_id); onClose(); return; }
@@ -150,13 +153,18 @@ export function OperationDrawerBody({
             </Callout>
           )}
 
-          <OperationSummary item={directResult.summary} openTask={id => { nav.openTask(id); onClose(); }} />
+          <OperationSummary
+            item={directResult.summary}
+            openTask={id => { nav.openTask(id); onClose(); }}
+            openDelivery={id => nav.openDelivery(id)}
+          />
 
-          {(directResult.summary.owner_kind === "task"
-            || directResult.summary.owner_kind === "incident"
-            || directResult.summary.owner_kind === "environment"
-            || directResult.summary.kind === "github_actions") && (
-            <div className="ch-btn-group">
+          <div className="ch-btn-group">
+            {(directResult.summary.owner_kind === "task"
+              || directResult.summary.owner_kind === "incident"
+              || directResult.summary.owner_kind === "environment"
+              || directResult.summary.kind === "github_actions"
+              || (directResult.summary.kind === "deployment" && Boolean(directResult.summary.object_id))) && (
               <button
                 type="button"
                 className="ch-btn ch-btn-sm"
@@ -164,8 +172,17 @@ export function OperationDrawerBody({
               >
                 打开关联对象
               </button>
-            </div>
-          )}
+            )}
+            {directResult.summary.delivery_id && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openDelivery(directResult.summary.delivery_id!)}
+              >
+                查看所属交付
+              </button>
+            )}
+          </div>
 
           {directResult.summary.kind === "deployment" && Boolean(directResult.detail?.plan) && (
             <>
@@ -185,7 +202,7 @@ export function OperationDrawerBody({
             type="button"
             className="ch-btn ch-btn-sm"
             disabled={listQuery.loading || listQuery.refreshing}
-            onClick={listQuery.reload}
+            onClick={listQuery.refresh}
           >
             <IconRefresh size={12} />
             <span>{listQuery.refreshing ? "刷新中…" : "刷新列表"}</span>
@@ -235,11 +252,45 @@ export function OperationDrawerBody({
                     <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {shortenId(item.operation_id, 14, 6)}
                     </span>
-                    <TimeText value={item.updated_at ?? item.created_at} relativeOnly />
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      {item.delivery_id && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          className="ch-code-tag"
+                          title="打开交付进度"
+                          onClick={e => {
+                            e.stopPropagation();
+                            nav.openDelivery(item.delivery_id!);
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              nav.openDelivery(item.delivery_id!);
+                            }
+                          }}
+                        >
+                          交付
+                        </span>
+                      )}
+                      <TimeText value={item.updated_at ?? item.created_at} relativeOnly />
+                    </span>
                   </div>
                 </button>
               );
             })}
+            {listQuery.nextCursor && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                style={{ width: "100%", marginTop: 4 }}
+                disabled={listQuery.loadingMore}
+                onClick={() => { void listQuery.loadMore(); }}
+              >
+                {listQuery.loadingMore ? "加载中…" : "加载更多操作"}
+              </button>
+            )}
           </div>
         )}
       </section>

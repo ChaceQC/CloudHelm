@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from database.metadata import metadata
 
 
-def _immutable(name, key):
+def _immutable(name, key, *extra_columns):
     return Table(name, metadata,
         Column(key, String(160), primary_key=True),
         Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
@@ -19,6 +19,7 @@ def _immutable(name, key):
             deferrable=True, initially="DEFERRED"), nullable=False),
         Column("authorization_decision_id", String(160), ForeignKey("cloudhelm.audit_records.decision_id"), nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        *extra_columns,
         CheckConstraint("digest ~ '^sha256:[0-9a-f]{64}$'", name="digest"),
         CheckConstraint("jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 524288",
                         name="bounded_payload"),
@@ -26,7 +27,24 @@ def _immutable(name, key):
 
 
 environment_configs = _immutable("environment_configs", "config_revision_id")
-deployment_plans = _immutable("deployment_plans", "plan_id")
+deployment_plans = _immutable(
+    "deployment_plans",
+    "plan_id",
+    Column("delivery_id", String(160), ForeignKey("cloudhelm.project_deliveries.delivery_id")),
+)
+Index(
+    "ix_deployment_plans_project_page",
+    deployment_plans.c.project_id,
+    deployment_plans.c.created_at,
+    deployment_plans.c.plan_id,
+)
+Index(
+    "ix_deployment_plans_binding_page",
+    deployment_plans.c.project_id,
+    deployment_plans.c.value_json["binding"]["binding_id"].astext,
+    deployment_plans.c.created_at,
+    deployment_plans.c.plan_id,
+)
 deployment_approvals = _immutable("deployment_approvals", "plan_id")
 deployment_closeouts = _immutable("deployment_closeouts", "operation_id")
 

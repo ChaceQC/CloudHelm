@@ -14,16 +14,16 @@ from modules.delivery.deployment_tables import (
 )
 from modules.delivery.remote_tables import remote_closeouts, remote_results
 from modules.maintenance.tables import environment_backups, environment_restarts, environment_restores
-from modules.operations.project_operation_support import (
+from modules.operations.tables import incidents
+from modules.queries.project_operation_support import (
     CollectorContext,
     OperationRecords,
-    operation_fields,
     clean_text,
     latest_utc,
+    operation_fields,
     pick_deployment_step_results,
     to_utc,
 )
-from modules.operations.tables import incidents
 from modules.sync.tables import event_log
 from packages.contracts.queries.project_operations import ProjectOperationSummary
 
@@ -96,6 +96,7 @@ def collect_deployment_operations(db, ctx: CollectorContext, records: OperationR
     rows = db.execute(
         select(
             dp.plan_id,
+            dp.delivery_id.label("plan_delivery_id"),
             dp.value_json["release_id"].astext.label("release_id"),
             dp.value_json["binding"]["binding_id"].astext.label("binding_id"),
             dp.value_json["binding"]["environment_id"].astext.label("plan_env_id"),
@@ -145,16 +146,28 @@ def collect_deployment_operations(db, ctx: CollectorContext, records: OperationR
         action = "recovery" if row["recovery_of"] else ("rollback" if is_rollback else "deploy")
         label = {"recovery": "恢复部署", "rollback": "回滚部署", "deploy": "部署发布"}[action]
         updated = latest_utc(
-            row["approved_at"], row["registered_at"], row["closed_at"], row["remote_closeout_at"], cancel_ts,
+            row["approved_at"],
+            row["registered_at"],
+            row["closed_at"],
+            row["remote_closeout_at"],
+            cancel_ts,
             *(v["observed_at"] for v in step_res.values()),
         )
-        items.append(ProjectOperationSummary(
-            **operation_fields(records[row["plan_id"]]), owner_name=clean_text(env_id, 160), object_id=row["plan_id"],
-            object_name=clean_text(row["release_id"], 160), action=action, state=status,
-            code=clean_text(reason_code, 128),
-            summary=clean_text(f"{label} {row['release_id']} -> {env_id}", 512),
-            created_at=to_utc(records[row["plan_id"]]["created_at"]), updated_at=updated,
-        ))
+        items.append(
+            ProjectOperationSummary(
+                **operation_fields(records[row["plan_id"]]),
+                owner_name=clean_text(env_id, 160),
+                object_id=row["plan_id"],
+                object_name=clean_text(row["release_id"], 160),
+                delivery_id=row["plan_delivery_id"],
+                action=action,
+                state=status,
+                code=clean_text(reason_code, 128),
+                summary=clean_text(f"{label} {row['release_id']} -> {env_id}", 512),
+                created_at=to_utc(records[row["plan_id"]]["created_at"]),
+                updated_at=updated,
+            )
+        )
     return items
 
 
@@ -162,7 +175,13 @@ def collect_restart_operations(db, ctx: CollectorContext, records: OperationReco
     rs, inc = environment_restarts.c, incidents.c
     rows = db.execute(
         select(
-            rs.operation_id, rs.incident_id, rs.binding_id, rs.status, rs.created_at, rs.updated_at, rs.finished_at,
+            rs.operation_id,
+            rs.incident_id,
+            rs.binding_id,
+            rs.status,
+            rs.created_at,
+            rs.updated_at,
+            rs.finished_at,
             rs.value_json["plan"]["services"].label("services"),
             rs.value_json["plan"]["expires_at"].astext.label("expires_at"),
             rs.value_json["plan"]["impact"].astext.label("impact"),
@@ -183,13 +202,20 @@ def collect_restart_operations(db, ctx: CollectorContext, records: OperationReco
         env_id = env_info.environment_id if env_info else (row["plan_env_id"] or row["incident_env_id"])
         services = row["services"] if isinstance(row["services"], list) else []
         summary = row["impact"] or f"重启服务 {', '.join(str(s) for s in services)}"
-        items.append(ProjectOperationSummary(
-            **operation_fields(records[row["operation_id"]]),
-            owner_name=clean_text(row["incident_reason"] or env_id, 160), object_id=row["binding_id"],
-            object_name=clean_text(env_id, 160), action="restart", state=status, code=None,
-            summary=clean_text(summary, 512),
-            created_at=to_utc(row["created_at"]), updated_at=latest_utc(row["finished_at"], row["updated_at"]),
-        ))
+        items.append(
+            ProjectOperationSummary(
+                **operation_fields(records[row["operation_id"]]),
+                owner_name=clean_text(row["incident_reason"] or env_id, 160),
+                object_id=row["binding_id"],
+                object_name=clean_text(env_id, 160),
+                action="restart",
+                state=status,
+                code=None,
+                summary=clean_text(summary, 512),
+                created_at=to_utc(row["created_at"]),
+                updated_at=latest_utc(row["finished_at"], row["updated_at"]),
+            )
+        )
     return items
 
 
@@ -206,28 +232,39 @@ def collect_backup_operations(db, ctx: CollectorContext, records: OperationRecor
     b = environment_backups.c
     rows = db.execute(
         select(
-            b.backup_id, b.binding_id, b.operation_id, b.release_id, b.status, b.created_at, b.completed_at,
+            b.backup_id,
+            b.binding_id,
+            b.operation_id,
+            b.release_id,
+            b.status,
+            b.created_at,
+            b.completed_at,
             b.manifest_json["environment_id"].astext.label("manifest_env_id"),
             b.manifest_json["reason_code"].astext.label("reason_code"),
             b.manifest_json["note"].astext.label("note"),
             b.manifest_json["plan"]["start_before"].astext.label("start_before"),
             b.manifest_json["expires_at"].astext.label("expires_at"),
-        )
-        .where(b.project_id == ctx.project_id, b.backup_id.in_(records.keys()))
+        ).where(b.project_id == ctx.project_id, b.backup_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
         env_info = ctx.env_bindings.get(row["binding_id"])
         env_id = env_info.environment_id if env_info else row["manifest_env_id"]
         status = _effective_maintenance_status(row["status"], row["start_before"], row["expires_at"], ctx.now)
-        items.append(ProjectOperationSummary(
-            **operation_fields(records[row["backup_id"]]),
-            owner_name=clean_text(env_id, 160), object_id=row["backup_id"],
-            object_name=clean_text(row["release_id"] or env_id, 160), action="backup", state=status,
-            code=clean_text(row["reason_code"], 128),
-            summary=clean_text(row["note"] or f"环境 {env_id} 在线备份", 512),
-            created_at=to_utc(row["created_at"]), updated_at=to_utc(row["completed_at"]),
-        ))
+        items.append(
+            ProjectOperationSummary(
+                **operation_fields(records[row["backup_id"]]),
+                owner_name=clean_text(env_id, 160),
+                object_id=row["backup_id"],
+                object_name=clean_text(row["release_id"] or env_id, 160),
+                action="backup",
+                state=status,
+                code=clean_text(row["reason_code"], 128),
+                summary=clean_text(row["note"] or f"环境 {env_id} 在线备份", 512),
+                created_at=to_utc(row["created_at"]),
+                updated_at=to_utc(row["completed_at"]),
+            )
+        )
     return items
 
 
@@ -235,27 +272,38 @@ def collect_restore_operations(db, ctx: CollectorContext, records: OperationReco
     r = environment_restores.c
     rows = db.execute(
         select(
-            r.restore_id, r.backup_id, r.binding_id, r.operation_id, r.status, r.created_at, r.finished_at,
+            r.restore_id,
+            r.backup_id,
+            r.binding_id,
+            r.operation_id,
+            r.status,
+            r.created_at,
+            r.finished_at,
             r.plan_json["environment_id"].astext.label("plan_env_id"),
             r.plan_json["note"].astext.label("note"),
             r.plan_json["reason_code"].astext.label("plan_reason"),
             r.plan_json["plan"]["start_before"].astext.label("start_before"),
             r.plan_json["expires_at"].astext.label("expires_at"),
             r.result_json["reason_code"].astext.label("result_reason"),
-        )
-        .where(r.project_id == ctx.project_id, r.restore_id.in_(records.keys()))
+        ).where(r.project_id == ctx.project_id, r.restore_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
         env_info = ctx.env_bindings.get(row["binding_id"])
         env_id = env_info.environment_id if env_info else row["plan_env_id"]
         status = _effective_maintenance_status(row["status"], row["start_before"], row["expires_at"], ctx.now)
-        items.append(ProjectOperationSummary(
-            **operation_fields(records[row["restore_id"]]),
-            owner_name=clean_text(env_id, 160), object_id=row["restore_id"],
-            object_name=clean_text(row["backup_id"], 160), action="restore", state=status,
-            code=clean_text(row["result_reason"] or row["plan_reason"], 128),
-            summary=clean_text(row["note"] or f"从备份 {row['backup_id']} 还原环境 {env_id}", 512),
-            created_at=to_utc(row["created_at"]), updated_at=to_utc(row["finished_at"]),
-        ))
+        items.append(
+            ProjectOperationSummary(
+                **operation_fields(records[row["restore_id"]]),
+                owner_name=clean_text(env_id, 160),
+                object_id=row["restore_id"],
+                object_name=clean_text(row["backup_id"], 160),
+                action="restore",
+                state=status,
+                code=clean_text(row["result_reason"] or row["plan_reason"], 128),
+                summary=clean_text(row["note"] or f"从备份 {row['backup_id']} 还原环境 {env_id}", 512),
+                created_at=to_utc(row["created_at"]),
+                updated_at=to_utc(row["finished_at"]),
+            )
+        )
     return items

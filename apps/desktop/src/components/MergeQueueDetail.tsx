@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { statusInfo } from "../lib/status";
@@ -23,14 +24,12 @@ export function MergeQueueDetail({
   hub,
   entryId,
   queueRank,
-  tasks,
   nav,
   onMutated,
 }: {
   hub: Hub;
   entryId: string;
   queueRank: number | null;
-  tasks: Task[];
   nav: AppNavigation;
   onMutated: () => void;
 }) {
@@ -58,6 +57,16 @@ export function MergeQueueDetail({
     resetKey: `${hub.generation ?? ""}\0${entryId}`,
     deps: [hub.domainRevs.mergeQueue],
   });
+
+  const entryTaskId = view?.entry.task_id ?? "";
+  const taskQuery = useScopedQuery<Task>({
+    hub,
+    route: entryTaskId ? taskPath(entryTaskId) : undefined,
+    enabled: Boolean(entryTaskId && hub.availableActions.includes("resource.read")),
+    resetKey: `${hub.generation ?? ""}\0mq-task\0${entryTaskId}`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const task = taskQuery.data;
 
   const refresh = () => {
     onMutated();
@@ -153,7 +162,6 @@ export function MergeQueueDetail({
   const reconcileRunning = inlineAction.isRunning(reconcileLockKey);
   const reviewSubmitting = reviewAction.isRunning(reviewLockKey);
 
-  const task = tasks.find(t => t.task_id === entry.task_id);
   const taskTitle = task?.declaration.title || `任务 ${shortenId(entry.task_id, 10, 4)}`;
   const taskGoal = task?.declaration.goal?.trim() || "";
   const workItemId = entry.candidate.binding.work_item_id;

@@ -3,10 +3,11 @@ import { codeOf } from "../api";
 import { formatBytes, formatRelativeTime, shortenId } from "../lib/format";
 import { useHubTime } from "../lib/hubTime";
 import type {
-  DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentConfigFileView,
-  EnvironmentConfigPreview, EnvironmentSecretView, EnvironmentView, ReleaseListItem,
+  EnvironmentConfigFileRef, EnvironmentConfigFileView,
+  EnvironmentConfigPreview, EnvironmentSecretView, EnvironmentView,
+  ProjectEnvironmentRef, ReleaseSummaryItem,
   ResourceVector, ServiceConfigPreviewItem, ServiceConfigPreviewValueSource,
-  TargetListItemView, Task,
+  TargetListItemView,
 } from "../types";
 import type { Hub } from "../useHub";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
@@ -96,28 +97,18 @@ function slotHint(slot: ParamSlotSpec): string {
 }
 
 function formatReleaseOption(
-  relObj: DeliverySummaryItem,
-  relDetail: ReleaseListItem | undefined,
-  taskTitleMap: Map<string, string>,
+  rel: ReleaseSummaryItem,
   nowMs: number,
 ): string {
-  const seq = relDetail?.sequence_number != null ? `#${relDetail.sequence_number}` : "";
-  const taskId = typeof relDetail?.value.task_id === "string" ? relDetail.value.task_id : "";
-  const shortCommit = typeof relDetail?.value.source_commit === "string"
-    ? relDetail.value.source_commit.slice(0, 8)
-    : "";
-  const srcRev = relDetail?.source_revision_id
-    ?? (typeof relDetail?.value.source_revision_id === "string" ? relDetail.value.source_revision_id : "");
-  const fallback = !taskId
-    ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(relObj.object_id, 14, 6))}`
-    : shortenId(relObj.object_id, 14, 6);
-  const title = relDetail?.task_title
-    || relObj.task_title
-    || (taskId ? taskTitleMap.get(taskId) : undefined)
-    || fallback;
-  const createdAt = relDetail?.created_at ?? relObj.created_at;
-  const relTime = createdAt ? formatRelativeTime(createdAt, nowMs)?.text : "";
-  const statusTag = relDetail?.revoked_at ? "[已撤销] " : relDetail?.valid === false ? "[已失效] " : "";
+  const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
+  const shortCommit = rel.commit_sha ? rel.commit_sha.slice(0, 8) : "";
+  const srcRev = rel.source_revision_id ?? "";
+  const fallback = !rel.task_id
+    ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(rel.object_id, 14, 6))}`
+    : shortenId(rel.object_id, 14, 6);
+  const title = rel.task_title || fallback;
+  const relTime = rel.created_at ? formatRelativeTime(rel.created_at, nowMs)?.text : "";
+  const statusTag = rel.revoked_at ? "[已撤销] " : rel.valid === false ? "[已失效] " : "";
   const parts = [`${statusTag}${seq ? `${seq} ${title}` : title}`];
   if (shortCommit) parts.push(shortCommit);
   if (relTime) parts.push(relTime);
@@ -129,7 +120,6 @@ export function DeliveryConfigFields({
   projectId,
   environments,
   envDetails = [],
-  releases,
   releaseItems = [],
   selectedTarget = null,
   bindingId,
@@ -164,10 +154,9 @@ export function DeliveryConfigFields({
 }: {
   hub: Hub;
   projectId: string;
-  environments: DeliverySummaryItem[];
+  environments: readonly ProjectEnvironmentRef[];
   envDetails?: EnvironmentView[];
-  releases: DeliverySummaryItem[];
-  releaseItems?: ReleaseListItem[];
+  releaseItems?: ReleaseSummaryItem[];
   selectedTarget?: TargetListItemView | null;
   bindingId: string;
   setBindingId: (v: string) => void;
@@ -219,14 +208,6 @@ export function DeliveryConfigFields({
   const envDetailMap = useMemo(
     () => new Map(envDetails.map(item => [item.object_id, item])),
     [envDetails],
-  );
-  const releaseMap = useMemo(
-    () => new Map(releaseItems.map(item => [item.object_id, item])),
-    [releaseItems],
-  );
-  const taskTitleMap = useMemo(
-    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
-    [hub.tasks],
   );
 
   const activeSecrets = hubSecrets.filter(item => !item.revoked_at);
@@ -291,11 +272,11 @@ export function DeliveryConfigFields({
             <select className="ch-select" value={bindingId} onChange={e => setBindingId(e.target.value)} required>
               {environments.length === 0 && <option value="">请先绑定目标环境</option>}
               {environments.map(env => {
-                const detail = envDetailMap.get(env.object_id);
-                const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
+                const detail = envDetailMap.get(env.binding_id);
+                const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.binding_id, 14, 4);
                 const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
                 return (
-                  <option key={env.object_id} value={env.object_id}>
+                  <option key={env.binding_id} value={env.binding_id}>
                     {envName} · {targetName}
                   </option>
                 );
@@ -305,10 +286,10 @@ export function DeliveryConfigFields({
           <label className="ch-field">
             <span className="ch-field-label">依据版本 (Release)</span>
             <select className="ch-select" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
-              <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
-              {releases.map(rel => (
+              <option value="">{releaseItems.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
+              {releaseItems.map(rel => (
                 <option key={rel.object_id} value={rel.object_id}>
-                  {formatReleaseOption(rel, releaseMap.get(rel.object_id), taskTitleMap, nowMs)}
+                  {formatReleaseOption(rel, nowMs)}
                 </option>
               ))}
             </select>

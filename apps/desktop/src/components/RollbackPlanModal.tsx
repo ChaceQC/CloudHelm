@@ -3,7 +3,7 @@ import { codeOf, objectPath } from "../api";
 import { formatBytes } from "../lib/format";
 import { explainCode } from "../lib/status";
 import type {
-  DeliverySummaryItem,
+  DeploymentPlanSummary,
   EnvironmentConfigFileListView,
   EnvironmentConfigFileRef,
   EnvironmentConfigFileView,
@@ -22,11 +22,10 @@ import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./Prim
 
 export interface RollbackTargetSpec {
   kind: "deployment" | "release";
-  planItem?: DeliverySummaryItem;
+  planItem?: DeploymentPlanSummary;
   releaseId: string | null;
   deploymentId?: string | null;
   configRevisionId?: string | null;
-  revision?: number;
 }
 
 export interface ReleaseHeadingInfo {

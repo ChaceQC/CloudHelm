@@ -764,8 +764,10 @@ export function NotificationPolicy({
   const settings = policy?.settings;
   const channelsRoute = route.replace(/\/notification-policy$/, "/notification-channels");
   const effectiveBindingId = bindingId || extractBindingId(route);
-  const projectId = hub.snapshot?.project.project_id || extractProjectId(route);
-  const envRev = effectiveBindingId ? (hub.domainRevs.environments[effectiveBindingId] ?? 0) : 0;
+  const projectId = hub.project?.project_id || extractProjectId(route);
+  const envRev = effectiveBindingId
+    ? ((hub.domainRevs.environmentById[effectiveBindingId] ?? 0) + hub.domainRevs.environments)
+    : hub.domainRevs.environments;
 
   const channelsQuery = useScopedQuery<NotificationChannelListView>({
     hub,
@@ -802,7 +804,7 @@ export function NotificationPolicy({
         displayName: hub.identity.display_name || hub.identity.user_id,
       });
     }
-    const ownerId = hub.snapshot?.project.owner_user_id;
+    const ownerId = hub.project?.owner_user_id;
     if (ownerId && !map.has(ownerId)) {
       map.set(ownerId, { userId: ownerId, displayName: ownerId });
     }
@@ -813,7 +815,7 @@ export function NotificationPolicy({
       map.set(item.user_id, { userId: item.user_id, displayName });
     }
     return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [hub.identity?.user_id, hub.identity?.display_name, hub.snapshot?.project.owner_user_id, membersQuery.data?.items]);
+  }, [hub.identity?.user_id, hub.identity?.display_name, hub.project?.owner_user_id, membersQuery.data?.items]);
 
   const memberById = useMemo(
     () => new Map(members.map(m => [m.userId, m])),

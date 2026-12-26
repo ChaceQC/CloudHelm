@@ -9,6 +9,7 @@ from modules.delivery.deployment_tables import (
 )
 from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
+from modules.delivery.target_facts import read_target
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.deployments.closeout import (
     DeploymentCloseout,
@@ -215,4 +216,24 @@ def close_deployment(context, plan_id, request):
     ))
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
+    autopilot_client = getattr(context, "autopilot_client", None)
+    if autopilot_client is not None:
+        def _wake_after_closeout() -> None:
+            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+
+            target = read_target(
+                context.uow.connection, context.project_id, binding.target_id, binding.installation_id,
+            )
+            wake_host_capacity_waiters_in_uow(
+                context.uow,
+                target.physical_host_id,
+                f"closeout-{approval.operation_id}",
+                client=autopilot_client,
+            )
+
+        callbacks = getattr(context, "post_save_callbacks", None)
+        if callbacks is not None:
+            callbacks.append(_wake_after_closeout)
+        else:
+            _wake_after_closeout()
     return result

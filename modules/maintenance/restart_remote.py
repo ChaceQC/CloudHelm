@@ -209,6 +209,28 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
                 command_id=record.approval_command_id or record.command_id,
                 now=now_inv,
             )
+            if client is not None:
+                from modules.delivery.waking import wake_environment_waiters_in_uow
+
+                wake_environment_waiters_in_uow(
+                    uow,
+                    record.plan.binding.project_id,
+                    record.plan.binding.binding_id,
+                    f"restart-{record.operation_id}-{next_status}",
+                    client=client,
+                    wake_deliveries=True,
+                    wake_incidents=False,
+                )
+        elif client is not None:
+            from modules.delivery.waking import wake_environment_waiters_in_uow
+
+            wake_environment_waiters_in_uow(
+                uow,
+                record.plan.binding.project_id,
+                record.plan.binding.binding_id,
+                f"restart-{record.operation_id}-{next_status}",
+                client=client,
+            )
         return RestartPermit(grant=None)
 
     remaining = int((min(plan.expires_at, expiry, credential["expires_at"]) - now).total_seconds() * 1_000_000)
@@ -312,5 +334,27 @@ def report_restart(uow, credential, result: RestartResult, *, client=None) -> di
             result_status=result.status,
             command_id=record.approval_command_id or record.command_id,
             now=now,
+        )
+        if result.status in {"succeeded", "not_started"} and client is not None:
+            from modules.delivery.waking import wake_environment_waiters_in_uow
+
+            wake_environment_waiters_in_uow(
+                uow,
+                record.plan.binding.project_id,
+                record.plan.binding.binding_id,
+                f"restart-{record.operation_id}-{result.status}",
+                client=client,
+                wake_deliveries=True,
+                wake_incidents=False,
+            )
+    elif result.status in {"succeeded", "not_started"} and client is not None:
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        wake_environment_waiters_in_uow(
+            uow,
+            record.plan.binding.project_id,
+            record.plan.binding.binding_id,
+            f"restart-{record.operation_id}-{result.status}",
+            client=client,
         )
     return response

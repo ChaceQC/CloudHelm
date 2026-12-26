@@ -1,23 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { formatLocalTime } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
-import { useScopedQuery } from "../lib/useScopedQuery";
+import { usePaginatedQuery } from "../lib/usePaginatedQuery";
 import "../styles/ops-settings.css";
-import type { IncidentView, Project } from "../types";
+import type { IncidentPage, IncidentView, Project } from "../types";
 import type { Hub } from "../useHub";
 import { IconCheckCircle, IconRefresh, IconSearch, IconShieldAlert } from "./Icons";
 import { IncidentDetailPane, type IncidentListData } from "./IncidentDetailPane";
 import { ActionButton, EmptyState, ErrorNotice, StatusBadge } from "./Primitives";
 import { ResizablePane } from "./ResizablePane";
 
-type IncidentStatusFilter = "all" | "active" | "observing" | "closed";
-
-function matchesStatusFilter(item: IncidentView, filter: IncidentStatusFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "active") return item.status === "investigating";
-  if (filter === "observing") return item.status === "observing" || item.status === "resolved";
-  return item.status === "closed";
-}
+type IncidentStatusFilter = "all" | "open" | "investigating" | "observing" | "resolved" | "closed";
 
 function ownerLabel(item: IncidentView): string {
   return item.owner_display_name ?? item.owner_id ?? "未认领";
@@ -30,58 +23,50 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<IncidentStatusFilter>("all");
+  const [bindingFilter, setBindingFilter] = useState("");
   const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const route = `/api/projects/${encodeURIComponent(project.project_id)}/incidents`;
-  const {
-    data,
-    error,
-    refreshError,
-    loading,
-    refreshing,
-    reload: reloadList,
-  } = useScopedQuery<IncidentListData>({
+  const params = useMemo(
+    () => ({
+      ...(statusFilter !== "all" ? { state: statusFilter } : {}),
+      ...(bindingFilter ? { binding_id: bindingFilter } : {}),
+    }),
+    [statusFilter, bindingFilter],
+  );
+
+  const incidentsQuery = usePaginatedQuery<IncidentView, IncidentPage>({
     hub,
-    route,
-    deps: [hub.domainRevs.incidents, reload],
+    path: route,
+    params,
+    limit: 20,
+    enabled: Boolean(project.project_id),
+    refreshKey: hub.domainRevs.incidents + reload,
+    getId: item => item.incident_id,
+    getVersion: item => item.revision ?? 0,
+    deletedIds: hub.deletedIdsOf("incident"),
   });
+
+  const items = incidentsQuery.items;
+  const totalCount = incidentsQuery.totalCount ?? items.length;
+  const pageMeta = incidentsQuery.lastPage;
+  const hasLoaded = pageMeta !== null;
 
   useEffect(() => {
     if (initialId) select(initialId);
   }, [initialId]);
 
   useEffect(() => {
-    if (!id && data?.items.length) {
-      const current = data.items.find(item => item.status !== "closed") ?? data.items[0];
+    if (!id && items.length > 0) {
+      const current = items.find(item => item.status !== "closed") ?? items[0];
       select(current.incident_id);
     }
-  }, [data, id]);
-
-  useEffect(() => {
-    if (hub.connection !== "live") return;
-    const timer = setInterval(() => setReload(n => n + 1), 25_000);
-    return () => clearInterval(timer);
-  }, [hub.connection]);
-
-  const items = data?.items ?? [];
-
-  const counts = useMemo(() => {
-    let active = 0;
-    let observing = 0;
-    let closed = 0;
-    for (const item of items) {
-      if (item.status === "investigating") active += 1;
-      else if (item.status === "observing" || item.status === "resolved") observing += 1;
-      else if (item.status === "closed") closed += 1;
-    }
-    return { all: items.length, active, observing, closed };
-  }, [items]);
+  }, [items, id]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (!q) return items;
     return items.filter(item => {
-      if (!matchesStatusFilter(item, statusFilter)) return false;
-      if (!q) return true;
       const haystack = [
         item.impact,
         item.environment_id,
@@ -93,20 +78,34 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
       ].join(" ").toLowerCase();
       return haystack.includes(q);
     });
-  }, [items, search, statusFilter]);
+  }, [items, search]);
 
-  const channelsConfigured = data ? Boolean(data.channels_configured ?? data.webhook_configured) : true;
+  const listData: IncidentListData | null = useMemo(() => {
+    if (!pageMeta) return null;
+    return {
+      items,
+      can_manage: pageMeta.can_manage,
+      can_respond: pageMeta.can_respond,
+      can_request: pageMeta.can_request,
+      can_approve: pageMeta.can_approve,
+      channels_configured: pageMeta.channels_configured,
+    };
+  }, [pageMeta, items]);
+
+  const channelsConfigured = pageMeta ? Boolean(pageMeta.channels_configured) : true;
   const selectedIncident = items.find(item => item.incident_id === id);
   const channelJumpBindingId =
     selectedIncident?.binding_id
     ?? items[0]?.binding_id
-    ?? hub.snapshot?.objects.find(o => o.kind === "environment")?.object_id;
+    ?? hub.environments[0]?.binding_id;
 
-  const filterChips: ReadonlyArray<{ key: IncidentStatusFilter; label: string; count: number }> = [
-    { key: "all", label: "全部", count: counts.all },
-    { key: "active", label: "活跃", count: counts.active },
-    { key: "observing", label: "观察中", count: counts.observing },
-    { key: "closed", label: "已关闭", count: counts.closed },
+  const filterChips: ReadonlyArray<{ key: IncidentStatusFilter; label: string }> = [
+    { key: "all", label: "全部" },
+    { key: "open", label: "未关闭" },
+    { key: "investigating", label: "排查中" },
+    { key: "observing", label: "观察中" },
+    { key: "resolved", label: "已恢复" },
+    { key: "closed", label: "已关闭" },
   ];
 
   const focusAndSelect = (index: number) => {
@@ -142,6 +141,11 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
     }
   };
 
+  const handleManualRefresh = () => {
+    incidentsQuery.refresh();
+    setReload(n => n + 1);
+  };
+
   return (
     <div className="ch-split">
       <ResizablePane
@@ -155,16 +159,19 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
       >
         <div className="ch-list-header">
           <div className="ch-list-title-row">
-            <h1 className="ch-list-title">运维与故障</h1>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+              <h1 className="ch-list-title">运维与故障</h1>
+              {hasLoaded && <span className="ch-list-count">{items.length}/{totalCount}</span>}
+            </div>
             <div className="ch-btn-group">
               {onBack && <ActionButton size="sm" onClick={onBack}>返回</ActionButton>}
               <ActionButton
                 size="sm"
-                disabled={loading || refreshing}
-                onClick={() => setReload(n => n + 1)}
+                disabled={incidentsQuery.loading || incidentsQuery.refreshing}
+                onClick={handleManualRefresh}
               >
                 <IconRefresh size={12} />
-                <span>{refreshing ? "刷新中…" : "刷新"}</span>
+                <span>{incidentsQuery.refreshing ? "刷新中…" : "刷新"}</span>
               </ActionButton>
             </div>
           </div>
@@ -177,10 +184,26 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="搜索故障影响、环境、服务或处理人…"
-                aria-label="搜索故障"
+                placeholder="筛选当前列表影响、环境或服务…"
+                aria-label="筛选故障"
               />
             </div>
+
+            {hub.environments.length > 0 && (
+              <select
+                className="ch-select ch-select-sm"
+                aria-label="按环境筛选故障"
+                value={bindingFilter}
+                onChange={e => setBindingFilter(e.target.value)}
+              >
+                <option value="">全部环境</option>
+                {hub.environments.map(env => (
+                  <option key={env.binding_id} value={env.binding_id}>
+                    {env.environment_id}{env.target_id ? ` · ${env.target_id}` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="ch-incident-filter-chips" role="group" aria-label="按状态筛选故障">
               {filterChips.map(chip => (
@@ -192,12 +215,11 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
                   onClick={() => setStatusFilter(chip.key)}
                 >
                   <span>{chip.label}</span>
-                  <span className="ch-incident-filter-chip-count">{chip.count}</span>
                 </button>
               ))}
             </div>
 
-            {data && !channelsConfigured && (
+            {hasLoaded && !channelsConfigured && (
               <div className="ch-channel-banner">
                 <span>未配置通知渠道，故障仅在桌面端展示</span>
                 <button
@@ -213,14 +235,14 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
         </div>
 
         <div className="ch-list-scroll">
-          {refreshError && (
+          {incidentsQuery.error && hasLoaded && (
             <div style={{ padding: "8px 10px 4px" }}>
               <ErrorNotice
                 tone="warn"
-                code={refreshError}
+                code={incidentsQuery.error}
                 prefix="刷新故障列表失败"
                 action={(
-                  <button type="button" className="ch-btn ch-btn-sm" onClick={reloadList}>
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={incidentsQuery.refresh}>
                     重试
                   </button>
                 )}
@@ -281,44 +303,61 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
               </div>
             </button>
           ))}
-          {data && items.length > 0 && filteredItems.length === 0 && (
+          {incidentsQuery.nextCursor && (
+            <div style={{ padding: "10px 12px", display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                style={{ width: "100%" }}
+                disabled={incidentsQuery.loadingMore}
+                onClick={() => { void incidentsQuery.loadMore(); }}
+              >
+                {incidentsQuery.loadingMore ? "加载中…" : `加载更多故障（已显示 ${items.length} / ${totalCount}）`}
+              </button>
+            </div>
+          )}
+          {hasLoaded && items.length > 0 && filteredItems.length === 0 && (
             <EmptyState
               title="没有符合条件的故障记录"
-              description="尝试清空关键词或切换状态筛选查看全部记录。"
+              description="尝试清空关键词或切换筛选查看全部记录。"
               action={(
                 <button
                   type="button"
                   className="ch-btn ch-btn-sm"
-                  onClick={() => { setSearch(""); setStatusFilter("all"); }}
+                  onClick={() => { setSearch(""); setStatusFilter("all"); setBindingFilter(""); }}
                 >
                   清除筛选
                 </button>
               )}
             />
           )}
-          {data && items.length === 0 && (
+          {hasLoaded && items.length === 0 && (
             <EmptyState
               icon={<IconCheckCircle size={20} />}
-              title="线上运行正常，暂无故障"
-              description="探针或容器监测发现服务异常或版本漂移时会自动汇总到这里。"
+              title={statusFilter === "all" && !bindingFilter ? "线上运行正常，暂无故障" : "当前筛选条件下暂无故障"}
+              description={
+                statusFilter === "all" && !bindingFilter
+                  ? "探针或容器监测发现服务异常或版本漂移时会自动汇总到这里。"
+                  : "可以切换状态或环境筛选查看更多记录。"
+              }
             />
           )}
         </div>
       </ResizablePane>
 
-      {error && !data ? (
+      {incidentsQuery.error && !hasLoaded ? (
         <div className="ch-single-pane">
           <ErrorNotice
-            code={error}
+            code={incidentsQuery.error}
             prefix="读取故障列表失败"
             action={(
-              <button type="button" className="ch-btn ch-btn-sm" onClick={reloadList}>
+              <button type="button" className="ch-btn ch-btn-sm" onClick={incidentsQuery.refresh}>
                 重试
               </button>
             )}
           />
         </div>
-      ) : !data || (!id && items.length > 0) ? (
+      ) : !listData || (!id && items.length > 0) ? (
         <div className="ch-single-pane"><EmptyState title="正在读取故障记录…" /></div>
       ) : !id ? (
         <div className="ch-single-pane">
@@ -333,9 +372,9 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
           key={id}
           hub={hub}
           nav={nav}
-          list={data}
+          list={listData}
           onSelect={select}
-          onRefresh={() => setReload(n => n + 1)}
+          onRefresh={handleManualRefresh}
           route={`${route}/${encodeURIComponent(id)}`}
           reload={reload}
         />

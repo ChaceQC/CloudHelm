@@ -99,6 +99,7 @@ incidents = Table("incidents", metadata,
 )
 Index("ix_incidents_binding_group", incidents.c.binding_id, incidents.c.group_key, incidents.c.opened_at)
 Index("ix_incidents_previous", incidents.c.previous_id)
+Index("ix_incidents_project_page", incidents.c.project_id, incidents.c.updated_at, incidents.c.incident_id)
 
 notification_channels = Table("notification_channels", metadata,
     Column("channel_id", String(160), primary_key=True),

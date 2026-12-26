@@ -1,7 +1,51 @@
 import type {
-  ProjectInbox as GeneratedProjectInbox,
+  DeliveryActionHint,
+  DeliveryDeployment,
+  DeliveryPage,
+  DeliveryProgress,
+  DeliveryRelation,
+  DeliveryStep,
+  DeliverySummaryItem,
+  DeploymentPlanPage,
+  DeploymentPlanSummary,
+  Incident,
+  IncidentPage,
+  ProjectEnvironmentRef,
+  ProjectInbox,
+  ProjectOperationListView,
+  ProjectOperationSummary,
+  ProjectOverview,
+  ProjectOverviewCounts,
   ReadonlyAgentRunDetail,
+  ReleasePage,
+  ReleaseSummaryItem,
+  TaskPage,
+  TaskSummaryItem,
 } from "./agent-contract.generated";
+
+export type {
+  DeliveryActionHint,
+  DeliveryDeployment,
+  DeliveryPage,
+  DeliveryProgress,
+  DeliveryRelation,
+  DeliveryStep,
+  DeliverySummaryItem,
+  DeploymentPlanPage,
+  DeploymentPlanSummary,
+  Incident,
+  IncidentPage,
+  ProjectEnvironmentRef,
+  ProjectInbox,
+  ProjectOperationListView,
+  ProjectOperationSummary,
+  ProjectOverview,
+  ProjectOverviewCounts,
+  ReleasePage,
+  ReleaseSummaryItem,
+  TaskPage,
+  TaskSummaryItem,
+};
 
 export type Json = Record<string, unknown>;
 
@@ -76,49 +120,9 @@ export interface MissingConfigFileSlot {
   reason: string;
 }
 
-type GeneratedInboxPendingApproval = NonNullable<GeneratedProjectInbox["pending_approvals"]>[number];
-export type InboxPendingApproval = Omit<
-  GeneratedInboxPendingApproval,
-  "task_id" | "task_title"
-> & {
-  delivery_id?: string | null;
-  source_revision_id?: string | null;
-  task_id?: string | null;
-  task_title?: string | null;
-};
-
-type GeneratedInboxConfigNeeded = NonNullable<GeneratedProjectInbox["config_needed"]>[number];
-export type InboxConfigNeeded = Omit<
-  GeneratedInboxConfigNeeded,
-  "task_id" | "task_title" | "missing_parameters" | "missing_secret_slots" | "missing_config_files"
-> & {
-  todo_id?: string | null;
-  delivery_id?: string | null;
-  source_revision_id?: string | null;
-  task_id?: string | null;
-  task_title?: string | null;
-  missing_parameters?: MissingParameterSlot[];
-  missing_secret_slots?: MissingSecretSlot[];
-  missing_config_files?: MissingConfigFileSlot[];
-};
-type GeneratedInboxIncidentAction = NonNullable<GeneratedProjectInbox["incident_actions"]>[number];
-export type InboxIncidentAction = Omit<
-  GeneratedInboxIncidentAction,
-  "services" | "affected_services" | "diagnosis_recommendation" | "suggested_action"
-> & {
-  services?: string[];
-  affected_services?: string[];
-  diagnosis_recommendation?: "inspect_entry" | "request_restart" | "request_rollback" | "request_repair" | "inspect" | null;
-  suggested_action: "request_restart" | "request_rollback" | "request_repair" | "close" | "inspect";
-};
-export type ProjectInbox = Omit<
-  GeneratedProjectInbox,
-  "pending_approvals" | "config_needed" | "incident_actions"
-> & {
-  pending_approvals?: InboxPendingApproval[];
-  config_needed?: InboxConfigNeeded[];
-  incident_actions?: InboxIncidentAction[];
-};
+export type InboxPendingApproval = NonNullable<ProjectInbox["pending_approvals"]>[number];
+export type InboxConfigNeeded = NonNullable<ProjectInbox["config_needed"]>[number];
+export type InboxIncidentAction = NonNullable<ProjectInbox["incident_actions"]>[number];
 export type InboxPipelineItem = NonNullable<ProjectInbox["running_pipelines"]>[number];
 export type InboxTaskAttention = NonNullable<ProjectInbox["task_attentions"]>[number];
 export type InboxHumanTest = NonNullable<ProjectInbox["human_tests"]>[number];
@@ -363,12 +367,8 @@ export interface ProjectAutomationSettings {
   default_human_test: "disabled" | "required";
   default_human_test_skip_allowed: boolean;
 }
-export interface Project {
-  schema_revision: "identity-r1";
-  project_id: string; name: string; owner_user_id: string;
-  revision: number; permission_revision: number; policy_revision: number;
-  automation: ProjectAutomationSettings;
-}
+export type Project = ProjectOverview["project"];
+export type ProjectAutomationInput = NonNullable<Project["automation"]>;
 export interface Blocker { code: string; object_kind: string; object_id: string | null }
 export interface WorkAssignment {
   key: string; deliverable: string; writable_globs: string[]; depends_on: string[];
@@ -947,12 +947,6 @@ export interface PreviewEnvironmentCommandResult {
   command_id: string;
   environment: HumanTestEnvironment;
 }
-export interface DeliverySummaryItem {
-  kind: "release" | "configuration" | "environment" | "plan"; object_id: string; digest: string;
-  revision: number; binding_id?: string | null; environment_id?: string | null; release_id: string | null;
-  config_revision_id: string | null; target_id: string | null; operation_id: string | null;
-  approved: boolean; status?: string | null; created_at?: string | null; task_title?: string | null;
-}
 export interface ReleaseListItem {
   object_id: string;
   digest: string;
@@ -976,6 +970,8 @@ export interface ReleaseListItem {
   sequence_number?: number;
   source_kind?: ReleaseSourceKind;
   source_revision_id?: string | null;
+  delivery_id?: string | null;
+  latest_delivery_id?: string | null;
   valid?: boolean;
   invalid_reasons?: string[];
   revoked_at?: string | null;
@@ -983,14 +979,7 @@ export interface ReleaseListItem {
   task_title?: string | null;
   change_summary?: string | null;
 }
-export interface ReleaseListView {
-  items: ReleaseListItem[];
-}
-export interface Snapshot {
-  schema_revision: "sync-r1"; stream_id: string; cursor: number; captured_at: string;
-  project: Project; tasks: Task[]; objects: DeliverySummaryItem[]; tombstones: string[];
-  available_actions: string[];
-}
+export type ReleaseView = ReleaseListItem;
 export interface DeliveryObject { object_id: string; digest: string; value: Json }
 export interface DeploymentStep {
   step_id: string; kind: string; max_runtime_seconds: number; stop_mode: string; on_failure: string;
@@ -1072,11 +1061,13 @@ export interface EnvironmentRuntimeState {
   confirmed_operation_id?: string | null;
   confirmed_release_id?: string | null;
   confirmed_config_revision_id?: string | null;
+  confirmed_delivery_id?: string | null;
   confirmed_at?: string | null;
   confirmed_state_source?: "none" | "deployment" | "emergency_handback";
   adopted_config_revision?: number;
   adopted_config_revision_id?: string | null;
   active_operation_id?: string | null;
+  active_delivery_id?: string | null;
   target_plan_id?: string | null;
   target_release_id?: string | null;
   target_config_revision_id?: string | null;
@@ -1111,6 +1102,8 @@ export interface EnvironmentView extends Json {
   resources: ResourceVector | null;
   available_capacity: ResourceVector | null;
   environment_revision: number; config_revision: number; active_operation_id: string | null;
+  active_delivery_id?: string | null;
+  confirmed_delivery_id?: string | null;
   observation: {
     observation_id?: string;
     observed_at: string; executor_instance: string; generation: number; reconciled: boolean;
@@ -1127,6 +1120,7 @@ export interface EnvironmentListView {
 }
 export interface Deployment extends Json {
   node_runner_id: string | null;
+  delivery_id?: string | null;
   plan: DeliveryObject & { value: {
     project_id: string; release_id: string; start_before: string; max_runtime_seconds: number;
     health_window_seconds: number; on_disconnect: string; compensation: string;
@@ -1175,19 +1169,6 @@ export interface Deployment extends Json {
 }
 export type DeploymentPlan = Deployment["plan"]["value"];
 
-export interface DeliveryDeployment {
-  binding_id: string;
-  plan_id: string | null;
-  operation_id?: string | null;
-  state: Deployment["status"] | Deployment["cancellation_status"] | "config_needed" | "rejected" | null;
-  last_completed_at?: string | null;
-  reason_code: string | null;
-  resume_by: string | null;
-  monitoring_status?: "disabled" | "pending_first_sample" | "passed" | "failed" | "gap" | null;
-  monitoring_reason?: string | null;
-  required_probes?: number;
-  passed_probes?: number;
-}
 export interface HubRequest { method: "GET" | "POST" | "PATCH"; route: string; body?: Json; idempotency_key?: string }
 export interface PendingCommand extends HubRequest { generation: string }
 export interface Connected { identity: Identity; generation: string }
@@ -1200,8 +1181,8 @@ export interface SyncEvent {
   aggregate_id: string; aggregate_version: number; event_type: string; schema_version: string;
 }
 export interface Batch { schema_revision: string; stream_id: string; cursor: number; events: SyncEvent[] }
-export interface SyncNotice { subscription_id: string; kind: string; data: Batch | null }
-export type Connection = "disconnected" | "connecting" | "syncing" | "live" | "offline" | "revoked" | "incompatible";
+export interface SyncNotice { subscription_id: string; kind: string; data: Batch | { code?: string } | null }
+export type Connection = "disconnected" | "connecting" | "syncing" | "live" | "offline" | "revoked" | "forbidden" | "incompatible";
 
 export type ApiProtocol = "openai_responses" | "openai_chat_completions" | "anthropic_messages";
 export type ModelAuthMode = "secret_store" | "none";
@@ -2196,8 +2177,8 @@ export interface IncidentLiveSourceView {
   confirmed_release_id?: string | null;
   confirmed_config_revision_id?: string | null;
   active_operation_id?: string | null;
-  services: IncidentServiceOriginView[];
-  unverified_services: string[];
+  services?: IncidentServiceOriginView[];
+  unverified_services?: string[];
 }
 
 export type IncidentResponseKind = "investigation" | "restart" | "rollback" | "restore" | "repair" | "backmerge";
@@ -2262,6 +2243,7 @@ export interface IncidentView {
   project_id: string;
   binding_id: string;
   environment_id: string;
+  delivery_id?: string | null;
   group_key?: string;
   source: IncidentSource;
   reason?: string;
@@ -2277,17 +2259,17 @@ export interface IncidentView {
   last_observed_at?: string | null;
   trigger_sample?: TriggerSampleRefView | null;
   live_source?: IncidentLiveSourceView | null;
-  owner_id: string | null;
+  owner_id?: string | null;
   owner_display_name?: string | null;
   acknowledged_at?: string | null;
   acknowledged_by?: string | null;
   acknowledged_by_display_name?: string | null;
   has_business_probes?: boolean;
   required_probe_keys?: string[];
-  previous_id: string | null;
-  revision: number;
-  resolved_at: string | null;
-  closed_at: string | null;
+  previous_id?: string | null;
+  revision?: number;
+  resolved_at?: string | null;
+  closed_at?: string | null;
   drift_id?: string | null;
   confirmed_plan_id?: string | null;
   confirmed_operation_id?: string | null;
@@ -2297,6 +2279,8 @@ export interface IncidentView {
 
 export interface IncidentDetailView {
   incident: IncidentView;
+  delivery_id?: string | null;
+  repair_delivery_ids?: string[];
   services: string[];
   probes: ProbeEntryView[];
   policy: ProbePolicyRevision | null;
@@ -2681,57 +2665,9 @@ export interface RollbackPlanResult {
   todo_id?: string | null;
 }
 
-export type ProjectOperationKind =
-  | "build"
-  | "final_check"
-  | "release_check"
-  | "merge"
-  | "preview"
-  | "preview_stop"
-  | "storage"
-  | "runner_warmup"
-  | "workspace"
-  | "development"
-  | "source"
-  | "deployment"
-  | "source_push"
-  | "github_actions"
-  | "restart"
-  | "backup"
-  | "restore";
+export type ProjectOperationKind = ProjectOperationSummary["kind"];
 
-export type ProjectOperationOwnerKind =
-  | "task"
-  | "human_test"
-  | "environment"
-  | "incident"
-  | "project";
-
-export interface ProjectOperationSummary {
-  operation_id: string;
-  kind: ProjectOperationKind;
-  owner_kind: ProjectOperationOwnerKind;
-  owner_id: string;
-  command_id: string;
-  record_id: string;
-  authorization_action: string;
-  input_version: string;
-  control_revision: number | null;
-  owner_name?: string | null;
-  object_id?: string | null;
-  object_name?: string | null;
-  task_id?: string | null;
-  action?: string | null;
-  state: string;
-  code?: string | null;
-  summary?: string | null;
-  created_at: string;
-  updated_at?: string | null;
-}
-
-export interface ProjectOperationListView {
-  items: ProjectOperationSummary[];
-}
+export type ProjectOperationOwnerKind = ProjectOperationSummary["owner_kind"];
 
 export interface ProjectOperationDetailView {
   summary: ProjectOperationSummary;

@@ -7,16 +7,16 @@
 <a id="qry-01"></a>
 ## QRY-01 分开项目摘要、待办和详情
 
-前置 [AUTO-05](00-automation.md#auto-05)。
+前置 [AUTO-05](00-automation.md#auto-05) · 已完成（见[阶段 7 验证记录](../../acceptance/backend-refactor/phase-7.md)）。
 
 **现在的问题**
 
-- [项目快照](../../../modules/sync/snapshot.py) 里的 `bounded()` 对任务、环境、版本、配置和部署计划硬限 100 条，任何一类超过 100 条就直接报 `409 snapshot_scope_too_large`，整份快照超过 2 MiB 也会被拒。更糟的是 `task_views()` 会循环逐个任务调权限校验和 [task_view](../../../modules/collaboration/queries.py)，拉出工作项并重算完成条件，历史数据一多，首页就会明显变慢甚至打不开。
-- [待办汇总](../../../modules/sync/inbox_queries.py) 只拿项目最新一个 Release 算 `config_needed`，只要后面又发了一版新 Release，旧版本还没补齐的配置待办就直接消失了。
+- 原项目快照（`modules/sync/snapshot.py`，阶段 7 已删除并由[overview.py](../../../modules/queries/overview.py)替代）里的 `bounded()` 对任务、环境、版本、配置和部署计划硬限 100 条，任何一类超过 100 条就直接报 `409 snapshot_scope_too_large`，整份快照超过 2 MiB 也会被拒。更糟的是 `task_views()` 会循环逐个任务调权限校验和 [task_view](../../../modules/collaboration/queries.py)，拉出工作项并重算完成条件，历史数据一多，首页就会明显变慢甚至打不开。
+- 原待办汇总（`modules/sync/inbox_queries.py`，阶段 7 已迁入[inbox.py](../../../modules/queries/inbox.py)）只拿项目最新一个 Release 算 `config_needed`，只要后面又发了一版新 Release，旧版本还没补齐的配置待办就直接消失了。
 
 **怎么改**
 
-1. 把项目概览、[待办汇总](../../../modules/sync/inbox_queries.py) 和 [操作列表](../../../modules/operations/project_operations.py) 迁入独立的查询模块。项目首页只查当前用户的权限、轻量摘要、首屏引用和同步游标；任务、版本、部署计划、事故和操作各自提供分页查询，按稳定的排序字段加唯一 ID 翻页，操作详情复用 `RUN-01` 已建好的操作索引。
+1. 把项目概览（[overview.py](../../../modules/queries/overview.py)）、待办汇总（[inbox.py](../../../modules/queries/inbox.py)）和操作列表（[operations.py](../../../modules/queries/operations.py)）迁入独立的查询模块。项目首页只查当前用户的权限、轻量摘要、首屏引用和同步游标；任务、版本、部署计划、事故和操作各自提供分页查询，按稳定的排序字段加唯一 ID 翻页，操作详情复用 `RUN-01` 已建好的操作索引。
 2. 每个列表页先按当前用户权限过滤可见对象，再按本页 ID 批量读取标题、阶段、状态和等待原因；点开某条记录时再查工作项、证据、逐服务状态和日志。查询接口只反映已提交的业务结果，命令能否执行由业务模块实时校验，不拿前端展示状态或旧缓存做判断。
 3. [配置待办](08-deployment-config.md#resume) 改为按未结束的交付请求查询，删掉只拿最新 Release 推算缺少的配置项的逻辑。
 4. 在 [Hub 查询路由](../../../services/hub-api/routes_sync.py)、[同步模型](../../../packages/contracts/queries/sync.py)、[Desktop 数据入口](../../../apps/desktop/src/useHub.ts)、[待办面板](../../../apps/desktop/src/InboxPanel.tsx) 和 [操作面板](../../../apps/desktop/src/OperationPanel.tsx) 一次性切换，删掉全量详情快照。某条详情暂时查不到时，其他列表照常展示。
@@ -29,7 +29,7 @@
 <a id="qry-02"></a>
 ## QRY-02 让同步只传递已提交的变化
 
-前置 QRY-01。
+前置 QRY-01 · 已完成（见[阶段 7 验证记录](../../acceptance/backend-refactor/phase-7.md)）。
 
 **现在的问题**
 
@@ -49,7 +49,7 @@
 <a id="qry-03"></a>
 ## QRY-03 压低日志订阅和任务摘要的数据库开销
 
-前置 QRY-02。
+前置 QRY-02 · 已完成（见[阶段 7 验证记录](../../acceptance/backend-refactor/phase-7.md)）。
 
 **现在的问题**
 

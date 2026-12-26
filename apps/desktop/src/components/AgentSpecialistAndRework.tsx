@@ -86,8 +86,8 @@ export function AgentSpecialistAndRework({
   onRunQueued: (receipt?: CommandReceipt) => void;
 }) {
   const route = taskPath(task.task_id);
-  const canRead = !!hub.snapshot?.available_actions.includes("operation.query")
-    && hub.snapshot.available_actions.includes("resource.read");
+  const canRead = hub.availableActions.includes("operation.query")
+    && hub.availableActions.includes("resource.read");
   const canQuery = !!hub.generation && canRead;
   const taskProgressOpen = (currency === "USD" || currency === "CNY")
     && task.state === "active"

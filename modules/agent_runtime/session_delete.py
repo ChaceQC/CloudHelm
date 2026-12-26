@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
@@ -115,6 +116,13 @@ def delete_agent_session(
                         deleted_at=now,
                     )
                 )
+                affected_runs = uow.connection.scalars(
+                    select(agent_runs.c.run_id)
+                    .where(agent_runs.c.session_id == session_id)
+                    .order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc())
+                ).all()
+                for affected_run_id in affected_runs:
+                    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, affected_run_id)
                 release_session_work(uow.connection, task, session_id)
                 update_task(context)
                 result = DeleteAgentSessionResult(

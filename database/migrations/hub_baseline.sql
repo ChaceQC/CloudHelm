@@ -461,6 +461,7 @@ CREATE TABLE cloudhelm.deployment_plans (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    delivery_id character varying(160),
     CONSTRAINT ck_deployment_plans_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_plans_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
@@ -3395,3 +3396,22 @@ CREATE INDEX ix_deployment_monitoring_observations_binding
 
 CREATE INDEX ix_deployment_monitoring_observations_delivery
     ON cloudhelm.deployment_monitoring_observations (delivery_id);
+
+ALTER TABLE ONLY cloudhelm.deployment_plans
+    ADD CONSTRAINT fk_deployment_plans_delivery_id_project_deliveries FOREIGN KEY (delivery_id) REFERENCES cloudhelm.project_deliveries(delivery_id);
+
+CREATE INDEX ix_deployment_plans_project_page
+    ON cloudhelm.deployment_plans (project_id, created_at, plan_id);
+
+CREATE INDEX ix_deployment_plans_binding_page
+    ON cloudhelm.deployment_plans (project_id, ((value_json['binding']) ->> 'binding_id'), created_at, plan_id);
+
+CREATE INDEX ix_tasks_project_page
+    ON cloudhelm.tasks (project_id, created_at, task_id)
+    WHERE deleted_at IS NULL;
+
+CREATE INDEX ix_releases_project_page
+    ON cloudhelm.releases (project_id, created_at, release_id);
+
+CREATE INDEX ix_incidents_project_page
+    ON cloudhelm.incidents (project_id, updated_at, incident_id);

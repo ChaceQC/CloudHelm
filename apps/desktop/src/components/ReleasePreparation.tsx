@@ -8,6 +8,8 @@ import type {
   ReleaseSourceKind,
   SourceAcceptanceRecord,
   SourceRevisionListView,
+  Task,
+  TaskPage,
   VerificationListView,
   VerificationSummaryItem,
 } from "../types";
@@ -22,15 +24,14 @@ import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl } from "./
 export function ReleasePreparation({ hub, setDraft }: {
   hub: Hub; setDraft: (value: ReleaseDraft | null) => void;
 }) {
-  const project = hub.snapshot?.project;
+  const project = hub.project;
   const projectId = project?.project_id ?? "";
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
 
   const [sourceKind, setSourceKind] = useState<ReleaseSourceKind>(() =>
-    hub.tasks.length > 0 ? "task_merge" : "source_revision",
+    (hub.counts?.tasks_total ?? 0) > 0 ? "task_merge" : "source_revision",
   );
-  const [taskId, setTaskId] = useState(() =>
-    (hub.tasks.find(t => t.state === "completed") ?? hub.tasks[0])?.task_id ?? "");
+  const [taskId, setTaskId] = useState("");
   const [reportId, setReportId] = useState("");
   const [taskBuildOpId, setTaskBuildOpId] = useState("");
   const [reports, setReports] = useState<VerificationSummaryItem[]>([]);
@@ -40,9 +41,31 @@ export function ReleasePreparation({ hub, setDraft }: {
   const [sourceBuildOpId, setSourceBuildOpId] = useState("");
   const [sourceAcceptanceId, setSourceAcceptanceId] = useState("");
 
-  const task = hub.tasks.find(t => t.task_id === taskId);
+  const tasksQuery = useScopedQuery<TaskPage>({
+    hub,
+    route: projectBase ? `${projectBase}/tasks?limit=50` : undefined,
+    enabled: Boolean(projectBase && sourceKind === "task_merge"),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0release-prep-tasks`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const taskItems = tasksQuery.data?.items ?? [];
+
+  const effectiveTaskId = useMemo(() => {
+    if (taskId && taskItems.some(t => t.task_id === taskId)) return taskId;
+    return (taskItems.find(t => t.state === "completed") ?? taskItems[0])?.task_id ?? "";
+  }, [taskId, taskItems]);
+
+  const taskDetailQuery = useScopedQuery<Task>({
+    hub,
+    route: effectiveTaskId ? taskPath(effectiveTaskId) : undefined,
+    enabled: Boolean(effectiveTaskId && sourceKind === "task_merge"),
+    resetKey: `${hub.generation ?? ""}\0release-prep-task\0${effectiveTaskId}`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const task = taskDetailQuery.data;
+
   const queue = useTaskMergeQueue(hub, sourceKind === "task_merge" ? task : undefined);
-  const merged = queue.view?.entries.filter(e => e.task_id === taskId && e.state === "merged") ?? [];
+  const merged = queue.view?.entries.filter(e => e.task_id === effectiveTaskId && e.state === "merged") ?? [];
   const eligibleReports = reports.filter(r => r.usable && merged.some(e => e.verification_report_id === r.report_id));
   const selectedReport = eligibleReports.find(r => r.report_id === reportId)
     ?? eligibleReports.find(r => r.report_id === queue.view?.selected_report_id) ?? eligibleReports[0];
@@ -75,7 +98,7 @@ export function ReleasePreparation({ hub, setDraft }: {
       : undefined,
     enabled: Boolean(projectBase && sourceKind === "source_revision" && effectiveRevisionId),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-builds`,
-    deps: [hub.domainRevs.delivery, hub.domainRevs.tasks],
+    deps: [hub.domainRevs.releases, hub.domainRevs.tasks],
   });
   const succeededSourceBuilds = useMemo(
     () => (sourceBuildsQuery.data?.items ?? []).filter(b => b.state === "succeeded"),
@@ -91,7 +114,7 @@ export function ReleasePreparation({ hub, setDraft }: {
       : undefined,
     enabled: Boolean(projectBase && sourceKind === "source_revision" && effectiveRevisionId),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-acceptances`,
-    deps: [hub.domainRevs.delivery, hub.domainRevs.project],
+    deps: [hub.domainRevs.releases, hub.domainRevs.project],
   });
   const passedAcceptances = useMemo(
     () => (acceptancesQuery.data?.items ?? []).filter(
@@ -130,13 +153,13 @@ export function ReleasePreparation({ hub, setDraft }: {
   useEffect(() => {
     setReports([]);
     setReportsError("");
-    if (sourceKind !== "task_merge" || !taskId) return;
+    if (sourceKind !== "task_merge" || !effectiveTaskId) return;
     let current = true;
-    void hub.query<VerificationListView>(`${taskPath(taskId)}/verifications`, () => current)
+    void hub.query<VerificationListView>(`${taskPath(effectiveTaskId)}/verifications`, () => current)
       .then(result => { if (current) setReports(result.items); })
       .catch(reason => { if (current && !sessionChanged(reason)) setReportsError(codeOf(reason)); });
     return () => { current = false; };
-  }, [sourceKind, taskId, task?.version, hub.generation]);
+  }, [sourceKind, effectiveTaskId, task?.version, hub.generation]);
 
   const reason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read")
     ?? hub.whyCannot("fact.archive") ?? hub.whyCannot("operation.query")
@@ -184,18 +207,22 @@ export function ReleasePreparation({ hub, setDraft }: {
             <span className="ch-field-label">来源任务</span>
             <select
               className="ch-select"
-              value={taskId}
+              value={effectiveTaskId}
               onChange={e => { setTaskId(e.target.value); setReportId(""); setTaskBuildOpId(""); }}
             >
-              {hub.tasks.length === 0 && <option value="">当前项目暂无开发任务</option>}
-              {hub.tasks.map(t => (
+              {taskItems.length === 0 && (
+                <option value="">{tasksQuery.loading ? "正在加载开发任务…" : "当前项目暂无开发任务"}</option>
+              )}
+              {taskItems.map(t => (
                 <option key={t.task_id} value={t.task_id}>
-                  {t.declaration.title} · {shortenId(t.task_id)}
+                  {t.title} · {shortenId(t.task_id)}
                 </option>
               ))}
             </select>
           </label>
-          {(reportsError || queue.error) && <ErrorNotice code={reportsError || queue.error} />}
+          {(tasksQuery.error || reportsError || queue.error) && (
+            <ErrorNotice code={tasksQuery.error || reportsError || queue.error} />
+          )}
           {selectedReport ? (
             <label className="ch-field">
               <span className="ch-field-label">已合入的正式报告</span>

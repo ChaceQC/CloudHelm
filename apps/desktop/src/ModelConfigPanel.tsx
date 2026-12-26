@@ -207,7 +207,7 @@ function ConfigCard({
 }
 
 export function ModelConfigPanel({ hub }: { hub: Hub }) {
-  const project = hub.snapshot?.project ?? null;
+  const project = hub.project ?? null;
   const route = project
     ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs`
     : "/api/model-configs";

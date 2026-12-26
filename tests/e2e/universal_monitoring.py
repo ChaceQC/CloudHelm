@@ -2093,6 +2093,7 @@ def _run_monitoring_e2e(
             projects=projects_app,
             delivery=delivery_app,
             agents=SimpleNamespace(engineering_registration=registry.registration),
+            sync_epoch="e2e-monitoring-epoch",
             preview_environments=SimpleNamespace(
                 installation=SimpleNamespace(
                     management_origin=f"http://127.0.0.1:{hub_port}",

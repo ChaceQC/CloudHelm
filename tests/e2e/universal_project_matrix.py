@@ -5751,6 +5751,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 client=hub.client,
                 projects=projects_app,
                 delivery=delivery_app,
+                sync_epoch="e2e-matrix-epoch",
                 preview_environments=SimpleNamespace(
                     installation=SimpleNamespace(
                         management_origin=f"http://127.0.0.1:{hub_port}",

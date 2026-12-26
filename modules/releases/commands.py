@@ -445,6 +445,27 @@ def _load_release_task_context(
     return titles, summaries
 
 
+def _load_latest_release_deliveries(
+    connection,
+    project_id: str,
+    release_ids: Sequence[str],
+) -> dict[str, str]:
+    unique_ids = tuple(dict.fromkeys(rid for rid in release_ids if rid))
+    if not unique_ids:
+        return {}
+    d = project_deliveries.c
+    rows = connection.execute(
+        select(d.release_id, d.delivery_id)
+        .where(
+            d.project_id == project_id,
+            d.release_id.in_(unique_ids),
+        )
+        .distinct(d.release_id)
+        .order_by(d.release_id, d.created_at.desc(), d.delivery_id.desc())
+    ).all()
+    return {row.release_id: row.delivery_id for row in rows}
+
+
 def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView, ...]:
     parsed: list[tuple[Mapping, ReleaseManifest]] = []
     for row in rows:
@@ -460,6 +481,9 @@ def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView
     titles, summaries = _load_release_task_context(
         connection, project_id, [manifest.task_id for _, manifest in parsed],
     )
+    latest_deliveries = _load_latest_release_deliveries(
+        connection, project_id, [manifest.release_id for _, manifest in parsed],
+    )
     items: list[ReleaseView] = []
     for row, manifest in parsed:
         validity = check_release_validity(connection, project_id, row["release_id"])
@@ -467,6 +491,8 @@ def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView
             object_id=row["release_id"],
             digest=row["digest"],
             value=manifest,
+            delivery_id=manifest.delivery_id,
+            latest_delivery_id=latest_deliveries.get(manifest.release_id) or manifest.delivery_id,
             created_at=row["created_at"],
             sequence_number=int(row["sequence_number"]),
             source_kind=manifest.source_kind,
@@ -513,18 +539,20 @@ class ReleaseApplication:
     ):
         if self.autopilot_client is None:
             return None
+        subject_kind = "delivery" if delivery_id is not None else "release"
+        subject_id = delivery_id if delivery_id is not None else release_id
         dedupe_suffix = delivery_id or release_id
         return enqueue_delivery_advance_in_uow(
             uow,
             self.autopilot_client,
             project_id=project_id,
-            delivery_id=delivery_id or release_id,
+            delivery_id=dedupe_suffix,
             source_command_id=source_command_id,
             permission_revision=permission_revision,
             action="release.prepare_deployments",
             dedupe_key=f"auto-prepare-deployments-{dedupe_suffix}",
-            subject_kind="release",
-            subject_id=release_id,
+            subject_kind=subject_kind,
+            subject_id=subject_id,
         )
 
     def record_source_acceptance(

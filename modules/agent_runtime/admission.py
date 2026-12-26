@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import exists, func, insert, select, update
 
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
@@ -218,6 +219,7 @@ class RuntimeAdmission:
                 body_bytes=body_bytes, reserved_cost=reserved, state="unknown"))
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == self.run_id).values(
                 request_count=next_count, reserved_cost=run["reserved_cost"] + reserved))
+            notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, self.run_id)
             append_event(uow.connection, command_id=run["source_command_id"], project_id=owner["project_id"],
                 aggregate_kind="agent_run", aggregate_id=self.run_id, aggregate_version=1 + next_count,
                 event_id="agent-run-req-" + record_id, event_type="agent_run.model_request_admitted",
@@ -261,6 +263,7 @@ class RuntimeAdmission:
                     state="running", started_at=now, deadline_at=None))
                 uow.connection.execute(update(agent_sessions).where(
                     agent_sessions.c.session_id == session["session_id"]).values(state="running"))
+                notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, self.run_id)
                 append_event(uow.connection, command_id=run["source_command_id"], project_id=owner["project_id"],
                     aggregate_kind="agent_run", aggregate_id=self.run_id, aggregate_version=1,
                     event_id="agent-run-started-" + self.run_id, event_type="agent_run.started",

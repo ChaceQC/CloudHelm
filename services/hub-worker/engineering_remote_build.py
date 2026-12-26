@@ -348,7 +348,17 @@ def _register(runtime, record, predecessor, content, physical, settled, actor):
                 preview_installation=runtime.preview_installation)
         if settled:
             close_dispatch(uow.connection, operation_id)
-        view = build_view(uow.connection, record).model_dump(mode="json")
+        view_obj = build_view(uow.connection, record)
+        if runtime.client is not None and view_obj.state in {"succeeded", "failed"}:
+            from modules.builds.commands import settle_build_delivery_in_uow
+
+            settle_build_delivery_in_uow(
+                uow,
+                record,
+                state=view_obj.state,
+                autopilot_client=runtime.client,
+            )
+        view = view_obj.model_dump(mode="json")
     if settled:
         with runtime.registry.pin() as storage:
             RunnerSpool(runtime.registry).discard(storage, record.command_id)

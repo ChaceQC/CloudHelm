@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { codeOf, objectPath, sessionChanged } from "../api";
 import "../styles/deploy.css";
 import type {
-  DeliverySummaryItem, EnvironmentConfigFileListView, EnvironmentConfigFileRef,
+  EnvironmentConfigFileListView, EnvironmentConfigFileRef,
   EnvironmentConfigFileView, EnvironmentConfigPreview, EnvironmentListView,
   EnvironmentSecretListView, EnvironmentSecretView, EnvironmentView, Json,
-  ReleaseListItem, ReleaseListView, ResourceVector, TargetListItemView, TargetListView,
+  ReleasePage, ReleaseSummaryItem, ResourceVector, TargetListItemView, TargetListView,
 } from "../types";
 import type { Hub } from "../useHub";
 import {
@@ -39,7 +39,6 @@ function heartbeatLabel(status: TargetListItemView["heartbeat_status"]): string 
 
 export function CreateDeliveryModal({
   hub,
-  objects,
   initialKind = "release",
   initialBindingId,
   initialReleaseId,
@@ -48,7 +47,6 @@ export function CreateDeliveryModal({
   close,
 }: {
   hub: Hub;
-  objects: DeliverySummaryItem[];
   initialKind?: DeliveryCreateKind;
   initialBindingId?: string;
   initialReleaseId?: string;
@@ -56,9 +54,8 @@ export function CreateDeliveryModal({
   initialTarget?: { targetId: string; installationId: string };
   close: () => void;
 }) {
-  const project = hub.snapshot?.project;
-  const releases = useMemo(() => objects.filter(o => o.kind === "release"), [objects]);
-  const environments = useMemo(() => objects.filter(o => o.kind === "environment"), [objects]);
+  const project = hub.project;
+  const environments = hub.environments;
   const focusedBindEnv = initialKind === "environment";
 
   const [kind, setKind] = useState<DeliveryCreateKind>(initialKind);
@@ -73,10 +70,10 @@ export function CreateDeliveryModal({
   const [installId, setInstallId] = useState(initialTarget?.installationId ?? "");
   const [registeredTargets, setRegisteredTargets] = useState<TargetListItemView[]>([]);
   const [envDetailsList, setEnvDetailsList] = useState<EnvironmentView[]>([]);
-  const [releaseItems, setReleaseItems] = useState<ReleaseListItem[]>([]);
+  const [releaseItems, setReleaseItems] = useState<ReleaseSummaryItem[]>([]);
 
-  const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.object_id || "");
-  const [releaseId, setReleaseId] = useState(initialReleaseId || (releases.length === 1 ? releases[0].object_id : ""));
+  const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.binding_id || "");
+  const [releaseId, setReleaseId] = useState(initialReleaseId || "");
   const [expectedCfgRev, setExpectedCfgRev] = useState(0);
   const [configRevId] = useState(() => `cfg-${crypto.randomUUID()}`);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -114,12 +111,13 @@ export function CreateDeliveryModal({
       void hub.query<EnvironmentListView>(`${projectBase}/environments`).then(data => {
         if (active) setEnvDetailsList(data.items);
       }).catch(() => { if (active) setEnvDetailsList([]); });
-      void hub.query<ReleaseListView>(`${projectBase}/releases`).then(data => {
+      void hub.query<ReleasePage>(`${projectBase}/releases?limit=100`).then(data => {
         if (!active) return;
-        setReleaseItems(data.items);
+        const items = data.items ?? [];
+        setReleaseItems(items);
         if (!releaseId) {
-          const preferred = data.items.find(rel => rel.valid !== false && !rel.revoked_at) ?? data.items[0];
-          if (preferred && data.items.length === 1) {
+          const preferred = items.find(rel => rel.valid !== false && !rel.revoked_at) ?? items[0];
+          if (preferred && items.length === 1) {
             setReleaseId(preferred.object_id);
           }
         }
@@ -510,7 +508,6 @@ export function CreateDeliveryModal({
           projectId={project.project_id}
           environments={environments}
           envDetails={envDetailsList}
-          releases={releases}
           releaseItems={releaseItems}
           selectedTarget={configTarget ?? null}
           bindingId={bindingId}

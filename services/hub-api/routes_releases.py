@@ -6,9 +6,12 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
 
 from modules.identity.actors import AuthenticatedActor
+from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import Identifier
-from packages.contracts.deployments.records import ReleaseListView, ReleaseView
+from packages.contracts.deployments.records import ReleaseView
 from packages.contracts.deployments.requests import CreateReleaseRequest, DeliveryCommandResult
+from packages.contracts.queries.pages import ReleasePage
+from packages.contracts.queries.sync import CursorToken
 from packages.contracts.releases.validations import (
     ProjectDeliveryCommandResult,
     RecordSourceAcceptanceRequest,
@@ -28,6 +31,12 @@ router = APIRouter(prefix="/api/projects/{project_id}", tags=["releases"])
 NormalActor = Annotated[AuthenticatedActor, Depends(normal_actor)]
 ControlActor = Annotated[AuthenticatedActor, Depends(control_actor)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
+
+
+def _queries(request: Request) -> QueryApplication:
+    runtime = get_runtime(request)
+    queries = getattr(runtime, "queries", None)
+    return queries if queries is not None else QueryApplication(runtime.pools.normal, runtime.sync_epoch)
 
 
 def _response(result):
@@ -160,9 +169,15 @@ def revoke_release_validation(
     )
 
 
-@router.get("/releases", response_model=ReleaseListView, name="releases.list")
-def list_releases(request: Request, project_id: Identifier, actor: ControlActor):
-    return get_runtime(request).releases.list_releases(actor, project_id)
+@router.get("/releases", response_model=ReleasePage, name="releases.list")
+def list_releases(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    after: CursorToken | None = None,
+):
+    return _queries(request).list_releases(actor, project_id, limit=limit, after=after)
 
 
 @router.post(

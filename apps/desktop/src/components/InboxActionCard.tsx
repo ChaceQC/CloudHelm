@@ -49,10 +49,10 @@ export function IncidentInboxCard({
     hub,
     route: envRoute,
     enabled: restartOpen,
-    deps: [hub.domainRevs.environments[item.binding_id]],
+    deps: [hub.domainRevs.environmentById[item.binding_id], hub.domainRevs.environments],
   });
-  const snapshotEnv = hub.snapshot?.objects.find(o => o.kind === "environment" && o.object_id === item.binding_id);
-  const environmentRevision = envDetailQuery.data?.environment_revision ?? snapshotEnv?.revision ?? 0;
+  const envRef = hub.environments.find(o => o.binding_id === item.binding_id);
+  const environmentRevision = envDetailQuery.data?.environment_revision ?? envRef?.revision ?? 0;
   const restartLock = `incident:${item.incident_id}:restart`;
   const repairLock = `incident:${item.incident_id}:repair`;
   const restarting = restartAction.isRunning("restart");
@@ -245,6 +245,9 @@ export function IncidentInboxCard({
         {item.release_id && (
           <IdChip value={item.release_id} label="线上版本" onClick={() => nav.openRelease(item.release_id!)} />
         )}
+        {item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        )}
         {item.investigation_state && (
           <StatusBadge
             value={item.investigation_state}
@@ -435,7 +438,6 @@ export function AttentionInboxCard({
   nav: AppNavigation;
 }) {
   const resumeAction = useCommandAction(hub);
-  const task = hub.tasks.find(t => t.task_id === item.task_id);
   const { attention } = item;
   const workerOffline = hub.stackHealth?.worker.online === false;
   const resumeLock = `task:${item.task_id}:resume`;
@@ -443,13 +445,16 @@ export function AttentionInboxCard({
   const liveResumePending = resumeAction.pendingConflict
     ? hub.pending.find(p => p.idempotency_key === resumeAction.pendingConflict!.idempotency_key) ?? null
     : null;
+  const hasRevisions = typeof item.version === "number"
+    && typeof item.control_revision === "number"
+    && typeof item.input_validity_revision === "number";
 
   const resumeTask = async () => {
-    if (!task || resuming) return;
-    const outcome = await resumeAction.run(`${taskPath(task.task_id)}/resume`, {
-      expected_version: task.version,
-      expected_control_revision: task.control_revision,
-      expected_input_validity_revision: task.input_validity_revision,
+    if (!hasRevisions || resuming) return;
+    const outcome = await resumeAction.run(`${taskPath(item.task_id)}/resume`, {
+      expected_version: item.version,
+      expected_control_revision: item.control_revision,
+      expected_input_validity_revision: item.input_validity_revision,
     }, "POST", {
       actionKey: "resume",
       lockKey: resumeLock,
@@ -477,10 +482,10 @@ export function AttentionInboxCard({
             : "查看任务";
 
   const resumeDisabledReason = hub.whyCannot("task.command", resumeLock)
-    ?? (task && task.state === "paused" && task.input_status !== "valid"
+    ?? (item.state === "paused" && item.input_status && item.input_status !== "valid"
       ? "请先在工作区确认人工交还的改动，再恢复任务" : undefined);
 
-  const canResume = attention.kind === "paused" && Boolean(task);
+  const canResume = attention.kind === "paused" && hasRevisions;
 
   return (
     <article className={`ch-inbox-card ${attention.kind === "failed" ? "accent-danger" : "accent-warn"}`}>
@@ -528,6 +533,9 @@ export function AttentionInboxCard({
       <p className="ch-inbox-summary">{attention.summary}</p>
       <div className="ch-inbox-meta-row">
         <span>建议下一步：{attention.next_action}</span>
+        {item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        )}
         <span className="ch-mono">{shortenId(item.task_id, 10, 4)}</span>
       </div>
       {resumeAction.error && (
@@ -582,6 +590,9 @@ export function HumanTestInboxCard({
       <p className="ch-inbox-summary">{item.summary}</p>
       <div className="ch-inbox-meta-row">
         <span>下一步：{item.next_action}</span>
+        {item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        )}
         {!item.can_conclude && <span className="ch-muted">当前账号无提交测试结论的权限</span>}
       </div>
     </article>

@@ -21,7 +21,7 @@ from modules.sync.events import append_event
 from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input
-from modules.workspaces.queries import workspace_read_spec_in_uow
+from modules.workspaces.queries import batch_task_workspace_read_specs_in_uow, workspace_read_spec_in_uow
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.agent.runtime import ContextPackage, ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
 from packages.contracts.agent.sessions import (
@@ -136,25 +136,15 @@ class TaskAgentApplication:
             role="verifier", idempotency_key=idempotency_key,
         )
 
-    def _load_work_item_descriptors(self, actor, task_id, work_item_id: str | None = None):
+    def _load_work_item_descriptors(self, actor, task_id, *, work_item_id: str | None = None):
         if self.descriptor_reader is None:
             return {}
-        specs = {}
-        with UnitOfWork(self.control_engine) as uow:
-            lock_task_access(uow, actor, task_id, "resource.read")
-            stmt = select(workspaces.c.work_item_id, workspaces.c.workspace_id).where(
-                workspaces.c.task_id == task_id,
-                workspaces.c.materialization_operation_id.is_not(None),
+        with UnitOfWork(self.engine) as uow:
+            specs = batch_task_workspace_read_specs_in_uow(
+                uow, actor, task_id, work_item_id=work_item_id,
             )
-            if work_item_id is not None:
-                stmt = stmt.where(workspaces.c.work_item_id == work_item_id)
-            for row in uow.connection.execute(stmt.limit(32)).mappings():
-                try:
-                    specs[row["work_item_id"]] = workspace_read_spec_in_uow(uow, actor, row["workspace_id"])
-                except TaskBoundaryError:
-                    continue
         descriptors = {}
-        for item_id, spec in specs.items():
+        for item_id, spec in specs:
             try:
                 loaded = self.descriptor_reader(spec)
             except Exception:
@@ -166,7 +156,7 @@ class TaskAgentApplication:
     def summary(self, actor, task_id):
         validate_actor(actor)
         descriptors = self._load_work_item_descriptors(actor, task_id)
-        with UnitOfWork(self.control_engine) as uow:
+        with UnitOfWork(self.engine) as uow:
             task, access = lock_task_access(uow, actor, task_id, "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
             return query_agent_summary_in_uow(uow, actor, task,
@@ -177,7 +167,7 @@ class TaskAgentApplication:
 
     def run_detail(self, actor, task_id, run_id):
         validate_actor(actor)
-        with UnitOfWork(self.control_engine) as uow:
+        with UnitOfWork(self.engine) as uow:
             task, _ = lock_task_access(uow, actor, task_id, "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
             return query_agent_run_in_uow(uow, task, run_id)
@@ -185,12 +175,12 @@ class TaskAgentApplication:
     def stream_batch(self, actor, task_id, run_id, *, after: int):
         from .stream_store import read_run_stream_batch
 
-        return read_run_stream_batch(self.control_engine, actor, task_id, run_id, after=after)
+        return read_run_stream_batch(self.engine, actor, task_id, run_id, after=after)
 
     def capabilities(self, actor, task_id, work_item_id):
         validate_actor(actor)
         descriptors = self._load_work_item_descriptors(actor, task_id, work_item_id=work_item_id)
-        with UnitOfWork(self.control_engine) as uow:
+        with UnitOfWork(self.engine) as uow:
             task, authorization = lock_task_access(uow, actor, task_id, "resource.read")
             item = uow.connection.execute(select(work_items).where(
                 work_items.c.task_id == task_id, work_items.c.work_item_id == work_item_id,
@@ -204,7 +194,7 @@ class TaskAgentApplication:
 
     def diff(self, actor, task_id, work_item_id):
         validate_actor(actor)
-        with UnitOfWork(self.control_engine) as uow:
+        with UnitOfWork(self.engine) as uow:
             task, _ = lock_task_access(uow, actor, task_id, "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
             if uow.connection.scalar(select(work_items.c.work_item_id).where(
@@ -218,7 +208,7 @@ class TaskAgentApplication:
         if self.diff_reader is None:
             raise TaskBoundaryError("agent_workspace_reader_unavailable")
         result = self.diff_reader(spec)
-        with UnitOfWork(self.control_engine) as uow:
+        with UnitOfWork(self.engine) as uow:
             task, _ = lock_task_access(uow, actor, task_id, "resource.read")
             authorize_current(uow, actor, task_resource(task), "operation.query")
             if workspace_read_spec_in_uow(uow, actor, workspace_id) != spec:

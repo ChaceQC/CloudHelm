@@ -2,12 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
 
 from modules.identity.actors import AuthenticatedActor
+from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.queries.pages import TaskPage
+from packages.contracts.queries.sync import CursorToken
 from packages.contracts.tasks.control import TaskCompletionReport
 from packages.contracts.tasks.requests import (
     AcceptWorkItemResultRequest,
@@ -46,8 +49,34 @@ _CREATE_RESPONSES = {
 }
 
 
+def _queries(request: Request) -> QueryApplication:
+    runtime = get_runtime(request)
+    queries = getattr(runtime, "queries", None)
+    return queries if queries is not None else QueryApplication(runtime.pools.normal, runtime.sync_epoch)
+
+
 def _result(result):
     return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
+
+
+@router.get("/api/projects/{project_id}/tasks", response_model=TaskPage, name="tasks.list")
+def task_list(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    after: CursorToken | None = None,
+    state: Annotated[str | None, Query(max_length=32)] = None,
+    search: Annotated[str | None, Query(max_length=80)] = None,
+):
+    return _queries(request).list_tasks(
+        actor,
+        project_id,
+        limit=limit,
+        after=after,
+        state=state,
+        search=search,
+    )
 
 
 @router.post("/api/projects/{project_id}/tasks", response_model=TaskCommandResult, status_code=201,

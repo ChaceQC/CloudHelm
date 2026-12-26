@@ -32,7 +32,7 @@ function formatMemberLabel(userId: string, displayName?: string | null): string 
 }
 
 export function ProjectMembersPanel({ hub }: { hub: Hub }) {
-  const project = hub.snapshot?.project;
+  const project = hub.project;
   const [items, setItems] = useState<RoleBindingView[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -215,7 +215,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         </button>
       </div>
 
-      {!hub.snapshot?.available_actions.includes("project.manage") && (
+      {!hub.availableActions.includes("project.manage") && (
         <Callout tone="info">当前账号没有项目管理权限，仅可查看已有角色绑定；需要项目所有者执行授权与撤销。</Callout>
       )}
 

@@ -15,7 +15,7 @@ from packages.contracts.execution.resources import ResourceAllocation
 from .application import read_reservation
 from .operation_index import engineering_operations
 from .registry import lock_pool, read_runner
-from .tables import resource_reservations
+from .tables import resource_pools, resource_reservations
 
 
 def check_local_ledger(application, registration, records):
@@ -54,8 +54,13 @@ def check_local_ledger(application, registration, records):
 
 
 class ResourceDispatcher:
-    def __init__(self, application, runner):
+    def __init__(self, application, runner, *, autopilot_client=None):
         self.application, self.runner = application, runner
+        self.autopilot_client = (
+            autopilot_client
+            if autopilot_client is not None
+            else getattr(application, "autopilot_client", None)
+        )
 
     def _request(self, reservation_id):
         with UnitOfWork(self.application.control_engine) as uow:
@@ -115,6 +120,21 @@ class ResourceDispatcher:
             ).values(allocation_json=changed.model_dump(mode="json"), receipt_json=receipt.model_dump(mode="json"),
                      receipt_sequence=receipt.sequence))
             _record_observation(uow, row, changed)
+            if current.state != "released" and changed.state == "released" and self.autopilot_client is not None:
+                host_id = uow.connection.scalar(
+                    select(resource_pools.c.physical_host_id).where(
+                        resource_pools.c.host_resource_pool_id == row["host_resource_pool_id"],
+                    )
+                )
+                if host_id is not None:
+                    from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+
+                    wake_host_capacity_waiters_in_uow(
+                        uow,
+                        host_id,
+                        f"res-{reservation_id}-{changed.allocation_revision}",
+                        client=self.autopilot_client,
+                    )
             return changed
 
     def _hold(self, reservation_id, state):
@@ -132,6 +152,21 @@ class ResourceDispatcher:
                 resource_reservations.c.reservation_id == reservation_id,
             ).values(allocation_json=changed.model_dump(mode="json")))
             _record_observation(uow, row, changed)
+            if current.state != "released" and changed.state == "released" and self.autopilot_client is not None:
+                host_id = uow.connection.scalar(
+                    select(resource_pools.c.physical_host_id).where(
+                        resource_pools.c.host_resource_pool_id == row["host_resource_pool_id"],
+                    )
+                )
+                if host_id is not None:
+                    from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+
+                    wake_host_capacity_waiters_in_uow(
+                        uow,
+                        host_id,
+                        f"res-{reservation_id}-{changed.allocation_revision}",
+                        client=self.autopilot_client,
+                    )
             return changed
 
 

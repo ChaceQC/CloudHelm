@@ -1,5 +1,5 @@
 import { describeProjectAcceptance, describeProjectPreview } from "../lib/preview";
-import type { BudgetCurrency, ProjectAcceptanceConfig, ProjectAutomationSettings, ProjectPreviewConfig } from "../types";
+import type { BudgetCurrency, ProjectAcceptanceConfig, ProjectAutomationInput, ProjectAutomationSettings, ProjectPreviewConfig } from "../types";
 
 export interface PolicySelection {
   human_test: "" | "required" | "disabled";
@@ -7,7 +7,7 @@ export interface PolicySelection {
 }
 
 export function DevelopmentPolicies({ settings, value, onChange, preview, acceptance, followLatest }: {
-  settings: ProjectAutomationSettings | undefined;
+  settings: ProjectAutomationInput | ProjectAutomationSettings | undefined;
   value: PolicySelection;
   onChange: (value: PolicySelection) => void;
   preview?: ProjectPreviewConfig | null;
@@ -16,8 +16,8 @@ export function DevelopmentPolicies({ settings, value, onChange, preview, accept
 }) {
   const previewHint = describeProjectPreview(preview);
   const humanTestRequired = settings?.default_human_test === "required";
-  const skipForbidden = humanTestRequired && !settings.default_human_test_skip_allowed;
-  const acceptanceSummary = settings?.delivery_policy.acceptance === "required" && acceptance?.mode === "none"
+  const skipForbidden = humanTestRequired && !settings?.default_human_test_skip_allowed;
+  const acceptanceSummary = settings?.delivery_policy?.acceptance === "required" && acceptance?.mode === "none"
     ? "项目要求至少一项验收检查。请确认所选提交的 cloudhelm.project.json 中已声明检查项。"
     : describeProjectAcceptance(acceptance);
   const commandCount = acceptance?.commands?.length ?? 0;

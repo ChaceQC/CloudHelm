@@ -80,16 +80,16 @@ function useAgentQuery<T>(scope: QueryScope, query: Hub["query"]) {
 }
 
 export function useAgentProgress(hub: Hub, task: Task | undefined, visible: boolean) {
-  const { snapshot, generation } = hub;
+  const { project, availableActions, generation } = hub;
   const taskId = task?.task_id ?? "";
-  const projectId = snapshot?.project.project_id ?? null;
-  const permissionRevision = snapshot?.project.permission_revision ?? null;
+  const projectId = project?.project_id ?? null;
+  const permissionRevision = hub.overview?.permission_revision ?? project?.permission_revision ?? null;
   const scope = useMemo(
     () => ({ generation, projectId, permissionRevision, taskId }),
     [generation, projectId, permissionRevision, taskId],
   );
-  const canRead = !!snapshot?.available_actions.includes("operation.query")
-    && snapshot.available_actions.includes("resource.read");
+  const canRead = availableActions.includes("operation.query")
+    && availableActions.includes("resource.read");
   const canQuery = !!generation && canRead && visible && !!taskId;
   const summary = useAgentQuery<AgentSummary>(scope, hub.query);
   const summaryRoute = `${taskPath(taskId)}/agent-summary`;
@@ -143,7 +143,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
   progress: ReturnType<typeof useAgentProgress>;
   onOpenTakeover?: (workItemId?: string) => void;
 }) {
-  const { snapshot } = hub;
+  const { availableActions } = hub;
   const taskId = task.task_id;
   const { scope, canRead, canQuery, summary, summaryRoute } = progress;
   const [selectedWorkItemId, setSelectedWorkItemId] = useState<string | null>(null);
@@ -591,7 +591,7 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
 
   const notices: string[] = [];
   if (!canRead) notices.push("当前账号没有读取 Agent 状态的权限。");
-  if (canRead && !snapshot?.available_actions.includes("workspace.write")) {
+  if (canRead && !availableActions.includes("workspace.write")) {
     notices.push("当前账号没有工作区写入权限，只能查看，无法启动或修改分工。");
   }
   if (currency !== "USD" && currency !== "CNY") {

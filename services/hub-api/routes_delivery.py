@@ -1,6 +1,8 @@
 """Archive delivery commands/queries and controlled one-shot SSH target onboarding."""
 
-from fastapi import APIRouter, Depends, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from modules.delivery.cancel_application import cancel_deployment
@@ -8,7 +10,7 @@ from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
 from modules.delivery.preauthorization import environment_authorization
 from modules.delivery.rollback import create_rollback_plan
-from modules.projects.delivery_progress import delivery_progress
+from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.deployments.cancellation import CancelDeploymentRequest, DeploymentCancellation
 from packages.contracts.deployments.preauthorization import EnvironmentAuthorization, SetEnvironmentAuthorization
@@ -21,7 +23,6 @@ from packages.contracts.deployments.readiness import DeploymentReadiness
 from packages.contracts.deployments.rollback import CreateRollbackPlanRequest, RollbackPlanResult
 from packages.contracts.deployments.records import (
     DeliveryObject,
-    DeploymentListView,
     DeploymentPreflight,
     DeploymentView,
     EnvironmentListView,
@@ -62,6 +63,8 @@ from packages.contracts.nodes.remote_bootstrap import (
     TargetListView,
 )
 from packages.contracts.queries.delivery_progress import DeliveryProgress
+from packages.contracts.queries.pages import DeliveryPage, DeploymentPlanPage
+from packages.contracts.queries.sync import CursorToken
 from packages.contracts.releases.registry import (
     CreateRegistryCredentialRequest,
     RegistryCredentialListView,
@@ -74,9 +77,39 @@ from .routes_resources import ControlActor, IdempotencyKey, NormalActor
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["delivery"])
 
 
+def _queries(request: Request) -> QueryApplication:
+    runtime = get_runtime(request)
+    queries = getattr(runtime, "queries", None)
+    return queries if queries is not None else QueryApplication(runtime.pools.normal, runtime.sync_epoch)
+
+
+@router.get("/deliveries", response_model=DeliveryPage, name="delivery.list")
+def list_deliveries(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    after: CursorToken | None = None,
+    task_id: Identifier | None = None,
+    release_id: Identifier | None = None,
+    binding_id: Identifier | None = None,
+    incident_id: Identifier | None = None,
+):
+    return _queries(request).list_deliveries(
+        actor,
+        project_id,
+        limit=limit,
+        after=after,
+        task_id=task_id,
+        release_id=release_id,
+        binding_id=binding_id,
+        incident_id=incident_id,
+    )
+
+
 @router.get("/deliveries/{delivery_id}", response_model=DeliveryProgress, name="delivery.progress")
-def progress(request: Request, project_id: Identifier, delivery_id: Identifier, actor: ControlActor):
-    return delivery_progress(get_runtime(request).delivery.control_engine, actor, project_id, delivery_id)
+def progress(request: Request, project_id: Identifier, delivery_id: Identifier, actor: NormalActor):
+    return _queries(request).delivery_progress(actor, project_id, delivery_id)
 
 
 @router.get("/environments/{binding_id}/preauthorization", response_model=EnvironmentAuthorization,
@@ -272,9 +305,24 @@ def configuration(request: Request, project_id: Identifier, config_id: Identifie
     return get_runtime(request).delivery.query(actor, project_id, "configuration", config_id)
 
 
-@router.get("/deployment-plans", response_model=DeploymentListView, name="delivery.plans.list")
-def list_plans(request: Request, project_id: Identifier, actor: ControlActor):
-    return get_runtime(request).delivery.list_deployments(actor, project_id)
+@router.get("/deployment-plans", response_model=DeploymentPlanPage, name="delivery.plans.list")
+def list_plans(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    after: CursorToken | None = None,
+    binding_id: Identifier | None = None,
+    status: Annotated[str | None, Query(max_length=40)] = None,
+):
+    return _queries(request).list_deployment_plans(
+        actor,
+        project_id,
+        limit=limit,
+        after=after,
+        binding_id=binding_id,
+        status=status,
+    )
 
 
 @router.post("/environments/{binding_id}/deployment-plans", response_model=DeliveryCommandResult, status_code=201,
@@ -338,8 +386,9 @@ def deployment_operation(request: Request, project_id: Identifier, operation_id:
 def cancel(request: Request, project_id: Identifier, operation_id: Identifier, actor: ControlActor,
            idempotency_key: IdempotencyKey,
            body: CancelDeploymentRequest = Depends(strict_body(CancelDeploymentRequest))):
-    return cancel_deployment(get_runtime(request).delivery.control_engine, actor, project_id, operation_id,
-        body, idempotency_key=idempotency_key)
+    runtime = get_runtime(request)
+    return cancel_deployment(runtime.delivery.control_engine, actor, project_id, operation_id,
+        body, idempotency_key=idempotency_key, autopilot_client=runtime.client)
 
 
 @router.post("/deployment-plans/{plan_id}/approvals", response_model=DeliveryCommandResult, name="delivery.plan.approve")

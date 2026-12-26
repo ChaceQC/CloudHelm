@@ -358,7 +358,7 @@ function ActionsForm({ hub, projectId, route, target, canDispatch, onSubmitted }
         </div>
       )}
       {!canDispatch && <p className="ch-field-hint">
-        {hub.snapshot?.available_actions.includes("actions.dispatch")
+        {hub.availableActions.includes("actions.dispatch")
           ? "Hub 尚未启用触发，或该工作流仍有未决触发。请先核对原操作。"
           : "当前账号没有触发权限，可以关联已有运行。"}
       </p>}

@@ -19,7 +19,7 @@ pub struct SessionState { pub generation: u64, pub current: Option<Session> }
 #[derive(Default)]
 pub struct HubState {
     pub session: Mutex<SessionState>,
-    pub stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    pub stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
     pub agent_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
     pub service_logs_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
 }
@@ -70,17 +70,26 @@ pub fn selected_session(state: &HubState, generation: &str) -> Result<Session, S
     Ok(value.clone())
 }
 
-// All stream replacement and connection transitions acquire these locks in this order.
-pub fn replace_stream(state: &HubState, generation: &str,
-                      handle: tauri::async_runtime::JoinHandle<()>) -> Result<(), String> {
+// 所有流替换、清理和连接切换按相同顺序加锁，避免死锁。
+pub fn replace_stream(
+    state: &HubState,
+    generation: &str,
+    subscription_id: String,
+    handle: tauri::async_runtime::JoinHandle<()>,
+) -> Result<(), String> {
     let guard = state.session.lock().map_err(|_| "session_unavailable")?;
     if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
         handle.abort();
         return Err("session_changed".into());
     }
     let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(previous) = stream.replace(handle) { previous.abort(); }
+    if let Some((_, previous)) = stream.replace((subscription_id, handle)) { previous.abort(); }
     Ok(())
+}
+
+pub fn clear_stream(state: &HubState, subscription_id: Option<&str>) -> Result<(), String> {
+    let _guard = state.session.lock().map_err(|_| "session_unavailable")?;
+    clear_named_stream(&state.stream, subscription_id)
 }
 
 fn clear_named_stream(
@@ -252,7 +261,7 @@ pub fn hub_transition(window: WebviewWindow, state: State<'_, HubState>, forget:
     guard.generation = guard.generation.checked_add(1).ok_or("session_unavailable")?;
     let current = guard.current.take();
     let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some(handle) = stream.take() { handle.abort(); }
+    if let Some((_, handle)) = stream.take() { handle.abort(); }
     let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
     if let Some((_, handle)) = agent_stream.take() { handle.abort(); }
     let mut service_logs_stream = state.service_logs_stream.lock().map_err(|_| "session_unavailable")?;
@@ -693,10 +702,10 @@ pub fn hub_ack(window: WebviewWindow, app: AppHandle, state: State<'_, HubState>
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_agent_stream, clear_service_logs_stream, confirmed_rejection_code,
+        clear_agent_stream, clear_service_logs_stream, clear_stream, confirmed_rejection_code,
         parse_window_theme, registered_command_id, replace_agent_stream,
-        replace_service_logs_stream, validate, validate_external_url, HubRequest, HubState, Reply,
-        Session, ValidatedPost,
+        replace_service_logs_stream, replace_stream, validate, validate_external_url, HubRequest,
+        HubState, Reply, Session, ValidatedPost,
     };
     use serde_json::json;
     use std::sync::{
@@ -1004,6 +1013,35 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
         });
         (handle, dropped, rx)
+    }
+
+    #[test]
+    fn clear_stream_respects_subscription_id() {
+        let state = state_with_generation("1");
+
+        let (h1, _d1, rx1) = spawn_tracked_task();
+        replace_stream(&state, "1", "sync-1".into(), h1).unwrap();
+
+        let (h2, d2, rx2) = spawn_tracked_task();
+        replace_stream(&state, "1", "sync-2".into(), h2).unwrap();
+        rx1.recv_timeout(Duration::from_secs(2)).expect("旧项目同步流应被取消");
+
+        clear_stream(&state, Some("sync-1")).unwrap();
+        assert_eq!(
+            state.stream.lock().unwrap().as_ref().map(|(id, _)| id.as_str()),
+            Some("sync-2")
+        );
+        assert!(!d2.load(Ordering::SeqCst));
+
+        clear_stream(&state, Some("sync-2")).unwrap();
+        assert!(state.stream.lock().unwrap().is_none());
+        rx2.recv_timeout(Duration::from_secs(2)).expect("匹配 ID 退订后应取消当前同步流");
+
+        let (h3, _d3, rx3) = spawn_tracked_task();
+        replace_stream(&state, "1", "sync-3".into(), h3).unwrap();
+        clear_stream(&state, None).unwrap();
+        assert!(state.stream.lock().unwrap().is_none());
+        rx3.recv_timeout(Duration::from_secs(2)).expect("传 None 退订后应无条件取消当前同步流");
     }
 
     #[test]

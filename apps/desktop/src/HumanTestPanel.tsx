@@ -24,8 +24,8 @@ type StepState = "done" | "active" | "pending";
 export function HumanTestPanel({ hub, task, nav }: { hub: Hub; task: Task; nav: AppNavigation }) {
   const identity = hub.identity?.session_id ?? "";
   const currentUserId = hub.identity?.user_id ?? "";
-  const project = hub.snapshot?.project.project_id ?? "";
-  const canRead = !!hub.snapshot?.available_actions.includes("resource.read");
+  const project = hub.project?.project_id ?? "";
+  const canRead = hub.availableActions.includes("resource.read");
   const route = taskPath(task.task_id);
 
   const sessionsResetKey = JSON.stringify([hub.generation ?? "", identity, project, task.task_id]);

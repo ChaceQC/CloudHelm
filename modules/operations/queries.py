@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.environment_state import resolve_environment_runtime
+from modules.delivery.environment_state import resolve_environment_runtime, resolve_plan_delivery_id
 from modules.delivery.target_facts import latest_observation
 from modules.identity.grants import user_display_names
 from modules.identity.tables import role_bindings
@@ -28,6 +28,7 @@ from modules.operations.tables import (
     probe_samples,
 )
 from modules.operations.webhook import channel_view_from_row, channels_configured
+from modules.projects.tables import project_deliveries
 from packages.contracts.operations.drift import DriftRecord
 from packages.contracts.operations.incidents import (
     Incident,
@@ -73,12 +74,33 @@ def _fallback_incident_live_source(item: Incident) -> IncidentLiveSource | None:
     )
 
 
-def _enrich_incident_names(item: Incident, names: dict[str, str]) -> Incident:
+def _resolve_incident_delivery_id(db, project_id: str, item: Incident) -> str | None:
+    if item.delivery_id:
+        return item.delivery_id
+    live_source = item.live_source
+    plan_id = item.confirmed_plan_id or (live_source.confirmed_plan_id if live_source else None)
+    operation_id = item.confirmed_operation_id or (live_source.confirmed_operation_id if live_source else None)
+    release_id = item.confirmed_release_id or (live_source.confirmed_release_id if live_source else None)
+    if plan_id is None and operation_id is None and release_id is None:
+        return None
+    return resolve_plan_delivery_id(
+        db,
+        project_id,
+        plan_id=plan_id,
+        operation_id=operation_id,
+        release_id=release_id,
+    )
+
+
+def _enrich_incident(db, project_id: str, item: Incident, names: dict[str, str]) -> Incident:
     updates: dict[str, str | None] = {}
     if item.owner_id:
         updates["owner_display_name"] = names.get(item.owner_id)
     if item.acknowledged_by:
         updates["acknowledged_by_display_name"] = names.get(item.acknowledged_by)
+    delivery_id = _resolve_incident_delivery_id(db, project_id, item)
+    if delivery_id != item.delivery_id:
+        updates["delivery_id"] = delivery_id
     return item.model_copy(update=updates) if updates else item
 
 
@@ -171,7 +193,7 @@ def list_incidents(engine, actor, project_id):
                 if uid
             ),
         )
-        enriched = tuple(_enrich_incident_names(item, names) for item in parsed)
+        enriched = tuple(_enrich_incident(db, project_id, item, names) for item in parsed)
         return IncidentList(
             items=enriched,
             can_manage=manage,
@@ -261,7 +283,18 @@ def incident_detail(engine, actor, project_id, incident_id):
             *_collect_notification_user_ids(db, incident_id),
         ]
         names = user_display_names(db, user_ids)
-        enriched_item = _enrich_incident_names(item, names)
+        enriched_item = _enrich_incident(db, project_id, item, names)
+        repair_delivery_ids = tuple(
+            db.scalars(
+                select(project_deliveries.c.delivery_id)
+                .where(
+                    project_deliveries.c.project_id == project_id,
+                    project_deliveries.c.incident_id == incident_id,
+                )
+                .order_by(project_deliveries.c.created_at.desc(), project_deliveries.c.delivery_id.desc())
+                .limit(64)
+            ).all()
+        )
 
         notifications = list_incident_notifications(db, incident_id, users=names)
         responses = list_incident_responses(db, project_id, incident_id)
@@ -342,6 +375,8 @@ def incident_detail(engine, actor, project_id, incident_id):
             probes=probes,
             recovery=recovery,
             notifications=notifications,
+            delivery_id=enriched_item.delivery_id,
+            repair_delivery_ids=repair_delivery_ids,
             deployment_id=confirmed_operation_id,
             active_operation_id=row["active_operation_id"],
             confirmed_plan_id=confirmed_plan_id,

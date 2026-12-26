@@ -521,9 +521,35 @@ def resolve_build_operation_in_uow(uow, operation_id: str):
     return record
 
 
+def settle_build_delivery_in_uow(
+    uow,
+    record,
+    *,
+    state: str | None = None,
+    autopilot_client=None,
+) -> int:
+    """构建进入 succeeded 或 failed 终态时，在同一提交事务内唤醒等待该构建的源码交付。"""
+    require_transaction(uow.connection)
+    if autopilot_client is None or record.source_kind != "source_revision":
+        return 0
+    resolved_state = state if state is not None else build_view(uow.connection, record).state
+    if resolved_state not in {"succeeded", "failed"}:
+        return 0
+    from modules.releases.requests import notify_delivery_after_build_in_uow
+
+    return notify_delivery_after_build_in_uow(
+        uow,
+        project_id=record.project_id,
+        build_operation_id=record.operation_id,
+        source_revision_id=record.source_revision_id,
+        client=autopilot_client,
+    )
+
+
 class BuildApplication:
-    def __init__(self, engine, control_engine, *, enqueue_operation=None):
+    def __init__(self, engine, control_engine, *, enqueue_operation=None, autopilot_client=None):
         self.engine, self.control_engine, self.enqueue_operation = engine, control_engine, enqueue_operation
+        self.autopilot_client = autopilot_client
 
     def request(self, actor, project_id: str, request: RequestBuildRequest, *, idempotency_key) -> BuildHttpResult:
         with UnitOfWork(self.engine) as uow:

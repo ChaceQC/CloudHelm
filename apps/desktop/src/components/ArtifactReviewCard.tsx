@@ -17,8 +17,8 @@ export function ArtifactReviewCard({
   session: HumanTestSession;
   nav: AppNavigation;
 }) {
-  const canReadReport = !!hub.snapshot?.available_actions.includes("operation.query");
-  const canReadResource = !!hub.snapshot?.available_actions.includes("resource.read");
+  const canReadReport = hub.availableActions.includes("operation.query");
+  const canReadResource = hub.availableActions.includes("resource.read");
   const canOpenDiff = canReadReport && canReadResource;
   const route = taskPath(task.task_id);
   const reportId = session.verification_report_id;

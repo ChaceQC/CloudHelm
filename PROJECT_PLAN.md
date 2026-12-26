@@ -11,7 +11,7 @@
 | 日常开发分支 | `dev`（合入 `main` 须经 PR 且 CI `仓库验证 / check` 通过） | [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md) |
 | 软件版本 | `0.35.0` | [pyproject.toml](pyproject.toml) |
 | 工作流应用版本 | `0.21.0`（DBOS Python `3.2.0`，单 Worker 10 队列） | [Hub Worker 说明](services/hub-worker/README.md) |
-| 对外接口协议 | Hub API `hub-api-r35`、Remote `0.16.0`、Runner `0.4.0`、`sync-r1`、`agent-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
+| 对外接口协议 | Hub API `hub-api-r36`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
 | 数据库与安装方式 | 同版配对、空库初始化（业务表 `cloudhelm` 121 张与 `dbos` 分 Schema） | [Hub 数据库初始化](docs/development/hub.md#2-数据库初始化与-10-个-dbos-队列) |
 
 开发阶段各组件保持同版配对，从空库安装当前 Hub，不保留旧库升级脚本或双写兼容分支。平台自身变更通过空库重装验证；业务应用数据库仍按 Release 绑定的线性迁移链升级，不因平台重装影响业务数据。
@@ -31,12 +31,12 @@
 | 4 | `REL-01～05`、`AUTO-03` | 已完成 | [源码、构建与发布](docs/implementation/backend-refactor/04-release.md) · [阶段 4 记录](docs/acceptance/backend-refactor/phase-4.md) | 从最终提交推导服务配置清单、隔离验证并生成独立 Release、按环境顺序准备部署 |
 | 5 | `ENV-01～05`、`AUTO-04` | 已完成 | [环境、部署与维护](docs/implementation/backend-refactor/05-environment.md) · [阶段 5 记录](docs/acceptance/backend-refactor/phase-5.md) | 按服务绑定环境运行配置、在预授权范围内自动部署与健康观察、统一重启/备份/恢复入口 |
 | 6 | `OPS-01～04`、`AUTO-05` | 已完成 | [监测、故障与修复](docs/implementation/backend-refactor/06-operations.md) · [阶段 6 记录](docs/acceptance/backend-refactor/phase-6.md) | 准确采样、故障复发不漏报、自动调查与授权处置、从线上版本建分支修复再上线并确认恢复 |
-| 7 | `QRY-01～03`、`AUTO-06` | 待开始（下一项） | [查询、同步与联验](docs/implementation/backend-refactor/07-integration.md#qry-01) | 首页与待办分页批量加载、压低日志订阅与摘要 SQL 开销、跑通无人值守端到端场景 |
-| 8 | `CUT-01～02` | 待开始 | [同版安装与联验](docs/implementation/backend-refactor/07-integration.md#cut-01) | 空库安装同版全组件，按无人值守场景与联验清单完成整体验收 |
+| 7 | `QRY-01～03`、`AUTO-06` | 已完成 | [查询、同步与联验](docs/implementation/backend-refactor/07-integration.md#qry-01) · [阶段 7 记录](docs/acceptance/backend-refactor/phase-7.md) | 首页与待办分页批量加载、压低日志订阅与摘要 SQL 开销、跑通无人值守端到端场景 |
+| 8 | `CUT-01～02` | 待开始（下一项） | [同版安装与联验](docs/implementation/backend-refactor/07-integration.md#cut-01) | 空库安装同版全组件，按无人值守场景与联验清单完成整体验收 |
 
 ### 当前执行入口与验收方式
 
-- **下一工作项**：阶段 7 [QRY-01](docs/implementation/backend-refactor/07-integration.md#qry-01)（首页与待办分页批量加载、压缩空闲日志订阅与摘要 SQL 开销，并打通无人值守全流程联验入口）。
+- **下一工作项**：阶段 8 [CUT-01](docs/implementation/backend-refactor/07-integration.md#cut-01)（同版全组件空库安装切换核对，并在最终候选上按 A～J 场景完成端到端验收）。
 - **单步交付约束**：每个工作项在同一批改动中直接替换旧入口并删除废弃符号，不保留兼容分支；完成后按改动风险运行定向校验与 CI 检查（见[日常检查脚本](docs/development/checks.md)），并同步更新[项目进度](PROJECT_PROGRESS.md)。
 - **阶段 8 最终联验入口**：以[无人值守场景](docs/implementation/backend-refactor/00-automation.md#auto-06)和[联验清单](docs/implementation/backend-refactor/07-integration.md#cut-02)为验收标准，在新空库和隔离节点台账上端到端验证。
 
@@ -70,12 +70,12 @@
 
 ## 4. 当前未决项与阻塞登记
 
-- **当前阻塞**：无。阶段 6 验证全部通过，可直接进入阶段 7 `QRY-01`。
+- **当前阻塞**：无。阶段 7 验证全部通过，可直接进入阶段 8 `CUT-01`。
 - **已知未决项与待补验证清单**：
 
 | 编号 | 未决项 | 现状与计划处理时机 |
 | --- | --- | --- |
-| O-01 | 后端重构阶段 7～8（`QRY-01`～`CUT-02`） | 尚未实施；涵盖首页与待办分页降噪、同步游标优化及空库同版安装后的无人值守全自动联验 |
+| O-01 | 后端重构阶段 8（`CUT-01～CUT-02`） | 尚未实施；需在空库安装同版全组件并按 A～J 端到端场景完成最终整体验收 |
 | O-02 | 独立 Runner 跨机编译中断与断网核对 | 尚未在独立 Linux 主机实测 BuildKit 编译中途重启 Runner 或切断 `runner/v1` 网络后的原操作核对与资源回收；安排在阶段 8 或最终跨机实测补齐 |
 | O-03 | 正式域名、生产 TLS 与客户端预览入口 | 本地 WSL/Windows 缺少独立公网域名与正式证书，正式客户端预览入口保持默认关闭；待生产级 TLS 实测后按支持矩阵评估开放 |
 | O-04 | 独立多账号人工验收、生产通知与真实账单 | 既有演练多由单人受托或离线模拟推进；多真实账号独立审批、生产告警渠道值班升级与付费模型实际账单核对纳入重构后整体验收 |

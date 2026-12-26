@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.engine import Engine
 
+from database.notifications import AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
 from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap_support import MaintenanceError, require_active_user, require_maintenance
@@ -95,6 +96,9 @@ class IdentityMaintenance:
                 revision = _next_revision(revision)
                 uow.connection.execute(update(users).where(users.c.user_id == request.user_id)
                     .values(status="disabled", revision=revision))
+                uow.invalidate_auth_cache(all_entries=True)
+                notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, "auth:*")
+                notify_in_uow(uow.connection, SYNC_EVENTS_CHANNEL, "*")
             operation_id = record_maintenance(uow, "maintenance.user.disable", MaintenanceResource(
                 resource_kind="user", resource_id=request.user_id, user_id=request.user_id,
             ), revision=revision)
@@ -164,6 +168,9 @@ def _revoke_session(uow, session_id):
         revision = _next_revision(revision)
         uow.connection.execute(update(device_sessions).where(device_sessions.c.session_id == session_id)
             .values(revoked_at=func.clock_timestamp(), revision=revision))
+        uow.invalidate_auth_cache(all_entries=True)
+        notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, "auth:*")
+        notify_in_uow(uow.connection, SYNC_EVENTS_CHANNEL, "*")
     operation_id = record_maintenance(uow, "maintenance.session.revoke", MaintenanceResource(
         resource_kind="device_session", resource_id=session_id, user_id=user_id,
     ), revision=revision)

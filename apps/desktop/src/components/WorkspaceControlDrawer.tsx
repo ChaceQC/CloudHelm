@@ -70,7 +70,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   const route = `/api/workspaces/${encodeURIComponent(workspaceId ?? "")}`;
   const devEnvListRoute = `/api/projects/${encodeURIComponent(task.project_id)}/tasks/${encodeURIComponent(task.task_id)}/development-environments`;
   const work = task.work_items.find(entry => entry.work_item_id === item.work_item_id);
-  const actions = hub.snapshot?.available_actions;
+  const actions = hub.availableActions;
   const canQuery = !!workspaceId && !!hub.generation && !!actions?.includes("operation.query")
     && actions.includes("resource.read");
   const readEditor = !!actions?.includes("workspace.write");

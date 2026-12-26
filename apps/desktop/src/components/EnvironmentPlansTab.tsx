@@ -3,15 +3,16 @@ import { objectPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
+import { usePaginatedQuery } from "../lib/usePaginatedQuery";
 import "../styles/deploy.css";
 import type {
-  DeliverySummaryItem,
+  DeploymentPlanPage,
+  DeploymentPlanSummary,
   EnvironmentConfigFileRef,
   EnvironmentView,
-  ReleaseListItem,
+  ReleaseSummaryItem,
   ResourceVector,
   RollbackPlanResult,
-  Task,
 } from "../types";
 import type { Hub } from "../useHub";
 import { IconPlan, IconRefresh, IconRocket } from "./Icons";
@@ -20,23 +21,18 @@ import { type ReleaseHeadingInfo, RollbackPlanModal, type RollbackTargetSpec } f
 
 function describeRelease(
   releaseId: string | null | undefined,
-  releaseMap: Map<string, ReleaseListItem>,
-  taskTitleMap: Map<string, string>,
+  releaseMap: Map<string, ReleaseSummaryItem>,
   fallbackTitle?: string | null,
 ): ReleaseHeadingInfo | null {
   if (!releaseId) return null;
   const rel = releaseMap.get(releaseId);
   const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
-  const taskId = typeof rel?.value.task_id === "string" ? rel.value.task_id : "";
-  const shortCommit = typeof rel?.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
-  const srcRev = rel?.source_revision_id ?? (typeof rel?.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
-  const fallback = !taskId
+  const shortCommit = rel?.commit_sha ? rel.commit_sha.slice(0, 8) : "";
+  const srcRev = rel?.source_revision_id ?? "";
+  const fallback = !rel?.task_id
     ? (shortCommit ? `源码提交 ${shortCommit}` : srcRev ? `源码 ${shortenId(srcRev, 10)}` : shortenId(releaseId, 12, 6))
     : shortenId(releaseId, 12, 6);
-  const title = rel?.task_title
-    || fallbackTitle
-    || (taskId ? taskTitleMap.get(taskId) : undefined)
-    || fallback;
+  const title = rel?.task_title || fallbackTitle || fallback;
   return {
     heading: seq ? `${seq} ${title}` : title,
     shortCommit,
@@ -51,7 +47,6 @@ export function EnvironmentPlansTab({
   bindingId,
   currentEnvRevision,
   envDetail,
-  plans,
   releaseItems = [],
   nav,
   onDeployOther,
@@ -63,8 +58,7 @@ export function EnvironmentPlansTab({
   bindingId: string;
   currentEnvRevision?: number;
   envDetail?: EnvironmentView | null;
-  plans: DeliverySummaryItem[];
-  releaseItems?: ReleaseListItem[];
+  releaseItems?: ReleaseSummaryItem[];
   nav: AppNavigation;
   onDeployOther: (bindingId: string) => void;
   onOpenBackups?: () => void;
@@ -79,13 +73,24 @@ export function EnvironmentPlansTab({
   const rollbackLockKey = `env:${bindingId}:rollback`;
   const isRollingBack = rollbackAction.isRunning(rollbackLockKey) || hub.isBusy(rollbackLockKey);
 
+  const planParams = useMemo(() => ({ binding_id: bindingId }), [bindingId]);
+  const envRev = hub.domainRevs.environmentById[bindingId] ?? 0;
+  const plansQuery = usePaginatedQuery<DeploymentPlanSummary, DeploymentPlanPage>({
+    hub,
+    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/deployment-plans` : "",
+    params: planParams,
+    limit: 20,
+    enabled: Boolean(projectId && bindingId && hub.availableActions.includes("resource.read")),
+    refreshKey: hub.domainRevs.deployments + envRev,
+    getId: item => item.object_id,
+    deletedIds: hub.deletedIdsOf("deployment_plan"),
+  });
+  const plans = plansQuery.items;
+  const totalPlans = plansQuery.totalCount ?? plans.length;
+
   const releaseMap = useMemo(
     () => new Map(releaseItems.map(item => [item.object_id, item])),
     [releaseItems],
-  );
-  const taskTitleMap = useMemo(
-    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
-    [hub.tasks],
   );
 
   const canManage = hub.can("project.manage", rollbackLockKey);
@@ -96,17 +101,15 @@ export function EnvironmentPlansTab({
     ?? envDetail?.runtime?.effective_release_id
     ?? envDetail?.observation?.state?.release_id
     ?? null;
-  const currentPlan = (liveConfirmedPlanId ? plans.find(p => p.object_id === liveConfirmedPlanId) : undefined)
-    ?? (currentEnvRevision != null
-      ? plans.find(p => p.revision === currentEnvRevision && p.status === "succeeded")
-        ?? plans.find(p => p.revision === currentEnvRevision)
-      : undefined);
+  const currentPlan = liveConfirmedPlanId
+    ? plans.find(p => p.object_id === liveConfirmedPlanId)
+    : plans.find(p => p.status === "succeeded");
 
   const validReleases = useMemo(
     () => releaseItems
       .filter(rel => rel.valid !== false && !rel.revoked_at)
       .map(rel => {
-        const info = describeRelease(rel.object_id, releaseMap, taskTitleMap);
+        const info = describeRelease(rel.object_id, releaseMap);
         const label = `${info?.heading ?? shortenId(rel.object_id, 12, 6)}${info?.shortCommit ? ` · ${info.shortCommit}` : ""}`;
         return {
           id: rel.object_id,
@@ -114,7 +117,7 @@ export function EnvironmentPlansTab({
           isCurrent: Boolean(liveConfirmedReleaseId && rel.object_id === liveConfirmedReleaseId),
         };
       }),
-    [releaseItems, releaseMap, taskTitleMap, liveConfirmedReleaseId],
+    [releaseItems, releaseMap, liveConfirmedReleaseId],
   );
 
   const submitRollback = async (payload: {
@@ -160,6 +163,7 @@ export function EnvironmentPlansTab({
           setRollbackTarget(null);
           setRollbackResult(null);
           setPlannedId(res.plan_id);
+          plansQuery.refresh();
           void hub.refresh();
           void hub.refreshInbox();
           return;
@@ -185,7 +189,7 @@ export function EnvironmentPlansTab({
     }
   };
 
-  const openDeploymentRollback = (planItem: DeliverySummaryItem) => {
+  const openDeploymentRollback = (planItem: DeploymentPlanSummary) => {
     rollbackAction.clearError();
     setRollbackResult(null);
     setRollbackTarget({
@@ -194,7 +198,6 @@ export function EnvironmentPlansTab({
       releaseId: planItem.release_id ?? null,
       deploymentId: planItem.operation_id ?? null,
       configRevisionId: planItem.config_revision_id ?? null,
-      revision: planItem.revision,
     });
   };
 
@@ -212,7 +215,6 @@ export function EnvironmentPlansTab({
   const currentReleaseInfo = describeRelease(
     liveConfirmedReleaseId ?? currentPlan?.release_id,
     releaseMap,
-    taskTitleMap,
     currentPlan?.task_title,
   );
   const effectiveTargetReleaseId = rollbackResult?.target_release_id
@@ -221,7 +223,6 @@ export function EnvironmentPlansTab({
   const targetReleaseInfo = describeRelease(
     effectiveTargetReleaseId,
     releaseMap,
-    taskTitleMap,
     rollbackTarget?.planItem?.task_title,
   );
 
@@ -229,9 +230,18 @@ export function EnvironmentPlansTab({
     <div className="ch-form-stack">
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
         <span className="ch-muted" style={{ fontSize: 12 }}>
-          共 {plans.length} 条针对「{envName}」的部署计划（应用回滚不动业务数据库，还原数据请前往「数据备份」）
+          共 {totalPlans} 条针对「{envName}」的部署计划（应用回滚不动业务数据库，还原数据请前往「数据备份」）
         </span>
         <div className="ch-btn-group">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            disabled={plansQuery.loading || plansQuery.refreshing}
+            onClick={plansQuery.refresh}
+          >
+            <IconRefresh size={12} />
+            <span>{plansQuery.refreshing ? "刷新中…" : "刷新"}</span>
+          </button>
           <ActionButton
             size="sm"
             disabled={!canManage || validReleases.length === 0 || isRollingBack}
@@ -265,116 +275,141 @@ export function EnvironmentPlansTab({
         </Callout>
       )}
 
+      {plansQuery.error && (
+        <ErrorNotice
+          code={plansQuery.error}
+          prefix="读取部署计划列表失败"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={plansQuery.refresh}>重试</button>}
+        />
+      )}
+
       {!rollbackTarget && rollbackAction.error && <ErrorNotice code={rollbackAction.error} prefix="生成回滚计划失败" />}
 
-      {plans.length === 0 ? (
+      {plansQuery.loading && plans.length === 0 ? (
+        <EmptyState icon={<IconPlan size={18} />} title="正在加载部署计划…" />
+      ) : plans.length === 0 ? (
         <EmptyState
           icon={<IconPlan size={18} />}
           title="这个环境还没有部署计划"
           description="任务完成打包后会自动生成计划，也可以点「新建部署计划」或「按指定 Release 回滚」。"
         />
       ) : (
-        <div className="ch-table-wrap">
-          <table className="ch-table">
-            <thead>
-              <tr>
-                <th>目标版本</th>
-                <th>状态</th>
-                <th>环境修订</th>
-                <th>计划 / 时间</th>
-                <th>操作 ID</th>
-                <th style={{ textAlign: "right" }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {plans.map(planItem => {
-                const isSucceeded = planItem.status === "succeeded";
-                const isCurrent = liveConfirmedPlanId
-                  ? planItem.object_id === liveConfirmedPlanId
-                  : (currentEnvRevision != null && planItem.revision === currentEnvRevision);
-                const canRollbackRow = isSucceeded && Boolean(planItem.operation_id || planItem.release_id);
-                const rollbackDisabledReason = !canManage
-                  ? manageDisabledReason
-                  : isCurrent
-                    ? "当前环境已确认运行此版本"
-                    : undefined;
-                const relInfo = describeRelease(planItem.release_id, releaseMap, taskTitleMap, planItem.task_title);
+        <>
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>目标版本</th>
+                  <th>状态</th>
+                  <th>计划 / 交付</th>
+                  <th>操作 ID</th>
+                  <th style={{ textAlign: "right" }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plans.map(planItem => {
+                  const isSucceeded = planItem.status === "succeeded";
+                  const isCurrent = Boolean(liveConfirmedPlanId && planItem.object_id === liveConfirmedPlanId);
+                  const canRollbackRow = isSucceeded && Boolean(planItem.operation_id || planItem.release_id);
+                  const rollbackDisabledReason = !canManage
+                    ? manageDisabledReason
+                    : isCurrent
+                      ? "当前环境已确认运行此版本"
+                      : undefined;
+                  const relInfo = describeRelease(planItem.release_id, releaseMap, planItem.task_title);
 
-                return (
-                  <tr key={planItem.object_id}>
-                    <td>
-                      {planItem.release_id && relInfo ? (
-                        <button
-                          type="button"
-                          className="ch-release-btn"
-                          title={`${relInfo.heading}${relInfo.shortCommit ? ` · ${relInfo.shortCommit}` : ""}\n${planItem.release_id}`}
-                          onClick={() => nav.openRelease(planItem.release_id!)}
-                        >
-                          <span className="ch-release-main">{relInfo.heading}</span>
-                          <span className="ch-release-sub">
-                            {relInfo.shortCommit && <span className="ch-code-inline">{relInfo.shortCommit}</span>}
-                            {(relInfo.createdAt || planItem.created_at) && (
-                              <TimeText value={relInfo.createdAt ?? planItem.created_at} relativeOnly />
-                            )}
-                          </span>
-                        </button>
-                      ) : (
-                        <span className="ch-muted">—</span>
-                      )}
-                    </td>
-                    <td>
-                      <StatusBadge
-                        value={planItem.status ?? (planItem.approved ? "approved" : "approval_pending")}
-                        domain="deployment"
-                      />
-                    </td>
-                    <td className="ch-mono">
-                      r{planItem.revision}
-                      {isCurrent && isSucceeded && <span className="ch-code-tag" style={{ marginLeft: 6 }}>当前生效</span>}
-                    </td>
-                    <td>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                        <IdChip value={planItem.object_id} onClick={() => nav.openPlan(planItem.object_id)} />
-                        {planItem.created_at && (
-                          <span className="ch-muted" style={{ fontSize: 12 }}>
-                            <TimeText value={planItem.created_at} relativeOnly />
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      {planItem.operation_id
-                        ? (
-                          <IdChip
-                            value={planItem.operation_id}
-                            onClick={() => nav.openOperation({ kind: "deployment", operationId: planItem.operation_id!, autoQuery: true })}
-                          />
-                        )
-                        : <span className="ch-muted">—</span>}
-                    </td>
-                    <td style={{ textAlign: "right" }}>
-                      <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
-                        {canRollbackRow && (
-                          <ActionButton
-                            size="sm"
-                            disabled={!!rollbackDisabledReason || isRollingBack}
-                            disabledReason={rollbackDisabledReason}
-                            onClick={() => openDeploymentRollback(planItem)}
+                  return (
+                    <tr key={planItem.object_id}>
+                      <td>
+                        {planItem.release_id && relInfo ? (
+                          <button
+                            type="button"
+                            className="ch-release-btn"
+                            title={`${relInfo.heading}${relInfo.shortCommit ? ` · ${relInfo.shortCommit}` : ""}\n${planItem.release_id}`}
+                            onClick={() => nav.openRelease(planItem.release_id)}
                           >
-                            {rollingBackId === planItem.object_id ? "生成中…" : "回滚到此版本"}
-                          </ActionButton>
+                            <span className="ch-release-main">{relInfo.heading}</span>
+                            <span className="ch-release-sub">
+                              {relInfo.shortCommit && <span className="ch-code-inline">{relInfo.shortCommit}</span>}
+                              {(relInfo.createdAt || planItem.created_at) && (
+                                <TimeText value={relInfo.createdAt ?? planItem.created_at} relativeOnly />
+                              )}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="ch-muted">—</span>
                         )}
-                        <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(planItem.object_id)}>
-                          打开详情
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <StatusBadge
+                            value={planItem.cancellation_status ?? planItem.status}
+                            domain="deployment"
+                          />
+                          {isCurrent && isSucceeded && <span className="ch-code-tag">当前生效</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <IdChip value={planItem.object_id} onClick={() => nav.openPlan(planItem.object_id)} />
+                            {planItem.delivery_id && (
+                              <IdChip value={planItem.delivery_id} label="交付" onClick={() => nav.openDelivery(planItem.delivery_id!)} />
+                            )}
+                          </div>
+                          {planItem.created_at && (
+                            <span className="ch-muted" style={{ fontSize: 12 }}>
+                              <TimeText value={planItem.created_at} relativeOnly />
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {planItem.operation_id
+                          ? (
+                            <IdChip
+                              value={planItem.operation_id}
+                              onClick={() => nav.openOperation({ kind: "deployment", operationId: planItem.operation_id!, autoQuery: true })}
+                            />
+                          )
+                          : <span className="ch-muted">—</span>}
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
+                          {canRollbackRow && (
+                            <ActionButton
+                              size="sm"
+                              disabled={!!rollbackDisabledReason || isRollingBack}
+                              disabledReason={rollbackDisabledReason}
+                              onClick={() => openDeploymentRollback(planItem)}
+                            >
+                              {rollingBackId === planItem.object_id ? "生成中…" : "回滚到此版本"}
+                            </ActionButton>
+                          )}
+                          <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(planItem.object_id)}>
+                            打开详情
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {plansQuery.nextCursor && (
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                disabled={plansQuery.loadingMore}
+                onClick={() => { void plansQuery.loadMore(); }}
+              >
+                {plansQuery.loadingMore ? "加载中…" : `加载更多计划（已显示 ${plans.length} / ${totalPlans}）`}
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       <RollbackPlanModal

@@ -1,8 +1,8 @@
-"""Append a public domain event and its Outbox record in one caller-owned UoW."""
+"""在调用方事务内写入公开领域事件、发件箱记录与同步通知。"""
 
 from uuid import uuid4
 
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 from sqlalchemy.engine import Connection
 
 from database.uow import require_transaction
@@ -24,7 +24,7 @@ def append_event(
     payload: Contract,
     event_id: str | None = None,
 ) -> str:
-    """Event IDs are facts, not delivery cursors; no external delivery occurs here."""
+    """事件 ID 只标识提交记录，不代表分发游标；事务提交后触发监听唤醒。"""
     require_transaction(connection)
     public_payload = contract_payload(payload)
     try:
@@ -39,4 +39,5 @@ def append_event(
         raise ValueError("event_envelope_invalid") from None
     connection.execute(insert(event_log).values(**event.model_dump(mode="json")))
     connection.execute(insert(outbox).values(event_id=event.event_id))
+    connection.execute(text("SELECT pg_notify('cloudhelm_sync_events', :pid)"), {"pid": project_id})
     return event.event_id

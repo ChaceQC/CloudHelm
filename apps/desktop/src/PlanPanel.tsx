@@ -40,14 +40,14 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const [reworkReason, setReworkReason] = useState("");
   const reworkAction = useCommandAction(hub);
 
-  const projectId = hub.snapshot?.project.project_id ?? "";
+  const projectId = hub.project?.project_id ?? "";
   const planRoute = planId && projectId ? objectPath(projectId, "deployment-plans", planId) : undefined;
   const planQuery = useScopedQuery<Deployment>({
     hub,
     route: planRoute,
     enabled: Boolean(planRoute),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0plan\0${planId}`,
-    deps: [hub.domainRevs.delivery],
+    deps: [hub.domainRevs.deployments],
   });
   const value = planQuery.data ?? null;
   const error = planQuery.error;
@@ -60,7 +60,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
     route: projectId && releaseIdForQuery ? objectPath(projectId, "releases", releaseIdForQuery) : undefined,
     enabled: Boolean(projectId && releaseIdForQuery),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0plan-release\0${releaseIdForQuery}`,
-    deps: [hub.domainRevs.delivery],
+    deps: [hub.domainRevs.releases],
   });
 
   const inProgress = !value?.cancellation_status
@@ -79,9 +79,10 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
 
   useEffect(() => {
     if (!awaitingResult || hub.connection !== "live" || error) return;
-    const timer = setTimeout(() => reloadPlan(), 10000);
-    return () => clearTimeout(timer);
-  }, [value, awaitingResult, hub.connection, error, reloadPlan]);
+    const onFocus = () => reloadPlan();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [awaitingResult, hub.connection, error, reloadPlan]);
 
   useEffect(() => {
     if (!copiedDigest) return;
@@ -127,14 +128,11 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const pending = value.status === "approval_pending";
   const expired = inProgress && approval && Date.parse(approval.expires_at) <= hub.now();
   const current = value.step_progress.find(step => step.status !== "succeeded");
-  const canApprove = !!hub.snapshot?.available_actions.includes("deployment.approve");
+  const canApprove = hub.availableActions.includes("deployment.approve");
 
   const relDetail = releaseQuery.data;
   const releaseSeq = relDetail?.sequence_number != null ? `#${relDetail.sequence_number}` : "";
-  const relTaskId = typeof relDetail?.value?.task_id === "string" ? relDetail.value.task_id : "";
-  const relTaskTitle = relDetail?.task_title
-    ?? (relTaskId ? hub.tasks.find(t => t.task_id === relTaskId)?.declaration.title : undefined)
-    ?? null;
+  const relTaskTitle = relDetail?.task_title ?? null;
   const relCommit = typeof relDetail?.value?.source_commit === "string"
     ? relDetail.value.source_commit.slice(0, 8)
     : "";
@@ -220,10 +218,22 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
               )}
               <IdChip value={value.plan.object_id} label="计划" />
               <IdChip value={configId} label="配置" onClick={() => nav.openObject(configId)} />
+              {value.delivery_id && (
+                <IdChip value={value.delivery_id} label="交付" onClick={() => nav.openDelivery(value.delivery_id!)} />
+              )}
             </div>
           </div>
 
           <div className="ch-btn-group">
+            {value.delivery_id && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openDelivery(value.delivery_id!)}
+              >
+                <span>交付进度</span>
+              </button>
+            )}
             {pending && canApprove && (
               <ActionButton
                 type="button"

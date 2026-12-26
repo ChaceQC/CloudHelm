@@ -45,7 +45,7 @@ def read_object(connection, project_id, kind, object_id):
     return DeliveryObject(object_id=object_id, digest=row["digest"], value=value)
 
 
-def write_object(context, kind, object_id, value, *, task_id=None):
+def write_object(context, kind, object_id, value, *, task_id=None, delivery_id=None):
     table, key, schema = OBJECTS[kind]
     value = schema.model_validate(value.model_dump(mode="python"))
     digest = delivery_digest(value)
@@ -64,9 +64,17 @@ def write_object(context, kind, object_id, value, *, task_id=None):
             request_digest=context.envelope.request_digest, authorization_action=context.envelope.action,
             input_version=digest if kind == "plan" else value.plan_digest,
         )
-    context.uow.connection.execute(insert(table).values(**{key: object_id}, project_id=context.project_id,
-        digest=digest, value_json=value.model_dump(mode="json"), command_id=context.envelope.command_id,
-        authorization_decision_id=context.authorization.envelope.decision_id))
+    values = {
+        key: object_id,
+        "project_id": context.project_id,
+        "digest": digest,
+        "value_json": value.model_dump(mode="json"),
+        "command_id": context.envelope.command_id,
+        "authorization_decision_id": context.authorization.envelope.decision_id,
+    }
+    if kind == "plan" and delivery_id is not None:
+        values["delivery_id"] = delivery_id
+    context.uow.connection.execute(insert(table).values(**values))
     return DeliveryObject(object_id=object_id, digest=digest, value=value)
 
 

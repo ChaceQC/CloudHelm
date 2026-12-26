@@ -1069,17 +1069,24 @@ def _find_reusable_plan(
     authorization,
     now,
     *,
+    delivery_id: str | None = None,
     recovery_of,
     registry_sources,
     allow_database_restart: bool,
 ):
     plans, approvals = deployment_plans.c, deployment_approvals.c
+    delivery_filter = (
+        plans.delivery_id == delivery_id
+        if delivery_id is not None
+        else plans.delivery_id.is_(None)
+    )
     plan_ids = connection.scalars(
         select(plans.plan_id)
         .outerjoin(deployment_approvals, approvals.plan_id == plans.plan_id)
         .where(
             plans.project_id == project_id,
             approvals.plan_id.is_(None),
+            delivery_filter,
             plans.value_json["binding"]["binding_id"].astext == binding_id,
             plans.value_json["release_id"].astext == release_id,
         )
@@ -1202,7 +1209,12 @@ def _ensure_config_revision(
     return created.object_id
 
 
-def _append_config_needed_event(uow: UnitOfWork, project_id: str, binding_id: str, result: PrepareDeploymentResult) -> None:
+def append_config_needed_event(
+    uow: UnitOfWork,
+    project_id: str,
+    binding_id: str,
+    result: PrepareDeploymentResult,
+) -> None:
     current = uow.connection.scalar(select(func.max(event_log.c.aggregate_version)).where(
         event_log.c.project_id == project_id,
         event_log.c.aggregate_kind == "delivery_config",
@@ -1219,6 +1231,9 @@ def _append_config_needed_event(uow: UnitOfWork, project_id: str, binding_id: st
         schema_version=DEPLOYMENT_PREPARE_SCHEMA,
         payload=result,
     )
+
+
+_append_config_needed_event = append_config_needed_event
 
 
 def prepare_deployment(
@@ -1411,6 +1426,7 @@ def prepare_deployment(
                             target,
                             context.authorization.envelope,
                             now,
+                            delivery_id=request.delivery_id,
                             recovery_of=request.recovery_of,
                             registry_sources=request.registry_sources,
                             allow_database_restart=request.allow_database_restart,
@@ -1419,6 +1435,7 @@ def prepare_deployment(
                     if created_new:
                         plan_obj = create_plan(context, binding_id, CreateDeploymentPlanRequest(
                             release_id=request.release_id,
+                            delivery_id=request.delivery_id,
                             registry_sources=request.registry_sources,
                             allow_database_restart=request.allow_database_restart,
                             recovery_of=request.recovery_of,

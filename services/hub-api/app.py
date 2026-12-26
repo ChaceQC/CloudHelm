@@ -5,9 +5,11 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 
 from database.settings import DatabaseSettings
 from modules.identity.actors import AuthenticatedActor
+from modules.sync.errors import SyncBoundaryError
 from modules.workflow.version import APPLICATION_VERSION
 from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.queries.stack_health import StackHealthView
@@ -92,6 +94,14 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     app.add_middleware(ManagementHostBoundary)
     app.add_middleware(_build_preview_proxy, clock=shared_clock)
     install_error_handlers(app)
+
+    @app.exception_handler(SyncBoundaryError)
+    async def sync_error(request: Request, error: SyncBoundaryError):
+        status = error.status_code if error.status_code in {403, 404, 409, 422, 503} else 500
+        return JSONResponse(
+            status_code=status,
+            content=ApiErrorResponse(code=error.code).model_dump(mode="json", exclude_defaults=True),
+        )
     app.include_router(identity_router)
     app.include_router(projects_router)
     app.include_router(tasks_router)

@@ -31,7 +31,7 @@ export function useEnvironmentAuthorization(hub: Hub, projectId: string, binding
   const query = useScopedQuery<EnvironmentAuthorization>({
     hub,
     route,
-    deps: [hub.domainRevs.environments[bindingId]],
+    deps: [(hub.domainRevs.environmentById[bindingId] ?? 0) + hub.domainRevs.environments],
   });
   const action = useCommandAction(hub);
   const lockKey = `POST:${route}`;

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.deployments.prepare import MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot
 from packages.contracts.deployments.readiness import DeploymentReadiness
@@ -17,6 +17,7 @@ INBOX_SCHEMA = "inbox-r1"
 
 class InboxPipelineItem(Contract):
     task_id: Identifier
+    delivery_id: Identifier | None = None
     title: str = Field(min_length=1, max_length=160)
     collaboration_mode: CollaborationMode
     state: TaskState
@@ -76,6 +77,7 @@ class InboxConfigNeeded(Contract):
 
 class InboxIncidentAction(Contract):
     incident_id: Identifier
+    delivery_id: Identifier | None = None
     binding_id: Identifier
     environment_id: Identifier
     severity: Literal["critical", "warning"]
@@ -86,25 +88,33 @@ class InboxIncidentAction(Contract):
     release_id: Identifier | None = None
     services: tuple[Identifier, ...] = Field(default=(), max_length=16)
     affected_services: tuple[Identifier, ...] = Field(default=(), max_length=16)
-    diagnosis_recommendation: Literal["inspect_entry", "request_restart", "request_repair", "inspect"] | None = None
+    diagnosis_recommendation: Literal[
+        "inspect_entry", "request_restart", "request_rollback", "request_repair", "inspect"
+    ] | None = None
     diagnosis_summary: str = Field(min_length=1, max_length=512)
     investigation_state: Literal["queued", "running", "succeeded", "failed", "interrupted"] | None = None
     agent_summary: str | None = Field(default=None, max_length=1200)
-    suggested_action: Literal["request_restart", "request_repair", "close", "inspect"]
+    suggested_action: Literal["request_restart", "request_rollback", "request_repair", "close", "inspect"]
     can_quick_restart: StrictBool
     can_quick_repair: StrictBool
 
 
 class InboxTaskAttention(Contract):
     task_id: Identifier
+    delivery_id: Identifier | None = None
     title: str = Field(min_length=1, max_length=160)
     state: TaskState
+    version: Revision = 0
+    control_revision: Revision = 0
+    input_validity_revision: Revision = 0
+    input_status: Literal["valid", "needs_review", "superseded"] = "valid"
     collaboration_mode: CollaborationMode
     attention: TaskAttention
 
 
 class InboxHumanTest(Contract):
     task_id: Identifier
+    delivery_id: Identifier | None = None
     title: str = Field(min_length=1, max_length=160)
     session_id: Identifier | None = None
     session_state: Literal["preparing", "awaiting_human", "testing"] | None = None

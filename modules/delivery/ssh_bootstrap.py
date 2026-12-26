@@ -400,9 +400,10 @@ def _run_reconcile_script(session, sudo_password, slug, target_id, selection, st
 
 
 class RemoteBootstrapApplication:
-    def __init__(self, engine, control_engine) -> None:
+    def __init__(self, engine, control_engine, *, client=None) -> None:
         self.engine = engine
         self.control_engine = control_engine
+        self.client = client
 
     def tunnel(self, actor, project_id: str, target_id: str,
                request: ReconnectTunnelRequest | None = None) -> RemoteTunnelView:
@@ -614,4 +615,6 @@ class RemoteBootstrapApplication:
 
         with UnitOfWork(self.engine) as uow:
             delivery_context(uow, actor, project_id, "project.manage")
-            return complete_target_executor_reconciliation(uow.connection, project_id, target_id, intent, observed)
+            return complete_target_executor_reconciliation(
+                uow.connection, project_id, target_id, intent, observed, client=self.client,
+            )

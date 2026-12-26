@@ -6,7 +6,7 @@ import { ProjectDeliveryFields } from "./components/ProjectDeliveryFields";
 import { SourceImportSelector } from "./components/SourceImportSelector";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { CollaborationMode, Project, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
+import type { CollaborationMode, Project, ProjectAutomationInput, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/ops-settings.css";
 
@@ -48,6 +48,32 @@ function parseDomainList(raw: string): string[] {
   return result;
 }
 
+function normalizeAutomation(raw?: ProjectAutomationInput | ProjectAutomationSettings | null): ProjectAutomationSettings {
+  const dp = raw?.delivery_policy;
+  return {
+    ...DEFAULT_AUTOMATION,
+    ...(raw ?? {}),
+    default_deployment_binding_ids: raw?.default_deployment_binding_ids ?? DEFAULT_AUTOMATION.default_deployment_binding_ids,
+    web_allowed_domains: raw?.web_allowed_domains ?? DEFAULT_AUTOMATION.web_allowed_domains,
+    delivery_policy: {
+      ...DEFAULT_AUTOMATION.delivery_policy,
+      ...(dp ?? {}),
+      target_branch: dp?.target_branch ?? null,
+      default_resources: dp?.default_resources
+        ? {
+            memory_mib: dp.default_resources.memory_mib ?? 0,
+            cpu_millicores: dp.default_resources.cpu_millicores ?? 0,
+            disk_bytes: dp.default_resources.disk_bytes ?? 0,
+            pids: dp.default_resources.pids ?? 0,
+            heavy_slots: dp.default_resources.heavy_slots ?? 0,
+            preview_slots: dp.default_resources.preview_slots ?? 0,
+          }
+        : null,
+      incident_actions: dp?.incident_actions ?? DEFAULT_AUTOMATION.delivery_policy.incident_actions,
+    },
+  };
+}
+
 export function ProjectSettingsPanel({
   hub,
   section = "all",
@@ -55,8 +81,7 @@ export function ProjectSettingsPanel({
   hub: Hub;
   section?: "all" | "general" | "source";
 }) {
-  const snapshot = hub.snapshot;
-  const project = snapshot?.project;
+  const project = hub.project;
   const projectId = project?.project_id ?? "";
 
   const [projectName, setProjectName] = useState<string>(() => project?.name ?? "");
@@ -64,10 +89,7 @@ export function ProjectSettingsPanel({
   const [automationDirty, setAutomationDirty] = useState(false);
   const nameDirtyRef = useRef(false);
   const formDirtyRef = useRef(false);
-  const [form, setForm] = useState<ProjectAutomationSettings>(() => ({
-    ...DEFAULT_AUTOMATION,
-    ...(project?.automation ?? {}),
-  }));
+  const [form, setForm] = useState<ProjectAutomationSettings>(() => normalizeAutomation(project?.automation));
   const [webDomainsText, setWebDomainsText] = useState<string>(
     () => (project?.automation?.web_allowed_domains ?? []).join("\n"),
   );
@@ -106,7 +128,7 @@ export function ProjectSettingsPanel({
     if (!settingsQuery.data) return;
     setProjectRev(prev => Math.max(prev, settingsQuery.data!.project_revision));
     if (!formDirtyRef.current) {
-      const merged = { ...DEFAULT_AUTOMATION, ...settingsQuery.data.automation };
+      const merged = normalizeAutomation(settingsQuery.data.automation);
       setForm(merged);
       setWebDomainsText((merged.web_allowed_domains ?? []).join("\n"));
     }
@@ -238,7 +260,7 @@ export function ProjectSettingsPanel({
       settingsQuery.setData({
         project_id: saved.project_id,
         project_revision: saved.revision,
-        automation: saved.automation,
+        automation: normalizeAutomation(saved.automation),
       });
     }
 
@@ -300,7 +322,7 @@ export function ProjectSettingsPanel({
         </button>
       </div>
 
-      {!hub.snapshot?.available_actions.includes("project.manage") && (
+      {!hub.availableActions.includes("project.manage") && (
         <Callout tone="info">修改项目名称和交付设置需要项目管理权限。</Callout>
       )}
 

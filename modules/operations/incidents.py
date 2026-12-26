@@ -399,6 +399,7 @@ def _transition(
     change: str,
     *,
     last_observed_at: datetime | None = None,
+    client=None,
 ) -> Incident:
     fields: dict[str, object] = {
         "revision": incident.revision + 1,
@@ -413,7 +414,7 @@ def _transition(
     elif status == "closed":
         fields["closed_at"] = now
     updated = incident.model_copy(update=fields)
-    persist_incident(connection, updated, change, now=now)
+    persist_incident(connection, updated, change, client=client, now=now)
     return updated
 
 
@@ -486,7 +487,7 @@ def _failure(
                 "impact": impact,
             }
         )
-        persist_incident(connection, updated, "regressed", now=now)
+        persist_incident(connection, updated, "regressed", client=client, now=now)
         return
 
     if policy is not None and not drift_id and streak_count < policy.settings.failure_threshold:
@@ -529,6 +530,7 @@ def _failure(
         confirmed_plan_id=runtime.effective_plan_id or runtime.confirmed_plan_id,
         confirmed_operation_id=runtime.effective_operation_id or runtime.confirmed_operation_id,
         confirmed_release_id=runtime.effective_release_id or runtime.confirmed_release_id,
+        delivery_id=runtime.confirmed_delivery_id,
         confirmed_services=confirmed_services,
     )
     persist_incident(connection, incident, "opened", client=client, now=now)
@@ -983,12 +985,13 @@ def evaluate(connection, binding_id: str, *, client=None, now: datetime | None =
                         "investigating",
                         "regressed",
                         last_observed_at=failed_at,
+                        client=client,
                     )
             continue
         if waiting:
             if item.status == "investigating":
-                _transition(connection, item, effective_now, "observing", "observing")
+                _transition(connection, item, effective_now, "observing", "observing", client=client)
             continue
-        resolved_item = _transition(connection, item, effective_now, "resolved", "resolved")
+        resolved_item = _transition(connection, item, effective_now, "resolved", "resolved", client=client)
         if auto_close:
-            _transition(connection, resolved_item, effective_now, "closed", "closed")
+            _transition(connection, resolved_item, effective_now, "closed", "closed", client=client)

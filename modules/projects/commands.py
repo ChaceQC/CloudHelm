@@ -148,6 +148,7 @@ def _apply(uow: UnitOfWork, project, request: ProjectRequest):
         uow.connection.execute(update(projects).where(
             projects.c.project_id == project["project_id"],
         ).values(**values))
+        uow.invalidate_auth_cache(project_id=project["project_id"])
     return outcome if changed else "unchanged", binding
 
 
@@ -217,6 +218,7 @@ class ProjectApplication:
                 uow.connection.execute(update(projects).where(
                     projects.c.project_id == request.project_id,
                 ).values(revision=2))
+                uow.invalidate_auth_cache(project_id=request.project_id)
             view = _projection(uow, request.project_id)
             result = ProjectCommandResult(
                 command_id=envelope.command_id, project_id=request.project_id,

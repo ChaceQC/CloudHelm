@@ -9,7 +9,9 @@ import {
 import { formatBytes, formatLocalTime, shortenId } from "./lib/format";
 import { useHubTime } from "./lib/hubTime";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { DeliverySummaryItem, RepositoryListView, RepositoryView } from "./types";
+import type {
+  DeploymentPlanPage, ProjectEnvironmentRef, RepositoryListView, RepositoryView,
+} from "./types";
 import type { Hub } from "./useHub";
 import "./styles/environment-authorization.css";
 
@@ -24,11 +26,11 @@ const MIB = 1024 * 1024;
 
 export function EnvironmentAuthorizationPanel({ hub }: { hub: Hub }) {
   const [selected, setSelected] = useState("");
-  if (!hub.snapshot) return null;
-  const { project, objects, available_actions } = hub.snapshot;
-  const authorized = available_actions.includes("project.manage") && available_actions.includes("deployment.approve");
-  const environments = objects.filter(item => item.kind === "environment");
-  const environment = environments.find(item => item.object_id === selected) ?? environments[0];
+  if (!hub.overview || !hub.project) return null;
+  const project = hub.project;
+  const authorized = hub.availableActions.includes("project.manage") && hub.availableActions.includes("deployment.approve");
+  const environments = hub.environments;
+  const environment = environments.find(item => item.binding_id === selected) ?? environments[0];
 
   return (
     <section className="ch-card ch-env-auth">
@@ -41,16 +43,16 @@ export function EnvironmentAuthorizationPanel({ hub }: { hub: Hub }) {
           </p>
           <label className="ch-field">
             <span className="ch-field-label">授权环境</span>
-            <select className="ch-select" value={environment.object_id} onChange={e => setSelected(e.target.value)}>
+            <select className="ch-select" value={environment.binding_id} onChange={e => setSelected(e.target.value)}>
               {environments.map(env => (
-                <option key={env.object_id} value={env.object_id}>
-                  {env.environment_id || shortenId(env.object_id)}{env.target_id && ` · 节点 ${env.target_id}`}
+                <option key={env.binding_id} value={env.binding_id}>
+                  {env.environment_id || shortenId(env.binding_id)}{env.target_id && ` · 节点 ${env.target_id}`}
                 </option>
               ))}
             </select>
           </label>
           <BindingAuthorization
-            key={`${hub.generation}:${project.project_id}:${environment.object_id}`}
+            key={`${hub.generation}:${project.project_id}:${environment.binding_id}`}
             hub={hub} projectId={project.project_id} environment={environment}
           />
         </>
@@ -60,9 +62,9 @@ export function EnvironmentAuthorizationPanel({ hub }: { hub: Hub }) {
 }
 
 function BindingAuthorization({ hub, projectId, environment }: {
-  hub: Hub; projectId: string; environment: DeliverySummaryItem;
+  hub: Hub; projectId: string; environment: ProjectEnvironmentRef;
 }) {
-  const { query, action, save, lockKey } = useEnvironmentAuthorization(hub, projectId, environment.object_id);
+  const { query, action, save, lockKey } = useEnvironmentAuthorization(hub, projectId, environment.binding_id);
   const [draft, setDraft] = useState<EnvironmentAuthorization | null>(null);
   const [revokeRevision, setRevokeRevision] = useState<number | null>(null);
   const current = query.data;
@@ -112,7 +114,7 @@ function BindingAuthorization({ hub, projectId, environment }: {
       {action.error && <ErrorNotice code={action.error} prefix="更新失败，请重新读取预授权并核对" />}
       {revokeRevision !== null && <ConfirmDialog
         open title="撤销环境预授权" confirmLabel="确认撤销"
-        description={`将撤销「${environment.environment_id || environment.object_id}」的预授权。后续步骤不能继续使用这份授权，已执行的操作不会自动回滚。`}
+        description={`将撤销「${environment.environment_id || environment.binding_id}」的预授权。后续步骤不能继续使用这份授权，已执行的操作不会自动回滚。`}
         busy={action.running} confirmDisabled={!!blocked} confirmDisabledReason={blocked}
         onCancel={() => setRevokeRevision(null)}
         onConfirm={async () => { await save(revokeRevision, null); setRevokeRevision(null); }}
@@ -220,9 +222,14 @@ function ScopeFields({ hub, draft, source }: {
   hub: Hub; draft: EnvironmentAuthorization; source: RepositoryView;
 }) {
   const { scope } = draft;
-  const plans = (hub.snapshot?.objects ?? []).filter(item => item.kind === "plan" && item.binding_id === draft.binding_id);
+  const plansQuery = useScopedQuery<DeploymentPlanPage>({
+    hub,
+    route: `/api/projects/${encodeURIComponent(draft.project_id)}/deployment-plans?binding_id=${encodeURIComponent(draft.binding_id)}&limit=50`,
+    deps: [hub.domainRevs.deployments],
+  });
+  const plans = plansQuery.data?.items ?? [];
   const planId = scope?.configuration_plan_id;
-  const branch = scope?.target_branch ?? hub.snapshot?.project.automation.delivery_policy.target_branch
+  const branch = scope?.target_branch ?? hub.project?.automation?.delivery_policy?.target_branch
     ?? source.target_branch;
 
   return (

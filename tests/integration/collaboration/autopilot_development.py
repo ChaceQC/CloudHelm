@@ -32,7 +32,7 @@ from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.merge_tables import merge_queue
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.delivery_progress import delivery_progress
+from modules.queries.delivery_progress import delivery_progress
 from modules.repositories.tables import repositories
 from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log

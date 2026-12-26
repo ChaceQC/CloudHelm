@@ -9,7 +9,7 @@ import { useScopedQuery } from "../lib/useScopedQuery";
 import type {
   GitPushConfigView,
   Json,
-  ReleaseListView,
+  ReleasePage,
   RepositoryListView,
   Task,
   VerificationListView,
@@ -155,7 +155,7 @@ export function TaskAutoSummary({
   const [pushNotice, setPushNotice] = useState("");
   const handledDiffNonce = useRef<number>(0);
   const pushAction = useCommandAction(hub);
-  const projectId = hub.snapshot?.project.project_id ?? "";
+  const projectId = hub.project?.project_id ?? "";
   const pushLockKey = projectId ? `git-push:${projectId}` : undefined;
   const livePushPending = pushAction.pendingConflict
     ? hub.pending.find(item => item.idempotency_key === pushAction.pendingConflict!.idempotency_key) ?? null
@@ -206,7 +206,7 @@ export function TaskAutoSummary({
   const pushingRemote = pushAction.isRunning("push");
 
   const handleQuickPushRemote = async () => {
-    const project = hub.snapshot?.project;
+    const project = hub.project;
     const repoId = pushTargetInfo?.repositoryId;
     if (!project || !repoId || pushingRemote) return;
     setPushNotice("");
@@ -223,8 +223,8 @@ export function TaskAutoSummary({
     }
   };
 
-  const canReadResource = !!hub.snapshot?.available_actions.includes("resource.read");
-  const canRead = canReadResource && !!hub.snapshot?.available_actions.includes("operation.query");
+  const canReadResource = hub.availableActions.includes("resource.read");
+  const canRead = canReadResource && hub.availableActions.includes("operation.query");
 
   const verificationsQuery = useScopedQuery<VerificationListView>({
     hub,
@@ -240,20 +240,20 @@ export function TaskAutoSummary({
     route: task.delivery_id && canRead
       ? `/api/projects/${encodeURIComponent(task.project_id)}/deliveries/${encodeURIComponent(task.delivery_id)}`
       : undefined,
-    deps: [task.version, hub.domainRevs.tasks, hub.domainRevs.mergeQueue, hub.domainRevs.delivery],
+    deps: [task.version, hub.domainRevs.tasks, hub.domainRevs.mergeQueue, hub.domainRevs.deliveries, hub.domainRevs.deployments, hub.domainRevs.incidents],
   });
   const delivery = canRead && deliveryQuery.data?.delivery_id === task.delivery_id ? deliveryQuery.data : undefined;
-  const releasesQuery = useScopedQuery<ReleaseListView>({
+  const releasesQuery = useScopedQuery<ReleasePage>({
     hub,
-    route: `/api/projects/${encodeURIComponent(task.project_id)}/releases`,
+    route: `/api/projects/${encodeURIComponent(task.project_id)}/releases?limit=50`,
     enabled: !task.delivery_id && task.state === "completed" && canReadResource,
     resetKey: `${hub.generation ?? ""}\0${task.project_id}\0${task.task_id}`,
-    deps: [hub.domainRevs.tasks, hub.domainRevs.delivery],
+    deps: [hub.domainRevs.tasks, hub.domainRevs.releases],
   });
   const releaseId = task.delivery_id
     ? delivery?.release_id
     : task.state === "completed" && canReadResource
-      ? releasesQuery.data?.items.find(rel => rel.value.task_id === task.task_id)?.object_id
+      ? (releasesQuery.data?.items ?? []).find(rel => rel.task_id === task.task_id)?.object_id
       : null;
   const taskHasRelease = Boolean(releaseId);
 
@@ -570,7 +570,7 @@ export function TaskAutoSummary({
           action={<button type="button" className="ch-btn ch-btn-sm" onClick={deliveryQuery.reload}>重试</button>}
         />
       )}
-      {delivery && <DeliveryProgress delivery={delivery} objects={hub.snapshot!.objects} nav={nav} />}
+      {delivery && <DeliveryProgress hub={hub} delivery={delivery} nav={nav} onRefresh={deliveryQuery.reload} />}
 
       {showCompletionCard && (
         <CompletionReportView

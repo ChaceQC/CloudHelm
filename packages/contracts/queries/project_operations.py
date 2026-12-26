@@ -8,6 +8,7 @@ from pydantic import Field
 
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.queries.sync import CursorToken
 
 ProjectOperationKind = Literal[
     "build",
@@ -51,6 +52,7 @@ class ProjectOperationSummary(Contract):
     object_id: Identifier | None = None
     object_name: Annotated[str, Field(max_length=160)] | None = None
     task_id: Identifier | None = None
+    delivery_id: Identifier | None = None
     action: Annotated[str, Field(max_length=64)] | None = None
     state: Annotated[str, Field(max_length=64)]
     code: Annotated[str, Field(max_length=128)] | None = None
@@ -61,6 +63,7 @@ class ProjectOperationSummary(Contract):
 
 class ProjectOperationListView(Contract):
     items: tuple[ProjectOperationSummary, ...] = Field(default=(), max_length=100)
+    next_cursor: CursorToken | None = None
 
 
 class ProjectOperationDetailView(Contract):

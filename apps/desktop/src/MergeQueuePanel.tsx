@@ -8,7 +8,7 @@ import { shortenId } from "./lib/format";
 import type { AppNavigation, MergeQueueJumpTarget } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import "./styles/merge-test.css";
-import type { MergeQueueEntry, MergeQueuePage } from "./types";
+import type { MergeQueueEntry, MergeQueuePage, TaskPage } from "./types";
 import type { Hub } from "./useHub";
 
 type QueueFilter = "all" | "awaiting_evidence" | "conflict" | "active" | "merged" | "withdrawn";
@@ -67,7 +67,7 @@ export function MergeQueuePanel({
   const [enqueueTaskId, setEnqueueTaskId] = useState<string | undefined>(undefined);
   const lastNonce = useRef(0);
   const loadMoreSeqRef = useRef(0);
-  const projectId = hub.snapshot?.project.project_id ?? "";
+  const projectId = hub.project?.project_id ?? "";
 
   // 后端不传 state 默认返回活跃队列；查看历史已合入/已撤回时按精确 state 查询
   const queryState = filter === "merged" || filter === "withdrawn" ? filter : undefined;
@@ -119,9 +119,17 @@ export function MergeQueuePanel({
   const hasMore = activeExtra ? activeExtra.hasMore : Boolean(firstPage?.has_more);
   const total = activeExtra ? activeExtra.total : (firstPage?.total ?? 0);
 
+  const tasksPageQuery = useScopedQuery<TaskPage>({
+    hub,
+    route: projectId ? `/api/projects/${encodeURIComponent(projectId)}/tasks?limit=100` : undefined,
+    enabled: Boolean(projectId && hub.availableActions.includes("resource.read")),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0mq-task-titles`,
+    deps: [hub.domainRevs.tasks],
+  });
+
   const taskTitleMap = useMemo(
-    () => new Map(hub.tasks.map(t => [t.task_id, t.declaration.title])),
-    [hub.tasks],
+    () => new Map((tasksPageQuery.data?.items ?? []).map(t => [t.task_id, t.title])),
+    [tasksPageQuery.data],
   );
 
   const loadMore = () => {
@@ -456,7 +464,6 @@ export function MergeQueuePanel({
         hub={hub}
         entryId={activeEntryId}
         queueRank={queueRank}
-        tasks={hub.tasks}
         nav={nav}
         onMutated={reloadList}
       />
@@ -464,7 +471,6 @@ export function MergeQueuePanel({
       {enqueueOpen && (
         <MergeEnqueueModal
           hub={hub}
-          tasks={hub.tasks}
           initialTaskId={enqueueTaskId}
           close={() => setEnqueueOpen(false)}
           onSuccess={id => {

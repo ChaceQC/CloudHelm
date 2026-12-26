@@ -1,4 +1,4 @@
-"""Single-transaction project inbox aggregation for decision-first desktop views."""
+"""项目待办聚合查询：只扫描活跃任务与待处理事项，不依赖全量快照或 100 条硬限。"""
 
 from __future__ import annotations
 
@@ -20,15 +20,17 @@ from modules.delivery.deployment_tables import (
     environment_bindings,
 )
 from modules.delivery.target_facts import latest_observation
-from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
-from modules.identity.tables import role_bindings
-from modules.integration.human_test_tables import human_test_sessions
 from modules.operations.investigation_tables import incident_investigation_runs, incident_investigations
 from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import incidents
+from modules.queries._helpers import (
+    resolve_plan_delivery_ids_batch,
+    scoped_agent_task_id,
+    user_project_actions,
+)
+from modules.queries._task_stage_batch import batch_derive_task_states
 from modules.releases.tables import releases
 from modules.repositories.tables import source_revisions
-from modules.sync.snapshot import task_views
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.tables import current_workspaces as workspaces
@@ -61,6 +63,27 @@ _RUNNING_STAGE_META: dict[str, tuple[int, str]] = {
     "preparing_release": (5, "正在执行发布运行验证并打包 Release"),
 }
 
+_INBOX_REMEDIATION_REASONS: dict[str, str] = {
+    "remediation_budget_exhausted": "自动修复预算已用尽，已停止自动处置",
+    "remediation_cost_unknown": "存在未结算模型费用，自动处置已暂停等待费用核对",
+    "remediation_limit_reached": "已达自动处置次数或返工上限，请人工接手",
+    "remediation_not_authorized": "策略或环境预授权未开启对应自动动作，需人工决定",
+    "manual_inspection_required": "诊断建议人工排查现场",
+    "manual_intervention_required": "需要人工介入处理",
+    "emergency_maintenance_active": "目标机处于本机应急模式，自动处置已暂停",
+    "restore_result_unknown": "数据恢复结果不明，自动处置已暂停",
+    "monitoring_disconnected": "监测通道暂未连接，自动处置等待新观测",
+    "rollback_migration_risk_confirmation_required": "回滚涉及未确认的数据库迁移风险，需人工拍板",
+    "rollback_approval_required": "回滚计划等待人工审批",
+    "rollback_target_unavailable": "无可用历史稳定版本可回滚，需人工处置",
+    "no_safe_rollback_target": "无可用历史稳定版本可回滚，需人工处置",
+    "deployment_configuration_required": "回滚目标版本缺少环境配置，需补齐后继续",
+    "source_unverified": "线上版本来源未核实或处于混合多版本，需人工指定范围",
+    "database_or_init_service_restart_forbidden": "故障涉及数据库或初始化服务，禁止自动重启",
+    "monitoring_gap": "部署后监测探针存在缺口，需人工核对",
+    "monitoring_failed": "部署后首轮监测未通过，需人工核对",
+}
+
 
 def _trim(text: str | None, limit: int) -> str:
     cleaned = " ".join((text or "").split())
@@ -70,7 +93,6 @@ def _trim(text: str | None, limit: int) -> str:
 
 
 def _change_paths(connection, project_id: str, task_id: str, assignments: dict) -> tuple[str, ...]:
-    # 只取当前分工的路径，不加载完整工作区记录或人工交还的文件内容。
     ws = workspaces.c
     events = event_log.c
     receipt = events.payload["receipt"]
@@ -78,19 +100,24 @@ def _change_paths(connection, project_id: str, task_id: str, assignments: dict) 
         select(ws.work_item_id, receipt["path"].astext)
         .select_from(workspaces.join(event_log, events.aggregate_id == ws.workspace_id))
         .where(
-            ws.task_id == task_id, ws.work_item_id.in_(assignments),
-            events.project_id == project_id, events.aggregate_kind == "workspace",
+            ws.task_id == task_id,
+            ws.work_item_id.in_(assignments),
+            events.project_id == project_id,
+            events.aggregate_kind == "workspace",
             events.event_type == "workspace.operation_registered",
-            events.payload["applicable"].as_boolean(), receipt["outcome"].astext == "applied",
+            events.payload["applicable"].as_boolean(),
+            receipt["outcome"].astext == "applied",
         )
-        .order_by(events.created_at.desc(), events.aggregate_version.desc()).limit(128)
+        .order_by(events.created_at.desc(), events.aggregate_version.desc())
+        .limit(128)
     )
     handoffs = workspace_handoffs.c
     returned = connection.execute(
         select(ws.work_item_id, func.jsonb_array_elements(handoffs.record_json["changes"]).op("->>")("path"))
         .select_from(workspaces.join(workspace_handoffs, handoffs.workspace_id == ws.workspace_id))
         .where(ws.task_id == task_id, ws.work_item_id.in_(assignments), handoffs.state == "agent_owned")
-        .order_by(handoffs.created_at.desc()).limit(128)
+        .order_by(handoffs.created_at.desc())
+        .limit(128)
     )
     recorded = [*edits, *returned]
     edited_items = {item_id for item_id, _ in recorded}
@@ -98,8 +125,11 @@ def _change_paths(connection, project_id: str, task_id: str, assignments: dict) 
     for item_id, assignment in assignments.items():
         if item_id not in edited_items:
             paths.extend(assignment.get("writable_globs", ()))
-    return tuple(path for path in dict.fromkeys(paths) if path and path != "." and len(path) <= 240
-                 and not secret_context_path(path) and safe_context_text(path) == path)[:32]
+    return tuple(
+        path
+        for path in dict.fromkeys(paths)
+        if path and path != "." and len(path) <= 240 and not secret_context_path(path) and safe_context_text(path) == path
+    )[:32]
 
 
 def _task_change_context(
@@ -122,26 +152,37 @@ def _task_change_context(
     goal_summary = _trim(safe_context_text(goal), 256) if goal else None
 
     items = work_items.c
-    rows = connection.execute(select(items.work_item_id, items.run_requirements_json["assignment"]).where(
-        items.task_id == task_id, items.declaration_id == declaration_id,
-        items.state.in_(("submitted", "accepted")),
-    ).order_by(items.work_item_id))
-    assignments = {item_id: assignment or {} for item_id, assignment in rows
-                   if not assignment or (not assignment.get("transferred_to") and assignment["key"] != "integration")}
+    rows = connection.execute(
+        select(items.work_item_id, items.run_requirements_json["assignment"])
+        .where(
+            items.task_id == task_id,
+            items.declaration_id == declaration_id,
+            items.state.in_(("submitted", "accepted")),
+        )
+        .order_by(items.work_item_id)
+    )
+    assignments = {
+        item_id: assignment or {}
+        for item_id, assignment in rows
+        if not assignment or (not assignment.get("transferred_to") and assignment["key"] != "integration")
+    }
 
-    # 每个开发项只展示最近一次成功交付的摘要，等待工具或要求续跑的说明不属于交付内容。
     runs = agent_runs.c
     item_id = runs.start_json["context"]["work_item_id"].astext
     summaries = connection.execute(
         select(item_id, runs.result_json["handoff"]["summary"].astext)
         .join(agent_sessions, agent_sessions.c.session_id == runs.session_id)
         .where(
-            agent_sessions.c.task_id == task_id, agent_sessions.c.deleted_at.is_(None),
-            item_id.in_(assignments), runs.state == "succeeded",
+            agent_sessions.c.task_id == task_id,
+            agent_sessions.c.deleted_at.is_(None),
+            item_id.in_(assignments),
+            runs.state == "succeeded",
             runs.start_json["policy"]["role"].astext == "developer",
             runs.result_json["turn"]["reason_code"].astext == "agent_candidate_ready",
         )
-        .distinct(item_id).order_by(item_id, runs.created_at.desc(), runs.run_id.desc()).limit(6)
+        .distinct(item_id)
+        .order_by(item_id, runs.created_at.desc(), runs.run_id.desc())
+        .limit(6)
     )
     highlights = []
     for work_item_id, summary in summaries:
@@ -153,18 +194,6 @@ def _task_change_context(
     result = (task_title, goal_summary, tuple(highlights), paths)
     detail_cache[task_id] = result
     return result
-
-
-def _user_actions(connection, actor, project) -> set[str]:
-    actions = set(OWNER_ACTIONS) if actor.principal.subject_id == project.owner_user_id else set()
-    rows = connection.execute(select(role_bindings).where(
-        role_bindings.c.project_id == project.project_id,
-        role_bindings.c.user_id == actor.principal.subject_id,
-        role_bindings.c.revoked_at.is_(None),
-    )).mappings().all()
-    for row in rows:
-        actions.update(validate_role_actions(row["role"], row["actions"]))
-    return actions
 
 
 def _task_title(connection, task_id: str, cache: dict[str, str]) -> str:
@@ -189,86 +218,137 @@ def _read_release_cached(connection, project_id: str, release_id: str, cache: di
 def _collect_task_sections(
     uow, actor, project_id: str, actions: set[str],
 ) -> tuple[list[InboxPipelineItem], list[InboxTaskAttention], list[InboxHumanTest]]:
-    views = task_views(uow, actor, project_id)
-    ht_rows = uow.connection.execute(select(
-        human_test_sessions.c.task_id,
-        human_test_sessions.c.session_id,
-        human_test_sessions.c.state,
-    ).where(
-        human_test_sessions.c.project_id == project_id,
-        human_test_sessions.c.state.in_(("preparing", "awaiting_human", "testing")),
-    ).order_by(human_test_sessions.c.created_at.desc())).mappings().all()
-    active_ht: dict[str, Mapping[str, Any]] = {}
-    for row in ht_rows:
-        active_ht.setdefault(row["task_id"], row)
+    connection = uow.connection
+    t, td = tasks.c, task_declarations.c
+    ev = event_log.c
+    last_ev = (
+        select(ev.aggregate_id.label("task_id"), func.max(ev.created_at).label("last_event_at"))
+        .where(ev.project_id == project_id, ev.aggregate_kind == "task")
+        .group_by(ev.aggregate_id)
+        .subquery()
+    )
+    updated_expr = func.coalesce(last_ev.c.last_event_at, t.created_at)
 
+    filters = [
+        t.project_id == project_id,
+        t.deleted_at.is_(None),
+        t.state.notin_(("completed", "cancelled")),
+    ]
+    scoped_task = scoped_agent_task_id(uow, actor)
+    if scoped_task is not None:
+        filters.append(t.task_id == scoped_task)
+
+    task_rows = connection.execute(
+        select(
+            tasks,
+            td.declaration_json.label("declaration_json"),
+            td.declaration_json["title"].astext.label("title"),
+        )
+        .select_from(
+            tasks
+            .join(task_declarations, (td.project_id == t.project_id) & (td.declaration_id == t.declaration_id))
+            .outerjoin(last_ev, last_ev.c.task_id == t.task_id)
+        )
+        .where(*filters)
+        .order_by(updated_expr.desc(), t.task_id.desc())
+        .limit(100)
+    ).mappings().all()
+    if not task_rows:
+        return [], [], []
+
+    batch_states = batch_derive_task_states(connection, project_id, task_rows)
     can_conclude = bool({"human_test.pass", "human_test.skip"} & actions)
     pipelines: list[InboxPipelineItem] = []
     attentions: list[InboxTaskAttention] = []
     human_tests: list[InboxHumanTest] = []
     seen_ht_tasks: set[str] = set()
 
-    for view in views:
-        title = _trim(view.declaration.title, 160)
-        if view.stage in _RUNNING_STAGE_META:
-            step_index, summary = _RUNNING_STAGE_META[view.stage]
-            req_items = [item for item in view.work_items if item.required]
-            done_items = sum(1 for item in req_items if item.state in {"submitted", "accepted"})
-            if view.stage == "developing" and len(req_items) > 1:
-                summary = f"{summary}（已完成 {done_items}/{len(req_items)} 项）"
-            pipelines.append(InboxPipelineItem(
-                task_id=view.task_id,
-                title=title,
-                collaboration_mode=view.collaboration_mode,
-                state=view.state,
-                stage=view.stage,
-                step_index=step_index,
-                progress_summary=summary,
-                work_item_total=len(req_items),
-                work_item_done=done_items,
-            ))
-        elif view.stage == "needs_attention" and view.attention is not None:
-            if view.attention.kind == "human_test":
-                ht = active_ht.get(view.task_id)
-                seen_ht_tasks.add(view.task_id)
-                human_tests.append(InboxHumanTest(
-                    task_id=view.task_id,
+    for row in task_rows:
+        tid = row["task_id"]
+        info = batch_states[tid]
+        title = _trim(safe_context_text(row["title"] or tid), 160)
+        if info.stage in _RUNNING_STAGE_META:
+            step_index, summary = _RUNNING_STAGE_META[info.stage]
+            if info.stage == "developing" and info.required_total > 1:
+                summary = f"{summary}（已完成 {info.required_done}/{info.required_total} 项）"
+            pipelines.append(
+                InboxPipelineItem(
+                    task_id=tid,
+                    delivery_id=info.delivery_id,
                     title=title,
-                    session_id=ht["session_id"] if ht else None,
-                    session_state=ht["state"] if ht else None,
-                    summary=view.attention.summary,
-                    next_action=view.attention.next_action,
-                    can_conclude=can_conclude,
-                ))
+                    collaboration_mode=row["collaboration_mode"],
+                    state=row["state"],
+                    stage=info.stage,
+                    step_index=step_index,
+                    progress_summary=summary,
+                    work_item_total=min(info.required_total, 128),
+                    work_item_done=min(info.required_done, 128),
+                )
+            )
+        elif info.stage == "needs_attention" and info.attention is not None:
+            if info.attention.kind == "human_test":
+                ht = info.active_human_test
+                seen_ht_tasks.add(tid)
+                if len(human_tests) < 64:
+                    human_tests.append(
+                        InboxHumanTest(
+                            task_id=tid,
+                            delivery_id=info.delivery_id,
+                            title=title,
+                            session_id=ht["session_id"] if ht else None,
+                            session_state=ht["state"] if ht else None,
+                            summary=info.attention.summary,
+                            next_action=info.attention.next_action,
+                            can_conclude=can_conclude,
+                        )
+                    )
             else:
-                attentions.append(InboxTaskAttention(
-                    task_id=view.task_id,
+                attentions.append(
+                    InboxTaskAttention(
+                        task_id=tid,
+                        delivery_id=info.delivery_id,
+                        title=title,
+                        state=row["state"],
+                        version=int(row["version"]),
+                        control_revision=int(row["control_revision"]),
+                        input_validity_revision=int(row["input_validity_revision"]),
+                        input_status=row["input_status"],
+                        collaboration_mode=row["collaboration_mode"],
+                        attention=info.attention,
+                    )
+                )
+        if (
+            row["state"] == "active"
+            and info.active_human_test is not None
+            and tid not in seen_ht_tasks
+            and len(human_tests) < 64
+        ):
+            ht = info.active_human_test
+            seen_ht_tasks.add(tid)
+            human_tests.append(
+                InboxHumanTest(
+                    task_id=tid,
+                    delivery_id=info.delivery_id,
                     title=title,
-                    state=view.state,
-                    collaboration_mode=view.collaboration_mode,
-                    attention=view.attention,
-                ))
-        if view.state == "active" and view.task_id in active_ht and view.task_id not in seen_ht_tasks:
-            ht = active_ht[view.task_id]
-            seen_ht_tasks.add(view.task_id)
-            human_tests.append(InboxHumanTest(
-                task_id=view.task_id,
-                title=title,
-                session_id=ht["session_id"],
-                session_state=ht["state"],
-                summary="正在进行人工测试，请完成后提交测试结论。",
-                next_action="打开隔离预览核对功能并提交通过或跳过结论。",
-                can_conclude=can_conclude,
-            ))
+                    session_id=ht["session_id"],
+                    session_state=ht["state"],
+                    summary="正在进行人工测试，请完成后提交测试结论。",
+                    next_action="打开隔离预览核对功能并提交通过或跳过结论。",
+                    can_conclude=can_conclude,
+                )
+            )
     return pipelines, attentions, human_tests
 
 
 def _collect_delivery_sections(
     connection, project, actions: set[str], now,
 ) -> tuple[list[InboxPendingApproval], list[InboxConfigNeeded]]:
-    env_rows = connection.execute(select(environment_bindings).where(
-        environment_bindings.c.project_id == project.project_id,
-    ).order_by(environment_bindings.c.environment_id.asc()).limit(128)).mappings().all()
+    env_rows = connection.execute(
+        select(environment_bindings)
+        .where(environment_bindings.c.project_id == project.project_id)
+        .order_by(environment_bindings.c.environment_id.asc())
+        .limit(128)
+    ).mappings().all()
     bindings_by_id = {row["binding_id"]: row for row in env_rows}
     title_cache: dict[str, str] = {}
     detail_cache: dict[str, tuple[str, str | None, tuple[str, ...], tuple[str, ...]]] = {}
@@ -276,7 +356,7 @@ def _collect_delivery_sections(
 
     plans, approvals = deployment_plans.c, deployment_approvals.c
     plan_rows = connection.execute(
-        select(plans.plan_id, plans.created_at)
+        select(plans.plan_id, plans.created_at, plans.delivery_id)
         .outerjoin(deployment_approvals, approvals.plan_id == plans.plan_id)
         .where(plans.project_id == project.project_id, approvals.plan_id.is_(None))
         .order_by(plans.created_at.desc(), plans.plan_id.desc())
@@ -287,20 +367,21 @@ def _collect_delivery_sections(
     can_manage = "project.manage" in actions
     pending_approvals: list[InboxPendingApproval] = []
     seen_bindings: set[str] = set()
-    pending_binding_releases: set[tuple[str, str]] = set()
 
     for row in plan_rows:
         plan_obj = read_object(connection, project.project_id, "plan", row["plan_id"])
         plan = plan_obj.value
         binding_id = plan.binding.binding_id
         binding_row = bindings_by_id.get(binding_id)
-        if (binding_row is None or binding_id in seen_bindings
-                or plan.start_before <= now
-                or plan.expected_state.environment_revision != binding_row["environment_revision"]
-                or binding_row["active_operation_id"] != plan.recovery_of):
+        if (
+            binding_row is None
+            or binding_id in seen_bindings
+            or plan.start_before <= now
+            or plan.expected_state.environment_revision != binding_row["environment_revision"]
+            or binding_row["active_operation_id"] != plan.recovery_of
+        ):
             continue
         seen_bindings.add(binding_id)
-        pending_binding_releases.add((binding_id, plan.release_id))
         manifest = _read_release_cached(connection, project.project_id, plan.release_id, release_cache)
         services = tuple(
             plan.step_inputs.get("service_update", {}).get("order") or sorted(plan.normalized_spec.services)
@@ -324,46 +405,48 @@ def _collect_delivery_sections(
             task_goal_summary = None
             change_highlights = ()
             changed_paths = ()
-            branch = connection.scalar(select(source_revisions.c.branch).where(
-                source_revisions.c.project_id == project.project_id,
-                source_revisions.c.source_revision_id == manifest.source_revision_id,
-            ))
+            branch = connection.scalar(
+                select(source_revisions.c.branch).where(
+                    source_revisions.c.project_id == project.project_id,
+                    source_revisions.c.source_revision_id == manifest.source_revision_id,
+                )
+            )
             branch_label = f"分支 {branch} · " if branch else ""
             summary = _trim(
                 f"{branch_label}源码版本 {manifest.source_revision_id}（提交 {manifest.source_commit[:8]}）：{action_label}，涉及 {len(services)} 个服务{mig_label}。",
                 512,
             )
         readiness = latest_plan_readiness(connection, project.project_id, plan.plan_id)
-        pending_approvals.append(InboxPendingApproval(
-            plan_id=plan.plan_id,
-            plan_digest=plan_obj.digest,
-            binding_id=binding_id,
-            environment_id=plan.binding.environment_id,
-            target_id=plan.binding.target_id,
-            release_id=plan.release_id,
-            current_release_id=binding_row["confirmed_release_id"],
-            delivery_id=manifest.delivery_id,
-            source_revision_id=manifest.source_revision_id,
-            task_id=manifest.task_id,
-            task_title=task_title,
-            task_goal_summary=task_goal_summary,
-            change_summary=summary,
-            change_highlights=change_highlights,
-            changed_paths=changed_paths,
-            source_commit=manifest.source_commit,
-            services=services,
-            has_database_migration=has_migration,
-            from_database_revision=from_rev,
-            target_database_revision=target_rev,
-            start_before=plan.start_before,
-            created_at=row["created_at"],
-            readiness=readiness,
-            readiness_ready=bool(readiness is not None and readiness.ready),
-            can_approve=can_approve,
-        ))
+        pending_approvals.append(
+            InboxPendingApproval(
+                plan_id=plan.plan_id,
+                plan_digest=plan_obj.digest,
+                binding_id=binding_id,
+                environment_id=plan.binding.environment_id,
+                target_id=plan.binding.target_id,
+                release_id=plan.release_id,
+                current_release_id=binding_row["confirmed_release_id"],
+                delivery_id=row["delivery_id"] or manifest.delivery_id,
+                source_revision_id=manifest.source_revision_id,
+                task_id=manifest.task_id,
+                task_title=task_title,
+                task_goal_summary=task_goal_summary,
+                change_summary=summary,
+                change_highlights=change_highlights,
+                changed_paths=changed_paths,
+                source_commit=manifest.source_commit,
+                services=services,
+                has_database_migration=has_migration,
+                from_database_revision=from_rev,
+                target_database_revision=target_rev,
+                start_before=plan.start_before,
+                created_at=row["created_at"],
+                readiness=readiness,
+                readiness_ready=bool(readiness is not None and readiness.ready),
+                can_approve=can_approve,
+            )
+        )
 
-    # 缺配置待办直接读持久化表 delivery_config_todos(state == "open")，
-    # 不会因后续发了新 Release 而消失，也不会因节点暂时离线而被隐藏。
     config_needed: list[InboxConfigNeeded] = []
     todos, rels, envs, tgts = (
         delivery_config_todos.c,
@@ -393,10 +476,7 @@ def _collect_delivery_sections(
                 & (tgts.target_id == envs.value_json["target_id"].astext),
             )
         )
-        .where(
-            todos.project_id == project.project_id,
-            todos.state == "open",
-        )
+        .where(todos.project_id == project.project_id, todos.state == "open")
         .order_by(todos.updated_at.desc(), todos.todo_id.desc())
         .limit(64)
     ).mappings().all()
@@ -431,51 +511,30 @@ def _collect_delivery_sections(
             raw_summary = (
                 f"环境 {binding.environment_id} 准备版本 {todo_row['release_id']} 还缺少或需确认{detail}，补齐并采用后将继续部署。"
             )
-        config_needed.append(InboxConfigNeeded(
-            todo_id=todo_row["todo_id"],
-            delivery_id=todo_row["delivery_id"],
-            binding_id=todo_row["binding_id"],
-            environment_id=binding.environment_id,
-            target_id=todo_row["registered_target_id"] or binding.target_id,
-            release_id=todo_row["release_id"],
-            source_revision_id=todo_row["source_revision_id"],
-            task_id=task_id,
-            task_title=task_title,
-            missing_resources=missing_resources,
-            missing_parameters=missing_params,
-            missing_secret_slots=missing_secrets,
-            missing_config_files=missing_configs,
-            summary=_trim(str(raw_summary), 512),
-            can_manage=can_manage,
-        ))
+        config_needed.append(
+            InboxConfigNeeded(
+                todo_id=todo_row["todo_id"],
+                delivery_id=todo_row["delivery_id"],
+                binding_id=todo_row["binding_id"],
+                environment_id=binding.environment_id,
+                target_id=todo_row["registered_target_id"] or binding.target_id,
+                release_id=todo_row["release_id"],
+                source_revision_id=todo_row["source_revision_id"],
+                task_id=task_id,
+                task_title=task_title,
+                missing_resources=missing_resources,
+                missing_parameters=missing_params,
+                missing_secret_slots=missing_secrets,
+                missing_config_files=missing_configs,
+                summary=_trim(str(raw_summary), 512),
+                can_manage=can_manage,
+            )
+        )
 
     return pending_approvals, config_needed
 
 
-_INBOX_REMEDIATION_REASONS: dict[str, str] = {
-    "remediation_budget_exhausted": "自动修复预算已用尽，已停止自动处置",
-    "remediation_cost_unknown": "存在未结算模型费用，自动处置已暂停等待费用核对",
-    "remediation_limit_reached": "已达自动处置次数或返工上限，请人工接手",
-    "remediation_not_authorized": "策略或环境预授权未开启对应自动动作，需人工决定",
-    "manual_inspection_required": "诊断建议人工排查现场",
-    "manual_intervention_required": "需要人工介入处理",
-    "emergency_maintenance_active": "目标机处于本机应急模式，自动处置已暂停",
-    "restore_result_unknown": "数据恢复结果不明，自动处置已暂停",
-    "monitoring_disconnected": "监测通道暂未连接，自动处置等待新观测",
-    "rollback_migration_risk_confirmation_required": "回滚涉及未确认的数据库迁移风险，需人工拍板",
-    "rollback_approval_required": "回滚计划等待人工审批",
-    "rollback_target_unavailable": "无可用历史稳定版本可回滚，需人工处置",
-    "no_safe_rollback_target": "无可用历史稳定版本可回滚，需人工处置",
-    "deployment_configuration_required": "回滚目标版本缺少环境配置，需补齐后继续",
-    "source_unverified": "线上版本来源未核实或处于混合多版本，需人工指定范围",
-    "database_or_init_service_restart_forbidden": "故障涉及数据库或初始化服务，禁止自动重启",
-    "monitoring_gap": "部署后监测探针存在缺口，需人工核对",
-    "monitoring_failed": "部署后首轮监测未通过，需人工核对",
-}
-
-
 def _resolve_incident_release_id(item: Incident, report: DiagnosisReport | None, binding_row) -> str | None:
-    """优先使用建单固化的 incident.live_source，不盲目回退到当前环境的最新运行版本。"""
     live = item.live_source
     if live is not None:
         if live.confirmed_release_id:
@@ -511,10 +570,16 @@ def _remediation_note(remediation_row: Mapping[str, Any] | None) -> str | None:
     stop_reason = remediation_row.get("stop_reason")
     todo_kind = remediation_row.get("pending_todo_kind")
     if status == "stopped":
-        label = _INBOX_REMEDIATION_REASONS.get(stop_reason or todo_kind or "", f"自动处置已停止（{stop_reason or '请人工接手'}）")
+        label = _INBOX_REMEDIATION_REASONS.get(
+            stop_reason or todo_kind or "",
+            f"自动处置已停止（{stop_reason or '请人工接手'}）",
+        )
         return f"【自动处置已停止】{label}"
     if status == "waiting_human":
-        label = _INBOX_REMEDIATION_REASONS.get(todo_kind or stop_reason or "", f"等待人工处理（{todo_kind or stop_reason or '请核对现场'}）")
+        label = _INBOX_REMEDIATION_REASONS.get(
+            todo_kind or stop_reason or "",
+            f"等待人工处理（{todo_kind or stop_reason or '请核对现场'}）",
+        )
         return f"【待人工处理】{label}"
     if status == "waiting_observation" and todo_kind:
         label = _INBOX_REMEDIATION_REASONS.get(todo_kind, f"自动处置等待观察（{todo_kind}）")
@@ -599,6 +664,9 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         return []
 
     incident_ids = [row["incident_id"] for row in rows]
+    parsed_items = [Incident.model_validate(row["value_json"]) for row in rows]
+    reports = [DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None for row in rows]
+
     latest_run_by_incident: dict[str, Mapping[str, Any]] = {}
     if "incident.respond" in actions:
         rt, runs = incident_investigation_runs.c, agent_runs.c
@@ -611,7 +679,6 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         for rrow in run_rows:
             latest_run_by_incident.setdefault(rrow["incident_id"], rrow)
 
-        # 兼容仅写入 incident_investigations.command_id 的历史记录。
         legacy_cmds = {
             row["incident_id"]: row["legacy_inv_command_id"]
             for row in rows
@@ -638,11 +705,21 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
     ).mappings().all()
     remediation_by_incident = {row["incident_id"]: row for row in rem_rows}
 
-    env_rows = connection.execute(select(environment_bindings).where(
-        environment_bindings.c.project_id == project_id,
-    )).mappings().all()
+    env_rows = connection.execute(
+        select(environment_bindings).where(environment_bindings.c.project_id == project_id)
+    ).mappings().all()
     bindings_by_id = {row["binding_id"]: row for row in env_rows}
     release_cache: dict[str, ReleaseManifest] = {}
+
+    delivery_queries = [
+        (
+            item.confirmed_plan_id or (item.live_source.confirmed_plan_id if item.live_source else None),
+            item.confirmed_operation_id or (item.live_source.confirmed_operation_id if item.live_source else None),
+            _resolve_incident_release_id(item, report, bindings_by_id.get(item.binding_id)),
+        )
+        for item, report in zip(parsed_items, reports, strict=True)
+    ]
+    resolved_deliveries = resolve_plan_delivery_ids_batch(connection, project_id, delivery_queries)
 
     can_restart_perm = {"incident.respond", "maintenance.approve"} <= actions
     can_repair_perm = {
@@ -650,17 +727,17 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
     } <= actions
     items: list[InboxIncidentAction] = []
 
-    for row in rows:
-        item = Incident.model_validate(row["value_json"])
-        report = DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None
+    for idx, (item, report) in enumerate(zip(parsed_items, reports, strict=True)):
         binding_row = bindings_by_id.get(item.binding_id)
         release_id = _resolve_incident_release_id(item, report, binding_row)
         services, affected_services = _incident_services(
             connection, project_id, binding_row, release_id, item, release_cache,
         )
         base_summary = (
-            report.inferences[0] if report and report.inferences
-            else report.suggestions[0] if report and report.suggestions
+            report.inferences[0]
+            if report and report.inferences
+            else report.suggestions[0]
+            if report and report.suggestions
             else item.impact
         )
         remediation_note = _remediation_note(remediation_by_incident.get(item.incident_id))
@@ -680,18 +757,16 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
             and (result_json.get("turn") or {}).get("reason_code") == "agent_diagnosis_ready"
         ):
             handoff = result_json.get("handoff") or {}
-            agent_summary = _trim(f"{handoff['summary']}\n建议　{handoff['next_action']}", 1200)
+            agent_summary = _trim(f"{handoff['summary']}\n建议：{handoff['next_action']}", 1200)
             agent_req = handoff.get("requested_action")
 
         if item.status == "resolved":
             suggested = "close"
         elif item.status == "observing" and (agent_req or (report and report.recommendation)) == "request_restart":
             suggested = "inspect"
-        elif agent_req in {"request_restart", "request_repair"}:
+        elif agent_req in {"request_restart", "request_rollback", "request_repair"}:
             suggested = agent_req
-        elif agent_req == "request_rollback":
-            suggested = "inspect"
-        elif report is not None and report.recommendation in {"request_restart", "request_repair"}:
+        elif report is not None and report.recommendation in {"request_restart", "request_rollback", "request_repair"}:
             suggested = report.recommendation
         else:
             suggested = "inspect"
@@ -700,39 +775,43 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         if report is not None:
             diag_rec = (
                 report.recommendation
-                if report.recommendation in {"inspect_entry", "request_restart", "request_repair", "inspect"}
+                if report.recommendation
+                in {"inspect_entry", "request_restart", "request_rollback", "request_repair", "inspect"}
                 else "inspect"
             )
 
         is_open = item.status in {"investigating", "observing"}
-        items.append(InboxIncidentAction(
-            incident_id=item.incident_id,
-            binding_id=item.binding_id,
-            environment_id=item.environment_id,
-            severity=item.severity,
-            status=item.status,
-            impact=_trim(item.impact, 512),
-            opened_at=item.opened_at,
-            owner_id=item.owner_id,
-            release_id=release_id,
-            services=services,
-            affected_services=affected_services,
-            diagnosis_recommendation=diag_rec,
-            diagnosis_summary=diag_summary,
-            investigation_state=inv_state,
-            agent_summary=agent_summary,
-            suggested_action=suggested,
-            can_quick_restart=bool(item.status == "investigating" and can_restart_perm and release_id and services),
-            can_quick_repair=bool(is_open and can_repair_perm and release_id),
-        ))
+        items.append(
+            InboxIncidentAction(
+                incident_id=item.incident_id,
+                delivery_id=item.delivery_id or resolved_deliveries[idx],
+                binding_id=item.binding_id,
+                environment_id=item.environment_id,
+                severity=item.severity,
+                status=item.status,
+                impact=_trim(item.impact, 512),
+                opened_at=item.opened_at,
+                owner_id=item.owner_id,
+                release_id=release_id,
+                services=services,
+                affected_services=affected_services,
+                diagnosis_recommendation=diag_rec,
+                diagnosis_summary=diag_summary,
+                investigation_state=inv_state,
+                agent_summary=agent_summary,
+                suggested_action=suggested,
+                can_quick_restart=bool(item.status == "investigating" and can_restart_perm and release_id and services),
+                can_quick_repair=bool(is_open and can_repair_perm and release_id),
+            )
+        )
     return items
 
 
 def build_project_inbox(uow, actor, project) -> ProjectInbox:
-    """Build a bounded, consistent inbox view within the caller's read-only transaction."""
+    """在单次只读事务中聚合项目待办、活跃流水线与缺配置/审批/故障事项。"""
     connection = uow.connection
     now = connection.scalar(select(func.clock_timestamp()))
-    actions = _user_actions(connection, actor, project)
+    actions = user_project_actions(uow, actor, project)
     pipelines, attentions, human_tests = _collect_task_sections(uow, actor, project.project_id, actions)
     pending_approvals, config_needed = _collect_delivery_sections(connection, project, actions, now)
     incident_actions = _collect_incident_actions(connection, project.project_id, actions)

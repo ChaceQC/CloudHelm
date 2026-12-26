@@ -173,6 +173,8 @@ def _invoke_create_release(
     ):
         if runtime.client is None:
             return None
+        subject_kind = "delivery" if delivery_id is not None else "release"
+        subject_id = delivery_id if delivery_id is not None else release_id
         dedupe_target = delivery_id or release_id
         return enqueue_delivery_advance_in_uow(
             inner_uow,
@@ -183,8 +185,8 @@ def _invoke_create_release(
             permission_revision=permission_revision,
             action="release.prepare_deployments",
             dedupe_key=make_bounded_dedupe_key("auto-prepare-deployments", dedupe_target),
-            subject_kind="release",
-            subject_id=release_id,
+            subject_kind=subject_kind,
+            subject_id=subject_id,
         )
 
     with UnitOfWork(runtime.engine) as uow:
@@ -400,6 +402,8 @@ def handle_delivery_advance_source(ctx: AutopilotContext) -> AutopilotOutcome:
                 view = build_view(uow.connection, rec)
                 if view.state in {"accepted", "running"}:
                     return AutopilotOutcome("waiting_external", "build_already_pending")
+                if view.state == "failed" and ctx.action == "delivery.after_build":
+                    return AutopilotOutcome("failed", "build_failed")
                 if view.state == "succeeded" and rec.source_revision_id == rev.source_revision_id:
                     reusable = find_reusable_build(
                         uow.connection,
@@ -771,6 +775,7 @@ def _resolve_prepare_subject(connection, ctx: AutopilotContext) -> tuple[str | N
             project_deliveries.c.delivery_id,
             project_deliveries.c.release_id,
             project_deliveries.c.task_id,
+            project_deliveries.c.source_revision_id,
         ).where(
             project_deliveries.c.project_id == ctx.project_id,
             project_deliveries.c.delivery_id == ctx.subject_id,
@@ -788,6 +793,28 @@ def _resolve_prepare_subject(connection, ctx: AutopilotContext) -> tuple[str | N
                 .order_by(releases.c.created_at.desc(), releases.c.release_id.desc())
                 .limit(1)
             )
+        if release_id is None and d_row.task_id is not None:
+            release_id = connection.scalar(
+                select(releases.c.release_id)
+                .where(
+                    releases.c.project_id == ctx.project_id,
+                    releases.c.task_id == d_row.task_id,
+                    releases.c.revoked_at.is_(None),
+                )
+                .order_by(releases.c.created_at.desc(), releases.c.release_id.desc())
+                .limit(1)
+            )
+        if release_id is None and d_row.source_revision_id is not None:
+            release_id = connection.scalar(
+                select(releases.c.release_id)
+                .where(
+                    releases.c.project_id == ctx.project_id,
+                    releases.c.source_revision_id == d_row.source_revision_id,
+                    releases.c.revoked_at.is_(None),
+                )
+                .order_by(releases.c.created_at.desc(), releases.c.release_id.desc())
+                .limit(1)
+            )
         return release_id, d_row.delivery_id, d_row.task_id
 
     release_id = ctx.subject_id
@@ -801,36 +828,6 @@ def _resolve_prepare_subject(connection, ctx: AutopilotContext) -> tuple[str | N
         return None, None, None
 
     delivery_id = rel_row.delivery_id
-    # 若去重键来自补齐配置、前序环境完成或直接交付唤醒，精准还原对应的 delivery_id（兼容含连字符的 ID）。
-    for prefix in (
-        "resume-cfg-",
-        "auto-next-env-",
-        "auto-prepare-deployments-",
-        "auto-prepare-delivery-",
-    ):
-        if not ctx.dedupe_key.startswith(prefix):
-            continue
-        rest = ctx.dedupe_key.removeprefix(prefix)
-        candidates: list[str] = [rest]
-        if "-release-" in rest:
-            candidates.append(rest.split("-release-", 1)[0])
-        if "-" in rest:
-            candidates.append(rest.rsplit("-", 1)[0])
-            candidates.append(rest.split("-", 1)[0])
-        seen: set[str] = set()
-        for candidate in candidates:
-            if not candidate or candidate in seen:
-                continue
-            seen.add(candidate)
-            exists = connection.scalar(select(project_deliveries.c.delivery_id).where(
-                project_deliveries.c.project_id == ctx.project_id,
-                project_deliveries.c.delivery_id == candidate,
-            ))
-            if exists is not None:
-                delivery_id = exists
-                break
-        break
-
     if delivery_id is None and rel_row.task_id is not None:
         delivery_id = connection.scalar(select(project_deliveries.c.delivery_id).where(
             project_deliveries.c.project_id == ctx.project_id,
@@ -925,13 +922,14 @@ def _prepare_deployments_in_order(
     if next_binding_id is None:
         return AutopilotOutcome("completed", "all_target_environments_deployed")
 
-    # 幂等键带上 delivery_id、release_id、binding_id 与当前环境 config_revision，补齐配置后自动绕过旧缓存。
+    # 幂等键带上当前工作流短摘要，避免容量释放或环境解锁后重放旧的 409 拒绝结果。
     prep_key = make_bounded_dedupe_key(
         "auto-prepare-plan",
         delivery_id or "manual",
         release_id,
         next_binding_id,
         f"cfgrev{next_config_revision}",
+        _short_hash(ctx.workflow_id),
     )
     prepared = prepare_deployment(
         runtime.engine,
@@ -943,6 +941,8 @@ def _prepare_deployments_in_order(
         idempotency_key=prep_key,
     ).body
     if prepared.outcome == "rejected":
+        if prepared.code in {"deployment_target_capacity_exceeded", "remote_target_capacity_unavailable"}:
+            return AutopilotOutcome("waiting_external", "waiting_host_capacity")
         return AutopilotOutcome("failed", prepared.code)
     if prepared.outcome == "config_needed":
         return AutopilotOutcome("waiting_user", "deployment_configuration_required")
@@ -958,6 +958,8 @@ def _prepare_deployments_in_order(
     if approved is None or approved.body.code == "deployment_manual_approval_required":
         return AutopilotOutcome("waiting_user", "deployment_manual_approval_required")
     if approved.body.outcome != "approved":
+        if approved.body.code in {"deployment_target_capacity_exceeded", "remote_target_capacity_unavailable"}:
+            return AutopilotOutcome("waiting_external", "waiting_host_capacity")
         return AutopilotOutcome("failed", approved.body.code)
     return AutopilotOutcome("waiting_external", "deployment_queued")
 

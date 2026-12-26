@@ -301,13 +301,13 @@ export function IncidentDetailPane({
   );
   const suggested = inv?.agent_requested_action ?? inv?.report.recommendation;
 
-  const snapshotEnvObj = hub.snapshot?.objects.find(
-    o => o.kind === "environment" && o.object_id === incident.binding_id,
-  );
+  const envRef = hub.environments.find(o => o.binding_id === incident.binding_id);
   const environmentRevision = envDetailQuery.data?.environment_revision
     ?? currentRuntime?.environment_revision
-    ?? snapshotEnvObj?.revision
+    ?? envRef?.revision
     ?? 0;
+  const incidentDeliveryId = data.delivery_id ?? incident.delivery_id ?? null;
+  const repairDeliveryIds = data.repair_delivery_ids ?? [];
 
   const restartServices = (() => {
     const rtServices = envDetailQuery.data?.runtime?.services;
@@ -669,6 +669,22 @@ export function IncidentDetailPane({
                 <IdChip value={releaseId} label="版本" onClick={() => nav.openRelease(releaseId)} />
               </>
             )}
+            {incidentDeliveryId && (
+              <>
+                <span>·</span>
+                <IdChip value={incidentDeliveryId} label="交付" onClick={() => nav.openDelivery(incidentDeliveryId)} />
+              </>
+            )}
+            {repairDeliveryIds.map((rdId, idx) => (
+              <span key={rdId} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <span>·</span>
+                <IdChip
+                  value={rdId}
+                  label={repairDeliveryIds.length > 1 ? `修复交付 #${idx + 1}` : "修复交付"}
+                  onClick={() => nav.openDelivery(rdId)}
+                />
+              </span>
+            ))}
           </div>
 
           <div className="ch-incident-pills">
@@ -1290,7 +1306,7 @@ export function IncidentDetailPane({
               选定的服务需归属同一发布版本，提交后将按对应版本的源码提交创建维护分支。
             </Callout>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-              {currentRuntime.services.map(svc => (
+              {(currentRuntime.services ?? []).map(svc => (
                 <label key={svc.service} className="ch-check" style={{ fontSize: 13 }}>
                   <input
                     type="checkbox"
@@ -1801,9 +1817,9 @@ function LiveSourceCard({
         <span className="ch-muted" style={{ fontSize: 12 }}>{emptyText}</span>
       ) : (
         <>
-          {source.unverified_services.length > 0 && (
+          {(source.unverified_services?.length ?? 0) > 0 && (
             <Callout tone="warn" title="存在来源未核对的服务">
-              以下服务当前无法确认所属发布版本或配置修订：<span className="ch-mono">{source.unverified_services.join("、")}</span>
+              以下服务当前无法确认所属发布版本或配置修订：<span className="ch-mono">{(source.unverified_services ?? []).join("、")}</span>
             </Callout>
           )}
           <KeyValueGrid items={[
@@ -1841,7 +1857,7 @@ function LiveSourceCard({
               ),
             }] : []),
           ]} />
-          {source.services.length > 0 && (
+          {(source.services?.length ?? 0) > 0 && (
             <div className="ch-table-wrap">
               <table className="ch-table">
                 <thead>
@@ -1855,7 +1871,7 @@ function LiveSourceCard({
                   </tr>
                 </thead>
                 <tbody>
-                  {source.services.map(svc => (
+                  {(source.services ?? []).map(svc => (
                     <tr key={svc.service}>
                       <td className="ch-mono">{svc.service}</td>
                       <td>

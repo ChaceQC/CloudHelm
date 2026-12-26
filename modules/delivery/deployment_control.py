@@ -16,7 +16,12 @@ from modules.delivery.deployment_planning import (
     check_database_secret_rotation_allowed, deployment_baseline, plan_steps, validate_registry_credentials,
 )
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
-from modules.delivery.deployment_tables import deployment_approvals, environment_bindings, environment_revisions
+from modules.delivery.deployment_tables import (
+    deployment_approvals,
+    deployment_plans,
+    environment_bindings,
+    environment_revisions,
+)
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
@@ -28,6 +33,7 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, a
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions
+from modules.projects.tables import project_deliveries
 from modules.releases.validity import check_release_validity, require_release_valid
 from modules.sync.events import append_event
 from packages.contracts.deployments.preauthorization import PreauthorizationSummary
@@ -230,9 +236,25 @@ def approve_plan(context, plan_id, request):
     manifest, now = validate_preflight(context, plan)
     preauthorization_command_id = None
     preauthorization_summary = None
-    effective_delivery_id = getattr(context, "delivery_id", None) or manifest.delivery_id
+    db = context.uow.connection
+    plan_delivery_id = db.scalar(
+        select(deployment_plans.c.delivery_id).where(
+            deployment_plans.c.project_id == context.project_id,
+            deployment_plans.c.plan_id == plan_id,
+        )
+    )
+    requested_delivery_id = request.delivery_id or getattr(context, "delivery_id", None)
+    if requested_delivery_id is not None:
+        delivery_exists = db.scalar(
+            select(project_deliveries.c.delivery_id).where(
+                project_deliveries.c.project_id == context.project_id,
+                project_deliveries.c.delivery_id == requested_delivery_id,
+            )
+        )
+        if delivery_exists is None:
+            raise TaskBoundaryError("delivery_not_found", status_code=404)
+    effective_delivery_id = requested_delivery_id or plan_delivery_id or manifest.delivery_id
     if revision is not None:
-        db = context.uow.connection
         grant = current_authorization(db, context.project_id, plan.value.binding.binding_id)
         if (grant.revision != revision or grant.command_id != context.actor.command_id
                 or grant.scope is None

@@ -21,7 +21,7 @@ from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.remote_store import approval_context, package_plan, pending_operations, save_projection, step_results
 from modules.delivery.remote_tables import remote_grants, remote_results
-from modules.delivery.target_facts import lock_target_execution, target_reconciliation_pending
+from modules.delivery.target_facts import lock_target_execution, read_target, target_reconciliation_pending
 from modules.operations.monitoring_activation import activate_post_deployment_monitoring
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import releases
@@ -447,6 +447,16 @@ def record_deployment_step_result(
                 release_id=plan.value.release_id,
                 completed_binding_id=binding.binding_id,
                 fallback_command_id=command_id,
+            )
+        if client is not None:
+            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+
+            target = read_target(db, project_id, binding.target_id, binding.installation_id)
+            wake_host_capacity_waiters_in_uow(
+                uow,
+                target.physical_host_id,
+                f"dep-{result.operation_id}",
+                client=client,
             )
     elif linked_incidents and (result.status == "failed_known" or cancellation in {"cancel_requested", "stopped"}):
         from modules.operations.remediation import on_deployment_failed_in_uow

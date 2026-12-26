@@ -16,7 +16,7 @@ from modules.releases import validation as release_validation
 from modules.execution.application import ResourceApplication
 from modules.execution.operation_index import read_operation
 from modules.integration.human_test_wiring import human_test_application
-from modules.operations.project_operations import get_project_operation, list_project_operations
+from modules.queries.operations import get_project_operation, list_project_operations
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
 from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log

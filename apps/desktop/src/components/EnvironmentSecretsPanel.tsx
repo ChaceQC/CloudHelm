@@ -11,7 +11,7 @@ import type {
   EnvironmentSecretListView,
   EnvironmentSecretView,
   EnvironmentView,
-  ReleaseListView,
+  ReleasePage,
 } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -259,7 +259,7 @@ export function EnvironmentSecretsPanel({
   const canManage = hub.can("project.manage");
   const manageDisabledReason = hub.whyCannot("project.manage");
   const basePath = `/api/projects/${encodeURIComponent(projectId)}/environments/${encodeURIComponent(bindingId)}`;
-  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+  const envRev = (hub.domainRevs.environmentById[bindingId] ?? 0) + hub.domainRevs.environments;
 
   const dataQuery = useScopedQuery<{
     secrets: EnvironmentSecretView[];
@@ -283,7 +283,7 @@ export function EnvironmentSecretsPanel({
     hub,
     enabled: Boolean(projectId),
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${activeReleaseId ?? ""}\0release-slots`,
-    deps: [hub.domainRevs.delivery],
+    deps: [hub.domainRevs.releases],
     fetcher: async isCurrent => {
       try {
         if (activeReleaseId) {
@@ -293,16 +293,12 @@ export function EnvironmentSecretsPanel({
           );
           return parseReleaseSlots(detail.value, activeReleaseId);
         }
-        const list = await hub.query<ReleaseListView>(
+        const list = await hub.query<ReleasePage>(
           `/api/projects/${encodeURIComponent(projectId)}/releases?limit=1`,
           isCurrent,
         );
-        const first = list.items[0];
+        const first = list.items?.[0];
         if (!first) return { releaseId: null, secrets: [], configFiles: [] };
-        const parsedFromList = parseReleaseSlots(first.value, first.object_id);
-        if (parsedFromList.secrets.length > 0 || parsedFromList.configFiles.length > 0) {
-          return parsedFromList;
-        }
         const detail = await hub.query<DeliveryObject>(
           `/api/projects/${encodeURIComponent(projectId)}/releases/${encodeURIComponent(first.object_id)}`,
           isCurrent,

@@ -95,6 +95,95 @@ export type ProjectInbox = {
   "human_tests"?: Array<InboxHumanTest>;
 };
 
+export type ProjectOverview = {
+  "schema_revision"?: "overview-r1";
+  "stream_id": string;
+  "cursor": number;
+  "permission_revision": number;
+  "captured_at": string;
+  "project": ProjectView;
+  "available_actions"?: Array<"resource.read" | "project.manage" | "task.command" | "task.cancel" | "workspace.write" | "candidate.submit" | "review.submit" | "human_test.enter" | "human_test.pass" | "human_test.request_changes" | "human_test.skip" | "deployment.approve" | "operation.request" | "operation.query" | "operation.stop" | "operation.reconcile" | "fact.archive" | "step.execute" | "emergency.execute" | "emergency.handover" | "incident.respond" | "incident.request" | "incident.approve" | "maintenance.request" | "maintenance.approve" | "actions.dispatch">;
+  "counts": ProjectOverviewCounts;
+  "environments"?: Array<ProjectEnvironmentRef>;
+};
+
+export type TaskPage = {
+  "items"?: Array<TaskSummaryItem>;
+  "next_cursor"?: string | null;
+  "total_count"?: number;
+};
+
+export type ReleasePage = {
+  "items"?: Array<ReleaseSummaryItem>;
+  "next_cursor"?: string | null;
+  "total_count"?: number;
+};
+
+export type DeploymentPlanPage = {
+  "items"?: Array<DeploymentPlanSummary>;
+  "next_cursor"?: string | null;
+  "total_count"?: number;
+};
+
+export type IncidentPage = {
+  "items"?: Array<Incident>;
+  "next_cursor"?: string | null;
+  "total_count"?: number;
+  "can_manage": boolean;
+  "can_respond": boolean;
+  "can_request": boolean;
+  "can_approve": boolean;
+  "channels_configured": boolean;
+};
+
+export type ProjectOperationListView = {
+  "items"?: Array<ProjectOperationSummary>;
+  "next_cursor"?: string | null;
+};
+
+export type DeliveryPage = {
+  "items"?: Array<DeliverySummaryItem>;
+  "next_cursor"?: string | null;
+  "total_count"?: number;
+};
+
+export type DeliveryProgress = {
+  "project_id": string;
+  "delivery_id": string;
+  "origin": "requirement" | "adoption" | "deployment_rework" | "incident_repair" | "source_revision" | "release";
+  "source_id": string;
+  "source_revision_id"?: string | null;
+  "source_commit": string;
+  "target_branch": string;
+  "project_revision": number;
+  "policy": DeliveryPolicy;
+  "binding_ids": Array<string>;
+  "parent_delivery_id"?: string | null;
+  "incident_id"?: string | null;
+  "source_deployment_id"?: string | null;
+  "human_test_session_id"?: string | null;
+  "source_push_operation_id"?: string | null;
+  "task_id"?: string | null;
+  "task_state"?: "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled" | null;
+  "completion_report_id": string | null;
+  "merge_entry_id": string | null;
+  "merge_state": "queued" | "preparing" | "awaiting_evidence" | "applying" | "merged" | "conflict" | "withdrawn" | null;
+  "build_operation_id": string | null;
+  "build_step"?: DeliveryStep | null;
+  "configuration": CandidateConfiguration | null;
+  "final_check": DeliveryStep | null;
+  "release_check": DeliveryStep | null;
+  "release_id": string | null;
+  "release_valid"?: boolean | null;
+  "release_invalid_reasons"?: Array<string>;
+  "deployments": Array<DeliveryDeployment>;
+  "related": Array<DeliveryRelation>;
+  "actions"?: Array<DeliveryActionHint>;
+  "last_completed": DeliveryStep | null;
+  "current": DeliveryStep | null;
+  "final_result": DeliveryStep | null;
+};
+
 type TaskAgentToolEvent = {
   "kind": "call" | "return" | "retry";
   "tool_call_id": string;
@@ -259,6 +348,7 @@ type ActionsOperation = {
 
 type InboxPipelineItem = {
   "task_id": string;
+  "delivery_id"?: string | null;
   "title": string;
   "collaboration_mode": "single" | "multi";
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
@@ -318,6 +408,7 @@ type InboxConfigNeeded = {
 
 type InboxIncidentAction = {
   "incident_id": string;
+  "delivery_id"?: string | null;
   "binding_id": string;
   "environment_id": string;
   "severity": "critical" | "warning";
@@ -328,31 +419,287 @@ type InboxIncidentAction = {
   "release_id"?: string | null;
   "services"?: Array<string>;
   "affected_services"?: Array<string>;
-  "diagnosis_recommendation"?: "inspect_entry" | "request_restart" | "request_repair" | "inspect" | null;
+  "diagnosis_recommendation"?: "inspect_entry" | "request_restart" | "request_rollback" | "request_repair" | "inspect" | null;
   "diagnosis_summary": string;
   "investigation_state"?: "queued" | "running" | "succeeded" | "failed" | "interrupted" | null;
   "agent_summary"?: string | null;
-  "suggested_action": "request_restart" | "request_repair" | "close" | "inspect";
+  "suggested_action": "request_restart" | "request_rollback" | "request_repair" | "close" | "inspect";
   "can_quick_restart": boolean;
   "can_quick_repair": boolean;
 };
 
 type InboxTaskAttention = {
   "task_id": string;
+  "delivery_id"?: string | null;
   "title": string;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
+  "version"?: number;
+  "control_revision"?: number;
+  "input_validity_revision"?: number;
+  "input_status"?: "valid" | "needs_review" | "superseded";
   "collaboration_mode": "single" | "multi";
   "attention": TaskAttention;
 };
 
 type InboxHumanTest = {
   "task_id": string;
+  "delivery_id"?: string | null;
   "title": string;
   "session_id"?: string | null;
   "session_state"?: "preparing" | "awaiting_human" | "testing" | null;
   "summary": string;
   "next_action": string;
   "can_conclude": boolean;
+};
+
+type ProjectView = {
+  "schema_revision"?: "identity-r1";
+  "project_id": string;
+  "name": string;
+  "owner_user_id": string;
+  "revision": number;
+  "permission_revision": number;
+  "policy_revision": number;
+  "automation"?: ProjectAutomationSettings;
+};
+
+export type ProjectOverviewCounts = {
+  "tasks_total"?: number;
+  "tasks_active"?: number;
+  "environments_total"?: number;
+  "releases_total"?: number;
+  "plans_total"?: number;
+  "plans_pending_approval"?: number;
+  "incidents_open"?: number;
+  "config_todos_open"?: number;
+  "human_tests_pending"?: number;
+};
+
+export type ProjectEnvironmentRef = {
+  "binding_id": string;
+  "environment_id": string;
+  "target_id"?: string | null;
+  "revision"?: number;
+  "digest": string;
+  "live_release_id"?: string | null;
+  "active_operation_id"?: string | null;
+  "active_delivery_id"?: string | null;
+  "confirmed_delivery_id"?: string | null;
+  "version_status"?: "uninitialized" | "confirmed" | "mixed" | "unknown";
+  "observation_status"?: "missing" | "current" | "stale" | "unknown" | "executor_takeover_pending";
+};
+
+export type TaskSummaryItem = {
+  "task_id": string;
+  "project_id": string;
+  "title": string;
+  "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
+  "version": number;
+  "control_revision": number;
+  "input_validity_revision": number;
+  "input_status": "valid" | "needs_review" | "superseded";
+  "ordinary_progress_closed"?: boolean;
+  "delivery_id"?: string | null;
+  "source_id"?: string | null;
+  "source_branch"?: string | null;
+  "target_branch"?: string | null;
+  "stage"?: "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done" | null;
+  "attention"?: TaskAttention | null;
+  "cancellation"?: CancellationIntent | null;
+  "work_item_count"?: number;
+  "created_at": string;
+  "updated_at": string;
+};
+
+export type ReleaseSummaryItem = {
+  "release_id": string;
+  "object_id": string;
+  "digest": string;
+  "created_at": string;
+  "sequence_number": number;
+  "source_kind"?: "source_revision" | "task_merge";
+  "source_revision_id"?: string | null;
+  "task_id"?: string | null;
+  "task_title"?: string | null;
+  "change_summary"?: string | null;
+  "delivery_id"?: string | null;
+  "latest_delivery_id"?: string | null;
+  "commit_sha"?: string | null;
+  "target_branch"?: string | null;
+  "service_names"?: Array<string>;
+  "validation_operation_id"?: string | null;
+  "build_operation_id"?: string | null;
+  "valid"?: boolean;
+  "invalid_reasons"?: Array<string>;
+  "revoked_at"?: string | null;
+  "revoked_reason"?: string | null;
+};
+
+export type DeploymentPlanSummary = {
+  "plan_id": string;
+  "object_id": string;
+  "digest": string;
+  "binding_id": string;
+  "environment_id"?: string | null;
+  "target_id"?: string | null;
+  "release_id": string;
+  "delivery_id"?: string | null;
+  "config_revision_id": string;
+  "operation_id"?: string | null;
+  "status": "approval_pending" | "awaiting_remote_agent" | "execution_registered" | "needs_reconciliation" | "failed_known" | "partially_applied" | "succeeded" | "closeout_pending" | "closed_retained";
+  "cancellation_status"?: "cancel_requested" | "stopped" | null;
+  "approved"?: boolean;
+  "approval_source"?: "manual" | "preauthorization" | null;
+  "preauthorization_revision"?: number | null;
+  "reason_code"?: string | null;
+  "task_title"?: string | null;
+  "created_at": string;
+};
+
+export type Incident = {
+  "incident_id": string;
+  "project_id": string;
+  "binding_id": string;
+  "environment_id": string;
+  "delivery_id"?: string | null;
+  "group_key": string;
+  "source": "internal_http" | "external_http" | "internal_tcp" | "external_tcp" | "drift" | "container";
+  "reason": string;
+  "severity": "critical" | "warning";
+  "impact": string;
+  "policy_id"?: string | null;
+  "command_id"?: string | null;
+  "affected_services"?: Array<string>;
+  "status": "investigating" | "observing" | "resolved" | "closed";
+  "opened_at": string;
+  "updated_at": string;
+  "first_failed_at": string;
+  "last_observed_at"?: string | null;
+  "trigger_sample"?: TriggerSampleRef | null;
+  "live_source"?: IncidentLiveSource | null;
+  "owner_id"?: string | null;
+  "owner_display_name"?: string | null;
+  "acknowledged_at"?: string | null;
+  "acknowledged_by"?: string | null;
+  "acknowledged_by_display_name"?: string | null;
+  "has_business_probes"?: boolean;
+  "required_probe_keys"?: Array<string>;
+  "previous_id"?: string | null;
+  "revision"?: number;
+  "resolved_at"?: string | null;
+  "closed_at"?: string | null;
+  "drift_id"?: string | null;
+  "confirmed_plan_id"?: string | null;
+  "confirmed_operation_id"?: string | null;
+  "confirmed_release_id"?: string | null;
+  "confirmed_services"?: Array<string>;
+};
+
+export type ProjectOperationSummary = {
+  "operation_id": string;
+  "kind": "build" | "workspace" | "development" | "source" | "deployment" | "source_push" | "github_actions" | "restart" | "backup" | "restore" | "final_check" | "release_check" | "merge" | "preview" | "preview_stop" | "storage" | "runner_warmup";
+  "owner_kind": "task" | "human_test" | "environment" | "incident" | "project";
+  "owner_id": string;
+  "command_id": string;
+  "record_id": string;
+  "authorization_action": string;
+  "input_version": string;
+  "control_revision": number | null;
+  "owner_name"?: string | null;
+  "object_id"?: string | null;
+  "object_name"?: string | null;
+  "task_id"?: string | null;
+  "delivery_id"?: string | null;
+  "action"?: string | null;
+  "state": string;
+  "code"?: string | null;
+  "summary"?: string | null;
+  "created_at": string;
+  "updated_at"?: string | null;
+};
+
+export type DeliverySummaryItem = {
+  "delivery_id": string;
+  "project_id": string;
+  "origin": "requirement" | "adoption" | "deployment_rework" | "incident_repair" | "source_revision" | "release";
+  "source_revision_id"?: string | null;
+  "source_commit": string;
+  "target_branch": string;
+  "task_id"?: string | null;
+  "release_id"?: string | null;
+  "incident_id"?: string | null;
+  "parent_delivery_id"?: string | null;
+  "binding_ids"?: Array<string>;
+  "current_kind"?: string | null;
+  "current_state"?: string | null;
+  "reason_code"?: string | null;
+  "created_at": string;
+};
+
+type DeliveryPolicy = {
+  "target_branch"?: string | null;
+  "default_resources"?: ResourceVector | null;
+  "acceptance"?: "project" | "required";
+  "release"?: "manual" | "after_acceptance" | "after_push";
+  "auto_deploy"?: boolean;
+  "monitoring"?: "disabled" | "environment";
+  "incident_actions"?: Array<"investigate" | "restart" | "rollback" | "repair">;
+  "auto_close_resolved_incidents"?: boolean;
+};
+
+export type DeliveryStep = {
+  "kind": "task" | "agent_run" | "autopilot" | "merge" | "git_push" | "build" | "final_check" | "release_check" | "release" | "deployment_plan" | "deployment" | "monitoring";
+  "object_id": string;
+  "state": string;
+  "action"?: string | null;
+  "reason_code"?: string | null;
+  "resume_by"?: string | null;
+};
+
+type CandidateConfiguration = {
+  "commit": string;
+  "compose_path": string;
+  "inputs": Array<ComposeRuntimeInput>;
+  "config_manifest"?: Array<ServiceConfigRequirement>;
+};
+
+export type DeliveryDeployment = {
+  "binding_id": string;
+  "environment_id"?: string | null;
+  "todo_id"?: string | null;
+  "plan_id"?: string | null;
+  "operation_id"?: string | null;
+  "state"?: "approval_pending" | "awaiting_remote_agent" | "execution_registered" | "needs_reconciliation" | "failed_known" | "partially_applied" | "succeeded" | "closeout_pending" | "closed_retained" | "cancel_requested" | "stopped" | "config_needed" | "rejected" | null;
+  "last_completed_at"?: string | null;
+  "reason_code"?: string | null;
+  "resume_by"?: string | null;
+  "monitoring_status"?: "disabled" | "pending_first_sample" | "passed" | "failed" | "gap" | null;
+  "monitoring_reason"?: string | null;
+  "required_probes"?: number;
+  "passed_probes"?: number;
+};
+
+export type DeliveryRelation = {
+  "binding_id": string;
+  "release_id": string;
+  "plan_id": string | null;
+  "incident_id": string | null;
+  "incident_state"?: string | null;
+  "remediation_status"?: string | null;
+  "restart_operation_id"?: string | null;
+  "rollback_plan_id"?: string | null;
+  "repair_task_id": string | null;
+  "repair_delivery_id": string | null;
+};
+
+export type DeliveryActionHint = {
+  "action": "pause_task" | "resume_task" | "cancel_task" | "cancel_deployment" | "approve_plan" | "fill_config" | "submit_human_test" | "open_handoff" | "inspect_operation" | "open_incident";
+  "label": string;
+  "target_id": string;
+  "binding_id"?: string | null;
+  "release_id"?: string | null;
+  "allowed"?: boolean;
+  "reason_code"?: string | null;
 };
 
 type WorkPlan = {
@@ -470,6 +817,90 @@ type TaskAttention = {
   "next_action": string;
 };
 
+type ProjectAutomationSettings = {
+  "default_budget_amount"?: string;
+  "default_budget_currency"?: "USD" | "CNY";
+  "default_collaboration_mode"?: "single" | "multi";
+  "max_auto_continue_rounds"?: number;
+  "max_auto_rework_attempts"?: number;
+  "incident_investigation_budget_amount"?: string;
+  "default_deployment_binding_ids"?: Array<string>;
+  "delivery_policy"?: DeliveryPolicy;
+  "web_access_enabled"?: boolean;
+  "web_allowed_domains"?: Array<string>;
+  "default_human_test"?: "disabled" | "required";
+  "default_human_test_skip_allowed"?: boolean;
+};
+
+type CancellationIntent = {
+  "command_id": string;
+  "cancel_requested_at": string;
+  "cancel_requested_by": Principal;
+  "cancel_reason": string;
+  "control_revision": number;
+};
+
+type TriggerSampleRef = {
+  "kind": "probe" | "container" | "drift";
+  "policy_id"?: string | null;
+  "probe_key"?: string | null;
+  "sequence"?: number | null;
+  "scheduled_at"?: string | null;
+  "observed_at": string;
+  "observation_id"?: string | null;
+  "drift_id"?: string | null;
+};
+
+type IncidentLiveSource = {
+  "version_status": "confirmed" | "mixed" | "unverified" | "not_deployed";
+  "observation_id"?: string | null;
+  "observed_at"?: string | null;
+  "environment_revision"?: number | null;
+  "confirmed_plan_id"?: string | null;
+  "confirmed_operation_id"?: string | null;
+  "confirmed_release_id"?: string | null;
+  "confirmed_config_revision_id"?: string | null;
+  "active_operation_id"?: string | null;
+  "services"?: Array<IncidentServiceOrigin>;
+  "unverified_services"?: Array<string>;
+};
+
+type ResourceVector = {
+  "memory_mib"?: number;
+  "cpu_millicores"?: number;
+  "disk_bytes"?: number;
+  "pids"?: number;
+  "heavy_slots"?: number;
+  "preview_slots"?: number;
+};
+
+type ComposeRuntimeInput = {
+  "name": string;
+  "services": Array<string>;
+  "kind": "parameter" | "secret_env" | "secret_file" | "config_file";
+  "target": string;
+  "required": boolean;
+  "parameter_type"?: "enum" | "string" | "integer" | "boolean" | "url" | null;
+  "mode"?: string | null;
+};
+
+type ServiceConfigRequirement = {
+  "service": string;
+  "scope": "build_arg" | "runtime_parameter" | "runtime_secret_env" | "runtime_secret_file" | "runtime_config_file";
+  "usage_stage": "build" | "validation_or_runtime" | "runtime";
+  "name": string;
+  "source_name": string;
+  "target"?: string | null;
+  "purpose"?: string;
+  "parameter_type"?: "enum" | "string" | "integer" | "boolean" | "url" | null;
+  "constraints"?: Record<string, unknown>;
+  "required": boolean;
+  "default_value"?: string | null;
+  "default_source"?: "declared" | "compose_interpolation" | "none";
+  "mode"?: string | null;
+  "declaration_location"?: string;
+};
+
 type DeveloperAssignment = {
   "key": string;
   "goal": string;
@@ -500,4 +931,20 @@ type DeploymentCheck = {
   "passed": boolean;
   "detail": string;
   "role"?: string | null;
+};
+
+type Principal = {
+  "kind": "human" | "agent" | "executor";
+  "subject_id": string;
+  "delegator_id"?: string | null;
+};
+
+type IncidentServiceOrigin = {
+  "service": string;
+  "status": "confirmed" | "drifted" | "unverified" | "missing";
+  "origin_release_id"?: string | null;
+  "origin_config_revision_id"?: string | null;
+  "origin_plan_id"?: string | null;
+  "origin_operation_id"?: string | null;
+  "running_state"?: string | null;
 };

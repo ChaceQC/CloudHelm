@@ -1,13 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { codeOf, HubError, objectPath, postRead as apiPostRead, read, request, sessionChanged, submitSecret as apiSubmitSecret, taskPath } from "./api";
+import {
+  codeOf, HubError, objectPath, postRead as apiPostRead, read, request,
+  sessionChanged, submitSecret as apiSubmitSecret,
+} from "./api";
+import { ACTION_META } from "./lib/status";
+import {
+  applyEffectsToDomainRevs, applyRouteDomainBumps, bumpAllDomainRevs,
+  collectEventEffects, createEmptyEffects, diffChangedBindings,
+  INITIAL_DOMAIN_REVS, isDeleteEvent, type DomainRevs, type PendingEventEffects,
+} from "./lib/syncDomains";
 import type {
-  CommandReceipt, Connected, Connection, DeliverySummaryItem, HubRequest, Identity,
-  PendingCommand, Project, ProjectInbox, Reply, Snapshot, StackHealthView, SyncEvent, SyncNotice, Task,
+  Batch, CommandReceipt, Connected, Connection, HubRequest, Identity,
+  PendingCommand, Project, ProjectEnvironmentRef, ProjectInbox,
+  ProjectOverview, ProjectOverviewCounts, Reply, StackHealthView,
+  SyncEvent, SyncNotice,
 } from "./types";
 
-import { ACTION_META } from "./lib/status";
+export type { DomainRevs };
 
 interface AckEntry { key: string; generation: string; epoch: number; kind: "receipt" | "rejection" }
 export interface ReceiptEntry { receipt: CommandReceipt; route: string; method?: string; recordedAt: string }
@@ -23,213 +34,54 @@ export interface CommandOptions {
   suppressErrorToast?: boolean;
 }
 export interface CommandOutcome { ok: boolean; receipt?: CommandReceipt; error?: string }
-export interface DomainRevs {
-  delivery: number;
-  incidents: number;
-  mergeQueue: number;
-  tasks: number;
-  environments: Record<string, number>;
-  project: number;
-  actions: number;
+
+interface SyncScope {
+  projectId: string;
+  streamId: string;
+  permissionRevision: number;
+  consumedCursor: number;
+  subscriptionId: string;
+  live: boolean;
+  runVersions: Map<string, number>;
 }
 
-interface TaskChange { cursor: number; version: number }
-interface SyncScope {
-  projectId: string; streamId: string; permissionRevision: number;
-  consumedCursor: number; subscriptionId: string; live: boolean;
-  taskChanges: Map<string, TaskChange>; runVersions: Map<string, number>;
-}
 const EVENT_LIMIT = 100;
 const RECEIPT_HISTORY_LIMIT = 20;
+const EVENT_DEBOUNCE_MS = 220;
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const EMPTY_ENVIRONMENTS: ProjectEnvironmentRef[] = [];
+const EMPTY_ACTIONS: string[] = [];
+const EMPTY_DELETED_SET: ReadonlySet<string> = new Set();
 
-const INITIAL_DOMAIN_REVS: DomainRevs = {
-  delivery: 0,
-  incidents: 0,
-  mergeQueue: 0,
-  tasks: 0,
-  environments: {},
-  project: 0,
-  actions: 0,
-};
-
-const TASK_AGGREGATE_KINDS = new Set([
-  "task", "agent_run", "workspace", "workspace_development_environment",
-  "candidate", "verification", "product_check", "human_test", "human_test_session",
-  "preview", "preview_authorization", "rework_issue", "build", "resource_reservation",
-]);
-const MERGE_AGGREGATE_KINDS = new Set(["integration", "git_push", "git_push_config"]);
-const DELIVERY_AGGREGATE_KINDS = new Set([
-  "delivery", "delivery_config", "deployment", "deployment_plan", "build",
-  "release", "release_validation", "source_acceptance", "config_todo",
-  "artifact_runtime", "maintenance", "environment_restart", "environment_backup", "environment_restore", "probe-policy",
-]);
-const INCIDENT_AGGREGATE_KINDS = new Set([
-  "incident", "incident_investigation", "incident_repair", "incident_restart", "incident_response",
-  "environment_restart", "emergency_budget", "emergency_priority", "probe-policy", "notification_policy",
-]);
-const PROJECT_AGGREGATE_KINDS = new Set([
-  "project", "repository", "source_revision", "source_acceptance", "deployment_analysis",
-]);
-const ENV_RELATED_KINDS = new Set([
-  "delivery", "delivery_config", "deployment", "deployment_plan",
-  "environment_restart", "environment_backup", "environment_restore", "environment_authorization", "probe-policy",
-  "incident", "incident_repair", "incident_restart",
-]);
-
-function bindingIdOfObject(item: DeliverySummaryItem): string | null {
-  if (item.kind === "environment") return item.object_id;
-  return item.binding_id ?? null;
+function isBatchData(data: SyncNotice["data"]): data is Batch {
+  return Boolean(data && typeof data === "object" && "events" in data && "stream_id" in data);
 }
 
-function summarizeBindings(objects: DeliverySummaryItem[]): Map<string, string> {
-  const grouped = new Map<string, string[]>();
-  for (const item of objects) {
-    const bindingId = bindingIdOfObject(item);
-    if (!bindingId) continue;
-    const list = grouped.get(bindingId) ?? [];
-    list.push(`${item.kind}:${item.object_id}:${item.digest}:${item.revision}:${item.approved}:${item.status ?? ""}:${item.operation_id ?? ""}`);
-    grouped.set(bindingId, list);
+function noticeCode(data: SyncNotice["data"]): string {
+  if (data && typeof data === "object" && "code" in data && typeof data.code === "string") {
+    return data.code;
   }
-  const out = new Map<string, string>();
-  for (const [bindingId, entries] of grouped) {
-    entries.sort();
-    out.set(bindingId, entries.join("|"));
-  }
-  return out;
+  return "";
 }
 
-function diffChangedBindings(prev: DeliverySummaryItem[], next: DeliverySummaryItem[]): string[] {
-  const before = summarizeBindings(prev);
-  const after = summarizeBindings(next);
-  const all = new Set([...before.keys(), ...after.keys()]);
-  const changed: string[] = [];
-  for (const id of all) {
-    if (before.get(id) !== after.get(id)) changed.push(id);
+function safeInvoke(command: string, args?: Record<string, unknown>) {
+  try {
+    void invoke(command, args).catch(() => {});
+  } catch {
+    // 非 Tauri 或浏览器环境下忽略原生通道清理
   }
-  return changed;
 }
 
-function applyEventDomainBumps(
-  previous: DomainRevs,
-  batchEvents: SyncEvent[],
-  objects: DeliverySummaryItem[],
-): DomainRevs {
-  let delivery = previous.delivery;
-  let incidents = previous.incidents;
-  let mergeQueue = previous.mergeQueue;
-  let tasks = previous.tasks;
-  let project = previous.project;
-  let actions = previous.actions;
-  let environments = previous.environments;
-  let envCopied = false;
-
-  let bumpDelivery = false;
-  let bumpIncidents = false;
-  let bumpMergeQueue = false;
-  let bumpTasks = false;
-  let bumpProject = false;
-  let bumpActions = false;
-  const touchedBindings = new Set<string>();
-
-  for (const ev of batchEvents) {
-    const kind = ev.aggregate_kind;
-    if (TASK_AGGREGATE_KINDS.has(kind)) bumpTasks = true;
-    if (MERGE_AGGREGATE_KINDS.has(kind)) bumpMergeQueue = true;
-    if (DELIVERY_AGGREGATE_KINDS.has(kind)) bumpDelivery = true;
-    if (INCIDENT_AGGREGATE_KINDS.has(kind)) bumpIncidents = true;
-    if (PROJECT_AGGREGATE_KINDS.has(kind)) bumpProject = true;
-    if (kind === "github_actions") bumpActions = true;
-
-    if (ENV_RELATED_KINDS.has(kind)) {
-      let matched = false;
-      for (const obj of objects) {
-        if (obj.object_id === ev.aggregate_id || obj.operation_id === ev.aggregate_id || obj.binding_id === ev.aggregate_id) {
-          const bid = bindingIdOfObject(obj);
-          if (bid) {
-            touchedBindings.add(bid);
-            matched = true;
-          }
-        }
-      }
-      if (!matched && (kind === "delivery_config" || kind === "probe-policy" || kind === "environment_restart" || kind === "environment_backup" || kind === "environment_restore")) {
-        touchedBindings.add(ev.aggregate_id);
-      }
-    }
-  }
-
-  if (bumpDelivery) delivery += 1;
-  if (bumpIncidents) incidents += 1;
-  if (bumpMergeQueue) mergeQueue += 1;
-  if (bumpTasks) tasks += 1;
-  if (bumpProject) project += 1;
-  if (bumpActions) actions += 1;
-
-  for (const bid of touchedBindings) {
-    if (!envCopied) {
-      environments = { ...environments };
-      envCopied = true;
-    }
-    environments[bid] = (environments[bid] ?? 0) + 1;
-  }
-
-  if (!bumpDelivery && !bumpIncidents && !bumpMergeQueue && !bumpTasks && !bumpProject && !bumpActions && !envCopied) {
-    return previous;
-  }
-  return { delivery, incidents, mergeQueue, tasks, environments, project, actions };
-}
-
-function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs {
-  const path = route.split("?")[0];
-  let delivery = previous.delivery;
-  let incidents = previous.incidents;
-  let mergeQueue = previous.mergeQueue;
-  let tasks = previous.tasks;
-  let project = previous.project;
-  let actions = previous.actions;
-  let environments = previous.environments;
-
-  if (path.includes("/incidents/") || path.includes("/restarts") || path.includes("/notification-policy")) {
-    incidents += 1;
-  }
-  if (path.includes("/merge-queue") || path.includes("/pushes") || path.includes("/push-config")) mergeQueue += 1;
-  if (path.includes("/github-actions")) actions += 1;
-  if (
-    path.includes("/tasks/") || path.includes("/project-tasks") || path.includes("/workspaces/")
-    || path.includes("/preview-environments/") || path.includes("/human-tests")
-    || path.includes("/agent-sessions") || path.includes("/agent-runs") || path.includes("/rework")
-    || path.includes("/builds")
-    || (path.includes("/incidents/") && path.includes("/repair"))
-  ) {
-    tasks += 1;
-  }
-  if (
-    path.includes("/environments") || path.includes("/deployment-plans") || path.includes("/releases")
-    || path.includes("/release-validations") || path.includes("/source-acceptances") || path.includes("/builds")
-    || path.includes("/deliveries") || path.includes("/config-preview")
-    || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/restarts")
-    || path.includes("/backups") || path.includes("/restores") || path.includes("/probes")
-    || path.includes("/notification-channels") || path.includes("/notification-policy")
-    || path.includes("/targets") || path.includes("/remote-targets")
-    || path.includes("/maintenance") || path.includes("/registry-credentials")
-  ) {
-    delivery += 1;
-  }
-  if (
-    path.includes("/repositories") || path.includes("/source-revisions") || path.includes("/source-acceptances")
-    || path.includes("/deployment-analyses") || path.includes("/deployment-requirements")
-    || path.includes("/automation") || path.includes("/members") || path.includes("/role-bindings")
-    || /^\/api\/projects\/[^/]+$/.test(path)
-  ) {
-    project += 1;
-  }
-
-  const envMatch = /\/environments\/([^/]+)/.exec(path);
-  if (envMatch) {
-    const bindingId = decodeURIComponent(envMatch[1]);
-    environments = { ...environments, [bindingId]: (environments[bindingId] ?? 0) + 1 };
-  }
-
-  return { delivery, incidents, mergeQueue, tasks, environments, project, actions };
+function isProjectScopedRoute(route: string, projectId: string): boolean {
+  if (!projectId) return false;
+  const encoded = encodeURIComponent(projectId);
+  return (
+    route.startsWith(`/api/projects/${encoded}/`)
+    || route === `/api/projects/${encoded}`
+    || route.startsWith("/api/tasks/")
+    || route.startsWith("/api/merge-queue/")
+    || route.startsWith("/api/workspaces/")
+  );
 }
 
 export function useHub() {
@@ -237,11 +89,13 @@ export function useHub() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsNextCursor, setProjectsNextCursor] = useState<string | null>(null);
   const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [overview, setOverview] = useState<ProjectOverview | null>(null);
   const [inbox, setInbox] = useState<ProjectInbox | null>(null);
   const [inboxError, setInboxError] = useState("");
-  const [taskViews, setTaskViews] = useState(() => new Map<string, { cursor: number; task: Task }>());
   const [connection, setConnection] = useState<Connection>("disconnected");
+  const [projectAccessDenied, setProjectAccessDenied] = useState(false);
+  const [projectAccessError, setProjectAccessError] = useState("");
   const [error, setError] = useState("");
   const [events, setEvents] = useState<SyncEvent[]>([]);
   const [lastFeedback, setLastFeedback] = useState<CommandFeedback | null>(null);
@@ -251,33 +105,43 @@ export function useHub() {
   const [stackHealth, setStackHealth] = useState<StackHealthView | null>(null);
   const [inFlightKeys, setInFlightKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [domainRevs, setDomainRevs] = useState<DomainRevs>(INITIAL_DOMAIN_REVS);
+  const [deletedObjects, setDeletedObjects] = useState<Record<string, ReadonlySet<string>>>({});
+  const [deletedObjectVersions, setDeletedObjectVersions] = useState<Record<string, Record<string, number>>>({});
+  const [scopeEpoch, setScopeEpoch] = useState(0);
   const [renderedGeneration, setRenderedGeneration] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
 
-  const project = useRef("");
-  const revision = useRef(0);
-  const epoch = useRef(0);
-  const active = useRef<string | null>(null);
+  const projectRef = useRef("");
+  const revisionRef = useRef(0);
+  const scopeEpochRef = useRef(0);
+  const epochRef = useRef(0);
+  const projectsReqSeqRef = useRef(0);
+  const activeGenRef = useRef<string | null>(null);
   const inFlightRef = useRef(new Set<string>());
   const feedbackSeqRef = useRef(0);
   const hubTimeOriginRef = useRef<number | null>(null);
-  const snapshotRef = useRef<Snapshot | null>(null);
-  snapshotRef.current = snapshot;
+  const overviewRef = useRef<ProjectOverview | null>(null);
+  overviewRef.current = overview;
+  const inboxRef = useRef<ProjectInbox | null>(null);
+  inboxRef.current = inbox;
   const pendingRef = useRef<PendingCommand[]>([]);
   pendingRef.current = pending;
-  const transitions = useRef<Promise<void>>(Promise.resolve());
-  const subscriptions = useRef<Promise<void>>(Promise.resolve());
-  const snapshotFlights = useRef(new Map<string, { trailingRevision?: number; trailingManual?: boolean }>());
-  const inboxFlights = useRef(new Map<string, { trailingRevision?: number }>());
-  const inboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const scope = useRef<SyncScope | null>(null);
-  const snapshotReady = useRef(false);
-  const previewEpoch = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const receiver = useRef<(notice: SyncNotice) => void>(() => {});
+
+  const transitionsRef = useRef<Promise<void>>(Promise.resolve());
+  const subscriptionsRef = useRef<Promise<void>>(Promise.resolve());
+  const overviewFlightsRef = useRef(new Map<string, { trailingRevision?: number; trailingManual?: boolean; trailingForceResub?: boolean }>());
+  const inboxFlightsRef = useRef(new Map<string, { trailingRevision?: number }>());
+  const scopeRef = useRef<SyncScope | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const reconnectAttemptRef = useRef(0);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastPermissionRecheckAtRef = useRef(0);
+  const pendingEffectsRef = useRef<PendingEventEffects>(createEmptyEffects());
+  const previewEpochRef = useRef(0);
+  const receiverRef = useRef<(notice: SyncNotice) => void>(() => {});
 
   const matches = (generation: string, expected: number) =>
-    active.current === generation && epoch.current === expected;
+    activeGenRef.current === generation && epochRef.current === expected;
 
   const now = useCallback(
     () => (hubTimeOriginRef.current === null ? Date.now() : hubTimeOriginRef.current + performance.now()),
@@ -287,64 +151,103 @@ export function useHub() {
   const syncClock = (capturedAt: string, sentAt: number) => {
     const capturedMs = Date.parse(capturedAt);
     if (!Number.isFinite(capturedMs)) throw new HubError("api_schema_not_supported");
-    // 用请求往返中点估算服务端取时点，后续走单调时钟。
     hubTimeOriginRef.current = capturedMs - (sentAt + performance.now()) / 2;
   };
 
-  const closePreviews = () => {
-    ++previewEpoch.current;
-    void invoke("preview_close_all").catch(() => {});
-    setPreviewRevision(previewEpoch.current);
-  };
+  const unsubscribeStream = useCallback((subscriptionId?: string | null) => {
+    safeInvoke("hub_unsubscribe", { subscriptionId: subscriptionId ?? null });
+  }, []);
+
+  const closePreviews = useCallback(() => {
+    ++previewEpochRef.current;
+    safeInvoke("preview_close_all");
+    setPreviewRevision(previewEpochRef.current);
+  }, []);
 
   const clearInFlight = () => {
     inFlightRef.current.clear();
     setInFlightKeys(new Set());
   };
 
-  const clearScope = () => {
-    ++revision.current;
-    clearTimeout(timer.current);
-    clearTimeout(inboxTimer.current);
-    scope.current = null;
-    snapshotReady.current = false;
+  const bumpScopeEpoch = () => {
+    ++scopeEpochRef.current;
+    setScopeEpoch(scopeEpochRef.current);
+  };
+
+  const clearProjectCache = (options?: { keepFeedback?: boolean }) => {
+    ++revisionRef.current;
+    bumpScopeEpoch();
+    clearTimeout(reconnectTimerRef.current);
+    clearTimeout(flushTimerRef.current);
+    reconnectAttemptRef.current = 0;
+    pendingEffectsRef.current = createEmptyEffects();
+    const prevSubId = scopeRef.current?.subscriptionId ?? null;
+    scopeRef.current = null;
     hubTimeOriginRef.current = null;
-    void invoke("hub_unsubscribe_agent_run", { subscriptionId: null }).catch(() => {});
-    void invoke("hub_unsubscribe_service_logs", { subscriptionId: null }).catch(() => {});
-    void invoke("deployed_app_close_all").catch(() => {});
+    unsubscribeStream(prevSubId);
+    safeInvoke("hub_unsubscribe_agent_run", { subscriptionId: null });
+    safeInvoke("hub_unsubscribe_service_logs", { subscriptionId: null });
+    safeInvoke("deployed_app_close_all");
     closePreviews();
-    setSnapshot(null);
+    setOverview(null);
     setInbox(null);
     setInboxError("");
-    setTaskViews(new Map());
     setEvents([]);
-    setLastFeedback(null);
-    setAckQueue([]);
-    setReceiptHistory([]);
+    setDeletedObjects({});
+    setDeletedObjectVersions({});
     setDomainRevs(INITIAL_DOMAIN_REVS);
+    if (!options?.keepFeedback) {
+      setLastFeedback(null);
+      setAckQueue([]);
+      setReceiptHistory([]);
+    }
   };
 
-  const denied = (reason: unknown) => {
-    if (reason instanceof HubError && (reason.status === 401 || reason.code === "access_revoked")) {
-      ++epoch.current;
-      active.current = null;
-      clearInFlight();
-      setRenderedGeneration(null);
-      clearScope();
-      setProjects([]);
-      setProjectsNextCursor(null);
-      setLoadingMoreProjects(false);
-      setPending([]);
-      setStackHealth(null);
-      setConnection("revoked");
-      return true;
-    }
-    return false;
+  const revokeWholeSession = () => {
+    ++epochRef.current;
+    ++projectsReqSeqRef.current;
+    activeGenRef.current = null;
+    clearInFlight();
+    setRenderedGeneration(null);
+    projectRef.current = "";
+    setSelectedProjectId("");
+    clearProjectCache();
+    setProjectAccessDenied(false);
+    setProjectAccessError("");
+    setProjects([]);
+    setProjectsNextCursor(null);
+    setLoadingMoreProjects(false);
+    setPending([]);
+    setStackHealth(null);
+    setConnection("revoked");
   };
+
+  const recordDeleted = useCallback((entries: Array<{ kind: string; id: string; version: number }>) => {
+    if (entries.length === 0) return;
+    setDeletedObjects(prev => {
+      const next = { ...prev };
+      for (const entry of entries) {
+        const currentSet = next[entry.kind];
+        const copy = new Set(currentSet ?? []);
+        copy.add(entry.id);
+        next[entry.kind] = copy;
+      }
+      return next;
+    });
+    setDeletedObjectVersions(prev => {
+      const next = { ...prev };
+      for (const entry of entries) {
+        const map = { ...(next[entry.kind] ?? {}) };
+        map[entry.id] = Math.max(map[entry.id] ?? 0, entry.version);
+        next[entry.kind] = map;
+      }
+      return next;
+    });
+  }, []);
 
   const transition = (forget: boolean) => {
-    const next = transitions.current.then(() => invoke<string>("hub_transition", { forget }));
-    transitions.current = next.then(() => {}, () => {});
+    const next = transitionsRef.current.then(() => invoke<string>("hub_transition", { forget }));
+    transitionsRef.current = next.then(() => {}, () => {});
     return next;
   };
 
@@ -356,15 +259,28 @@ export function useHub() {
     return commands;
   };
 
-  const retrySync = (generation: string) => {
+  const scheduleReconnect = (generation: string, mode: "resubscribe" | "overview") => {
+    const expected = epochRef.current;
+    const id = projectRef.current;
+    if (!id || !matches(generation, expected)) return;
     setConnection("offline");
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => { void refresh(project.current, generation); }, 4000);
+    clearTimeout(reconnectTimerRef.current);
+    const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttemptRef.current, RECONNECT_DELAYS_MS.length - 1)];
+    reconnectAttemptRef.current += 1;
+    reconnectTimerRef.current = setTimeout(() => {
+      if (!matches(generation, expected) || projectRef.current !== id) return;
+      const currentScope = scopeRef.current;
+      if (mode === "resubscribe" && currentScope && currentScope.projectId === id) {
+        subscribe(currentScope, generation);
+      } else {
+        void refresh(id, generation);
+      }
+    }, delay);
   };
 
   const subscribe = (value: SyncScope, generation: string) => {
-    subscriptions.current = subscriptions.current.then(async () => {
-      if (scope.current !== value || value.subscriptionId) return;
+    subscriptionsRef.current = subscriptionsRef.current.then(async () => {
+      if (scopeRef.current !== value || value.subscriptionId) return;
       const id = crypto.randomUUID();
       value.subscriptionId = id;
       await invoke("hub_subscribe", {
@@ -375,26 +291,29 @@ export function useHub() {
         subscriptionId: id,
         generation,
       }).catch(reason => {
-        if (scope.current !== value || value.subscriptionId !== id) return;
+        if (scopeRef.current !== value || value.subscriptionId !== id) return;
         value.subscriptionId = "";
         value.live = false;
         setError(codeOf(reason));
-        retrySync(generation);
+        scheduleReconnect(generation, "resubscribe");
       });
     });
   };
 
-  const refreshInbox = async (id = project.current, generation = renderedGeneration) => {
-    const expected = epoch.current;
-    if (!id || id !== project.current || !generation || !matches(generation, expected)) return;
+  const refreshInbox = async (id = projectRef.current, generation = renderedGeneration) => {
+    const expected = epochRef.current;
+    if (!id || id !== projectRef.current || !generation || !matches(generation, expected)) return;
     const key = JSON.stringify([generation, id]);
-    const inFlight = inboxFlights.current.get(key);
-    if (inFlight) { inFlight.trailingRevision = revision.current; return; }
+    const inFlight = inboxFlightsRef.current.get(key);
+    if (inFlight) {
+      inFlight.trailingRevision = revisionRef.current;
+      return;
+    }
     const flight: { trailingRevision?: number } = {};
-    inboxFlights.current.set(key, flight);
-    const sequence = revision.current;
-    const selected = () => matches(generation, expected) && id === project.current;
-    const applies = () => selected() && sequence === revision.current;
+    inboxFlightsRef.current.set(key, flight);
+    const sequence = revisionRef.current;
+    const selected = () => matches(generation, expected) && id === projectRef.current;
+    const applies = () => selected() && sequence === revisionRef.current;
     try {
       const sentAt = performance.now();
       const next = await read<ProjectInbox>(generation, objectPath(id, "inbox", "").replace(/\/$/, ""));
@@ -404,263 +323,367 @@ export function useHub() {
       setInboxError("");
     } catch (reason) {
       if (!applies()) return;
-      if (denied(reason)) return;
+      if (reason instanceof HubError && reason.status === 401) {
+        revokeWholeSession();
+        return;
+      }
+      if (reason instanceof HubError && reason.status === 403) {
+        void rebuildProjectAfterPermissionChange(id, generation);
+        return;
+      }
       setInboxError(codeOf(reason));
     } finally {
-      inboxFlights.current.delete(key);
-      if (flight.trailingRevision === revision.current && selected()) void refreshInbox(id, generation);
+      inboxFlightsRef.current.delete(key);
+      if (flight.trailingRevision === revisionRef.current && selected()) {
+        void refreshInbox(id, generation);
+      }
     }
-  };
-
-  const scheduleInboxRefresh = (id: string, generation: string) => {
-    clearTimeout(inboxTimer.current);
-    inboxTimer.current = setTimeout(() => { void refreshInbox(id, generation); }, 250);
   };
 
   const refresh = async (
-    id = project.current,
+    id = projectRef.current,
     generation = renderedGeneration,
-    options?: { manual?: boolean },
+    options?: { manual?: boolean; forceResubscribe?: boolean; silent?: boolean },
   ) => {
-    const expected = epoch.current;
-    if (!id || id !== project.current || !generation || !matches(generation, expected)) return;
+    const expected = epochRef.current;
+    if (!id || id !== projectRef.current || !generation || !matches(generation, expected)) return;
     const key = JSON.stringify([generation, id]);
-    const inFlight = snapshotFlights.current.get(key);
+    const inFlight = overviewFlightsRef.current.get(key);
     if (inFlight) {
-      inFlight.trailingRevision = revision.current;
+      inFlight.trailingRevision = revisionRef.current;
       if (options?.manual) inFlight.trailingManual = true;
+      if (options?.forceResubscribe) inFlight.trailingForceResub = true;
       return;
     }
-    const flight: { trailingRevision?: number; trailingManual?: boolean } = {};
-    snapshotFlights.current.set(key, flight);
-    const sequence = revision.current;
-    const selected = () => matches(generation, expected) && id === project.current;
-    const applies = () => selected() && sequence === revision.current;
-    clearTimeout(timer.current);
-    snapshotReady.current = false;
-    if (!scope.current?.live && !snapshotRef.current) setConnection("syncing");
+    const flight: { trailingRevision?: number; trailingManual?: boolean; trailingForceResub?: boolean } = {};
+    overviewFlightsRef.current.set(key, flight);
+    const sequence = revisionRef.current;
+    const selected = () => matches(generation, expected) && id === projectRef.current;
+    const applies = () => selected() && sequence === revisionRef.current;
+
+    clearTimeout(reconnectTimerRef.current);
+    if (!options?.silent && !scopeRef.current?.live && !overviewRef.current) {
+      setConnection("syncing");
+    }
+
     try {
       const sentAt = performance.now();
-      const next = await read<Snapshot>(generation, objectPath(id, "snapshot", "").replace(/\/$/, ""));
+      const next = await read<ProjectOverview>(generation, objectPath(id, "overview", "").replace(/\/$/, ""));
       if (!applies()) return;
-      if (next.schema_revision !== "sync-r1" || next.project.project_id !== id) {
-        clearScope();
+      if (next.schema_revision && next.schema_revision !== "overview-r1") {
+        clearProjectCache();
+        setConnection("incompatible");
+        return;
+      }
+      if (next.project.project_id !== id) {
+        clearProjectCache();
         setConnection("incompatible");
         return;
       }
 
-      const previousScope = scope.current;
-      const streamChanged = Boolean(
-        previousScope && (
-          next.stream_id !== previousScope.streamId
-          || next.project.permission_revision !== previousScope.permissionRevision
-        ),
+      const previousScope = scopeRef.current;
+      const previousOverview = overviewRef.current;
+      const permissionChanged = Boolean(
+        previousScope && next.permission_revision !== previousScope.permissionRevision,
       );
-      if (streamChanged) {
-        // 静默重建流订阅并原地覆盖快照，不清屏、不重置用户正在编辑的状态。
-        scope.current = null;
+      const streamChanged = Boolean(
+        previousScope && next.stream_id !== previousScope.streamId,
+      );
+
+      if (permissionChanged) {
+        // 权限修订变化：立即断开旧流并清空旧范围缓存，按新权限重建。
+        unsubscribeStream(previousScope?.subscriptionId ?? null);
+        scopeRef.current = null;
+        bumpScopeEpoch();
+        setInbox(null);
+        setInboxError("");
+        setEvents([]);
+        setDeletedObjects({});
+        setDeletedObjectVersions({});
+      } else if (streamChanged || options?.forceResubscribe) {
+        unsubscribeStream(previousScope?.subscriptionId ?? null);
+        scopeRef.current = null;
       }
 
       syncClock(next.captured_at, sentAt);
-      const value = (scope.current ??= {
+      reconnectAttemptRef.current = 0;
+      setProjectAccessDenied(false);
+      setProjectAccessError("");
+
+      const value = (scopeRef.current ??= {
         projectId: id,
         streamId: next.stream_id,
-        permissionRevision: next.project.permission_revision,
+        permissionRevision: next.permission_revision,
         consumedCursor: next.cursor,
         subscriptionId: "",
         live: false,
-        taskChanges: new Map(),
         runVersions: new Map(),
       });
-      value.taskChanges = new Map(next.tasks.map(task => {
-        const newer = value.taskChanges.get(task.task_id);
-        return [task.task_id, newer && newer.cursor > next.cursor ? newer : { cursor: next.cursor, version: task.version }];
-      }));
-      clearTimeout(timer.current);
-      snapshotReady.current = true;
+      if (next.cursor > value.consumedCursor) {
+        value.consumedCursor = next.cursor;
+      }
 
-      const prevSnap = snapshotRef.current;
-      const changedBindings = prevSnap && prevSnap.project.project_id === id
-        ? diffChangedBindings(prevSnap.objects, next.objects)
+      const nextEnvs = next.environments ?? [];
+      const changedBindings = previousOverview && previousOverview.project.project_id === id
+        ? diffChangedBindings(previousOverview.environments ?? [], nextEnvs)
         : [];
 
-      setTaskViews(previous => new Map([...previous].filter(([, item]) => item.cursor > next.cursor)));
-      setSnapshot(next);
+      setOverview(next);
       setError("");
       setProjects(previous => previous.map(item =>
         item.project_id === next.project.project_id ? next.project : item,
       ));
 
-      if (options?.manual || streamChanged) {
-        setDomainRevs(prev => {
-          const nextEnvs = { ...prev.environments };
-          for (const obj of next.objects) {
-            const bid = bindingIdOfObject(obj);
-            if (bid) nextEnvs[bid] = (nextEnvs[bid] ?? 0) + 1;
-          }
-          for (const bid of Object.keys(nextEnvs)) {
-            if (!changedBindings.includes(bid) && options?.manual) {
-              nextEnvs[bid] = (nextEnvs[bid] ?? 0) + 1;
-            }
-          }
-          return {
-            delivery: prev.delivery + 1,
-            incidents: prev.incidents + 1,
-            mergeQueue: prev.mergeQueue + 1,
-            tasks: prev.tasks + 1,
-            environments: nextEnvs,
-            project: prev.project + 1,
-            actions: prev.actions + 1,
-          };
-        });
+      if (options?.manual || permissionChanged || streamChanged || options?.forceResubscribe) {
+        setDomainRevs(prev => bumpAllDomainRevs(prev, nextEnvs.map(env => env.binding_id)));
       } else if (changedBindings.length > 0) {
         setDomainRevs(prev => {
-          const nextEnvs = { ...prev.environments };
-          for (const bid of changedBindings) nextEnvs[bid] = (nextEnvs[bid] ?? 0) + 1;
-          return { ...prev, environments: nextEnvs };
+          const environmentById = { ...prev.environmentById };
+          for (const bid of changedBindings) {
+            environmentById[bid] = (environmentById[bid] ?? 0) + 1;
+          }
+          return { ...prev, environments: prev.environments + 1, environmentById };
         });
       }
 
-      void refreshInbox(id, generation);
+      if (!options?.silent || options?.manual || permissionChanged || streamChanged || !inboxRef.current) {
+        void refreshInbox(id, generation);
+      }
       if (value.live) setConnection("live");
       if (!value.subscriptionId) subscribe(value, generation);
     } catch (reason) {
       if (!applies()) return;
+      if (reason instanceof HubError && reason.status === 401) {
+        revokeWholeSession();
+        return;
+      }
+      if (reason instanceof HubError && reason.status === 403) {
+        clearProjectCache({ keepFeedback: true });
+        setProjectAccessDenied(true);
+        setProjectAccessError("当前账号无权查看该项目");
+        setError("");
+        setConnection("forbidden");
+        return;
+      }
       const code = codeOf(reason);
       setError(code);
-      if (denied(reason)) return;
-      if (code === "api_schema_not_supported") { clearScope(); setConnection("incompatible"); return; }
-      retrySync(generation);
+      if (code === "api_schema_not_supported") {
+        clearProjectCache();
+        setConnection("incompatible");
+        return;
+      }
+      scheduleReconnect(generation, "overview");
     } finally {
-      snapshotFlights.current.delete(key);
-      if (flight.trailingRevision === revision.current && selected()) {
-        void refresh(id, generation, flight.trailingManual ? { manual: true } : undefined);
-      }
-    }
-  };
-
-  const refreshTask = async (value: SyncScope, generation: string, id: string, change: TaskChange) => {
-    const current = () => scope.current === value && value.taskChanges.get(id) === change;
-    try {
-      const task = await read<Task>(generation, taskPath(id));
-      if (!current()) return;
-      if (task.task_id !== id || task.project_id !== value.projectId || task.version < change.version) {
-        void refresh(value.projectId, generation);
-        return;
-      }
-      change.version = task.version;
-      setTaskViews(previous => new Map(previous).set(id, { cursor: change.cursor, task }));
-    } catch (reason) {
-      if (current() && !denied(reason)) void refresh(value.projectId, generation);
-    }
-  };
-
-  receiver.current = notice => {
-    const value = scope.current;
-    const generation = active.current;
-    if (!value || notice.subscription_id !== value.subscriptionId || !generation) return;
-    if (notice.kind === "batch") {
-      const batch = notice.data;
-      if (!batch || batch.schema_revision !== "sync-r1" || batch.stream_id !== value.streamId
-          || !Number.isSafeInteger(batch.cursor) || batch.cursor < value.consumedCursor
-          || !Array.isArray(batch.events) || batch.events.length > 32 || batch.events.some((e, i) =>
-            e.project_id !== value.projectId || e.cursor !== value.consumedCursor + i + 1
-            || !Number.isSafeInteger(e.aggregate_version) || e.aggregate_version < 0)
-          || batch.cursor !== (batch.events.at(-1)?.cursor ?? value.consumedCursor)) {
-        // 游标断层时静默重置流并后台拉新快照，不闪白屏。
-        scope.current = null;
-        snapshotReady.current = false;
-        void refresh(value.projectId, generation);
-        return;
-      }
-      value.consumedCursor = batch.cursor;
-      value.live = true;
-      if (batch.events.some(event => event.event_type === "preview.revocation_requested"
-          || event.event_type === "preview.stop_requested")) closePreviews();
-      const changedTasks = new Map<string, TaskChange>();
-      const deletedTasks: string[] = [];
-      let needsSnapshot = false;
-      const recent = batch.events.filter(event => {
-        const id = event.aggregate_id;
-        if (event.aggregate_kind === "agent_run") {
-          if ((value.runVersions.get(id) ?? -1) >= event.aggregate_version) return false;
-          value.runVersions.delete(id);
-          value.runVersions.set(id, event.aggregate_version);
-          if (value.runVersions.size > EVENT_LIMIT) value.runVersions.delete(value.runVersions.keys().next().value!);
-          return true;
-        }
-        if (event.aggregate_kind === "task" && event.event_type === "task.deleted") {
-          value.taskChanges.delete(id);
-          changedTasks.delete(id);
-          deletedTasks.push(id);
-          needsSnapshot = true;
-          return true;
-        }
-        const queued = event.event_type === "task.agent_run_queued" && event.schema_version === "task-agent-event-r1";
-        const sessionDeleted = event.event_type === "task.agent_session_deleted"
-          && event.schema_version === "agent-session-event-r1";
-        const task = value.taskChanges.get(id);
-        if (event.aggregate_kind === "task" && task && (queued || sessionDeleted || event.schema_version === "task-event-r1"
-            || event.schema_version === "work-item-accepted-event-r1"
-            || event.schema_version === "workspace-handoff-input-r1"
-            || (event.schema_version === "verification-r2" && event.event_type === "verification.accepted"))) {
-          if (queued || sessionDeleted || event.aggregate_version > task.version) {
-            const change = { cursor: event.cursor, version: Math.max(task.version, event.aggregate_version) };
-            value.taskChanges.set(id, change);
-            changedTasks.set(id, change);
-          }
-        } else {
-          needsSnapshot = true;
-        }
-        return true;
-      }).reverse();
-
-      if (deletedTasks.length) {
-        setTaskViews(previous => {
-          const next = new Map(previous);
-          for (const taskId of deletedTasks) next.delete(taskId);
-          return next;
+      overviewFlightsRef.current.delete(key);
+      if (flight.trailingRevision === revisionRef.current && selected()) {
+        void refresh(id, generation, {
+          manual: flight.trailingManual,
+          forceResubscribe: flight.trailingForceResub,
         });
       }
-      if (recent.length) {
-        setEvents(previous => [...recent, ...previous].slice(0, EVENT_LIMIT));
-        const currentObjects = snapshotRef.current?.objects ?? [];
-        setDomainRevs(prev => applyEventDomainBumps(prev, batch.events, currentObjects));
+    }
+  };
+
+  const rebuildProjectAfterPermissionChange = async (
+    id = projectRef.current,
+    generation = activeGenRef.current,
+  ) => {
+    const expected = epochRef.current;
+    if (!id || !generation || !matches(generation, expected) || projectRef.current !== id) return;
+    // 1. 立刻断开旧订阅；2. 清空本项目本地缓存并递增 scopeEpoch；3. 按当前身份重新拉取 /overview。
+    clearProjectCache({ keepFeedback: true });
+    setProjectAccessDenied(false);
+    setProjectAccessError("");
+    setConnection("syncing");
+    await refresh(id, generation, { forceResubscribe: true });
+  };
+
+  const scheduleEffectsFlush = (projectId: string, generation: string) => {
+    clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = setTimeout(() => {
+      if (activeGenRef.current !== generation || projectRef.current !== projectId) return;
+      const effects = pendingEffectsRef.current;
+      pendingEffectsRef.current = createEmptyEffects();
+      setDomainRevs(prev => applyEffectsToDomainRevs(prev, effects));
+      if (effects.overview) {
+        void refresh(projectId, generation, { silent: true });
       }
-      if (needsSnapshot) {
-        void refresh(value.projectId, generation);
-      } else {
-        for (const [id, change] of changedTasks) void refreshTask(value, generation, id, change);
-        scheduleInboxRefresh(value.projectId, generation);
-        if (snapshotReady.current) setConnection("live");
+      if (effects.inbox) {
+        void refreshInbox(projectId, generation);
       }
-    } else if (notice.kind === "access_revoked") {
-      denied(new HubError("access_revoked", 403));
-    } else if (notice.kind === "incompatible") {
-      clearScope();
+    }, EVENT_DEBOUNCE_MS);
+  };
+
+  const recheckProjectPermission = (
+    id = projectRef.current,
+    generation = activeGenRef.current,
+  ) => {
+    const expected = epochRef.current;
+    if (!id || !generation || !matches(generation, expected) || projectRef.current !== id) return;
+    const currentMs = Date.now();
+    if (currentMs - lastPermissionRecheckAtRef.current < 1500) return;
+    lastPermissionRecheckAtRef.current = currentMs;
+    void refresh(id, generation, { silent: true });
+  };
+
+  const handleAuthError = (reason: unknown, route?: string): boolean => {
+    if (!(reason instanceof HubError)) return false;
+    if (reason.status === 401) {
+      revokeWholeSession();
+      return true;
+    }
+    if (reason.status === 403) {
+      const id = projectRef.current;
+      const generation = activeGenRef.current;
+      if (reason.code === "access_revoked" || reason.code === "authorization_changed") {
+        if (id && generation) {
+          void rebuildProjectAfterPermissionChange(id, generation);
+        }
+        return true;
+      }
+      if (id && generation && (!route || isProjectScopedRoute(route, id))) {
+        recheckProjectPermission(id, generation);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  receiverRef.current = notice => {
+    const value = scopeRef.current;
+    const generation = activeGenRef.current;
+    if (!value || notice.subscription_id !== value.subscriptionId || !generation) return;
+
+    if (notice.kind === "batch") {
+      const batch = isBatchData(notice.data) ? notice.data : null;
+      if (
+        !batch
+        || batch.schema_revision !== "sync-r1"
+        || batch.stream_id !== value.streamId
+        || !Number.isSafeInteger(batch.cursor)
+        || batch.cursor < value.consumedCursor
+        || !Array.isArray(batch.events)
+        || batch.events.length > 32
+        || batch.events.some((e, i) =>
+          e.project_id !== value.projectId
+          || e.cursor !== value.consumedCursor + i + 1
+          || !Number.isSafeInteger(e.aggregate_version)
+          || e.aggregate_version < 0)
+        || batch.cursor !== (batch.events.at(-1)?.cursor ?? value.consumedCursor)
+      ) {
+        // 序号断层或流标识不一致：断开旧流，重拉 /overview 和游标再重建订阅。
+        unsubscribeStream(value.subscriptionId);
+        scopeRef.current = null;
+        void refresh(value.projectId, generation, { forceResubscribe: true });
+        return;
+      }
+
+      // 先完整处理本批全部事件，全部完成后再推进 consumedCursor。
+      if (batch.events.some(
+        event => event.event_type === "preview.revocation_requested"
+          || event.event_type === "preview.stop_requested",
+      )) {
+        closePreviews();
+      }
+
+      const deletedBatch: Array<{ kind: string; id: string; version: number }> = [];
+      const recent: SyncEvent[] = [];
+      for (const event of batch.events) {
+        if (event.aggregate_kind === "agent_run") {
+          if ((value.runVersions.get(event.aggregate_id) ?? -1) >= event.aggregate_version) {
+            continue;
+          }
+          value.runVersions.delete(event.aggregate_id);
+          value.runVersions.set(event.aggregate_id, event.aggregate_version);
+          if (value.runVersions.size > EVENT_LIMIT) {
+            value.runVersions.delete(value.runVersions.keys().next().value!);
+          }
+        }
+        if (isDeleteEvent(event)) {
+          deletedBatch.push({
+            kind: event.aggregate_kind,
+            id: event.aggregate_id,
+            version: event.aggregate_version,
+          });
+        }
+        recent.push(event);
+      }
+
+      if (deletedBatch.length > 0) {
+        recordDeleted(deletedBatch);
+      }
+      if (recent.length > 0) {
+        const reversed = [...recent].reverse();
+        setEvents(previous => [...reversed, ...previous].slice(0, EVENT_LIMIT));
+        collectEventEffects(pendingEffectsRef.current, batch.events, overviewRef.current?.environments ?? EMPTY_ENVIRONMENTS);
+        scheduleEffectsFlush(value.projectId, generation);
+      }
+
+      // 本批所有事件处理完成后再推进游标。
+      value.consumedCursor = batch.cursor;
+      value.live = true;
+      reconnectAttemptRef.current = 0;
+      setConnection("live");
+      return;
+    }
+
+    if (notice.kind === "access_revoked") {
+      void rebuildProjectAfterPermissionChange(value.projectId, generation);
+      return;
+    }
+
+    if (notice.kind === "incompatible") {
+      clearProjectCache();
       setConnection("incompatible");
-    } else if (notice.kind === "reset") {
-      // 收到服务端 reset 时静默重拉快照并原地覆盖，避免闪烁清屏。
-      scope.current = null;
-      snapshotReady.current = false;
-      void refresh(value.projectId, generation);
+      return;
+    }
+
+    if (notice.kind === "reset") {
+      const code = noticeCode(notice.data);
+      if (code === "authorization_changed") {
+        void rebuildProjectAfterPermissionChange(value.projectId, generation);
+      } else {
+        unsubscribeStream(value.subscriptionId);
+        scopeRef.current = null;
+        void refresh(value.projectId, generation, { forceResubscribe: true });
+      }
+      return;
+    }
+
+    if (notice.kind === "not_found") {
+      clearProjectCache({ keepFeedback: true });
+      setProjectAccessDenied(true);
+      setProjectAccessError("找不到该项目或当前账号无权查看");
+      setConnection("forbidden");
+      return;
+    }
+
+    value.subscriptionId = "";
+    if (notice.kind === "end") {
+      // 服务端 25s 有限期正常结束，立即按原游标无感续订。
+      subscribe(value, generation);
     } else {
-      value.subscriptionId = "";
-      if (notice.kind === "end") subscribe(value, generation);
-      else { value.live = false; retrySync(generation); }
+      // 短时网络抖动（offline / unavailable）：优先按原游标退避续订。
+      value.live = false;
+      scheduleReconnect(generation, "resubscribe");
     }
   };
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<SyncNotice>("hub-sync", e => receiver.current(e.payload)).then(stop => {
-      if (cancelled) stop(); else unlisten = stop;
+    void listen<SyncNotice>("hub-sync", e => receiverRef.current(e.payload)).then(stop => {
+      if (cancelled) stop();
+      else unlisten = stop;
     }).catch(() => setError("请使用 Windows Desktop 原生程序连接 Hub"));
-    return () => { cancelled = true; unlisten?.(); clearTimeout(timer.current); clearTimeout(inboxTimer.current); };
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      clearTimeout(reconnectTimerRef.current);
+      clearTimeout(flushTimerRef.current);
+    };
   }, []);
 
-  // 所有已渲染回执和前置拒绝都在渲染后逐条确认落盘，并发请求不会漏 ack。
   useEffect(() => {
     if (ackQueue.length === 0) return;
     const batch = ackQueue;
@@ -680,7 +703,7 @@ export function useHub() {
   }, [ackQueue]);
 
   const refreshStackHealth = async (generation = renderedGeneration) => {
-    const expected = epoch.current;
+    const expected = epochRef.current;
     if (!generation || !matches(generation, expected)) return null;
     try {
       const value = await read<StackHealthView>(generation, "/api/health/stack");
@@ -688,7 +711,7 @@ export function useHub() {
       setStackHealth(value);
       return value;
     } catch (reason) {
-      if (matches(generation, expected)) denied(reason);
+      if (matches(generation, expected)) handleAuthError(reason);
       return null;
     }
   };
@@ -699,41 +722,41 @@ export function useHub() {
     return () => clearInterval(id);
   }, [renderedGeneration, identity]);
 
-  useEffect(() => {
-    if (!renderedGeneration || !identity || connection !== "live" || !snapshot) return;
-    const id = setInterval(() => {
-      void refreshInbox(snapshot.project.project_id, renderedGeneration);
-    }, 20_000);
-    return () => clearInterval(id);
-  }, [renderedGeneration, identity, connection, snapshot?.project.project_id]);
-
   const reloadProjects = async (selectId?: string, generation = renderedGeneration) => {
-    const expected = epoch.current;
+    const expected = epochRef.current;
     if (!generation || !matches(generation, expected)) return;
+    const reqSeq = ++projectsReqSeqRef.current;
     const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects?limit=50");
-    if (!matches(generation, expected)) return;
+    if (!matches(generation, expected) || projectsReqSeqRef.current !== reqSeq) return;
     setProjects(page.items);
     setProjectsNextCursor(page.next_cursor);
     if (selectId) selectProject(selectId, generation);
-    else if (!project.current && page.items[0]) selectProject(page.items[0].project_id, generation);
+    else if (!projectRef.current && page.items[0]) selectProject(page.items[0].project_id, generation);
   };
 
   const selectProject = (id: string, generation = renderedGeneration) => {
-    if (!id || !generation || generation !== active.current) return;
-    if (id !== project.current) {
-      if (project.current) clearScope();
-      project.current = id;
+    if (!id || !generation || generation !== activeGenRef.current) return;
+    if (id !== projectRef.current) {
+      if (projectRef.current) clearProjectCache();
+      projectRef.current = id;
+      setSelectedProjectId(id);
     }
+    setProjectAccessDenied(false);
+    setProjectAccessError("");
     void refresh(id, generation);
   };
 
   const connect = async (baseUrl: string, importCredential: boolean, devLoopback: boolean) => {
-    const expected = ++epoch.current;
-    active.current = null;
+    const expected = ++epochRef.current;
+    const reqSeq = ++projectsReqSeqRef.current;
+    activeGenRef.current = null;
     clearInFlight();
     setRenderedGeneration(null);
-    project.current = "";
-    clearScope();
+    projectRef.current = "";
+    setSelectedProjectId("");
+    clearProjectCache();
+    setProjectAccessDenied(false);
+    setProjectAccessError("");
     setIdentity(null);
     setProjects([]);
     setProjectsNextCursor(null);
@@ -744,57 +767,67 @@ export function useHub() {
     setConnection("connecting");
     try {
       const generation = await transition(false);
-      if (epoch.current !== expected) return;
+      if (epochRef.current !== expected) return;
       const connected = await invoke<Connected>("hub_connect", { generation, baseUrl, importCredential, devLoopback });
-      if (epoch.current !== expected || connected.generation !== generation) return;
-      active.current = generation;
+      if (epochRef.current !== expected || connected.generation !== generation) return;
+      activeGenRef.current = generation;
       setRenderedGeneration(generation);
       setIdentity(connected.identity);
       await loadPending(generation, expected);
       void refreshStackHealth(generation);
       const page = await read<{ items: Project[]; next_cursor: string | null }>(generation, "/api/projects?limit=50");
-      if (!matches(generation, expected)) return;
+      if (!matches(generation, expected) || projectsReqSeqRef.current !== reqSeq) return;
       setProjects(page.items);
       setProjectsNextCursor(page.next_cursor);
       if (page.items[0]) selectProject(page.items[0].project_id, generation);
       else setConnection("live");
     } catch (reason) {
-      if (epoch.current !== expected) return;
+      if (epochRef.current !== expected) return;
       setError(codeOf(reason));
-      if (!denied(reason)) setConnection("disconnected");
+      if (!handleAuthError(reason)) setConnection("disconnected");
     }
   };
 
   const loadMoreProjects = async () => {
     const generation = renderedGeneration;
-    const expected = epoch.current;
+    const expected = epochRef.current;
     const cursor = projectsNextCursor;
     if (!generation || !cursor || loadingMoreProjects || !matches(generation, expected)) return;
+    const reqSeq = ++projectsReqSeqRef.current;
     setLoadingMoreProjects(true);
     try {
       const page = await read<{ items: Project[]; next_cursor: string | null }>(
-        generation, `/api/projects?after=${encodeURIComponent(cursor)}&limit=50`,
+        generation,
+        `/api/projects?after=${encodeURIComponent(cursor)}&limit=50`,
       );
-      if (!matches(generation, expected)) return;
+      if (!matches(generation, expected) || projectsReqSeqRef.current !== reqSeq) return;
       setProjects(previous => {
         const seen = new Set(previous.map(item => item.project_id));
         return [...previous, ...page.items.filter(item => !seen.has(item.project_id))];
       });
       setProjectsNextCursor(page.next_cursor);
     } catch (reason) {
-      if (matches(generation, expected) && !denied(reason)) setError(codeOf(reason));
+      if (matches(generation, expected) && projectsReqSeqRef.current === reqSeq && !handleAuthError(reason)) {
+        setError(codeOf(reason));
+      }
     } finally {
-      if (matches(generation, expected)) setLoadingMoreProjects(false);
+      if (matches(generation, expected) && projectsReqSeqRef.current === reqSeq) {
+        setLoadingMoreProjects(false);
+      }
     }
   };
 
   const disconnect = async (forget = false) => {
-    const expected = ++epoch.current;
-    active.current = null;
+    const expected = ++epochRef.current;
+    ++projectsReqSeqRef.current;
+    activeGenRef.current = null;
     clearInFlight();
     setRenderedGeneration(null);
-    project.current = "";
-    clearScope();
+    projectRef.current = "";
+    setSelectedProjectId("");
+    clearProjectCache();
+    setProjectAccessDenied(false);
+    setProjectAccessError("");
     setIdentity(null);
     setProjects([]);
     setProjectsNextCursor(null);
@@ -803,18 +836,18 @@ export function useHub() {
     setStackHealth(null);
     setConnection("disconnected");
     try { await transition(forget); }
-    catch (reason) { if (epoch.current === expected) setError(codeOf(reason)); }
+    catch (reason) { if (epochRef.current === expected) setError(codeOf(reason)); }
   };
 
   const openPreview = async (environmentId: string, expected: number) => {
     const generation = renderedGeneration;
-    if (!generation || generation !== active.current || !scope.current || previewEpoch.current !== expected) {
+    if (!generation || generation !== activeGenRef.current || !scopeRef.current || previewEpochRef.current !== expected) {
       throw new HubError("session_changed");
     }
     const label = await invoke<string>("preview_open", { generation, environmentId }).catch(reason => {
-      throw previewEpoch.current === expected ? reason : new HubError("session_changed");
+      throw previewEpochRef.current === expected ? reason : new HubError("session_changed");
     });
-    if (previewEpoch.current !== expected) {
+    if (previewEpochRef.current !== expected) {
       await invoke("preview_close", { label }).catch(() => {});
       throw new HubError("session_changed");
     }
@@ -822,11 +855,15 @@ export function useHub() {
 
   const query = async <T,>(route: string, isCurrent?: () => boolean): Promise<T> => {
     const generation = renderedGeneration;
-    const expected = epoch.current;
+    const expected = epochRef.current;
+    const expectedScopeEpoch = scopeEpochRef.current;
     if (!generation) throw new HubError("session_changed");
-    const requestProject = project.current;
-    const matchesQuery = () => matches(generation, expected)
-      && project.current === requestProject && (!isCurrent || isCurrent());
+    const requestProject = projectRef.current;
+    const matchesQuery = () =>
+      matches(generation, expected)
+      && scopeEpochRef.current === expectedScopeEpoch
+      && projectRef.current === requestProject
+      && (!isCurrent || isCurrent());
     if (!matchesQuery()) throw new HubError("session_changed");
     try {
       const value = await read<T>(generation, route);
@@ -834,7 +871,11 @@ export function useHub() {
       return value;
     } catch (reason) {
       if (!matchesQuery()) throw new HubError("session_changed");
-      if (!sessionChanged(reason) && (denied(reason) || !isCurrent)) setError(codeOf(reason));
+      if (!sessionChanged(reason) && (handleAuthError(reason, route) || !isCurrent)) {
+        if (!(reason instanceof HubError && reason.status === 403)) {
+          setError(codeOf(reason));
+        }
+      }
       throw reason;
     }
   };
@@ -847,7 +888,7 @@ export function useHub() {
     suppressErrorToast = false,
   ): Promise<CommandOutcome> => {
     const generation = owner;
-    const expected = epoch.current;
+    const expected = epochRef.current;
     const key = cmd.idempotency_key;
     if (!generation || !matches(generation, expected) || !key) {
       return { ok: false, error: "session_changed" };
@@ -874,8 +915,12 @@ export function useHub() {
 
       if ("rejection" in result) {
         const { rejection } = result;
-        if (rejection.status === 403 && rejection.code === "access_revoked") {
-          denied(new HubError(rejection.code, rejection.status));
+        if (rejection.status === 401) {
+          revokeWholeSession();
+          return { ok: false, error: rejection.code };
+        }
+        if (rejection.status === 403 && (rejection.code === "access_revoked" || rejection.code === "authorization_changed")) {
+          void rebuildProjectAfterPermissionChange(projectRef.current, generation);
           return { ok: false, error: rejection.code };
         }
         const synthesized: CommandReceipt = {
@@ -906,7 +951,9 @@ export function useHub() {
 
       if (!result.receipt) {
         const code = String(result.body.code ?? "command_unconfirmed");
-        if (!denied(new HubError(code, result.status))) setError(`${code} · 操作结果待确认`);
+        if (!handleAuthError(new HubError(code, result.status), cmd.route)) {
+          setError(`${code} · 操作结果待确认`);
+        }
         return { ok: false, error: code };
       }
 
@@ -927,8 +974,15 @@ export function useHub() {
       const body = (confirmed.result.task as Record<string, unknown> | undefined) ?? confirmed.result;
       const rejected = confirmed.status >= 400;
       if (!rejected) {
+        const deletedTaskMatch = /^\/api\/tasks\/([^/]+)\/delete$/.exec(cmd.route.split("?")[0]);
+        if (deletedTaskMatch) {
+          recordDeleted([{ kind: "task", id: decodeURIComponent(deletedTaskMatch[1]), version: Number.MAX_SAFE_INTEGER }]);
+        }
         setDomainRevs(prev => applyRouteDomainBumps(prev, cmd.route));
-        void refresh(project.current, generation);
+        if (projectRef.current) {
+          void refresh(projectRef.current, generation, { silent: true });
+          void refreshInbox(projectRef.current, generation);
+        }
       }
       return {
         ok: !rejected,
@@ -963,7 +1017,7 @@ export function useHub() {
     method: "POST" | "PATCH" = "POST",
     options?: CommandOptions,
   ): Promise<CommandOutcome> => {
-    if (!renderedGeneration || renderedGeneration !== active.current) {
+    if (!renderedGeneration || renderedGeneration !== activeGenRef.current) {
       return Promise.resolve({ ok: false, error: "session_changed" });
     }
     if (connection !== "live") {
@@ -989,39 +1043,35 @@ export function useHub() {
 
   const postRead = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
     const generation = renderedGeneration;
-    const expected = epoch.current;
+    const expected = epochRef.current;
     if (!generation || !matches(generation, expected)) throw new HubError("session_changed");
     try {
       const value = await apiPostRead<T>(generation, route, body);
       if (!matches(generation, expected)) throw new HubError("session_changed");
       return value;
     } catch (reason) {
-      if (matches(generation, expected) && !sessionChanged(reason)) denied(reason);
+      if (matches(generation, expected) && !sessionChanged(reason)) handleAuthError(reason, route);
       throw reason;
     }
   };
 
   const submitSecret = async <T,>(route: string, body: Record<string, unknown>): Promise<T> => {
     const generation = renderedGeneration;
-    const expected = epoch.current;
+    const expected = epochRef.current;
     if (!generation || !matches(generation, expected)) throw new HubError("session_changed");
     if (connection !== "live") throw new HubError("需保持实时连接状态才能写入");
     try {
       const result = await apiSubmitSecret<T>(generation, route, body);
       if (!matches(generation, expected)) throw new HubError("session_changed");
+      setDomainRevs(prev => applyRouteDomainBumps(prev, route));
       return result;
     } catch (reason) {
       if (matches(generation, expected) && !sessionChanged(reason)) {
-        denied(reason);
+        handleAuthError(reason, route);
       }
       throw reason;
     }
   };
-
-  const tasks = snapshot?.tasks.map(task => {
-    const latest = taskViews.get(task.task_id)?.task;
-    return latest && latest.version >= task.version ? latest : task;
-  }) ?? [];
 
   const subscribeServiceLogs = async (params: {
     projectId: string;
@@ -1031,7 +1081,7 @@ export function useHub() {
     subscriptionId: string;
   }) => {
     const generation = renderedGeneration;
-    if (!generation || generation !== active.current) throw new HubError("session_changed");
+    if (!generation || generation !== activeGenRef.current) throw new HubError("session_changed");
     return invoke<string>("hub_subscribe_service_logs", {
       generation,
       projectId: params.projectId,
@@ -1043,7 +1093,7 @@ export function useHub() {
   };
 
   const unsubscribeServiceLogs = (subscriptionId?: string) => {
-    void invoke("hub_unsubscribe_service_logs", { subscriptionId: subscriptionId ?? null }).catch(() => {});
+    safeInvoke("hub_unsubscribe_service_logs", { subscriptionId: subscriptionId ?? null });
   };
 
   const isBusy = useCallback(
@@ -1051,11 +1101,21 @@ export function useHub() {
     [inFlightKeys],
   );
 
+  const availableActions: readonly string[] = overview?.available_actions ?? EMPTY_ACTIONS;
+  const environments = overview?.environments ?? EMPTY_ENVIRONMENTS;
+  const counts: ProjectOverviewCounts | null = overview?.counts ?? null;
+
+  const deletedIdsOf = useCallback(
+    (kind: string): ReadonlySet<string> => deletedObjects[kind] ?? EMPTY_DELETED_SET,
+    [deletedObjects],
+  );
+
   const whyCannot = (action?: string, lockKey?: string): string | undefined => {
+    if (projectAccessDenied) return projectAccessError || "当前账号无权查看该项目";
     if (connection !== "live") return "需保持实时连接状态才能写入";
     if (lockKey && inFlightKeys.has(lockKey)) return "当前操作正在提交，请等待响应";
-    if (!snapshot) return "尚未加载项目快照";
-    if (action && !snapshot.available_actions.includes(action)) {
+    if (!overview) return "尚未加载项目概览";
+    if (action && !availableActions.includes(action)) {
       const label = ACTION_META[action]?.label ?? action;
       return `当前账号没有「${label}」权限`;
     }
@@ -1063,27 +1123,67 @@ export function useHub() {
   };
 
   return {
-    identity, projects, projectsNextCursor, loadingMoreProjects, loadMoreProjects, reloadProjects,
-    snapshot, inbox, inboxError, tasks, connection, error, events, previewRevision, domainRevs,
-    now, stackHealth, refreshStackHealth,
+    identity,
+    projects,
+    projectsNextCursor,
+    loadingMoreProjects,
+    loadMoreProjects,
+    reloadProjects,
+    selectedProjectId,
+    overview,
+    project: overview?.project ?? null,
+    environments,
+    counts,
+    availableActions,
+    inbox,
+    inboxError,
+    connection,
+    projectAccessDenied,
+    projectAccessError,
+    error,
+    events,
+    previewRevision,
+    domainRevs,
+    deletedObjects,
+    deletedObjectVersions,
+    deletedIdsOf,
+    scopeEpoch,
+    now,
+    stackHealth,
+    refreshStackHealth,
     receipt: lastFeedback?.receipt ?? null,
     lastFeedback,
     receiptHistory,
     pending,
     inFlightKeys,
     isBusy,
-    connect, disconnect, selectProject, refresh, refreshInbox, query, postRead, command, submitSecret,
-    openPreview, closePreviews, subscribeServiceLogs, unsubscribeServiceLogs,
+    connect,
+    disconnect,
+    selectProject,
+    refresh,
+    refreshInbox,
+    query,
+    postRead,
+    command,
+    submitSecret,
+    openPreview,
+    closePreviews,
+    subscribeServiceLogs,
+    unsubscribeServiceLogs,
+    unsubscribeStream,
     generation: renderedGeneration,
     clearError: () => setError(""),
     retry: (original: PendingCommand): Promise<CommandOutcome> => {
       if (connection !== "live") return Promise.resolve({ ok: false, error: "离线只读状态，重连后恢复写入" });
       return execute(original, true, original.generation, `retry:${original.idempotency_key}`);
     },
-    writable: connection === "live",
+    writable: connection === "live" && !projectAccessDenied,
     connectedLive: connection === "live",
     can: (action: string, lockKey?: string) =>
-      connection === "live" && (!lockKey || !inFlightKeys.has(lockKey)) && !!snapshot?.available_actions.includes(action),
+      connection === "live"
+      && !projectAccessDenied
+      && (!lockKey || !inFlightKeys.has(lockKey))
+      && availableActions.includes(action),
     whyCannot,
   };
 }

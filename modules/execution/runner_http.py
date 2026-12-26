@@ -73,7 +73,7 @@ def _is_upload(request):
     return request.method == "PUT" and path.startswith("/runner/v1/builds/") and "/artifacts/" in path
 
 
-def _default_application(pools):
+def _default_application(pools, *, client=None):
     from modules.execution.runner_application import RunnerChannelApplication
 
     registry = import_module("services.dev-runner.engineering_registry")
@@ -81,7 +81,7 @@ def _default_application(pools):
     if registration is not None:
         spool = import_module("services.hub-worker.runner_spool").RunnerSpool(
             registry.EngineeringRegistry(registration))
-    return RunnerChannelApplication(pools.control, spool=spool)
+    return RunnerChannelApplication(pools.control, spool=spool, autopilot_client=client)
 
 
 class _Upload:
@@ -131,17 +131,30 @@ def create_app(application=None):
     @asynccontextmanager
     async def lifespan(app):
         pools = None
+        client = None
         if app.state.runner is None:
+            from dbos import DBOSClient, DBOSPortableJSONSerializer
             from database.connection import create_business_pools
             from database.settings import load_database_settings
+            from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
             pools = create_business_pools(load_database_settings("worker"))
-            app.state.runner = _default_application(pools)
+            client = DBOSClient(
+                system_database_engine=pools.normal, dbos_system_schema=DBOS_SCHEMA,
+                application_name=APPLICATION_NAME, serializer=DBOSPortableJSONSerializer(),
+                use_listen_notify=False, retry_connection_errors=False,
+                system_database_polling_concurrency=1, observability_query_timeout_sec=5,
+            )
+            app.state.runner = _default_application(pools, client=client)
         try:
             yield
         finally:
-            if pools is not None:
-                pools.dispose()
+            try:
+                if client is not None:
+                    client.destroy()
+            finally:
+                if pools is not None:
+                    pools.dispose()
 
     app = FastAPI(title="CloudHelm development Runner channel", version="0.4.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, debug=False)

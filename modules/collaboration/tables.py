@@ -2,7 +2,7 @@
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
-    String, Table, UniqueConstraint, func,
+    Index, String, Table, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -77,6 +77,13 @@ tasks = Table(
     ),
     CheckConstraint("state <> 'cancelled' OR cancel_requested_at IS NOT NULL", name="cancelled_has_intent"),
     CheckConstraint("(state NOT IN ('completed', 'cancelled') AND cancel_requested_at IS NULL) OR ordinary_progress_closed", name="terminal_progress_closed"),
+)
+Index(
+    "ix_tasks_project_page",
+    tasks.c.project_id,
+    tasks.c.created_at,
+    tasks.c.task_id,
+    postgresql_where=tasks.c.deleted_at.is_(None),
 )
 
 work_items = Table(

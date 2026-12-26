@@ -93,7 +93,7 @@ from modules.releases.validation_recipe import delivery_digest
 from modules.repositories.commands import RepositoryApplication
 from modules.repositories.operations import SourceImportVerificationError
 from modules.repositories.revisions import read_source_revision
-from modules.sync.application import SyncApplication
+from modules.queries.application import QueryApplication
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workspaces.git_objects import GitObjectStore
@@ -2769,7 +2769,7 @@ def scenario_6_auto03_ordered_envs_config_todo_and_resume(
                 delivery_config_todos.c.state == "open",
             )).mappings().one_or_none()
         assert todo_v1 is not None, "env-b 未写入持久化缺配置待办"
-        inbox_before_v2 = SyncApplication(hub.api.control, "phase4-s6").inbox(hub.actor, proj_auto)
+        inbox_before_v2 = QueryApplication(hub.api.normal, "phase4-s6").inbox(hub.actor, proj_auto)
         matched_before = [
             item for item in inbox_before_v2.config_needed
             if item.delivery_id == delivery_1 and item.binding_id == env_b and item.release_id == release_v1_id
@@ -2851,7 +2851,11 @@ def scenario_6_auto03_ordered_envs_config_todo_and_resume(
                 autopilot_jobs.c.action == "release.prepare_deployments",
                 autopilot_jobs.c.dedupe_key.like("resume-cfg-%"),
             )).mappings().one_or_none()
-        assert resume_job is not None and resume_job["subject_id"] == release_v1_id, resume_job
+        assert (
+            resume_job is not None
+            and resume_job["subject_kind"] == "delivery"
+            and resume_job["subject_id"] == delivery_1
+        ), resume_job
 
         res_resume = _wait_workflow(hub, resume_job["workflow_id"])
         assert res_resume["state"] == "waiting_user" and res_resume["reason_code"] == "deployment_manual_approval_required", res_resume

@@ -10,11 +10,11 @@
 
 **现在的问题**
 
-[项目操作查询](../../../modules/operations/project_operations.py)目前靠 `_PREFIX_ORDER` 按 ID 前缀逐个试查各个表，不同操作的归属和停止规则也散落在各处。
+原项目操作查询（`modules/operations/project_operations.py`，阶段 7 已迁入[operations.py](../../../modules/queries/operations.py)）目前靠 `_PREFIX_ORDER` 按 ID 前缀逐个试查各个表，不同操作的归属和停止规则也散落在各处。
 
 **怎么改**
 
-1. 顺着[项目操作查询](../../../modules/operations/project_operations.py)把所有工程操作逐类理清，标明所属模块、归属对象（比如候选构建归任务，发布验证归项目，部署归目标环境的绑定与计划）、授权动作、输入版本、结果来源和停止入口。来源 `task_id` 仅用于追溯时，取消任务不能停掉独立操作。
+1. 顺着[项目操作查询](../../../modules/queries/operations.py)把所有工程操作逐类理清，标明所属模块、归属对象（比如候选构建归任务，发布验证归项目，部署归目标环境的绑定与计划）、授权动作、输入版本、结果来源和停止入口。来源 `task_id` 仅用于追溯时，取消任务不能停掉独立操作。
 2. 各模块受理命令时，在同一个短事务里登记统一操作索引（稳定 `operation_id`、项目、类别、归属对象类型及 ID、命令 ID、请求摘要和领域记录引用），连同事件和 DBOS 入队一起提交。按项目和 `operation_id` 直接查索引，删掉按前缀逐个试查的代码。构建、工作区、部署和备份仍各自维护详细状态与证据，索引不另存第二套状态；接口返回 `202` 只代表已受理，最终结果按操作 ID 查询。
 3. 同步更新[项目操作协议](../../../packages/contracts/queries/project_operations.py)、Hub 查询和 Desktop 操作详情。查询、启动、停止各自按归属对象（任务、项目或环境）核对当前权限。[任务关闭检查](../../../modules/collaboration/engineering_operations.py)在事务内查未结束的任务写操作：共享操作只解除本任务关联，结果不明的任务写操作继续阻止任务完成。
 

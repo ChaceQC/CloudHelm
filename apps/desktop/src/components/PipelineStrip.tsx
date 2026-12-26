@@ -76,9 +76,31 @@ export function PipelineStrip({
                 <span className="ch-muted ch-pipeline-summary-text" title={item.progress_summary}>
                   {item.progress_summary}
                 </span>
-                <span className="ch-pipeline-link">
-                  <span>查看详情</span>
-                  <IconArrowUpRight size={12} />
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  {item.delivery_id && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="ch-pipeline-link"
+                      onClick={e => {
+                        e.stopPropagation();
+                        nav.openDelivery(item.delivery_id!);
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          nav.openDelivery(item.delivery_id!);
+                        }
+                      }}
+                    >
+                      <span>交付进度</span>
+                    </span>
+                  )}
+                  <span className="ch-pipeline-link">
+                    <span>查看详情</span>
+                    <IconArrowUpRight size={12} />
+                  </span>
                 </span>
               </div>
             </button>

@@ -50,8 +50,8 @@ export function CompletionReportView({
   canOpenDiff?: boolean;
   nav: AppNavigation;
 }) {
-  const canRead = !!hub.snapshot?.available_actions.includes("resource.read")
-    && !!hub.snapshot?.available_actions.includes("operation.query");
+  const canRead = hub.availableActions.includes("resource.read")
+    && hub.availableActions.includes("operation.query");
   const reportId = task.completion_report_id;
 
   const reportQuery = useScopedQuery<TaskCompletionReport>({

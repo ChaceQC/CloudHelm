@@ -15,16 +15,28 @@ from modules.collaboration.tables import task_declarations, tasks
 from modules.delivery.deployment_tables import environment_bindings
 from modules.execution.tables import resource_reservations
 from modules.projects.tables import projects
+from modules.queries.pagination import to_utc
 
 OperationRecords = dict[str, RowMapping]
 
 
 def operation_fields(operation: RowMapping) -> dict[str, Any]:
     """列表和详情从同一条索引记录读取归属信息，来源任务不一定控制操作。"""
-    return {key: operation[key] for key in (
-        "operation_id", "kind", "owner_kind", "owner_id", "command_id", "record_id",
-        "authorization_action", "input_version", "control_revision", "task_id",
-    )}
+    return {
+        key: operation[key]
+        for key in (
+            "operation_id",
+            "kind",
+            "owner_kind",
+            "owner_id",
+            "command_id",
+            "record_id",
+            "authorization_action",
+            "input_version",
+            "control_revision",
+            "task_id",
+        )
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,26 +52,6 @@ class CollectorContext:
     project_name: str | None
     env_bindings: Mapping[str, EnvBindingInfo]
     now: datetime
-
-
-def to_utc(value: datetime | str | None) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        raw = value.strip()
-        if not raw:
-            return None
-        if raw.endswith("Z"):
-            raw = raw[:-1] + "+00:00"
-        try:
-            parsed = datetime.fromisoformat(raw)
-        except ValueError:
-            return None
-    else:
-        parsed = value
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def clean_text(value: str | None, max_length: int) -> str | None:
@@ -94,8 +86,7 @@ def fetch_project_name(db, project_id: str) -> str | None:
 def fetch_env_bindings(db, project_id: str) -> dict[str, EnvBindingInfo]:
     eb = environment_bindings.c
     rows = db.execute(
-        select(eb.binding_id, eb.environment_id, eb.active_operation_id)
-        .where(eb.project_id == project_id)
+        select(eb.binding_id, eb.environment_id, eb.active_operation_id).where(eb.project_id == project_id)
     ).mappings().all()
     return {
         row["binding_id"]: EnvBindingInfo(
@@ -206,11 +197,13 @@ def build_cancellation_state(db, unstarted: list[Any]) -> tuple[dict[str, int], 
     }
     if not cancelled_tasks:
         return {}, set()
-    reserved_ops = set(db.scalars(
-        select(resource_reservations.c.operation_id).where(
-            resource_reservations.c.operation_id.in_([r["operation_id"] for r in unstarted])
-        )
-    ).all())
+    reserved_ops = set(
+        db.scalars(
+            select(resource_reservations.c.operation_id).where(
+                resource_reservations.c.operation_id.in_([r["operation_id"] for r in unstarted])
+            )
+        ).all()
+    )
     return cancelled_tasks, reserved_ops
 
 

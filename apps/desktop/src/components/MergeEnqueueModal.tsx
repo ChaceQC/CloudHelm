@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import { statusInfo } from "../lib/status";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import { mergeItemName, useTaskMergeQueue } from "../lib/useTaskMergeQueue";
-import type { Task } from "../types";
+import type { Task, TaskPage } from "../types";
 import type { Hub } from "../useHub";
 import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./Primitives";
@@ -17,28 +18,61 @@ export function MergeEnqueueModal({
   onSuccess,
 }: {
   hub: Hub;
-  tasks: Task[];
+  tasks?: Task[];
   initialTaskId?: string;
   initialCandidateId?: string;
   close: () => void;
   onSuccess: (entryId: string) => void;
 }) {
-  const [initialDefaultTask] = useState(() => {
-    const activeTasks = tasks.filter(t => t.state === "active" && !t.ordinary_progress_closed && !t.cancellation);
-    return (initialTaskId && tasks.find(t => t.task_id === initialTaskId)?.task_id)
-      || activeTasks[0]?.task_id
-      || tasks[0]?.task_id
-      || "";
+  const projectId = hub.project?.project_id ?? "";
+  const tasksPageQuery = useScopedQuery<TaskPage>({
+    hub,
+    route: !tasks && projectId ? `/api/projects/${encodeURIComponent(projectId)}/tasks?limit=50` : undefined,
+    enabled: Boolean(!tasks && projectId && hub.availableActions.includes("resource.read")),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0enqueue-tasks`,
+    deps: [hub.domainRevs.tasks],
   });
-  const [taskId, setTaskId] = useState(initialDefaultTask);
+
+  const taskChoices = useMemo(() => {
+    if (tasks) {
+      return tasks.map(t => ({
+        task_id: t.task_id,
+        title: t.declaration.title,
+        state: t.state,
+        activeReady: t.state === "active" && !t.ordinary_progress_closed && !t.cancellation,
+      }));
+    }
+    return (tasksPageQuery.data?.items ?? []).map(t => ({
+      task_id: t.task_id,
+      title: t.title,
+      state: t.state,
+      activeReady: t.state === "active" && !t.ordinary_progress_closed && !t.cancellation,
+    }));
+  }, [tasks, tasksPageQuery.data]);
+
+  const [pickedTaskId, setPickedTaskId] = useState(initialTaskId ?? "");
   const [candidateId, setCandidateId] = useState(initialCandidateId ?? "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const dirty = taskId !== initialDefaultTask
-    || candidateId !== (initialCandidateId ?? "");
+  const effectiveTaskId = useMemo(() => {
+    if (pickedTaskId && taskChoices.some(t => t.task_id === pickedTaskId)) return pickedTaskId;
+    if (initialTaskId && taskChoices.some(t => t.task_id === initialTaskId)) return initialTaskId;
+    return taskChoices.find(t => t.activeReady)?.task_id ?? taskChoices[0]?.task_id ?? pickedTaskId;
+  }, [pickedTaskId, initialTaskId, taskChoices]);
 
-  const selectedTask = tasks.find(t => t.task_id === taskId);
+  const providedTask = tasks?.find(t => t.task_id === effectiveTaskId);
+  const fetchedTaskQuery = useScopedQuery<Task>({
+    hub,
+    route: !providedTask && effectiveTaskId ? taskPath(effectiveTaskId) : undefined,
+    enabled: Boolean(!providedTask && effectiveTaskId),
+    resetKey: `${hub.generation ?? ""}\0enqueue-task-detail\0${effectiveTaskId}`,
+    deps: [hub.domainRevs.tasks],
+  });
+  const selectedTask = providedTask ?? fetchedTaskQuery.data;
+
+  const dirty = pickedTaskId !== (initialTaskId ?? "")
+    || candidateId !== (initialCandidateId ?? "");
   const { view, available, error: loadError } = useTaskMergeQueue(hub, selectedTask);
   const candidate = candidateId
     ? available.find(item => item.candidate_id === candidateId)
@@ -110,12 +144,14 @@ export function MergeEnqueueModal({
 
       <label className="ch-field">
         <span className="ch-field-label">所属任务</span>
-        <select className="ch-select" value={taskId} disabled={!!initialCandidateId || submitting}
-          onChange={e => { setTaskId(e.target.value); setCandidateId(""); setError(""); }} required>
-          {tasks.length === 0 && <option value="">当前项目暂无任务</option>}
-          {tasks.map(t => (
+        <select className="ch-select" value={effectiveTaskId} disabled={!!initialCandidateId || submitting}
+          onChange={e => { setPickedTaskId(e.target.value); setCandidateId(""); setError(""); }} required>
+          {taskChoices.length === 0 && (
+            <option value="">{tasksPageQuery.loading ? "正在加载任务…" : "当前项目暂无任务"}</option>
+          )}
+          {taskChoices.map(t => (
             <option key={t.task_id} value={t.task_id}>
-              {t.declaration.title} ({shortenId(t.task_id, 8, 4)} · {statusInfo(t.state).label})
+              {t.title} ({shortenId(t.task_id, 8, 4)} · {statusInfo(t.state).label})
             </option>
           ))}
         </select>

@@ -76,9 +76,11 @@ def _current_build(uow, submission):
 
 
 class RunnerChannelApplication:
-    def __init__(self, engine, *, spool=None):
+    def __init__(self, engine, *, spool=None, autopilot_client=None):
         self.engine, self.spool = engine, spool
+        self.autopilot_client = autopilot_client
         self.resources = ResourceApplication(engine, engine)
+        self.resources.autopilot_client = autopilot_client
 
     def _storage(self):
         if self.spool is None:
@@ -151,7 +153,9 @@ class RunnerChannelApplication:
         with UnitOfWork(self.engine) as uow:
             _, registration = authenticate_runner(uow, token, report.binding)
             _reservation(uow, reservation_id, registration)
-        dispatcher = ResourceDispatcher(self.resources, RegisteredRunner(registration))
+        dispatcher = ResourceDispatcher(
+            self.resources, RegisteredRunner(registration), autopilot_client=self.autopilot_client,
+        )
         try:
             allocation = dispatcher.reconcile(reservation_id, receipt=report.receipt)
         except ValueError:

@@ -15,7 +15,8 @@ from database.commands import commands
 from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings
-from modules.operations.tables import deployment_monitoring_observations, probe_policies
+from modules.operations.response_tables import incident_remediation_states
+from modules.operations.tables import deployment_monitoring_observations, incidents, probe_policies
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.tables import releases
 from modules.sync.events import append_event
@@ -32,6 +33,7 @@ def _view_from_row(row) -> DeploymentMonitoringObservationView:
     return DeploymentMonitoringObservationView(
         operation_id=row["operation_id"],
         binding_id=row["binding_id"],
+        delivery_id=row["delivery_id"],
         plan_id=row["plan_id"],
         release_id=row["release_id"],
         status=row["status"],
@@ -573,6 +575,34 @@ def evaluate_monitoring_observation_on_sample(
                 updated_at=now,
             )
         )
+        if client is not None:
+            from modules.operations.remediation import enqueue_auto_remediation
+
+            waiting_incidents = connection.execute(
+                select(incidents.c.incident_id, incidents.c.project_id)
+                .select_from(
+                    incidents.join(
+                        incident_remediation_states,
+                        incident_remediation_states.c.incident_id == incidents.c.incident_id,
+                    )
+                )
+                .where(
+                    incidents.c.binding_id == binding_id,
+                    incidents.c.status.in_(("investigating", "observing")),
+                    incident_remediation_states.c.status == "waiting_observation",
+                )
+                .order_by(incidents.c.opened_at.asc(), incidents.c.incident_id.asc())
+            ).all()
+            for inc_id, inc_project_id in waiting_incidents:
+                enqueue_auto_remediation(
+                    connection,
+                    client=client,
+                    project_id=inc_project_id,
+                    incident_id=inc_id,
+                    trigger_key=f"mon-failed-{row['operation_id']}-{probe_key}",
+                    command_id=None,
+                    now=now,
+                )
     else:
         if probe_key not in passed_keys:
             passed_keys.append(probe_key)

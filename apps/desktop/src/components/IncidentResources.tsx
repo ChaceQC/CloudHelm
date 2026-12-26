@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { taskPath } from "../api";
 import { amountPattern, type IncidentProps, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import type { Task } from "../types";
 import { ActionButton, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
@@ -97,7 +99,14 @@ export function IncidentResources(props: IncidentResourcesProps) {
     ? `${route}/priority?task_id=${encodeURIComponent(selectedTaskId)}`
     : `${route}/priority`;
   const { data, error, reload: reloadPriority } = useIncidentQuery<PriorityOverview>(hub, priorityRoute, reload);
-  const task = selectedTaskId ? hub.tasks.find(item => item.task_id === selectedTaskId) : undefined;
+  const taskDetailQuery = useScopedQuery<Task>({
+    hub,
+    route: selectedTaskId ? taskPath(selectedTaskId) : undefined,
+    enabled: Boolean(selectedTaskId && hub.availableActions.includes("resource.read")),
+    resetKey: `${hub.generation ?? ""}\0incident-res-task\0${selectedTaskId ?? ""}`,
+    deps: [hub.domainRevs.tasks, reload],
+  });
+  const task = taskDetailQuery.data;
   const active = (incident.status === "investigating" || incident.status === "observing")
     && !!task && !task.ordinary_progress_closed;
 
@@ -112,14 +121,11 @@ export function IncidentResources(props: IncidentResourcesProps) {
               value={selectedTaskId ?? ""}
               onChange={e => setSelectedTaskId(e.target.value || null)}
             >
-              {uniqueTaskIds.map((id, idx) => {
-                const candidate = hub.tasks.find(item => item.task_id === id);
-                return (
-                  <option key={id} value={id}>
-                    #{idx + 1} · {id}{candidate ? ` · ${candidate.declaration.title}` : ""}
-                  </option>
-                );
-              })}
+              {uniqueTaskIds.map((id, idx) => (
+                <option key={id} value={id}>
+                  #{idx + 1} · {id}{task?.task_id === id ? ` · ${task.declaration.title}` : ""}
+                </option>
+              ))}
             </select>
             <span className="ch-field-hint">切换修复任务后，下方的优先排队状态和应急预算操作会同步对应到所选任务。</span>
           </label>

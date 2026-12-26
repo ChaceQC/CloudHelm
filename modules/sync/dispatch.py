@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.sync.errors import SyncBoundaryError
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
 from packages.contracts.queries.sync import SyncBatch, SyncEvent
 
@@ -31,7 +31,7 @@ def dispatch_pending(connection, head):
         .order_by(outbox.c.created_at, outbox.c.event_id).limit(32)).scalars().all()
     cursor = head["last_cursor"]
     if cursor + len(pending) > 9007199254740991:
-        raise TaskBoundaryError("sync_cursor_exhausted")
+        raise SyncBoundaryError("sync_cursor_exhausted")
     for event_id in pending:
         cursor += 1
         connection.execute(insert(dispatch_events).values(

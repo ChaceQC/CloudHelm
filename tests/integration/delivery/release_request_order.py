@@ -15,7 +15,7 @@ from modules.collaboration.tables import tasks
 from modules.execution.operation_index import read_operation
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.delivery_progress import delivery_progress
+from modules.queries.delivery_progress import delivery_progress
 from modules.releases import validation as release_validation
 from modules.releases.tables import release_validations
 from modules.repositories import push_git as source_push_git

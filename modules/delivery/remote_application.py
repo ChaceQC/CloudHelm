@@ -356,7 +356,7 @@ class RemoteApplication:
 
     def restart_permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
-            return issue_restart(uow, authenticate_remote(uow, token), request, self.clock)
+            return issue_restart(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
 
     def restart_result(self, token, result):
         with UnitOfWork(self.engine) as uow:
@@ -364,11 +364,11 @@ class RemoteApplication:
 
     def backup_permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
-            return issue_backup_permit(uow, authenticate_remote(uow, token), request, self.clock)
+            return issue_backup_permit(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
 
     def restore_permit(self, token, request):
         with UnitOfWork(self.engine) as uow:
-            return issue_restore_permit(uow, authenticate_remote(uow, token), request, self.clock)
+            return issue_restore_permit(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
 
     def backup_result(self, token, result):
         with UnitOfWork(self.engine) as uow:
@@ -412,7 +412,7 @@ class RemoteApplication:
 
     def stop(self, token, receipt):
         with UnitOfWork(self.engine) as uow:
-            return accept_remote_stop(uow.connection, authenticate_remote(uow, token), receipt)
+            return accept_remote_stop(uow.connection, authenticate_remote(uow, token), receipt, client=self.client)
 
     @contextmanager
     def _emergency(self, token):
@@ -447,7 +447,7 @@ class RemoteApplication:
         from modules.delivery.emergency_application import receive_receipt
 
         with self._emergency(token) as (connection, credential):
-            return receive_receipt(connection, credential, receipt, self.clock.incarnation)
+            return receive_receipt(connection, credential, receipt, self.clock.incarnation, client=self.client)
 
     def open_artifact(self, token, operation, storage_id):
         with UnitOfWork(self.engine) as uow:

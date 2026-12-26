@@ -13,12 +13,18 @@ from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions
-from modules.delivery.environment_state import resolve_environment_runtime
+from modules.delivery.deployment_tables import (
+    deployment_approvals,
+    deployment_closeouts,
+    deployment_plans,
+    environment_revisions,
+)
+from modules.delivery.environment_state import resolve_environment_runtime, resolve_plan_delivery_id
 from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
 from modules.identity.tables import users
+from modules.projects.tables import project_deliveries
 from modules.releases.tables import releases
 from modules.releases.validity import check_release_validity
 from modules.repositories.tables import source_revisions
@@ -140,6 +146,25 @@ def _load_release_task_context(
     return titles, summaries
 
 
+def _load_latest_release_deliveries(
+    connection, project_id: str, release_ids: Sequence[str],
+) -> dict[str, str]:
+    unique_ids = tuple(dict.fromkeys(rid for rid in release_ids if rid))
+    if not unique_ids:
+        return {}
+    d = project_deliveries.c
+    rows = connection.execute(
+        select(d.release_id, d.delivery_id)
+        .where(
+            d.project_id == project_id,
+            d.release_id.in_(unique_ids),
+        )
+        .distinct(d.release_id)
+        .order_by(d.release_id, d.created_at.desc(), d.delivery_id.desc())
+    ).all()
+    return {row.release_id: row.delivery_id for row in rows}
+
+
 def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView, ...]:
     parsed: list[tuple[Mapping, ReleaseManifest]] = []
     for row in rows:
@@ -158,6 +183,9 @@ def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView
     source_summaries = _load_release_source_summaries(
         connection, project_id, [manifest for _, manifest in parsed],
     )
+    latest_deliveries = _load_latest_release_deliveries(
+        connection, project_id, [manifest.release_id for _, manifest in parsed],
+    )
     views: list[ReleaseView] = []
     for row, manifest in parsed:
         validity = check_release_validity(connection, project_id, row["release_id"])
@@ -165,6 +193,8 @@ def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView
             object_id=row["release_id"],
             digest=row["digest"],
             value=manifest,
+            delivery_id=manifest.delivery_id,
+            latest_delivery_id=latest_deliveries.get(manifest.release_id) or manifest.delivery_id,
             created_at=row["created_at"],
             sequence_number=int(row["sequence_number"]),
             source_kind=manifest.source_kind,
@@ -328,7 +358,15 @@ def deployment_view(connection, project_id, plan_id, *, display_names: Mapping[s
     node_route = next((route for route in plan.value.artifact_routes if route.mode == "node_local"), None)
     node_runner_id = node_route.runner_id if node_route is not None else None
     archive_store_id = node_route.archive_store_id if node_route is not None else None
-    return DeploymentView(plan=plan, approval=approval, operation_id=operation_id, status=status,
+    plan_delivery_id = resolve_plan_delivery_id(
+        connection,
+        project_id,
+        plan_id=plan_id,
+        operation_id=operation_id,
+        release_id=plan.value.release_id,
+    )
+    resolved_delivery_id = plan_delivery_id or (approval.delivery_id if approval is not None else None)
+    return DeploymentView(plan=plan, delivery_id=resolved_delivery_id, approval=approval, operation_id=operation_id, status=status,
         node_runner_id=node_runner_id, archive_store_id=archive_store_id,
         observed_state=observation.state if observation else None, observed_at=observation.observed_at if observation else None,
         observed_state_digest=delivery_digest(observation.state) if observation else None,

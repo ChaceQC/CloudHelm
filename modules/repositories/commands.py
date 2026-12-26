@@ -152,6 +152,7 @@ def _persist_source_intent(
     uow.connection.execute(update(projects).where(
         projects.c.project_id == project_id, projects.c.revision == project["revision"],
     ).values(revision=revision))
+    uow.invalidate_auth_cache(project_id=project_id)
     result = SourceImportCommandResult(
         command_id=envelope.command_id,
         project_id=project_id,

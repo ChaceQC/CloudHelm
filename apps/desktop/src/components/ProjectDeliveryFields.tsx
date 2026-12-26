@@ -1,6 +1,6 @@
 import { shortenId } from "../lib/format";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import type { ProjectAutomationSettings, ProjectDeliveryPolicy, RepositoryListView, RepositoryView } from "../types";
+import type { ProjectAutomationInput, ProjectAutomationSettings, ProjectDeliveryPolicy, RepositoryListView, RepositoryView } from "../types";
 import type { Hub } from "../useHub";
 import { ErrorNotice } from "./Primitives";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
@@ -17,19 +17,21 @@ export function repositoryLabel(item: Pick<RepositoryView, "repository_id" | "re
   return name || item.repository_id || item.source.source_id;
 }
 
-export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: ProjectAutomationSettings }) {
-  const { delivery_policy: policy, default_deployment_binding_ids: ids } = settings;
-  if (policy.release === "manual") return <strong>开发完成后结束，发布需手动发起。</strong>;
+export function DeliveryDestination({ hub, settings }: { hub: Hub; settings?: ProjectAutomationInput | ProjectAutomationSettings }) {
+  const policy = settings?.delivery_policy;
+  const ids = settings?.default_deployment_binding_ids ?? [];
+  if (!policy || policy.release === "manual") return <strong>开发完成后结束，发布需手动发起。</strong>;
   const condition = policy.release === "after_push" ? "合入并推送成功" : "验收并合入";
   if (!ids.length) return <strong>{condition}后进行发布验证，通过后生成 Release，不部署。</strong>;
 
   const targets = ids.map(id => {
-    const env = hub.snapshot?.objects.find(item => item.kind === "environment" && item.object_id === id);
+    const env = hub.environments.find(item => item.binding_id === id);
     return env?.environment_id || id;
   });
-  const investigate = policy.incident_actions.includes("investigate") && settings.incident_investigation_budget_amount !== "0";
+  const incidentActions = policy.incident_actions ?? [];
+  const investigate = incidentActions.includes("investigate") && settings?.incident_investigation_budget_amount !== "0";
   const autoActions = INCIDENT_ACTIONS
-    .filter(([key]) => key !== "investigate" && policy.incident_actions.includes(key))
+    .filter(([key]) => key !== "investigate" && incidentActions.includes(key))
     .map(([, label]) => label);
   return (
     <>
@@ -38,7 +40,7 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
       <span>{policy.auto_deploy ? "仅符合环境预授权的计划可自动部署，其余需人工审批。" : "每份部署计划都需人工审批。"}</span>
       <span>监测设置 · {policy.monitoring === "environment" ? "部署生效后自动启用环境监测并等待首轮样本" : "不随部署启用监测"}</span>
       <span>自动调查故障 · {investigate
-        ? `每起故障总预算 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
+        ? `每起故障总预算 ${settings?.incident_investigation_budget_amount ?? "0"} ${settings?.default_budget_currency ?? "USD"}` : "关闭"}</span>
       {!!autoActions.length && <span>允许自动处置 · {autoActions.join("、")}</span>}
       <span>故障关闭 · {policy.auto_close_resolved_incidents ? "业务持续恢复后自动关闭" : "恢复后等待人工关闭"}</span>
     </>
@@ -51,8 +53,8 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
   disabled: boolean;
   onChange: (patch: Partial<ProjectAutomationSettings>) => void;
 }) {
-  const { project, objects, available_actions } = hub.snapshot!;
-  const canReadSource = available_actions.includes("resource.read");
+  const project = hub.project!;
+  const canReadSource = hub.availableActions.includes("resource.read");
   const repos = useScopedQuery<RepositoryListView>({
     hub,
     route: `/api/projects/${encodeURIComponent(project.project_id)}/repositories`,
@@ -62,7 +64,7 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
   const repo = repos.data?.items[0];
   const { delivery_policy: policy, default_deployment_binding_ids: selected } = settings;
   const updatePolicy = (patch: Partial<ProjectDeliveryPolicy>) => onChange({ delivery_policy: { ...policy, ...patch } });
-  const environments = new Map(objects.filter(o => o.kind === "environment").map(o => [o.object_id, o]));
+  const environments = new Map(hub.environments.map(o => [o.binding_id, o]));
   const ordered = [...selected, ...Array.from(environments.keys()).filter(id => !selected.includes(id))];
 
   const move = (from: number, to: number) => {

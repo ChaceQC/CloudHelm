@@ -17,7 +17,7 @@ from packages.contracts.common.primitives import delivery_digest
 from modules.identity.actors import actor_for_command
 from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
 from modules.operations.incident_store import persist_incident
-from modules.sync.application import SyncApplication
+from modules.queries.application import QueryApplication
 from modules.workflow.autopilot import run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
 from packages.contracts.deployments.records import EnvironmentBinding
@@ -83,8 +83,8 @@ def exercise_investigation(hub, agent, http, post, command_id):
     view = http.get(url).json()
     assert view["agent_requested_action"] == "request_restart" and view["can_start"]
     assert view["run"]["budget"]["known_calculated_cost"] == "0.0075"
-    sync = SyncApplication(hub.api.control, "investigation")
-    item, = sync.inbox(hub.actor, "handbook").incident_actions
+    queries = QueryApplication(hub.api.normal, "investigation")
+    item, = queries.inbox(hub.actor, "handbook").incident_actions
     assert item.investigation_state == "succeeded" and item.suggested_action == "request_restart"
     different = {"budget": {"currency": "USD", "amount": "50"}}
     assert post(url, different, "different", 409)["code"] == "investigation_budget_mismatch"
@@ -99,7 +99,7 @@ def exercise_investigation(hub, agent, http, post, command_id):
         db.execute(change.values(confirmed_release_id=manifest.release_id))
     manual = post(url, body, "manual", 202)
     assert post(url, body, "manual", 202) == manual
-    item, = sync.inbox(hub.actor, "handbook").incident_actions
+    item, = queries.inbox(hub.actor, "handbook").incident_actions
     assert item.investigation_state == "queued" and item.agent_summary is None
     assert http.get(url).json()["run"]["budget"] == view["run"]["budget"]
 

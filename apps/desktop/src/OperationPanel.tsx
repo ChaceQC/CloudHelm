@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
 import { KIND_LABELS, OperationSummary } from "./components/OperationSummary";
@@ -9,9 +9,9 @@ import {
 } from "./components/Primitives";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, OperationJumpTarget } from "./lib/navigation";
-import { useScopedQuery } from "./lib/useScopedQuery";
+import { usePaginatedQuery } from "./lib/usePaginatedQuery";
 import type {
-  Deployment, ProjectOperationDetailView, ProjectOperationListView,
+  Deployment, ProjectOperationDetailView, ProjectOperationListView, ProjectOperationSummary,
 } from "./types";
 import type { Hub } from "./useHub";
 
@@ -25,8 +25,8 @@ export function OperationPanel({
   jumpTarget?: OperationJumpTarget | null;
   nav: AppNavigation;
 }) {
-  const projectId = hub.snapshot?.project.project_id ?? "";
-  const canQuery = hub.can("resource.read") && hub.can("operation.query");
+  const projectId = hub.project?.project_id ?? "";
+  const canQuery = hub.availableActions.includes("resource.read") && hub.availableActions.includes("operation.query");
 
   const [operationId, setOperationId] = useState("");
   const [kindFilter, setKindFilter] = useState<string>("all");
@@ -35,16 +35,19 @@ export function OperationPanel({
   const [error, setError] = useState("");
   const lastNonce = useRef(0);
 
-  const listRoute = projectId && canQuery
-    ? `/api/projects/${encodeURIComponent(projectId)}/operations?limit=50${kindFilter !== "all" ? `&kind=${encodeURIComponent(kindFilter)}` : ""}`
-    : undefined;
+  const listParams = useMemo(
+    () => (kindFilter !== "all" ? { kind: kindFilter } : undefined),
+    [kindFilter],
+  );
 
-  const listQuery = useScopedQuery<ProjectOperationListView>({
+  const listQuery = usePaginatedQuery<ProjectOperationSummary, ProjectOperationListView>({
     hub,
-    route: listRoute,
-    enabled: Boolean(listRoute),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0ops-panel\0${kindFilter}`,
-    deps: [hub.domainRevs.delivery, hub.domainRevs.tasks, hub.domainRevs.incidents],
+    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/operations` : "",
+    params: listParams,
+    limit: 50,
+    enabled: Boolean(projectId && canQuery),
+    refreshKey: hub.domainRevs.operations,
+    getId: item => `${item.kind}:${item.operation_id}`,
   });
 
   const executeLookup = (rawId: string) => {
@@ -74,7 +77,7 @@ export function OperationPanel({
     }
   }, [jumpTarget?.nonce]);
 
-  const items = listQuery.data?.items ?? [];
+  const items = listQuery.items;
   const state = result?.summary.state ?? "";
   const isUnknown = state === "unknown" || state === "needs_reconciliation";
 
@@ -150,7 +153,23 @@ export function OperationPanel({
                 </Callout>
               )}
 
-              <OperationSummary item={result.summary} openTask={nav.openTask} />
+              <OperationSummary
+                item={result.summary}
+                openTask={nav.openTask}
+                openDelivery={nav.openDelivery}
+              />
+
+              {result.summary.delivery_id && (
+                <div className="ch-btn-group">
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm"
+                    onClick={() => nav.openDelivery(result.summary.delivery_id!)}
+                  >
+                    查看所属交付
+                  </button>
+                </div>
+              )}
 
               {result.summary.kind === "deployment" && Boolean(result.detail?.plan) && (
                 <>
@@ -175,7 +194,7 @@ export function OperationPanel({
               type="button"
               className="ch-btn ch-btn-ghost ch-btn-sm"
               disabled={listQuery.loading || listQuery.refreshing}
-              onClick={listQuery.reload}
+              onClick={listQuery.refresh}
             >
               <IconRefresh size={12} />
             </button>
@@ -219,10 +238,44 @@ export function OperationPanel({
                     <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
                       {shortenId(item.operation_id, 14, 6)}
                     </span>
-                    <TimeText value={item.updated_at ?? item.created_at} relativeOnly />
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      {item.delivery_id && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          className="ch-code-tag"
+                          title="打开交付进度"
+                          onClick={e => {
+                            e.stopPropagation();
+                            nav.openDelivery(item.delivery_id!);
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              nav.openDelivery(item.delivery_id!);
+                            }
+                          }}
+                        >
+                          交付
+                        </span>
+                      )}
+                      <TimeText value={item.updated_at ?? item.created_at} relativeOnly />
+                    </span>
                   </div>
                 </button>
               ))}
+              {listQuery.nextCursor && (
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  style={{ width: "100%", marginTop: 4 }}
+                  disabled={listQuery.loadingMore}
+                  onClick={() => { void listQuery.loadMore(); }}
+                >
+                  {listQuery.loadingMore ? "加载中…" : "加载更多操作"}
+                </button>
+              )}
             </div>
           )}
         </aside>

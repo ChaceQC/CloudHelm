@@ -34,6 +34,7 @@ class CreateEnvironmentConfigRequest(Contract):
 
 class CreateDeploymentPlanRequest(Contract):
     release_id: Identifier
+    delivery_id: Identifier | None = None
     registry_sources: tuple[RegistryImageSource, ...] = Field(default=(), max_length=16)
     allow_database_restart: StrictBool = False
     recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -48,6 +49,7 @@ class CreateDeploymentPlanRequest(Contract):
 
 class ApproveDeploymentPlanRequest(Contract):
     plan_digest: Digest
+    delivery_id: Identifier | None = None
     expires_at: UtcTimestamp | None = None
 
 

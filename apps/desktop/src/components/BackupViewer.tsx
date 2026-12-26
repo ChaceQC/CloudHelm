@@ -332,7 +332,7 @@ function OnlineEnvironmentBackups({
   environmentRevision?: number;
 }) {
   const basePath = objectPath(projectId, "environments", bindingId);
-  const envRev = hub.domainRevs.environments[bindingId] ?? 0;
+  const envRev = (hub.domainRevs.environmentById[bindingId] ?? 0) + hub.domainRevs.environments;
 
   const dataQuery = useScopedQuery<{ backups: BackupListView; restores: RestoreOperationView[] }>({
     hub,

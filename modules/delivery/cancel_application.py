@@ -10,6 +10,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import operation_closed, original_deployment, original_remote_operation
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_revisions
+from modules.delivery.target_facts import read_target
 from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_tables import remote_grants
 from modules.execution.operation_index import read_operation
@@ -49,7 +50,7 @@ def request_stop(connection, plan, operation_id, command_id, code, *, active):
     return result
 
 
-def cancel_deployment(engine, actor, project_id, operation_id, request, *, idempotency_key):
+def cancel_deployment(engine, actor, project_id, operation_id, request, *, idempotency_key, autopilot_client=None):
     from modules.delivery.deployment_application import delivery_context
 
     if not isinstance(actor, AuthenticatedActor):
@@ -108,6 +109,16 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
                 active=active or has_issued_grants,
             )
             save_result(connection, command, result, status_code=202, authorization=decision)
+            if result.status == "stopped" and autopilot_client is not None:
+                from modules.delivery.waking import wake_environment_waiters_in_uow
+
+                wake_environment_waiters_in_uow(
+                    uow,
+                    project_id,
+                    approval.binding_id,
+                    f"cancel-{operation_id}",
+                    client=autopilot_client,
+                )
             return result
         rejected = DeliveryCommandResult(command_id=command.command_id, project_id=project_id, operation_id=operation_id,
             outcome="rejected", code=code)
@@ -115,7 +126,7 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
     raise TaskBoundaryError(code, status_code=status)
 
 
-def accept_remote_stop(connection, credential, receipt):
+def accept_remote_stop(connection, credential, receipt, *, client=None):
     from modules.delivery.remote_store import step_results
 
     operation = receipt.operation_id
@@ -152,6 +163,7 @@ def accept_remote_stop(connection, credential, receipt):
         raise TaskBoundaryError("remote_stop_unconfirmed")
 
     # 部分更新仍需核对实际版本并审批恢复方案。只有最终健康验证成功且现场一致才能确认生效并解除占用。
+    released_active = False
     if all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
         from modules.delivery.deployment_control import confirm_deployment_in_uow
 
@@ -165,8 +177,29 @@ def accept_remote_stop(connection, credential, receipt):
             approval,
             confirmed_at=last_result.observed_at,
         )
+        released_active = True
     append_event(connection, command_id=cancellation["command_id"], project_id=credential["project_id"],
         aggregate_kind="deployment", aggregate_id=operation, aggregate_version=receipt.control_revision,
         event_id="deployment-stop-" + operation, event_type="deployment.stopped",
         schema_version="deployment-stop-r1", payload=receipt)
+    if client is not None:
+        if released_active:
+            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+
+            target = read_target(connection, credential["project_id"], binding.target_id, binding.installation_id)
+            wake_host_capacity_waiters_in_uow(
+                connection, target.physical_host_id, f"stop-{operation}", client=client,
+            )
+        else:
+            from modules.delivery.waking import wake_environment_waiters_in_uow
+
+            wake_environment_waiters_in_uow(
+                connection,
+                credential["project_id"],
+                binding.binding_id,
+                f"stop-{operation}",
+                client=client,
+                wake_deliveries=False,
+                wake_incidents=True,
+            )
     return response

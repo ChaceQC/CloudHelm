@@ -111,7 +111,7 @@ export function DeploymentRequirementsPanel({
     report && (report.source_revision_id === activeRevisionId || last?.revisionId === activeRevisionId),
   );
   const current = sameRevision && last?.sequence === request.current;
-  const actions = hub.snapshot?.available_actions;
+  const actions = hub.availableActions;
   const disabledReason = !activeRevisionId ? "请先选择已登记的源码版本"
     : !actions?.includes("project.manage") || !actions.includes("resource.read") ? "需要项目管理和资源读取权限"
     : undefined;

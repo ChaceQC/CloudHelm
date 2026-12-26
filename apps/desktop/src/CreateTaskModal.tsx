@@ -76,7 +76,7 @@ export function CreateTaskModal({
   close: () => void;
   onCreated?: (taskId: string) => void;
 }) {
-  const project = hub.snapshot?.project;
+  const project = hub.project;
   const projectId = project?.project_id ?? "";
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
   const defaults = project?.automation;
@@ -252,8 +252,8 @@ export function CreateTaskModal({
 
   if (!project) return null;
 
-  const policy = project.automation.delivery_policy;
-  const defaultTargetBranch = policy.target_branch ?? selectedRepo?.target_branch;
+  const policy = project.automation?.delivery_policy;
+  const defaultTargetBranch = policy?.target_branch ?? selectedRepo?.target_branch;
   const effectiveTargetBranch = targetBranch.trim() || defaultTargetBranch;
   const sourcesLoading = (reposQuery.loading && !reposQuery.data)
     || (Boolean(activeRepoId) && revisionsQuery.loading && !revisionsQuery.data);
@@ -538,7 +538,7 @@ export function CreateTaskModal({
               <dd>{modelName} · 上限 {effectiveBudget.amount || "—"} {effectiveBudget.currency}</dd>
               <dt>自动验收</dt>
               <dd>
-                {policy.acceptance === "required" ? "必须声明验收项" : "按项目声明"}
+                {policy?.acceptance === "required" ? "必须声明验收项" : "按项目声明"}
                 {acceptance && (acceptance.mode === "none" ? " · 所选提交未声明验收项" : ` · 所选提交有 ${checks} 项检查`)}
               </dd>
               <dt>人工测试</dt>

@@ -71,7 +71,7 @@ export function HumanTestRound({
 }) {
   const isArtifactReview = session.verification_mode === "artifact_review";
   const environmentId = session.environment_id;
-  const canReadEnv = Boolean(hub.snapshot?.available_actions.includes("resource.read"));
+  const canReadEnv = hub.availableActions.includes("resource.read");
 
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmStopEnv, setConfirmStopEnv] = useState(false);

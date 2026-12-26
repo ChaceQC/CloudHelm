@@ -728,7 +728,6 @@ export function MissingConfigForm({
           hub={hub}
           projectId={projectId}
           environments={[]}
-          releases={[]}
           bindingId={bindingId}
           setBindingId={() => {}}
           releaseId={releaseId}

@@ -1192,7 +1192,14 @@ def create_plan(context, binding_id, request):
         policy_revision=context.authorization.envelope.policy_revision,
         authorization_revision=context.authorization.envelope.permission_revision,
     )
-    return write_object(context, "plan", plan.plan_id, plan, task_id=release.value.task_id)
+    return write_object(
+        context,
+        "plan",
+        plan.plan_id,
+        plan,
+        task_id=release.value.task_id,
+        delivery_id=request.delivery_id,
+    )
 
 
 def deployment_baseline(connection, project_id, row, observed, recovery_of, manifest, config):

@@ -1,6 +1,6 @@
 import type { AppNavigation } from "../lib/navigation";
 import { explainCode, STEP_KIND_LABELS } from "../lib/status";
-import type { DeliverySummaryItem, Deployment } from "../types";
+import type { Deployment, DeploymentPlanSummary } from "../types";
 import { IconArrowUpRight } from "./Icons";
 import { ActionButton, Callout, IdChip } from "./Primitives";
 
@@ -40,13 +40,24 @@ export const ATTENTION_PLAN_META: Record<
   },
 };
 
+export function effectivePlanState(plan: DeploymentPlanSummary): string {
+  return plan.cancellation_status ?? plan.status;
+}
+
 export function pickAttentionPlan(
-  envPlans: DeliverySummaryItem[],
+  envPlans: DeploymentPlanSummary[],
   activeOpId: string | null | undefined,
-  currentEnvRevision: number,
-): DeliverySummaryItem | undefined {
-  return envPlans.find(p => p.status && ATTENTION_PLAN_META[p.status]
-    && (activeOpId ? p.operation_id === activeOpId : p.revision >= currentEnvRevision));
+): DeploymentPlanSummary | undefined {
+  if (activeOpId) {
+    const active = envPlans.find(p => p.operation_id === activeOpId);
+    if (active && ATTENTION_PLAN_META[effectivePlanState(active)]) return active;
+  }
+  for (const plan of envPlans) {
+    const st = effectivePlanState(plan);
+    if (st === "succeeded") return undefined;
+    if (ATTENTION_PLAN_META[st]) return plan;
+  }
+  return undefined;
 }
 
 export function DeploymentAttentionCallout({
@@ -57,15 +68,15 @@ export function DeploymentAttentionCallout({
   reworkDisabledReason,
   onRework,
 }: {
-  plan: DeliverySummaryItem;
+  plan: DeploymentPlanSummary;
   deployment: Deployment | null;
   nav: AppNavigation;
   reworking?: boolean;
   reworkDisabledReason?: string;
   onRework?: () => void;
 }) {
-  const status = plan.status;
-  const meta = status ? ATTENTION_PLAN_META[status] : undefined;
+  const status = effectivePlanState(plan);
+  const meta = ATTENTION_PLAN_META[status];
   if (!meta) return null;
 
   const problemSteps = (deployment?.step_progress ?? []).filter(
@@ -104,6 +115,9 @@ export function DeploymentAttentionCallout({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span>{meta.summary}</span>
           <IdChip value={plan.object_id} label="计划" onClick={() => nav.openPlan(plan.object_id)} />
+          {plan.delivery_id && (
+            <IdChip value={plan.delivery_id} label="交付" onClick={() => nav.openDelivery(plan.delivery_id!)} />
+          )}
         </div>
         {deployment && deployment.step_progress.length > 0 && (
           <div className="ch-workflow-steps">

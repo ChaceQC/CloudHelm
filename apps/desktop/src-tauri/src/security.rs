@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r35";
+pub const API_SCHEMA: &str = "hub-api-r36";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -66,6 +66,40 @@ pub(crate) fn is_safe_service_key(service: &str) -> bool {
         && service.len() <= 63
         && !service.starts_with(['_', '-'])
         && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 180
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_filter_token(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    let Some(first) = bytes.next() else { return false; };
+    value.len() <= 32
+        && first.is_ascii_lowercase()
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_safe_search_query(value: &str) -> bool {
+    let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() else {
+        return false;
+    };
+    let count = decoded.chars().count();
+    (1..=80).contains(&count) && !decoded.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn parse_positive_u16(raw_value: &str, max: u16) -> bool {
+    !raw_value.is_empty()
+        && raw_value.bytes().all(|b| b.is_ascii_digit())
+        && raw_value.parse::<u16>().is_ok_and(|v| (1..=max).contains(&v))
+}
+
+fn decode_safe_segment(raw_value: &str) -> bool {
+    percent_encoding::percent_decode_str(raw_value)
+        .decode_utf8()
+        .is_ok_and(|value| is_safe_segment(&value))
 }
 
 pub(crate) fn decode_route_parts(route: &str) -> Option<Vec<String>> {
@@ -187,16 +221,18 @@ fn service_logs_query_allowed(query: &str) -> bool {
 }
 
 fn project_operations_query_allowed(query: &str) -> bool {
-    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
-    let (mut seen_limit, mut seen_kind) = (false, false);
+    if query.is_empty() || query.len() > 384 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after, mut seen_kind) = (false, false, false);
     for pair in query.split('&') {
         let Some((key, raw_value)) = pair.split_once('=') else { return false; };
         match key {
             "limit" if !seen_limit => {
-                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
-                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
-                if !(1..=100).contains(&limit) { return false; }
+                if !parse_positive_u16(raw_value, 100) { return false; }
                 seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
             }
             "kind" if !seen_kind => {
                 if !matches!(raw_value,
@@ -207,6 +243,150 @@ fn project_operations_query_allowed(query: &str) -> bool {
                     return false;
                 }
                 seen_kind = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn tasks_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 1280 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after, mut seen_state, mut seen_search) =
+        (false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 100) { return false; }
+                seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
+            }
+            "state" if !seen_state => {
+                if !is_safe_filter_token(raw_value) { return false; }
+                seen_state = true;
+            }
+            "search" if !seen_search => {
+                if !is_safe_search_query(raw_value) { return false; }
+                seen_search = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn releases_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 384 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after) = (false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 100) { return false; }
+                seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn deployment_plans_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 640 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after, mut seen_binding, mut seen_status) =
+        (false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 100) { return false; }
+                seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
+            }
+            "binding_id" if !seen_binding => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_binding = true;
+            }
+            "status" if !seen_status => {
+                if !is_safe_filter_token(raw_value) { return false; }
+                seen_status = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn incidents_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 640 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after, mut seen_state, mut seen_binding) =
+        (false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 100) { return false; }
+                seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
+            }
+            "state" if !seen_state => {
+                if !is_safe_filter_token(raw_value) { return false; }
+                seen_state = true;
+            }
+            "binding_id" if !seen_binding => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_binding = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn deliveries_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 1024 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_limit, mut seen_after, mut seen_task, mut seen_release, mut seen_binding, mut seen_incident) =
+        (false, false, false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 100) { return false; }
+                seen_limit = true;
+            }
+            "after" if !seen_after => {
+                if !is_safe_cursor(raw_value) { return false; }
+                seen_after = true;
+            }
+            "task_id" if !seen_task => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_task = true;
+            }
+            "release_id" if !seen_release => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_release = true;
+            }
+            "binding_id" if !seen_binding => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_binding = true;
+            }
+            "incident_id" if !seen_incident => {
+                if !decode_safe_segment(raw_value) { return false; }
+                seen_incident = true;
             }
             _ => return false,
         }
@@ -370,16 +550,19 @@ fn incident_priority_query_allowed(query: &str) -> bool {
 
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
-    if route.len() > 768 { return false; }
+    if route.len() > 1536 { return false; }
     let Some(decoded) = decode_route_parts(path) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
     match parts.as_slice() {
         ["", "api", "projects"] | ["", "api", "projects", _, "role-bindings"] => {
             route.len() <= 512 && cursor_page_query_allowed(query)
         }
-        ["", "api", "projects", _, "operations"] => {
-            route.len() <= 512 && project_operations_query_allowed(query)
-        }
+        ["", "api", "projects", _, "tasks"] => tasks_query_allowed(query),
+        ["", "api", "projects", _, "releases"] => releases_query_allowed(query),
+        ["", "api", "projects", _, "deployment-plans"] => deployment_plans_query_allowed(query),
+        ["", "api", "projects", _, "incidents"] => incidents_query_allowed(query),
+        ["", "api", "projects", _, "operations"] => project_operations_query_allowed(query),
+        ["", "api", "projects", _, "deliveries"] => deliveries_query_allowed(query),
         ["", "api", "projects", _, "merge-queue"] => merge_queue_query_allowed(query),
         ["", "api", "projects", _, "source-revisions"] => source_revisions_query_allowed(query),
         ["", "api", "projects", _, "builds"] => builds_query_allowed(query),
@@ -536,12 +719,12 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | ["", "api", "projects"] | ["", "api", "model-configs"]) => true,
         ("GET", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
+            "overview" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
             | "role-bindings" | "repositories" | "source-revisions" | "builds"
             | "source-acceptances" | "release-validations"
-            | "git-credentials" | "registry-credentials" | "targets" | "releases" | "environments"
+            | "git-credentials" | "registry-credentials" | "targets" | "tasks" | "releases" | "environments"
             | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance"
-            | "incidents" | "operations"),
+            | "incidents" | "operations" | "deliveries"),
         ("GET", ["", "api", "projects", _, "tasks", _, "development-environments" | "preview-environments"]) => true,
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
@@ -644,8 +827,9 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        deployed_app_route_allowed, is_markdown_route, is_readonly_post, is_secret_route,
-        route_allowed, secret_route_limits,
+        deployed_app_route_allowed, is_markdown_route, is_readonly_post, is_safe_cursor,
+        is_safe_filter_token, is_safe_search_query, is_secret_route, route_allowed,
+        secret_route_limits, API_SCHEMA,
     };
     use std::time::Duration;
 
@@ -1211,6 +1395,8 @@ mod tests {
             "/api/projects/p1/operations?limit=1",
             "/api/projects/p1/operations?limit=50",
             "/api/projects/p1/operations?limit=100",
+            "/api/projects/p1/operations?after=cur_Op-01",
+            "/api/projects/p1/operations?limit=25&after=eyJpZCI6MX0&kind=build",
         ] {
             assert!(route_allowed("GET", valid), "expected allowed: {valid}");
         }
@@ -1222,6 +1408,9 @@ mod tests {
             ("GET", "/api/projects/p1/operations?limit=-1"),
             ("GET", "/api/projects/p1/operations?limit=abc"),
             ("GET", "/api/projects/p1/operations?limit=10&limit=20"),
+            ("GET", "/api/projects/p1/operations?after="),
+            ("GET", "/api/projects/p1/operations?after=bad.cursor"),
+            ("GET", "/api/projects/p1/operations?after=c1&after=c2"),
             ("GET", "/api/projects/p1/operations?kind=build&kind=source"),
             ("GET", "/api/projects/p1/operations?kind=unknown"),
             ("GET", "/api/projects/p1/operations?kind=BUILD"),
@@ -1241,6 +1430,141 @@ mod tests {
             ("DELETE", "/api/projects/p1/operations/op-1"),
         ] {
             assert!(!route_allowed(method, route), "expected denied: {method} {route}");
+        }
+    }
+
+    #[test]
+    fn overview_and_paged_project_list_routes() {
+        assert_eq!(API_SCHEMA, "hub-api-r36");
+
+        // 校验辅助函数边界
+        let max_cursor = "a".repeat(180);
+        let too_long_cursor = "a".repeat(181);
+        assert!(is_safe_cursor("Abc_09-xyZ"));
+        assert!(is_safe_cursor(&max_cursor));
+        assert!(!is_safe_cursor(""));
+        assert!(!is_safe_cursor(&too_long_cursor));
+        assert!(!is_safe_cursor("cur.1"));
+        assert!(!is_safe_cursor("cur%201"));
+        assert!(!is_safe_cursor("cur+1"));
+
+        let max_token = format!("a{}", "1".repeat(31));
+        let too_long_token = format!("a{}", "1".repeat(32));
+        assert!(is_safe_filter_token("open"));
+        assert!(is_safe_filter_token("in_progress_2"));
+        assert!(is_safe_filter_token(&max_token));
+        assert!(!is_safe_filter_token(""));
+        assert!(!is_safe_filter_token(&too_long_token));
+        assert!(!is_safe_filter_token("Open"));
+        assert!(!is_safe_filter_token("1open"));
+        assert!(!is_safe_filter_token("_open"));
+        assert!(!is_safe_filter_token("in-progress"));
+
+        let max_search = "a".repeat(80);
+        let too_long_search = "a".repeat(81);
+        let cn_search = "%E9%83%A8%E7%BD%B2%20v2";
+        assert!(is_safe_search_query("hello%20world"));
+        assert!(is_safe_search_query(cn_search));
+        assert!(is_safe_search_query(&max_search));
+        assert!(!is_safe_search_query(""));
+        assert!(!is_safe_search_query(&too_long_search));
+        assert!(!is_safe_search_query("bad%00query"));
+        assert!(!is_safe_search_query("bad%0Aquery"));
+        assert!(!is_safe_search_query("bad%1Fquery"));
+        assert!(!is_safe_search_query("bad%7Fquery"));
+        assert!(!is_safe_search_query("bad\tquery"));
+        assert!(!is_safe_search_query("%FF"));
+
+        // 旧 /snapshot 必须拒绝，新 /overview 仅无参放行
+        assert!(!route_allowed("GET", "/api/projects/p1/snapshot"));
+        assert!(!route_allowed("GET", "/api/projects/p1/snapshot?limit=10"));
+        assert!(route_allowed("GET", "/api/projects/p1/overview"));
+        assert!(!route_allowed("GET", "/api/projects/p1/overview?limit=10"));
+        assert!(!route_allowed("POST", "/api/projects/p1/overview"));
+
+        // 6 类分页与筛选路由合法请求放行
+        let max_cn_search = "%E4%BB%BB".repeat(80);
+        let tasks_long_cn = format!("/api/projects/p1/tasks?limit=50&after={max_cursor}&state=in_progress&search={max_cn_search}");
+        let valid_routes = [
+            "/api/projects/p1/tasks",
+            "/api/projects/p1/tasks?limit=20",
+            "/api/projects/p1/tasks?after=cur_1-A&limit=100&state=waiting_review&search=%E7%99%BB%E5%BD%95%20API",
+            tasks_long_cn.as_str(),
+            "/api/projects/p1/releases",
+            "/api/projects/p1/releases?limit=1",
+            "/api/projects/p1/releases?limit=100&after=rel_Cursor-99",
+            "/api/projects/p1/deployment-plans",
+            "/api/projects/p1/deployment-plans?limit=30&after=dp_1&binding_id=env-prod&status=ready_to_deploy",
+            "/api/projects/p1/incidents",
+            "/api/projects/p1/incidents?limit=25&after=inc_2&state=investigating&binding_id=env-prod",
+            "/api/projects/p1/operations?limit=10&after=op_3&kind=deployment",
+            "/api/projects/p1/deliveries",
+            "/api/projects/p1/deliveries?limit=40&after=del_4&task_id=t1&release_id=r1&binding_id=b1&incident_id=i1",
+        ];
+        for route in valid_routes {
+            assert!(route_allowed("GET", route), "应放行分页路由: GET {route}");
+        }
+
+        // 非法游标、越界 limit、重复键、非法枚举、注入控制字符或未知参数必须拒绝
+        let tasks_too_long_after = format!("/api/projects/p1/tasks?after={too_long_cursor}");
+        let tasks_too_long_search = format!("/api/projects/p1/tasks?search={too_long_search}");
+        let releases_too_long_after = format!("/api/projects/p1/releases?after={too_long_cursor}");
+        let denied_routes = [
+            "/api/projects/p1/tasks?",
+            "/api/projects/p1/tasks?limit=0",
+            "/api/projects/p1/tasks?limit=101",
+            "/api/projects/p1/tasks?limit=10&limit=20",
+            "/api/projects/p1/tasks?after=c1&after=c2",
+            "/api/projects/p1/tasks?after=bad/cursor",
+            "/api/projects/p1/tasks?after=bad.cursor",
+            "/api/projects/p1/tasks?after=bad%20cursor",
+            tasks_too_long_after.as_str(),
+            "/api/projects/p1/tasks?state=BadState",
+            "/api/projects/p1/tasks?state=in-progress",
+            "/api/projects/p1/tasks?state=open&state=closed",
+            "/api/projects/p1/tasks?search=",
+            "/api/projects/p1/tasks?search=abc%0Adef",
+            "/api/projects/p1/tasks?search=abc%00def",
+            "/api/projects/p1/tasks?search=abc%7Fdef",
+            "/api/projects/p1/tasks?search=a&search=b",
+            tasks_too_long_search.as_str(),
+            "/api/projects/p1/tasks?foo=bar",
+            "/api/projects/p1/releases?",
+            "/api/projects/p1/releases?limit=0",
+            "/api/projects/p1/releases?limit=101",
+            "/api/projects/p1/releases?limit=10&limit=10",
+            "/api/projects/p1/releases?after=r1&after=r2",
+            "/api/projects/p1/releases?after=..",
+            releases_too_long_after.as_str(),
+            "/api/projects/p1/releases?state=active",
+            "/api/projects/p1/deployment-plans?",
+            "/api/projects/p1/deployment-plans?limit=101",
+            "/api/projects/p1/deployment-plans?after=bad+cur",
+            "/api/projects/p1/deployment-plans?binding_id=..",
+            "/api/projects/p1/deployment-plans?binding_id=b1&binding_id=b2",
+            "/api/projects/p1/deployment-plans?status=INVALID",
+            "/api/projects/p1/deployment-plans?status=a&status=b",
+            "/api/projects/p1/deployment-plans?state=open",
+            "/api/projects/p1/incidents?",
+            "/api/projects/p1/incidents?limit=0",
+            "/api/projects/p1/incidents?after=bad=cur",
+            "/api/projects/p1/incidents?state=Open",
+            "/api/projects/p1/incidents?binding_id=..%2Fenv",
+            "/api/projects/p1/incidents?binding_id=b1&binding_id=b2",
+            "/api/projects/p1/incidents?status=open",
+            "/api/projects/p1/deliveries?",
+            "/api/projects/p1/deliveries?limit=0",
+            "/api/projects/p1/deliveries?limit=101",
+            "/api/projects/p1/deliveries?after=a.b",
+            "/api/projects/p1/deliveries?task_id=..",
+            "/api/projects/p1/deliveries?task_id=t1&task_id=t2",
+            "/api/projects/p1/deliveries?release_id=a%2Fb",
+            "/api/projects/p1/deliveries?binding_id=b1&binding_id=b2",
+            "/api/projects/p1/deliveries?incident_id=i1&incident_id=i2",
+            "/api/projects/p1/deliveries?unknown=1",
+        ];
+        for route in denied_routes {
+            assert!(!route_allowed("GET", route), "应拒绝非法分页路由: GET {route}");
         }
     }
 }

@@ -2,6 +2,15 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-27 后端重构阶段 7 完成
+
+- **独立查询模块与分页摘要（QRY-01）**　新建 [modules/queries/](modules/queries/) 统一承担只读聚合与列表查询（全部走 `pools.normal`），迁入首页概览（`GET /overview`、`overview-r1`）、项目待办（`GET /inbox`）、操作列表（`GET /operations`）与交付进度（`GET /deliveries/{delivery_id}`），新增任务、版本、部署计划、故障与交付 6 个游标分页接口，彻底删除旧 `GET /snapshot`、`SyncSnapshot`/`SyncObject` 及 10 个旧查询文件，消除 100 条/2 MiB 硬限与逐任务 `task_view()` 循环；首页无论 1 个、8 个还是 110 个任务均固定 22 条 SQL 与 1 条审计（改前 1/8 任务分别为 68/404 条 SQL，超 100 条报 409）。同步更新 `hub_baseline.sql` 补齐 5 个分页复合索引与 `deployment_plans.delivery_id` 可空外键列。
+- **同步彻底解耦与客户端切换（QRY-02）**　`modules/sync/` 仅保留事件追加、游标分派和批次读取，解除全部业务视图反向导入；`/events` SSE 迁离 `control` 池并接入 PostgreSQL 通知唤醒。Windows Desktop 新增 [usePaginatedQuery.ts](apps/desktop/src/lib/usePaginatedQuery.ts) 与 [syncDomains.ts](apps/desktop/src/lib/syncDomains.ts)，重构 [useHub.ts](apps/desktop/src/useHub.ts) 与各列表/详情面板接入游标分页和按需详情，去掉 20 秒 `/inbox` 与 25 秒故障常驻轮询，整批处理事件后再推进游标；项目权限变化或 403 时通过 Tauri 新增 `hub_unsubscribe` 断开旧流并清空缓存重建，不误踢整站会话；Rust 层 `stream.rs` 兼容 SSE 注释心跳与 `\r\n` 帧，`security.rs` 升级至 `hub-api-r36` 并放行全部新路由。
+- **日志流降噪与任务摘要优化（QRY-03）**　在 [database/uow.py](database/uow.py) 引入短事务 `auth_cache` 与写后失效机制，合并 `clock_timestamp()` 查询并消除同事务重复锁表与查会话（不同动作仍独立鉴权记审计）；新建 [database/notifications.py](database/notifications.py) 用 API 进程单条共享 `LISTEN` 连接（总占 4 <= 6）接收日志与同步提交后通知，空闲日志 SSE 释放连接并按 `[5.0, 8.0, 12.0]` 秒退避兜底，25 秒空闲连接从 95～96 事务 / 1,805～1,824 SQL / 190～192 审计降为 **3 事务 / 27 `normal` SQL / 0 `control` SQL / 8 审计**，并发取消命令 122.7ms 返回 202，活跃日志首帧延迟 11.5ms，撤权即停发。任务摘要经 `batch_task_workspace_read_specs_in_uow` 单事务批量拉取工作区并在事务外读描述文件，1 个与 8 个真实工作区均为 **42 SQL / 权限表 7 SQL**（0 增长）。
+- **交付进度联动与无人值守闭环（AUTO-06）**　初装 `INSERT deployment_plans` 写入 `delivery_id`，10 处领域视图一致透出 `delivery_id`；`release.prepare_deployments` 统一使用 `subject_kind="delivery"` 并删除按连字符切分 `dedupe_key` 的脆弱逻辑；新建 [modules/delivery/waking.py](modules/delivery/waking.py) 补齐宿主机容量释放、节点观测、执行器核对、构建终态、重启许可失效、维护/取消锁释放、应急交还与监测恢复/回退全部 7 类等待唤醒（同时过滤已审批执行的旧交付，避免心跳复活旧单）；修复 `repair_live.py` 对 `task_merge` 来源 Release 触发自动修复时报 `repair_repository_mismatch` 的缺陷。Desktop 新增统一交付进度抽屉，支持从任务、版本、环境、计划、待办、操作与故障页一键跳转并执行控制与查看原操作。Hub 接口升级为 `hub-api-r36`（207 路径 / 253 操作 / 511 Schema），工作流应用保持 `0.21.0`。
+- **验证**　[阶段 7 记录](docs/acceptance/backend-refactor/phase-7.md)列出完整命令、性能实测数据与时间线：734 个 Python 文件 AST 语法与内部导入 0 错、旧符号 0 残留、5 组契约规则、3 份 OpenAPI 快照（`hub-api-r36`）、48 项 Git 视图、OCI 归档、示例后端依赖锁、121 表空库初始化与分权隔离、阶段 7 专项性能与 AUTO-06 无人值守套件（`tests.integration.queries.phase7_queries_and_auto06`，4 组全绿，408.9s，含真实重启 DBOS Worker 子进程的 3 组场景）、`snapshot_and_stream` 与 7 项既有领域集成回归（`task_start`、`deployment_analysis`、`autopilot_development`、`deployment_authorization`、`phase4_pipeline`、`phase5_environment`、`phase6_operations`）以及 Windows Desktop 契约检查、183 模块前端构建与 33/33 Rust 单测全部通过。未执行示例前端构建、全矩阵 `tests.e2e.*`、真实付费模型调用、真实远端 SSH 部署与原生窗口人工走查。
+- **进行中与阻塞**　无。下一步进入阶段 8 [CUT-01](docs/implementation/backend-refactor/07-integration.md#cut-01)。
+
 ## 2026-12-27 后端重构阶段 6 完成
 
 - **精确秒级采样与队列隔离（OPS-01）**　新增 `probe_schedules` 表并在 `probe_samples` 记录 `scheduled_at`、`expires_at`、`gap_before`、`gap_reason` 与 `sampler_error`，删除 [sampling.py](modules/operations/sampling.py) 与 [incidents.py](modules/operations/incidents.py) 的整分钟截断换算，覆盖 15～3600 秒（含 90 秒）周期与漏采缺口留痕；将机外探针与通知拆至独立 DBOS 队列 `external_probes`（默认并发 4，5 秒调度，按环境并发入队 `operations.external_probe_batch.v1`）与 `notifications`（并发 2，15 秒调度），单环境超时不再阻塞其他环境、告警派发或维护队列；Remote Agent [probes.py](services/remote-agent/probes.py) 支持按环境并发执行并跳过超期作业；桌面端 [EnvironmentProbes.tsx](apps/desktop/src/components/EnvironmentProbes.tsx) 分别展示最后观测时间、下次计划采样时间与漏采原因。
@@ -64,7 +73,7 @@
 ## 2026-12-25 后端重构阶段 0 完成
 
 - **PRE-03**　手动启动和 Worker 通过[同一入口](modules/collaboration/agent_start.py)派发 Run。开发模块检查权限、版本和接管状态。[公共工作流](modules/workflow/autopilot.py)负责入队、去重与重放。首次派发前被撤权时，任务显示原因和恢复方法。
-- **AUTO-01**　[项目设置](apps/desktop/src/ProjectSettingsPanel.tsx)支持选择交付目标和逐环境预授权。任务详情与项目快照带回 `delivery_id`，[交付进度](modules/projects/delivery_progress.py)分开展示开发结果和部署进度。未选环境时不建计划。
+- **AUTO-01**　[项目设置](apps/desktop/src/ProjectSettingsPanel.tsx)支持选择交付目标和逐环境预授权。任务详情与项目快照带回 `delivery_id`，交付进度（原 `modules/projects/delivery_progress.py`，阶段 7 已迁入[delivery_progress.py](modules/queries/delivery_progress.py)）分开展示开发结果和部署进度。未选环境时不建计划。
 - **验证**　[命令、输入和结果](docs/acceptance/backend-refactor/phase-0.md)覆盖空库初始化、事务回滚、Worker 重启、去重、接管、取消和撤权。WSL 中同一版本在一个环境启动站点并通过 30 秒健康检查，另一个环境等待审批。三份 OpenAPI 和 Windows 桌面构建、路由权限检查通过。
 - **版本和限制**　该阶段 Hub API 为 `p1-hub-api-r29`，工作流应用为 `0.16.0`。使用[新空库](docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。站点测试直接加载本机镜像，未测跨机传输、真实模型和原生窗口。Vite 有两处分块循环依赖提示。
 - **进行中与阻塞**　无。下一步从 [DEV-01](docs/implementation/backend-refactor/01-development.md) 开始整理工作项写入。

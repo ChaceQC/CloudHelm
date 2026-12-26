@@ -237,6 +237,7 @@ def update_git_push_config(
             .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
             .values(revision=new_revision)
         )
+        uow.invalidate_auth_cache(project_id=project_id)
         prev_ver, _ = read_push_config_in_uow(uow.connection, project_id, repository_id)
         now_iso = _now_iso()
         payload = _PushConfigPayload(
@@ -405,6 +406,7 @@ def accept_git_source_push(
             .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
             .values(revision=new_revision)
         )
+        uow.invalidate_auth_cache(project_id=project_id)
         payload = _PushIntentPayload(
             operation_id=operation_id,
             command_id=envelope.command_id,
@@ -547,6 +549,7 @@ def enqueue_auto_push_after_merge_in_uow(
         .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
         .values(revision=new_revision)
     )
+    uow.invalidate_auth_cache(project_id=project_id)
     append_event(
         uow.connection,
         command_id=merge_command_id,

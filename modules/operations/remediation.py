@@ -245,15 +245,16 @@ def enqueue_auto_remediation(
     trigger_key: str,
     command_id: str | None,
     now: datetime | None = None,
+    dedupe_key: str | None = None,
 ) -> str | None:
     """在同一事务内以确定性去重键入队 incident.auto_remediate，无 client 时安全跳过。"""
     del now
     if client is None:
         return None
-    dedupe_key = _make_dedupe_key(incident_id, trigger_key)
+    effective_dedupe_key = dedupe_key or _make_dedupe_key(incident_id, trigger_key)
     existing = connection.execute(
         select(autopilot_jobs.c.workflow_id, autopilot_jobs.c.action, autopilot_jobs.c.subject_id).where(
-            autopilot_jobs.c.dedupe_key == dedupe_key,
+            autopilot_jobs.c.dedupe_key == effective_dedupe_key,
         )
     ).mappings().one_or_none()
     if existing is not None:
@@ -269,7 +270,7 @@ def enqueue_auto_remediation(
         "incident.auto_remediate",
         incident_id,
         effective_cmd,
-        dedupe_key,
+        effective_dedupe_key,
     )
 
 
@@ -382,23 +383,46 @@ def _stop_and_notify(
     return AutopilotOutcome("waiting_user", stop_reason)
 
 
-def sync_remediation_on_recovery(connection, incident_id: str, now: datetime) -> None:
-    """故障进入已恢复或已关闭时同步收口自动处置状态。"""
+def sync_remediation_on_recovery_in_uow(
+    uow,
+    incident_id: str,
+    new_state: str = "resolved",
+    *,
+    now: datetime | None = None,
+) -> None:
+    """在当前事务内将已恢复或已关闭事故的自动处置状态同步收口并清空待办。"""
+    if new_state not in {"resolved", "closed"}:
+        return
+    connection = uow.connection if hasattr(uow, "connection") else uow
     ts = _now_utc(connection, now)
+    row = connection.execute(
+        select(incident_remediation_states.c.status, incident_remediation_states.c.summary_json)
+        .where(incident_remediation_states.c.incident_id == incident_id)
+        .with_for_update()
+    ).mappings().one_or_none()
+    if row is None:
+        return
+    summary = dict(row["summary_json"] or {})
+    if row["status"] == "recovered" and summary.get("incident_status") == new_state:
+        return
+    summary["incident_status"] = new_state
     connection.execute(
         update(incident_remediation_states)
-        .where(
-            incident_remediation_states.c.incident_id == incident_id,
-            incident_remediation_states.c.status != "recovered",
-        )
+        .where(incident_remediation_states.c.incident_id == incident_id)
         .values(
             status="recovered",
             stop_reason=None,
             pending_todo_kind=None,
             pending_target_id=None,
+            summary_json=summary,
             updated_at=ts,
         )
     )
+
+
+def sync_remediation_on_recovery(connection, incident_id: str, now: datetime) -> None:
+    """故障进入已恢复或已关闭时同步收口自动处置状态。"""
+    sync_remediation_on_recovery_in_uow(connection, incident_id, "resolved", now=now)
 
 
 def on_restart_result_in_uow(
@@ -1176,7 +1200,8 @@ def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_ke
                 )
             except (TaskBoundaryError, IdentityError) as error:
                 if error.code in {"restart_environment_busy", "target_observation_missing", "target_observation_stale"}:
-                    _update_state(db, incident_id, now, status="waiting_observation")
+                    todo = "monitoring_disconnected" if "observation" in error.code else "environment_busy"
+                    _update_state(db, incident_id, now, status="waiting_observation", pending_todo_kind=todo)
                     return AutopilotOutcome("waiting_external", error.code), None
                 summary = _append_summary_attempt(
                     state["summary_json"], kind="restart", outcome="rejected", detail=error.code, now=now,
@@ -1299,6 +1324,15 @@ def _finalize_rollback_execution(runtime, project_id: str, incident_id: str, bin
             )
             return AutopilotOutcome("waiting_external", "auto_rollback_queued")
 
+        if rb.code in {"deployment_target_capacity_exceeded", "remote_target_capacity_unavailable"}:
+            _update_state(
+                db, incident_id, now,
+                status="waiting_observation",
+                pending_todo_kind="waiting_host_capacity",
+                stop_reason=None,
+            )
+            return AutopilotOutcome("waiting_external", "waiting_host_capacity")
+
         todo_map = {
             "migration_risk_confirmation_required": "rollback_migration_risk_confirmation_required",
             "config_needed": "deployment_configuration_required",
@@ -1402,7 +1436,11 @@ def _finalize_repair_execution(runtime, project_id: str, incident_id: str, plan:
             "target_observation_stale",
             "executor_takeover_observation_pending",
         }:
-            todo = "monitoring_disconnected" if "observation" in error_code or "takeover" in error_code else None
+            todo = (
+                "monitoring_disconnected"
+                if "observation" in error_code or "takeover" in error_code
+                else "environment_busy"
+            )
             _update_state(db, incident_id, now, status="waiting_observation", pending_todo_kind=todo)
             return AutopilotOutcome("waiting_external", error_code)
 

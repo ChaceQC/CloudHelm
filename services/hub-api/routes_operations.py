@@ -16,20 +16,18 @@ from modules.operations.application import (
     save_policy,
     test_notification_channel,
 )
-from modules.operations.project_operations import get_project_operation, list_project_operations
 from modules.operations.queries import (
     environment_view,
     incident_detail,
     incident_responses,
-    list_incidents,
 )
+from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.operations.incidents import (
     CreateNotificationChannelRequest,
     IncidentAction,
     IncidentActionResult,
     IncidentDetail,
-    IncidentList,
     NotificationChannelListView,
     NotificationChannelView,
     NotificationOverview,
@@ -39,17 +37,25 @@ from packages.contracts.operations.incidents import (
 )
 from packages.contracts.operations.probes import ProbeOverview, ProbePolicyRevision, ProbeSettings, ProbeTrial
 from packages.contracts.operations.responses import IncidentResponseList
+from packages.contracts.queries.pages import IncidentPage
 from packages.contracts.queries.project_operations import (
     ProjectOperationDetailView,
     ProjectOperationKind,
     ProjectOperationListView,
 )
+from packages.contracts.queries.sync import CursorToken
 from .auth import get_runtime
 from .requests import MAX_NOTIFICATION_CHANNEL_BODY_BYTES, strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["operations"])
 OptionalIdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
+
+
+def _queries(request: Request) -> QueryApplication:
+    runtime = get_runtime(request)
+    queries = getattr(runtime, "queries", None)
+    return queries if queries is not None else QueryApplication(runtime.pools.normal, runtime.sync_epoch)
 
 
 @router.get("/environments/{binding_id}/probes", response_model=ProbeOverview, name="operations.probes")
@@ -223,9 +229,24 @@ def save_notification_policy(
     return save_policy(get_runtime(request).pools.normal, actor, project_id, binding_id, body, idempotency_key)
 
 
-@router.get("/incidents", response_model=IncidentList, name="operations.incidents")
-def incidents(request: Request, project_id: Identifier, actor: ControlActor):
-    return list_incidents(get_runtime(request).pools.control, actor, project_id)
+@router.get("/incidents", response_model=IncidentPage, name="operations.incidents")
+def incidents(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    after: CursorToken | None = None,
+    state: Annotated[str | None, Query(max_length=32)] = None,
+    binding_id: Identifier | None = None,
+):
+    return _queries(request).list_incidents(
+        actor,
+        project_id,
+        limit=limit,
+        after=after,
+        state=state,
+        binding_id=binding_id,
+    )
 
 
 @router.get("/incidents/{incident_id}", response_model=IncidentDetail, name="operations.incident")
@@ -258,15 +279,16 @@ def action(
 def project_operations(
     request: Request,
     project_id: Identifier,
-    actor: ControlActor,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    actor: NormalActor,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    after: CursorToken | None = None,
     kind: ProjectOperationKind | None = None,
 ):
-    return list_project_operations(
-        get_runtime(request).pools.control,
+    return _queries(request).list_operations(
         actor,
         project_id,
         limit=limit,
+        after=after,
         kind=kind,
     )
 
@@ -276,6 +298,6 @@ def project_operation(
     request: Request,
     project_id: Identifier,
     operation_id: Identifier,
-    actor: ControlActor,
+    actor: NormalActor,
 ):
-    return get_project_operation(get_runtime(request).pools.control, actor, project_id, operation_id)
+    return _queries(request).get_operation(actor, project_id, operation_id)

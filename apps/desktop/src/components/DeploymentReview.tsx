@@ -146,7 +146,7 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
   onAdopted: (value: DeploymentAdoption) => void;
   onSubmittingChange?: (submitting: boolean) => void;
 }) {
-  const defaults = hub.snapshot?.project.automation;
+  const defaults = hub.project?.automation;
   const projectPreview = useProjectPreview(hub, source);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
@@ -226,7 +226,7 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
           <BudgetFields label="开发预算上限" value={budget} onChange={setBudget} />
           {defaults && (
             <div className="ch-field ch-card-subtle">
-              <span className="ch-field-label">合入分支 · {defaults.delivery_policy.target_branch ?? "仓库登记的分支"}</span>
+              <span className="ch-field-label">合入分支 · {defaults.delivery_policy?.target_branch ?? "仓库登记的分支"}</span>
               <DeliveryDestination hub={hub} settings={defaults} />
             </div>
           )}

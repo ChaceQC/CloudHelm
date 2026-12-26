@@ -71,10 +71,7 @@ def enqueue_delivery_advance(
     if resolved_project_id is None:
         raise ValueError("autopilot_subject_not_found")
 
-    if action == "release.prepare_deployments" and release_id is not None:
-        subject_kind = "release"
-        subject_id = release_id
-    elif delivery_id is not None:
+    if delivery_id is not None:
         subject_kind = "delivery"
         subject_id = delivery_id
     elif release_id is not None:

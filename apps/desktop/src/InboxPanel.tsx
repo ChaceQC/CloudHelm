@@ -25,9 +25,9 @@ export function InboxPanel({
   nav: AppNavigation;
   onCreateTask: () => void;
 }) {
-  const snapshot = hub.snapshot;
+  const overview = hub.overview;
   const inbox = hub.inbox;
-  const project = snapshot?.project;
+  const project = overview?.project;
   const projectId = project?.project_id ?? "";
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
 
@@ -47,17 +47,14 @@ export function InboxPanel({
     deps: [hub.domainRevs.project],
   });
 
-  const environments = useMemo(
-    () => (snapshot?.objects ?? []).filter(obj => obj.kind === "environment"),
-    [snapshot?.objects],
-  );
   const registeredRepos = useMemo(
     () => reposQuery.data?.items ?? [],
     [reposQuery.data],
   );
 
-  if (!snapshot || !project) return null;
+  if (!overview || !project) return null;
 
+  const envCount = overview.counts.environments_total ?? hub.environments.length;
   const modelCatalog = modelsQuery.data;
   const hasModel = modelCatalog
     ? Boolean(
@@ -67,7 +64,7 @@ export function InboxPanel({
     )
     : null;
   const hasSource = reposQuery.data ? registeredRepos.length > 0 : null;
-  const hasEnvironment = environments.length > 0;
+  const hasEnvironment = envCount > 0;
 
   const setupIncomplete = hasModel === false || hasSource === false || !hasEnvironment;
   const setupReady = hasModel === true && hasSource === true && hasEnvironment;
@@ -121,7 +118,7 @@ export function InboxPanel({
       done: hasEnvironment,
       pendingCheck: false,
       desc: hasEnvironment
-        ? `已绑定 ${environments.length} 个部署环境`
+        ? `已绑定 ${envCount} 个部署环境`
         : "接入服务器节点并绑定部署环境，开发完成后即可发布上线。",
       actionLabel: hasEnvironment ? "查看环境" : "接入节点并绑定环境",
       onAction: () => nav.openDeploy(undefined, "environments"),

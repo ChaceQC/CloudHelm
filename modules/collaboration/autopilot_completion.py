@@ -236,11 +236,12 @@ def enqueue_after_cleanup_in_uow(uow, client, task, operation_id):
     )
 
 
-def _handle_human_test_rework(ctx: AutopilotContext) -> AutopilotOutcome:
-    suffix = ctx.dedupe_key.removeprefix("auto-human-test-rework-")
-    session_id, sep, _ = suffix.rpartition("-")
-    if not sep or not session_id:
-        return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
+def _handle_human_test_rework(ctx: AutopilotContext, *, session_id: str | None = None) -> AutopilotOutcome:
+    if session_id is None:
+        suffix = ctx.dedupe_key.removeprefix("auto-human-test-rework-")
+        session_id, sep, _ = suffix.rpartition("-")
+        if not sep or not session_id:
+            return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
 
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = _current_task(uow.connection, ctx)
@@ -293,7 +294,23 @@ def _handle_human_test_rework(ctx: AutopilotContext) -> AutopilotOutcome:
 def handle_after_human_test(ctx: AutopilotContext) -> AutopilotOutcome:
     if ctx.dedupe_key.startswith("auto-human-test-rework-"):
         return _handle_human_test_rework(ctx)
-    if not ctx.dedupe_key.startswith(("auto-after-human-test-", "auto-after-human-preview-stopped-")):
+    if ctx.dedupe_key.startswith("auto-after-human-preview-stopped-"):
+        environment_id = ctx.dedupe_key.removeprefix("auto-after-human-preview-stopped-")
+        if environment_id:
+            from modules.sandboxes.preview_access import _environment
+
+            with UnitOfWork(ctx.runtime.control_engine) as uow:
+                env = _environment(uow.connection, environment_id)
+                session_id = env.human_test_session_id if env is not None else None
+                session = read_session(uow.connection, session_id) if session_id else None
+            if (
+                session is not None
+                and session.conclusion is not None
+                and session.conclusion.conclusion == "changes_requested"
+            ):
+                return _handle_human_test_rework(ctx, session_id=session.session_id)
+        return _complete_after_merge(ctx)
+    if not ctx.dedupe_key.startswith("auto-after-human-test-"):
         return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
     return _complete_after_merge(ctx)
 

@@ -24,8 +24,8 @@ export function previewOpenLabel(mode: "web_http" | "api_http"): string {
 }
 
 export function useProjectPreview(hub: Hub, source?: EngineeringRef, sourceRevisionId?: string) {
-  const project = hub.snapshot?.project.project_id;
-  const actions = hub.snapshot?.available_actions;
+  const project = hub.project?.project_id;
+  const actions = hub.availableActions;
   const canRead = hub.connection === "live" && actions?.includes("project.manage") && actions.includes("resource.read");
   const sourceId = source?.object_id;
   const commit = source?.revision;

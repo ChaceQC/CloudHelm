@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.preauthorization import environment_authorization
-from modules.projects.delivery_progress import delivery_progress
+from modules.queries.delivery_progress import delivery_progress
 from modules.workflow.tables import autopilot_jobs
 from packages.contracts.deployments.preauthorization import SetEnvironmentAuthorization
 from packages.contracts.nodes.remote_channel import (

@@ -35,20 +35,31 @@ pub fn hub_subscribe(window: WebviewWindow, app: AppHandle, state: State<'_, Hub
         .map_err(|_| "subscription_invalid")?;
     url.query_pairs_mut().append_pair("stream_id", &stream_id).append_pair("after", &after.to_string())
         .append_pair("permission_revision", &permission_revision.to_string());
+    let emit_sub_id = subscription_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let req = current.client.get(url).bearer_auth(current.token)
             .header("X-CloudHelm-Api-Schema", API_SCHEMA).header("Accept", "text/event-stream");
-        let result = consume(&app, "hub-sync", &subscription_id, req,
+        let result = consume(&app, "hub-sync", &emit_sub_id, req,
                              &["batch", "reset", "access_revoked", "unavailable"],
                              &["reset", "access_revoked", "unavailable"]).await;
         match result {
-            Ok(false) => emit(&app, "hub-sync", &subscription_id, "end", Value::Null),
+            Ok(false) => emit(&app, "hub-sync", &emit_sub_id, "end", Value::Null),
             Ok(true) => {},
-            Err(code) => emit(&app, "hub-sync", &subscription_id, code, Value::Null),
+            Err(code) => emit(&app, "hub-sync", &emit_sub_id, code, Value::Null),
         }
     });
-    // Tauri's runtime uses Tokio. Keep the abort handle, never a live DB/HTTP body in UI state.
-    bridge::replace_stream(&state, &generation, handle)
+    // 仅保存后台任务句柄，避免将长连接或响应体留在前端状态中。
+    bridge::replace_stream(&state, &generation, subscription_id, handle)
+}
+
+#[tauri::command]
+pub fn hub_unsubscribe(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    subscription_id: Option<String>,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    bridge::clear_stream(&state, subscription_id.as_deref())
 }
 
 #[tauri::command]
@@ -220,14 +231,77 @@ async fn consume_service_logs(app: &AppHandle, id: &str, request: reqwest::Reque
 }
 
 fn find_sse_frame_end(buffer: &[u8]) -> Option<(usize, usize)> {
-    let lf = buffer.windows(2).position(|v| v == b"\n\n").map(|pos| (pos, 2));
-    let crlf = buffer.windows(4).position(|v| v == b"\r\n\r\n").map(|pos| (pos, 4));
-    match (lf, crlf) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+    let candidates = [
+        buffer.windows(2).position(|v| v == b"\n\n").map(|pos| (pos, 2)),
+        buffer.windows(4).position(|v| v == b"\r\n\r\n").map(|pos| (pos, 4)),
+        buffer.windows(3).position(|v| v == b"\r\n\n").map(|pos| (pos, 3)),
+        buffer.windows(3).position(|v| v == b"\n\r\n").map(|pos| (pos, 3)),
+    ];
+    candidates.into_iter().flatten().min_by_key(|(pos, _)| *pos)
+}
+
+#[derive(Debug, PartialEq)]
+enum ParsedSseFrame {
+    Ignore,
+    Event { kind: String, data: Value },
+}
+
+fn parse_sse_frame(frame: &str, allowed: &[&str]) -> Result<ParsedSseFrame, &'static str> {
+    let mut event_name: Option<&str> = None;
+    let mut data_lines: Vec<&str> = Vec::new();
+    for raw_line in frame.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with(':') {
+            continue;
+        }
+        if let Some(ev) = line.strip_prefix("event:") {
+            event_name = Some(ev.trim());
+        } else if let Some(d) = line.strip_prefix("data:") {
+            data_lines.push(d.strip_prefix(' ').unwrap_or(d));
+        } else if line.starts_with("id:") || line.starts_with("retry:") {
+            continue;
+        } else {
+            return Err("incompatible");
+        }
     }
+    if event_name.is_none() && data_lines.is_empty() {
+        return Ok(ParsedSseFrame::Ignore);
+    }
+    let Some(kind) = event_name else {
+        return Err("incompatible");
+    };
+    if kind == "heartbeat" {
+        return Ok(ParsedSseFrame::Ignore);
+    }
+    if !allowed.contains(&kind) || data_lines.is_empty() {
+        return Err("incompatible");
+    }
+    let joined = data_lines.join("\n");
+    let data: Value = serde_json::from_str(&joined).map_err(|_| "incompatible")?;
+    Ok(ParsedSseFrame::Event { kind: kind.to_owned(), data })
+}
+
+fn drain_sse_frames(
+    buffer: &mut Vec<u8>,
+    allowed: &[&str],
+    terminal: &[&str],
+) -> Result<(Vec<(String, Value)>, bool), &'static str> {
+    let mut events = Vec::new();
+    while let Some((end, sep_len)) = find_sse_frame_end(buffer) {
+        let frame_bytes: Vec<_> = buffer.drain(..end + sep_len).collect();
+        let frame = std::str::from_utf8(&frame_bytes[..end]).map_err(|_| "incompatible")?;
+        match parse_sse_frame(frame, allowed)? {
+            ParsedSseFrame::Ignore => continue,
+            ParsedSseFrame::Event { kind, data } => {
+                let is_terminal = terminal.contains(&kind.as_str());
+                events.push((kind, data));
+                if is_terminal {
+                    return Ok((events, true));
+                }
+            }
+        }
+    }
+    Ok((events, false))
 }
 
 async fn consume(app: &AppHandle, event_name: &str, id: &str, request: reqwest::RequestBuilder,
@@ -247,19 +321,130 @@ async fn consume(app: &AppHandle, event_name: &str, id: &str, request: reqwest::
     while let Some(chunk) = response.chunk().await.map_err(|_| "offline")? {
         buffer.extend_from_slice(&chunk);
         if buffer.len() > 131072 { return Err("incompatible"); }
-        while let Some(end) = buffer.windows(2).position(|v| v == b"\n\n") {
-            let frame: Vec<_> = buffer.drain(..end + 2).collect();
-            let frame = std::str::from_utf8(&frame).map_err(|_| "incompatible")?;
-            let kind = frame.lines().find_map(|l| l.strip_prefix("event: ")).unwrap_or("");
-            let data = frame.lines().find_map(|l| l.strip_prefix("data: ")).ok_or("incompatible")?;
-            let data: Value = serde_json::from_str(data).map_err(|_| "incompatible")?;
-            if !allowed.contains(&kind) {
-                return Err("incompatible");
-            }
-            emit(app, event_name, id, kind, data);
-            if terminal.contains(&kind) { return Ok(true); }
+        let (events, terminated) = drain_sse_frames(&mut buffer, allowed, terminal)?;
+        for (kind, data) in events {
+            emit(app, event_name, id, &kind, data);
         }
+        if terminated { return Ok(true); }
     }
     if !buffer.is_empty() { return Err("offline"); }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drain_sse_frames, parse_sse_frame, ParsedSseFrame};
+    use serde_json::json;
+
+    const SYNC_ALLOWED: &[&str] = &["batch", "reset", "access_revoked", "unavailable"];
+    const SYNC_TERMINAL: &[&str] = &["reset", "access_revoked", "unavailable"];
+    const AGENT_ALLOWED: &[&str] = &["chunk", "status", "done", "access_revoked", "unavailable"];
+    const AGENT_TERMINAL: &[&str] = &["done", "access_revoked", "unavailable"];
+
+    #[test]
+    fn parses_standard_and_multiline_sse_frames() {
+        let mut buf = b"id: 7\nretry: 3000\nevent: batch\ndata: {\"cursor\":7,\"events\":[]}\n\n".to_vec();
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(!terminated);
+        assert!(buf.is_empty());
+        assert_eq!(events, vec![("batch".to_owned(), json!({ "cursor": 7, "events": [] }))]);
+
+        let mut agent_buf = b"event: chunk\ndata: {\ndata: \"seq\": 1\ndata: }\n\nevent: done\ndata: {\"ok\":true}\n\n".to_vec();
+        let (events, terminated) = drain_sse_frames(&mut agent_buf, AGENT_ALLOWED, AGENT_TERMINAL).unwrap();
+        assert!(terminated);
+        assert!(agent_buf.is_empty());
+        assert_eq!(events, vec![
+            ("chunk".to_owned(), json!({ "seq": 1 })),
+            ("done".to_owned(), json!({ "ok": true })),
+        ]);
+    }
+
+    #[test]
+    fn parses_crlf_delimited_frames() {
+        let mut buf = b"event: batch\r\ndata: {\"cursor\":12}\r\n\r\nevent: reset\r\ndata: {\"reason\":\"stale\"}\r\n\r\n".to_vec();
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(terminated);
+        assert!(buf.is_empty());
+        assert_eq!(events, vec![
+            ("batch".to_owned(), json!({ "cursor": 12 })),
+            ("reset".to_owned(), json!({ "reason": "stale" })),
+        ]);
+    }
+
+    #[test]
+    fn ignores_keepalive_comments_and_heartbeat_frames() {
+        let mut buf = concat!(
+            ": keepalive\n\n",
+            ": ping 1\r\n: ping 2\r\n\r\n",
+            "event: heartbeat\ndata: {}\n\n",
+            "event: heartbeat\r\ndata: ok\r\n\r\n",
+            "event: heartbeat\n\n",
+            ": lead comment\nevent: status\ndata: {\"state\":\"running\"}\n\n",
+        ).as_bytes().to_vec();
+        let (events, terminated) = drain_sse_frames(&mut buf, AGENT_ALLOWED, AGENT_TERMINAL).unwrap();
+        assert!(!terminated);
+        assert!(buf.is_empty());
+        assert_eq!(events, vec![("status".to_owned(), json!({ "state": "running" }))]);
+    }
+
+    #[test]
+    fn ignores_blank_and_whitespace_only_frames() {
+        let mut buf = b"\n\n   \n\n\r\n\r\n\t \r\n\r\nevent: batch\ndata: {\"cursor\":1}\n\n".to_vec();
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(!terminated);
+        assert!(buf.is_empty());
+        assert_eq!(events, vec![("batch".to_owned(), json!({ "cursor": 1 }))]);
+    }
+
+    #[test]
+    fn reassembles_partial_frames_across_chunks() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"event: batch\r\ndata: {\"cur");
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(events.is_empty() && !terminated);
+        assert!(!buf.is_empty());
+
+        // 分隔符 \r\n\r\n 跨片到达
+        buf.extend_from_slice(b"sor\":9}\r\n\r");
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(events.is_empty() && !terminated);
+
+        buf.extend_from_slice(b"\nevent: access_rev");
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(!terminated);
+        assert_eq!(events, vec![("batch".to_owned(), json!({ "cursor": 9 }))]);
+        assert_eq!(buf, b"event: access_rev");
+
+        buf.extend_from_slice(b"oked\ndata: {}\n\n");
+        let (events, terminated) = drain_sse_frames(&mut buf, SYNC_ALLOWED, SYNC_TERMINAL).unwrap();
+        assert!(terminated);
+        assert!(buf.is_empty());
+        assert_eq!(events, vec![("access_revoked".to_owned(), json!({}))]);
+    }
+
+    #[test]
+    fn rejects_invalid_event_types_and_malformed_frames() {
+        for invalid in [
+            "event: unknown\ndata: {}",
+            "event: chunk\ndata: {}",
+            "data: {\"no_event\":true}",
+            "event: batch",
+            "event: batch\ndata: {not-json}",
+            "<html>502 Bad Gateway</html>",
+        ] {
+            assert_eq!(
+                parse_sse_frame(invalid, SYNC_ALLOWED),
+                Err("incompatible"),
+                "应拒绝非法帧: {invalid:?}"
+            );
+        }
+
+        // 心跳与注释直接忽略，不报错
+        assert_eq!(parse_sse_frame(": keepalive", SYNC_ALLOWED), Ok(ParsedSseFrame::Ignore));
+        assert_eq!(parse_sse_frame("event: heartbeat\ndata: {}", SYNC_ALLOWED), Ok(ParsedSseFrame::Ignore));
+
+        // 非 UTF-8 字节必须拒绝
+        let mut bad_utf8 = vec![0xff, 0xfe, b'\n', b'\n'];
+        assert_eq!(drain_sse_frames(&mut bad_utf8, SYNC_ALLOWED, SYNC_TERMINAL), Err("incompatible"));
+    }
 }

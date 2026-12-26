@@ -7,7 +7,7 @@ import { CreatePlanModal } from "./components/CreatePlanModal";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { DrawerHost } from "./components/DrawerHost";
 import { GlobalBanners, type PreviewCloseoutFact } from "./components/GlobalBanners";
-import { IconGitMerge, IconLink, IconTasks } from "./components/Icons";
+import { IconAlert, IconGitMerge, IconLink, IconTasks } from "./components/Icons";
 import { TaskListPane, type TaskFilter } from "./components/ListPanes";
 import { EmptyState, TimeText } from "./components/Primitives";
 import { ReceiptCenter, ReceiptStatusPill, ReceiptToast } from "./components/ReceiptCenter";
@@ -22,7 +22,9 @@ import type {
   AppNavigation, AppPage, DeployJumpTarget, DeployViewTab, DrawerRequest, IncidentJumpTarget,
   MergeQueueJumpTarget, SettingsTab, TaskDiffIntent, TaskTab, TasksViewTab, VerificationJumpTarget,
 } from "./lib/navigation";
+import { usePaginatedQuery } from "./lib/usePaginatedQuery";
 import { syncWindowTheme } from "./lib/windowTheme";
+import type { TaskPage, TaskSummaryItem } from "./types";
 import { useHub } from "./useHub";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -86,6 +88,7 @@ export default function App() {
   const [deployJump, setDeployJump] = useState<DeployJumpTarget | null>(null);
   const [incidentJump, setIncidentJump] = useState<IncidentJumpTarget | null>(null);
   const [taskSearch, setTaskSearch] = useState("");
+  const [debouncedTaskSearch, setDebouncedTaskSearch] = useState("");
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
   const [creating, setCreating] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -105,6 +108,11 @@ export default function App() {
   const jumpNonce = useRef(0);
   const wasConnected = useRef(false);
 
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedTaskSearch(taskSearch.trim()), 250);
+    return () => clearTimeout(t);
+  }, [taskSearch]);
+
   const openDrawer = useCallback((next: DrawerRequest | null) => {
     setActiveDrawer(next);
     if (next) setReceiptOpen(false);
@@ -115,37 +123,52 @@ export default function App() {
     if (next) setActiveDrawer(null);
   }, []);
 
-  const snapshot = hub.snapshot;
+  const overview = hub.overview;
+  const project = hub.project;
+  const projectId = project?.project_id ?? "";
   const inbox = hub.inbox;
-  const scopeKey = snapshot
-    ? JSON.stringify([hub.generation, snapshot.project.project_id])
+  const scopeKey = overview
+    ? JSON.stringify([hub.generation, overview.project.project_id, hub.scopeEpoch])
     : "";
 
-  const tasks = hub.tasks;
-  const plans = useMemo(() => snapshot?.objects.filter(item => item.kind === "plan") ?? [], [snapshot]);
-  const objects = useMemo(() => snapshot?.objects.filter(item => item.kind !== "plan") ?? [], [snapshot]);
-  const attentionTaskCount = useMemo(
-    () => tasks.filter(t => t.stage === "needs_attention" || !!t.attention).length,
-    [tasks],
+  const taskParams = useMemo(
+    () => ({
+      ...(taskFilter !== "all" ? { state: taskFilter } : {}),
+      ...(debouncedTaskSearch ? { search: debouncedTaskSearch.slice(0, 80) } : {}),
+    }),
+    [taskFilter, debouncedTaskSearch],
   );
-  const pendingPlanCount = useMemo(() => plans.filter(p => !p.approved).length, [plans]);
+
+  const tasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
+    hub,
+    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/tasks` : "",
+    params: taskParams,
+    limit: 20,
+    enabled: Boolean(
+      projectId
+      && hub.availableActions.includes("resource.read")
+      && ((page === "tasks" && tasksTab === "tasks") || paletteOpen),
+    ),
+    refreshKey: hub.domainRevs.tasks,
+    getId: item => item.task_id,
+    getVersion: item => item.version,
+    deletedIds: hub.deletedIdsOf("task"),
+  });
+
+  const tasksTotal = overview?.counts.tasks_total ?? tasksPage.totalCount ?? tasksPage.items.length;
+  const attentionTaskCount = (inbox?.task_attentions?.length ?? 0) + (inbox?.human_tests?.length ?? 0);
+  const pendingPlanCount = overview?.counts.plans_pending_approval ?? 0;
   const deployBadgeCount = inbox
     ? (inbox.pending_approvals?.length ?? 0) + (inbox.config_needed?.length ?? 0)
-    : pendingPlanCount;
-  const incidentCount = inbox?.incident_actions?.length ?? 0;
-  const inboxCount = inbox?.action_required_count ?? (attentionTaskCount + pendingPlanCount);
+    : (pendingPlanCount + (overview?.counts.config_todos_open ?? 0));
+  const incidentCount = inbox?.incident_actions?.length ?? overview?.counts.incidents_open ?? 0;
+  const inboxCount = inbox?.action_required_count
+    ?? ((overview?.counts.incidents_open ?? 0) + pendingPlanCount + (overview?.counts.config_todos_open ?? 0) + (overview?.counts.human_tests_pending ?? 0));
 
-  const filteredTasks = useMemo(() => {
-    const q = taskSearch.trim().toLowerCase();
-    return tasks.filter(t => {
-      if (taskFilter === "active" && (!["active", "waiting_input"].includes(t.state) || t.stage === "needs_attention")) return false;
-      if (taskFilter === "attention" && t.stage !== "needs_attention" && !t.attention) return false;
-      if (taskFilter === "done" && !["completed", "cancelled", "failed"].includes(t.state)) return false;
-      return !q || `${t.task_id} ${t.declaration.title}`.toLowerCase().includes(q);
-    });
-  }, [tasks, taskSearch, taskFilter]);
-
-  const selectedTask = tasks.find(t => t.task_id === taskId) ?? filteredTasks[0] ?? tasks[0];
+  const deletedTasks = hub.deletedIdsOf("task");
+  const effectiveTaskId = (taskId && !deletedTasks.has(taskId))
+    ? taskId
+    : tasksPage.items[0]?.task_id ?? "";
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -297,29 +320,44 @@ export default function App() {
     openRelease: id => {
       openDrawer({ kind: "release", releaseId: id });
     },
+    openDelivery: id => {
+      openDrawer({ kind: "delivery", deliveryId: id });
+    },
     openObject: id => {
-      const matched = snapshot?.objects.find(o => o.object_id === id);
-      if (matched?.kind === "plan") {
-        openDrawer({ kind: "plan", planId: id });
-        return;
-      }
-      if (matched?.kind === "environment") {
+      const matchedEnv = hub.environments.find(e => e.binding_id === id);
+      if (matchedEnv) {
         setPage("deploy");
         setDeployTab("environments");
         setDeployJump({ bindingId: id, tab: "environments", nonce: ++jumpNonce.current });
         return;
       }
-      if (matched?.kind === "release" || id.startsWith("rel-") || id.startsWith("release-")) {
+      if (id.startsWith("plan-")) {
+        openDrawer({ kind: "plan", planId: id });
+        return;
+      }
+      if (id.startsWith("del-") || id.startsWith("delivery-")) {
+        openDrawer({ kind: "delivery", deliveryId: id });
+        return;
+      }
+      if (id.startsWith("rel-") || id.startsWith("release-")) {
         openDrawer({ kind: "release", releaseId: id });
         return;
       }
-      openDrawer({ kind: "object", objectId: id, objectKind: matched?.kind });
+      openDrawer({ kind: "object", objectId: id });
     },
     openOperation: target => {
       openDrawer({ kind: "operation", target });
     },
     openDrawer,
-  }), [openDrawer, snapshot?.objects]);
+    openConfigureEnvironment: (bindingId, releaseId, deliveryId) => {
+      setDeliveryModal({
+        kind: "configuration",
+        bindingId,
+        releaseId,
+        deliveryId: deliveryId ?? null,
+      });
+    },
+  }), [openDrawer, hub.environments]);
 
   const toggleTheme = useCallback(() => setTheme(t => (t === "dark" ? "light" : "dark")), []);
   const effectivePage: AppPage = !hub.identity ? "settings" : page;
@@ -336,7 +374,7 @@ export default function App() {
         incidentCount={incidentCount}
         userName={hub.identity?.display_name ?? null}
         onSelectPage={next => {
-          if (next === "settings" && !snapshot) {
+          if (next === "settings" && !overview) {
             setSettingsTab(prev => (prev === "models" || prev === "connection" ? prev : "connection"));
           }
           setPage(next);
@@ -378,7 +416,27 @@ export default function App() {
                 onOpenInbox={() => setPage("inbox")}
                 onOpenPermissions={() => openDrawer({ kind: "permissions" })}
               />
-            ) : !snapshot ? (
+            ) : hub.projectAccessDenied ? (
+              <EmptyState
+                icon={<IconAlert size={20} />}
+                title={hub.projectAccessError || "当前账号无权查看该项目"}
+                description="你的 Hub 登录会话仍然有效，可以在顶部项目选择器切换到其他有权限的项目，或联系项目管理员确认权限后重试。"
+                action={
+                  <div className="ch-btn-group">
+                    <button
+                      type="button"
+                      className="ch-btn ch-btn-primary"
+                      onClick={() => { void hub.refresh(hub.selectedProjectId || undefined, undefined, { forceResubscribe: true }); }}
+                    >
+                      重新检查权限
+                    </button>
+                    <button type="button" className="ch-btn" onClick={() => { void hub.reloadProjects(); }}>
+                      刷新项目列表
+                    </button>
+                  </div>
+                }
+              />
+            ) : !overview ? (
               <EmptyState
                 icon={<IconLink size={20} />}
                 title="选择或新建项目即可开始"
@@ -416,7 +474,7 @@ export default function App() {
                   >
                     <IconTasks size={13} />
                     <span>需求任务</span>
-                    <span className="ch-subpage-count">{tasks.length}</span>
+                    <span className="ch-subpage-count">{tasksTotal}</span>
                   </button>
                   <button
                     type="button"
@@ -433,18 +491,37 @@ export default function App() {
                 {tasksTab === "tasks" ? (
                   <div className="ch-split">
                     <TaskListPane
-                      hub={hub} allCount={tasks.length} blockedCount={attentionTaskCount} tasks={filteredTasks}
-                      selectedId={selectedTask?.task_id} search={taskSearch} filter={taskFilter}
-                      onSearch={setTaskSearch} onFilter={setTaskFilter} onSelect={setTaskId} onCreate={() => setCreating(true)}
+                      hub={hub}
+                      allCount={tasksTotal}
+                      totalCount={tasksPage.totalCount}
+                      tasks={tasksPage.items}
+                      selectedId={effectiveTaskId}
+                      search={taskSearch}
+                      filter={taskFilter}
+                      loading={tasksPage.loading}
+                      refreshing={tasksPage.refreshing}
+                      loadingMore={tasksPage.loadingMore}
+                      hasMore={Boolean(tasksPage.nextCursor)}
+                      error={tasksPage.error}
+                      onSearch={setTaskSearch}
+                      onFilter={setTaskFilter}
+                      onSelect={setTaskId}
+                      onCreate={() => setCreating(true)}
+                      onLoadMore={() => { void tasksPage.loadMore(); }}
+                      onRefresh={tasksPage.refresh}
                     />
                     <TaskPanel
-                      key={JSON.stringify([scopeKey, selectedTask?.task_id])}
+                      key={JSON.stringify([scopeKey, effectiveTaskId])}
                       hub={hub}
-                      task={selectedTask}
+                      taskId={effectiveTaskId || undefined}
                       tabIntent={taskTabIntent}
                       diffIntent={taskDiffIntent}
                       verificationIntent={verificationIntent}
                       nav={nav}
+                      onTaskDeleted={deletedId => {
+                        tasksPage.removeItem(deletedId);
+                        if (taskId === deletedId) setTaskId("");
+                      }}
                     />
                   </div>
                 ) : (
@@ -475,7 +552,7 @@ export default function App() {
                 key={scopeKey}
                 hub={hub}
                 nav={nav}
-                project={snapshot.project}
+                project={overview.project}
                 initialId={incidentJump?.incidentId ?? ""}
               />
             )}
@@ -484,7 +561,7 @@ export default function App() {
 
         <footer className="ch-statusbar">
           <div className="ch-statusbar-group">
-            {snapshot ? (
+            {overview ? (
               <button
                 type="button"
                 className="ch-statusbar-btn"
@@ -495,7 +572,7 @@ export default function App() {
                   className={`ch-statusbar-dot ${
                     hub.connection === "live"
                       ? "live"
-                      : hub.connection === "offline" || hub.connection === "revoked"
+                      : hub.connection === "offline" || hub.connection === "revoked" || hub.connection === "forbidden"
                         ? "danger"
                         : "warn"
                   }`}
@@ -508,10 +585,12 @@ export default function App() {
                       ? "正在同步…"
                       : hub.connection === "offline"
                         ? "离线只读"
-                        : "同步异常"}
+                        : hub.connection === "forbidden"
+                          ? "无权访问项目"
+                          : "同步异常"}
                 </span>
                 <span aria-hidden="true">·</span>
-                <TimeText value={snapshot.captured_at} relativeOnly />
+                <TimeText value={overview.captured_at} relativeOnly />
               </button>
             ) : (
               <span>CloudHelm Desktop</span>
@@ -535,6 +614,7 @@ export default function App() {
           nav={nav}
           close={() => setCreating(false)}
           onCreated={createdId => {
+            tasksPage.refresh();
             nav.openTask(createdId, "overview");
           }}
         />
@@ -543,7 +623,6 @@ export default function App() {
       {deliveryModal && (
         <CreateDeliveryModal
           hub={hub}
-          objects={objects}
           initialKind={deliveryModal.kind}
           initialBindingId={deliveryModal.bindingId}
           initialReleaseId={deliveryModal.releaseId}
@@ -555,7 +634,6 @@ export default function App() {
       {planModal && (
         <CreatePlanModal
           hub={hub}
-          objects={objects}
           initialBindingId={planModal.bindingId}
           initialReleaseId={planModal.releaseId}
           onPlanned={newPlanId => {
@@ -587,11 +665,10 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        tasks={tasks}
-        plans={plans}
-        objects={objects}
-        selectedTaskId={selectedTask?.task_id ?? ""}
-        hasProject={!!snapshot}
+        tasks={tasksPage.items}
+        environments={hub.environments}
+        selectedTaskId={effectiveTaskId}
+        hasProject={!!overview}
         canCreateTask={hub.can("task.command")}
         canCreateProject={hub.connectedLive}
         onCreateTask={() => setCreating(true)}

@@ -24,7 +24,7 @@ export function ShellHeader({
   const [projectQuery, setProjectQuery] = useState("");
   const pickerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const snapshot = hub.snapshot;
+  const overview = hub.overview;
 
   useEffect(() => {
     if (!pickerOpen) {
@@ -49,13 +49,15 @@ export function ShellHeader({
     };
   }, [pickerOpen]);
 
-  const currentProjectId = snapshot?.project.project_id ?? "";
-  const currentProjectName = snapshot?.project.name ?? (hub.identity ? "选择项目" : "未连接项目");
+  const currentProjectId = overview?.project.project_id ?? hub.selectedProjectId ?? "";
+  const currentProjectName = overview?.project.name
+    ?? hub.projects.find(p => p.project_id === hub.selectedProjectId)?.name
+    ?? (hub.identity ? "选择项目" : "未连接项目");
   const allProjects = useMemo(
-    () => (snapshot && !hub.projects.some(p => p.project_id === snapshot.project.project_id)
-      ? [snapshot.project, ...hub.projects]
+    () => (overview && !hub.projects.some(p => p.project_id === overview.project.project_id)
+      ? [overview.project, ...hub.projects]
       : hub.projects),
-    [snapshot, hub.projects],
+    [overview, hub.projects],
   );
 
   const trimmedQuery = projectQuery.trim();
@@ -97,6 +99,9 @@ export function ShellHeader({
   } else if (hub.connection === "offline") {
     connTone = "danger";
     connLabel = "离线只读";
+  } else if (hub.connection === "forbidden") {
+    connTone = "danger";
+    connLabel = "无权访问项目";
   } else if (hub.connection === "revoked" || hub.connection === "incompatible") {
     connTone = "danger";
     connLabel = hub.connection === "revoked" ? "会话失效" : "版本不兼容";
@@ -122,11 +127,11 @@ export function ShellHeader({
         <div className="ch-project-picker" ref={pickerRef}>
           <button
             type="button"
-            className={`ch-project-trigger ${hub.identity && !snapshot ? "needs-selection" : ""}`}
+            className={`ch-project-trigger ${hub.identity && !overview ? "needs-selection" : ""}`}
             disabled={!hub.identity}
             aria-expanded={pickerOpen}
             aria-label="切换或搜索项目"
-            title={!hub.identity ? "请先连接 Hub" : snapshot ? `当前项目：${snapshot.project.name}` : "选择或新建项目"}
+            title={!hub.identity ? "请先连接 Hub" : overview ? `当前项目：${overview.project.name}` : "选择或新建项目"}
             onClick={() => setPickerOpen(v => !v)}
           >
             <IconFolder size={14} />
@@ -272,8 +277,8 @@ export function ShellHeader({
         <button
           type="button"
           className="ch-btn ch-btn-sm"
-          disabled={!snapshot || hub.connection === "syncing"}
-          title={!snapshot ? "请先选择项目" : "刷新当前项目数据"}
+          disabled={(!overview && !hub.selectedProjectId) || hub.connection === "syncing"}
+          title={!overview && !hub.selectedProjectId ? "请先选择项目" : "刷新当前项目数据"}
           onClick={() => { void hub.refresh(undefined, undefined, { manual: true }); }}
         >
           <IconRefresh size={13} />

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from database.connection import BusinessPools, create_business_pools
+from database.notifications import PostgresNotificationHub
 from database.readiness import DatabaseNotReady, assert_runtime_ready
 from database.settings import DatabaseConfigurationError, DatabaseSettings, load_database_settings
 from database.uow import DatabaseFailure, UnitOfWork
@@ -28,6 +29,7 @@ from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.ssh_bootstrap import RemoteBootstrapApplication
+from modules.queries.application import QueryApplication
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
 if TYPE_CHECKING:
@@ -81,26 +83,32 @@ class ApiRuntime:
     preview_environments: PreviewEnvironmentApplication
     human_tests: object
     sync_epoch: str = field(default_factory=lambda: uuid4().hex)
+    queries: QueryApplication | None = None
+    notifier: PostgresNotificationHub | None = None
 
     def close(self) -> None:
         try:
-            _cleanup(self.pools, self.client)
+            _cleanup(self.pools, self.client, self.notifier)
         except Exception:
             raise ApiStartupError("api_shutdown_failed") from None
 
 
-def _cleanup(pools, client) -> None:
+def _cleanup(pools, client, notifier=None) -> None:
     try:
-        if client is not None:
-            client.destroy()
+        if notifier is not None:
+            notifier.close()
     finally:
-        if pools is not None:
-            pools.dispose()
+        try:
+            if client is not None:
+                client.destroy()
+        finally:
+            if pools is not None:
+                pools.dispose()
 
 
 def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: PreviewClock | None = None) -> ApiRuntime:
     """Called by lifespan only; imports and OpenAPI export do not invoke this."""
-    pools, client = None, None
+    pools, client, notifier = None, None, None
     try:
         from dbos import DBOSClient, DBOSPortableJSONSerializer
         from modules.collaboration.application import TaskApplication
@@ -140,6 +148,9 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
         preview_environments = PreviewEnvironmentApplication(pools.normal, pools.control,
             enqueue=preview_environment_enqueuer(client), proxy_identity=proxy_identity, clock=clock,
             engineering_registration=engineering_registration)
+        sync_epoch = uuid4().hex
+        notifier = PostgresNotificationHub(selected.url.get_secret_value())
+        queries = QueryApplication(pools.normal, sync_epoch)
         return ApiRuntime(
             pools=pools, client=client, projects=ProjectApplication(pools.normal),
             tasks=TaskApplication(pools.normal, pools.control, client),
@@ -168,7 +179,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             delivery=DeliveryApplication(pools.normal, pools.control,
                 enqueue_deployment=engineering_enqueuer(client, "deployment"),
                 autopilot_client=client),
-            remote_bootstrap=RemoteBootstrapApplication(pools.normal, pools.control),
+            remote_bootstrap=RemoteBootstrapApplication(pools.normal, pools.control, client=client),
             candidates=FixedCandidateApplication(pools.normal, pools.control),
             verifications=VerificationApplication(pools.normal, pools.control, Path(__file__).resolve().parents[2]),
             verification_impacts=VerificationImpactApplication(pools.normal),
@@ -185,11 +196,14 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             model_configs=ModelConfigApplication(pools.normal, pools.control, client=client),
             previews=previews, preview_environments=preview_environments,
             human_tests=human_test_application(pools.normal, pools.control, preview_environments, client=client),
+            sync_epoch=sync_epoch,
+            queries=queries,
+            notifier=notifier,
         )
     except Exception as error:
         code = _classify_startup_error(error)
         try:
-            _cleanup(pools, client)
+            _cleanup(pools, client, notifier)
         except Exception:
             pass
         raise ApiStartupError(code) from None

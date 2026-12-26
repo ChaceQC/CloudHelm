@@ -2,12 +2,12 @@ import { lazy, Suspense, type ComponentType } from "react";
 import type { AppNavigation, DrawerRequest } from "../lib/navigation";
 import type { Hub } from "../useHub";
 import {
-  DiffDrawerBody, EventsDrawerBody, ObjectDrawerBody, PermissionsDrawerBody,
+  DeliveryDrawerBody, DiffDrawerBody, EventsDrawerBody, ObjectDrawerBody, PermissionsDrawerBody,
   ReleaseDrawerBody, ReleasesDrawerBody,
 } from "./DrawerContents";
 import { OperationDrawerBody } from "./OperationDrawerBody";
 import {
-  IconActivity, IconArrowUpRight, IconCheck, IconClose, IconCode, IconPackage, IconPlan, IconSearch,
+  IconActivity, IconArrowUpRight, IconCheck, IconClose, IconCode, IconPackage, IconPlan, IconRocket, IconSearch,
 } from "./Icons";
 import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
 import { EmptyState } from "./Primitives";
@@ -22,6 +22,7 @@ const DRAWER_META: Record<DrawerRequest["kind"], { title: string; icon: Componen
   releases: { title: "已打包版本", icon: IconPackage },
   release: { title: "版本详情", icon: IconPackage, wide: true },
   plan: { title: "部署计划详情", icon: IconPlan, wide: true },
+  delivery: { title: "全流程交付进度", icon: IconRocket, wide: true },
   object: { title: "对象详情", icon: IconPackage },
   permissions: { title: "当前项目权限明细", icon: IconCheck },
 };
@@ -150,6 +151,14 @@ export function DrawerHost({
             <Suspense fallback={<EmptyState title="正在加载部署计划…" />}>
               <PlanPanel key={drawer.planId} hub={hub} planId={drawer.planId} nav={nav} />
             </Suspense>
+          ) : drawer.kind === "delivery" ? (
+            <DeliveryDrawerBody
+              key={drawer.deliveryId}
+              hub={hub}
+              deliveryId={drawer.deliveryId}
+              nav={nav}
+              onClose={onClose}
+            />
           ) : drawer.kind === "object" ? (
             <ObjectDrawerBody hub={hub} objectId={drawer.objectId} objectKind={drawer.objectKind} nav={nav} />
           ) : (

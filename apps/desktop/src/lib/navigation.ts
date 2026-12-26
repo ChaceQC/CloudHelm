@@ -67,6 +67,7 @@ export type DrawerRequest =
   | { kind: "releases" }
   | { kind: "release"; releaseId: string }
   | { kind: "plan"; planId: string }
+  | { kind: "delivery"; deliveryId: string }
   | { kind: "object"; objectId: string; objectKind?: "release" | "configuration" | "environment" }
   | { kind: "permissions" };
 
@@ -83,9 +84,11 @@ export interface AppNavigation {
   openIncident: (incidentId?: string) => void;
   openPlan: (planId: string) => void;
   openRelease: (releaseId: string) => void;
+  openDelivery: (deliveryId: string) => void;
   openObject: (objectId: string) => void;
   openOperation: (target?: Omit<OperationJumpTarget, "nonce">) => void;
   openDrawer: (drawer: DrawerRequest) => void;
+  openConfigureEnvironment?: (bindingId: string, releaseId?: string, deliveryId?: string | null) => void;
 }
 
 export function buildOperationJump(

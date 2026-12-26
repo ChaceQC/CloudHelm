@@ -86,6 +86,7 @@ class Incident(Contract):
     project_id: Identifier
     binding_id: Identifier
     environment_id: Identifier
+    delivery_id: Identifier | None = None
     group_key: Identifier
     source: IncidentSource
     reason: Identifier
@@ -325,6 +326,8 @@ class IncidentList(Contract):
 
 class IncidentDetail(Contract):
     incident: Incident
+    delivery_id: Identifier | None = None
+    repair_delivery_ids: tuple[Identifier, ...] = Field(default=(), max_length=64)
     services: tuple[ServiceKey, ...]
     probes: tuple[ProbeEntry, ...]
     policy: ProbePolicyRevision | None = None

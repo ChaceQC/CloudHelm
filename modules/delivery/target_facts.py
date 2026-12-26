@@ -202,7 +202,7 @@ def begin_target_executor_reconciliation(connection, project_id, target_id, sele
     return intent, stopped
 
 
-def complete_target_executor_reconciliation(connection, project_id, target_id, intent, observed):
+def complete_target_executor_reconciliation(connection, project_id, target_id, intent, observed, *, client=None):
     selection = intent.selection
     lock_target_execution(connection, selection.installation_id)
     row = _read_target_row(connection, project_id, target_id, selection.installation_id)
@@ -225,6 +225,25 @@ def complete_target_executor_reconciliation(connection, project_id, target_id, i
     connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
         delivery_targets.c.target_id == target_id).values(registration_json=updated.model_dump(mode="json"),
             digest=delivery_digest(updated), executor_reconciliation=completed.model_dump(mode="json")))
+    if client is not None:
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        binding_ids = connection.scalars(
+            select(environment_bindings.c.binding_id).where(
+                environment_bindings.c.project_id == project_id,
+                environment_bindings.c.value_json["target_id"].astext == target_id,
+                environment_bindings.c.value_json["installation_id"].astext == current.installation_id,
+            )
+        ).all()
+        reconcile_id = f"{target_id}-g{result.generation}"
+        for binding_id in binding_ids:
+            wake_environment_waiters_in_uow(
+                connection,
+                project_id,
+                binding_id,
+                f"rec-{reconcile_id}",
+                client=client,
+            )
     return result
 
 
@@ -310,6 +329,22 @@ def register_observation(uow, project_id, proof, *, received_at=None, client=Non
         latest = latest_observation(uow.connection, binding, current_only=True)
         if latest and latest.observation_id == inserted:
             record_drift(uow.connection, row, latest, target, client=client)
+            now = received_at if received_at is not None else uow.connection.scalar(select(func.clock_timestamp()))
+            if (
+                client is not None
+                and latest.reconciled
+                and latest.observed_at <= now < latest.observed_at + timedelta(seconds=60)
+                and not target_reconciliation_pending(uow.connection, binding.installation_id)
+            ):
+                from modules.delivery.waking import wake_environment_waiters_in_uow
+
+                wake_environment_waiters_in_uow(
+                    uow,
+                    project_id,
+                    binding.binding_id,
+                    f"obs-{inserted}",
+                    client=client,
+                )
     return digest
 
 

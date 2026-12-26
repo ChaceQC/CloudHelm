@@ -153,7 +153,7 @@ def query_decision(connection, credential, maintenance_id, incarnation):
     return record.decision
 
 
-def receive_receipt(connection, credential, receipt, incarnation):
+def receive_receipt(connection, credential, receipt, incarnation, *, client=None):
     project_id, handback = credential["project_id"], receipt.handback
     state, record = maintenance_record(connection, project_id, handback.maintenance_id)
     report, decision = record.report, record.decision
@@ -198,4 +198,14 @@ def receive_receipt(connection, credential, receipt, incarnation):
         aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=state.version + 1,
         event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",
         event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1", payload=receipt)
+    if client is not None:
+        from modules.delivery.waking import wake_environment_waiters_in_uow
+
+        wake_environment_waiters_in_uow(
+            connection,
+            project_id,
+            report.plan.binding_id,
+            f"emg-{report.gate.recovery_operation_id}",
+            client=client,
+        )
     return response

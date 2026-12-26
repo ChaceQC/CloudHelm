@@ -26,11 +26,11 @@ from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.errors import IdentityError
 from modules.projects.commands import ProjectApplication
-from modules.projects.delivery_progress import delivery_progress
+from modules.queries.application import QueryApplication
+from modules.queries.delivery_progress import delivery_progress
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
-from modules.sync.application import SyncApplication
 from modules.sync.tables import event_log, outbox
 from modules.workflow.autopilot import run_autopilot_job
 from modules.workflow.preflight import workflow_inventory
@@ -112,8 +112,12 @@ def _submit(hub):
             created.task.task_id, created.delivery_id,
         )
     task = hub.tasks.query(hub.actor, created.task.task_id)
-    snapshot = SyncApplication(hub.api.control, "pre03").snapshot(hub.actor, PROJECT)
-    assert snapshot.tasks == (task,) and task.delivery_id == created.delivery_id
+    queries = QueryApplication(hub.api.normal, "pre03")
+    overview = queries.overview(hub.actor, PROJECT)
+    task_page = queries.list_tasks(hub.actor, PROJECT)
+    assert overview.counts.tasks_total == 1 and overview.counts.tasks_active == 1
+    assert len(task_page.items) == 1 and task_page.items[0].task_id == task.task_id
+    assert task_page.items[0].delivery_id == task.delivery_id == created.delivery_id
     item, = task.work_items
     request = StartTaskAgentRequest(**guard(task), work_item_id=item.work_item_id)
     with _abort_before_commit(hub, "task.agent_run_queued"):

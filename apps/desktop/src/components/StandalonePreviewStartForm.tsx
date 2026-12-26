@@ -50,8 +50,8 @@ export function StandalonePreviewStartForm({
   onStarted: (environment: HumanTestEnvironment) => void;
   onCancel: () => void;
 }) {
-  const canQuery = hub.connection === "live" && !!hub.snapshot?.available_actions.includes("operation.query");
-  const canRead = hub.connection === "live" && !!hub.snapshot?.available_actions.includes("resource.read");
+  const canQuery = hub.connection === "live" && hub.availableActions.includes("operation.query");
+  const canRead = hub.connection === "live" && hub.availableActions.includes("resource.read");
   const route = taskPath(task.task_id);
   const candidates = options?.candidates ?? [];
   const previewable = candidates.filter(item => item.preview_mode !== "none");

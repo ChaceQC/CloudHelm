@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import insert, or_, select
 
-from database.commands import CommandConflict, lock_and_get, save_result
+from database.commands import CommandConflict, commands, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
 from modules.builds.commands import accept_build
@@ -434,8 +434,8 @@ def start_project_delivery(
                 permission_revision=authorization.envelope.permission_revision,
                 action="release.prepare_deployments",
                 dedupe_key=f"auto-prepare-deployments-{delivery_id}",
-                subject_kind="release",
-                subject_id=manifest.release_id,
+                subject_kind="delivery",
+                subject_id=delivery_id,
             )
         return result
 
@@ -587,40 +587,114 @@ def start_project_delivery(
     return result
 
 
-def notify_delivery_after_build(engine, client, build_operation_id: str) -> int:
-    """直接源码构建完成后，唤醒关联的项目交付继续执行发布验证与创建 Release。"""
+def notify_delivery_after_build_in_uow(
+    uow,
+    *,
+    project_id: str,
+    build_operation_id: str,
+    source_revision_id: str | None = None,
+    client=None,
+) -> int:
+    """在构建结果落库的同一事务内，唤醒关联的项目级源码交付继续推进。"""
     if client is None:
         return 0
-    enqueued = 0
-    with UnitOfWork(engine) as uow:
-        db = uow.connection
-        d, e = project_deliveries.c, event_log.c
-        rows = db.execute(select(
-            d.delivery_id,
-            d.project_id,
-            d.command_id,
-        ).select_from(
-            project_deliveries.join(event_log, e.aggregate_id == d.delivery_id)
-        ).where(
+    db = uow.connection
+    require_transaction(db)
+    resolved_revision = source_revision_id
+    if resolved_revision is None:
+        resolved_revision = db.scalar(
+            select(build_runs.c.source_revision_id).where(
+                build_runs.c.project_id == project_id,
+                build_runs.c.operation_id == build_operation_id,
+            )
+        )
+
+    d, e = project_deliveries.c, event_log.c
+    matched: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+
+    started_rows = db.execute(
+        select(d.delivery_id, d.command_id)
+        .select_from(project_deliveries.join(event_log, e.aggregate_id == d.delivery_id))
+        .where(
+            d.project_id == project_id,
             d.origin == "source_revision",
             d.release_id.is_(None),
+            e.project_id == project_id,
             e.aggregate_kind == "delivery",
             e.event_type == "delivery.started",
             e.payload["build_operation_id"].astext == build_operation_id,
-        )).all()
-        for delivery_id, project_id, source_command_id in rows:
-            permission = source_permission_revision(uow, project_id, source_command_id)
-            enqueue_delivery_advance_in_uow(
-                uow,
-                client,
-                project_id=project_id,
-                delivery_id=delivery_id,
-                source_command_id=source_command_id,
-                permission_revision=permission,
-                action="delivery.after_build",
-                dedupe_key=f"auto-after-build-{delivery_id}-{build_operation_id}",
-                subject_kind="delivery",
-                subject_id=delivery_id,
+        )
+    ).all()
+    for delivery_id, source_command_id in started_rows:
+        if delivery_id not in seen_ids:
+            seen_ids.add(delivery_id)
+            matched.append((delivery_id, source_command_id))
+
+    if resolved_revision is not None:
+        rev_rows = db.execute(
+            select(d.delivery_id, d.command_id)
+            .where(
+                d.project_id == project_id,
+                d.origin == "source_revision",
+                d.release_id.is_(None),
+                d.source_revision_id == resolved_revision,
             )
-            enqueued += 1
+            .order_by(d.created_at.desc(), d.delivery_id.desc())
+            .limit(64)
+        ).all()
+        for delivery_id, source_command_id in rev_rows:
+            if delivery_id not in seen_ids:
+                seen_ids.add(delivery_id)
+                matched.append((delivery_id, source_command_id))
+
+    enqueued = 0
+    from modules.delivery.autopilot import make_bounded_dedupe_key
+
+    for delivery_id, source_command_id in matched:
+        cmd_ok = db.scalar(
+            select(commands.c.command_id).where(
+                commands.c.command_id == source_command_id,
+                commands.c.project_id == project_id,
+                commands.c.status_code >= 200,
+                commands.c.status_code < 300,
+            )
+        )
+        if cmd_ok is None:
+            continue
+        permission = source_permission_revision(uow, project_id, source_command_id)
+        enqueue_delivery_advance_in_uow(
+            uow,
+            client,
+            project_id=project_id,
+            delivery_id=delivery_id,
+            source_command_id=source_command_id,
+            permission_revision=permission,
+            action="delivery.after_build",
+            dedupe_key=make_bounded_dedupe_key("auto-after-build", delivery_id, build_operation_id),
+            subject_kind="delivery",
+            subject_id=delivery_id,
+        )
+        enqueued += 1
     return enqueued
+
+
+def notify_delivery_after_build(engine, client, build_operation_id: str) -> int:
+    """按构建操作 ID 开启短事务并唤醒关联的源码交付，供非事务上下文兼容调用。"""
+    if client is None:
+        return 0
+    with UnitOfWork(engine) as uow:
+        row = uow.connection.execute(
+            select(build_runs.c.project_id, build_runs.c.source_revision_id).where(
+                build_runs.c.operation_id == build_operation_id,
+            )
+        ).one_or_none()
+        if row is None:
+            return 0
+        return notify_delivery_after_build_in_uow(
+            uow,
+            project_id=row.project_id,
+            build_operation_id=build_operation_id,
+            source_revision_id=row.source_revision_id,
+            client=client,
+        )

@@ -30,9 +30,10 @@ const OWNER_LABELS: Record<ProjectOperationOwnerKind, string> = {
   incident: "所属故障",
 };
 
-export function OperationSummary({ item, openTask }: {
+export function OperationSummary({ item, openTask, openDelivery }: {
   item: ProjectOperationSummary;
   openTask: (taskId: string) => void;
+  openDelivery?: (deliveryId: string) => void;
 }) {
   return (
     <>
@@ -48,6 +49,10 @@ export function OperationSummary({ item, openTask }: {
         },
         ...(item.owner_kind !== "task" && item.task_id ? [{
           label: "来源任务", value: <IdChip value={item.task_id} onClick={() => openTask(item.task_id!)} />,
+        }] : []),
+        ...(item.delivery_id ? [{
+          label: "所属交付",
+          value: <IdChip value={item.delivery_id} onClick={openDelivery ? () => openDelivery(item.delivery_id!) : undefined} />,
         }] : []),
         ...(item.object_id ? [{
           label: "关联对象", value: <span>{item.object_name} <IdChip value={item.object_id} /></span>,

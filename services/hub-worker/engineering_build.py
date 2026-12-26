@@ -356,7 +356,17 @@ def _register_inspection(runtime, record, runner, group, inspection, *, actor=No
                 engineering_registration=runtime.registry.registration,
                 preview_installation=runtime.preview_installation,
             )
-        return build_view(uow.connection, record).model_dump(mode="json")
+        view = build_view(uow.connection, record)
+        if runtime.client is not None and view.state in {"succeeded", "failed"}:
+            from modules.builds.commands import settle_build_delivery_in_uow
+
+            settle_build_delivery_in_uow(
+                uow,
+                record,
+                state=view.state,
+                autopilot_client=runtime.client,
+            )
+        return view.model_dump(mode="json")
 
 
 @contextmanager

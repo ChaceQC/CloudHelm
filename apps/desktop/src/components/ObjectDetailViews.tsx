@@ -3,8 +3,8 @@ import { formatBytes, formatCpu } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
 import type {
-  ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView,
-  Json, ObservationStatus, ServiceConfigRequirement,
+  ComposeNetworkSpec, EnvironmentConfigFileRef, EnvironmentView,
+  Json, ObservationStatus, ProjectEnvironmentRef, ServiceConfigRequirement,
 } from "../types";
 import { EnvironmentRuntimeSection } from "./EnvironmentRuntimeSection";
 import { IconChevronDown } from "./Icons";
@@ -22,6 +22,7 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
   const val = (detail.value as Json | undefined) ?? detail;
   const sourceKind = String(detail.source_kind ?? val.source_kind ?? (val.task_id ? "task_merge" : "source_revision"));
   const sourceRevisionId = (detail.source_revision_id ?? val.source_revision_id) as string | undefined;
+  const deliveryId = (detail.latest_delivery_id ?? detail.delivery_id ?? val.delivery_id) as string | undefined;
   const validationOpId = val.validation_operation_id as string | undefined;
   const isRevoked = Boolean(detail.revoked_at);
   const isInvalid = detail.valid === false;
@@ -69,6 +70,10 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
               ? <IdChip value={String(val.task_id)} onClick={() => nav.openTask(String(val.task_id))} />
               : <span className="ch-muted">无（直接源码发布）</span>,
           },
+          ...(deliveryId ? [{
+            label: "关联交付",
+            value: <IdChip value={deliveryId} onClick={() => nav.openDelivery(deliveryId)} />,
+          }] : []),
           ...(sourceRevisionId ? [{ label: "源码版本", value: <IdChip value={sourceRevisionId} /> }] : []),
           { label: "源码提交", value: <IdChip value={val.source_commit as string | undefined} /> },
           { label: "构建变体", value: val.variant ? <span className="ch-code-inline">{String(val.variant)}</span> : null },
@@ -420,11 +425,15 @@ function ReportedServices({ obs }: { obs: EnvironmentView["observation"] }) {
   );
 }
 
-export function EnvironmentDetailView({ detail, object, nav, children }: {
-  detail: EnvironmentView; object: DeliverySummaryItem; nav: AppNavigation; children: ReactNode;
+export function EnvironmentDetailView({ detail, envRef, nav, children }: {
+  detail: EnvironmentView; envRef?: ProjectEnvironmentRef; nav: AppNavigation; children: ReactNode;
 }) {
   const { value: binding, observation: obs, observation_status: status, probe_coverage: coverage } = detail;
-  const { release_id: release, config_revision_id: config } = object;
+  const release = detail.runtime?.confirmed_release_id ?? detail.runtime?.effective_release_id ?? envRef?.live_release_id ?? null;
+  const config = detail.runtime?.adopted_config_revision_id ?? detail.runtime?.confirmed_config_revision_id ?? null;
+  const deliveryId = detail.active_delivery_id ?? detail.runtime?.active_delivery_id
+    ?? detail.confirmed_delivery_id ?? detail.runtime?.confirmed_delivery_id
+    ?? envRef?.active_delivery_id ?? envRef?.confirmed_delivery_id ?? null;
   const operation = detail.active_operation_id;
   return (
     <>
@@ -462,8 +471,9 @@ export function EnvironmentDetailView({ detail, object, nav, children }: {
         <KeyValueGrid items={[
           { label: "环境修订", value: `r${detail.environment_revision}` },
           { label: "配置版本", value: `r${detail.config_revision}` },
-          { label: "关联 Release", value: release && <IdChip value={release} onClick={() => nav.openObject(release)} /> },
+          { label: "关联 Release", value: release && <IdChip value={release} onClick={() => nav.openRelease(release)} /> },
           { label: "关联配置修订", value: config && <IdChip value={config} onClick={() => nav.openObject(config)} /> },
+          ...(deliveryId ? [{ label: "关联交付", value: <IdChip value={deliveryId} onClick={() => nav.openDelivery(deliveryId)} /> }] : []),
           { label: "进行中操作", value: operation ? <IdChip value={operation}
             onClick={() => nav.openOperation(buildOperationJump(operation, { fallback: "deployment" }))} /> : "无" },
           { label: "目标标识", value: <IdChip value={binding.target_id} /> },

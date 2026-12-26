@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import json
 import time
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task, task_resource
@@ -27,6 +29,19 @@ COALESCE_CHARS = 800
 COALESCE_SECONDS = 0.20
 DELAYED_FLUSH_SECONDS = 0.25
 STREAM_READ_BATCH_LIMIT = 256
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRunStreamBatch:
+    """一次增量日志流读取的结果，附带所属项目 ID 供订阅权限变更频道。"""
+
+    status: AgentRunStreamStatus
+    chunks: tuple[AgentRunStreamChunk, ...]
+    project_id: str
+
+    def __iter__(self):
+        yield self.status
+        yield self.chunks
 
 
 def sanitize_display_text(value: str) -> str:
@@ -292,6 +307,7 @@ class AgentRunStreamWriter:
                         payload_json={"summary": "agent_stream_truncated"},
                     ).on_conflict_do_nothing()
                 )
+                notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, self._run_id)
                 return next_seq, True, True
             next_seq = seq + 1
             uow.connection.execute(
@@ -302,6 +318,7 @@ class AgentRunStreamWriter:
                     payload_json=compact_payload,
                 ).on_conflict_do_nothing()
             )
+            notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, self._run_id)
             return next_seq, False, True
 
     async def _append_locked(self, kind: str, payload: dict[str, Any]) -> None:
@@ -324,11 +341,12 @@ def read_run_stream_batch(
     run_id: str,
     *,
     after: int,
-) -> tuple[AgentRunStreamStatus, tuple[AgentRunStreamChunk, ...]]:
-    """Authorize current actor on task and fetch bounded incremental display chunks."""
+) -> AgentRunStreamBatch:
+    """在单次短事务内校验权限并按 seq > after 增量补读展示日志片段。"""
     validate_actor(actor)
     with UnitOfWork(engine) as uow:
         task = read_task(uow.connection, task_id, for_update=False)
+        project_id = task["project_id"]
         resource = task_resource(task)
         authorize_current(uow, actor, resource, "resource.read")
         authorize_current(uow, actor, resource, "operation.query")
@@ -396,4 +414,4 @@ def read_run_stream_batch(
         request_count=run["request_count"],
         cursor=cursor,
     )
-    return status, tuple(chunks)
+    return AgentRunStreamBatch(status=status, chunks=tuple(chunks), project_id=project_id)

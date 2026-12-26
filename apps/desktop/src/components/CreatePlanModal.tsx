@@ -3,11 +3,11 @@ import { codeOf, objectPath, sessionChanged } from "../api";
 import { formatRelativeTime, shortenId } from "../lib/format";
 import { useHubTime } from "../lib/hubTime";
 import type {
-  BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileListView,
+  BuildPlatform, ComposeNetworkSpec, EnvironmentConfigFileListView,
   EnvironmentConfigFileRef, EnvironmentConfigFileView, EnvironmentConfigPreview, EnvironmentListView,
   EnvironmentSecretListView, EnvironmentSecretView, EnvironmentView, Json, PrepareDeploymentResult,
-  RegistryCredentialListView, RegistryCredentialView, RegistryImageSource, ReleaseListItem,
-  ReleaseListView, ResourceVector, Task,
+  RegistryCredentialListView, RegistryCredentialView, RegistryImageSource, ReleasePage,
+  ReleaseSummaryItem, ResourceVector,
 } from "../types";
 import type { Hub } from "../useHub";
 import {
@@ -292,18 +292,16 @@ export function RegistrySourcesEditor({
 }
 
 function formatReleaseOptionText(
-  rel: ReleaseListItem,
-  taskTitleMap: Map<string, string>,
+  rel: ReleaseSummaryItem,
   nowMs: number,
 ): string {
   const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
-  const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
-  const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
-  const srcRev = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
-  const fallback = !taskId
+  const shortCommit = rel.commit_sha ? rel.commit_sha.slice(0, 8) : "";
+  const srcRev = rel.source_revision_id ?? "";
+  const fallback = !rel.task_id
     ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(rel.object_id, 12, 6))}`
     : shortenId(rel.object_id, 12, 6);
-  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || fallback;
+  const title = rel.task_title || fallback;
   const relTime = rel.created_at ? formatRelativeTime(rel.created_at, nowMs)?.text : "";
   const statusTag = rel.revoked_at ? "[已撤销] " : rel.valid === false ? "[已失效] " : "";
   const parts = [`${statusTag}${seq ? `${seq} ${title}` : title}`];
@@ -314,36 +312,30 @@ function formatReleaseOptionText(
 
 export function CreatePlanModal({
   hub,
-  objects,
   initialBindingId,
   initialReleaseId,
   onPlanned,
   close,
 }: {
   hub: Hub;
-  objects: DeliverySummaryItem[];
   initialBindingId?: string;
   initialReleaseId?: string;
   onPlanned?: (planId: string) => void;
   close: () => void;
 }) {
-  const project = hub.snapshot?.project;
+  const project = hub.project;
   const projectId = project?.project_id ?? "";
-  const canRead = !!hub.snapshot?.available_actions.includes("resource.read");
-  const environments = useMemo(() => objects.filter(o => o.kind === "environment"), [objects]);
-  const taskTitleMap = useMemo(
-    () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
-    [hub.tasks],
-  );
+  const canRead = hub.availableActions.includes("resource.read");
+  const environments = hub.environments;
   const nowMs = useHubTime(60_000);
 
-  const [serverReleases, setServerReleases] = useState<ReleaseListItem[]>([]);
+  const [serverReleases, setServerReleases] = useState<ReleaseSummaryItem[]>([]);
   const [envDetails, setEnvDetails] = useState<EnvironmentView[]>([]);
   const [loadingReleases, setLoadingReleases] = useState(false);
   const [releasesError, setReleasesError] = useState("");
   const [releaseDetail, setReleaseDetail] = useState<Json | null>(null);
   const [registryCredentials, setRegistryCredentials] = useState<RegistryCredentialView[]>([]);
-  const initialBinding = initialBindingId || environments[0]?.object_id || "";
+  const initialBinding = initialBindingId || environments[0]?.binding_id || "";
   const [bindingId, setBindingId] = useState(initialBinding);
   const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
   const [releaseId, setReleaseId] = useState(initialReleaseId ?? "");
@@ -391,12 +383,13 @@ export function CreatePlanModal({
     const projectBase = `/api/projects/${encodeURIComponent(projectId)}`;
     setLoadingReleases(true);
     setReleasesError("");
-    void hub.query<ReleaseListView>(`${projectBase}/releases`, () => active)
+    void hub.query<ReleasePage>(`${projectBase}/releases?limit=100`, () => active)
       .then(data => {
         if (!active) return;
-        setServerReleases(data.items);
+        const items = data.items ?? [];
+        setServerReleases(items);
         if (!userSelectedRelease.current) {
-          const preferred = data.items.find(rel => rel.valid !== false && !rel.revoked_at) ?? data.items[0];
+          const preferred = items.find(rel => rel.valid !== false && !rel.revoked_at) ?? items[0];
           setReleaseId(preferred?.object_id ?? "");
         }
       })
@@ -531,16 +524,12 @@ export function CreatePlanModal({
       setReleaseDetail(null);
       return;
     }
-    if (selectedReleaseItem && (selectedReleaseItem.value as Json).runtime) {
-      setReleaseDetail(selectedReleaseItem.value as Json);
-      return;
-    }
     let active = true;
     void hub.query<{ value: Json }>(objectPath(projectId, "releases", releaseId), () => active)
       .then(data => { if (active) setReleaseDetail(data.value ?? (data as unknown as Json)); })
       .catch(() => { if (active) setReleaseDetail(null); });
     return () => { active = false; };
-  }, [projectId, releaseId, canRead, selectedReleaseItem]);
+  }, [projectId, releaseId, canRead]);
 
   if (!project) return null;
 
@@ -748,11 +737,11 @@ export function CreatePlanModal({
           >
             {environments.length === 0 && <option value="">当前项目尚未绑定环境</option>}
             {environments.map(env => {
-              const detail = envDetailMap.get(env.object_id);
-              const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
+              const detail = envDetailMap.get(env.binding_id);
+              const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.binding_id, 14, 4);
               const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
               return (
-                <option key={env.object_id} value={env.object_id}>
+                <option key={env.binding_id} value={env.binding_id}>
                   {envName} · {targetName}
                 </option>
               );
@@ -783,7 +772,7 @@ export function CreatePlanModal({
             ) : (
               serverReleases.map(rel => (
                 <option key={rel.object_id} value={rel.object_id}>
-                  {formatReleaseOptionText(rel, taskTitleMap, nowMs)}
+                  {formatReleaseOptionText(rel, nowMs)}
                 </option>
               ))
             )}
@@ -839,7 +828,6 @@ export function CreatePlanModal({
                 projectId={project.project_id}
                 environments={environments}
                 envDetails={envDetails}
-                releases={objects.filter(o => o.kind === "release")}
                 releaseItems={serverReleases}
                 bindingId={bindingId}
                 setBindingId={setBindingId}

@@ -1,6 +1,6 @@
 # CloudHelm 后端模块重构总计划
 
-改前提交：`dev / 830f893`（已完成阶段 0～6，阶段 6 记录见[阶段 6 验证](../../acceptance/backend-refactor/phase-6.md)）
+改前提交：`dev / 830f893`（已完成阶段 0～7，阶段 7 记录见[阶段 7 验证](../../acceptance/backend-refactor/phase-7.md)）
 
 **核心目标是[一次提交需求，自动完成开发、上线和持续运维](00-automation.md)。** 用户选好交付目标和自动执行范围，提交需求后就能关闭 Desktop。系统在授权范围内自动完成开发、验收、合入、发布、部署、上线观察和持续监测；线上出现故障后自动调查，按授权重启、回滚，或者从实际运行的提交拉分支修复并重新上线，直到业务确认恢复。
 
@@ -32,7 +32,7 @@ Agent 是开发和故障调查的执行者，不是整套系统的前提。模�
 | [资源预留表](../../../modules/execution/tables.py)强绑 `task_id`，[发布验证](../../../modules/integration/product_checks.py)只好建内部草稿 Task 凑数 | 资源按工程操作预留，来源任务只在需要追溯时关联 | 重验历史制品不会多出开发任务或工作项 |
 | [部署登记](../../../modules/delivery/deployment_control.py)刚发许可就把目标版本写进环境绑定，[漂移检查](../../../modules/operations/drift.py)和原重启（`modules/operations/restart.py`，阶段 5 已迁入[重启维护](../../../modules/maintenance/restarts.py)）各自反推线上版本 | 环境模块统一维护目标版本、进行中的变更和逐服务实际版本 | 从 A 升级到 B 中途失败后，仍在运行的 A 服务能被准确识别和维护 |
 | 原回滚（`modules/operations/rollback.py`，阶段 5 已迁入[部署回滚](../../../modules/delivery/rollback.py)）遇迁移风险时自建部署计划，[远端通道](../../../modules/delivery/remote_application.py)直接揽下重启、备份、恢复调度 | 所有环境变更计划走统一部署入口，运维只管发现问题与发起处置 | 无论从哪发起变更，审批、冲突检查和结果核对走同一套规则 |
-| [项目快照](../../../modules/sync/snapshot.py)硬限 100 条并逐个调用[任务详情](../../../modules/collaboration/queries.py) | 查询模块负责分页摘要，同步模块只传游标和变化通知 | 历史数据变多时，项目首页只随当前页大小查询 |
+| 原项目快照（`modules/sync/snapshot.py`，阶段 7 已删除并替换为[项目概览](../../../modules/queries/overview.py)）硬限 100 条并逐个调用[任务详情](../../../modules/collaboration/queries.py) | 查询模块负责分页摘要，同步模块只传游标和变化通知 | 历史数据变多时，项目首页只随当前页大小查询 |
 
 重构后的目标逻辑模块划分如下。这代表职责边界，所有模块仍在同一个 Hub 工程和同一个 PostgreSQL 库中运行，按实施节奏逐步整理，不为了追求目录好看而一次性搬家：
 
@@ -94,7 +94,7 @@ CloudHelm Backend
 | 4（已完成） | [REL-01～05 源码、构建与发布](04-release.md) → [AUTO-03](00-automation.md#auto-03) | LAY-04 | 从最终提交得出配置清单，隔离验证后生成独立 Release，按顺序准备环境部署（见[阶段 4 记录](../../acceptance/backend-refactor/phase-4.md)） |
 | 5（已完成） | [ENV-01～05 环境、部署与维护](05-environment.md) → [AUTO-04](00-automation.md#auto-04) | AUTO-03 | 按服务绑定环境配置，在授权范围内自动部署、核对现场并启用监测，支持独立维护（见[阶段 5 记录](../../acceptance/backend-refactor/phase-5.md)） |
 | 6（已完成） | [OPS-01～04 监测、故障与修复](06-operations.md) → [AUTO-05](00-automation.md#auto-05) | AUTO-04 | 准确采样、告警复发不漏报，故障自动调查、处置、修复重上并确认恢复（见[阶段 6 记录](../../acceptance/backend-refactor/phase-6.md)） |
-| 7 | [QRY-01～03 查询与同步](07-integration.md#qry-01) → [AUTO-06](00-automation.md#auto-06) | AUTO-05 | 首页与待办按分页批量加载，压低日志与摘要开销，跑通无人值守主流程 |
+| 7（已完成） | [QRY-01～03 查询与同步](07-integration.md#qry-01) → [AUTO-06](00-automation.md#auto-06) | AUTO-05 | 首页与待办按分页批量加载，压低日志与摘要开销，跑通无人值守主流程（见[阶段 7 记录](../../acceptance/backend-refactor/phase-7.md)） |
 | 8 | [CUT-01～02 同版安装与整体验收](07-integration.md#cut-01) | AUTO-06 | 从空库安装同版组件，端到端实测一次提交到上线及故障自动修复 |
 
 默认按表顺序合并，避免并行改动撞在同一张表或同一份协议上；测试项目、环境样本和验收输入可以提前准备。

@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
+from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
@@ -155,6 +156,7 @@ def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: 
                             state="paused",
                         )
                     )
+                    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
                     update_task(context)
                     result = CancelAgentRunResult(
                         command_id=envelope.command_id,
@@ -195,6 +197,7 @@ def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: 
                             cancel_reason=cancel_reason,
                         )
                     )
+                    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
                     update_task(context)
                     result = CancelAgentRunResult(
                         command_id=envelope.command_id,

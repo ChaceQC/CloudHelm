@@ -16,6 +16,7 @@ from modules.delivery.deployment_tables import (
     environment_revisions,
 )
 from modules.operations.investigation_report import record_diagnosis
+from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import (
     incidents,
     notification_channels,
@@ -206,6 +207,35 @@ def persist_incident(
                 stored.incident_id,
                 event_command_id,
                 f"auto-investigate-{stored.incident_id}",
+            )
+
+    if change in {"resolved", "closed"}:
+        from modules.operations.remediation import sync_remediation_on_recovery_in_uow
+
+        sync_remediation_on_recovery_in_uow(
+            SimpleNamespace(connection=connection),
+            stored.incident_id,
+            change,
+            now=ts,
+        )
+
+    if change == "regressed" and client is not None:
+        rem_status = connection.scalar(
+            select(incident_remediation_states.c.status).where(
+                incident_remediation_states.c.incident_id == stored.incident_id,
+            )
+        )
+        if rem_status == "waiting_observation":
+            from modules.operations.remediation import enqueue_auto_remediation
+
+            enqueue_auto_remediation(
+                connection,
+                client=client,
+                project_id=stored.project_id,
+                incident_id=stored.incident_id,
+                trigger_key=f"regressed-r{stored.revision}",
+                command_id=event_command_id,
+                now=ts,
             )
 
     if change in {"opened", "resolved", "closed"}:

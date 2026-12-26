@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
@@ -23,6 +23,7 @@ from modules.delivery.deployment_prepare import (
     _resolve_manifest_for_config,
     adopted_binding_config,
     analyze_config_compatibility,
+    append_config_needed_event,
     deployment_resources,
     format_missing_config_summary,
     live_binding_config,
@@ -32,7 +33,7 @@ from modules.delivery.deployment_prepare import (
 )
 from modules.delivery.deployment_readiness import inspect_delivery, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import environment_bindings, environment_revisions
+from modules.delivery.deployment_tables import deployment_plans, environment_bindings, environment_revisions
 from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
 from modules.delivery.environment_state import require_live_source_ready, resolve_environment_runtime
 from modules.delivery.remote_capacity import remaining_target_capacity
@@ -42,6 +43,7 @@ from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validation_recipe import delivery_digest
 from modules.releases.validity import check_release_validity, require_release_valid
 from modules.sync.events import append_event
+from packages.contracts.deployments.prepare import PrepareDeploymentResult
 from packages.contracts.deployments.records import EnvironmentBinding
 from packages.contracts.deployments.requests import (
     CreateDeploymentPlanRequest,
@@ -584,6 +586,9 @@ def create_rollback_plan(
                             missing_config_files=analysis.missing_config_files,
                             summary=summary,
                         )
+                        available_cap = remaining_target_capacity(
+                            db, target=target, exclude_binding_id=binding_id,
+                        )
                         result = RollbackPlanResult(
                             command_id=context.envelope.command_id,
                             project_id=project_id,
@@ -595,9 +600,7 @@ def create_rollback_plan(
                             suggested_config_revision_id=suggested_cfg_id,
                             suggested_parameters=suggested_params,
                             resources=resources,
-                            available_capacity=remaining_target_capacity(
-                                db, target=target, exclude_binding_id=binding_id,
-                            ),
+                            available_capacity=available_cap,
                             missing_resources=resources is None,
                             missing_parameters=analysis.missing_parameters,
                             missing_secret_slots=analysis.missing_secret_slots,
@@ -606,6 +609,27 @@ def create_rollback_plan(
                             target_database_revision=target_db_rev,
                             risk_summary=risk_summary if needs_risk_ack else None,
                             todo_id=todo_id,
+                        )
+                        append_config_needed_event(
+                            uow,
+                            project_id,
+                            binding_id,
+                            PrepareDeploymentResult(
+                                command_id=context.envelope.command_id,
+                                project_id=project_id,
+                                binding_id=binding_id,
+                                release_id=target_release_id,
+                                delivery_id=None,
+                                todo_id=todo_id,
+                                outcome="config_needed",
+                                code="deployment_configuration_required",
+                                resources=resources,
+                                missing_resources=resources is None,
+                                available_capacity=available_cap,
+                                missing_parameters=analysis.missing_parameters,
+                                missing_secret_slots=analysis.missing_secret_slots,
+                                missing_config_files=analysis.missing_config_files,
+                            ),
                         )
                         status = 200
                     else:
@@ -621,11 +645,13 @@ def create_rollback_plan(
                         )
                         row, binding = lock_binding(db, project_id, binding_id)
                         start_before = request.start_before or (now + timedelta(hours=4)).astimezone(UTC)
+                        rollback_delivery_id = getattr(request, "delivery_id", None)
                         plan_obj = create_plan(
                             context,
                             binding_id,
                             CreateDeploymentPlanRequest(
                                 release_id=target_release_id,
+                                delivery_id=rollback_delivery_id,
                                 config_revision_id=effective_config_id,
                                 expected_environment_revision=row["environment_revision"],
                                 expected_state_digest=delivery_digest(observed.state),

@@ -12,6 +12,7 @@ from modules.workspaces.operations import (
     WorkspaceError, pending_workspace_operations, read_workspace_operation, read_workspace_row,
 )
 from modules.workspaces.receipts import WorkspaceOperationRegistration, read_workspace_registration
+from modules.workspaces.tables import current_workspaces
 from packages.contracts.common.primitives import Contract
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceReadSpec
@@ -85,6 +86,46 @@ def workspace_read_spec_in_uow(uow, actor, workspace_id):
     if record.files is None:
         raise WorkspaceError("workspace_not_materialized")
     return WorkspaceReadSpec(binding=record.binding, materialization_operation_id=record.files.operation_id)
+
+
+def batch_task_workspace_read_specs_in_uow(
+    uow, actor, task_id: str, *, work_item_id: str | None = None,
+) -> list[tuple[str, WorkspaceReadSpec]]:
+    """一次锁定并校验任务读取权限后，批量读取该任务下已物化工作区的读取规格。"""
+    task, _ = lock_task_access(uow, actor, task_id, "resource.read")
+    cw = current_workspaces.c
+    stmt = select(
+        cw.workspace_id,
+        cw.project_id,
+        cw.task_id,
+        cw.work_item_id,
+        cw.binding_json,
+        cw.binding_digest,
+        cw.files_json,
+        cw.files_digest,
+        cw.created_by_command_id,
+        cw.authorization_decision_id,
+        cw.created_at,
+    ).where(
+        cw.task_id == task["task_id"],
+        cw.project_id == task["project_id"],
+        cw.materialization_operation_id.is_not(None),
+    )
+    if work_item_id is not None:
+        stmt = stmt.where(cw.work_item_id == work_item_id)
+    rows = uow.connection.execute(stmt.order_by(cw.workspace_id).limit(32)).mappings().all()
+    specs: list[tuple[str, WorkspaceReadSpec]] = []
+    for row in rows:
+        if row["task_id"] != task["task_id"] or row["project_id"] != task["project_id"]:
+            raise WorkspaceError("workspace_task_binding_mismatch")
+        record = workspace_record(row)
+        if record.files is None:
+            continue
+        specs.append((
+            row["work_item_id"],
+            WorkspaceReadSpec(binding=record.binding, materialization_operation_id=record.files.operation_id),
+        ))
+    return specs
 
 
 def read_physical_candidate_in_uow(uow, actor, workspace_id, candidate_id):

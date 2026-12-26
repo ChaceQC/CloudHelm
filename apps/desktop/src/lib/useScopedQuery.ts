@@ -38,7 +38,8 @@ export function useScopedQuery<T>({
   resetKey,
   deps = [],
 }: UseScopedQueryOptions<T>): ScopedQueryResult<T> {
-  const effectiveResetKey = resetKey ?? `${hub.generation ?? ""}\0${route ?? ""}`;
+  const baseResetKey = resetKey ?? `${hub.generation ?? ""}\0${route ?? ""}`;
+  const effectiveResetKey = `${hub.scopeEpoch}\0${baseResetKey}`;
   const [data, setData] = useState<T | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);

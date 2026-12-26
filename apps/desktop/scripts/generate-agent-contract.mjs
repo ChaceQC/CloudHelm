@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const snapshot = new URL("../../../packages/contracts/openapi/hub.json", import.meta.url);
 const { paths, components } = JSON.parse(readFileSync(snapshot, "utf8"));
@@ -7,6 +7,14 @@ const endpoints = {
   AgentRunDetail: "/api/tasks/{task_id}/agent-runs/{run_id}",
   ProjectActions: "/api/projects/{project_id}/github-actions",
   ProjectInbox: "/api/projects/{project_id}/inbox",
+  ProjectOverview: "/api/projects/{project_id}/overview",
+  TaskPage: "/api/projects/{project_id}/tasks",
+  ReleasePage: "/api/projects/{project_id}/releases",
+  DeploymentPlanPage: "/api/projects/{project_id}/deployment-plans",
+  IncidentPage: "/api/projects/{project_id}/incidents",
+  ProjectOperationListView: "/api/projects/{project_id}/operations",
+  DeliveryPage: "/api/projects/{project_id}/deliveries",
+  DeliveryProgress: "/api/projects/{project_id}/deliveries/{delivery_id}",
 };
 const refPrefix = "#/components/schemas/";
 const referenced = new Set(["ReadonlyAgentRunDetail"]);
@@ -25,9 +33,12 @@ function render(schema) {
       if (!schema.properties && schema.additionalProperties && typeof schema.additionalProperties === "object") {
         return `Record<string, ${render(schema.additionalProperties)}>`;
       }
-      if (schema.additionalProperties !== false) break;
-      const required = new Set(schema.required);
-      const fields = Object.entries(schema.properties).map(([name, field]) =>
+      if (!schema.properties && schema.additionalProperties === true) {
+        return "Record<string, unknown>";
+      }
+      if (schema.additionalProperties !== false && !schema.properties) break;
+      const required = new Set(schema.required ?? []);
+      const fields = Object.entries(schema.properties ?? {}).map(([name, field]) =>
         `  ${JSON.stringify(name)}${required.has(name) ? "" : "?"}: ${render(field)};`);
       return ["{", ...fields, "}"].join("\n");
     }
@@ -41,7 +52,21 @@ function render(schema) {
   throw new Error(`Unsupported Hub schema: ${schema.title ?? schema.type}`);
 }
 
-const directExports = new Set(["ReadonlyAgentRunDetail"]);
+const directExports = new Set([
+  "ReadonlyAgentRunDetail",
+  "ProjectOverviewCounts",
+  "ProjectEnvironmentRef",
+  "TaskSummaryItem",
+  "ReleaseSummaryItem",
+  "DeploymentPlanSummary",
+  "Incident",
+  "ProjectOperationSummary",
+  "DeliverySummaryItem",
+  "DeliveryDeployment",
+  "DeliveryStep",
+  "DeliveryRelation",
+  "DeliveryActionHint",
+]);
 const definitions = Object.entries(endpoints).flatMap(([name, path]) => {
   const schema = paths[path].get.responses["200"].content["application/json"].schema;
   const rendered = render(schema);
@@ -62,11 +87,11 @@ const source = [
   ...definitions,
 ].join("\n\n") + "\n";
 
+const output = new URL("../src/agent-contract.generated.ts", import.meta.url);
 if (process.argv.includes("--check")) {
-  const output = new URL("../src/agent-contract.generated.ts", import.meta.url);
   if (readFileSync(output, "utf8").replaceAll("\r\n", "\n") !== source) {
     throw new Error("Generated Desktop types are out of date with the Hub OpenAPI snapshot.");
   }
 } else {
-  process.stdout.write(source);
+  writeFileSync(output, source, "utf8");
 }

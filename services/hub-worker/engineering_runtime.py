@@ -201,6 +201,7 @@ class EngineeringRuntime:
         from .engineering_resources import EngineeringResources
 
         self.resources = EngineeringResources(engine, control_engine, registry)
+        self.resources.application.autopilot_client = client
         self.instance_id = "engineering-worker-" + uuid4().hex
         self.repositories = RepositoryApplication(engine, control_engine)
         self.handoffs = WorkspaceHandoffApplication(engine, control_engine, client=client)
@@ -570,12 +571,7 @@ class EngineeringRuntime:
     def build(self, operation_id, *, recovery_runner_id=None):
         from .engineering_build import execute_build
 
-        result = execute_build(self, operation_id, recovery_runner_id=recovery_runner_id)
-        if isinstance(result, dict) and result.get("state") == "succeeded" and self.client is not None:
-            from modules.releases.requests import notify_delivery_after_build
-
-            notify_delivery_after_build(self.engine, self.client, operation_id)
-        return result
+        return execute_build(self, operation_id, recovery_runner_id=recovery_runner_id)
 
     def inspect_build(self, operation_id, *, control_command_id=None):
         from .engineering_build import inspect_build

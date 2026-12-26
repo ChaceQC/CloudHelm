@@ -186,18 +186,30 @@ def _resolve_release_repository(db, project_id: str, release):
     if (
         build.project_id != project_id
         or build.repository_id != release.repository_id
-        or build.source_revision_id != release.source_revision_id
         or build.build_run_id != release.build_run_id
         or build.build_input_digest != release.build_input_digest
         or build.fixed_inputs.source_commit != release.source_commit
     ):
         raise TaskBoundaryError("repair_repository_mismatch")
 
-    if release.source_revision_id:
+    if release.source_kind == "source_revision":
+        if not release.source_revision_id or build.source_revision_id != release.source_revision_id:
+            raise TaskBoundaryError("repair_repository_mismatch")
         resolved = read_source_revision(db, project_id, release.source_revision_id)
         if (
             resolved.record.repository_id != release.repository_id
             or resolved.record.commit_sha != release.source_commit
+        ):
+            raise TaskBoundaryError("repair_repository_mismatch")
+        repository = resolved.source
+    elif release.source_revision_id:
+        # task_merge 来自候选构建，source_revision_id 可能是合入后的新版本或开发起点版本。
+        resolved = read_source_revision(db, project_id, release.source_revision_id)
+        if resolved.record.repository_id != release.repository_id:
+            raise TaskBoundaryError("repair_repository_mismatch")
+        if (
+            resolved.record.commit_sha != release.source_commit
+            and release.source_revision_id != build.source_revision_id
         ):
             raise TaskBoundaryError("repair_repository_mismatch")
         repository = resolved.source

@@ -440,8 +440,8 @@ function InvestigationForm({
     "/api/projects/" + encodeURIComponent(incident.project_id) + "/model-configs",
     reload,
   );
-  const projectDefaultAmount = hub.snapshot?.project.automation?.incident_investigation_budget_amount;
-  const projectDefaultCurrency = hub.snapshot?.project.automation?.default_budget_currency ?? "USD";
+  const projectDefaultAmount = hub.project?.automation?.incident_investigation_budget_amount;
+  const projectDefaultCurrency = hub.project?.automation?.default_budget_currency ?? "USD";
 
   const [choice, setChoice] = useState("");
   const [amount, setAmount] = useState(() => (

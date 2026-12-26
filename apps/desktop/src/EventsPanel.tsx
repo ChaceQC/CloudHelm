@@ -8,7 +8,7 @@ import type { Hub } from "./useHub";
 export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState("all");
-  const snapshot = hub.snapshot;
+  const overview = hub.overview;
 
   const kinds = useMemo(() => {
     const set = new Set<string>();
@@ -27,19 +27,26 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
     });
   }, [hub.events, search, kindFilter]);
 
-  if (!snapshot) return null;
+  if (!overview) return null;
 
   const jumpEvent = (ev: Hub["events"][number]) => {
     if (ev.aggregate_kind === "task") { nav.openTask(ev.aggregate_id); return; }
     if (ev.aggregate_kind === "integration") { nav.openMergeQueue(ev.aggregate_id); return; }
     if (ev.aggregate_kind === "delivery") {
       if (ev.aggregate_id.startsWith("plan-")) nav.openPlan(ev.aggregate_id);
+      else if (ev.aggregate_id.startsWith("rel-") || ev.aggregate_id.startsWith("release-")) nav.openRelease(ev.aggregate_id);
+      else if (ev.aggregate_id.startsWith("del-") || ev.aggregate_id.startsWith("delivery-")) nav.openDelivery(ev.aggregate_id);
       else nav.openObject(ev.aggregate_id);
       return;
     }
+    if (ev.aggregate_kind === "release") { nav.openRelease(ev.aggregate_id); return; }
+    if (ev.aggregate_kind === "deployment_plan") { nav.openPlan(ev.aggregate_id); return; }
     if (ev.aggregate_kind === "deployment") {
-      const matchedPlan = snapshot.objects.find(o => o.kind === "plan" && o.operation_id === ev.aggregate_id);
-      if (matchedPlan) nav.openPlan(matchedPlan.object_id);
+      nav.openOperation({ kind: "deployment", operationId: ev.aggregate_id, autoQuery: true });
+      return;
+    }
+    if (ev.aggregate_kind === "delivery_config") {
+      nav.openDeploy(ev.aggregate_id, "environments");
       return;
     }
     if (ev.aggregate_kind === "maintenance") { nav.openTargets(); return; }
@@ -55,7 +62,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
         <div>
           <h1 className="ch-list-title" style={{ fontSize: 16 }}>业务事件流</h1>
           <p className="ch-muted">
-            按分发提交游标排序 · 当前快照游标 #{snapshot.cursor} · 已接收 {hub.events.length} 条增量事件
+            按分发提交游标排序 · 当前概览游标 #{overview.cursor} · 已接收 {hub.events.length} 条增量事件
           </p>
         </div>
 
@@ -97,7 +104,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
       {filtered.length === 0 ? (
         <EmptyState
           icon={<IconActivity size={20} />}
-          title={hub.events.length === 0 ? "当前快照之后暂无新事件" : "没有匹配的事件"}
+          title={hub.events.length === 0 ? "当前概览之后暂无新事件" : "没有匹配的事件"}
           description="实时 SSE 同步收到新提交的业务事件后，将自动按游标展示在此处。"
         />
       ) : (
@@ -121,7 +128,7 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
                   <td>
                     <IdChip
                       value={ev.aggregate_id}
-                      onClick={canJumpEvent(ev, snapshot.objects) ? () => jumpEvent(ev) : undefined}
+                      onClick={canJumpEvent(ev) ? () => jumpEvent(ev) : undefined}
                     />
                   </td>
                   <td className="num">v{ev.aggregate_version}</td>
@@ -133,13 +140,13 @@ export function EventsPanel({ hub, nav }: { hub: Hub; nav: AppNavigation }) {
       )}
 
       <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12 }} className="ch-muted">
-        <span>同步流：<IdChip value={snapshot.stream_id} /></span>
-        <span>快照捕获：<TimeText value={snapshot.captured_at} /></span>
+        <span>同步流：<IdChip value={overview.stream_id} /></span>
+        <span>概览同步：<TimeText value={overview.captured_at} /></span>
       </div>
 
       <JsonDrawer
-        value={{ stream_id: snapshot.stream_id, captured_at: snapshot.captured_at, tombstones: snapshot.tombstones }}
-        title="查看同步位置与删除记录元数据"
+        value={{ stream_id: overview.stream_id, cursor: overview.cursor, permission_revision: overview.permission_revision, captured_at: overview.captured_at }}
+        title="查看同步位置元数据"
       />
     </div>
   );

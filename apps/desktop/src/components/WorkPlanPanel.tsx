@@ -770,7 +770,7 @@ export function WorkPlanPanel({
 
   // 静默拉取项目源码目录结构，为可写范围提供一级目录快捷提示
   useEffect(() => {
-    const actions = hub?.snapshot?.available_actions ?? [];
+    const actions = hub?.availableActions ?? [];
     const canInspectSource = Boolean(
       hub?.generation
       && actions.includes("resource.read")
