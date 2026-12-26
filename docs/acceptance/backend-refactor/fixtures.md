@@ -37,4 +37,4 @@ git -C "$root/notes" diff candidate signed -- compose.yaml
 
 在 WSL Ubuntu 24.04 用 `.venv/bin/python -X utf8 -B -` 在两个临时目录调用 `prepare`。两轮的 Git 引用一致，各项目工作区干净，四次提交都通过项目描述与 Compose 校验。Alembic 脚本目录只有上述一条迁移链。
 
-用测试镜像摘要编译 `signed` 的运行规格。两份完整配置都只给 `api` 挂载 `0400` 的证书，缺证书时绑定函数返回 `secret_reference_set_mismatch`。本次只核对本地输入，未构建镜像、连接数据库、执行签章或部署。真实文件挂载、缺配置待办和补齐后继续交付留给[部署配置专题](../../implementation/backend-refactor/07-deployment-config.md#checks)的后续验证。
+用测试镜像摘要编译 `signed` 的运行规格。两份完整配置都只给 `api` 挂载 `0400` 的证书，缺证书时绑定函数返回 `secret_reference_set_mismatch`。本次只核对本地输入，未构建镜像、连接数据库、执行签章或部署。真实文件挂载、缺配置待办和补齐后继续交付留给[部署配置专题](../../implementation/backend-refactor/08-deployment-config.md#checks)的后续验证。

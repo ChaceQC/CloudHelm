@@ -2,13 +2,19 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-26 更新后端重构文档并新增阶段 3
+
+- **已完成**　整理[后端重构总计划](docs/implementation/backend-refactor/README.md)及各专题文档表述，新增独立阶段 3（[LAY-01～04](docs/implementation/backend-refactor/03-layout.md)，按功能域重整 `scripts/`/`tests/`、`packages/contracts/`、源码与桌面端阶段标识及全仓文档），原阶段 3～7 顺延为阶段 4～8（`04-release.md`～`08-deployment-config.md`），总工作项调整为 42 项。同步清理重构文档中阶段 1～2 已失效的 13 处源码链接和 4 处已修复问题描述，并同步 [PROJECT_PLAN.md](PROJECT_PLAN.md)、[阶段 0 决定](docs/decisions/2026-12-25-backend-phase-0.md) 及阶段 0 基线文档链接。
+- **验证**　仅更新文档，未改动业务代码、数据库、接口协议或客户端；已校验改动文档的 UTF-8 编码、相对链接与锚点及 `git diff --check`。
+- **进行中与阻塞**　无。下一步从 [LAY-01](docs/implementation/backend-refactor/03-layout.md) 开始拆分运维脚本与测试目录并清理僵尸脚本。
+
 ## 2026-12-26 后端重构阶段 2 完成
 
 - **工程操作**　[操作索引](modules/execution/operation_index.py)记录每个操作由谁管理。发布验证按项目申请资源。人工预览使用测试会话，任务完成后打开预览不会启动新的 AgentRun。
 - **分析与调查**　[部署分析](modules/projects/deployment_analysis.py)和[故障调查](modules/operations/investigation.py)各自保存输入、授权和预算。桌面端可查每笔模型费用。删除内部任务标记，工作项统一由协作模块写入。
 - **宿主与配额**　按项目、安装和平台[绑定 Runner 和归档库](docs/development/p1-independent-runner.md)。[构建与部署](modules/delivery/remote_capacity.py)共用宿主资源池。首次部署没有项目默认值时提示填写，更新时沿用环境配额。
 - **验证**　[阶段 2 记录](docs/acceptance/backend-refactor/phase-2.md)列出命令和结果。空库安装、三份 OpenAPI、同机竞争、只读会话、Windows 构建和 8 项 Tauri 路由检查通过。WSL 静态站点部署后首页返回 200，安装剩余一半额度。
-- **进行中与阻塞**　无。Hub 接口为 `p1-hub-api-r31`，工作流应用为 `0.18.0`，使用同版组件和新空库。一次会话认证失败在新库复测通过。未测付费模型、跨机断网、独立磁盘硬限和原生窗口。下一步做 [REL-01](docs/implementation/backend-refactor/03-release.md)。
+- **进行中与阻塞**　无。Hub 接口为 `p1-hub-api-r31`，工作流应用为 `0.18.0`，使用同版组件和新空库。一次会话认证失败在新库复测通过。未测付费模型、跨机断网、独立磁盘硬限和原生窗口。下一步做 [REL-01](docs/implementation/backend-refactor/04-release.md)（后续调整为先执行阶段 3 [LAY-01](docs/implementation/backend-refactor/03-layout.md)）。
 
 ## 2026-12-26 后端重构阶段 1 完成
 
@@ -35,7 +41,7 @@
 
 ## 2026-12-25 自动部署的运行配置审查
 
-- **已完成**　按 `dev / f17bdde` 核对 Desktop、Compose、Hub 和 Remote Agent。新增[部署配置专题](docs/implementation/backend-refactor/07-deployment-config.md)，同步[重构总计划](docs/implementation/backend-refactor/README.md)、自动交付、开发、发布、环境和联验章节，以及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 第 168 次修订。沿用 38 个工作项，补充代码写完后再确定配置的验收场景 J。
+- **已完成**　按 `dev / f17bdde` 核对 Desktop、Compose、Hub 和 Remote Agent。新增[部署配置专题](docs/implementation/backend-refactor/08-deployment-config.md)，同步[重构总计划](docs/implementation/backend-refactor/README.md)、自动交付、开发、发布、环境和联验章节，以及 [PROJECT_PLAN.md](PROJECT_PLAN.md) 第 168 次修订。沿用 38 个工作项，补充代码写完后再确定配置的验收场景 J。
 - **当前限制**　桌面端主要展示缺项，最新上传的密钥可能被误标为已生效。首装可能带入验证参数，节点无法设置文件属主时可能放宽读取权限。已在 [Desktop](docs/development/p1-desktop.md)、[交付](docs/development/p1-delivery.md)和[节点手册](docs/development/p1-remote-agent.md)标明现状。未修改业务代码、实际配置或现行设计规则。
 - **定向复现**　在 WSL Ubuntu-24.04 用 `.venv/bin/python -B -`，输入单服务 Compose、合成镜像引用及无默认值的 `SIGN_API_URL`。调用编译、生成验证配置、分析兼容性和绑定运行配置四个函数。无历史配置且请求未填时，返回缺项 0，生成 `http://validation.internal`。传入 `https://sign.example.invalid` 时使用指定地址。仅核对内存中的运行规格，未读取实际密钥。
 - **验证**　同环境用 `.venv/bin/python -B -` 检查 9 份重构文档以及计划、进度、3 份手册的改动。UTF-8、382 处相对链接及其锚点、38 个工作项编号和 A～J 场景检查通过。未执行完整部署、数据库、容器与原生界面验收，本次仅审查和修订方案。

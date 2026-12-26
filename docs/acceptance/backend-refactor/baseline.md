@@ -27,7 +27,7 @@
 2. `modules/delivery/deployment_prepare.py:519` 检查到缺少证书。两轮各写入 2 条 `delivery.config_needed` 事件，分别指向上述两个环境、同一 Release，缺项均为 `client_cert`。
 3. `modules/delivery/autopilot_handlers.py:259` 返回 `skipped / deployment_configuration_required`，库中部署计划为 0。依照 [AUTO-01](../../implementation/backend-refactor/00-automation.md#auto-01)，空目标应在部署准备前停止，两个环境都不应收到配置待办。
 
-本次验证覆盖 Hub 选择目标、判断配置、写事件和记录自动推进结果。Release 与节点观测为测试输入，未构建镜像、启动远端服务或执行真实部署。活跃日志、断线补读和工作区摘要留给 [QRY-03](../../implementation/backend-refactor/06-integration.md#qry-03)。
+本次验证覆盖 Hub 选择目标、判断配置、写事件和记录自动推进结果。Release 与节点观测为测试输入，未构建镜像、启动远端服务或执行真实部署。活跃日志、断线补读和工作区摘要留给 [QRY-03](../../implementation/backend-refactor/07-integration.md#qry-03)。
 
 ## 复现
 
