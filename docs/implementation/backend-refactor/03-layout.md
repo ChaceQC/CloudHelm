@@ -13,7 +13,7 @@
 **现在的问题**
 
 - `scripts/` 共有 171 个文件（近 5 万行），经静态导入与运行时核查，其中 **90 个（52.6%）已经失效**：39 个直接 `ImportError`（引用已删的 `reference_inputs`、`ghcr`、`enqueue_autopilot` 等），31 个传递导入报错（`scripts/multi_service/` 与全部 8 个 `p6_autopilot_*.py` 全坏），20 个运行时必炸或为孤立的历史演练。
-- 13 个正式运维与运行栈 CLI 披着 `p4_` 外衣（[p4_backup.py](../../../scripts/p4_backup.py)、[p4_recovery.py](../../../scripts/p4_recovery.py)、[p4_restore_compare.py](../../../scripts/p4_restore_compare.py)、[p4_build_node.py](../../../scripts/p4_build_node.py)、[p4_node_tools.py](../../../scripts/p4_node_tools.py)），而且 [stack_node.py](../../../scripts/stack_node.py) 和 `p4_node_tools.py` 还在从半残僵尸脚本（`p4_release_host.py`、`p4_node_ssh.py`）里借用函数；活跃测试也在从已废止的 `p4_git_recovery.py`、`p6_autopilot_{dev,completion}_check.py` 里借 helper。
+- 13 个正式运维与运行栈 CLI 披着 `p4_` 外衣（`scripts/p4_backup.py`、`scripts/p4_recovery.py`、`scripts/p4_restore_compare.py`、`scripts/p4_build_node.py`、`scripts/p4_node_tools.py`），而且 `scripts/stack_node.py` 和 `p4_node_tools.py` 还在从半残僵尸脚本（`p4_release_host.py`、`p4_node_ssh.py`）里借用函数；活跃测试也在从已废止的 `p4_git_recovery.py`、`p6_autopilot_{dev,completion}_check.py` 里借 helper。
 - 生产代码反向耦合测试脚本：[development_storage_maintenance.py](../../../services/dev-runner/development_storage_maintenance.py) 第 287 行起子进程调用 `scripts.p1.probe_development_storage`；[oci_image_io.py](../../../services/dev-runner/oci_image_io.py) 为已坏脚本 `p4_delivery_images.py` 留着兼容别名。
 - [check.yml](../../../.github/workflows/check.yml) 第 84 行语法扫描只写死了 `scripts/p0` 和 `scripts/p1`，漏扫了 `scripts/backend_refactor` 和顶层脚本。
 
@@ -96,7 +96,7 @@ packages/contracts/
 
 - 源码里残留 170+ 个带 `p0-`～`p5-` 前缀的协议版本、事件版本、命令版本、Docker 标签和内部引用（如 `p1-hub-api-r31`、`p1-sync-r1`、`p2-agent-stream-r1`、`p2-project-descriptor-r2`、`cloudhelm.p1.compose-r3`、`p1-task-event-r1`、`f"p5-{operation}-r1"`、`emergency_not_enabled_before_p4`），而近期新增的业务已经自然改用无前缀的 `<domain>-r<N>`；多处事件和命令版本号在生产者与消费者各手写一份。
 - 数据库留有一处带前缀约束：[modules/workflow/tables.py](../../../modules/workflow/tables.py) 第 32 行的 `p1_business_kind`（基线 SQL 展开为 `ck_workflow_bindings_p1_business_kind`）；[modules/operations/priority.py](../../../modules/operations/priority.py) 咨询锁前缀为 `"p5-priority-"`。
-- [infra/p1/](../../../infra/p1) 混放了临时测试 PG（`compose.yaml`）、生产 BuildKit AppArmor 策略（`p4-buildkit.apparmor`）和 `reference-build/`；[examples/p1-5-html/](../../../examples/p1-5-html) 是零引用的早期静态原型；本地还残留未追踪的空目录（`modules/agent-runtime/`、`modules/tool-gateway/`、`infra/p0/`、`integrations/`）。
+- `infra/p1/` 混放了临时测试 PG（`compose.yaml`）、生产 BuildKit AppArmor 策略（`p4-buildkit.apparmor`）和 `reference-build/`；`examples/p1-5-html/` 是零引用的早期静态原型；本地还残留未追踪的空目录（`modules/agent-runtime/`、`modules/tool-gateway/`、`infra/p0/`、`integrations/`）。
 - 桌面端有 5 个 `phase4-*.css` 文件和 61 个 `.ch-p4-*`/`.ch-p4d-*` 类名（影响 30 个 TSX 文件）；[security.rs](../../../apps/desktop/src-tauri/src/security.rs)、[useHub.ts](../../../apps/desktop/src/useHub.ts)、[AgentRunLiveStream.tsx](../../../apps/desktop/src/components/AgentRunLiveStream.tsx)、[DeploymentRequirementsPanel.tsx](../../../apps/desktop/src/components/DeploymentRequirementsPanel.tsx) 和 [types.ts](../../../apps/desktop/src/types.ts) 里强校验了多个 `p1-`/`p2-` 协议字符串。
 
 **怎么改**
@@ -127,7 +127,7 @@ packages/contracts/
 **现在的问题**
 
 - 全仓 278 份文档中约 **196 份已过时或失效**，且不同开发计划的 `P0～P6`、`P01～P09`、`A00～D04`、`T-SIM`、`Stage A～D`、两套 `Phase 1～5` 混杂在一起。
-- **总文档与设计文档多处过时或打架**：[云舵 CloudHelm 毕设设计书 v4.12.md](../../../云舵%20CloudHelm%20毕设设计书%20v4.12.md) 文件名与正文版本（`v4.13`）打架、引用已删的 `D02 §12.4/12.5`、把自动生产修复划入后续扩展（与 `AUTO-05` 冲突）、仍写只读部署分析建专项任务（与 `RUN-03` 冲突）；`docs/design/01～06` 存在队列名与代码不符、`live_preview` 未归 `sandboxes`、`D04` 与 `ENV-01`/配置专题冲突、`D05` 故障复发与 `OPS-02` 冲突、`D06` 代码目录树错误等问题；`06a-workpackages.md` 是纯立项人日估算且有死锚点。
+- **总文档与设计文档多处过时或打架**：`云舵 CloudHelm 毕设设计书 v4.12.md` 文件名与正文版本（`v4.13`）打架、引用已删的 `D02 §12.4/12.5`、把自动生产修复划入后续扩展（与 `AUTO-05` 冲突）、仍写只读部署分析建专项任务（与 `RUN-03` 冲突）；`docs/design/01～06` 存在队列名与代码不符、`live_preview` 未归 `sandboxes`、`D04` 与 `ENV-01`/配置专题冲突、`D05` 故障复发与 `OPS-02` 冲突、`D06` 代码目录树错误等问题；`06a-workpackages.md` 是纯立项人日估算且有死锚点。
 - **顶层入口与支持矩阵失真**：[PROJECT_PLAN.md](../../../PROJECT_PLAN.md) 1,894 行里 99% 是已结束或作废旧计划；[PROJECT_PROGRESS.md](../../../PROJECT_PROGRESS.md) 3,387 行里 85% 是旧流水账并有 28 处断链；[support-matrix.md](../../acceptance/support-matrix.md) 把已删除的 GHCR 列为已验证支持、Desktop 版本前后矛盾、仍写 Compose 仅支持 6 个字段；[README.md](../../../README.md) 和 [AGENTS.md](../../../AGENTS.md) 链向多份废弃入口。
 - **目录积压与手册错误**：`docs/acceptance/` 167 文件中 154 个为过时碎片与失效补丁/脚本；`docs/implementation/` 除 `backend-refactor/` 外 23 篇为已完结旧计划；`docs/decisions/` 11 篇已失效；`docs/development/` 25 篇带 `pX-`/`a00-` 前缀，其中 `p5-operations.md`、`p2-runtime.md`、`p1-desktop.md`、`p1-engineering.md`、`p1-remote-agent.md`、`p2-verification.md`、`checks.md` 与现行代码偏差严重。
 
@@ -135,12 +135,12 @@ packages/contracts/
 
 1. **清理并修准总文档与核心设计文档**：
    - 将总设计书改名为 `云舵 CloudHelm 毕设设计书.md`（同步修改 [check.yml](../../../.github/workflows/check.yml)、`README.md`、`AGENTS.md`、`PROJECT_PLAN.md`、`docs/design/README.md` 5 处路径），修正与现行代码及自动交付冲突的条款，删掉 `P0～P6` 人日估算与 `06a` 链接。
-   - 删除 [06a-workpackages.md](../../design/06a-workpackages.md)；逐篇修正 `docs/design/README.md` 和 `01`～`06`（补正模块表、DBOS 队列名、`sandboxes`、`RUN-02/03/05`、`ENV-01`、`OPS-02`、配置专题对齐、真实目录树，去掉 `P0～P6` 旧口吻和旧实施文档外链）。
+   - 删除 `docs/design/06a-workpackages.md`；逐篇修正 `docs/design/README.md` 和 `01`～`06`（补正模块表、DBOS 队列名、`sandboxes`、`RUN-02/03/05`、`ENV-01`、`OPS-02`、配置专题对齐、真实目录树，去掉 `P0～P6` 旧口吻和旧实施文档外链）。
    - 瘦身 [PROJECT_PLAN.md](../../../PROJECT_PLAN.md) 至 ~120 行（当前基线 + 重构阶段 0～8 总表 + 重构后交付目标 + 真实未决项）；瘦身 [PROJECT_PROGRESS.md](../../../PROJECT_PROGRESS.md)（保留重构主线记录，下方压缩为历史里程碑与提交索引表）；更新 [README.md](../../../README.md)、[AGENTS.md](../../../AGENTS.md) 和 [GitHub协作与合并流程.md](../../GitHub协作与合并流程.md)。
 2. **清理其余文档目录并按主题重命名**：
    - `docs/acceptance/`：删除 154 个历史碎片，仅保留 13 个有效文件（重写 `support-matrix.md`、给 `universal-dev.md` 去掉“Phase 5”编号、留 `backend-refactor/` 和 CI 依赖的 `reference/r1/` 资产）。
    - `docs/implementation/`：删除除 `backend-refactor/` 外的 23 篇历史计划，将 `reference-requirements-r1.md` 迁入 `examples/standalone-project/requirements.md`。
-   - `docs/decisions/`：删除 11 篇过时决策（5 篇 `2026-12-22` 临时放行 + 6 篇 `p0/` 过时决策），余 8 篇去掉 `p0/`、`p2/` 子目录并按代码修准。
+   - `docs/decisions/`：删除 11 篇过时决策（5 篇 `2026-12-22` 临时评审 + 6 篇 `p0/` 过时决策），余 8 篇去掉 `p0/`、`p2/` 子目录并按代码修准。
    - `docs/development/`：删除 `a00-isolated-install.md`、`p0-seams.md`、`p5-ghcr.md`、`demo-workflow.md` 4 篇失效手册；其余 24 篇全部去掉 `pX-` 前缀（`emergency-hub`/`local` 可合并为 `emergency-recovery.md`）并按现行代码逐篇修错（重点重写 `operations.md`、`verification.md`、`desktop.md`、`agent-runtime.md`、`engineering.md`、`remote-agent.md`、`checks.md`）。
    - `docs/architecture/`：删除 2 篇 2026-11-19 旧评审与旧设计稿，修复 `2026-11-28-hash-necessity-review.md` 的 7 处源码断链，按现行架构重绘 `CloudHelm-architecture.{drawio,svg,png}`；同步修复 `apps/desktop/`、`services/*/`、`packages/contracts/`、`infra/` 和 `examples/*/` 的 README。
 3. **回刷本套重构计划文档**：在 `LAY-01～03` 完成后，将 `docs/implementation/backend-refactor/` 后续章节里的所有旧 `packages/contracts/p1/*` 和 `scripts/p*` 路径更新为新目录路径。

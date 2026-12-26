@@ -2,8 +2,8 @@
 
 > 文档版本：v4.13.0
 > 对齐总体设计：v4.13
-> 修订日期：2026-12-25
-> 状态：设计说明；实际开发进度与验收结果见项目进度记录。
+> 修订日期：2026-12-26
+> 状态：设计说明；实际开发进度与验收结果见[项目进度](../../PROJECT_PROGRESS.md)。
 
 每次提交需求，项目入口在创建任务的事务中登记 `delivery_id`、需求来源、目标顺序和策略版本。交付查询从任务、构建、发布和环境记录汇总进度。后续故障关联原部署，修复使用新的交付编号。
 
@@ -16,16 +16,21 @@
 |负责模块|管理的对象与规则|其他模块允许的操作|
 |---|---|---|
 |`identity`|`User`、`DeviceSession`、`RoleBinding`、`Policy`、`Approval`；应急授权配置的签发与审计|查询当前权限、提交审批请求；目标机应急授权的使用按 D05 执行，不能代替人工审批|
-|`projects`/`collaboration`|`Project`、`Task`、`WorkItem`、`Decision`、`ContractRevision`、`Message`、`WaitCondition`、`DependencyLink`|提交带版本号的分配、交付、变更和完成命令|
-|`agent-runtime`|`AgentMember`、`AgentSession`、`AgentRun`、`ContextPackage`、`ModelRequestRecord`|调度模型请求、读取执行结果；不能凭模型输出直接改部署状态|
-|`workspaces`/`integration`|Workspace 写入权/临时环境、`IntegrationAttempt`、`MergeQueueEntry`、`AcceptanceSuiteRevision`、`HumanTestSession`、`VerificationReport`、`Review` 及对应 `EvidenceRecord`|提交候选版本和验证记录，按精确版本查询结果；正式验收资产与人工测试见 D03|
-|`execution`|`Operation`、`ExecutionAttempt`、`ResourceReservation`、`StepExecution` 索引|创建已授权操作，查询执行器本地账本，发起取消或状态核对|
-|`delivery`|`ReleaseCandidate`、`BuildRun`、`Release`、`EnvironmentConfigRevision`、`DeploymentPlan`、`Deployment`、`EnvironmentRevision`|消费构建与执行记录，更新发布和部署状态；本机应急恢复记录经核对后导入，不伪造日常许可|
-|`operations`|`ObservedState`、`DriftRecord`、`Incident`、`ProbePolicyRevision`、通知与紧急修复关联|上报观测状态、人工确认和处置结果；需要修改期望状态时调用 `delivery`|
-|`workflow`|`WorkflowBinding`、DBOS 接入与恢复前检查；队列和检查点归 DBOS|按业务 ID 提交和查询；具体业务工作流由各自领域模块定义|
-|`sync`|`Outbox`、`EventLog`、`DispatchEvent`、事件游标|分发和重放业务事件，不自行改变业务结论|
+|`projects`|`Project`、仓库来源与导入、项目策略与自动化设置、`deployment_analyses`（只读部署分析）|读取项目基线、策略与源码版本；部署分析独立管理权限与预算，不写 `work_items`|
+|`collaboration`|`Task`、`WorkItem`、`Decision`、`ContractRevision`、`Message`、`WaitCondition`、`DependencyLink`|提交带版本号的分配、交付、变更、取消和完成命令；只有本模块写 `work_items`|
+|`agent_runtime`|`AgentMember`、`AgentSession`、`AgentRun`、`ContextPackage`、`ModelRequestRecord`、模型配置与计费|调度模型请求、读取执行结果；不能凭模型输出直接改部署状态|
+|`workspaces`|`Workspace` 写入权与交接（`workspace_handoffs`）、Git 文件视图、`workspace_candidates`（开发候选快照）|按写入权版本读写工作区、提交候选；不负责预览或开发环境生命周期|
+|`sandboxes`|`workspace_development_environments`（增量开发环境）、`preview_environments`（候选预览环境）、`preview_authorizations`（预览授权与撤销）|申请与管理隔离开发和预览实例，执行预览访问鉴权与撤销确认|
+|`integration`|`IntegrationAttempt`、`MergeQueueEntry`、`AcceptanceSuiteRevision`、`HumanTestSession`、`VerificationReport`、`Review` 及对应 `EvidenceRecord`|提交候选版本和验证记录，按精确版本查询结果；正式验收资产与人工测试见 D03|
+|`tool_gateway`|工具调用实时鉴权、参数/路径/配额校验与路由；Hub 侧只读联网工具（`web_search`/`web_fetch`）与 URL 安全/SSRF 校验|在工具执行前核查当前委托、权限和预算，输出只读结果、领域命令或 `Operation`|
+|`execution`|`engineering_operations`（工程操作索引）、`ExecutionAttempt`、`resource_pools`、`resource_runners`、`resource_reservations`、`StepExecution` 索引|登记已授权操作，统一按物理宿主机预留资源，查询执行器本地账本并发起取消或核对|
+|`delivery`|`ReleaseCandidate`、`BuildRun`、`Release`、`EnvironmentConfigRevision`、`DeploymentPlan`、`Deployment`、`EnvironmentRevision`、环境预授权与远端目标|消费构建与执行记录，维护目标版本、进行中变更与逐服务实际版本；核对后导入本机应急记录|
+|`operations`|`ObservedState`、`DriftRecord`、`Incident`、`incident_investigations`（故障调查）、`ProbePolicyRevision`、通知、重启/备份/恢复与紧急修复关联|上报观测状态、执行只读调查、人工确认与处置；需要修改期望状态时调用 `delivery`|
+|`workflow`|`WorkflowBinding`、DBOS 接入、`workflow.autopilot.v1` 自动衔接与恢复前检查；队列和检查点归 DBOS|按业务 ID 提交和查询；具体业务工作流由各自领域模块定义|
+|`sync`|`Outbox`、`EventLog`、`DispatchEvent`、事件游标与项目收件箱查询|分发和重放业务事件，汇总项目待办，不自行改变业务结论|
+|`artifacts`|内容寻址的 OCI 归档与大对象存储、完整性校验、引用索引与延迟清理|按内容摘要写入或只读读取制品与大日志，清理前核对活跃引用|
 
-`BuildRun` 保存构建业务结果，真实进程与步骤状态以执行器本地账本为准，`execution` 模块只维护索引和汇总。`AgentRun` 表示一轮单次推理执行，带外部副作用的动作一律走 `Operation`。各类 `EvidenceRecord` 由产出模块写入，消费模块按规则检查是否仍然有效。
+`BuildRun` 保存构建业务结果，真实进程与步骤状态以执行器本地账本为准，`execution` 模块维护操作索引和汇总。`AgentRun` 表示一轮单次推理执行，带外部副作用的动作一律走 `Operation`。各类 `EvidenceRecord` 由产出模块写入，消费模块按规则检查是否仍然有效。
 
 应用命令处理器在入口先检查当前权限和持久化去重表。需要推进状态时，在一个短事务内校验 `expected_version`，调用所属领域服务写入状态、事件和必要的 Outbox；如需触发工作流，就在同一个事务里通过 `DBOSClient.enqueue_in_transaction` 写入 DBOS 系统表和 `WorkflowBinding`。
 
@@ -33,7 +38,7 @@
 
 工作流步骤重试调用领域命令时，必须带上相同的 `command_id` 和请求摘要。哪怕业务事务已经提交、DBOS 检查点还没来得及写入，重试也会命中去重表返回已有结果，不会重复递增业务版本。
 
-不要用“一超时就把所有关联对象全标失败”的粗暴方式处理异常。调度租约过期、远端进程状态不明和业务等待核对要分开记；界面可以汇总展示，但点开要能看到具体原因。
+不要用“一超时就把所有关联对象全标失败”的方式处理异常。调度租约过期、远端进程状态不明和业务等待核对要分开记；界面可以汇总展示，但点开要能看到具体原因。
 
 ### 1.1 应用命令与统一事务上下文
 
@@ -41,21 +46,25 @@
 
 每条写命令至少携带 `command_id`、调用者身份、资源范围、`request_digest` 和需要的 `expected_version`。命令去重记录、状态更新、业务事件、`WorkflowBinding` 和 DBOS 入队一起提交：同一个幂等键传了不同内容就直接拒绝；事务已提交但响应丢失时，重发原请求会返回上次的结果。异步 SQLAlchemy 与 DBOS 的事务桥接按 D02 执行（普通的 `enqueue_async` 不会加入当前事务）。
 
-以“结束 Run”为例：提交历史位置、写入新工具意图、创建必要的 `Operation`/`WaitCondition`、更新 Run 终态以及入队后续步骤，全部在同一个短事务里完成（只需要受理响应的工具不必建等待条件）。如果所属 `Task` 已经完成或取消，结束原 Run 时只把已经发生的请求和费用记下来，不再发起新工具动作或继续排队。执行器在数据库事务提交后才领任务。文件和制品先原子落盘并校验完整性，数据库事务只记路径引用；事务失败留下的孤立文件按保留策略清理。
+以“结束 Run”为例：提交历史位置、写入新工具意图、创建必要的 `Operation`/`WaitCondition`、更新 Run 终态以及入队后续步骤，全部在同一个短事务里完成（只需要受理响应的工具不必建等待条件）。如果所属任务、部署分析或故障调查已经完成或取消，结束原 Run 时只把已经发生的请求和费用记下来，不再发起新工具动作或继续排队。执行器在数据库事务提交后才领任务。文件和制品先原子落盘并校验完整性，数据库事务只记路径引用；事务失败留下的孤立文件按保留策略清理。
 
-P0 阶段需要验证两点：任一参与模块写入或入队失败时整体回滚；事务提交后丢失响应再重发，业务版本只加一次。跨机器的外部动作仍通过 Outbox、稳定操作 ID 和结果查询衔接，`UnitOfWork` 只保证单库事务原子性。
+统一事务实现必须保证两点：任一参与模块写入或入队失败时整体回滚；事务提交后丢失响应再重发，业务版本只加一次。跨机器的外部动作仍通过 Outbox、稳定操作 ID 和结果查询衔接，`UnitOfWork` 只保证单库事务原子性。
 
 ## 2. 业务对象与状态
 
-**只读部署分析。** 项目负责人按已登记的提交和应用目录创建专项任务，绑定分析目标、源码、分析检查资产、方法、只读资源策略和人工策略。只创建一个分析工作项，按现有会话、运行和费用规则执行。不得派发默认开发、创建工作区或生成 Release。
+**部署分析与故障调查脱离 `Task`。** 只读部署分析（`deployment_analyses`，归 `projects`）按 `analysis_id` 保存项目、已登记源码版本、应用目录、分析目标、独立预算、授权命令和诊断报告；故障调查（`incident_investigations`，归 `operations`）按 `incident_id` 绑定故障单、线上实际 `Release`、独立预算和排查结论。两者均不再创建开发 `Task` 或 `WorkItem`。
 
-下文关于最终集成和业务验收的要求适用于开发任务。分析任务的候选是本轮建议，源码是原提交。平台独立检查输出结构、引用范围、缺项和原文件差异后，才可登记该工作项的证据。完成命令仍核对当前权限、输入、控制版本、未结束的写入和等待项，生成唯一只读报告。分析报告不能用于项目验收。采纳变更只向新开发工作项提供选中的文件和依据。
+`agent_sessions` 通过数据库互斥约束三选一绑定业务归属：**开发工作项（`task_id` 与 `work_item_id` 同时非空）**、**部署分析（`analysis_id`）**或**故障调查（`incident_id`）**，仍保持“同一会话同时最多一个活跃 `AgentRun`”的约束。部署分析和故障调查会话只允许调用各自的只读工具，不会启动构建、修改工作区或生成 `Release`。采纳部署建议或确认需要改代码修复故障时，由有权限的用户另行授权新建独立的开发 `Task`。
+
+下文关于最终集成、工作项验收和完成报告的要求适用于开发 `Task`。
 
 |对象|状态枚举与说明|
 |---|---|
 |`Task`|`draft`、`active`、`paused`、`waiting_input`、`completed`、`failed`、`cancelled`；界面上的 `planning`/`implementing`/`integrating`/`verifying`/`reviewing` 由工作项和验证记录汇总展示|
 |`WorkItem`|`pending`、`ready`、`running`、`blocked`、`submitted`、`accepted`、`failed`、`cancelled`；只校验本工作项声明的依赖|
-|`AgentSession`|`idle`、`queued`、`running`、`waiting`、`paused`、`completed`、`failed`；每轮运行记录另存在 `AgentRun`|
+|`DeploymentAnalysis`|归属项目与源码版本（`analysis_id`），独立管理分析状态、只读工具结果、预算与取消，不关联 `Task`|
+|`IncidentInvestigation`|归属事故与线上版本（`incident_id`），独立管理调查状态、诊断证据与预算，不关联 `Task`|
+|`AgentSession`|`idle`、`queued`、`running`、`waiting`、`paused`、`completed`、`failed`；三选一绑定 `(task_id, work_item_id)` / `analysis_id` / `incident_id`，每轮运行记录另存在 `AgentRun`|
 |`AgentRun`|`queued`、`running`、`succeeded`、`failed`、`interrupted`；`succeeded` 只表示本轮推理正常结束，具体结果看 `outcome`（`tool_requests`/`waiting_condition`/`submitted`/`continue_required`）|
 |`ReleaseCandidate`|`created`、`policy_check`、`pending_approval`（策略要求时）、`building`、`human_test_pending`（开启人工测试时）、`verified`、`failed`|
 |`HumanTestSession`|针对锁定候选版本的可选人工测试，会话状态与测试结论分开存；详见 D03 §2.3|
@@ -155,33 +164,32 @@ P0 阶段需要验证两点：任一参与模块写入或入队失败时整体�
 
 ## 4. 团队调度与收敛
 
-`AgentMember` 定义项目里的角色、模型配置和工具上限；`AgentSession` 是某个成员在单个 `Task` 里的长期会话；`AgentRun` 是其中一轮单次执行。不同 `Task` 的会话默认隔离。协调、开发、验证、审查和运维共用同一套 PydanticAI Runtime，靠角色提示、输入上下文和工具白名单区分职责。
+`AgentMember` 定义项目里的角色、模型配置和工具上限；`AgentSession` 是某个成员在单个 `Task` 工作项、部署分析或故障调查中的长期会话；`AgentRun` 是其中一轮单次执行。不同归属对象的会话默认隔离。协调、开发、验证、审查、部署分析和运维调查共用同一套 PydanticAI Runtime，靠角色提示、输入上下文和工具白名单区分职责。
 
-同一个 `AgentSession` 同时最多只能有一个 `queued` 或 `running` 的活跃 Run，靠数据库唯一约束以及 `session_version` 条件更新保证。一个 Run 对应一个限时 DBOS 工作流：进程崩溃恢复时沿用原 Run；等外部工具、人工确认或依赖结束后再继续，就新建一个 Run 接着原 Session 和已提交的历史往下跑。框架内部的 `run_id` 单独记录，不当作 CloudHelm 的业务 ID。
+同一个 `AgentSession` 同时最多只能有一个 `queued` 或 `running` 的活跃 Run，靠数据库部分唯一索引（`uq_agent_runs_active_session`）以及 `session_version` 条件更新保证。一个 Run 对应一个限时 DBOS 工作流：进程崩溃恢复时沿用原 Run；等外部工具、人工确认或依赖结束后再继续，就新建一个 Run 接着原 Session 和已提交的历史往下跑。框架内部的 `run_id` 单独记录，不当作 CloudHelm 的业务 ID。
 
 Run 遇到延迟工具、等待条件、结果提交或单轮限额时，保存本轮结果并正常退出。长耗时工具按第 5.2 节先拿受理响应，只有真的需要等结果时才写 `WaitCondition`；操作在后台自己跑，同一 Session 可以继续做不依赖这个结果的其他工作。触及限额时记为 `continue_required`，由当前权限和剩余预算决定要不要排下一轮，绝不把残缺输出当成正常交付。
 
-协调 Agent 只负责提任务拆分、依赖调整、分配和返工建议，由领域服务校验并写库。独立验证角色读取正式验收资产和候选代码，审查角色只读候选代码。发布和运维角色做分析和提方案，真正变更由确定性执行器在获批后跑。
+协调 Agent 只负责提任务拆分、依赖调整、分配和返工建议，由领域服务校验并写库。独立验证角色读取正式验收资产和候选代码，审查角色只读候选代码。部署分析与运维角色做只读分析和提方案，真正变更由确定性执行器在获批后跑。
 
 团队人数按实际能并行的工作量、沟通开销和预算定，不为用不上的角色建空闲会话。连续返工、互相死等、或者反复沟通却没新进展时，按可配置的阈值自动升级请用户介入，并记下触发原因。
 
 ### 4.1 角色职责与能力范围
 
-每个 `AgentMember` 绑定模型配置和版本化角色指令模板，明确职责、工具范围、输出格式和结束/升级条件。各角色在启动时消费第 6 节的 `ContextPackage`，并在第 7 节的 `ConversationEpoch` 内锁定模型、模板和工具包版本。具体模板与源码映射见 [Agent 实施说明](../implementation/p2-agent.md)；产品内置角色配置和开发 CloudHelm 仓库用的本地代理配置分开管理。
+每个 `AgentMember` 绑定模型配置和版本化角色指令模板，明确职责、工具范围、输出格式和结束/升级条件。各角色在启动时消费第 6 节的 `ContextPackage`，并在第 7 节的 `ConversationEpoch` 内锁定模型、模板和工具包版本。运行时配置与源码入口见[Agent 运行时说明](../development/agent-runtime.md)；产品内置角色配置和开发仓库用的本地代理配置分开管理。
 
-下表是各角色的**能力上限**。运行时真正能调什么，取决于当前委托用户、`Task`、资源状态、角色上限和策略的交集，由 Gateway 每次调用前现查（安全规则见 D05）。模型不能直接跑宿主命令，读到的代码、日志和消息都当作不可信数据。
+下表是各角色的**能力上限**。运行时真正能调什么，取决于当前委托用户、所属对象（`task_id` / `analysis_id` / `incident_id`）、资源状态、角色上限和策略的交集，由 `tool_gateway` 每次调用前现查（安全规则见 D05）。模型不能直接跑宿主命令，读到的代码、日志和消息都当作不可信数据。
 
 |角色|职责与主要输入|工具能力上限|输出与结束/升级条件|
 |---|---|---|---|
-|协调|看目标、需求/验收版本、任务图、接口约定、依赖与反馈，提拆分、分配、交接和返工建议|读获准的任务、依赖和消息；提交协作建议命令，不直接改代码或代审批|输出分工、依赖或返工建议及依据；提交后结束，遇需求不明、冲突或卡住时请用户决定|
-|开发|看工作项、需求/约定、仓库规范、代码基线和反馈，定位并修改代码、准备候选版本|在持有写入权的工作区和允许路径内读写文件、跑自测、构建和提交候选；不能改正式验收资产|输出代码差异、检查结果、候选引用和遗留问题；提交候选后结束，遇权限、输入、预算或执行阻塞时交接|
+|协调|看目标、需求/验收版本、任务图、接口约定、依赖与反馈，提拆分、分配、交接和返工建议|读获准的任务、依赖和消息；提交协作建议命令，开启联网时可只读检索公开文档；不直接改代码或代审批|输出分工、依赖或返工建议及依据；提交后结束，遇需求不明、冲突或卡住时请用户决定|
+|开发|看工作项、需求/约定、仓库规范、代码基线和反馈，定位并修改代码、准备候选版本|在持有写入权的工作区和允许路径内读写文件、跑自测、构建和提交候选；开启联网时可调用 Hub 只读联网工具；不能改正式验收资产|输出代码差异、检查结果、候选引用和遗留问题；提交候选后结束，遇权限、输入、预算或执行阻塞时交接|
 |验证|看锁定候选与 `InputSet`、正式验收版本、环境和执行结果，独立验证|只读候选与验收资产，提交获准的验证操作并读结果；不能改候选、断言或跳过规则|输出绑定输入、环境与方法的验证报告及通过/跳过/失败明细；完成后结束，遇资产缺失或结果不明时升级|
 |审查|看锁定代码差异、相关源码、需求/约定及构建和验证记录，独立审质量与风险|只读候选和证据，提交审查意见；不能改候选，也不能代替人工审批|输出带位置、理由和证据的评审意见及未覆盖范围；提交后结束，证据不足或需人工拍板时升级|
-|运维|看线上实际版本、`Incident`、限额日志、指标、事件与历史记录，查原因并提方案|查限额观测数据，按策略发起诊断、预定义处置或修复任务请求；无宿主 shell 或本机应急权|输出区分事实、推断、未知项和建议的排查报告；移交处置或修复后结束，遇权限不足或高风险决策时升级|
+|部署分析|看已登记源码提交、Compose 与项目描述及目标摘要，评估部署方案与缺项|只读源码材料、预检 Compose 草稿、查询获准目标摘要与操作结果；开启联网时可查公开文档；无写文件或部署权|输出结构化部署建议与文件依据；完成后结束，采纳文件建议须另行授权创建开发 `Task`|
+|运维调查|看线上实际版本、`Incident`、限额日志、指标、事件与历史记录，查原因并提方案|查限额观测数据与历史部署记录，按策略提交诊断建议；无宿主 shell、修改线上配置或本机应急权|输出区分事实、推断、未知项和建议的排查报告；提交后由运维规则决定重启、回滚、拉分支修复或转人工|
 
-部署审批、人工测试结论和工作区接管/交还由有权限的用户完成，Agent 不能代填。审查 Agent 的意见只是建议，不能冒充人工 `Review.approved`。
-
-分阶段接入顺序：P2 先跑单开发会话 + 独立验证/审查；P3 引入协调角色，让至少两个开发会话在独立工作区协作并汇入同一个合并队列；P5 引入运维角色排查 `Incident` 并拉起基于线上实际版本的修复任务。
+部署审批、人工测试结论和工作区接管/交还由有权限的用户完成，Agent 不能代填。审查 Agent 的意见只是建议，不能冒充人工 `Review.approved`。各角色按任务与业务场景按需启用：简单开发任务启用单开发会话与独立验证/审查；复杂需求启用协调角色与多开发会话并行协作；项目导入与线上排障分别启用独立的只读部署分析与运维调查会话。
 
 ### 4.2 开发循环与交接流程
 
@@ -206,7 +214,7 @@ Run 遇到延迟工具、等待条件、结果提交或单轮限额时，保存�
 
 ### 5.1 可靠交接与续接
 
-1. Run 结束时在单个短事务里存好消息历史位置、更新 Run 状态并释放 Session 的活跃占用；只有当所属 `Task` 仍允许继续调度时，才允许同时提交新工具意图、`Operation` 和 `WaitCondition`。
+1. Run 结束时在单个短事务里存好消息历史位置、更新 Run 状态并释放 Session 的活跃占用；只有当所属业务对象仍允许继续调度时，才允许同时提交新工具意图、`Operation` 和 `WaitCondition`。
 2. 写入等待条件时顺便检查回复或结果是不是已经到了；如果已经到了且任务仍可推进，就在同一个事务里创建续接请求并入队 DBOS。外部操作也从这个事务可靠触发，不能先发外部动作再补写库。
 3. 新消息、工具结果、审批结论或依赖变化在业务事务里更新状态并重算关联的 `WaitCondition`；条件满足、Session 空闲且 `Task` 版本和 `control_revision` 仍允许时，建唯一续接请求、新 Run 和 `WorkflowBinding` 并同事务入队。跨事务或外部系统通知走 Outbox + 稳定 `event_id`。
 4. 续接请求按 `session_id + continuation_revision` 去重。如果 Session 正有活跃 Run，只记个待处理标记不建第二个 Run；活跃 Run 在安全点读取新消息，结束事务时再复查一次。
@@ -215,7 +223,7 @@ Run 遇到延迟工具、等待条件、结果提交或单轮限额时，保存�
 
 延迟工具请求和结果用 PydanticAI 的 `DeferredToolRequests` 和 `DeferredToolResults` 承载。同一批次必须收齐每个工具要求的结果再继续：`submit_operation` 要的是受理响应，`await_operation` 要的是最终执行结果。`unknown` 结果不能伪装成成功或失败喂给模型。普通消息可以攒着处理，撤权、暂停、取消走高优先控制通道。
 
-长期的人工等待和依赖等待不占活跃 Run 或常驻编排工作流。DBOS 定时扫描走单独的 `maintenance` 队列，不挤占模型槽和重执行槽。任务暂停期间只收信不唤醒，恢复时在事务里复核再入队；动态等待链和静态依赖图都要检环；等待超时不会自动算同意。
+长期的人工等待和依赖等待不占活跃 Run 或常驻编排工作流。DBOS 定时扫描走单独的 `maintenance` 队列，不挤占模型槽和工程执行槽。任务暂停期间只收信不唤醒，恢复时在事务里复核再入队；动态等待链和静态依赖图都要检环；等待超时不会自动算同意。
 
 ### 5.2 长工具提交与按需等待
 
@@ -239,16 +247,16 @@ Runtime 把短查询、长任务提交和等待屏障拆到不同批次，避免
 
 |记录类型|粒度|只读内容|
 |---|---|---|
-|`ContextPackage`|每次 `AgentRun` 启动一份|`InputSet`、工作项/需求/验收版本、基线 commit、接口与决策引用、未决问题、起始历史位置、工具与权限/预算快照|
+|`ContextPackage`|每次 `AgentRun` 启动一份|`InputSet`、工作项/分析/调查上下文、需求/验收版本、基线 commit、接口与决策引用、未决问题、起始历史位置、工具与权限/预算快照|
 |`ConversationEpoch`|一个 Session 的一段上下文阶段|模型配置、稳定前缀、项目基线、工具包版本、压缩摘要及切换原因|
 |`ModelRequestRecord`|每次真实模型 HTTP 请求一份|`run_id`、`epoch_id`、`request_sequence`、输入引用/摘要、历史位置、增量 ID、规则版本、模型商请求 ID 和 `usage`|
 |交付记录|每次工程交付一份|`ContextPackage`、相关模型请求或操作、代码与产物、最终验证用的输入版本|
 
 一个 Run 可以有多条 `ModelRequestRecord`。`ContextPackage` 启动后只读，不随运行原地改写。每次发模型请求前先写请求记录，拿到响应和费用后再追加结果，不覆写原始请求。
 
-模型调用放在 PydanticAI 与 DBOS 对接的模型步骤或子工作流里。每次真实请求分配唯一的 `request_record_id`；DBOS 重放命中检查点时直接用旧结果，不重复发起请求。如果模型商已经返回但本地检查点没写上，先查请求记录，查不清就保留未知 usage 并按 D03 预算规则决定是否发新请求，不整轮重跑。`ConversationEpoch`、`AgentRun` 和 DBOS `application_version` 各自独立演进。
+模型调用放在 `agent_runtime` 与 DBOS 对接的模型步骤里。每次真实请求分配唯一的 `request_record_id`；DBOS 重放命中检查点时直接用旧结果，不重复发起请求。如果模型商已经返回但本地检查点没写上，先查请求记录，查不清就保留未知 usage 并按 D03 预算规则决定是否发新请求，不整轮重跑。`ConversationEpoch`、`AgentRun` 和 DBOS `application_version` 各自独立演进。
 
-上下文里的权限和预算快照只是参考，真正放不放行看 Gateway 和预算服务的实时状态。发请求前先过滤敏感信息，并确认最新规则已送达；如果请求发出途中规则变了，返回结果要标待复核。
+上下文里的权限和预算快照只是参考，真正是否允许执行看 `tool_gateway` 和预算服务的实时状态。发请求前先过滤敏感信息，并确认最新规则已送达；如果请求发出途中规则变了，返回结果要标待复核。
 
 需求、验收标准和接口约定保留原文引用，过程日志按需读取，摘要须写清覆盖范围和来源。摘要漏掉关键约束或原引用读不到时，要重新组装上下文。
 
@@ -256,7 +264,7 @@ Runtime 把短查询、长任务提交和等待屏障拆到不同批次，避免
 
 上下文前缀按稳定性从高到低排：平台协议、项目基线、角色指令、初始任务；历史消息和新增量按模型商协议顺序追加。当前时间、剩余预算、队列位置和工作区瞬时状态放在增量消息里，避免破坏前面稳定的前缀。
 
-同一个 `ConversationEpoch` 内锁定模型配置、角色模板和 `ToolBundleRevision`。格式整理只做在还没发过的新消息上，发过的历史保持原样。工具顺序、schema 和模板按固定顺序组装，权限仍由 Gateway 每次现查。
+同一个 `ConversationEpoch` 内锁定模型配置、角色模板和 `ToolBundleRevision`。格式整理只做在还没发过的新消息上，发过的历史保持原样。工具顺序、schema 和模板按稳定顺序组装，权限仍由 `tool_gateway` 每次现查。
 
 会话分开存已提交历史（committed history）和待提交增量（pending delta）。流式响应中断时，半截输出不写入历史；严格保持模型商要求的 tool-call ID 配对结构。工具副作用靠 `Operation` ID 去重，不会因为模型换了个新的 tool-call ID 就重复执行同一业务动作。
 
@@ -264,20 +272,20 @@ Runtime 把短查询、长任务提交和等待屏障拆到不同批次，避免
 
 上下文快满、单轮费用偏高或无关历史太多时触发压缩，生成只读摘要并开新 Epoch。压缩摘要必须保留当前验收标准、生效约束、关键证据和未决问题引用；压缩本身的调用费和缓存失效开销算进任务总成本。
 
-模型商的缓存能力表要记清核验日期、适用模型、缓存方式、最小缓存长度、有效期、usage 字段映射和计费规则。外部显式缓存按权限隔离，失效时回退普通请求，撤权后能否删外部缓存如实记录。
+模型商的缓存能力表要记清核验日期、适用模型、缓存方式、最小缓存长度、有效期、usage 字段映射和计费规则。模型商提供的外部缓存按权限隔离，失效时回退普通请求，撤权后能否删外部缓存如实记录。
 
 `usage` 缺失记 `unknown`，不记 0。只有确认 `total_input` 包含 `cached_input` 时才算命中率，并同时报告统计覆盖率。不跨模型、跨账号或跨厂商假定共享缓存，也不为“给缓存保温”发空请求。
 
 ## 8. Agent Runtime 接口与职责分工
 
-平台用 PydanticAI 做 Agent 协议运行时（复用消息模型、工具参数校验、结构化输出、流式事件和延迟工具续接），用 DBOS 做唯一持久调度底座。优先评估官方 DBOS 接入方式，但在 P0 必须实测预算拦截、实时鉴权、序列化和版本兼容，不直接假设官方方案开箱即用。
+平台在 `modules/agent_runtime/` 中集成 PydanticAI（`2.55.0`）与 DBOS（`3.2.0`）：PydanticAI 负责模型消息协议、工具参数校验、结构化输出、流式事件（协议 `agent-stream-r1`）和延迟工具续接；DBOS 通过 Hub Worker 运行单轮推进工作流（`agent_runtime.advance.v1`）；预算拦截、实时鉴权、工具路由和上下文管理由平台层统一控制。选型边界见[Agent 框架复用决策](../decisions/agent-reuse.md)。
 
 |层级|核心职责|输出物|
 |---|---|---|
 |PydanticAI|模型消息协议、工具参数校验、结构化输出、流式事件|模型响应与通过校验的工具调用请求|
-|CloudHelm Runtime|上下文组装、角色策略、消息注入、请求登记、单轮运行|持久化会话历史、`TurnResult`、输入与请求引用|
+|CloudHelm Runtime（`agent_runtime`）|上下文组装、角色策略、消息注入、请求登记、单轮运行|持久化会话历史、`TurnResult`、输入与请求引用|
 |`collaboration`|任务分配、依赖管理、决策、验收与返工|幂等领域命令与业务事件|
-|Tool Gateway|实时权限、路径、参数、配额、预算校验与路由|只读查询、领域命令或 `Operation`|
+|`tool_gateway`|实时权限、路径、参数、配额、预算校验、联网防护与路由|只读查询、领域命令或 `Operation`|
 |DBOS|工作流编排、检查点、队列、交接与定时|引擎执行记录与故障恢复|
 |Runner / Remote Agent|隔离执行与本地账本|带操作 ID、步骤和版本号的执行结果|
 
@@ -285,13 +293,14 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 
 `TurnResult` 记录 `run_id`、`outcome`（`tool_requests`/`waiting_condition`/`submitted`/`continue_required`）、历史增量引用、近期请求引用以及待执行工具、等待条件或交付结果。单次返回只带有限条请求引用，完整清单去请求账本查。
 
-带副作用的工具和长耗时任务全部走 Gateway 建 `Operation`，按第 5.2 节拆开提交和等待；需要暂停续接时用 `ExternalToolset` 或同类延迟工具接口。纯只读查询走查询步骤，协作更新走领域命令。PydanticAI 自带的工具批准回调只是交互机制，不代表 CloudHelm 的正式人工审批；禁止模型通过框架内置本地 workspace、shell 或外部 MCP 绕过 Gateway。
+带副作用的工具和长耗时任务全部走 `tool_gateway` 建 `Operation`，按第 5.2 节拆开提交和等待；需要暂停续接时用 `ExternalToolset` 或同类延迟工具接口。纯只读查询走查询步骤，协作更新走领域命令。PydanticAI 自带的工具批准回调只是交互机制，不代表 CloudHelm 的正式人工审批；禁止模型通过框架内置本地 workspace、shell 或外部 MCP 绕过 `tool_gateway`。
 
-各角色可用的工具由当前协议决定。
+各角色使用的工具协议版本统一去除阶段前缀，定义在 `packages/contracts/agent/turns.py`：
 
-- **开发角色（`named-r5`）** 可以读写工作区文件、查看代码结构、做静态检查和参数化测试、运行容器内的 HTTP 探针、预检 Compose，并在隔离开发容器内执行白名单命令（`sandbox.exec`）。当项目开启联网开关且任务策略包含 `web.read` 时，可额外调用 Hub 侧只读工具 `web_search`（通过本机 SearXNG）和 `web_fetch`（抓取公开 HTTP/HTTPS 页面并提取正文）；开发与构建容器仍保持断网。Gateway 检查权限、工作区版本、写入版本和 `manifest_digest`，核对命令参数、超时和输出大小并过滤敏感内容。结果只作开发自测（`developer_self_check_only`），正式验收另行执行。
-- 确认分工后，开发会话才可使用协议中的 `message_send`、`message_inbox`、`message_process` 和 `message_await`。临时加人时，原会话下一轮读取新的可写文件和可联系的同事，工具协议版本保持不变。
-- **协调角色（`named-coordinator-r1`）** 与 **部署分析角色（`deployment-tools-r2`）** 分别负责提出分工/返工建议与只读部署分析；项目开启联网且任务具备 `web.read` 时，同样可使用 `web_search` 和 `web_fetch` 查公开文档。保存分工或采纳建议仍由有权限的用户发起。
+- **开发角色（`named-r5`）**：读写工作区文件、查看代码结构、做静态检查和参数化测试、运行容器内 HTTP 探针、预检 Compose，并在隔离开发容器内执行白名单命令（`sandbox.exec`）。项目开启联网开关且任务策略包含 `web.read` 时，可调用 Hub 侧只读工具 `web_search`（通过本机 SearXNG）和 `web_fetch`（抓取公开 HTTP/HTTPS 页面并提取正文）；开发与构建容器仍保持断网。`tool_gateway` 校验权限、工作区版本、写入版本和 `manifest_digest`，核对命令参数、超时和输出大小并过滤敏感内容。结果只作开发自测（`developer_self_check_only`），正式验收另行执行。确认分工后，开发会话可使用 `message_send`、`message_inbox`、`message_process` 和 `message_await`；临时加人时原会话下一轮读取新的可写文件和同事列表，工具协议版本保持不变。
+- **协调角色（`named-coordinator-r2`）**：提出分工、依赖调整与返工建议；项目开启联网且具备 `web.read` 时，可使用 `web_search` 和 `web_fetch` 查公开文档；保存分工由有权限的用户或获准策略提交。
+- **部署分析角色（`deployment-tools-r2`）**：在独立 `analysis_id` 会话下只读读取过滤后的源码材料、预检 Compose 草稿、查询获准目标摘要和操作结果；项目开启联网且具备 `web.read` 时可使用只读联网工具。
+- **运维调查角色（`operations-tools-r2`）**：在独立 `incident_id` 会话下只读读取故障上下文、线上生效版本、限额日志、指标与历史部署记录，输出诊断建议。
 - **审查角色（`named-review-r1`）**：只读任务、候选版本、diff 和已登记的构建与验收记录。
 - **验证角色（`named-verify-r1`）**：读任务与候选、执行服务端准备好的验收阶段、查询或归档报告。
 
@@ -300,8 +309,6 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 修改需求时，用户逐项决定修改、保留并复查或不受影响。先核对已发出的写入，再保存新声明、验收方法和输入集，旧记录保留。只有逐次确认不受影响、负责人和分工仍一致的开发项才能沿用原 Run，下一次操作要用最新登记的输入。整项任务的暂停、取消、输入失效或撤权仍适用于所有工作项。
 
 每次真实模型请求前都要先写 `ModelRequestRecord` 并检查预算，参数修复、SDK 自动重试和上下文压缩同样走这一步。编排并发、模型并发和物理资源各自管控；框架并行生成的多个工具调用只算待审请求，不直接拥有并行执行权。单轮 Run 按费用、输出额度和无进展限制控制，不按请求次数硬停（请求次数用于计量和审计）。
-
-选型参考沿用 v4.4 对 PydanticAI [Agent 逐节点推进](https://ai.pydantic.dev/agents/)、[外部工具与延迟结果](https://ai.pydantic.dev/deferred-tools/)和 [DBOS 集成](https://ai.pydantic.dev/durable_execution/dbos/)的调研（采用 `DBOSDurability` 并避开弃用的 `DBOSAgent`），具体接口以 P0 实测锁定版本为准。
 
 ## 9. 工程引用、输入集合与证据适用性
 
@@ -332,14 +339,13 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 
 ## 10. 接口与验收范围
 
-对外 API 提供项目、任务、工作项、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
+对外 API（协议基线 `hub-api-r32`，OpenAPI 定义维护在 `packages/contracts/openapi/hub.json`）提供项目、源码、部署分析、任务、工作项、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
 
-本专题定义领域语义和状态规则。P0 锁定 `UnitOfWork`、长工具提交/等待协议、Runtime 入口、执行映射和首条链路核心命令；其余 OpenAPI、数据库约束和 schema 随 P1～P5 逐步定稿。各阶段验收重点见 D06。
-
-首条链路接口验收至少覆盖：
+核心接口验收覆盖：
 - `start_task` 对目标、需求/验收版本、权限、预算和资源范围的校验；
 - `claim_work_item` 对任务活跃且无取消请求、依赖有效、唯一分配和资源条件的原子校验；
-- `complete_task` 对第 2.1 节来源状态、版本号、交付与验收记录、人工测试结论以及未结束写操作的完整校验。
+- `complete_task` 对第 2.1 节来源状态、版本号、交付与验收记录、人工测试结论以及未结束写操作的完整校验；
+- 部署分析（`analysis_id`）和故障调查（`incident_id`）独立运行、互不创建 `Task`/`WorkItem` 且权限撤销后立即拦截的校验。
 
 新状态转换必须拒绝过期的 `expected_version`；模拟完成响应丢失后，要分别验证三种重试（同幂等键同内容返回原结果、同幂等键不同内容报错、新幂等键提交已完成任务直接返回原报告且不改版本），所有分支都先验当前权限。同时验证完成命令与输入失效、取消、等待唤醒并发竞争时只有合法结果生效。
 

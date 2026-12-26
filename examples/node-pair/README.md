@@ -9,4 +9,4 @@
 
 要验证一个镜像供多个服务使用，可把 [compose.yaml](compose.yaml) 的 `api.build` 改成 `./web`。镜像有 `API_HOST` 时提供入口，未设置时提供状态接口。Runner 只构建一次，两个服务有各自的容器、启动条件和运行记录。不要在这个组合中预期修改共享目录只更新一个服务。
 
-只支持示例的离线配方、健康检查和无外部依赖的锁文件。详情见[交付手册](../../docs/development/p1-delivery.md)与[第五批实测](../../docs/acceptance/multi-service-deployment.md)。
+只支持示例的离线配方、健康检查和无外部依赖的锁文件。详情见[交付手册](../../docs/development/delivery.md)与[支持矩阵](../../docs/acceptance/support-matrix.md)。

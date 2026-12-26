@@ -16,11 +16,11 @@
 
 1. 顺着[项目操作查询](../../../modules/operations/project_operations.py)把所有工程操作逐类理清，标明所属模块、归属对象（比如候选构建归任务，发布验证归项目，部署归目标环境的绑定与计划）、授权动作、输入版本、结果来源和停止入口。来源 `task_id` 仅用于追溯时，取消任务不能停掉独立操作。
 2. 各模块受理命令时，在同一个短事务里登记统一操作索引（稳定 `operation_id`、项目、类别、归属对象类型及 ID、命令 ID、请求摘要和领域记录引用），连同事件和 DBOS 入队一起提交。按项目和 `operation_id` 直接查索引，删掉按前缀逐个试查的代码。构建、工作区、部署和备份仍各自维护详细状态与证据，索引不另存第二套状态；接口返回 `202` 只代表已受理，最终结果按操作 ID 查询。
-3. 同步更新[项目操作协议](../../../packages/contracts/p1/project_operations.py)、Hub 查询和 Desktop 操作详情。查询、启动、停止各自按归属对象（任务、项目或环境）核对当前权限。[任务关闭检查](../../../modules/collaboration/engineering_operations.py)在事务内查未结束的任务写操作：共享操作只解除本任务关联，结果不明的任务写操作继续阻止任务完成。
+3. 同步更新[项目操作协议](../../../packages/contracts/queries/project_operations.py)、Hub 查询和 Desktop 操作详情。查询、启动、停止各自按归属对象（任务、项目或环境）核对当前权限。[任务关闭检查](../../../modules/collaboration/engineering_operations.py)在事务内查未结束的任务写操作：共享操作只解除本任务关联，结果不明的任务写操作继续阻止任务完成。
 
 **怎么验证**
 
-复用[任务决策检查](../../../scripts/p0/check_decision_task.py)的独立操作与共享操作取消规则，补充验证跨项目直接查操作被拒、相同请求只受理一次、同一 ID 换内容被拒。模拟执行成功后响应丢失，按原 ID 向对应模块查询并补记结果，确认没有跑第二遍。
+复用[任务规则校验](../../../tests/contracts/rules/task.py)的独立操作与共享操作取消规则，补充验证跨项目直接查操作被拒、相同请求只受理一次、同一 ID 换内容被拒。模拟执行成功后响应丢失，按原 ID 向对应模块查询并补记结果，确认没有跑第二遍。
 
 ## RUN-02 按工程操作整组预留资源
 
@@ -28,7 +28,7 @@
 
 **现在的问题**
 
-[资源预留表](../../../modules/execution/tables.py)把 `task_id` 设为非空外键，[预留命令](../../../modules/execution/commands.py)和[启动检查](../../../modules/execution/application.py)都要先锁 Task。为了申请资源，[发布验证](../../../modules/integration/product_checks.py)被迫用 `_resource_draft` 创建一个预算为 0 的内部草稿 Task，身份模块还要留一个按 `release-draft-%` 前缀放行的授权后门 `_allow_bound_internal_resource_task`；已完成任务的人工预览又得靠原 `modules/execution/preview_admission.py` 跨四张表打补丁。
+[资源预留表](../../../modules/execution/tables.py)把 `task_id` 设为非空外键，[预留命令](../../../modules/execution/commands.py)和[启动检查](../../../modules/execution/application.py)都要先锁 Task。为了申请资源，[发布验证](../../../modules/integration/product_checks.py)被迫用 `_resource_draft` 创建一个预算为 0 的内部草稿 Task，身份模块还要留一个按 `release-draft-%` 前缀跳过检查的授权后门 `_allow_bound_internal_resource_task`；已完成任务的人工预览又得靠原 `modules/execution/preview_admission.py` 跨四张表打补丁。
 
 **怎么改**
 
@@ -39,7 +39,7 @@
 
 **怎么验证**
 
-复用[资源检查](../../../scripts/p0/check_decision_resources.py)的容量计算和释放用例，补充验证三件事：跑发布验证不会多出任何开发 Task；任务完成后开人工预览不启动新 Run；沙箱资源不足时整组回滚、没有残留预留。断开 Runner 后按原预留 ID 查询，在确认停止前继续保留占用。
+复用[资源规则校验](../../../tests/contracts/rules/resources.py)的容量计算和释放用例，补充验证三件事：跑发布验证不会多出任何开发 Task；任务完成后开人工预览不启动新 Run；沙箱资源不足时整组回滚、没有残留预留。断开 Runner 后按原预留 ID 查询，在确认停止前继续保留占用。
 
 ## RUN-03 把部署分析和故障调查的 Agent 挂到业务对象
 
@@ -47,7 +47,7 @@
 
 **现在的问题**
 
-[部署分析](../../../modules/projects/deployment_analysis.py)用 `create_bound_task` 建内部 Task 并直接写 `work_items`，结束时靠原 `modules/collaboration/analysis_completion.py` 伪造验收证据结案；[故障调查](../../../modules/operations/investigation.py)直接复制原开发任务声明建调查任务并写 `work_items`。为了给这两条路径放行，[授权模块](../../../modules/identity/authorization.py)还留了 `_allow_bound_incident_investigation` 和按 `project-task-deploy-rework-%` 前缀放行的 `_allow_bound_deployment_rework_task` 两个后门。
+[部署分析](../../../modules/projects/deployment_analysis.py)用 `create_bound_task` 建内部 Task 并直接写 `work_items`，结束时靠原 `modules/collaboration/analysis_completion.py` 伪造验收证据结案；[故障调查](../../../modules/operations/investigation.py)直接复制原开发任务声明建调查任务并写 `work_items`。为了让这两条路径通过，[授权模块](../../../modules/identity/authorization.py)还留了 `_allow_bound_incident_investigation` 和按 `project-task-deploy-rework-%` 前缀绕过检查的 `_allow_bound_deployment_rework_task` 两个后门。
 
 **怎么改**
 
@@ -58,7 +58,7 @@
 
 **怎么验证**
 
-复用[部署分析检查](../../../scripts/p1/check_deployment_analysis.py)，并按现行入口补齐故障调查验收场景。确认全仓 `collaboration` 之外不再有任何 `work_items` 写入；跑完部署分析和故障调查都不增加开发任务；权限被撤销后下一次调用立刻被拒；预算互不挪用；中断后沿用原 Run 恢复，费用按原请求核对，迟到回调只归档。
+复用[部署分析检查](../../../tests/integration/delivery/deployment_analysis.py)，并按现行入口补齐故障调查验收场景。确认全仓 `collaboration` 之外不再有任何 `work_items` 写入；跑完部署分析和故障调查都不增加开发任务；权限被撤销后下一次调用立刻被拒；预算互不挪用；中断后沿用原 Run 恢复，费用按原请求核对，迟到回调只归档。
 
 ## RUN-04 登记物理宿主、执行器和归档库关系
 
@@ -80,12 +80,12 @@
 **怎么改**
 
 1. 沿用[资源池登记](../../../modules/execution/registry.py)“一台物理宿主机对应一个池”的规则，用 `physical_host_id` 标识宿主，池下登记多个 Runner。为[目标安装](../../../modules/delivery/target_facts.py)登记所属宿主、安装 ID、Remote Agent 实例和版本，维护端按宿主身份和上报核对关联。
-2. 给归档库分配独立 ID，登记所属宿主、写入方和只读方。按“项目 + 目标安装 + 平台”显式保存构建绑定。修改节点安装、Hub 登记和 `resolve_build_runner`，删掉按名称前缀、子串、环境变量或“唯一候选”猜节点的逻辑；缺绑定或存在歧义时，在发起构建前就明确报出缺了哪项配置。
+2. 给归档库分配独立 ID，登记所属宿主、写入方和只读方。按“项目 + 目标安装 + 平台”明确保存构建绑定。修改节点安装、Hub 登记和 `resolve_build_runner`，删掉按名称前缀、子串、环境变量或“唯一候选”猜节点的逻辑；缺绑定或存在歧义时，在发起构建前就明确报出缺了哪项配置。
 3. 同步更新 Runner 构建记录、Release 清单、部署准备和 [Remote Agent 归档读取](../../../services/remote-agent/archives.py)。保留来源 Runner 供追溯，节点读归档前核对库读取权限、制品 ID 和内容摘要，只读访问交接目录并复制到自己目录后使用。Runner 和 Remote Agent 的凭据、进程、Docker、写目录和本地台账各自隔离。
 
 **怎么验证**
 
-复用[节点归档检查](../../../scripts/p4_node_artifact_check.py)的只读复制和内容损坏场景，补充验证三件事：不同宿主机哪怕同名也被拒绝；随机命名的节点只要绑定正确就能选对；同平台有多个 Runner 且未绑定时不会随便挑一个。换机时先核对旧操作和归档位置再登记新绑定，不自动改读别的归档库。
+复用[节点归档检查](../../../tests/integration/delivery/node_artifact_handoff.py)的只读复制和内容损坏场景，补充验证三件事：不同宿主机哪怕同名也被拒绝；随机命名的节点只要绑定正确就能选对；同平台有多个 Runner 且未绑定时不会随便挑一个。换机时先核对旧操作和归档位置再登记新绑定，不自动改读别的归档库。
 
 ## RUN-05 同宿主机统一核算构建和线上资源
 
@@ -105,6 +105,6 @@
 
 **怎么验证**
 
-复用[多环境容量场景](../../../scripts/p1/check_phase3_universal.py)，补充验证同机跨安装竞争：假设宿主可分配 8 GiB，线上已用 5 GiB，此时构建和另一安装的部署各申请 2 GiB，无论谁先到都只有一方能拿到资源；第一个静态站部署不会自动占满整机剩余容量。
+复用[通用发布与容量检查](../../../tests/e2e/universal_compose_release.py)的多环境容量场景，补充验证同机跨安装竞争：假设宿主可分配 8 GiB，线上已用 5 GiB，此时构建和另一安装的部署各申请 2 GiB，无论谁先到都只有一方能拿到资源；第一个静态站部署不会自动占满整机剩余容量。
 
 断连恢复验证：断连后先暂停冲突操作，按原 ID 查询 [Runner 记录](../../../services/dev-runner/resource_recovery.py)和[远端台账](../../../services/remote-agent/ledger.py)，再核对真实进程、容器、挂载和环境版本。确认停稳后释放计算资源，磁盘实际回收或移入独立保留区后才扣减磁盘占用；仍有疑点就继续保留占用，不盲目重发操作。

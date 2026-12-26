@@ -17,7 +17,7 @@
 | 原文在另一个进程或另一台机器 | 双方不传全文也能确认说的是同一份内容；同一操作身份配不同内容时能拒绝 |
 | 需要一个定长名字 | 派生主键、目录名、容器名、advisory lock 键 |
 
-原文与摘要在同一个 PostgreSQL、同一行或同一事务里时，摘要不提供额外保证。代码中的摘要全部是无密钥的 SHA-256，没有 HMAC；唯一的签名校验是时钟见证（[clock_evidence.py:104](../../modules/delivery/clock_evidence.py#L104)）。因此能改原文的数据库角色同样能改摘要。
+原文与摘要在同一个 PostgreSQL、同一行或同一事务里时，摘要不提供额外保证。代码中的摘要全部是无密钥的 SHA-256，没有 HMAC；唯一的签名校验是时钟见证（`modules/delivery/clock_evidence.py:104`，该历史基线文件已在改用单调时钟后移除）。因此能改原文的数据库角色同样能改摘要。
 
 同行摘要实际能发现的只有两件事：有人手工改了 JSON 却没改摘要；模型定义变了，旧记录按新模型重新序列化后摘要对不上。前者是运维纪律问题，后者是副作用而不是保护（见 §6）。
 
@@ -38,12 +38,12 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 
 | 作用 | 代表位置 |
 |---|---|
-| 校验库外字节：依赖下载、OCI 归档与层、锁文件、迁移脚本、工作区源码清单 | [oci_archive.py:124](../../modules/artifacts/oci_archive.py#L124)、[python_dependencies.py:187](../../services/dev-runner/python_dependencies.py#L187) |
+| 校验库外字节：依赖下载、OCI 归档与层、锁文件、迁移脚本、工作区源码清单 | [oci_archive.py:124](../../modules/artifacts/oci_archive.py#L124)、`services/dev-runner/python_dependencies.py:187`（历史基线文件已移除） |
 | 工作区文件的并发令牌：调用方带上自己看到的清单摘要，变了就拒绝 | `expected_manifest_digest`，契约中出现 9 处 |
-| 秘密只存摘要：设备会话、远端凭据、预览票据与会话 | [authentication.py:26](../../modules/identity/authentication.py#L26)、[preview_access.py:54](../../modules/workspaces/preview_access.py#L54) |
-| 请求正文不落库时的幂等指纹：同一幂等键配不同请求要拒绝 | [identity_contracts.py:187](../../packages/contracts/p0/identity_contracts.py#L187)、[commands.py:117](../../database/commands.py#L117) |
+| 秘密只存摘要：设备会话、远端凭据、预览票据与会话 | [authentication.py:26](../../modules/identity/authentication.py#L26)、[preview_access.py:152](../../modules/sandboxes/preview_access.py#L152) |
+| 请求正文不落库时的幂等指纹：同一幂等键配不同请求要拒绝 | [auth.py:187](../../packages/contracts/identity/auth.py#L187)、[commands.py:117](../../database/commands.py#L117) |
 | Hub 与 Runner、Remote Agent 之间确认同一操作：身份相同、内容不同必须拒绝 | [workspace_development_journal.py:67](../../services/dev-runner/workspace_development_journal.py#L67)、[ledger.py:115](../../services/remote-agent/ledger.py#L115) |
-| 人批准的是哪一份计划：批准、许可、步骤结果都绑定同一个计划摘要 | [deployment_control.py:59](../../modules/delivery/deployment_control.py#L59)、[remote_delivery.py:44](../../packages/contracts/p1/remote_delivery.py#L44) |
+| 人批准的是哪一份计划：批准、许可、步骤结果都绑定同一个计划摘要 | [deployment_control.py:59](../../modules/delivery/deployment_control.py#L59)、[remote_channel.py:44](../../packages/contracts/nodes/remote_channel.py#L44) |
 | 定长名字与锁键 | [commands.py:69](../../database/commands.py#L69) |
 
 这部分与仓库规范 §8.2“跨层操作按稳定身份和规范化摘要去重”一致，本文不建议改动。
@@ -57,11 +57,11 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 - 典型写法见 [deployment_store.py:33](../../modules/delivery/deployment_store.py#L33)（读）和 [deployment_store.py:45](../../modules/delivery/deployment_store.py#L45)（写）。Task 声明与完成报告（[facts.py:60](../../modules/collaboration/facts.py#L60)、[facts.py:82](../../modules/collaboration/facts.py#L82)）、登记引用（[records.py:258](../../modules/collaboration/records.py#L258)）、目标观测与远端投影（[closeout_application.py:91](../../modules/delivery/closeout_application.py#L91)）都是同一模式。
 - 它防不了篡改。worker 对 `workspaces.binding_json` 和 `binding_digest` 的 UPDATE 权限是一起授予的（[permissions.py:20](../../database/permissions.py#L20)）；其余多数表对运行角色只开放 INSERT（[permissions.py:8](../../database/permissions.py#L8)），本来就改不了。
 - `workspaces` 最明显：`binding_json` 的 10 个字段已被 CHECK 约束逐一钉在同名列上（[tables.py:56](../../modules/workspaces/tables.py#L56)），再存一个 `binding_digest` 没有可发现的失配。
-- `resource_adjustments.request_digest` 连比较都没有参与：重复请求的判定直接比 `request_json`（[adjustments.py:33](../../modules/execution/adjustments.py#L33)）。
+- `resource_adjustments.request_digest` 连比较都没有参与：重复请求的判定直接比 `request_json`（`modules/execution/adjustments.py:33`，历史基线文件已移除）。
 
 ### 4.2 同库对象之间用摘要互相绑定，并在每次读取时复验
 
-- 读一条开发环境操作要重算 3 个摘要，在 43 个条件里做 59 次比较（[development_queries.py:151](../../modules/workspaces/development_queries.py#L151)）。
+- 读一条开发环境操作要重算 3 个摘要，在 43 个条件里做 59 次比较（[development_queries.py:178](../../modules/sandboxes/development_queries.py#L178)）。
 - 读一条工作区操作要重算 2 个摘要，在 24 个条件里做 26 次比较（[operations.py:140](../../modules/workspaces/operations.py#L140)）。构建意图同理（[queries.py:49](../../modules/delivery/queries.py#L49)）。
 - 这些校验要证明的是“命令行、事件行、操作行仍然互相对应”。三者在同一事务写入，靠 `command_id` 外键和只增权限关联，没有需要摘要才能发现的失配。
 - `build_runs`、`project_source_imports`、开发环境操作表里的 `command_request_digest` 是 `commands.request_digest` 的副本。`workflow_bindings.request_digest` 也只与同库的命令或意图比较（[step_commands.py:41](../../modules/collaboration/step_commands.py#L41)、[engineering_previews.py:55](../../services/hub-worker/engineering_previews.py#L55)）。
@@ -71,13 +71,13 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 - `DeploymentPlan` 同时带 `expected_state` 和 `expected_state_digest`。预检先比较状态本身，紧接着比较状态的摘要（[deployment_control.py:28](../../modules/delivery/deployment_control.py#L28)）；发放许可时一样（[remote_permits.py:66](../../modules/delivery/remote_permits.py#L66)）。
 - `PermitBinding.input_digest` 和 `RemoteStepResult.input_digest`：许可与结果已绑定 `plan_digest` 和 `step_id`，步骤输入由这两者唯一确定。
 - `RemoteCloseoutReceipt.fence_digest`：回执已带全部围栏字段，Hub 逐字段比较后又比较这些字段的摘要（[closeout_application.py:52](../../modules/delivery/closeout_application.py#L52)）。
-- `InputSet.set_digest`、`OperationObservation.effect_scope_digest`、Compose 计划的 `plan_digest`：对象带着自己字段的摘要，校验器再用同一批字段重算（[engineering_contracts.py:80](../../packages/contracts/p0/engineering_contracts.py#L80)、[compose.py:499](../../modules/delivery/compose.py#L499)）。用这些摘要派生 ID 属于命名，是正当用途；自我核对不是。
+- `InputSet.set_digest`、`OperationObservation.effect_scope_digest`、Compose 计划的 `plan_digest`：对象带着自己字段的摘要，校验器再用同一批字段重算（[references.py:85](../../packages/contracts/common/references.py#L85)、[compose.py:499](../../modules/delivery/compose.py#L499)）。用这些摘要派生 ID 属于命名，是正当用途；自我核对不是。
 - `variant_digest`：创建 Release 时由调用方提交，Hub 再从自己的构建记录完整重算并比较（[release_commands.py:80](../../modules/delivery/release_commands.py#L80)）。调用方不可能提供 Hub 没有的信息。
 
 ### 4.4 对常量或对摘要再取摘要
 
 - 部署步骤的 `preconditions_digest`、`postconditions_digest` 是固定形状字典的摘要，内容为 `{"required_fact": "<步骤>_verified", "subject_digest": <输入摘要>}`（[deployment_planning.py:97](../../modules/delivery/deployment_planning.py#L97)）。除计划自身的一致性校验外没有任何读取方；真正的前后置判断靠状态比较和前序步骤结果。
-- `EngineeringRef` 规定非身份类引用必须带内容摘要（[engineering_contracts.py:49](../../packages/contracts/p0/engineering_contracts.py#L49)）。于是没有实际内容的引用只能对一句固定描述或两个布尔值取摘要：资源与人测策略（[reference_inputs.py:128](../../modules/collaboration/reference_inputs.py#L128)）、人测方法与“未运行”环境（[human_test_conclusions.py:40](../../modules/integration/human_test_conclusions.py#L40)）。
+- `EngineeringRef` 规定非身份类引用必须带内容摘要（[references.py:51](../../packages/contracts/common/references.py#L51)）。于是没有实际内容的引用只能对一句固定描述或两个布尔值取摘要：资源与人测策略（`modules/collaboration/reference_inputs.py:128`，历史基线文件已移除）、人测方法与“未运行”环境（[human_test_conclusions.py:40](../../modules/integration/human_test_conclusions.py#L40)）。
 
 ### 4.5 没有对照物的指纹
 
@@ -107,7 +107,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 
 - **记录一加字段，摘要就变。** 已有两处为旧记录重算“legacy”摘要的补丁（[registration.py:96](../../modules/agent_runtime/registration.py#L96)、[registration.py:264](../../modules/agent_runtime/registration.py#L264)）。每个带同行摘要的记录将来加可选字段时都会遇到同样的问题。
 - **读路径变重。** 一次查询要多次规范化序列化并取 SHA-256，条件列表长到难以审查。
-- **规范化方式不统一。** 多数用 RFC 8785，少数用 `json.dumps(sort_keys=True)`，分隔符也不一致（[preview_environments.py:115](../../modules/workspaces/preview_environments.py#L115)、[clock_evidence.py:33](../../modules/delivery/clock_evidence.py#L33)）。摘要种类越多，这类差异越容易造成误判失配。
+- **规范化方式不统一。** 多数用 RFC 8785，少数用 `json.dumps(sort_keys=True)`，分隔符也不一致（[preview_environments.py:796](../../modules/sandboxes/preview_environments.py#L796)、`modules/delivery/clock_evidence.py:33`（历史基线文件已移除））。摘要种类越多，这类差异越容易造成误判失配。
 
 ## 7. 精简到什么程度
 

@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | 需求到集成 | [任务启动](../../../modules/collaboration/lifecycle_commands.py)、原 Agent 推进（`agent_runtime/autopilot_handlers.py`，已迁入[开发工作流](../../../modules/collaboration/development_workflow.py)）、[集成与返工](../../../modules/integration/autopilot_handlers.py) | 各种恢复入口统一走开发模块判断，失败能清楚给出原因和下一步（阶段 1 已完成） |
 | 集成到发布 | 原合入后完成（已迁入[协作自动完成](../../../modules/collaboration/autopilot_completion.py)）、[自动验证和创建 Release](../../../modules/delivery/autopilot_handlers.py) | 把开发完成和发布进展分开，支持独立重试发布 |
-| 发布到部署 | `handle_release_prepare_deployments` 会自动建计划和预检，但[审批](../../../modules/delivery/deployment_control.py)仍要人手逐次点击 | 支持环境级预授权，范围内的计划自动放行，范围外的等待人工审批 |
+| 发布到部署 | `handle_release_prepare_deployments` 会自动建计划和预检，但[审批](../../../modules/delivery/deployment_control.py)仍要人手逐次点击 | 支持环境级预授权，范围内的计划自动进入执行，范围外的等待人工审批 |
 | 上线到监测 | [节点执行与上报](../../../services/remote-agent/runtime.py)、[监测调度](../../../modules/operations/workflows.py) | 把上线核对、启用监测和首轮有效样本纳入交付结果 |
 | 故障到恢复 | [自动调查](../../../modules/operations/autopilot_handlers.py)（`handle_incident_auto_investigate`）、[重启](../../../modules/operations/restart.py)、[快速修复](../../../modules/operations/repair.py) | 按事故和授权决定处置方式，修复后自动回到原环境部署并观察恢复 |
 
@@ -138,6 +138,6 @@
 | --- | --- | --- |
 | 全自动正常上线 | 提前给目标环境配好预授权、预算和监测，关闭必需人工测试。提交需求时不填任何应用配置，随后关闭 Desktop；开发中新增带安全默认值的普通参数 | 全程无额外人工点击，自动走完开发、集成、发布、部署、现场核对和监测，各环节结果有效 |
 | 线上故障自动修复 | 在上述隔离环境制造一个可重复的应用故障，同时主线分支另有未发布改动 | 故障追溯到线上实际提交，自动拉分支修复、验收、重发并确认恢复，没把主线未发布改动带进去；持续失败时按限额停下 |
-| 补材料或人工决定后继续 | 分别测试开发后新增外部证书、要求独立审批、要求人工测试，并在等待期间重启 Worker | 只在缺材料或等决定的步骤停下；用户补齐配置或提交决定后自动往下跑，没有重复构建、重复部署或越权放行 |
+| 补材料或人工决定后继续 | 分别测试开发后新增外部证书、要求独立审批、要求人工测试，并在等待期间重启 Worker | 只在缺材料或等决定的步骤停下；用户补齐配置或提交决定后自动往下跑，没有重复构建、重复部署或越权执行 |
 
 **最终收官标准**：各模块单独跑通不算结束，必须在同一版候选上跑通上面三组场景——正常路径不靠人工点点点，故障路径按授权自动修复或停在边界，重启断线后能准确接着走。

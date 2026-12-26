@@ -1,1 +1,289 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1900" height="1380" viewBox="0 0 1900 1380"><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#8096AA" stroke-width="1.8"/></marker></defs><rect width="100%" height="100%" fill="#fff"/><g font-family="Microsoft YaHei, Arial, sans-serif"><text x="40" y="69" fill="#005BAE" text-anchor="start" font-size="38" font-weight="700">CloudHelm 全端架构设计</text><text x="42" y="111" fill="#72879A" text-anchor="start" font-size="20" font-weight="400">v4.7 沿用的架构基线</text><rect x="40" y="180" width="280" height="990" rx="20" fill="#FFFFFF" stroke="#C9DAE7" stroke-width="1.8"/><text x="58" y="211" fill="#005BAE" text-anchor="start" font-size="26" font-weight="700">Desktop</text><rect x="380" y="180" width="1100" height="990" rx="20" fill="#FBFDFF" stroke="#C9DAE7" stroke-width="1.8"/><text x="398" y="211" fill="#005BAE" text-anchor="start" font-size="26" font-weight="700">Ops Hub / Linux</text><rect x="420" y="420" width="680" height="320" rx="20" fill="#FFFFFF" stroke="#C9DAE7" stroke-width="1.8"/><text x="438" y="451" fill="#005BAE" text-anchor="start" font-size="23" font-weight="700">CloudHelm 业务模块</text><rect x="420" y="800" width="1040" height="320" rx="20" fill="#FFFFFF" stroke="#C9DAE7" stroke-width="1.8"/><text x="438" y="831" fill="#005BAE" text-anchor="start" font-size="23" font-weight="700">开发执行与工程存储</text><rect x="1540" y="180" width="320" height="990" rx="20" fill="#FFFFFF" stroke="#C9DAE7" stroke-width="1.8"/><text x="1558" y="211" fill="#005BAE" text-anchor="start" font-size="26" font-weight="700">远程交付机器</text><path d="M 280 300 L 430 300" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 180 350 L 180 510" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 670 300 L 770 300" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1100 300 L 1190 300" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 550 350 L 550 385 L 556 385 L 556 420" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1310 350 L 1310 450" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1238 350 L 1238 390 L 1130 390 L 1130 580 L 1100 580" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1190 495 L 1145 495 L 1145 484 L 1100 484" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 1310 540 L 1310 640" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1190 685 L 1145 685 L 1145 676 L 1100 676" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1310 730 L 1310 870" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1190 915 L 1080 915" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 660 915 L 800 915" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 940 960 L 940 1020" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1310 960 L 1310 1060 L 1080 1060" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 800 1060 L 660 1060" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1310 870 L 1310 850 L 555 850 L 555 870" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 180 860 L 180 785 L 940 785 L 940 870" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 760 680 L 760 755 L 1505 755 L 1505 495 L 1580 495" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 1700 540 L 1700 650" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1700 760 L 1700 870" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1700 960 L 1700 1030" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1700 330 L 1700 450" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1430 495 L 1460 495 L 1460 90 L 1430 90" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 1700 130 L 1700 155 L 1840 155 L 1840 915 L 1820 915" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 975 680 L 975 770 L 350 770 L 350 1285 L 330 1285" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/><path d="M 555 1100 L 555 1140 L 1520 1140 L 1520 522 L 1580 522" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 909.5999999999999 420 L 922.3 420 L 922.3 370 L 935 370" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><path d="M 1580 90 L 1525 90 L 1525 150 L 720 150 L 720 225 L 550 225 L 550 250" fill="none" stroke="#8096AA" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#arrow)"/><rect x="80" y="250" width="200" height="100" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="180" y="292.65" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">管理界面</text><text x="180" y="321.63" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="400">Tauri · React</text><path d="M80 525 A100 15 0 0 1 280 525 L280 595 A100 15 0 0 1 80 595 Z" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><ellipse cx="180" cy="525" rx="100" ry="15" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="180" y="559.65" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">本地缓存</text><text x="180" y="588.63" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="400">SQLite</text><rect x="80" y="860" width="200" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="180" y="897.65" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">隔离预览</text><text x="180" y="926.63" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="400">人类测试</text><rect x="430" y="250" width="240" height="100" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="550" y="291.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">FastAPI</text><text x="550" y="323.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">DBOSClient</text><path d="M770 245 A165 15 0 0 1 1100 245 L1100 355 A165 15 0 0 1 770 355 Z" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><ellipse cx="935" cy="245" rx="165" ry="15" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="935" y="298.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">PostgreSQL</text><text x="935" y="330.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">业务表 + DBOS 系统表</text><rect x="1190" y="250" width="240" height="100" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1310" y="291.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">CloudHelm Worker</text><text x="1310" y="323.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">DBOS 运行时 × 1</text><rect x="450" y="500" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="545" y="537.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">身份 / 审批</text><rect x="665" y="500" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="760" y="537.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">项目 / Agent 协作</text><rect x="880" y="500" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="975" y="537.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">工作区 / 集成验收</text><rect x="450" y="620" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="545" y="657.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">执行 / 资源预算</text><rect x="665" y="620" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="760" y="657.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">构建 / 发布交付</text><rect x="880" y="620" width="190" height="60" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="975" y="657.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">观测 / Incident</text><rect x="450" y="695" width="620" height="30" rx="8" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="760" y="716.12" fill="#005BAE" text-anchor="middle" font-size="18" font-weight="600">EventLog · Outbox · 审计 · 工程证据</text><rect x="1190" y="450" width="240" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1310" y="486.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">Agent Runtime</text><text x="1310" y="518.6899999999999" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">PydanticAI</text><rect x="1190" y="640" width="240" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1310" y="676.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">Tool Gateway</text><text x="1310" y="708.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">鉴权 · 工具 / MCP</text><rect x="450" y="870" width="210" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="555" y="907.65" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">受控 Git</text><text x="555" y="936.63" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="400">权威仓库 / 工作区</text><rect x="800" y="870" width="280" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="940" y="906.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">Docker 开发沙箱</text><text x="940" y="938.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">编写 · 测试 · 预览</text><rect x="1190" y="870" width="240" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1310" y="906.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">受信任 Runner</text><text x="1310" y="938.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">资源 / 执行账本</text><rect x="800" y="1020" width="280" height="80" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="940" y="1051.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">受限 BuildKit</text><text x="940" y="1083.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">镜像构建 / 验证</text><path d="M450 1035 A105 15 0 0 1 660 1035 L660 1085 A105 15 0 0 1 450 1085 Z" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><ellipse cx="555" cy="1035" rx="105" ry="15" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="555" y="1074.14" fill="#005BAE" text-anchor="middle" font-size="21" font-weight="600">制品 / 证据库</text><rect x="1580" y="250" width="240" height="80" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6" stroke-dasharray="7 5"/><text x="1700" y="297.82" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">本机人类应急入口</text><rect x="1580" y="450" width="240" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1700" y="486.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">Remote Agent</text><text x="1700" y="518.6899999999999" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">认证通道 / 计划执行</text><path d="M1580 665 A120 15 0 0 1 1820 665 L1820 745 A120 15 0 0 1 1580 745 Z" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><ellipse cx="1700" cy="665" rx="120" ry="15" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1700" y="703.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">本地锁 / 步骤账本</text><text x="1700" y="735.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">许可 · 代次 · 核对</text><rect x="1580" y="870" width="240" height="90" rx="17" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1700" y="906.95" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">Docker Compose</text><text x="1700" y="938.69" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="400">业务前端 / 后端</text><path d="M1580 1045 A120 15 0 0 1 1820 1045 L1820 1105 A120 15 0 0 1 1580 1105 Z" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><ellipse cx="1700" cy="1045" rx="120" ry="15" fill="#E5F3FF" stroke="#CBDCE9" stroke-width="1.6"/><text x="1700" y="1089.82" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">业务数据库 / 数据卷</text><rect x="1190" y="50" width="240" height="80" rx="17" fill="#F2F7FB" stroke="#CBDCE9" stroke-width="1.6"/><text x="1310" y="97.82" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">外部模型 API</text><rect x="1580" y="50" width="240" height="80" rx="17" fill="#F2F7FB" stroke="#CBDCE9" stroke-width="1.6"/><text x="1700" y="97.82" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">外部独立探测</text><rect x="60" y="1250" width="270" height="70" rx="17" fill="#F2F7FB" stroke="#CBDCE9" stroke-width="1.6"/><text x="195" y="1292.82" fill="#005BAE" text-anchor="middle" font-size="23" font-weight="600">通知渠道 / 人员确认</text><rect x="306" y="287" width="98" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="355" y="305" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">REST / SSE</text><rect x="139" y="417" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="180" y="435" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">状态缓存</text><rect x="667" y="267" width="106" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="720" y="285" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">提交 / 查询</text><rect x="1084" y="267" width="122" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1145" y="285" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">领取 / 回存</text><rect x="509" y="377" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="550" y="395" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">业务命令</text><rect x="1269" y="387" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1310" y="405" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">模型推进</text><rect x="1073" y="422" width="114" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1130" y="440" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">调用领域逻辑</text><rect x="1112" y="462" width="66" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1145" y="480" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">上下文</text><rect x="1269" y="577" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1310" y="595" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">工具调用</text><rect x="1104" y="662" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1145" y="680" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">领域命令</text><rect x="1269" y="782" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1310" y="800" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">受控执行</text><rect x="1110" y="902" width="50" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1135" y="920" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">执行</text><rect x="689" y="902" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="730" y="920" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">工作文件</text><rect x="899" y="977" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="940" y="995" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">固定输入</text><rect x="1149" y="1047" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1190" y="1065" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">受限构建</text><rect x="677" y="1047" width="106" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="730" y="1065" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">镜像 / 报告</text><rect x="999" y="837" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1040" y="855" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">受控 Git</text><rect x="595" y="772" width="170" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="680" y="790" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">独立域名 / 预览代理</text><rect x="1199" y="742" width="162" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1280" y="760" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">计划 / 许可 / 回报</text><rect x="1659" y="582" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1700" y="600" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">持久执行</text><rect x="1659" y="802" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1700" y="820" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">受控部署</text><rect x="1667" y="982" width="66" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1700" y="1000" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">持久化</text><rect x="1619" y="377" width="162" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1700" y="395" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">门禁 / 核对 / 交还</text><rect x="1419" y="147" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1460" y="165" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">模型 API</text><rect x="1799" y="767" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1840" y="785" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">业务探测</text><rect x="297" y="1192" width="106" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="350" y="1210" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">告警 / 确认</text><rect x="1091" y="1127" width="98" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="1140" y="1145" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">不可变制品</text><rect x="922" y="382" width="106" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="975" y="400" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">状态 / 事件</text><rect x="869" y="137" width="82" height="26" rx="12" fill="#fff" stroke="#D1DFEA"/><text x="910" y="155" fill="#005BAE" text-anchor="middle" font-size="16" font-weight="600">Hub 存活</text><text x="565" y="1275" fill="#607B92" text-anchor="start" font-size="21" font-weight="400">Runner：支持同机或独立部署</text><text x="1560" y="1275" fill="#005BAE" text-anchor="start" font-size="21" font-weight="600">业务：Hub 离线后独立运行</text><text x="565" y="1313" fill="#607B92" text-anchor="start" font-size="18" font-weight="400">实线：调用 / 数据流    虚线框：预配置的应急能力</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1520" viewBox="0 0 2400 1520">
+<defs>
+  <marker id="arr_0B5CAB" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#0B5CAB" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_0D7A67" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#0D7A67" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_0F766E" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#0F766E" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_2B7A6E" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#2B7A6E" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_4A6FA5" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#4A6FA5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_5C7894" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#5C7894" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_6D87A0" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="arr_B45309" markerWidth="10" markerHeight="10" refX="8.5" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1.2 1.4 L8.8 5 L1.2 8.6" fill="none" stroke="#B45309" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="110%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0F2942" flood-opacity="0.06"/></filter>
+</defs>
+<rect width="2400" height="1520" fill="#FFFFFF"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, Arial, sans-serif">
+<text x="40" y="64" fill="#0B4F9C" font-size="36" font-weight="700">CloudHelm 全端系统架构</text>
+<text x="42" y="102" fill="#5A7184" font-size="17" font-weight="400">v4.13 现行架构 · 软件 0.35.0 · Hub API hub-api-r32 · 工作流应用 0.18.0</text>
+<rect x="40" y="178" width="300" height="1052" rx="18" fill="#F8FBFF" stroke="#BCD4E8" stroke-width="1.8"/>
+<text x="60" y="211" fill="#0B4F9C" font-size="22" font-weight="700">桌面客户端（Desktop）</text>
+<text x="60" y="235" fill="#5A7184" font-size="13.5" font-weight="400">Windows · Tauri 2 + React</text>
+<rect x="406" y="178" width="1020" height="1052" rx="18" fill="#F8FBFF" stroke="#BCD4E8" stroke-width="1.8"/>
+<text x="426" y="211" fill="#0B4F9C" font-size="22" font-weight="700">控制面 Ops Hub（Linux 模块化单体）</text>
+<text x="426" y="235" fill="#5A7184" font-size="13.5" font-weight="400">单业务库与 DBOS 分 Schema · 业务写入、事件与入队同事务提交</text>
+<rect x="428" y="442" width="672" height="766" rx="18" fill="#FFFFFF" stroke="#CFE0EE" stroke-width="1.8"/>
+<text x="448" y="475" fill="#0B4F9C" font-size="19" font-weight="700">业务模块（模块化单体）</text>
+<rect x="1120" y="442" width="284" height="766" rx="18" fill="#F4F7FD" stroke="#BACDF0" stroke-width="1.8"/>
+<text x="1140" y="475" fill="#1E40AF" font-size="19" font-weight="700">AI 运行时与工具网关</text>
+<rect x="1536" y="178" width="742" height="1052" rx="18" fill="#F7FBF9" stroke="#B4D5CC" stroke-width="1.8" stroke-dasharray="9 6"/>
+<text x="1556" y="211" fill="#0F6B5E" font-size="22" font-weight="700">执行端隔离部署</text>
+<text x="1556" y="235" fill="#5A7184" font-size="13.5" font-weight="400">Runner 支持独立部署或与目标机同机部署 · 双方独立凭据 · 只读 OCI 归档交接</text>
+<rect x="1556" y="250" width="302" height="958" rx="18" fill="#FFFFFF" stroke="#B7D9CF" stroke-width="1.8"/>
+<text x="1576" y="283" fill="#0F6B5E" font-size="19" font-weight="700">开发 / 构建 Runner</text>
+<text x="1576" y="307" fill="#5A7184" font-size="13.5" font-weight="400">不持 Hub 数据库凭据</text>
+<rect x="1958" y="250" width="300" height="958" rx="18" fill="#FFFFFF" stroke="#C0D4EA" stroke-width="1.8"/>
+<text x="1978" y="283" fill="#0B4F9C" font-size="19" font-weight="700">目标机 Remote Agent</text>
+<text x="1978" y="307" fill="#5A7184" font-size="13.5" font-weight="400">Hub 离线后业务独立运行</text>
+<path d="M 318 338 L 428 338" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 190 390 L 190 466" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 684 322 L 744 322" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1060 322 L 1120 322" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 556 386 L 556 442" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 902 442 L 902 396" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1346 386 L 1346 492" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1168 386 L 1168 414 L 1056 414 L 1056 442" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1140 579 L 1100 579" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1262 666 L 1262 722" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1140 809 L 1100 809" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1384 540 L 1452 540 L 1452 67 L 1404 67" fill="none" stroke="#4A6FA5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_4A6FA5)" marker-end="url(#arr_4A6FA5)"/>
+<path d="M 1384 809 L 1482 809 L 1482 390 L 1577 390" fill="none" stroke="#0F766E" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_0F766E)" marker-end="url(#arr_0F766E)"/>
+<path d="M 1707 454 L 1707 502" fill="none" stroke="#2B7A6E" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_2B7A6E)"/>
+<path d="M 1707 630 L 1707 682" fill="none" stroke="#2B7A6E" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_2B7A6E)" marker-end="url(#arr_2B7A6E)"/>
+<path d="M 1707 814 L 1707 864" fill="none" stroke="#2B7A6E" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_2B7A6E)" marker-end="url(#arr_2B7A6E)"/>
+<path d="M 1707 998 L 1707 1048" fill="none" stroke="#2B7A6E" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_2B7A6E)"/>
+<path d="M 1837 1117 L 1924 1117 L 1924 752 L 1978 752" fill="none" stroke="#0D7A67" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_0D7A67)"/>
+<path d="M 1180 1230 L 1180 1286 L 1892 1286 L 1892 570 L 1978 570" fill="none" stroke="#0B5CAB" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_0B5CAB)" marker-end="url(#arr_0B5CAB)"/>
+<path d="M 318 990 L 373 990 L 373 1358 L 1512 1358 L 1512 931 L 1577 931" fill="none" stroke="#5C7894" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_5C7894)" marker-end="url(#arr_5C7894)"/>
+<path d="M 590 1230 L 590 1312 L 340 1312" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 2108 454 L 2108 502" fill="none" stroke="#B45309" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_B45309)" marker-end="url(#arr_B45309)"/>
+<path d="M 2108 638 L 2108 686" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_6D87A0)"/>
+<path d="M 2108 818 L 2108 868" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 2108 1000 L 2108 1052" fill="none" stroke="#6D87A0" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arr_6D87A0)" marker-end="url(#arr_6D87A0)"/>
+<path d="M 1958 67 L 1700 67 L 1700 138 L 373 138 L 373 286 L 428 286" fill="none" stroke="#4A6FA5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_4A6FA5)"/>
+<path d="M 2258 67 L 2332 67 L 2332 752 L 2238 752" fill="none" stroke="#4A6FA5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr_4A6FA5)"/>
+<rect x="1120" y="28" width="284" height="78" rx="14" fill="#F3F6FA" stroke="#C5D4E2" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1262" y="62.1" fill="#1F3B57" text-anchor="middle" font-size="20" font-weight="700">外部模型 API</text>
+<text x="1262" y="84.7" fill="#526B82" text-anchor="middle" font-size="14" font-weight="400">OpenAI · Anthropic 等模型服务</text>
+<rect x="1958" y="28" width="300" height="78" rx="14" fill="#F3F6FA" stroke="#C5D4E2" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="2108" y="62.1" fill="#1F3B57" text-anchor="middle" font-size="20" font-weight="700">外部独立探测</text>
+<text x="2108" y="84.7" fill="#526B82" text-anchor="middle" font-size="14" font-weight="400">Hub 存活与业务外部入口监测</text>
+<rect x="62" y="258" width="256" height="132" rx="14" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="190" y="300.1" fill="#0B4F9C" text-anchor="middle" font-size="21" font-weight="700">管理界面</text>
+<text x="190" y="323.2" fill="#3B5B78" text-anchor="middle" font-size="14" font-weight="400">Tauri 2 · React · TypeScript</text>
+<text x="190" y="342.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">工作台 · 任务 · 发布与环境</text>
+<text x="190" y="361.8" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">故障 · 设置（五页导航）</text>
+<path d="M62 479 A128 13 0 0 1 318 479 L318 607 A128 13 0 0 1 62 607 Z" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<ellipse cx="190" cy="479" rx="128" ry="13" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6"/>
+<text x="190" y="533.6" fill="#0B4F9C" text-anchor="middle" font-size="19" font-weight="700">本地代理与命令日志</text>
+<text x="190" y="555.8" fill="#3B5B78" text-anchor="middle" font-size="14" font-weight="400">Rust 原生桥接 · SQLite 缓存</text>
+<text x="190" y="575.2" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">路由校验与本机凭据隔离</text>
+<text x="190" y="594.4" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">密钥不进入前端与日志</text>
+<rect x="62" y="694" width="256" height="138" rx="14" fill="#F2F7FC" stroke="#CBDCEB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="190" y="739.0" fill="#1F3B57" text-anchor="middle" font-size="19" font-weight="700">断线续同步与核对</text>
+<text x="190" y="760.7" fill="#48637C" text-anchor="middle" font-size="13.5" font-weight="400">已授权任务不依赖桌面常驻</text>
+<text x="190" y="779.9" fill="#48637C" text-anchor="middle" font-size="13.5" font-weight="400">按游标增量同步状态快照</text>
+<text x="190" y="799.0" fill="#48637C" text-anchor="middle" font-size="13.5" font-weight="400">写操作按原操作 ID 查询核对</text>
+<rect x="62" y="916" width="256" height="148" rx="14" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="190" y="965.6" fill="#0B4F9C" text-anchor="middle" font-size="19" font-weight="700">独立隔离预览窗口</text>
+<text x="190" y="987.8" fill="#3B5B78" text-anchor="middle" font-size="14" font-weight="400">独立 WebView2 数据分区</text>
+<text x="190" y="1007.2" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">可选人工测试 · 一次性票据</text>
+<text x="190" y="1026.4" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">撤销或切轮自动关闭并清理</text>
+<rect x="40" y="1282" width="300" height="82" rx="14" fill="#F3F6FA" stroke="#C5D4E2" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="190" y="1317.8" fill="#1F3B57" text-anchor="middle" font-size="19" font-weight="700">通知渠道与值班确认</text>
+<text x="190" y="1340.0" fill="#526B82" text-anchor="middle" font-size="14" font-weight="400">告警送达 · 人工确认 · 超时升级</text>
+<rect x="428" y="258" width="256" height="128" rx="14" fill="#E2F0FF" stroke="#A7CBE8" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="556" y="297.9" fill="#0B4F9C" text-anchor="middle" font-size="20" font-weight="700">Hub API（FastAPI）</text>
+<text x="556" y="320.5" fill="#3B5B78" text-anchor="middle" font-size="14" font-weight="400">协议 hub-api-r32 · DBOSClient</text>
+<text x="556" y="339.9" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">仅处理请求，不跑工作流</text>
+<text x="556" y="359.1" fill="#8A5A00" text-anchor="middle" font-size="13.5" font-weight="400">API 角色禁读托管密钥密文</text>
+<path d="M744 261 A158 13 0 0 1 1060 261 L1060 383 A158 13 0 0 1 744 383 Z" fill="#E2F0FF" stroke="#A7CBE8" stroke-width="1.6" filter="url(#cardShadow)"/>
+<ellipse cx="902" cy="261" rx="158" ry="13" fill="#E2F0FF" stroke="#A7CBE8" stroke-width="1.6"/>
+<text x="902" y="312.1" fill="#0B4F9C" text-anchor="middle" font-size="21" font-weight="700">PostgreSQL</text>
+<text x="902" y="335.7" fill="#3B5B78" text-anchor="middle" font-size="14.5" font-weight="400">cloudhelm 业务 Schema</text>
+<text x="902" y="356.2" fill="#3B5B78" text-anchor="middle" font-size="14.5" font-weight="400">+ dbos 独立工作流 Schema</text>
+<text x="902" y="375.9" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">api / worker / migrator 分权</text>
+<rect x="1120" y="258" width="284" height="128" rx="14" fill="#E2F0FF" stroke="#A7CBE8" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1262" y="298.2" fill="#0B4F9C" text-anchor="middle" font-size="20" font-weight="700">Hub Worker（DBOS × 1）</text>
+<text x="1262" y="320.4" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">8 队列：orchestration · control</text>
+<text x="1262" y="339.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">autopilot · engineering · validation</text>
+<text x="1262" y="358.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">models · model_probe · maintenance</text>
+<rect x="448" y="492" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="601" y="527.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">identity</text>
+<text x="601" y="548.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">用户身份 · 项目角色权限</text>
+<text x="601" y="567.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">部署审批与环境预授权规则</text>
+<rect x="774" y="492" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="927" y="527.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">projects</text>
+<text x="927" y="548.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">项目配置 · 源码导入与推送</text>
+<text x="927" y="567.7" fill="#8A5A00" text-anchor="middle" font-size="13.5" font-weight="700">deployment_analyses（非 Task）</text>
+<rect x="448" y="608" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="601" y="643.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">collaboration</text>
+<text x="601" y="664.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">任务生命周期 · 工作项拆分</text>
+<text x="601" y="683.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">返工决策与唯一完成报告</text>
+<rect x="774" y="608" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="927" y="643.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">workspaces</text>
+<text x="927" y="664.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">托管 Git 仓库与工作区读写</text>
+<text x="927" y="683.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">候选代码快照与人工接管交还</text>
+<rect x="448" y="724" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="601" y="759.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">sandboxes</text>
+<text x="601" y="780.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">可变开发环境生命周期</text>
+<text x="601" y="799.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">隔离预览票据兑换与代理撤销</text>
+<rect x="774" y="724" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="927" y="759.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">integration</text>
+<text x="927" y="780.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">多工作项组合 · 项目合并队列</text>
+<text x="927" y="799.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">正式验收 · 只读审查 · 人工测试</text>
+<rect x="448" y="840" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="601" y="875.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">delivery</text>
+<text x="601" y="896.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">构建 · Release · 部署计划与许可</text>
+<text x="601" y="915.7" fill="#8A5A00" text-anchor="middle" font-size="13.5" font-weight="700">Hub 托管加密密钥分权下发</text>
+<rect x="774" y="840" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="927" y="875.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">operations</text>
+<text x="927" y="896.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">探测漂移 · 故障单与重启修复</text>
+<text x="927" y="915.7" fill="#8A5A00" text-anchor="middle" font-size="13.5" font-weight="700">incident_investigations（非 Task）</text>
+<rect x="448" y="956" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="601" y="991.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">execution</text>
+<text x="601" y="1012.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">跨层工程操作索引与状态核对</text>
+<text x="601" y="1031.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">共享宿主资源池原子预留与回收</text>
+<rect x="774" y="956" width="306" height="100" rx="14" fill="#EEF6FF" stroke="#C6DCF0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="927" y="991.3" fill="#0B4F9C" text-anchor="middle" font-size="18" font-weight="700">sync</text>
+<text x="927" y="1012.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">EventLog · Outbox 增量事件流</text>
+<text x="927" y="1031.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">项目快照 · 操作审计与工程证据</text>
+<rect x="448" y="1074" width="632" height="114" rx="14" fill="#FFFBEB" stroke="#E4CA82" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="764" y="1107.4" fill="#7C5200" text-anchor="middle" font-size="16.5" font-weight="700">公共底座与安全分权（workflow · artifacts）</text>
+<text x="464" y="1127.5" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">• DBOS 绑定与恢复前检查：业务数据、事件与入队同事务提交，不存大对象与明文密钥</text>
+<text x="464" y="1146.0" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">• 托管密钥分权：cloudhelm_api 禁读密文列，仅 Worker 按步级许可解密下发</text>
+<text x="464" y="1164.4" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">• 跨层操作核对：所有副作用带稳定操作 ID 与请求摘要，结果不明先查询不盲目重放</text>
+<rect x="1140" y="492" width="244" height="174" rx="14" fill="#E7EEFF" stroke="#B2C6F2" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1262" y="544.7" fill="#1E40AF" text-anchor="middle" font-size="19" font-weight="700">agent_runtime</text>
+<text x="1262" y="567.4" fill="#364F7C" text-anchor="middle" font-size="14.5" font-weight="400">PydanticAI 单轮执行</text>
+<text x="1262" y="587.0" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">事务外组装上下文与历史</text>
+<text x="1262" y="606.2" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">单轮重试与逐笔精确计费</text>
+<text x="1262" y="625.3" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">预算与超时防循环保护</text>
+<rect x="1140" y="722" width="244" height="174" rx="14" fill="#E7EEFF" stroke="#B2C6F2" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1262" y="774.7" fill="#1E40AF" text-anchor="middle" font-size="19" font-weight="700">tool_gateway</text>
+<text x="1262" y="797.4" fill="#364F7C" text-anchor="middle" font-size="14.5" font-weight="400">统一工具权限与策略校验</text>
+<text x="1262" y="817.0" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">MCP 适配与命名工具路由</text>
+<text x="1262" y="836.2" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">沙箱命令与候选只读视图</text>
+<text x="1262" y="855.3" fill="#364F7C" text-anchor="middle" font-size="13.5" font-weight="400">联网搜索与 SSRF 拦截</text>
+<rect x="1140" y="948" width="244" height="240" rx="14" fill="#FFFBEB" stroke="#E4CA82" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1262" y="1006.5" fill="#7C5200" text-anchor="middle" font-size="16.5" font-weight="700">独立入口与预授权</text>
+<text x="1156" y="1027.0" fill="#5A4414" text-anchor="start" font-size="13.5" font-weight="700">• deployment_analyses</text>
+<text x="1156" y="1045.7" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">  只读部署分析，独立计费</text>
+<text x="1156" y="1064.6" fill="#5A4414" text-anchor="start" font-size="13.5" font-weight="700">• incident_investigations</text>
+<text x="1156" y="1083.3" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">  故障调查，不占用开发 Task</text>
+<text x="1156" y="1102.3" fill="#5A4414" text-anchor="start" font-size="13.5" font-weight="700">• 环境预授权策略</text>
+<text x="1156" y="1121.0" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">  命中范围自动推进部署，</text>
+<text x="1156" y="1139.4" fill="#5A4414" text-anchor="start" font-size="13" font-weight="400">  超范围转人工核对审批</text>
+<rect x="1577" y="326" width="260" height="128" rx="14" fill="#E6F6F2" stroke="#AEDAD0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1707" y="365.6" fill="#0E5F53" text-anchor="middle" font-size="19" font-weight="700">Runner 守护进程</text>
+<text x="1707" y="387.8" fill="#2F665D" text-anchor="middle" font-size="14" font-weight="400">出站认证通道（runner/v1）</text>
+<text x="1707" y="407.2" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">共享宿主配额与操作账本</text>
+<text x="1707" y="426.4" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">启动前在线核对执行资格</text>
+<rect x="1577" y="502" width="260" height="128" rx="14" fill="#E6F6F2" stroke="#AEDAD0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1707" y="541.6" fill="#0E5F53" text-anchor="middle" font-size="19" font-weight="700">BuildKit 镜像构建</text>
+<text x="1707" y="563.8" fill="#2F665D" text-anchor="middle" font-size="14" font-weight="400">rootless 离线隔离构建</text>
+<text x="1707" y="583.2" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">输入清单与锁文件摘要校验</text>
+<text x="1707" y="602.4" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">产出 OCI 归档与构建证据</text>
+<path d="M1577 695 A130 13 0 0 1 1837 695 L1837 801 A130 13 0 0 1 1577 801 Z" fill="#E6F6F2" stroke="#AEDAD0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<ellipse cx="1707" cy="695" rx="130" ry="13" fill="#E6F6F2" stroke="#AEDAD0" stroke-width="1.6"/>
+<text x="1707" y="748.5" fill="#0E5F53" text-anchor="middle" font-size="18.5" font-weight="700">本地工作盘与缓存</text>
+<text x="1707" y="769.9" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">Git 源码工作区 · 依赖缓存</text>
+<text x="1707" y="789.1" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">磁盘占用计量与确认回收</text>
+<rect x="1577" y="864" width="260" height="134" rx="14" fill="#E6F6F2" stroke="#AEDAD0" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="1707" y="907.0" fill="#0E5F53" text-anchor="middle" font-size="19" font-weight="700">预览与验收沙箱</text>
+<text x="1707" y="928.7" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">Docker 隔离容器 · 开发自测</text>
+<text x="1707" y="947.9" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">独立来源正式验收执行</text>
+<text x="1707" y="967.0" fill="#2F665D" text-anchor="middle" font-size="13.5" font-weight="400">隔离预览代理与撤销断开</text>
+<path d="M1577 1061 A130 13 0 0 1 1837 1061 L1837 1173 A130 13 0 0 1 1577 1173 Z" fill="#D8F3EB" stroke="#79C7B5" stroke-width="1.6" filter="url(#cardShadow)"/>
+<ellipse cx="1707" cy="1061" rx="130" ry="13" fill="#D8F3EB" stroke="#79C7B5" stroke-width="1.6"/>
+<text x="1707" y="1117.6" fill="#0A5247" text-anchor="middle" font-size="19" font-weight="700">只读 OCI 归档仓</text>
+<text x="1707" y="1139.3" fill="#255E55" text-anchor="middle" font-size="13.5" font-weight="400">按获批 Release 摘要存放</text>
+<text x="1707" y="1158.5" fill="#255E55" text-anchor="middle" font-size="13.5" font-weight="400">同机只读直取 / 跨机认证传</text>
+<rect x="1978" y="326" width="260" height="128" rx="14" fill="#FFF6EB" stroke="#E1A86B" stroke-width="1.6" filter="url(#cardShadow)" stroke-dasharray="8 5"/>
+<text x="2108" y="365.9" fill="#9A4D00" text-anchor="middle" font-size="18.5" font-weight="700">本机管理员应急入口</text>
+<text x="2108" y="387.3" fill="#7A4B1E" text-anchor="middle" font-size="13.5" font-weight="400">预授权管理员手动触发</text>
+<text x="2108" y="406.5" fill="#7A4B1E" text-anchor="middle" font-size="13.5" font-weight="400">维护锁隔离旧控制指令</text>
+<text x="2108" y="425.7" fill="#7A4B1E" text-anchor="middle" font-size="13.5" font-weight="400">重连后核对状态并双向交还</text>
+<rect x="1978" y="502" width="260" height="136" rx="14" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="2108" y="546.2" fill="#0B4F9C" text-anchor="middle" font-size="20" font-weight="700">Remote Agent</text>
+<text x="2108" y="568.4" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">主动出站认证 · 在线步骤许可</text>
+<text x="2108" y="587.6" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">Linux 单调时钟校验窗口</text>
+<text x="2108" y="606.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">SQLite 本地锁与步骤账本</text>
+<rect x="1978" y="686" width="260" height="132" rx="14" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="2108" y="728.0" fill="#0B4F9C" text-anchor="middle" font-size="19" font-weight="700">Compose 多服务运行</text>
+<text x="2108" y="749.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">前端 / 后端 / 多服务编排</text>
+<text x="2108" y="768.9" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">步级只读挂载密钥与配置</text>
+<text x="2108" y="788.0" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">服务健康检查与机内探针</text>
+<path d="M1978 881 A130 13 0 0 1 2238 881 L2238 987 A130 13 0 0 1 1978 987 Z" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<ellipse cx="2108" cy="881" rx="130" ry="13" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6"/>
+<text x="2108" y="934.5" fill="#0B4F9C" text-anchor="middle" font-size="18.5" font-weight="700">迁移与业务数据卷</text>
+<text x="2108" y="955.9" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">线性 / 自定义迁移结果核对</text>
+<text x="2108" y="975.1" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">业务数据库与持久化数据卷</text>
+<rect x="1978" y="1052" width="260" height="134" rx="14" fill="#E5F2FF" stroke="#B5D2EB" stroke-width="1.6" filter="url(#cardShadow)"/>
+<text x="2108" y="1095.0" fill="#0B4F9C" text-anchor="middle" font-size="19" font-weight="700">在线备份与隔离恢复</text>
+<text x="2108" y="1116.7" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">一致性快照 · 加密异机副本</text>
+<text x="2108" y="1135.9" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">还原前盘点节点与任务状态</text>
+<text x="2108" y="1155.0" fill="#3B5B78" text-anchor="middle" font-size="13.5" font-weight="400">核对通过后再授权恢复运行</text>
+<rect x="313.9" y="353.5" width="118.1" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="373.0" y="371.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">HTTPS / SSE</text>
+<rect x="147.7" y="415.5" width="84.6" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="190.0" y="433.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">本地 IPC</text>
+<rect x="689.2" y="285.5" width="49.5" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="714.0" y="303.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">读写</text>
+<rect x="1065.2" y="285.5" width="49.5" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="1090.0" y="303.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">队列</text>
+<rect x="517.5" y="401.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="556.0" y="419.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">业务命令</text>
+<rect x="852.1" y="406.5" width="99.8" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="902.0" y="424.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">状态 / 事件</text>
+<rect x="1307.5" y="401.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="1346.0" y="419.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">队列派发</text>
+<rect x="1066.6" y="401.5" width="90.8" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="1112.0" y="419.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">领域工作流</text>
+<rect x="1223.5" y="681.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="1262.0" y="699.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">工具调用</text>
+<rect x="1388.3" y="125.5" width="127.3" height="25" rx="11" fill="#FFFFFF" stroke="#4A6FA5" stroke-width="1.2"/>
+<text x="1452.0" y="143.0" fill="#4A6FA5" text-anchor="middle" font-size="13.5" font-weight="600">模型推理 / 计费</text>
+<rect x="1438.2" y="588.0" width="87.5" height="44" rx="11" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.2"/>
+<text x="1482.0" y="606.0" fill="#0F766E" text-anchor="middle" font-size="13" font-weight="600">runner/v1</text>
+<text x="1482.0" y="623.0" fill="#0F766E" text-anchor="middle" font-size="13" font-weight="600">认证通道</text>
+<rect x="1668.5" y="465.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#2B7A6E" stroke-width="1.2"/>
+<text x="1707.0" y="483.0" fill="#2B7A6E" text-anchor="middle" font-size="13.5" font-weight="600">构建任务</text>
+<rect x="1657.1" y="643.5" width="99.8" height="25" rx="11" fill="#FFFFFF" stroke="#2B7A6E" stroke-width="1.2"/>
+<text x="1707.0" y="661.0" fill="#2B7A6E" text-anchor="middle" font-size="13.5" font-weight="600">源码 / 缓存</text>
+<rect x="1668.5" y="826.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#2B7A6E" stroke-width="1.2"/>
+<text x="1707.0" y="844.0" fill="#2B7A6E" text-anchor="middle" font-size="13.5" font-weight="600">沙箱挂载</text>
+<rect x="1668.5" y="1010.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#2B7A6E" stroke-width="1.2"/>
+<text x="1707.0" y="1028.0" fill="#2B7A6E" text-anchor="middle" font-size="13.5" font-weight="600">归档入库</text>
+<rect x="1866.8" y="913.0" width="82.3" height="44" rx="11" fill="#FFFFFF" stroke="#0D7A67" stroke-width="1.2"/>
+<text x="1908.0" y="931.0" fill="#0D7A67" text-anchor="middle" font-size="13" font-weight="600">只读 OCI</text>
+<text x="1908.0" y="948.0" fill="#0D7A67" text-anchor="middle" font-size="13" font-weight="600">归档交接</text>
+<rect x="1467.8" y="1273.5" width="394.3" height="25" rx="11" fill="#FFFFFF" stroke="#0B5CAB" stroke-width="1.2"/>
+<text x="1665.0" y="1291.0" fill="#0B5CAB" text-anchor="middle" font-size="13.5" font-weight="600">出站认证通道 · 计划 / 步级许可 / 加密密钥 / 状态回报</text>
+<rect x="701.3" y="1345.5" width="237.5" height="25" rx="11" fill="#FFFFFF" stroke="#5C7894" stroke-width="1.2"/>
+<text x="820.0" y="1363.0" fill="#5C7894" text-anchor="middle" font-size="13.5" font-weight="600">隔离预览代理（独立域名 / TLS）</text>
+<rect x="408.4" y="1299.5" width="127.3" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="472.0" y="1317.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">告警推送 / 确认</text>
+<rect x="2051.2" y="465.5" width="113.5" height="25" rx="11" fill="#FFFFFF" stroke="#B45309" stroke-width="1.2"/>
+<text x="2108.0" y="483.0" fill="#B45309" text-anchor="middle" font-size="13.5" font-weight="600">维护锁 / 交还</text>
+<rect x="2069.5" y="649.5" width="77.1" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="2108.0" y="667.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">步级部署</text>
+<rect x="2051.2" y="830.5" width="113.5" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="2108.0" y="848.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">迁移 / 持久化</text>
+<rect x="2058.1" y="1013.5" width="99.8" height="25" rx="11" fill="#FFFFFF" stroke="#6D87A0" stroke-width="1.2"/>
+<text x="2108.0" y="1031.0" fill="#6D87A0" text-anchor="middle" font-size="13.5" font-weight="600">快照 / 还原</text>
+<rect x="791.8" y="125.5" width="136.5" height="25" rx="11" fill="#FFFFFF" stroke="#4A6FA5" stroke-width="1.2"/>
+<text x="860.0" y="143.0" fill="#4A6FA5" text-anchor="middle" font-size="13.5" font-weight="600">Hub 外部存活探测</text>
+<rect x="2294.5" y="408.0" width="75.0" height="44" rx="11" fill="#FFFFFF" stroke="#4A6FA5" stroke-width="1.2"/>
+<text x="2332.0" y="426.0" fill="#4A6FA5" text-anchor="middle" font-size="13" font-weight="600">业务入口</text>
+<text x="2332.0" y="443.0" fill="#4A6FA5" text-anchor="middle" font-size="13" font-weight="600">外部探测</text>
+<rect x="40" y="1426" width="2320" height="62" rx="12" fill="#F8FAFC" stroke="#D5E1EC" stroke-width="1.2"/>
+<line x1="68" y1="1457" x2="116" y2="1457" stroke="#6D87A0" stroke-width="2.2" marker-end="url(#arr_6D87A0)"/>
+<text x="128" y="1462" fill="#334E68" font-size="14.5">实线：调用与数据流（跨层写操作带稳定操作 ID 与摘要）</text>
+<line x1="575" y1="1457" x2="623" y2="1457" stroke="#0D7A67" stroke-width="2.4" marker-end="url(#arr_0D7A67)"/>
+<text x="635" y="1462" fill="#0E5F53" font-size="14.5" font-weight="600">青绿线：只读 OCI 归档交接（同机直取零回传 Hub）</text>
+<rect x="1065" y="1445" width="34" height="24" rx="5" fill="#FFF6EB" stroke="#E1A86B" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text x="1111" y="1462" fill="#7A4B1E" font-size="14.5">虚线框：预配置应急或隔离分组</text>
+<rect x="1400" y="1445" width="34" height="24" rx="5" fill="#FFFBEB" stroke="#E4CA82" stroke-width="1.6"/>
+<text x="1446" y="1462" fill="#7C5200" font-size="14.5">暖色框：非 Task 独立分析、预授权与密钥分权</text>
+<text x="2336" y="1462" fill="#0B4F9C" text-anchor="end" font-size="15" font-weight="700">业务自治：Hub 离线后目标机服务继续独立运行</text>
+</g>
+</svg>

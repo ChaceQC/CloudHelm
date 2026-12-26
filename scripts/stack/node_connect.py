@@ -45,7 +45,7 @@ def package(ca, token):
     files = subprocess.check_output(["git", "ls-files", "-z", "--cached",
         "--", "database", "modules", "packages/contracts", "services/dev-runner", "services/remote-agent",
         "scripts", "infra/reference-build", "infra/runtime/buildkit.apparmor", "examples/standalone-project",
-        "docs/acceptance/reference", "docs/implementation/reference-requirements-r1.md",
+        "docs/acceptance/reference",
         "pyproject.toml"], encoding="utf-8")
     output = BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz", compresslevel=1) as archive:

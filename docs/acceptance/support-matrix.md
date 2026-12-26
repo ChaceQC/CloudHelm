@@ -1,95 +1,66 @@
-# 支持矩阵 r43
+# CloudHelm 支持矩阵
 
 > 修订日期：2026-12-26（Asia/Shanghai）
-> Desktop 与 Hub 当前使用 `p1-hub-api-r31`。历史演练保留当时的版本和环境。
-> 历史原始 JSON 已于 2026-10-24 移除，需要追溯可看提交 `b20a5e3`。
+> 现行代码基线：软件与 Desktop `0.35.0`；工作流应用 `0.18.0`（DBOS SDK `3.2.0`）；Hub API `hub-api-r32`；核心契约 `decisions-r1`、`sync-r1`、`agent-stream-r1`、`project-descriptor-r2`、`cloudhelm.compose-r3`（`compose-parser-r3`）、`build-definition-r6`、`operations-tools-r2`
 
-相关记录：[P1.2 记录](p1/p1-2.md)、[P1.1 记录](p1/p1-1.md)、[示例项目规格](../implementation/reference-chain.md)、[A01](p0/A01.md)、[A02](p0/A02.md)、[P0 拓扑快照](p0/topology-s2413-r2.md)、[s2413 决定](../decisions/p0/s2413-development-envelope.md)、[示例适用决定](../decisions/p0/reference-applicability.md)和[P0 出口评审](p0/exit-review.md)。每条验证结论只对应当时测过的版本、输入和环境。
+本文以仓库现行源码与最新验收记录为依据，列出各功能域已经验证的能力、当前边界与限制，以及明确拒绝的产品入口。每条验收结论仅对应记录中所测的版本、输入与环境，不代表尚未测过的组合或生产环境已达到上线条件。
 
-## 1. 已验证支持的能力
+- 现行版本与协议定义：[pyproject.toml](../../pyproject.toml)、[Desktop package.json](../../apps/desktop/package.json)、[Hub 边界契约](../../services/hub-api/contracts.py)、[Compose 解析器](../../modules/delivery/compose.py)、[通用 OCI 镜像仓库客户端](../../modules/delivery/registry.py)
+- 现行验收记录：[通用开发与运维验收](universal-dev.md)、[阶段 0 验证](backend-refactor/phase-0.md)、[阶段 1 验证](backend-refactor/phase-1.md)、[阶段 2 验证](backend-refactor/phase-2.md)、[项目进度](../../PROJECT_PROGRESS.md)
+- 常用开发与排障手册：[Hub 开发与维护](../development/hub.md)、[Desktop 说明](../development/desktop.md)、[Agent 运行时](../development/agent-runtime.md)、[部署交付](../development/delivery.md)、[Remote Agent](../development/remote-agent.md)、[预览与人测](../development/previews.md)、[持续运维](../development/operations.md)、[资源管理](../development/resources.md)、[日常检查](../development/checks.md)
 
-以下能力已在对应版本和环境中测过（接口检查和实机运行分开记）：
+## 1. 现行组件与协议基线
 
-| 能力 | 已验证范围与依据 | 还没覆盖的部分与限制 |
-|---|---|---|
-| 工程操作、只读分析与同机资源 | [阶段 2 验证](backend-refactor/phase-2.md)覆盖操作查询、断连核对、人工预览、独立计费、节点绑定和跨安装竞争。静态站点部署后仍剩一半额度 | WSL 实测容器 CPU、内存和进程数，模拟磁盘边界和模型响应。未做跨机断网和原生窗口操作 |
-| 自动开发、返工和合入 | [阶段 1 验证](backend-refactor/phase-1.md)覆盖暂停恢复、多人依赖、人工接管、两轮合入、推送核对和按策略申请发布。停止开发预览后原工作区仍可编辑 | 使用临时 PostgreSQL、DBOS、Git 裸仓库和本机 HTTP 服务。模拟模型、镜像构建和代理断开，未测公网推送和原生窗口 |
-| 任务启动、交付进度与环境预授权 | [阶段 0 验证](backend-refactor/phase-0.md)覆盖 Worker 重启、重复提交、取消后回报、授权范围与撤销。WSL 的两个隔离环境使用同一 Release，获授权的环境启动站点并通过健康检查，另一个等待审批 | 使用本机镜像和进程内通道，未测跨机传输、真实模型和原生窗口操作 |
-| 部署密钥、机密文件与外部配置（阶段 C/D） | [阶段 D 记录](../../PROJECT_PROGRESS.md#2026-12-23-接口同步全量核对与文档更新阶段-d)与[阶段 C 记录](../../PROJECT_PROGRESS.md#2026-12-23-部署密钥机密文件与外部配置阶段-c)在 WSL 通过 `check_database`（97 表、`cloudhelm_api` 禁读密文表）、`check_public_contracts`（Hub 168 路径 / 191 操作、Remote 16、Runner 13）、`check_secrets_stage_c`（含纯 API `/health` 探测、WSL 真实容器只读挂载与断网重启）及全套 P4/P5/P6/多服务回归；在 Windows 原生 Tauri 窗口完成环境变量密钥录入、`.pem` 证书和 `.json` 配置文件上传、计划生成与批准点击；在独立 Debian 13 节点 `10.8.0.88` 完成 SSH 引导、步级许可拉取落盘、`0400`/`0444` 只读挂载、完整 30 秒 `health_verify` 窗口（回环 `127.0.0.1:58480/health` 返回 4 项 SHA-256 一致）与断网重启恢复 | 未测整机重启与公网 TLS 通道 |
-| Agent 联网查阅工具（阶段 B/D） | [阶段 D 记录](../../PROJECT_PROGRESS.md#2026-12-23-接口同步全量核对与文档更新阶段-d)与[阶段 B 记录](../../PROJECT_PROGRESS.md#2026-12-23-agent-联网工具阶段-b)在 WSL 通过 `check_web_tools_stage_b`（SSRF 拦截、302 跳内网、截断、域名白/黑名单、`named-r5`、SearXNG 适配、HTML 提取、开关、配额、撤权与防死循环），通过 `cloudhelm.sh up` 拉起真实 `searxng` 容器完成 JSON 搜索、HTTPS 文档抓取改代码与开发容器断网核对；在 Windows 原生 Tauri 窗口完成项目联网开关和域名白名单保存及重载核对 | WSL 走 TUN Fake-IP（`198.18.0.0/15`）代理时需开启 `CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS=1`；未接真实付费模型做长程联调 |
-| 多类型项目预览与产物核验人工测试（阶段 A） | [阶段 A 记录](../../PROJECT_PROGRESS.md#2026-12-23-多类型项目预览与人工测试解耦阶段-a)在 WSL 通过 `check_preview_stage_a`（`web_http`/`api_http`/`none` 配置校验、代理路由、防火墙规则、预览配置解析及 `artifact_review` 产物核验完成报告）和临时 systemd 下的 `check_preview_containers`（静态站、Node 双服务、纯 FastAPI 容器 + iptables + TLS 代理）；在 Windows 原生 Tauri WebView2 核对三种模式界面 | 预览容器使用本机临时回环 TLS 和离线构建镜像；未测正式公网域名和正式 TLS |
-| 导入后检查部署要求 | [第一批记录](../../PROJECT_PROGRESS.md#2026-12-22-跨项目交付第一批)在 WSL 临时库和 Git 仓库核对提交、权限、文件诊断与试查。Windows Edge 使用这些响应验证源码选择器，Tauri 只读路由单测通过 | 使用本地传输和临时存储，未验证公网拉取、原生窗口联调或真实模型。静态报告不判断目标机现场状态 |
-| 只读部署分析、审查与采纳 | [第二批记录](../../PROJECT_PROGRESS.md#2026-12-22-跨项目交付第二批)覆盖 Windows 原生 Tauri 与临时 Hub 的静态检查、发起、历史、费用、取消和两种采纳。后端另查撤权、预算、重试和分支变化 | 使用离线模型响应，由临时验证程序调用 Worker 处理器。未测真实模型效果、实际账单或目标机 |
-| 外部项目开发输入和分工 | 观星手册 v1、v2 可绑定六项输入。临时工作区验证新增 Dockerfile、接管和交还、拒绝跨项写入及合并候选的文件来源 | 其他外部项目尚无对应独立验收包时可先分析 |
-| A 单服务静态站点 | [隔离构建和验收](static-site-release.md)通过后，在[同一目标机](static-site-deployment.md)经原生桌面批准首装与升级。每版仅一个归档、四步部署，无数据库。Edge 核对两版页面。重启执行器后恢复检查，入口脚本返回 HTML 的候选未获发布 | 仅验证观星手册、指定的离线构建文件和回环入口。未测试公网和整机重启。本次引用第四批证据 |
-| B Node 双服务 | [独立验收和部署](multi-service-deployment.md)通过。两个目录分别构建，前端升级时 API 容器编号和启动时间不变。[共享镜像演练](multi-service-deployment.md#5-b-场景的共享镜像和依赖故障)中，API 停止后入口未启动，重新审批恢复成功 | 仅示例离线 Node 配方，API 内部端口 3000、入口容器端口 8080，不支持外部 npm 包 |
-| C 改名便签 | [空库首装与存量升级](multi-service-deployment.md)通过。迁移丢响应后按原操作查回成功结果，入口更新失败后仅补建入口。数据库容器保留，原记录可读 | 限原便签前后端、指定 PostgreSQL 16.13 和线性 Alembic。改名版单独配置执行器和数据库连接，不提供原版专用自动修复、应急切换或快捷重启 |
-| C 原服务名便签 | [原服务名回归](multi-service-deployment.md#4-c-场景的原服务名回归)在另一套空库和安装上完成首装、带记录升级。两个版本各通过 50 项原独立检查 | 使用新交付声明及 58141 回环端口。旧常驻实例和 58080 端口保持原样 |
-| D 队列与 Worker | T30 单独排期 | 尚未验证持久队列、在途消息、非 HTTP 就绪与停机，不能按普通 HTTP 服务部署 |
-| P5-13 GHCR 镜像推拉与核对 | [外部集成验收](p5/integrations.md)在私有测试仓库 `ChaceQC/cloudhelm-p5-lab-20261221` 完成实网推拉（运行 `50736019272`、`50747251827`），双机真实 Docker 完成导入启动核对（WSL `29.1.3` 用 `oci_manifest`，独立 Debian 13 `26.1.5+dfsg1` 用 `oci_config`），离线协议、节点逻辑与归档复查均通过 | 仅支持单平台 `linux/amd64`，每次部署最多一个角色走 GHCR。本机 CLI 缺少包权限，未由独立节点直连真实 GHCR 部署完整便签应用 |
-| P5-14 GitHub Actions 关联与触发 | [外部集成验收](p5/integrations.md)在独立 Debian 13 节点完成实网只读关联（`50736019272`、`50735694252`、`50731201607`）与触发反查（`50747251827`），临时空库 Hub 核对权限、审计与还原隔离，Windows 原生窗口跑通面板联调 | 一套 Hub 仅对应单个项目与工作流，实网查询和触发复用同一测试令牌。不接受 CloudHelm 自身 CI，外部成功仍须平台验收和审批。未在公开或生产仓库测试，独立人工验收未执行 |
-| P5-15a 独立 Runner 断线与跨机重建 | [双机演练](p5/runner.md)在 Debian 13 与 WSL 双机验证拒绝超限申请、强杀控制器后查回原容器与序号 `3`、停止回收后跨机按锁定提交重建工作区并拒绝旧写入版本 | 仅断开本机控制器，未切断 `runner/v1` 网络，未接入 Hub PostgreSQL 或 DBOS，未测跨机自动迁移与断线告警延迟 |
-| P5-15b 原生窗口联验与 P5 阶段报告 | [原生窗口记录](p5/desktop.md)与[P5 阶段报告](p5/README.md)在 `0.34.0 / p1-hub-api-r22` 原生窗口内完成第一场（认领、确认收到、恢复后关闭、核对 4 条真实 HTTPS 通知）与第二场（停机预设诊断、容器日志与指标、申请并批准重启、搜索故障修复、排队与预算页签）。Hub 数据库由初始化 `12,909,591` 字节增至 `13,982,743` 字节（+`1,073,152` 字节） | 快速联验中的节点部署与探测样本由脚本推进，窗口步骤由代理受托操作。独立人工验收、生产通知渠道和正式安装包留待 P6 |
-| P5-06～08 排查与处置 | [独立节点停机演练](p5/restart.md)核对脱敏日志、资源指标、预设诊断和获批重启。丢弃首次响应后，按原操作查回结果。另查[运维 Agent 申请和还原隔离](p5/checks.md) | 仅支持按原镜像重启便签后端。运维角色用本地模拟的模型响应验证，未接入 HolmesGPT。审批由代理受托执行 |
-| P5-09～12 只发布修复 | [独立节点的三次构建、两次部署](p5/repair.md)确认主线 B 未上线，维护分支以 A 为起点，C 恢复搜索并保留原便签。故障关闭时回合并任务仍为草稿 | 未执行回合并或处理冲突。业务检查通过，WSL 清理命令退出 1 后已按原实例回收开发盘。Windows 原生联验留待 P5-15b |
-| P5-11 紧急排队和应急预算 | [临时库和 DBOS 队列](p5/checks.md)核对普通队首最多被越过两次、重任务槽位、应急额度审批、到期后拦截 SDK 重试和迟到账单归属 | 同时排队的任务为构造输入，HTTP 429 和账单使用本地模拟输入，未实际扣费 |
-| P5-02～05 持续运维 | [独立节点、真实 Worker 和原生窗口](p5/incidents.md)核对双端探测、版本差异、故障、通知与恢复。单独停测试 Hub 验证告警 | 当前仅支持便签入口和本机 HTTPS 演练渠道。独立监测与 Hub 分进程，未验证宿主机停机、生产联系人或独立人工值班 |
-| P5-01 环境状态 | [独立目标机和 Windows 原生窗口](p5/environment.md)验证机内读成功、机外单条便签 503、管理通道过期与重连。环境查询按项目授权，保留历史部署结果。另用合成通知验证 HTTPS 接收端去重和重启后查询 | 该轮 HTTP 检查由脚本发起，窗口由代理受托操作 |
-| P4 便签发布和升级 | [本机三版发布](p4/release-resume.md)和[独立目标机构建及交付](p4/node-release.md)均通过 50、53、51 项检查。目标机使用本机镜像，断线后重连并重新登记执行器，迁移中撤权后恢复升级，第三版读回三条便签 | 仅验证便签示例。部署演练使用临时凭据和隔离网络，未测试生产流量 |
-| P4 清理、停止与恢复 | [归档清理](p4/archive.md)覆盖首装和已有服务。[许可检查](p4/permits.md)覆盖取消、撤权、响应丢失、时间边界和重复上报。见[恢复操作](../development/p4-recovery.md) | 许可专项模拟容器和时钟读数。另在本机容器中验证迁移期间撤权。结果不明时仍保留环境占用 |
-| P4 应急交还 | [销毁原库后](p4/emergency.md)按停写记录和目标机报告补记审批。缺少解锁确认时拒绝启动。还原库重新交还、授权并再次部署成功 | 隔离期间用进程内通道，模拟业务容器和两方管理员。生产入口继续关闭 |
-| P4 执行器与数据恢复 | [独立 Runner](p4/remote-runner.md)接管原容器并核实回收。[加密副本](p4/encrypted-backup.md)在另一台主机取回项目和账本。[日常 Hub 备份](p4/restore-resume.md)异机取回后启动 API 和 Worker。[便签同机新安装](p4/node-release.md#同机新安装恢复便签)核对原三版镜像，从异机业务快照恢复三条便签并新增第四条 | 未测整机重启和解密身份丢失。便签镜像仅在原机保留，无法用于整机丢失后恢复原版 |
-| P4 工作流和会话 | [同版重启](p4/switch.md)、[重复回复](p4/worker-replies.md)、[真实构建中断](p4/build-resume.md)和[合入后核对](p4/git-recovery.md)分别验证恢复与去重 | 旧工作流标记和模型响应由脚本提供。未迁移历史工作流 |
-| P4 桌面操作和权限 | [Windows 原生窗口](p4/desktop.md)连接真实 Hub 核对停止、磁盘回收、批准恢复和重新登录。换通道后按新编号确认交还 | 受托操作，交还场景中的容器响应为模拟输入，独立人工验收未执行 |
-| P3 便签分工和并行开发 | [P01](p3/README.md)、[P02](p3/p02.md)、[P03](p3/p03.md) 已验证协调建议、独立工作区、真实并发模型请求、文件权限和共用预算 | 模型费用按登记单价计算，另有两次失败待核。没有测两套完整构建并发 |
-| P3 会话等待和改需求 | [P04](p3/p04.md) 和 [P05](p3/p05.md) 已验证收信、暂停、重启恢复、保留工作区、增减人员和不受影响的开发项继续运行 | P04、P05 分项验证。原生端中途变更另见 P08 |
-| P3 组合和正式验收 | [P06](p3/p06.md) 两轮页面联调通过。[P07](p3/p07.md) 正式报告 52 项通过，单独演练了只退回前端再重新验收 | 页面验收使用 Windows Edge。Tauri 操作另见 P08 |
-| P3 工作项进度和接管 | [P08](p3/p08.md) 在 Windows 原生端接手前端，关窗后后端继续，交还后保留提示文案。两位开发者各提交一份候选，组合后 52 项通过，已合入并完成 | 隔离库用模拟审查，模型和任务启动由脚本调用应用处理器。费用按登记单价计算。独立人工审批、人工测试和正式安装包未验收 |
-| P3 单人和双人实验准备 | [分项检查](research/p09-readiness.md)覆盖单人搜索变更、决策回放和费用统计。[队首正式验收](research/p09-platform.md)通过文案 51 项与迁移 53 项，覆盖原标签页候选保留、旧库升级和重启后读写 | 使用已知改动，没有执行审批或合入。独立开发环境和预览的迁移选择只做了定向验证。正式对照尚未开始 |
-| P3 合入与完成 | [原任务](p3/p07.md#原任务的合入与完成)已合入 `fb7268f`，三项确认后并发完成只生成一份报告。[独立测试项目](p3/p07-exercise.md)验证了目标前进后重新验收和再次审批 | 原任务由 Codex 受托使用演示账号操作，独立项目使用模拟审批。未验收独立人工审批 |
-| 首次安装归档中断的手动清理 | 源码 `0.9.0`、迁移 `0010_p1_archive_closeout`；旧 SQLite 作废/重启和隔离 PostgreSQL/HTTPS 42 项检查通过，并只读核对原目标库和现场，见 [C06/C07](p1/archive-closeout.md) | 仅适用于起始修订 0、空环境、没进运行阶段的首次归档；部分输入用测试夹具，原目标尚未实际解锁，磁盘占用保持。未覆盖完整交付、P4 恢复和人工验收 |
-| 归档总时限与回执补报 | 源码 `0.8.2`；进程组总时限、慢流阻塞、转换/CLI 中断、完成凭据校验、原结果补报和本地账本收齐通过定向测试，见[进度](../../PROJECT_PROGRESS.md#2026-10-27p1-剩余收尾与-p2-入口核对) | HTTP、CLI 和 daemon 输入含测试夹具；未验证真实 Docker daemon 退出或完整远端部署；缺完成凭据的旧部分归档保持 `unknown` |
-| 目标连接重试（P1.4-02） | 源码 `0.7.1`、工作流 `0.7.0`；WSL 与独立目标间证书校验、执行器认证、时钟观测、计划审批和首个许可通过，完成部分归档传输，见[进度](../../PROJECT_PROGRESS.md#2026-10-25p14-02-目标连接重试) | 1 Mbps 带宽下未传完归档和部署；未测总时限自动中断、整机重启、整机容量和人工验收 |
-| 远端通道与账本（P1.4-02） | 源码 `0.7.0`、迁移 `0008_p1_4_remote`；真实 `BuildRun`、三角色 OCI 归档、Release、五步部署配方和 50 项独立 HTTP 验收通过 | 目标机 HTTPS 回连、归档传完和实际部署结果待补；未测整机重启、4 核 8GB 容量和人工验收 |
-| 共享宿主资源（P1.3-01） | 源码 `0.4.0`、迁移 `0005_p1_3_resources`；280 项测试覆盖真实 PostgreSQL 并发申请、双进程 SQLite 确认恢复、双 Runner 共享预算、CPU/内存/PID/tmpfs 硬限及停止不明保守占用 | 仅限 WSL Linux/amd64、systemd/cgroup v2 和测试参数（128MiB/0.5CPU/32PID/8MiB，非整机容量结论）；未覆盖运行中扩缩容、Compose、独立主机和人工验收 |
-| 增量开发环境（P1.2） | 源码 `f04e5a7`、`0.3.0`、迁移 `0004_p1_2_development`；319 项测试通过，覆盖源码刷新、候选保持、依赖复用与锁失效、休眠恢复、数据重建和销毁 | 仅限本机 WSL 便签项目后端（单文件 48KiB、整包 64KiB）；未覆盖完整预览、整机容量、远端部署和人工验收 |
-| 示例项目工程链（P1.2） | 源码 `1182160`、`0.2.0`、迁移 `0003_p1_2_builds`；290 项测试覆盖源码导入、改文件、冻结候选、离线构建、三份 OCI 归档、启动和数据重建，确认 8GiB 存储池回收 | 仅限本机 Ubuntu 24.04 便签项目；未覆盖通用仓库、预览、整机容量、远端部署和人工验收 |
-| Hub 身份、命令与 Task 基础 | `0.1.0`、PostgreSQL 16.13、DBOS 3.2.0、迁移 `0001_p1_1`；125 项测试覆盖角色鉴权、同库事务、Task 竞争和单 worker | 部分正向用例用 `protocol_validation` 模拟来源；DBOS 系统 schema 精确版本为 `null`；不支持多机 HA |
-| 模型 / Gateway / DBOS | `gpt-6-luna / max`、单 worker、精简引用适配；覆盖 A01 和 [A02](p0/A02.md) 恢复后新请求、消费后失败检查点和断流 | 未知费用留待核对；不支持的档位拒绝；不支持多 worker 或跨版本恢复 |
-| 数据库迁移 | 覆盖 PostgreSQL 16.13、单目标线性 Alembic 两修订升级和 head 核对；[迁移决定](../decisions/p0/migration-contract.md) 定单事务模式与五类查询 | 不支持非线性迁移、并行迁移、任意 shell、自动 downgrade 和非事务迁移 |
-| 示例项目浏览器 UI | 内嵌浏览器完成 CRUD、报错提示和表单保留；外部 HTTP 脚本覆盖同源静态资源和 API | 仅覆盖便签 Web UI，未测其他浏览器和 Tauri 原生隔离 |
-| P0.3 核心模型与规则 | 独立 `p0-decisions-r1` 模型、JSON Schema 和纯函数测试通过 | 仅测模型和纯函数，不含数据库约束、真实鉴权和物理执行 |
+| 组件或接口 | 现行版本 / 协议标识 | 说明 |
+| --- | --- | --- |
+| CloudHelm Hub（API 与 Worker） | `0.35.0` / 工作流 `0.18.0` | 模块化单体，PostgreSQL 16.x（业务表 109 张 + 同库 `dbos` schema），Python 3.12 |
+| Hub 公开 OpenAPI | `hub-api-r32`（`0.18.0`） | 195 条路径、236 个操作、467 个模型，快照位于 [hub.json](../../packages/contracts/openapi/hub.json) |
+| Remote Agent 公开 OpenAPI | `0.14.0` | 18 条路径、18 个操作、95 个模型，快照位于 [remote.json](../../packages/contracts/openapi/remote.json) |
+| Dev Runner 公开 OpenAPI | `0.4.0` | 13 条路径、13 个操作、72 个模型，快照位于 [runner.json](../../packages/contracts/openapi/runner.json) |
+| Windows Desktop | `0.35.0` | Tauri 2.12 + React 19 + TypeScript，与 Hub `hub-api-r32` 同版配对 |
+| Compose 发布规范 | `cloudhelm.compose-r3` / `compose-parser-r3` | 顶层 6 字段、服务级 29 字段、网络 `egress` 控制与 `x-cloudhelm` 参数/密钥/配置文件槽 |
+| 项目描述符 | `project-descriptor-r2` | 声明服务、开发环境、预览模式、验收、迁移、备份与可写路径范围 |
 
-## 2. 开发配置与临时拓扑
+## 2. 各功能域支持能力与限制
 
-P1.4-02 曾按授权连接独立 Debian 13.7（Linux 6.12.107，6 核、约 15.5 GiB 内存、Docker 26.1.5、Compose 2.39.4），在专属 PostgreSQL 16.13 上跑通 11 项迁移适配器实测（含账本、修订号、三项后置检查、异摘要拒绝及容器重启持久化，测试后已清理）。该测试不含在线许可签发、完整部署、目标整机重启和 4 核 8GB 容量。
+以下各项均严格区分“已验证能力”与“边界和限制”：
 
-| 组合 | 已测内容 | 限制 |
-|---|---|---|
-| WSL 开发环境 | Ubuntu 24.04.4、x86_64、Python 3.12.13、Docker 29.1.3 / Compose 2.40.3 | 仅用于开发和本机测试（可用内存约 7.36 GiB，非 8 GiB light 整机容量） |
-| 示例项目开发 Compose | Docker BuildKit 双目录独立构建、锁定镜像摘要、健康检查、迁移、故障和持久化通过 | 仅作开发测试夹具；正式运行配置由两阶段解析编译生成 |
-| s2413 同机开发组合 | Debian 13、x86_64、6 CPU、约 15.51 GiB RAM、Docker 26.1.5 / Compose 2.39.4（仅留只读快照，4 个候选目录未创建） | 尚未安装登记，未知占用上界未确认前暂停新资源分配 |
+| 功能域 | 已验证能力 | 边界与限制 |
+| --- | --- | --- |
+| 核心契约、数据库与增量同步 | [契约规则校验](../../tests/contracts/rules/__main__.py)、三份 OpenAPI 一致性、[数据库初装与分权](../../tests/integration/database/init_and_roles.py)（109 张业务表、`cloudhelm_api` 禁读密文表、事务回滚）与[增量同步](../../tests/integration/sync/snapshot_and_stream.py)（`sync-r1`、快照与 SSE 补读、撤权清空）均通过 | 不支持多机高可用 Hub、不提供旧版数据库升级或跨 DBOS 版本迁移；开发阶段始终从空库安装同版组件 |
+| 开发协作、返工与合并队列 | [阶段 0](backend-refactor/phase-0.md) 与 [阶段 1](backend-refactor/phase-1.md) 验证任务启动回滚、Worker 崩溃找回原 Run、暂停恢复、多人依赖刷新、人工接管与交还、非默认分支合入、两轮合入前后返工、取消撤回队首、推送锁定提交及唯一完成报告 | 集成测试使用临时 PostgreSQL、DBOS、本地 Git 裸仓库与离线模型流；未在大规模并发团队下长期实测公网 Git 推送与真实付费模型 |
+| Agent 运行时与联网查阅 | `agent-stream-r1` 实时流、单 Session 最多一个活跃 Run、精确十进制计费与未知用量保留；[联网查阅工具](../../tests/integration/tool_gateway/web_tools.py)验证 SSRF 拦截、302 跳内网拒绝、域名白/黑名单、SearXNG 搜索、HTML 提取、配额与撤权；详见 [Agent 运行时](../development/agent-runtime.md) | 缺少 usage 或定价时保留 `unknown`/`null` 不自行估算；WSL 使用 TUN Fake-IP 代理时需开启 `CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS=1`；长程真实付费模型联调待单独记录 |
+| 通用多技术栈项目与预览人测 | [通用开发与运维验收](universal-dev.md)覆盖 4 类真实技术栈（React/Vite SPA、Go 1.26+Redis+PostgreSQL 18.7、Node.js 22 全栈 WebSocket、5 服务+0 端口 Worker）；支持 `web_http`/`api_http`/`none` 三种预览模式、多入口 `entries`、Bearer 透传、RFC 6455 WebSocket、大图上传、iptables 与本机回环 TLS 代理，以及无 HTTP 入口的 `artifact_review` 产物核验人工测试；详见 [预览方案](../decisions/preview-access.md) | 预览容器目前使用本机回环 TLS 与隔离网络；正式公网域名、正式 TLS 证书链及 Windows WebView2 / Linux WebKitGTK 原生六组隔离验收尚未全部完成，对应正式客户端预览入口保持关闭 |
+| 工程操作、只读分析与同机宿主资源 | [阶段 2](backend-refactor/phase-2.md) 验证操作索引与跨项目 404 隔离、按 `operation_id` 预留资源、部署分析与故障调查脱离 Task 独立运行计费、按“项目 + 目标安装 + 平台”明确绑定 Runner 与归档库、同物理宿主机（`physical_host_id`）下构建与部署共享配额竞争及首次部署不吃满节点余量；详见 [资源方案](../decisions/shared-host-resources.md) | 容器 CPU、内存和 PID 硬限已在 WSL Docker 实测，磁盘边界与部分节点断连场景含模拟夹具；运行中原位调额保持关闭；跨机断网与整机重启尚未全量实测 |
+| Compose 编译与部署配置/密钥 | 支持 `cloudhelm.compose-r3`（顶层 6 字段、服务级 29 字段、网络 `egress: restricted/allowed`、`x-cloudhelm` 五类参数与 `env`/`file` 密钥和可选配置文件）；[密钥与挂载验证](../../tests/integration/delivery/secrets_and_mounts.py)及独立 Debian 节点实测通过加密存储、步级许可按需拉取、`0400`/`0444` 只读挂载、非 root 运行及断网重启恢复 | 在无 `CAP_CHOWN` 的非 root WSL 宿主机上会触发开发态只读降级，托管 Linux 节点保持 `chown` + `0400`/`0440`；按步骤按服务最小化下发将在重构阶段 5（ENV-03）进一步收紧 |
+| 通用 OCI Distribution v2 镜像仓库 | [registry.py](../../modules/delivery/registry.py) 支持任意符合 OCI Distribution v2 标准的容器镜像仓库（Docker Hub、GHCR、Harbor、ACR、私有仓库等），覆盖 `WWW-Authenticate` Bearer/Basic 认证挑战、匿名公开镜像拉取、项目级加密托管凭据、HTTPS 校验、跨域安全重定向剥离 `Authorization`、`manifest_digest`/`config_digest` 全量校验与 USTAR OCI 归档拼装 | 仅接受按 `sha256` 摘要锁定的镜像，默认平台 `linux/amd64`；拒绝明文 HTTP、仅凭可变标签拉取与跨仓库凭据复用；多平台镜像需按声明逐平台校验 |
+| 远端部署、许可计时与数据库迁移 | [阶段 0](backend-refactor/phase-0.md)、[阶段 2](backend-refactor/phase-2.md) 与 [通用验收](universal-dev.md) 验证环境级预授权、`hub-monotonic-us-v2` + Linux `CLOCK_BOOTTIME` 步级许可（30s 有效期、5s 启动窗口、60s 样本龄、2,000 ppm 余量）、无数据库部署、线性 Alembic 迁移、通用自定义迁移命令（含 PostgreSQL 18.7）、带迁移风险确认的应用回滚、指定服务重启与在线加密备份 | 许可跨机实网完整部署与目标机整机重启尚未完成；自动 `downgrade` 与非事务 DDL 保持关闭；应用回滚不动业务数据库，覆盖业务数据的还原须单独审批 |
+| 持续运维、监测与外部集成 | [通用验收](universal-dev.md)验证单机多环境容量扣减、5 服务零漂移心跳、0 端口 `process` 探针、多服务实时 SSE 日志脱敏（`[REDACTED]`）、故障调查与重启；[GitHub Actions 集成](../../tests/integration/collaboration/github_actions.py)验证外部工作流只读关联、触发反查与权限审计；详见 [运维说明](../development/operations.md) 与 [GitHub Actions 说明](../development/github-actions.md) | 外部成功不能替代平台验收与审批；生产通知渠道与跨机持续值班尚未做全量人工验收；故障复发建新单、90 秒非整分钟探针精度等改造排在重构阶段 6（OPS-01～04） |
+| 本机应急恢复 | 隔离演练覆盖断连后本机恢复、维护锁拦截普通许可、双方核对与交还控制权；详见 [应急恢复手册](../development/emergency-recovery.md) | 生产应急入口默认关闭（返回 `emergency_mode_disabled`），只允许预先授权的目标机管理员在目标机手动触发，Agent 与 Remote Agent 均无权自主开启 |
+| Windows / Linux Desktop | Windows `0.35.0` 已打通任务协作、实时流、候选与验收、部署配置与密钥上传、计划审批、环境状态、运维故障处理与 GitHub Actions 面板；`generate-agent-contract.mjs --check`、`npm run build` 与 Rust `security` 路由单测通过；详见 [Desktop 说明](../development/desktop.md) | 正式客户端预览入口关闭；生产级 TLS、正式安装包升级与完整独立人工验收待补齐；Linux WebKitGTK 尚未实测 |
 
-## 3. 明确拒绝的产品入口
+## 3. Compose `cloudhelm.compose-r3` 支持字段清单
 
-开发 Compose 的完整 52 字段映射见[示例适用决定](../decisions/p0/reference-applicability.md)。
+以下字段范围直接对应 [modules/delivery/compose.py](../../modules/delivery/compose.py) 与 [packages/contracts/releases/compose.py](../../packages/contracts/releases/compose.py)：
 
-| 能力 | 已测结果 | 拒绝说明 |
-|---|---|---|
-| 早期产品 Compose 实验子集 | 支持 `image`、`environment`、`networks`、`volumes`、`restart`、`healthcheck`；实测拒绝原示例开发 Compose | 拒绝 `build`、`privileged`、`devices`、`network_mode`、`env_file`、`include`、`extends`、`profiles` 和未列字段，绝不剥离安全/资源字段后放行 |
+| 层级 | 支持字段 | 关键约束 |
+| --- | --- | --- |
+| 顶层（6 个） | `name`、`services`、`networks`、`volumes`、`configs`、`x-cloudhelm` | 服务最多 16 个，网络/卷/配置对象各最多 32 个；拒绝 YAML anchor/alias/tag/merge |
+| 服务级（29 个） | `image`、`environment`、`networks`、`volumes`、`ports`、`expose`、`command`、`restart`、`healthcheck`、`depends_on`、`read_only`、`tmpfs`、`mem_limit`、`cpus`、`pids_limit`、`deploy`、`shm_size`、`user`、`working_dir`、`entrypoint`、`dns_opt`、`extra_hosts`、`labels`、`init`、`ulimits`、`stop_grace_period`、`stop_signal`、`configs`、`logging` | `image` 须锁定 `@sha256:...` 摘要；`ports` 仅限 `127.0.0.1` 回环 TCP；`volumes` 仅限已声明本地托管卷；`user` 禁止 `0`/`root`；`labels` 禁止 `cloudhelm.*` 前缀；`logging` 仅限 `json-file` |
+| 网络级 | `driver`、`egress`、`internal` | 仅支持 `bridge`；`egress` 支持 `restricted`（默认，`internal: true`）与 `allowed`（`internal: false`），同时填写 `egress` 与 `internal` 冲突时拒绝 |
+| 扩展 `x-cloudhelm`（4 个） | `contract`、`parameters`、`secret_refs`、`config_files` | `contract` 必须为 `cloudhelm.compose-r3`；参数支持 `enum`/`string`/`integer`/`boolean`/`url`；密钥支持 `env` 与 `file`（`0400`/`0440`）；外部配置文件支持 `0400`/`0440`/`0444` 且可选 |
 
-## 4. 未核验或未实施
+## 4. 明确拒绝的产品入口
 
-以下能力尚未跑完端到端实测，按阶段逐步补齐：
+下列输入或能力在契约层、解析层或权限层直接拒绝，绝不剥离字段后继续通过或静默降级：
 
-| 能力 | 当前进展 | 未覆盖项与限制 |
-|---|---|---|
-| 正式独立交付拓扑 | [G01f](g01.md#原部署操作归档传输中断) 已在独立 Debian 拿到真实批准、首个 v2 许可并开始传归档，中断后按原操作 ID 完成补报 | 原操作待清理；远端迁移、服务更新、健康观察窗口、Hub 离线容忍、目标机重启和整机容量均未测 |
-| 独立开发 Runner（D04） | [初期同机检查](d04.md)覆盖归档回传。[P4 独立主机](p4/node-release.md)在 Debian 13 上用 `serve-independent` 和 HTTPS 通道，验证本地保存归档、正式验收和发布前验证 | 仅覆盖便签项目。尚未在跨机 BuildKit 编译期间重启 Runner 或宿主，D04c 仍有未完成项 |
-| Windows / Linux Desktop | Windows 工程到 `0.34.0`，已接通 Task、快照/SSE 去重、本地命令日志、单 Agent 实时流、候选构建验收、发布验证、远端交付、人测面板、环境状态查询、运维故障处理与 GitHub Actions 面板（配对 `p1-hub-api-r22`），见[客户端说明](../development/p1-desktop.md) | 正式客户端预览入口关闭；生产级 TLS、断网/换号、安装包升级和人工验收未全覆盖；Linux WebKitGTK 未测 |
-| P1.5-02 恢复与控制 | 源码 `0.8.1`、工作流 `0.7.0`、迁移 `0009_p1_5_sync`；已测单 worker SIGKILL、提交后缺检查点、原响应重发、队列/连接池饱和时的控制响应，见 [P1.5-02](p1/p1-5-02.md) | 初始路径不含 AgentRun 和外部 Operation；Runner 故障用模拟输入构造 |
-| 预览 DNS / TLS 与撤销 | [10 月 30 日](p2/p2-4-02-followup.md)测了端口隔离、TLS 断连、Windows 独立窗口和管理 POST/Strict Cookie；[11 月 1 日](p2/p2-4-02-closeout.md)登记本机 1 个预览槽；[E06c](p2/p2-4-02-e06c.md)完成计时接线（2026-12-14 改用 `CLOCK_BOOTTIME` 移除外部时钟证明）；[E07d](p2/p2-4-02-e07d.md#有权审查与合入)完成独立 HTTP 验收与合入 | 本机 WSL/Windows 缺少独立域名和正式 TLS，正式客户端预览保持关闭；[R05b](p2/p2-r05b.md#阶段出口核对)确认 E07e 六组正式预览验收与 E04b 资源收尾未跑 |
-| 普通部署与预览单调计时 | 普通部署许可（[D04 §8.2.1](../design/04-release-deployment.md#821-许可时间协议)）与预览撤销（[D05 §4.4](../design/05-security-sync-operations.md#44-撤销生效连接关闭与代理确认)）使用 Linux `CLOCK_BOOTTIME`。[本机许可检查](p4/permits.md)验证了 5 秒启动窗口、30 秒期限和时钟回拨时拒绝启动 | 未在独立机器上复现。预览撤销另行验证 |
-| 本机应急模式 | [隔离演练](p4/emergency.md)在 Hub 断开后重启后端、切回兼容前端，核对维护锁和双方交还 | 两个管理员角色共用一个 WSL 账号。生产入口保持关闭 |
+| 类别 | 明确拒绝项 | 说明与依据 |
+| --- | --- | --- |
+| Compose 危险或不支持字段（16 个） | `include`、`extends`、`profiles`、`build`、`privileged`、`devices`、`network_mode`、`env_file`、`volumes_from`、`secrets`、`external_links`、`pid`、`ipc`、`cap_add`、`cap_drop`、`security_opt` | 见 [compose.py](../../modules/delivery/compose.py) 的 `DENIED_FIELDS`；另拒绝宿主机 `bind` 挂载、`/var/run/docker.sock`、公网监听端口、root 容器用户及未声明插值 |
+| 容器镜像来源 | 明文 HTTP Registry、无 `@sha256:` 摘要的标签镜像、跨域重定向携带凭据、未通过摘要校验的镜像 | 见 [registry.py](../../modules/delivery/registry.py) |
+| 数据库迁移 | 宿主机任意 shell 脚本、多 root/head 或分叉的 Alembic 链、含 `autocommit_block` 的脚本、跨库迁移、自动 `downgrade` | 见 [迁移方案](../decisions/migration-contract.md) 与 [migrations.py](../../packages/contracts/releases/migrations.py) |
+| 许可与计时 | 旧协议时间域 `hub-monotonic-us-v1`、已废弃的 `support_evidence_digest` 字段、使用系统墙钟替代单调计时、超 30s 有效期或超 5s 启动窗口、到期边界 `U == expires_at` | 见 [许可时间协议](../decisions/permit-time-protocol.md) 与 [permits.py](../../packages/contracts/deployments/permits.py) |
+| 权限与隔离 | 预览 URL 携带票据或凭据、预览读取正式部署环境绑定与线上密钥、Agent 代批部署或代填人工测试结论、生产环境调用本机应急接口（`emergency_mode_disabled`） | 见 [权限方案](../decisions/identity-and-permissions.md) 与 [预览方案](../decisions/preview-access.md) |
+| 资源管理 | 运行中原位修改已分配资源配额、未核实物理宿主机归属的资源池注册、未确认停止或未回收磁盘即提前释放占用 | 见 [共享宿主资源方案](../decisions/shared-host-resources.md) 与 [resources.py](../../packages/contracts/execution/resources.py) |
 
-Compose 的完整产品规范见 D04，新增字段、构建器、迁移模式、客户端或目标机都要补对应验证记录。
+新增字段、镜像仓库特性、迁移模式、客户端路线或目标机环境时，均须同步补充对应的自动化检查与实测记录后再更新本矩阵。

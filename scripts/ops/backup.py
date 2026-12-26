@@ -1,4 +1,4 @@
-"""CloudHelm 离线备份与隔离还原。用法见 docs/development/p4-backup.md。"""
+"""CloudHelm 离线备份与隔离还原。用法见 docs/development/backup.md。"""
 
 import argparse
 from contextlib import closing

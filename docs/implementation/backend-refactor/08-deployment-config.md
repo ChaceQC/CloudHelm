@@ -18,7 +18,7 @@
 
 页面默认展开需要用户处理的项，随时也能展开查看或修改全部配置。每行展示用途、声明位置、是否必填、取值来源、线上正在用的版本和本次选择；密钥类只看得到名称、版本和状态。用户可以一次补齐，也可以先存一部分草稿，之后从待办接着补。配齐后按环境预授权自动部署，或者转入计划审批。
 
-下一版如果只改了页面，沿用还能用的绑定就行。如果新代码让 `jobs` 也开始读客户证书，Hub 会把新增的接收方单独列出来，等有权限的用户确认后再放行——以前给 `api` 的授权不会随代码自动扩散给 `jobs`。如果只是换一张新证书，直接选同一个 Release 和新证书版本重新部署，页面会提前标明只重启 `api`，不动其他服务。
+下一版如果只改了页面，沿用还能用的绑定就行。如果新代码让 `jobs` 也开始读客户证书，Hub 会把新增的接收方单独列出来，等有权限的用户确认后再继续——以前给 `api` 的授权不会随代码自动扩散给 `jobs`。如果只是换一张新证书，直接选同一个 Release 和新证书版本重新部署，页面会提前标明只重启 `api`，不动其他服务。
 
 ## 2. 现在的代码卡在哪里
 
@@ -26,7 +26,7 @@
 
 | 环节 | 当前代码里的问题 |
 | --- | --- |
-| 发现配置需求 | [Compose 编译器](../../../modules/delivery/compose_compiler.py)的 `validate_compose_source` 已经编译出了完整运行规格，却把规格扔了，[检查结果](../../../packages/contracts/p1/deployment_requirements.py)里没有各服务的配置清单。另一边，[项目描述](../../../packages/contracts/p1/project_descriptor.py)允许在服务下写 `environment`、`secrets`、`config_files`，但[发布编译](../../../modules/delivery/compose_delivery.py)完全没读这三项，写进去也不生效。 |
+| 发现配置需求 | [Compose 编译器](../../../modules/delivery/compose_compiler.py)的 `validate_compose_source` 已经编译出了完整运行规格，却把规格扔了，[检查结果](../../../packages/contracts/projects/deployment_requirements.py)里没有各服务的配置清单。另一边，[项目描述](../../../packages/contracts/projects/descriptor.py)允许在服务下写 `environment`、`secrets`、`config_files`，但[发布编译](../../../modules/delivery/compose_delivery.py)完全没读这三项，写进去也不生效。 |
 | Compose 语法支持 | [Compose 解析器](../../../modules/delivery/compose.py)要求环境变量密钥必须写成与变量同名的 `${VAR}`，未声明的 `${VAR:-default}` 在编译时就直接展开成死常量；`env_file`、原生 `secrets` 和[外部 configs 文件](../../../modules/delivery/compose_fields.py)全部直接拒绝，也没法按常规 `.env` 方式导入。 |
 | 选版本与改配置 | [版本库](../../../apps/desktop/src/DeployHubPanel.tsx)点部署只传了环境 ID，没传选中的 `release_id`；[计划弹窗](../../../apps/desktop/src/components/CreatePlanModal.tsx)默认挑列表里最新的 Release，通常要撞上 `config_needed` 报错才弹出缺项表单。完整表单 [DeliveryConfigFields](../../../apps/desktop/src/components/DeliveryConfigFields.tsx) 明明写好了，但 [App](../../../apps/desktop/src/App.tsx) 打开[创建弹窗](../../../apps/desktop/src/components/CreateDeliveryModal.tsx)时写死了绑定环境模式，普通用户根本找不到入口去主动改已有配置或可选项。 |
 | 首次部署与升级取默认值 | [发布验证](../../../modules/delivery/release_validation.py)会给无默认值的必填项自动编造测试输入（比如 `url` 类型填 `http://validation.internal`），而[部署准备](../../../modules/delivery/deployment_prepare.py)首次部署发现没填参数也没默认值时，会直接把这个验证参数拿去当上线值。升级时默认取最近创建的一条配置修订（可能是某个没执行过的计划留下的），原密钥失效时还会悄悄改选一个同名同类型的新版本顶上。 |
@@ -42,7 +42,7 @@
 | 未提供 | 判定兼容、缺项为 0，`api` 直接拿到 `http://validation.internal` | 返回 `config_needed`，列出缺少 `api.SIGN_API_URL`，不生成可执行计划 |
 | 传入 `https://sign.example.invalid` | 判定兼容，`api` 拿到指定地址 | 使用指定地址，标明来源是本次填写 |
 
-当前 Compose 协议版本为 `compose-r3`（见 [compose_contracts.py](../../../packages/contracts/p1/compose_contracts.py)）。各个部署步骤分别允许领取哪些配置材料已在 [阶段 0 决定](../../decisions/2026-12-25-backend-phase-0.md) 明确，阶段 5 将整份计划打包下发收紧成按步骤、按服务最小化下发。
+当前 Compose 协议版本为 `cloudhelm.compose-r3`（解析器 `compose-parser-r3`，见 [compose.py](../../../packages/contracts/releases/compose.py)）。各个部署步骤分别允许领取哪些配置材料已在 [阶段 0 决定](../../decisions/2026-12-25-backend-phase-0.md) 明确，阶段 5 将整份计划打包下发收紧成按步骤、按服务最小化下发。
 
 <a id="discover"></a>
 ## 3. 从代码得出清单，分清每项配置在哪一步用
@@ -74,7 +74,7 @@
 1. **所有入口统一带版本和环境**：环境页、版本库、待办和故障修复入口打开配置时，都带上选中的 `release_id` 和 `binding_id`（从自动交付进来的再带 `delivery_id`）。复用 [DeliveryConfigFields](../../../apps/desktop/src/components/DeliveryConfigFields.tsx) 展示完整清单，“只看缺项”只是一个筛选开关。删掉旧弹窗从验证配置预填参数、按名字自动选密钥的逻辑；切换版本或环境时重新加载，不串用别处的选项。
 2. **新增只读配置预览接口**：在[Hub 交付路由](../../../services/hub-api/routes_delivery.py)提供只读预览，按服务返回线上正在用的版本、下次准备用的选择、取值来源、缺项或失效原因以及可执行动作。节点离线也能先整理配置，真正部署前再查现场；预览接口不写配置修订、计划或操作记录。
 3. **支持精细编辑与防重上传**：普通参数能编辑、恢复声明默认值或清除覆盖；可选配置文件可以明确选择卸下，下次准备部署时不会再被同名文件自动填回去。保留 `secrets`（保留原始字节）和 `config-files`（限 UTF-8 文本）两个上传入口，返回可查询的版本引用，响应丢失时按原提交查询，避免重复建版本。
-4. **明确锁定采用的配置修订**：存草稿不影响正在跑的计划；点「保存并采用」时校验 `expected_config_revision`，通过[create_config](../../../modules/delivery/environment_commands.py)写入完整选择。让[prepare-deployment](../../../packages/contracts/p1/deployment_prepare.py)显式接收选定的 `config_revision_id`，删掉“顺手读最新一条修订”的做法。界面分别展示最近上传、下次选用、计划已锁定和各服务实际生效的版本。
+4. **明确锁定采用的配置修订**：存草稿不影响正在跑的计划；点「保存并采用」时校验 `expected_config_revision`，通过[create_config](../../../modules/delivery/environment_commands.py)写入完整选择。让[prepare-deployment](../../../packages/contracts/deployments/prepare.py)明确接收选定的 `config_revision_id`，删掉“顺手读最新一条修订”的做法。界面分别展示最近上传、下次选用、计划已锁定和各服务实际生效的版本。
 
 | 配置类型 | 自动准备部署时怎么取值 |
 | --- | --- |
@@ -88,7 +88,7 @@
 
 1. **按原交付记录缺配置待办**：把[自动准备](../../../modules/delivery/autopilot_handlers.py)、手动部署和[应用回滚](../../../modules/operations/rollback.py)接到同一套配置解析逻辑。缺配置时，按具体的 `delivery_id`、环境和 `release_id` 记一条待办（带上缺项原因和当时的配置修订）。收件箱直接查这些未结束的请求，就算后面又发了新 Release，老请求的待办依然在、能准确打开；请求被取消或替代后再关掉。
 2. **保存并采用后自动唤醒原流程**：用户在待办里保存并采用新配置时，环境模块在同一个事务里写配置修订、发事件并向 DBOS 入队“继续准备部署”。只上传文件不点采用不会触发部署。继续准备的命令键带上 `delivery_id`、环境、Release 和刚采用的配置修订，既绕开旧的 `config_needed` 缓存，又能保证重复通知只跑一次。Worker 重启后读原记录继续，不靠用户重发需求或一直开着 Desktop。
-3. **生成计划时锁死逐服务配置**：生成计划前重新检查权限、目标顺序、Release 有效性、宿主资源和线上状态。计划写死每个服务实际拿到的普通变量、密钥版本、文件版本和摘要、目标路径、属主和权限。在环境预授权范围内自动放行，超出范围或要求逐次审批的停在审批。补配置、审批部署和填人工测试结论三条记录分开存。
+3. **生成计划时锁死逐服务配置**：生成计划前重新检查权限、目标顺序、Release 有效性、宿主资源和线上状态。计划写死每个服务实际拿到的普通变量、密钥版本、文件版本和摘要、目标路径、属主和权限。在环境预授权范围内自动进入执行，超出范围或要求逐次审批的停在审批。补配置、审批部署和填人工测试结论三条记录分开存。
 4. **计划锁定后的变更处理**：计划锁完后再改选用配置，必须重编计划并重新核对授权。密钥被撤销后，立即停止签发新许可和新的读取请求，并提示哪些正在跑的服务还拿着旧值需要替换。已经启动的步骤先核对原操作和现场；回滚按历史 Release 和当前环境重新选值，不会恢复已撤销的旧密钥。
 
 <a id="apply"></a>

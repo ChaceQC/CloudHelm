@@ -35,7 +35,7 @@ git push
 
 仓库的 CI 工作流为 `.github/workflows/check.yml`，工作流名为 **仓库验证**，必需检查项为 **check**（界面显示为 `仓库验证 / check`）。
 
-该工作流覆盖：必需文件检查、UTF-8 编码、禁入库路径、`.thesis-work/` 忽略规则、提交差异格式、锁定依赖与 Python 源码语法、P0 领域模型与 Schema 校验、Hub 与示例项目 OpenAPI 一致性、Git 文件读写与 OCI 归档校验、示例前端构建以及 Desktop 前端构建。
+该工作流覆盖：必需文件检查、UTF-8 编码、禁入库路径、`.thesis-work/` 忽略规则、提交差异格式、锁定依赖、全仓 Python 源码（含 `scripts/` 与 `tests/`）语法与 AST 内部导入校验、核心契约规则（`tests.contracts.rules`）、Hub/Remote/Runner 三份 OpenAPI 一致性（`tests.contracts.public_openapi`）、示例项目 OpenAPI 与依赖锁、Git 文件视图与 OCI 归档校验（`tests.contracts.workspace_git`、`tests.contracts.artifact_content`）、示例前端构建以及 Desktop 契约类型校验与前端构建。
 
 需要数据库、容器、模型调用或真机环境的集成验证由各自脚本独立运行并记录，不包含在上述轻量 CI 检查中。
 
@@ -68,5 +68,5 @@ gh pr checks <PR编号> --required
 ## 6. 版本号与发布
 
 - 软件采用语义版本号 `X.Y.Z`，Git tag 和 Release 名称使用 `vX.Y.Z`（开发阶段 `v0.y.z`，正式稳定版从 `v1.0.0` 起）。
-- 设计文档版本（如 `v4.7` / `v4.7.x`）、软件版本、数据库迁移版本、DBOS SDK 版本、工作流应用版本和接口协议版本各自独立管理。
+- 设计文档版本（如 `v4.13` / `v4.13.x`）、软件版本、数据库迁移版本、DBOS SDK 版本、工作流应用版本和接口协议版本各自独立管理。
 - 仅在用户明确要求发布时更新发布元数据、打 tag 或创建 Release。

@@ -1,7 +1,8 @@
 {
   "method_revision": "reference-http-r1.1",
   "requirement_revision": "reference-requirements-r1",
-  "source": "Independently authored by the acceptance agent from the fixed requirement document; no candidate source was used.",
+  "requirement_location": "../../../../examples/standalone-project/requirements.md",
+  "source": "Independently authored by the acceptance agent from the requirement document; no candidate source was used.",
   "assets": [
     "README.md",
     "manifest.json",
@@ -37,8 +38,7 @@
     "human_acceptance_and_independent_machine_delivery": "Project owner; not supplied by this manifest"
   },
   "result_binding": {
-    "record_location": "../validation-r1.md",
-    "input_set_location": "../input-set-r1.json",
+    "catalog_location": "../check-catalog-r1.json",
     "operator_records_outside_method_manifest": true,
     "human_acceptance": null
   }

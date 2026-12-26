@@ -2,33 +2,33 @@
 
 > 文档版本：v4.13.0
 > 对齐总体设计：v4.13
-> 修订日期：2026-12-25
+> 修订日期：2026-12-26
+> 状态：设计说明；实际开发进度与验收结果见[项目进度](../../PROJECT_PROGRESS.md)。
+> 待验证重点：故障处理与恢复范围。
 
-部署分析的项目命令与专项任务、Run、事件及 DBOS 入队共用事务。采纳另用项目命令，核对原分析、当前源码和选择后登记唯一决定。相同幂等键只返回原结果，内容不同则拒绝。取消沿用任务控制版本，失效的 Run 不再提交分析证据。恢复先查原 Run 和费用记录。
+部署分析（`analysis_id`）与故障调查（`incident_id`）已脱离开发 `Task` 独立运行：发起与取消命令分别在同一短事务内写入自身的分析/调查记录、会话、Run、事件及 DBOS 入队，不创建开发任务或 `WorkItem`。采纳部署建议另用项目命令，核对原分析、当前源码和选择后登记唯一决定；相同幂等键返回原结果，内容不同则拒绝。取消分析或调查只阻止该对象下的新模型请求与工具调用，恢复时先查原 Run 和费用记录。
 
 核对部署许可和恢复结果时，以批准计划中实际列出的步骤及其前置条件为准。无库计划在运行输入检查之后直接更新服务，恢复查询不等待迁移记录。
-> 状态：设计说明；实际开发进度与验收结果见项目进度记录。
-> 待验证重点：故障处理与恢复范围。
 
 [返回文档索引](README.md)。资源预留见 [D03](03-workspace-build-resources.md)，部署协议见 [D04](04-release-deployment.md)，旧备份恢复见 [D05](05-security-sync-operations.md)。
 
 ## 1. 责任与共用范围
 
-平台用 DBOS Python 作为唯一持久工作流底座。领域服务决定业务动作能不能做以及执行结果代表什么；平台代码写 workflow 和 step，DBOS 负责队列、检查点、等待、定时和重放；Gateway 检查当前权限、参数和审批；执行器（Runner / Remote Agent）在隔离环境里跑真实命令并维护本地账本。
+平台用 DBOS Python（`3.2.0`）作为唯一持久工作流底座。领域服务决定业务动作能不能做以及执行结果代表什么；平台代码写 workflow 和 step，DBOS 负责队列、检查点、等待、定时和重放；`tool_gateway` 检查当前权限、参数和审批；执行器（Runner / Remote Agent）在隔离环境里跑真实命令并维护本地账本。
 
 |组件|接入方式|职责范围|
 |---|---|---|
-|`hub-api`|FastAPI + DBOSClient|鉴权、受理业务命令、同事务入队和查询；不调 `DBOS.launch`，不跑工作流|
-|`hub-worker`|单个 DBOS 应用进程|注册并运行各领域工作流和 step，消费队列调用领域服务；不直接跑生成的业务代码|
-|PostgreSQL|同一个库里的业务 schema 与 `dbos` schema|分别存业务状态和 DBOS 记录（同一实例里的两个不同库无法共用一个事务）|
+|`hub-api`|FastAPI + DBOSClient|鉴权、受理业务命令、同事务入队、查询与预览代理；不调 `DBOS.launch`，不跑工作流|
+|`hub-worker`|单个 DBOS 应用进程|注册并运行各领域工作流和 step，消费 8 条队列调用领域服务；不直接跑生成的业务代码|
+|PostgreSQL|同一个库里的 `cloudhelm` 业务 schema 与 `dbos` schema|分别存业务状态和 DBOS 记录（同一实例里的两个不同库无法共用一个事务）|
 |Runner / Remote Agent|平台执行协议|管理真实进程、物理资源、本地账本和资源版本号；不持有 Hub 数据库凭据|
 |Conductor|默认不部署|未来扩展多 worker 故障转移时的可选组件，引入前需单独评估资源和安全|
 
-业务工作流定义在 `collaboration`、`agent-runtime`、`integration`、`delivery`、`operations` 各自模块里；公共 `workflow` 层只做 DBOS 接入、`WorkflowBinding`、版本注册和恢复前检查。`hub-worker` 只是统一注册和运行的进程，不把所有业务逻辑塞进公共层。
+业务工作流定义在 `projects`、`collaboration`、`agent_runtime`、`workspaces`、`sandboxes`、`integration`、`delivery`、`operations` 各自模块里；公共 `workflow` 层只负责 DBOS 接入、`WorkflowBinding`、版本注册、自动衔接注册与恢复前检查。`hub-worker` 只是统一注册和运行的进程，不把所有业务逻辑塞进公共层。
 
 工作流、队列和步骤记录统一通过 DBOS 官方接口管理，不再自己造任务领取表、调度续租和重放引擎，也不直接手改 DBOS 内部表。增加远程 Runner 只扩物理执行能力，不会拉起新的 DBOS worker。
 
-开发 Runner 和 Remote Agent 共用同一套操作 ID、步骤账本、查询、取消和版本号协议，但能力集完全分开。带外部副作用或需要独立恢复的长任务用 `Operation`；普通只读查询走限时步骤，业务状态修改走幂等领域命令。HTTP API 在短事务里落库并入队，提交后立刻返回业务 ID 和查询地址，绝不在 HTTP 事务里等长任务。内部工具可直接进程内调用，不必全部包成外部 MCP 服务。
+开发 Runner 和 Remote Agent 共用同一套操作 ID、步骤账本、查询、取消和版本号协议，但能力集完全分开。带外部副作用或需要独立恢复的长任务用 `Operation` 并统一登记在 `engineering_operations`；普通只读查询走限时步骤，业务状态修改走幂等领域命令。HTTP API 在短事务里落库并入队，提交后立刻返回业务 ID 和查询地址，绝不在 HTTP 事务里等长任务。内部工具可直接进程内调用，不必全部包成外部 MCP 服务。
 
 ### 1.1 事务入队与可靠交接
 
@@ -43,7 +43,7 @@ DBOS 对重复 `workflow_id` 返回已有执行的机制，不能代替平台层
 
 ### 1.2 启动与最小部署
 
-DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分进程部署、共用同一个 Hub 数据库。所有工作流和步骤必须在 `DBOS.launch` 之前加载；启动前先检查 schema、应用版本和运行模式，`launch` 后注册队列并报就绪。API 进程统一管理 `DBOSClient` 生命周期，不为单次请求临时建连接池。
+DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分进程部署、共用同一个 Hub 数据库。所有工作流和步骤必须在 `DBOS.launch` 之前加载；启动前先检查 schema、应用版本、安装锁与运行模式，`launch` 后注册 8 条队列与定时维护计划并报就绪。API 进程统一管理 `DBOSClient` 生命周期，不为单次请求临时建连接池。
 
 常规重启由 systemd 或容器管理器在确认旧进程退出后拉起单个 worker，不另写租约去抢 DBOS 流程。DBOS 自动恢复要求检查点完整、代码版本兼容且通过恢复前检查。恢复旧数据库备份绝不能走常规启动入口，必须走 D05 的恢复隔离流程。
 
@@ -52,15 +52,16 @@ DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分�
 |对象|工作流映射|ID 连续性|
 |---|---|---|
 |`Task`|长期业务目标，不绑常驻工作流|`task_id` 贯穿整个协作周期|
+|`DeploymentAnalysis` / `IncidentInvestigation`|独立分析或调查记录，不绑开发 `Task`|分别以 `analysis_id` / `incident_id` 贯穿分析或排查与计费周期|
 |`AgentSession`|长期会话，历史和等待存在业务表|多个 Run 共用同一个 Session；PydanticAI 的内部 `run_id` 单独记录|
-|`AgentRun`|一轮限时工作流，单次模型请求可走子工作流|进程崩溃恢复原 Run；等等待条件解除后再继续则建新 Run|
-|`Operation`|一次独立的外部执行意图|重发、查询和接管沿用原 `operation_id`；新的本机恢复另建关联 Operation|
+|`AgentRun`|一轮限时工作流（`agent_runtime.advance.v1`）|进程崩溃恢复原 Run；等等待条件解除后再继续则建新 Run|
+|`Operation`|一次独立的外部执行意图（登记于 `engineering_operations`）|重发、查询和接管沿用原 `operation_id`；新的本机恢复另建关联 Operation|
 |`Deployment`|Hub 的提交、查询、授权和核对都引用同一个部署计划和 Operation|远端步骤只在 Remote Agent 本地推进，Hub 不逐步下发|
 |`WorkflowBinding`|业务对象到 DBOS `workflow_id` 的关联记录|一个对象可以有多条历史绑定，不复制调度状态|
 
 长期等待存在 D01 的 `WaitCondition` 里。部署待审批时只存业务记录，批准事务才把提交工作流入队。远端部署期间，Hub 用限时监督工作流轮询；单次观察窗口到期后写入待观察条件，由 DBOS 定时或事件触发下一次查询，绝不因为观察超时就中止部署或释放物理资源。
 
-### 1.4 跨层身份和幂等契约
+### 1.4 跨层身份与幂等规则
 
 业务命令、领域对象、DBOS 工作流和执行器之间传递下表中的稳定 ID。框架自动生成的 run ID、tool-call ID 或消息 ID 只在框架内关联，它们变了不会催生新的业务 `Operation`。
 
@@ -90,8 +91,8 @@ DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分�
 
 规范化 JSON 按 RFC 8785（JCS）编码成 UTF-8 字节：
 - 对象键排序，数组顺序不变；
-- 无默认值的可选字段区分“没传”和“传了 `null`”；有默认值的先补默认值，仅在 schema 允许时保留显式 `null`；
-- 有限数值按 JCS 序列化，`-0` 归一为 `0`；JSON 整数限制在 `-(2^53-1)` 到 `2^53-1`，超大整数或高精度小数用十进制字符串（禁科学计数法和正号，除 `0` 外无前导零，去掉多余尾随零和末尾小数点，`-0` 归一为 `0`；若尾随零有含义则由 schema 固定精度或单设字段）；
+- 无默认值的可选字段区分“没传”和“传了 `null`”；有默认值的先补默认值，仅在 schema 允许时保留传入的 `null`；
+- 有限数值按 JCS 序列化，`-0` 归一为 `0`；JSON 整数限制在 `-(2^53-1)` 到 `2^53-1`，超大整数或高精度小数用十进制字符串（禁科学计数法和正号，除 `0` 外无前导零，去掉多余尾随零和末尾小数点，`-0` 归一为 `0`；若尾随零有含义则由 schema 规定精度或单设字段）；
 - 拒绝重复对象键及 `NaN`/`Infinity`；
 - 最终摘要为 `sha256:` + 小写十六进制 SHA-256。升级摘要规则时递增算法版本号并通过能力协商生效。
 
@@ -101,7 +102,7 @@ DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分�
 
 |对象|核心字段|作用|
 |---|---|---|
-|`Operation`|`operation_id`、`idempotency_key`、`kind`、`request_digest`、`scope`、`target`、`authorization_ref`、`deadline`、状态|一次只读的业务执行意图|
+|`Operation`|`operation_id`、`idempotency_key`、`kind`、`owner_kind`、`owner_id`、`request_digest`、`scope`、`target`、`authorization_ref`、`deadline`、状态|一次只读的业务执行意图，登记在 `engineering_operations` 并明确归属对象|
 |`ExecutionAttempt`|`attempt_id`、`operation_id`、`hub_incarnation`、`resource_generation`、`executor_id`、起止时间、结果|执行器承担的一次真实执行或接管尝试|
 |`StepExecution`|`operation_id`、`step_id`、`input_digest`、适用资源、状态、前后置证据、尝试引用|执行器本地账本里的具名步骤记录，Hub 存上报汇总|
 |`ProcessBinding`|`attempt_id`、`step_id`、容器/进程组 ID、启动标记、资源预留、最后查询时间|本地真实进程与持久化记录的对应关系|
@@ -158,23 +159,26 @@ Runner 和 Remote Agent 在本地维护持久账本（首版用开启合适同�
 
 ## 6. 领取、投递与并发
 
-DBOS 是唯一持久调度引擎，由 API 和领域服务通过 SDK 入队，worker 通过 SDK 消费，不自己造 `SKIP LOCKED` 轮询表或重试调度器。
+DBOS 是唯一持久调度引擎（`APPLICATION_NAME = "cloudhelm-hub"`、`APPLICATION_VERSION = "0.18.0"`、`DBOS_SCHEMA = "dbos"`），由 API 和领域服务通过 SDK 入队，worker 通过 SDK 消费，不自己造 `SKIP LOCKED` 轮询表或重试调度器。现行 `hub-worker`（见 `modules/workflow/version.py`、`modules/workflow/preflight.py` 与 `services/hub-worker/runtime.py`）统一注册并监听以下 **8 条队列**：
 
-|队列名|承载工作|初始限额与规则|
+|队列名|承载工作流|并发限额与调度规则|
 |---|---|---|
-|`orchestration`|单轮 Agent 推进、工程流程和部署提交/观察|限额并发；长期等待放业务表，不常驻此队列|
-|`model-calls`|单次模型请求及结果登记|全局真实请求并发上限初始为 3；SDK 自动重试同样经过这里|
-|`heavy-execution`|依赖安装、编译、镜像构建、测试等重任务|并发上限初始为 1；启动前还须通过 `ResourceReservation` 检查|
-|`control`|取消、查询、核对、步骤许可及短维护动作|保留独立配额，不能被长任务饿死|
-|`maintenance`|等待超时扫描、补偿唤醒和历史清理|独立限额；用 DBOS 定时短批次跑，不为每条等待常驻工作流|
+|`orchestration`|`collaboration.task_initial.v1`（任务启动与初始编排）|并发 `1`；长期等待放业务表，不常驻此队列|
+|`control`|`collaboration.task_control.v1`（任务取消与控制核对）、`delivery.deployment_stage.v1`（部署阶段推进与步骤许可协调）|并发 `1`；保留独立配额，避免被工程或模型任务饿死|
+|`autopilot`|`workflow.autopilot.v1`（跨模块自动衔接，覆盖开发、集成、交付与运维的自动推进）|并发 `1`；按对象与版本去重，单轮短步骤执行|
+|`engineering`|`projects.source_import.v1`、`projects.reconcile_push.v1`（定时推送核对）、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`delivery.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`|并发由 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 控制（默认 `2`，上限 `16`）；启动前须通过物理宿主 `ResourceReservation` 校验|
+|`validation`|`integration.final_check.v1`（集成最终验收）、`delivery.release_check.v1`（发布前运行验证）|并发与 `engineering` 一致（默认 `2`，上限 `16`）；同样受物理宿主资源预留约束|
+|`models`|`agent_runtime.advance.v1`（单轮 Agent 推进与真实模型调用，含 SDK 重试与请求预算校验）|默认并发 `1`（开启实验并行模型时为 `2`）；单次出站请求前逐笔校验权限与预算|
+|`model_probe`|`agent_runtime.model_probe.v1`（无业务绑定的短时模型端点连通性探针）|并发 `4`，轮询间隔 `0.2s`；只读解密模型密钥并在事务外探测，不占常规模型队列|
+|`maintenance`|定时短批次维护：`workspaces.preview.maintenance.v1`（预览超时巡检）、`agent_runtime.reply_timeouts.v1`（回复超时标记）、`operations.external_probe.v1`（机外探测）、`operations.notifications.v1`（通知派发）|并发 `1`；通过 DBOS 定时计划（`* * * * *`）分批运行，不为每条等待常驻工作流|
 
-父流程等子任务时不能和子任务抢唯一的重执行槽；组合任务用一份父级物理预留盖住全部子进程。单 worker 部署要明确设好队列并发；以后扩多 worker 前要核实全局并发、单 worker 并发和分区并发的真实行为。队列限额只管调度槽，管不住已经拉起来的远端进程。
+父流程等子任务时不能和子任务抢占重执行物理资源；组合任务用一份父级物理预留盖住全部子进程。队列限额只管调度槽，管不住已经拉起来的远端进程，最终能否运行仍以宿主机物理资源池（`resource_pools`）的实时容量为准。
 
-Outbox 允许重复投递，消费端先去重再处理。PydanticAI 接入 DBOS 时必须保留对每笔真实模型请求的独立限流和预算检查，只给整个 `AgentRun` 限流不够用。
+Outbox 允许重复投递，消费端先去重再处理。PydanticAI 接入 DBOS 时保留对每笔真实模型请求的独立限流和预算检查，只给整个 `AgentRun` 限流不够用。
 
-同一目标环境的部署靠 D04 的环境执行锁串行，跨环境共享的主机资源另做冲突检查。同时申请多个物理资源时按固定顺序拿锁，拿不到就释放已拿的预留退回等待，避免死锁。单 worker 用异步 I/O 跑模型和执行协议通信，阻塞操作放进有限线程池或独立进程，避免卡住控制请求和事件循环。
+同一目标环境的部署靠 D04 的环境执行锁串行，跨环境共享的主机资源另做冲突检查。同时申请多个物理资源时按统一顺序拿锁，拿不到就释放已拿的预留退回等待，避免死锁。单 worker 用异步 I/O 跑模型和执行协议通信，阻塞操作放进有限线程池或独立进程，避免卡住控制请求和事件循环。
 
-紧急修复优先级按 D03 §4.1 执行：优先级只调已就绪任务的排队顺序，最终能不能跑仍看物理资源预留。严禁拆成“普通队列限 1 + 紧急队列限 1”变相放开两个并发重任务。
+紧急修复优先级按 D03 §4.1 执行：优先级只调已就绪任务的排队顺序，最终能不能跑仍看物理资源预留。严禁拆成“普通队列 + 紧急队列”变相突破同宿主机物理容量上限。
 
 ## 7. 超时、暂停、取消与完成收尾
 
@@ -262,38 +266,39 @@ DBOS 检查点、输入输出、消息和代码引用各自设保留策略。还
 
 ## 10. 协议实现与验证
 
-执行协议的 schema 至少包含：`schema_version`、`operation_id`、`attempt_id`、`step_id`、`scope`、`target`、授权引用、`incarnation`、`generation`、输入摘要和期限字段。消息完整性和来源真实靠传输层认证，schema 校验不代替传输认证。
+执行协议的 schema（维护在 `packages/contracts/execution/`、`packages/contracts/nodes/`、`packages/contracts/deployments/` 及 `packages/contracts/openapi/{hub,remote,runner}.json`）至少包含：`schema_version`、`operation_id`、`attempt_id`、`step_id`、`scope`、`target`、授权引用、`incarnation`、`generation`、输入摘要和期限字段。消息完整性和来源真实靠传输层认证，schema 校验不代替传输认证。
 
-分阶段验证：P0 锁定 PydanticAI/DBOS 对接、`WorkflowBinding`、跨层 ID 与摘要规则、执行与部署 schema 以及 Task 完成/取消规则；P1 验事务入队、常规重启、完成/取消、独立部署和未知结果阻塞；P2/P3 验 Run 续接和多 Agent 协作；P4 扩接管、迁移故障、升级和旧备份恢复。详细验收项见 D06。
+协议与恢复验证覆盖：跨模块同事务入队与整体回滚、跨层 ID 与 JCS 摘要去重、常规 worker 重启与 Run 续接、Task 完成/取消与未启动作废、未知结果阻塞、节点接管、迁移故障、版本切换及旧备份隔离恢复。详细验收项见 D06。
 
 ## 11. 工作流重放与实时执行校验
 
 工作流主函数只写确定性编排并调 DBOS 原语；模型请求、数据库读写、读当前时间/随机数、Git 和网络 I/O 全部放进 step。重放时 DBOS 直接用已保存的 step 结果，未完成的 step 可能重跑。领域写操作靠稳定 `command_id` 去重，外部副作用一律按“查原 `operation_id` → 看实际状态 → 再决定干不干”处理，不把整段部署脚本或整个 Agent 循环当成可随便重跑的黑盒。
 
-每个带新副作用的 Hub step，真正动之前都要重查当前权限、对应业务对象的实时状态和 `control_revision`、恢复隔离状态、预算、资源预留和计划起点。查权限要按动作实际归属的对象查（比如独立 `Release`/`Deployment`/`HumanTestSession` 看它自己的生命周期，不硬套关联 `Task` 的状态）。
+每个带新副作用的 Hub step，真正动之前都要重查当前权限、对应业务对象的实时状态和 `control_revision`、恢复隔离状态、预算、资源预留和计划起点。查权限要按动作实际归属的对象查（比如独立 `Release`/`Deployment`/`HumanTestSession`、`DeploymentAnalysis`、`IncidentInvestigation` 各自看自己的生命周期，不硬套关联 `Task` 的状态）。
 
-执行器收命令和真正拉进程前，都要再查自身能力、版本号、业务启动资格、取消/完成作废记录和本机维护锁定；Hub 早先发的放行或旧检查点都不能跳过执行端检查。日常远端部署每步在线取短期许可；本机应急走 D05 独立授权。以前批过、以前空闲都不能缓存复用。
+执行器收命令和真正拉进程前，都要再查自身能力、版本号、业务启动资格、取消/完成作废记录和本机维护锁定；Hub 早先的批准或旧检查点都不能跳过执行端检查。日常远端部署每步在线取短期许可；本机应急走 D05 独立授权。以前批过、以前空闲都不能缓存复用。
 
 重试策略按只读查询、业务命令、模型请求和物理执行分别配次数、退避和超时。DBOS 的技术重试不代表业务允许重跑副作用。清理和核对走独立控制工作流，不依赖被取消父流程的 `finally`。
 
 ## 12. 当前版本与工作流恢复
 
-平台分开记录 PydanticAI 与 DBOS SDK、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`。开发阶段各端同版配对，Hub 从空库安装。协议或数据库基线对不上就拒绝启动。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
+平台分开记录 PydanticAI（`2.55.0`）与 DBOS SDK（`3.2.0`）、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`（`0.18.0`）。开发阶段各端同版配对，Hub 从空库安装。协议、队列清单、定时计划或数据库基线对不上时，启动前检查（`modules/workflow/preflight.py`）直接拒绝启动。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
 
 单 worker 崩溃由服务管理器重启同版进程并让 DBOS 自动恢复。宿主机或 PostgreSQL 故障靠 D05 灾备处理，多 worker 自动故障转移另行验收。
 
 工作流恢复、重试、fork 和 rewind 只能走平台授权入口，恢复前先核对原 Operation 和物理占用，不能用 rewind 绕过已执行步骤、审批、费用或审计。备份恢复在 `DBOS.launch` 前按 D05 隔离。
 
-### 12.2 SDK 集成对接与检查点数据
+### 12.1 SDK 集成对接与检查点数据
 
-PydanticAI 官方 DBOS 集成共用平台唯一的 DBOS 引擎。P0 阶段要逐项实测框架内置工具、MCP 调用、流式回调、自动重试和检查点落盘内容，确认每次出站副作用前都能实时鉴权、每次真实模型请求前都能查预算、流式事件不会反向改业务状态。
+PydanticAI 与平台唯一的 DBOS 引擎集成运行。所有内置工具、外部工具、流式回调、自动重试和检查点落盘都必须保证：每次出站副作用前实时鉴权，每次真实模型请求前检查预算，流式事件不反向改写业务状态。
 
-DBOS 检查点只存脱敏后的精简结果和工程引用，完整上下文和大输出放制品存储。如果 SDK 默认序列化会把完整对话或敏感字段写进检查点，必须改用受支持的自定义序列化或封装并实测恢复，不能口头假设安全。凭据只在具体执行步骤内部按引用解析。
+DBOS 工作流采用 `DBOSPortableJSONSerializer`，检查点只存脱敏后的精简状态和工程引用，完整对话上下文、部署建议、排查详情和大输出存在业务表或制品存储中。凭据只在具体执行步骤内部按引用解密，绝不进入工作流参数或检查点。
 
-## 13. DBOS 依据与实现冻结
+## 13. DBOS 依据与锁定版本
 
-以下官方文档链接来自 2026-10-07 的 v4.4 调研。具体 SDK 补丁版、SQLAlchemy 驱动版本、数据库角色权限、系统 schema 迁移方式和队列优先级能力在 P0/P1 实测锁定；如果版本不支持某项依赖能力，就换版本或改设计，绝不直接改 DBOS 内部表绕过去。
+现行锁定依赖（见 `pyproject.toml`）：`dbos==3.2.0`、`pydantic-ai-slim[openai,dbos]==2.55.0`、`sqlalchemy==2.1.4`、`psycopg[binary]==3.3.6`、`alembic==1.20.0`、`fastapi==0.143.0`。如需调整依赖版本，须同步更新兼容核对与恢复测试，绝不直接改 DBOS 内部表绕过限制。
 
+DBOS 官方参考文档：
 - [DBOS 架构、恢复与分布式运行](https://docs.dbos.dev/architecture)
 - [Python 接入与初始化](https://docs.dbos.dev/python/integrating-dbos)
 - [DBOSClient 与事务入队](https://docs.dbos.dev/python/reference/client#enqueue_in_transaction)

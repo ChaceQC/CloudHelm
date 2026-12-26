@@ -4,7 +4,7 @@
 
 方法修订：`reference-http-r1.1`；需求修订：`reference-requirements-r1`。
 
-本验收脚本依据 [`reference-requirements-r1`](../../../implementation/reference-requirements-r1.md) 独立编写，仅通过 HTTP 请求检查本地临时运行的示例便签实例，不导入或读取待测项目源码、迁移文件或构建上下文。
+本验收脚本依据 [示例需求规格](../../../../examples/standalone-project/requirements.md) 独立编写，仅通过 HTTP 请求检查本地临时运行的示例便签实例，不导入或读取待测项目源码、迁移文件或构建上下文。
 
 ## 运行方式
 

@@ -25,7 +25,7 @@ with database_fixture() as fixture:
 
 每个实例使用唯一的 Compose 项目名和独立 Linux 运行目录，自动生成的凭据文件权限为 `0600`、目录权限为 `0700`，均位于仓库之外。退出上下文时只清理当前实例的容器、网络和运行目录；如果无法确认容器已停止，会保留恢复材料并报错，不会执行全局 prune。
 
-`database.settings.load_database_settings(role)` 支持 `api`、`worker`、`migrator` 三种角色，分别读取 `CLOUDHELM_API_DATABASE_URL`、`CLOUDHELM_WORKER_DATABASE_URL`、`CLOUDHELM_MIGRATOR_DATABASE_URL` 或对应的 `_FILE` 环境变量；每个角色必须且只能配置其中一个来源。凭据文件须为 UTF-8 编码，只在显式调用时读取，异常信息不会回显原值。
+`database.settings.load_database_settings(role)` 支持 `api`、`worker`、`migrator` 三种角色，分别读取 `CLOUDHELM_API_DATABASE_URL`、`CLOUDHELM_WORKER_DATABASE_URL`、`CLOUDHELM_MIGRATOR_DATABASE_URL` 或对应的 `_FILE` 环境变量；每个角色必须且只能配置其中一个来源。凭据文件须为 UTF-8 编码，只在调用时读取，异常信息不会回显原值。
 
 维护任务使用 `create_engine_from_settings(settings, purpose="maintenance")`。对已创建的数据库实例可执行初始化或查看状态：
 
@@ -34,7 +34,7 @@ python -B -m database.manage initialize --operation-id initialization-001
 python -B -m database.manage status
 ```
 
-这两个命令要求使用独立的 `cloudhelm_migrator` 角色及对应配置。初始化会先获取平台排他维护锁，再执行业务 Alembic 迁移与公开的 `DBOS.migrate()`，不会启动 worker。如果初始化中途中断，可通过 `status` 查看上次的初始化操作 ID，再传入相同的 `--operation-id` 断点续接；遇到来源不明的既有 schema、版本基线不一致或跨 DBOS SDK 大版本升级时，会直接拒绝。当前新库迁移基线（`0001_hub_baseline`）、工作流应用版本和 DBOS SDK 版本说明见 [Hub 数据库初始化](../../docs/development/p1-hub.md#2-数据库初始化)。未通过公开接口查到的精确 DBOS 系统 schema 版本号保持 `null`。
+这两个命令要求使用独立的 `cloudhelm_migrator` 角色及对应配置。初始化会先获取平台排他维护锁，再执行业务 Alembic 迁移与公开的 `DBOS.migrate()`，不会启动 worker。如果初始化中途中断，可通过 `status` 查看上次的初始化操作 ID，再传入相同的 `--operation-id` 断点续接；遇到来源不明的既有 schema、版本基线不一致或跨 DBOS SDK 大版本升级时，会直接拒绝。当前新库迁移基线（`0001_hub_baseline`）、工作流应用版本和 DBOS SDK 版本说明见 [Hub 数据库初始化](../../docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。未通过公开接口查到的精确 DBOS 系统 schema 版本号保持 `null`。
 
 API 与 worker 启动前须在短事务内调用 `database.readiness.assert_runtime_ready(connection, role=...)`；维护命令须调用 `require_maintenance_role(connection)` 和 `assert_schema_ready(connection)`。普通 worker 还必须设置 `run_migrations=False`，由 SDK 检查系统表迁移是否就绪；本测试环境不创建业务 worker 入口。
 

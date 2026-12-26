@@ -19,7 +19,7 @@
 1. 把项目概览、[待办汇总](../../../modules/sync/inbox_queries.py) 和 [操作列表](../../../modules/operations/project_operations.py) 迁入独立的查询模块。项目首页只查当前用户的权限、轻量摘要、首屏引用和同步游标；任务、版本、部署计划、事故和操作各自提供分页查询，按稳定的排序字段加唯一 ID 翻页，操作详情复用 `RUN-01` 已建好的操作索引。
 2. 每个列表页先按当前用户权限过滤可见对象，再按本页 ID 批量读取标题、阶段、状态和等待原因；点开某条记录时再查工作项、证据、逐服务状态和日志。查询接口只反映已提交的业务结果，命令能否执行由业务模块实时校验，不拿前端展示状态或旧缓存做判断。
 3. [配置待办](08-deployment-config.md#resume) 改为按未结束的交付请求查询，删掉只拿最新 Release 推算缺少的配置项的逻辑。
-4. 在 [Hub 查询路由](../../../services/hub-api/routes_sync.py)、[同步模型](../../../packages/contracts/p1/sync.py)、[Desktop 数据入口](../../../apps/desktop/src/useHub.ts)、[待办面板](../../../apps/desktop/src/InboxPanel.tsx) 和 [操作面板](../../../apps/desktop/src/OperationPanel.tsx) 一次性切换，删掉全量详情快照。某条详情暂时查不到时，其他列表照常展示。
+4. 在 [Hub 查询路由](../../../services/hub-api/routes_sync.py)、[同步模型](../../../packages/contracts/queries/sync.py)、[Desktop 数据入口](../../../apps/desktop/src/useHub.ts)、[待办面板](../../../apps/desktop/src/InboxPanel.tsx) 和 [操作面板](../../../apps/desktop/src/OperationPanel.tsx) 一次性切换，删掉全量详情快照。某条详情暂时查不到时，其他列表照常展示。
 
 **怎么验证**
 
@@ -43,7 +43,7 @@
 
 **怎么验证**
 
-- 复用现行 [同步检查脚本](../../../scripts/p1/check_sync.py) 覆盖事务回滚、并发读取和权限变更。
+- 复用现行 [同步检查脚本](../../../tests/integration/sync/snapshot_and_stream.py) 覆盖事务回滚、并发读取和权限变更。
 - 重点验证翻页期间新建或删除对象、断线重连以及 API 重启；确认首次加载时已提交但尚未分派的事件最多触发一次界面刷新，不会重复发起业务命令；确认关闭 Desktop 后后台任务继续推进。
 
 <a id="qry-03"></a>
@@ -79,7 +79,7 @@
 | 改动类型 | 必须同步核对的入口 |
 | --- | --- |
 | PostgreSQL 表与权限 | 模块表定义、[元数据登记](../../../database/models.py)、[初装 SQL](../../../database/migrations/hub_baseline.sql)、[Alembic 初装入口](../../../database/migrations/versions/0001_hub_baseline.py)、[角色授权](../../../database/permissions.py)、[启动检查](../../../database/readiness.py) |
-| HTTP 与节点协议 | Pydantic 输入输出、Hub 路由、执行器两端、[Hub](../../../packages/contracts/p1/hub-openapi.json) / [Runner](../../../packages/contracts/p1/runner-openapi.json) / [Remote](../../../packages/contracts/p1/remote-openapi.json) 三份 OpenAPI 定义及受影响的 JSON Schema |
+| HTTP 与节点协议 | Pydantic 输入输出、Hub 路由、执行器两端、[Hub](../../../packages/contracts/openapi/hub.json) / [Runner](../../../packages/contracts/openapi/runner.json) / [Remote](../../../packages/contracts/openapi/remote.json) 三份 OpenAPI 定义及受影响的 JSON Schema |
 | 工作流与队列 | [应用版本与队列](../../../modules/workflow/version.py)、[启动盘点](../../../modules/workflow/preflight.py)、[Worker 注册](../../../services/hub-worker/runtime.py)，以及各领域入队、执行与恢复函数（新版只登记新实现） |
 | Windows Desktop | [类型生成脚本](../../../apps/desktop/scripts/generate-agent-contract.mjs) 覆盖的契约类型、手写接口调用、Tauri 命令、状态文案和实际交互入口 |
 | 节点与运维 | 节点安装与绑定、执行器账本初始化、存储目录、操作权限及配套使用手册 |
@@ -98,15 +98,15 @@ Linux 命令在 WSL Ubuntu 的仓库根目录运行，Desktop 命令在 Windows 
 
 | 涉及改动 | 检查命令 | 核对要点 |
 | --- | --- | --- |
-| 决策模型与 Schema | `uv run --frozen python -B -m scripts.p0.check_decisions` | 决策规则、引用关系与导出模型一致 |
-| HTTP 公开协议 | `uv run --frozen python -B -m scripts.p1.check_public_contracts` | 三份公开 OpenAPI 定义与同版代码一致 |
-| 表结构与权限 | `uv run --frozen python -B -m scripts.p1.check_database` | 空库初始化、角色权限隔离和事务回滚符合预期 |
-| 环境密钥与文件挂载 | `uv run --frozen python -B -m scripts.p1.check_secrets_stage_c` | 在隔离库和 Docker 环境验证版本引用、许可取用、只读挂载及断网重启；新增逐服务场景见 [配置验收](08-deployment-config.md#checks) |
-| Git 或制品校验 | `uv run --frozen python -B -m scripts.p1.check_workspace_git` / `uv run --frozen python -B -m scripts.p1.check_artifact_content` | 文件归属、路径与归档内容校验通过 |
-| 增量同步 | `uv run --frozen python -B -m scripts.p1.check_sync` | 按新查询模型更新输入后，验证游标、权限变化和断线重连 |
+| 决策模型与 Schema | `uv run --frozen python -B -m tests.contracts.rules` | 决策规则、引用关系与导出模型一致 |
+| HTTP 公开协议 | `uv run --frozen python -B -m tests.contracts.public_openapi` | 三份公开 OpenAPI 定义与同版代码一致 |
+| 表结构与权限 | `uv run --frozen python -B -m tests.integration.database.init_and_roles` | 空库初始化、角色权限隔离和事务回滚符合预期 |
+| 环境密钥与文件挂载 | `uv run --frozen python -B -m tests.integration.delivery.secrets_and_mounts` | 在隔离库和 Docker 环境验证版本引用、许可取用、只读挂载及断网重启；新增逐服务场景见 [配置验收](08-deployment-config.md#checks) |
+| Git 或制品校验 | `uv run --frozen python -B -m tests.contracts.workspace_git` / `uv run --frozen python -B -m tests.contracts.artifact_content` | 文件归属、路径与归档内容校验通过 |
+| 增量同步 | `uv run --frozen python -B -m tests.integration.sync.snapshot_and_stream` | 按新查询模型更新输入后，验证游标、权限变化和断线重连 |
 | Desktop 类型与构建 | Windows 根目录跑 `node apps/desktop/scripts/generate-agent-contract.mjs --check`，再到 `apps/desktop` 跑 `npm.cmd run build` | 生成类型与手写调用一致；Edge Playwright 辅助检查与 Tauri 原生验证分开记录 |
 
-**检查命令与历史演练脚本说明**：上表脚本路径会在阶段 3（[LAY-01](03-layout.md)）随 `scripts/` 与 `tests/` 分家一并更新为 `tests.*` 入口，早期已失效的 `p4_*`、`p5_*`、`p6_*` 演练脚本也会在 `LAY-01` 统一清理。对应场景按现行接口重建输入，不为了跑旧脚本把已删掉的旧代码恢复回来。
+**检查命令与历史演练脚本说明**：上表脚本入口已于阶段 3（[LAY-01](03-layout.md)）随 `scripts/` 与 `tests/` 分家切换至 `tests.*`，早期失效的演练脚本已统一清理。对应场景按现行接口重建输入，不为了跑旧脚本把已删掉的旧代码恢复回来。
 
 ### 切换失败怎么退出
 

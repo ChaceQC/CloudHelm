@@ -29,13 +29,13 @@
 
 **现在的问题**
 
-- [ProbeSettings](../../../packages/contracts/p1/probes.py) 允许把采样间隔设在 15～3600 秒之间，但 [Worker](../../../services/hub-worker/runtime.py) 用 `* * * * *` 按整分钟跑维护任务，[采样派发](../../../modules/operations/sampling.py) 计算机外探针下次到期时，又把上次观测时间截断到整分钟。结果 90 秒周期的探针实际上每 120 秒才采一次。
+- [ProbeSettings](../../../packages/contracts/operations/probes.py) 允许把采样间隔设在 15～3600 秒之间，但 [Worker](../../../services/hub-worker/runtime.py) 用 `* * * * *` 按整分钟跑维护任务，[采样派发](../../../modules/operations/sampling.py) 计算机外探针下次到期时，又把上次观测时间截断到整分钟。结果 90 秒周期的探针实际上每 120 秒才采一次。
 - [故障计算](../../../modules/operations/incidents.py) 里的 `_streak` 拿分钟级间隔直接和 90 秒比：120 秒大于 90 秒，每次都会被判成漏采，把连续失败次数重置回 1，永远达不到触发故障的阈值，恢复窗口也同样算不满。15～59 秒以及所有非整分钟间隔的探针都会踩中这个问题。
 - Worker 的 `maintenance` 队列目前并发只有 1。如果有 20 个探针各自超时 5 秒，整条队列就会被卡住 100 秒，把排在后面的告警通知和其他环境的采样一起堵死。
 
 **怎么改**
 
-1. 由监测模块统一维护每条启用策略的下次到期时间、样本序号和有效期，按策略修订与探针编号分序列管理。保留 [ProbeSettings](../../../packages/contracts/p1/probes.py) 15～3600 秒的配置范围，机外采样按秒计算到期并提高调度精度以覆盖最短 15 秒间隔，删掉截断到整分钟的换算代码。
+1. 由监测模块统一维护每条启用策略的下次到期时间、样本序号和有效期，按策略修订与探针编号分序列管理。保留 [ProbeSettings](../../../packages/contracts/operations/probes.py) 15～3600 秒的配置范围，机外采样按秒计算到期并提高调度精度以覆盖最短 15 秒间隔，删掉截断到整分钟的换算代码。
 2. 采样派发和连续性判断共用同一份计划时间，另外保存实际观测时间和接收时间，用来看延迟和数据新鲜度。试跑只反馈探针配置是否可用，不计入正式样本序列；确实漏采时直接标记缺口，不补造成功或失败样本。
 3. [运维工作流](../../../modules/operations/workflows.py) 按到期顺序分批派发机外探针，把慢探针与通知派发、其他环境隔离开，避免单个超时探针堵死整条维护队列。机内探针继续沿用 ENV-05 的节点分批领取；并发数先实测目标机和 Worker 的资源开销再定，继续复用现有 Worker。
 4. 同步调整 [探针配置界面](../../../apps/desktop/src/components/EnvironmentProbes.tsx)，分别展示最后观测时间、下次计划采样时间和漏采原因。
@@ -48,7 +48,7 @@
 
 ## OPS-02 分开告警分组、一次事故与恢复条件，修掉复发不告警的问题
 
-前置 OPS-01。涉及 [Incident 定义](../../../packages/contracts/p1/incidents.py)、[事故表](../../../modules/operations/tables.py)、[故障判断](../../../modules/operations/incidents.py)、[保存入口](../../../modules/operations/incident_store.py) 和 [详情查询](../../../modules/operations/queries.py)。
+前置 OPS-01。涉及 [Incident 定义](../../../packages/contracts/operations/incidents.py)、[事故表](../../../modules/operations/tables.py)、[故障判断](../../../modules/operations/incidents.py)、[保存入口](../../../modules/operations/incident_store.py) 和 [详情查询](../../../modules/operations/queries.py)。
 
 **现在的问题**
 

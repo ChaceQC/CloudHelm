@@ -4,12 +4,12 @@
 
 ## 1. 开发依据与资料入口
 
-仓库当前包含 `v4.13` 设计文档、任务级执行计划（`PROJECT_PLAN.md`）、P0 对接验证记录、全栈示例项目、核心模型定义、P1.1～P1.5 后端与桌面端源码、P2 单 Agent 模块以及 A00～D04 重构源码。已实现范围和验证状态以当前计划、进度记录和支持矩阵为准，不把规划目标写成已完成功能。
+仓库当前包含 `v4.13` 设计文档、项目执行计划（`PROJECT_PLAN.md`）、按业务域组织的契约定义（`packages/contracts/`）、全栈与多服务示例项目、模块化单体控制面（Hub API 与单 Worker）、开发 Runner、Remote Agent 以及 Windows Desktop 客户端源码。已实现范围和验证状态以当前计划、进度记录和支持矩阵为准，不把规划目标写成已完成功能。
 
 按任务需要查阅以下资料：
 
 1. 本文件：仓库级通用规范。
-2. [云舵 CloudHelm 毕设设计书 v4.12.md](云舵%20CloudHelm%20毕设设计书%20v4.12.md)：产品定位、三端职责划分与总体决策。
+2. [云舵 CloudHelm 毕设设计书.md](云舵%20CloudHelm%20毕设设计书.md)：产品定位、三端职责划分与总体决策。
 3. [docs/design/README.md](docs/design/README.md)：设计文档阅读顺序、各专题职责与版本规则。
 4. `docs/design/01-domain-collaboration.md` 至 `06-implementation-validation.md`：各业务与技术专题的详细规则。
 5. `PROJECT_PLAN.md` 与 `PROJECT_PROGRESS.md`：前者拆解具体任务和执行入口，后者记录实际进展、阻塞项与验证结果。
@@ -25,31 +25,32 @@ D01～D06 分别作为对应领域的唯一设计依据；若跨文档出现冲�
 |---|---|
 | 总体设计 | v4.13 |
 | 详细设计索引 | v4.13.0 |
+| D01 | v4.13.0 |
 | D02 | v4.13.0 |
 | D03 | v4.13.0 |
-| D05 | v4.13.0 |
-| D06、D06a | v4.13.0 |
-| D01 | v4.13.0 |
 | D04 | v4.13.0 |
+| D05 | v4.13.0 |
+| D06 | v4.13.0 |
 
 - 总体设计使用 `vM.N`，详细专题使用 `vM.N.P`，前两位保持一致。修改三端职责、状态归属、安全约束或交付规则前，先同步评审设计文档；仅补充细节时递增修订号并同步索引。
 - Python 工程用 `uv` 管理版本与依赖锁，前端用 `npm`，Rust 工程用 `Cargo`（`Cargo.lock` 一同入库），严禁提交密钥或本地私密配置。
 - 软件采用语义版本 `X.Y.Z`（tag 用 `vX.Y.Z`；开发阶段用 `v0.y.z`，正式版从 `v1.0.0` 开始）。
-- 当前软件版本见 [pyproject.toml](pyproject.toml)，工作流应用版本和数据库初装基线见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。开发阶段各组件同版配对，从空库安装当前 Hub，不提供旧版升级或兼容模式。
+- 当前软件版本见 [pyproject.toml](pyproject.toml)，工作流应用版本和数据库初装基线见 [Hub 开发与维护](docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。开发阶段各组件同版配对，从空库安装当前 Hub，不提供旧版升级或兼容模式。
 
 常用功能文档入口：
 
-- Agent 开发：[运行时说明](docs/development/p2-runtime.md)、[候选版本](docs/development/p2-candidates.md)、[正式验收](docs/development/p2-verification.md)、[代码审查](docs/development/p2-review.md)、[反馈返工](docs/development/p2-rework.md)。
-- 人工协作与集成：[工作区接管](docs/development/p2-handoffs.md)、[应用预览与人测](docs/development/p2-previews.md)、[合并队列](docs/development/p2-merge-queue.md)。
-- 交付与远端部署：[归档交付](docs/development/p1-delivery.md)、[Remote Agent](docs/development/p1-remote-agent.md)、[首装清理](docs/implementation/p1-archive-closeout.md)、[当前交付说明](docs/implementation/p1-current-delivery.md)、[资源说明](docs/implementation/t-sim-06-resources.md)。
-- 客户端与现状：[Desktop 说明](docs/development/p1-desktop.md)、[P1.5-02 记录](docs/acceptance/p1/p1-5-02.md)、[P1 出口评审](docs/acceptance/p1/exit-review.md)、[支持矩阵](docs/acceptance/support-matrix.md)。
+- Agent 开发：[运行时说明](docs/development/agent-runtime.md)、[候选版本](docs/development/candidates.md)、[正式验收](docs/development/verification.md)、[代码审查](docs/development/review.md)、[反馈返工](docs/development/rework.md)。
+- 人工协作与集成：[工作区接管](docs/development/handoffs.md)、[应用预览与人测](docs/development/previews.md)、[合并队列](docs/development/merge-queue.md)、[GitHub Actions](docs/development/github-actions.md)。
+- 交付、资源与远端部署：[归档交付](docs/development/delivery.md)、[Remote Agent](docs/development/remote-agent.md)、[独立 Runner](docs/development/independent-runner.md)、[宿主资源](docs/development/resources.md)、[工程开发](docs/development/engineering.md)。
+- 持续运维与恢复：[持续运维](docs/development/operations.md)、[离线备份还原](docs/development/backup.md)、[中断恢复](docs/development/recovery.md)、[本机应急交还](docs/development/emergency-recovery.md)、[Runner 账本](docs/development/runner-ledger.md)。
+- 客户端、契约与现状：[Desktop 说明](docs/development/desktop.md)、[契约总览](docs/development/contracts-overview.md)、[契约目录](packages/contracts/README.md)、[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 3. Git 与 GitHub 工作流
 
 - 公开仓库为 `ChaceQC/CloudHelm`（`origin`），`main` 为默认受保护主分支，`dev` 为日常开发分支。
 - 日常开发直接在 `dev`（或用户指定分支）进行；每完成一个可验证小步，同步文档与进度、运行定向检查、提交（中文说明，可用 `feat`/`fix`/`docs`/`refactor` 前缀）并推送。
 - **严禁直接在 `main` 开发或直接推送 `main`**；合入 `main` 必须走 PR，且 PR 最新提交需包含目标 `main` 的最新提交、全部 GitHub Actions（含必需检查 `check`）均成功，禁止任何形式绕过分支保护。
-- CI 工作流名为“仓库验证”，必需检查项名为“check”，具体定义见 `.github/workflows/check.yml`，目前覆盖：仓库结构与 UTF-8 编码、禁用路径检查、Python 源码语法与依赖锁、P0 领域模型与 Schema、Hub/Remote/Runner 三份 OpenAPI 一致性、Git 文件视图与 OCI 归档内容校验、示例项目与 Desktop 前端构建及提交差异格式检查。
+- CI 工作流名为“仓库验证”，必需检查项名为“check”，具体定义见 `.github/workflows/check.yml`，目前覆盖：仓库结构与 UTF-8 编码、禁用路径检查、Python 源码语法与全仓内部导入校验、核心契约规则、Hub/Remote/Runner 三份 OpenAPI 一致性、Git 文件视图与 OCI 归档内容校验、示例项目与 Desktop 前端构建及提交差异格式检查。
 - 每次提交前先核对 `git status` 和 `git diff`，绝不提交 `.thesis-work`、密钥、`.env`、私钥、依赖目录、构建产物、运行数据或生产备份，也不擅自丢弃用户的未提交修改。
 
 ## 4. 进度记录与阶段管理
@@ -99,7 +100,7 @@ D01～D06 分别作为对应领域的唯一设计依据；若跨文档出现冲�
 
 ## 7. 文档写作与同步规范
 
-- **写作风格（重要）**：所有文档、说明和界面文案一律使用**自然、直白、面向人类读者的简体中文**，范例参考 [摘要必要性评审](docs/architecture/2026-11-28-hash-necessity-review.md) 和 [P3 多 Agent 协作执行计划](docs/implementation/p3-multi-agent-plan.md)。
+- **写作风格（重要）**：所有文档、说明和界面文案一律使用**自然、直白、面向人类读者的简体中文**，范例参考 [摘要必要性评审](docs/architecture/2026-11-28-hash-necessity-review.md) 和 [后端模块重构总计划](docs/implementation/backend-refactor/README.md)。
   - **写人话，别用黑话和换皮词**：禁用或避免滥用 `受控/受限/有界/固定/显式` 等生硬前缀，也不要用 `契约快照、接缝、门禁、占账、代次、收束、投影、口径、物化、普通推进资格、持久封闭、首次接受锚点、计时失信、关流、裁决、追认、放行` 代替常见工程表达；直接写具体动作（如“检查并决定”“写入永久作废标记”“断开已有连接”“不再派发新步骤”）。
   - **别把用户叫成“人类”**：不用 `有权人类、人类结论、人类测试、真实人类`，直接写 `有权限的用户、审批人、测试人员、人工测试、人工结论`。
   - **少用万能词与电报体**：少用 `回执、事实、权威、基线、收尾` 泛指一切，能写具体对象就写具体对象（如“HTTP 响应”“节点上报结果”“实际运行状态”）；不要把正常短语压成“同键异摘要重投”“新键命中 completed”这类密电。
@@ -146,7 +147,7 @@ D01～D06 分别作为对应领域的唯一设计依据；若跨文档出现冲�
 ### 8.5 密钥、费用与持续运维
 
 - **密钥隔离**：密钥明文绝不进入模型上下文、聊天记录、客户端缓存、日志、通知、诊断包、公开产物或 Git 仓库；配置和报错输出只展示字段名或脱敏标识。
-- 本地开发从 Desktop「模型配置」登记和测试模型。Hub API 与 Worker 使用同一个私有 `CLOUDHELM_MODEL_SECRET_KEY_FILE` 管理加密凭据；具体步骤见 [Agent 运行时说明](docs/development/p2-runtime.md)。
+- 本地开发从 Desktop「模型配置」登记和测试模型。Hub API 与 Worker 使用同一个私有 `CLOUDHELM_MODEL_SECRET_KEY_FILE` 管理加密凭据；具体步骤见 [Agent 运行时说明](docs/development/agent-runtime.md)。
 - 模型费用使用精确十进制计算，计算费用与账单金额分开存储；缺少 usage 或定价信息时保留 `unknown`/`null` 待核对，不自行估算。
 - 故障通知的送达、人工确认、升级和业务恢复分别记录；修复任务基于线上实际运行版本创建，只有业务在规定窗口内持续恢复后才关闭 `Incident`。
 - 业务日期统一用 `Asia/Shanghai`，运行事件与机器间协议使用带时区的 UTC 时间戳。
@@ -154,6 +155,6 @@ D01～D06 分别作为对应领域的唯一设计依据；若跨文档出现冲�
 
 ## 9. 验证与交付前核对
 
-- 按改动风险运行必要的窄范围验证，避免无关的全量重跑；日常检查脚本入口见 `docs/development/checks.md`。历史阶段的一次性实验脚本不常驻当前代码树，需要复核时按 [P0 历史复现](docs/development/p0-seams.md#取回历史脚本) 从 Git 检出。
+- 按改动风险运行必要的窄范围验证，避免无关的全量重跑；日常检查脚本入口见 [日常检查脚本](docs/development/checks.md)。历史阶段的一次性实验脚本不常驻当前代码树，需要复核时可按对应提交从 Git 历史检出。
 - 每次验证如实记录命令、输入、环境、结果和限制范围；失败时写清阻塞原因和下一步。
 - 交付前检查工作区与差异，确认只包含授权范围内的修改，并同步更新计划、进度、接口定义与使用手册；本文件不授权生产发布或更改仓库公开设置。

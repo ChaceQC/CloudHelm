@@ -23,7 +23,7 @@
 **怎么改**
 
 1. 把环境绑定、配置修订、密钥引用和现场观测收归环境模块，明确分开保存三件事：**上次确认生效的计划**、**当前目标版本**和**正在执行的变更操作 ID**。环境修订号只用来判断计划有没有过期，不能拿来推算线上生效了哪个版本。
-2. 依据 [TargetObservation、ObservedService](../../../packages/contracts/p1/delivery_records.py) 和节点 [observe](../../../services/remote-agent/observations.py) 上报的现场记录，逐项核对执行器实例、采集时间、容器镜像、配置修订、来源操作和数据库版本，再由 Hub 反查对应的计划与 Release。例如从 A 升级到 B 中途停下，后端已经换成 B、前端还跑着 A，就逐个服务标清各自的实际来源，整套环境版本留空；清楚区分计划允许的旧容器复用、更新中断和计划外变动。样本过期、缺失或字段无法确认时直接标明原因，不拿目标版本硬顶。
+2. 依据 [TargetObservation、ObservedService](../../../packages/contracts/deployments/records.py) 和节点 [observe](../../../services/remote-agent/observations.py) 上报的现场记录，逐项核对执行器实例、采集时间、容器镜像、配置修订、来源操作和数据库版本，再由 Hub 反查对应的计划与 Release。例如从 A 升级到 B 中途停下，后端已经换成 B、前端还跑着 A，就逐个服务标清各自的实际来源，整套环境版本留空；清楚区分计划允许的旧容器复用、更新中断和计划外变动。样本过期、缺失或字段无法确认时直接标明原因，不拿目标版本硬顶。
 3. 改写 [EnvironmentView 的组装](../../../modules/delivery/deployment_application.py)，由它统一向环境详情、[Desktop 环境卡片](../../../apps/desktop/src/components/EnvironmentDeployCard.tsx)、部署、维护、采样和[线上修复](../../../modules/operations/repair_live.py)提供运行状态。删除 [effective_plan_id](../../../modules/operations/drift.py) 及其 6 处调用和 `incident_detail` 各自推算线上版本的逻辑。只有计划要求的步骤、健康检查和现场核对全部通过，才更新“上次确认生效的计划”。
 4. 查询结果同时返回上次确认时间、当前观测编号以及每个服务的来源版本。新执行器接管后，旧执行器最后一次上报只保留用于追溯。只要服务来源无法确认，就指出缺少哪项现场记录，暂停依赖该来源的变更和修复，等节点重新采集后再判断。
 5. 同步调整桌面端：[EnvironmentSecretsPanel.tsx](../../../apps/desktop/src/components/EnvironmentSecretsPanel.tsx) 拆开展示“最近上传 / 下次选用 / 线上实际生效”，按真实来源标出哪个服务在用哪个版本（只上传新证书不改变线上标记）；[PlanReleaseComparison.tsx](../../../apps/desktop/src/components/PlanReleaseComparison.tsx) 改为拿各服务上次确认的线上配置作对比起点。
@@ -55,7 +55,7 @@
 
 **怎么验证**
 
-- 已有 [通用阶段检查](../../../scripts/p1/check_phase4_universal.py) 覆盖回滚风险提示，可继续复用。
+- 已有 [通用运维检查](../../../tests/e2e/universal_monitoring.py) 覆盖回滚风险提示，可继续复用。
 - 重点验证：正常部署和勾选迁移风险后的回滚都经过完整校验——目标版本不符、镜像仓库凭据已撤销或 Release 失效时，两条入口都会拒绝执行；现场状态变化后必须重建计划并重新审批，旧审批不能复用；验证回滚完成后容器切回了目标版本，业务数据库的迁移版本和数据原封不动；只改单个服务的运行配置时，其他无关服务没有被重启。
 
 ## ENV-03 按原操作核对远端执行、停止和异常清理
@@ -67,7 +67,7 @@
 远端执行和异常清理存在两个真实的卡死 bug：
 
 1. **首次拿许可前断线并取消，本地台账永久占坑**：[Agent.advance](../../../services/remote-agent/runtime.py) 在申请许可前先调用 [Ledger.receive](../../../services/remote-agent/ledger.py) 在本地 SQLite 写入一条 `status='active'` 的记录（受环境唯一占用索引约束）。如果刚好在这时断线且 Hub 取消了该操作，Hub 见从未签发过许可就直接把操作标成停止、不再下发；节点重连后收不到取消指令，本地永远残留这条 `active` 记录，后续该环境再也部署不了。
-2. **异常清理停留在早期三服务示例项目的硬编码里**：[archive_closeout_scope](../../../packages/contracts/p1/closeout_contracts.py) 只认 `delivery_mode` 为 `archive` 或 `ghcr`，而计划生成器对镜像仓库模式写的是 `registry`，导致镜像仓库拉取失败后根本进不了清理流程；升级分支还硬编码要求 `set(state.services) == {"postgres", "backend", "frontend"}` 且必须有数据库版本，静态站、单 API 或自定义服务名的项目一出故障就会卡死。
+2. **异常清理停留在早期三服务示例项目的硬编码里**：[archive_closeout_scope](../../../packages/contracts/deployments/closeout.py) 只认 `delivery_mode` 为 `archive` 或 `ghcr`，而计划生成器对镜像仓库模式写的是 `registry`，导致镜像仓库拉取失败后根本进不了清理流程；升级分支还硬编码要求 `set(state.services) == {"postgres", "backend", "frontend"}` 且必须有数据库版本，静态站、单 API 或自定义服务名的项目一出故障就会卡死。
 
 另外，Hub 当前通过 `bundle-inputs` 把整份计划的密钥一次性发给节点，[remote-agent/containers.py](../../../services/remote-agent/containers.py) 在修改机密文件属主失败时甚至会把权限放宽到全员可读的 `0444`。
 
@@ -76,7 +76,7 @@
 1. 梳理 [issue_permit](../../../modules/delivery/remote_permits.py) 的每步许可条件：在线核对权限、预算、控制版本、Release 有效性、执行器实例与版本、输入摘要、前一步结果、现场状态和有效期。首次签发许可、登记进行中的操作和预留宿主资源同事务提交；节点启动每步前检查许可并写入本地执行意图，许可失效就不再启动新步骤。
 2. 修补“首次许可前断线并取消”的卡死问题：节点重连后主动查本地未完成的 `active` 操作，向 Hub 查询其真实状态。如果原操作仍有效，继续沿用原操作 ID；只有 Hub 确认已取消或终止、从未签发过许可，且本机也没有许可和步骤启动记录时，才调用 `discard_unissued` 清理待执行记录。如果 Hub 已签发许可但响应丢失，先核对已签发许可列表和本地台账，不直接删除。
 3. 理顺[取消操作](../../../modules/delivery/cancel_application.py)与中断恢复：取消后 Hub 立即停发新许可，节点作废未用许可，查询原进程、步骤和现场后回报停止结果；若已开始数据库迁移，按原操作查询实际数据库版本和后置检查。部分更新通过 `recovery_of` 发起恢复计划，核对停止记录和现场后再审批。结果未确认前继续占用冲突资源，不盲目重放；已结束的操作收到迟到上报只归档。
-4. 按当前计划的制品来源和实际服务清单改写 [archive_closeout_scope](../../../packages/contracts/p1/closeout_contracts.py)、[节点清理](../../../services/remote-agent/closeout.py)和 [Hub 清理核对](../../../modules/delivery/closeout_application.py)，同时支持 `archive`、`registry` 等计划来源，去掉写死的三服务名与必填数据库版本限制。首步拉取失败后核对拉取进程、临时文件和容器，确认首次部署无残留运行对象、或升级保留了原现场，再由有权限的用户确认关闭；未真正回收的磁盘继续计入占用。
+4. 按当前计划的制品来源和实际服务清单改写 [archive_closeout_scope](../../../packages/contracts/deployments/closeout.py)、[节点清理](../../../services/remote-agent/closeout.py)和 [Hub 清理核对](../../../modules/delivery/closeout_application.py)，同时支持 `archive`、`registry` 等计划来源，去掉写死的三服务名与必填数据库版本限制。首步拉取失败后核对拉取进程、临时文件和容器，确认首次部署无残留运行对象、或升级保留了原现场，再由有权限的用户确认关闭；未真正回收的磁盘继续计入占用。
 5. 收紧 `bundle-inputs` 的下发范围并按[节点注入规范](08-deployment-config.md#apply)落实：让服务更新、迁移和初始化步骤分别只拿到计划允许的变量和文件；核对运行账号、只读权限和实际挂载，彻底删掉 [containers.py](../../../services/remote-agent/containers.py) 改属主失败时把机密文件权限放宽到 `0444` 的逻辑；逐服务确认旧配置不再使用后再清理。
 
 **怎么验证**
@@ -92,20 +92,20 @@
 
 **现在的问题**
 
-重启服务现在被绑死在故障流程上：接口挂在 `/api/projects/{project_id}/incidents/{incident_id}/restarts`（见 [routes_restart.py](../../../services/hub-api/routes_restart.py)），[restart.py](../../../modules/operations/restart.py) 的 `current_plan` 强制要求存在一个处于 `investigating` 状态的故障，[RestartPlan](../../../packages/contracts/p1/restart.py) 也把 `incident_id` 和 `incident_revision` 设为必填。平时没出故障时，连重启单个服务都做不了。
+重启服务现在被绑死在故障流程上：接口挂在 `/api/projects/{project_id}/incidents/{incident_id}/restarts`（见 [routes_restart.py](../../../services/hub-api/routes_restart.py)），[restart.py](../../../modules/operations/restart.py) 的 `current_plan` 强制要求存在一个处于 `investigating` 状态的故障，[RestartPlan](../../../packages/contracts/maintenance/restart.py) 也把 `incident_id` 和 `incident_revision` 设为必填。平时没出故障时，连重启单个服务都做不了。
 
 同时，备份和恢复没有走在线许可：现在由 [remote_application.py](../../../modules/delivery/remote_application.py) 在节点轮询时直接下发，[runtime.py](../../../services/remote-agent/runtime.py) 执行前不拿许可，直接靠 `_current_binding_plan()` 翻本地台账里最新一条成功的部署计划去猜目标容器和卷。
 
 **怎么改**
 
 1. 把[重启路由](../../../services/hub-api/routes_restart.py)改到项目下的 `/environments/{binding_id}/restarts`，按环境和操作 ID 关联申请、审批与结果，删除重启表对故障的必填外键。Desktop 环境页可以直接选择当前已部署的常驻服务发起重启，[故障页](../../../apps/desktop/src/components/IncidentRestarts.tsx)复用同一入口，只把操作结果关联到故障记录。
-2. 从 [RestartPlan](../../../packages/contracts/p1/restart.py) 删除 `incident_id` 和 `incident_revision`，保留环境修订号并补上各服务的实际版本来源；重启复用原镜像和当前配置，排除初始化服务。把[备份和恢复](../../../modules/operations/backups.py)及其记录迁入维护模块：备份列明数据库和卷，恢复列明备份来源、摘要、覆盖范围和停机影响。
+2. 从 [RestartPlan](../../../packages/contracts/maintenance/restart.py) 删除 `incident_id` 和 `incident_revision`，保留环境修订号并补上各服务的实际版本来源；重启复用原镜像和当前配置，排除初始化服务。把[备份和恢复](../../../modules/operations/backups.py)及其记录迁入维护模块：备份列明数据库和卷，恢复列明备份来源、摘要、覆盖范围和停机影响。
 3. 把重启所需的 `incident.request`、`incident.approve` 改为独立的环境维护申请与审批权限，在 [PRE-01](README.md#pre-01) 逐角色明确授权范围。由环境预授权策略决定是否允许自动重启或按计划备份，需要人工审批时等待有权限的用户处理；**覆盖业务数据的恢复必须经过单独人工批准**。每次执行决定都绑定具体操作和有效期，执行前再次检查权限、目标和环境占用，与部署统一做冲突检查；审批过期后只阻止启动，已运行的操作仍要核对完结果。
 4. 把备份和恢复从轮询直接下发改为先在线取得许可。[节点执行](../../../services/remote-agent/backups.py)前落盘保存原操作 ID 和输入摘要，按获批的服务来源定位容器和卷，删除 `runtime.py` 里靠 `_current_binding_plan()` 猜目标的逻辑。备份后核对加密文件摘要，恢复前核实备份归属与完整性，恢复后重新核对数据、数据库版本和服务状态；断线后先查本机结果，如果已经部分覆盖就立刻暂停并报告范围，不自动二次覆盖。
 
 **怎么验证**
 
-- 已有 [通用阶段检查](../../../scripts/p1/check_phase4_universal.py) 覆盖备份和恢复主流程，按新接口调整后复用。
+- 已有 [通用运维检查](../../../tests/e2e/universal_monitoring.py) 覆盖备份和恢复主流程，按新接口调整后复用。
 - 重点验证：没有活跃故障时也能独立完成重启、备份和恢复三种操作；未审批、备份摘要不匹配或审批后环境状态变化时，节点不做任何写入；维护操作成功不会自动关闭关联故障；恢复中途断线重连后若已部分覆盖，能暂停并准确报告影响范围。
 
 ## ENV-05 分开远端通道、现场探测与本机应急
@@ -116,12 +116,12 @@
 
 通道耦合加上同步探测，现在会把整台节点的控制指令一起堵死：
 
-- [RemoteApplication.poll 和 report](../../../modules/delivery/remote_application.py) 把部署、重启、备份、恢复全混在一起，[RemotePollResult](../../../packages/contracts/p1/remote_delivery.py) 塞了四个可选字段，[Channel.poll](../../../services/remote-agent/channel.py) 和节点主循环只能靠逐个判空来组合判断。
-- [Agent.run_once](../../../services/remote-agent/runtime.py) 每轮先同步跑完所有环境的探针和证据上报，最后才去 `poll()` 领控制命令。同时 [RemoteBindings](../../../packages/contracts/p1/remote_delivery.py) 对 `probes` 设了上限 64 条，而 [sampling.py](../../../modules/operations/sampling.py) 下发时没有分页——节点上只要同时有 65 个到期探针，响应直接触发校验报错，连带着整台节点的部署、维护和停止命令全都领不到。
+- [RemoteApplication.poll 和 report](../../../modules/delivery/remote_application.py) 把部署、重启、备份、恢复全混在一起，[RemotePollResult](../../../packages/contracts/nodes/remote_channel.py) 塞了四个可选字段，[Channel.poll](../../../services/remote-agent/channel.py) 和节点主循环只能靠逐个判空来组合判断。
+- [Agent.run_once](../../../services/remote-agent/runtime.py) 每轮先同步跑完所有环境的探针和证据上报，最后才去 `poll()` 领控制命令。同时 [RemoteBindings](../../../packages/contracts/nodes/remote_channel.py) 对 `probes` 设了上限 64 条，而 [sampling.py](../../../modules/operations/sampling.py) 下发时没有分页——节点上只要同时有 65 个到期探针，响应直接触发校验报错，连带着整台节点的部署、维护和停止命令全都领不到。
 
 **怎么改**
 
-1. 拆开 [RemoteApplication.poll 和 report](../../../modules/delivery/remote_application.py)：通道只负责节点认证、校验节点范围、消息收发和分派；部署和维护各自决定可领取的工作、许可条件与结果处理，并在自己的事务中写结果和事件。把 [RemotePollResult](../../../packages/contracts/p1/remote_delivery.py) 中四个可选字段的组合判断改成明确的工作类型，同步替换 [Channel.poll](../../../services/remote-agent/channel.py) 和节点分发分支。
+1. 拆开 [RemoteApplication.poll 和 report](../../../modules/delivery/remote_application.py)：通道只负责节点认证、校验节点范围、消息收发和分派；部署和维护各自决定可领取的工作、许可条件与结果处理，并在自己的事务中写结果和事件。把 [RemotePollResult](../../../packages/contracts/nodes/remote_channel.py) 中四个可选字段的组合判断改成明确的工作类型，同步替换 [Channel.poll](../../../services/remote-agent/channel.py) 和节点分发分支。
 2. 解决探针超限和慢探测阻塞控制通道的问题：Hub 按到期时间分批下发探针（每批最多 64 个，剩余的继续分批领取），避免撑爆 `RemoteBindings.probes`。在节点进程内将 HTTP、TCP 探测和证据采集放到独立任务中，按采集时间和环境异步上报，让停止命令和原操作核对随时可领、不等待慢探测。启动新步骤所需的现场状态检查仍同步执行，过期样本不能用来签发许可。
 3. 节点本地台账继续保存许可、执行意图、进程和结果，重启后先按原操作核对。保留[本机应急入口](../../../services/remote-agent/emergency_workflow.py)：只允许预先授权的管理员在目标机手动触发（满足应急条件并确认旧操作已经停止），断线不会自动接管；重连后由 [Hub 核对报告并审批交还](../../../modules/delivery/emergency_application.py)，双方确认交还前暂停普通派发。
 

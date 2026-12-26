@@ -1,55 +1,53 @@
 # 云舵 CloudHelm
 
-云舵 CloudHelm 是一款面向多 Agent 协作开发、远程交付与持续运维的平台。
+云舵 CloudHelm 是一款面向通用开发、多 Agent 协作、远程交付与持续运维的研发运维平台。
 
 ## 当前可用能力
 
-目前可以从源码启动 Hub 和 Windows 开发版 Desktop，尚未打包正式安装包。开发环境使用同版组件和独立空库；安装步骤见 [Hub 开发与维护](docs/development/p1-hub.md#2-数据库初始化)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书版本为 `v4.13`。
+目前可从源码启动 Hub 控制面、执行端组件和 Windows 开发版 Desktop（尚未打包正式安装包）。开发阶段各组件同版配对并从空库初始化，安装步骤见 [Hub 开发与维护](docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书为 `v4.13`。
 
-在本地开发环境中，目前已支持以下流程：
-
-- 在 WSL 启动 Hub API 与单个后台 Worker，管理用户、项目和成员角色，并通过 [Windows Desktop](docs/development/p1-desktop.md) 提交、跟踪或取消任务。
-- 在任务页启动或继续 Agent 运行，查看文件改动、工具调用结果和等待状态。每轮运行都受时长、输出上限、防死循环规则和费用预算约束；所有模型请求逐笔记录，模型调用与工具执行分别做权限校验，详见 [Agent 运行时说明](docs/development/p2-runtime.md)。
-- 在隔离环境中编辑并构建示例项目或已导入的 Git 仓库，将产出锁定为可复现的[候选版本](docs/development/p2-candidates.md)。可对候选版本执行[自动验收](docs/development/p2-verification.md)、[代码审查](docs/development/p2-review.md)和[退回返工](docs/development/p2-rework.md)，也可由[人工接管修改后交还](docs/development/p2-handoffs.md)。进入[合并队列](docs/development/p2-merge-queue.md)后，系统会对最终合入结果重新构建、验收和审查。
-- 为[静态站点](examples/static-site/README.md)、[Node 双服务](examples/node-pair/README.md)和[便签应用](examples/renamed-notes/README.md)打包归档 Release 并制定部署计划，在 Desktop 中核对摘要后审批。远端节点实际部署流程见 [Remote Agent 说明](docs/development/p1-remote-agent.md)。
-- 开发环境支持[应用预览与可选人工测试](docs/development/p2-previews.md)。正式客户端的预览入口默认关闭，当前支持范围见[支持矩阵](docs/acceptance/support-matrix.md)。
+- **通用开发与多 Agent 协作**：在 WSL 启动 Hub API（`hub-api-r32`）与单进程 DBOS Worker，通过 [Windows Desktop](docs/development/desktop.md) 管理项目、导入 Git 源码并分析部署要求。支持单/多开发会话分工、独立只读部署分析、流式输出与按轮计费，所有模型与工具调用分别校验权限和预算（见 [Agent 运行时](docs/development/agent-runtime.md)）。
+- **候选验收、人工接管与合并队列**：在隔离环境中编写和构建代码，锁定[候选版本](docs/development/candidates.md)并执行[正式验收](docs/development/verification.md)、[代码审查](docs/development/review.md)与[反馈返工](docs/development/rework.md)，支持[人工接管交还](docs/development/handoffs.md)及[应用预览与可选人工测试](docs/development/previews.md)。并行产出统一通过[合并队列](docs/development/merge-queue.md)重新构建验收后合入。
+- **发布部署与密钥分权**：支持[全栈便签](examples/standalone-project/README.md)、[静态站点](examples/static-site/README.md)、[Node 双服务](examples/node-pair/README.md)与[自定义服务名便签](examples/renamed-notes/README.md)等项目的 OCI 归档 Release、环境配置、Hub 托管加密密钥与逐环境预授权。由独立或同机 Runner 构建，经 [Remote Agent](docs/development/remote-agent.md) 按在线步骤许可部署。
+- **持续运维与可靠恢复**：提供机内/机外双端探测、故障自动调查、审批重启、基于线上运行版本的紧急修复（见[持续运维手册](docs/development/operations.md)），以及离线[备份还原](docs/development/backup.md)、[中断恢复](docs/development/recovery.md)与本机应急交还。当前实测范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
 ## 开发与验证入口
 
 | 用途 | 说明 |
-|---|---|
-| [Hub 开发与维护](./docs/development/p1-hub.md) | 在 WSL 安装依赖、配置数据库角色、初始化用户与项目，一键或手动启停 API 与 Worker |
-| [Agent 运行时说明](./docs/development/p2-runtime.md) | 配置模型与密钥，了解每轮 Agent 运行的权限、工具和预算限制 |
-| [Windows Desktop 工作台](./apps/desktop/README.md) | 构建和启动 Windows 桌面客户端，连接 Hub 执行研发、审批与诊断操作 |
-| [Git、工作区与隔离构建](./docs/development/p1-engineering.md) | 代码导入、工作区读写、离线镜像构建的入口与限制 |
-| [共享宿主资源与 Runner](./docs/development/p1-resources.md) | 资源池注册、资源预留与释放、执行结果核对 |
-| [归档交付与部署审批](./docs/development/p1-delivery.md) | 创建 Release、管理环境配置、生成与审批部署计划 |
-| [日常检查脚本](./docs/development/checks.md) | 接口定义校验、Git 与镜像检查，以及按需运行的数据库和集成验证脚本 |
-| [P0 历史对接验证复现](./docs/development/p0-seams.md) | 按历史提交复现早期框架验证；兼容版本见[组件基线](./docs/decisions/p0/component-baseline.md)与[验证总结](./docs/acceptance/p0/seam-summary.md) |
-| [核心模型与接口定义](./docs/development/p0-decisions.md) | 查看 [P0 领域模型与 Schema](./packages/contracts/p0/README.md) 及 [Hub 接口与内部类型](./packages/contracts/p1/README.md) |
-| [全栈便签示例项目](./examples/standalone-project/README.md) | 使用 Compose 在 WSL 运行 React + FastAPI + PostgreSQL + Alembic 的示例应用，配套说明见[首链规格](./docs/implementation/reference-chain.md) |
-| [五套 HTML 界面原型](./examples/desktop-examples.md) | 任务看板、部署航线、对象工作台、事件卷宗与命令中心，本地直接打开浏览交互方案 |
+| --- | --- |
+| [Hub 开发与维护](docs/development/hub.md) | 在 WSL 安装依赖、配置数据库角色、初始化用户与项目，启停 API 与单 Worker |
+| [Agent 运行时说明](docs/development/agent-runtime.md) | 配置模型与密钥，了解单轮执行、联网过滤、工具权限与预算计费规则 |
+| [Windows Desktop 工作台](apps/desktop/README.md) | 构建和启动桌面客户端，连接 Hub 处理研发、审批、部署与运维操作 |
+| [Git、工作区与隔离构建](docs/development/engineering.md) | 代码导入、部署要求分析、工作区读写与离线镜像构建入口 |
+| [共享宿主资源与 Runner](docs/development/resources.md) | 资源池注册、配额预留与释放、[独立 Runner 通道](docs/development/independent-runner.md)及[账本恢复](docs/development/runner-ledger.md) |
+| [归档交付与远端部署](docs/development/delivery.md) | 创建 Release、托管密钥与环境预授权、生成审批计划及 [Remote Agent](docs/development/remote-agent.md) 接入 |
+| [持续运维与备份恢复](docs/development/operations.md) | 双端探测、故障诊断与修复、[离线备份还原](docs/development/backup.md)与[本机应急交还](docs/development/emergency-recovery.md) |
+| [GitHub Actions 集成](docs/development/github-actions.md) | 为项目关联外部工作流运行记录并在授权范围内触发和反查 |
+| [契约模型与 OpenAPI](docs/development/contracts-overview.md) | 查阅按 16 个业务域组织的 [契约包说明](packages/contracts/README.md) 与三份 OpenAPI 快照 |
+| [日常检查脚本](docs/development/checks.md) | 运行静态契约校验、Git/OCI 检查及数据库、同步与集成验证脚本 |
+| [示例项目](examples/standalone-project/README.md) | 全栈便签（附[需求规格](examples/standalone-project/requirements.md)）、[静态站点](examples/static-site/README.md)、[Node 双服务](examples/node-pair/README.md)与[改名便签](examples/renamed-notes/README.md) |
 
 ## 技术栈
 
-- **后端控制面（Hub）**：FastAPI、Pydantic、SQLAlchemy、PostgreSQL、Alembic。
-- **持久工作流与 Agent 运行时**：DBOS Python + PydanticAI（单 Agent 开发/验证/审查/返工链路已接入，多 Agent 协作与持续运维按计划推进）。
+- **控制面（Hub）**：FastAPI、Pydantic、SQLAlchemy、PostgreSQL（业务表与 DBOS 分 Schema）、Alembic。
+- **持久工作流与 Agent 运行时**：DBOS Python + PydanticAI（模块化单体，8 队列单 Worker 运行时）。
 - **桌面端**：Tauri 2、React、TypeScript（当前支持 Windows）。
-- **构建与交付环境**：Docker、Docker Compose 与系统 Git。
+- **执行与交付端**：Docker、Docker Compose、BuildKit、系统 Git、独立/同机 Runner 与 Remote Agent。
 
-> 权限提示：写代码、提交候选和申请执行等工程操作都需要单独授权；已有项目所有者或角色不会自动获得新增的工程权限，详见[工程开发说明](./docs/development/p1-engineering.md)。
+> 权限提示：代码写入、候选提交、审批部署和运维处置均需单独授权，不会因默认成员角色自动放开，详见[工程开发说明](docs/development/engineering.md)。
 
 ## 文档导航
 
-- [总体设计书：云舵 CloudHelm 毕设设计书 v4.13](./云舵%20CloudHelm%20毕设设计书%20v4.12.md)
-- [详细设计索引](./docs/design/README.md)
-- [D06：实施计划与验收标准](./docs/design/06-implementation-validation.md)
-- [项目执行计划](./PROJECT_PLAN.md)
-- [架构图与评审记录](./docs/architecture/)
-- [仓库开发规范](./AGENTS.md)
-- [项目进度记录](./PROJECT_PROGRESS.md)
-- [GitHub 协作与合并流程](./docs/GitHub协作与合并流程.md)
+- [总体设计书：云舵 CloudHelm 毕设设计书（v4.13）](./云舵%20CloudHelm%20毕设设计书.md)
+- [详细设计索引](docs/design/README.md)
+- [D06：实施计划与验收](docs/design/06-implementation-validation.md)
+- [系统架构图与评审](docs/architecture/)
+- [项目执行计划](PROJECT_PLAN.md)
+- [项目进度记录](PROJECT_PROGRESS.md)
+- [支持矩阵](docs/acceptance/support-matrix.md)
+- [仓库开发规范](AGENTS.md)
+- [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md)
 
 ## 仓库协作
 
-公开仓库地址：[ChaceQC/CloudHelm](https://github.com/ChaceQC/CloudHelm)。默认主分支为 `main`，日常开发在 `dev` 进行，具体规则见 [GitHub 协作与合并流程](./docs/GitHub协作与合并流程.md)。
+公开仓库：[ChaceQC/CloudHelm](https://github.com/ChaceQC/CloudHelm)。默认主分支为 `main`，日常开发在 `dev` 进行，合并前须通过 PR 与 CI 校验，规则见 [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md)。

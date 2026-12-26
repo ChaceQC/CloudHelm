@@ -2,13 +2,13 @@
 
 > 文档版本：v4.13.0
 > 对齐总体设计：v4.13
-> 修订日期：2026-12-25
+> 修订日期：2026-12-26
+> 状态：设计说明；实际开发进度与验收结果见[项目进度](../../PROJECT_PROGRESS.md)。
+> 待验证重点：权限边界、事件同步、预览隔离及灾备恢复。
 
-只读角色 `deployment_planner` 按项目负责人的委托运行。启动检查项目管理、任务命令、读取资料与查询运行的权限。每次模型请求和工具调用复核当前授权、取消和输入，模型请求另查预算。允许读取本次提交的过滤材料、检查 Compose 草稿，按项目与委托读取目标摘要和操作结果。工具不接受任意地址、宿主命令或密钥内容。仓库文字不能改变授权。采纳文件变更另查工作区写入权限，部署审批和人工测试仍独立处理。
+只读部署分析角色（`deployment_planner`）与故障调查角色已脱离开发 `Task`，分别在 `analysis_id` 与 `incident_id` 下独立运行：部署分析不再检查 `task.command`，而是从项目入口校验 `project.manage` 与 `resource.read`（及对象归属）；故障调查从事故入口校验 `incident.respond` 与 `resource.read`。两者每次模型请求和工具调用前复核当前授权、取消状态和输入，模型请求另查各自独立预算；工具不接受任意地址、宿主命令或密钥内容，仓库文本不能改变授权。采纳文件变更另查 `workspace.write`，部署审批和人工测试仍独立处理。
 
-线上持续采样和应用访问取自生效计划的服务及入口。无库站点只检查自身，不能对未部署的便签服务发出告警或重启请求。
-> 状态：设计说明，待实现及专项验证。
-> 待验证重点：权限、同步及恢复。
+线上持续采样、漂移检查和应用访问取自环境模块确认的生效服务及入口，不拿未部署或过时的计划代替现场。
 
 [返回文档索引](README.md)。执行账本见 [D02](02-execution-recovery.md)，资源与构建见 [D03](03-workspace-build-resources.md)，期望状态与部署见 [D04](04-release-deployment.md)。
 
@@ -17,8 +17,8 @@
 |身份|职责|隔离要求|
 |---|---|---|
 |User / Desktop Session|发起项目操作、代码审查、人工测试与部署审批|登录凭据存操作系统密钥库，不进 SQLite 普通缓存|
-|Agent 身份|代表指定用户与 `Task` 调平台工具|权限不超过用户、任务和策略的交集，不能代替人工审批|
-|`hub-api` / `DBOSClient`|命令受理、工作流入队、查询与控制|只经领域层鉴权，不把数据库直连凭据发给 Desktop 或 Agent|
+|Agent 身份|代表指定用户及互斥归属对象（`task_id` / `analysis_id` / `incident_id`）调用平台工具|权限不超过用户、归属对象和策略的交集，不能代替人工审批|
+|`hub-api` / `DBOSClient`|命令受理、工作流入队、查询、控制与预览代理|只经领域层鉴权，不把数据库直连凭据发给 Desktop 或 Agent|
 |`hub-worker` / PydanticAI / DBOS|跑单轮 Run 和各领域工作流|受信任控制面进程；模型输出不带宿主权限，DBOS 管理接口不对普通用户开放|
 |Git 服务|仓库元数据、提交与远端认证|不执行仓库自带的宿主脚本或 hooks|
 |Runner|开发沙箱、进程管控、资源计量与隔离构建|宿主机控制接口不对 Agent 或业务代码开放|
@@ -35,28 +35,28 @@
 
 |身份|允许动作|作用范围|校验时机|审计记录|典型拒绝原因|
 |---|---|---|---|---|---|
-|项目所有者|管项目配置和成员；控制有权限的 `Task`；个人项目里可自批候选或部署计划|所属项目、`Task`、候选、计划摘要及目标环境|每次读写命令；审批提交和步骤许可签发前再查|实际用户、会话及关联项目/`Task`/批准记录|对象不属于本人、权限失效、对象已变；团队或重要环境要求独立审批人|
+|项目所有者|管项目配置和成员；控制有权限的 `Task`；发起部署分析；个人项目里可自批候选或部署计划|所属项目、`Task`、`analysis_id`、候选、计划摘要及目标环境|每次读写命令；审批提交和步骤许可签发前再查|实际用户、会话及关联项目/`Task`/批准记录|对象不属于本人、权限失效、对象已变；团队或重要环境要求独立审批人|
 |开发者|在授权工作区开发、提交候选、控制授权 `Task`（默认无部署审批权）|授权项目、工作区、`Task`、`InputSet`、候选|写文件、发命令、提交候选时核对归属、写入权和版本|实际开发者、工作区、`Task`、候选|缺权限、写入权已交出、输入或候选过期；申请部署审批|
 |审查者|只读锁定产物并提交审查意见（不能发执行许可）|指定项目、候选、`InputSet`、审查任务和产物摘要|读取和提交时核对分配、候选和有效性|实际审查者、审查任务、产物摘要和意见|分配不符、候选已变或证据过期；试图签发执行许可|
 |指定测试者|在线测试或核验产物，提交结论|授权项目、候选、`InputSet`、`HumanTestSession` 及轮次，在线测试另绑环境|访问和提交时查身份、权限、版本及本轮状态|实际测试者、轮次、候选、结论和提交时间|未被指定、轮次不符、策略禁止跳过、预览授权失效|
 |部署批准者|批准具体的计划摘要、起始状态、目标环境和影响范围|授权项目、候选/制品、`DeploymentPlan`、目标环境和配置修订|审批时查授权和摘要；发许可和启动前复查批准有效且目标没漂移|实际审批人、批准记录、计划摘要和目标|缺独立审批资格、摘要不符、计划/配置/策略已变、批准过期或撤销|
-|Agent|在委托范围内查状态、提命令和 `Operation`；不能代填审查批准、人测结论、跳过或部署审批|委托用户、`Task`、会话、输入引用和允许的资源|Gateway 每次调用时；写命令和发许可前复查委托和任务状态|Agent 身份并关联委托人、`Task`、会话和命令|委托失效或超范围、`Task` 已取消或撤权；试图代填人工结论或批准|
+|Agent|在委托范围内查状态、提命令和 `Operation`；不能代填审查批准、人测结论、跳过或部署审批|委托用户、互斥归属对象（开发 `task_id`、部署分析 `analysis_id`、故障调查 `incident_id`）、会话、输入引用和允许的资源|`tool_gateway` 每次调用时；写命令和发许可前复查委托与对应归属对象状态（开发任务查 `task.command` 与 `control_revision`，部署分析查 `project.manage` 与 `resource.read`，故障调查查 `incident.respond` 与 `resource.read`）|Agent 身份并关联委托人、归属对象（`task_id`/`analysis_id`/`incident_id`）、会话和命令|委托失效或超范围、任务/分析/调查已取消或撤权；试图代填人工结论或批准|
 |执行器|只跑绑到本机身份的已授权计划步骤并记账|单一执行器、`Operation`、步骤、输入摘要、资源、版本号和期限|收许可、启动前和每个新副作用前查许可、期限、撤销、摘要和本地状态|执行器机器身份与 grant/批准/`Operation` 引用分开记|缺许可、过期或撤销、摘要或机器不符、越界、缺人工批准|
-|本机应急管理员|确认预定义本机恢复动作，重连后双向交还控制权|由 `EmergencyAccessProfile` 预配置的目标安装、执行器、资源、动作和期限|本地认证和每步动作前核对 OS 身份、配置完整性、范围、到期和撤销|管理员、安装/执行器、Profile 版本和动作记录|应急未开、身份不符、超范围、过期、已撤销或时钟不可信|
+|本机应急管理员|确认预定义本机恢复动作，重连后双向交还控制权|由 `EmergencyAccessProfile` 预配置的目标安装、执行器、资源、动作和期限|本地认证和每步动作前核对 OS 身份、配置完整性、范围、到期和撤销|管理员、安装/执行器、Profile 版本和动作记录|应急未开（`emergency_mode_disabled`）、身份不符、超范围、过期、已撤销或时钟不可信|
 
 个人项目允许所有者自批，团队项目和重要环境按策略要求独立审批。`Task` 取消权和部署审批权分开；取消后只保留原操作的查询、安全停止、核对和归档权限，新增回滚、迁移或补偿仍要单独申请权限。
 
 DBOS 的 `application_name`、`queue_name`、`workflow_id` 只是路由和关联 ID，不是权限隔离；客户端查或恢复工作流前必须先经 `WorkflowBinding` 鉴权。DBOS 管理口、数据库直连和可选 Conductor 只对运维开放，`fork`/`rewind`/强恢复/清理需单独审计且禁止 Agent 调用。
 
-PydanticAI 的角色配置、审批回调、MCP、workspace 和事件钩子都不能绕过 Gateway。仓库代码、附件、网页、日志和其他 Agent 输出的文本全部当不可信数据，Gateway 每次都查权限、路径和输出上限。
+PydanticAI 的角色配置、审批回调、MCP、workspace 和事件钩子都不能绕过 `tool_gateway`。仓库代码、附件、网页、日志和其他 Agent 输出的文本全部当不可信数据，`tool_gateway` 每次都查权限、路径和输出上限。
 
 平台初期面向受信任团队管理的项目，普通 Docker 容器防不住恶意多租户（需要强隔离时用独立 Runner 或更强沙箱）。`Remote Agent` 持有较高的主机 Docker 管理权，项目命名空间防误操作、不防恶意宿主 root。
 
 ### 1.2 Agent 联网边界与 SSRF 防护
 
-Agent 联网统一在 `hub-worker` 的 `ToolGateway` 内执行，开发容器（`Internal: True`）和 BuildKit（`--network=none`）始终保持断网。
+Agent 联网统一在 `hub-worker` 的 `tool_gateway` 内执行，开发容器（`Internal: True`）和 BuildKit（`--network=none`）始终保持断网。
 
-- **双层开关与实时复核**：项目表记录 `web_access_enabled`（默认关闭）和可选域名白名单 `web_allowed_domains`。只有项目开启联网、任务 `ResourcePolicyMetadata.allowed_capabilities` 包含 `web.read`、且服务端已配置对应后端时，才把 `web_search` / `web_fetch` 放入本轮工具清单。每次工具调用前在短事务内复核 Run 状态、取消标记、超时、项目开关和 `web.read`；中途关闭项目开关立即生效。
+- **双层开关与实时复核**：项目表记录 `web_access_enabled`（默认关闭）和可选域名白名单 `web_allowed_domains`。只有项目开启联网、任务或分析策略包含 `web.read`、且服务端已配置对应后端时，才把 `web_search` / `web_fetch` 放入本轮工具清单。每次工具调用前在短事务内复核 Run 状态、取消标记、超时、项目开关和 `web.read`；中途关闭项目开关立即生效。
 - **搜索与抓取隔离**：`web_search` 只访问运维配置的本机回环或指定内网 SearXNG（默认 `127.0.0.1:18080`，禁用模型自定义搜索地址）。`web_fetch` 统一走 `modules/tool_gateway/url_safety.py`（模型连通性探针也共用这套检查）：只允许 `http`/`https`，禁止 URL 内嵌凭据，解析全部 IPv4/IPv6 并拦截回环、私网、链路本地、云元数据（`169.254.169.254`、`fd00:ec2::254`、`metadata.google.internal` 等）和保留网段；禁用自动重定向，逐跳复查 `Location`（最多 3 跳），发起真实请求时按校验过的解析 IP 配合原 `Host` 和 TLS `SNI` 连接，防止 DNS 重绑定。
 - **配额与脱敏**：单次请求超时 10 秒、原始响应上限 512 KiB、正文提取上限 24,000 字符；每轮 Run 默认最多 10 次搜索、15 次抓取，超限返回 `web_tool_quota_exceeded`。返回正文和摘要经过敏感信息脱敏并标明 `source_kind: "untrusted_web_content"`；时间线只展示去除了查询参数的脱敏 URL 和查询状态。
 
@@ -66,15 +66,15 @@ Agent 联网统一在 `hub-worker` 的 `ToolGateway` 内执行，开发容器（
 
 - 部署环境密钥只读 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE`（`0600` 私有文件，32～4096 字节），与 `CLOUDHELM_MODEL_SECRET_KEY_FILE` 隔离且不回退复用；未配置时直接返回 `delivery_secret_key_unconfigured`。
 - 密文 AAD 绑定 `project_id + binding_id + name + version + kind`，防止跨环境替换。
-- 数据库分表与分权：`cloudhelm_api` 对 `environment_secrets` 有 `SELECT, INSERT, UPDATE (revoked_at)` 权限，对 `environment_secret_payloads` 仅有 `INSERT` 权限并显式 `REVOKE SELECT`；`cloudhelm_worker`（含 `/remote/v1` 通道）持有两张表的 `SELECT` 权限，只在步级许可有效时解密下发当前计划绑定的密钥。
+- 数据库分表与分权：`cloudhelm_api` 对 `environment_secrets` 有 `SELECT, INSERT, UPDATE (revoked_at)` 权限，对 `environment_secret_payloads` 仅有 `INSERT` 权限并执行 `REVOKE SELECT`；`cloudhelm_worker`（含 `/remote/v1` 通道）持有两张表的 `SELECT` 权限，只在步级许可有效时按步骤和涉及的服务解密下发当前计划绑定的密钥。
 
 ## 2. 配对、通道与能力
 
 新机器首次配对用短期单次挑战码，绑定目标、操作人和有效期，生成独立机器身份；后续凭据支持轮换和吊销。执行器处理每条指令前都核对 `hub_incarnation`、操作摘要、资源范围、有效期和版本号（generation）。
 
-Desktop、Runner、Remote Agent 与 Hub 之间全部走双向认证和 TLS 校验。SSH 引导只跑固定安装步骤，日常运行全走执行协议。管理员可通过本地控制台或授权 SSH 进第 2.2 节的应急入口，但 SSH 登录本身不等于应急授权，也不充当 Hub 的部署通道。
+Desktop、Runner、Remote Agent 与 Hub 之间全部走双向认证和 TLS 校验。SSH 引导只跑预定义的安装步骤，日常运行全走执行协议。管理员可通过本地控制台或授权 SSH 进第 2.2 节的应急入口，但 SSH 登录本身不等于应急授权，也不充当 Hub 的部署通道。
 
-预设只读诊断可按策略自动跑；重启、改配置、回滚和数据操作都要授权审批。撤销普通权限后，Hub 立刻停发新步骤许可并下发取消，执行器挡住未开始的步骤，正在跑的按 D02/D04 安全收尾。离线撤权存在有限延迟窗口，所有实际使用都记审计。
+预设只读诊断可按策略自动跑；重启、改配置、回滚和数据操作都要授权审批（符合环境预授权的常规重启、回滚和拉分支修复按运维策略自动执行，覆盖业务数据的恢复始终需人工审批）。撤销普通权限后，Hub 立刻停发新步骤许可并下发取消，执行器挡住未开始的步骤，正在跑的按 D02/D04 安全收尾。离线撤权存在有限延迟窗口，所有实际使用都记审计。
 
 ### 2.1 计划与步骤许可的信任机制
 
@@ -84,9 +84,9 @@ Hub 发普通许可前重查权限、暂停/取消标记、恢复状态、secret
 
 ### 2.2 本机应急授权与维护锁定
 
-本机应急默认关闭，只能在可信安装或配对时由部署所有者授权目标机管理员并在目标机确认后启用。`EmergencyAccessProfile` 锁定配置版本、安装/执行器 ID、允许的资源和动作清单、管理员身份映射、认证方式、有效期、最大时长和撤销记录。Hub `identity` 记签发和审计，`Remote Agent` 本地存校验过的配置、独立信任根和使用记录；恢复旧 Hub 备份不能复活应急权限。
+本机应急默认关闭（未启用时返回 `emergency_mode_disabled`），只能在可信安装或配对时由部署所有者授权目标机管理员并在目标机确认后启用。`EmergencyAccessProfile` 锁定配置版本、安装/执行器 ID、允许的资源和动作清单、管理员身份映射、认证方式、有效期、最大时长和撤销记录。Hub `identity` 记签发和审计，`Remote Agent` 本地存校验过的配置、独立信任根和使用记录；恢复旧 Hub 备份不能复活应急权限。
 
-本机管理入口对操作人做 OS 用户身份 + 预登记认证材料双重核验，同时检查配置完整性、范围和有效期（具体 Unix socket 或本地命令方案在 P0 确定、P4 验证）。普通网络 API、Agent、模型工具和 Desktop 会话都不能碰这个入口。配置文件和认证材料设最小权限，不进日志、诊断包或模型上下文（平台不防目标机恶意 `root`）。
+本机管理入口对操作人做 OS 用户身份 + 预登记认证材料双重核验，同时检查配置完整性、范围和有效期。普通网络 API、Agent、模型工具和 Desktop 会话都不能碰这个入口。配置文件和认证材料设最小权限，不进日志、诊断包或模型上下文（平台不防目标机恶意 `root`）。
 
 断网时，目标机只能按本地最后收到的有效配置判断是否允许执行：已经送达的撤销立刻生效，还没送达的在原到期前不可见，安装启用时必须认可这个最大离线窗口。超时或时钟不可信就拒绝新动作，绝不自动续期。撤销普通 RBAC 权限不会顺带撤销本机应急；撤销应急要通知目标机并等确认，失联时界面标“撤销待送达”和最迟失效时间。
 
@@ -114,20 +114,20 @@ PydanticAI 的消息、报错、工具返回和流式事件都会落日志或检
 
 Desktop 用剥离了 Tauri 原生能力的独立 WebView 或外部浏览器开预览，禁用主窗口 IPC，禁止跳到带原生权限的页面。结束预览时撤销路由、票据和会话，并清掉该实例的本地浏览存储。安装预检要求管理域名、预览域名、DNS、TLS 证书和客户端信任链都就绪，不忽略证书错误；只有裸 IP 时预览不可用。
 
-### 4.1 P2 预览隔离与撤销验证要求
+### 4.1 预览隔离与撤销验证要求
 
-以下六组实测是 P2 预览功能的最低完成标准（D06 §4.1 引用本节）：
+预览功能必须通过以下六组实测（D06 §4.1 引用本节）：
 
 |验证组|必须证明的结果|
 |---|---|
 |管理会话隔离|管理 Cookie 和认证信息发不到预览代理和应用；管理 Cookie 配好 `host-only`/`Secure`/`HttpOnly`/`SameSite`/CSRF；预览 Cookie 按第 4.2 节设限，平台凭据由代理剥离不进上游，用真实请求和代理转发记录证明|
 |预览来源写入防护|从预览 origin 发起的越权和伪造管理写请求被拒，用真实跨源请求证明 CSRF/CORS 生效|
 |Tauri 原生能力隔离|预览脚本调不到 Tauri IPC、文件系统等原生能力，也跳不到带原生权限的页面；独立 WebView 和外部浏览器分开记录|
-|票据、会话、路由与连接撤销|过期、已用或撤销票据无法兑换；并发兑换至多出一个会话，丢响应不补发凭据也不静默续期；按第 4.4 节记录逐代理拒新、断旧长连接及耗时；按第 4.3 节从外部、无权网络和其他沙箱实测原始端口和 HMR/流式端口无法直连（覆全部启用 IPv4/IPv6）|
+|票据、会话、路由与连接撤销|过期、已用或撤销票据无法兑换；并发兑换至多出一个会话，丢响应不补发凭据也不静默续期；按第 4.4 节记录逐代理拒新、断旧 SSE/WebSocket 长连接及耗时；按第 4.3 节从外部、无权网络和其他沙箱实测原始端口和 HMR/流式端口无法直连（覆全部启用 IPv4/IPv6）|
 |锁定版本与旧页面|实际运行候选可核对；旧轮次人测页不能给新候选提交结论；重建环境发新实例和新授权，旧票据、会话、路由和旧页面重连全部失效|
 |秘密保护|在交付、跳转、失败和重试全路径证实票据绝不进 URL、通知、日志、诊断包或业务上游；取证只留脱敏结构、ID 和校验结果|
 
-每份记录绑定候选、`InputSet`、制品摘要、环境实例、策略版本、软件版本和实际客户端/WebView 版本（人测另绑会话和轮次）。普通浏览器测试不能代替 Tauri/WebView 原生验证。
+每份记录绑定候选、`InputSet`、制品摘要、环境实例、策略版本、软件版本和实际客户端/WebView 版本（人测另绑会话和轮次）。普通浏览器测试与 Tauri/WebView 原生验证分开记录，汇总见[支持矩阵](../acceptance/support-matrix.md)。
 
 ### 4.2 访问授权、票据交付与原子兑换
 
@@ -139,10 +139,10 @@ Desktop 用剥离了 Tauri 原生能力的独立 WebView 或外部浏览器开�
 2. 服务端发短期单次票据（不超过授权和环境到期时间），经受保护响应或平台通道交付；通知和打开链接只带不含权限的资源 ID，票据绝不进 URL、剪贴板、模型上下文或业务页面。
 3. 平台独占兑换端点从受保护请求体收票据，验 origin、授权、用户、候选/轮次、实例、有效期和撤销状态；业务路由、脚本和 Service Worker 碰不到票据。兑换接口禁缓存、不打秘密日志。
 4. 在单个短事务里按“票据未用 + 当前 `authorization_revision`”条件原子消费票据、建兑换记录和专用会话，与撤销互斥（绝不先建会话再异步标已用）。哪怕提交后响应还没回到客户端就被撤销，后续请求也会被拦住。
-5. 客户端用完票据就丢，之后凭专用会话访问无秘密 URL。代理每次新请求和协议升级前都验授权，并先登记 SSE/WebSocket/HMR 长连接的会话、实例、授权版本、代理 ID 和到期时间再放行，撤销或到期时按第 4.4 节先拦新再断旧。
+5. 客户端用完票据就丢，之后凭专用会话访问无秘密 URL。代理每次新请求和协议升级前都验授权，并先登记 SSE/WebSocket/HMR 长连接的会话、实例、授权版本、代理 ID 和到期时间后再建立转发，撤销或到期时按第 4.4 节先拦新再断旧。
 6. 重建环境分配全新实例和授权，旧票据、会话、缓存页和自动重连全部失效。
 
-专用会话用实例独立主机名的 `host-only` Cookie（不设 `Domain`，强制 `Secure`、`HttpOnly`、`Path=/`，可加 `__Host-` 前缀），`SameSite` 在 P0 针对各类客户端实测锁定；会话不滚动续期。代理转发上游前剥离平台 Cookie、`Authorization` 和内部头，并禁止业务上游覆写平台保留的 Cookie 或头。
+专用会话用实例独立主机名的 `host-only` Cookie（不设 `Domain`，强制 `Secure`、`HttpOnly`、`Path=/`，可加 `__Host-` 前缀）；会话不滚动续期。代理转发上游前剥离平台 Cookie、`Authorization` 和内部头，并禁止业务上游覆写平台保留的 Cookie 或头。
 
 并发兑换和丢响应处理：
 
@@ -154,53 +154,59 @@ Desktop 用剥离了 Tauri 原生能力的独立 WebView 或外部浏览器开�
 |因丢响应重新申请|先撤销旧授权、未用票据和可能已建会话，按第 4.4 节确认旧连接都断了再发新授权，单独审计|
 |未鉴权错误查询|返回通用拒绝，不泄露资源或会话是否存在；拿 `redemption_id` 或资源 ID 换不回凭据|
 
-管理页 POST 兑换后跳无秘密 URL 是一种候选方式，外部浏览器和独立 WebView 路线都在 P0 定方案、P2 实测；未验证的路线不开放，绝不退回 URL 传票据。
+管理页 POST 兑换后跳无秘密 URL，外部浏览器与独立 WebView 路线均严格遵循无 URL 票据规则，绝不退回 URL 传票据。
 
-### 4.3 原始端口与旁路入口
+### 4.3 原始端口、WebSocket 与旁路入口
 
-客户端只能通过授权代理访问预览应用，包括热更新和流式连接。代理按预览环境的 `entry_service` 查找上游。API 预览收到不带查询参数的 `GET /` 或 `HEAD /` 时，用 HTTP 302 跳转到 `docs_path`，未配置时提供健康检查结果和接口访问说明。若文档就在 `/`，则和其他应用请求一样直接转给入口服务。
+客户端只能通过授权的预览反向代理（`services/hub-api/preview_proxy.py`）访问预览应用。预览代理现已完整支持 **HTTP、SSE、HMR 与 WebSocket** 转发：收到 WebSocket 升级请求时先核对预览会话和授权状态，登记长连接后再建立到上游容器的双向通道；撤销授权、环境停止或控制通道超限时立即主动关闭双向 WebSocket 连接（鉴权失败返回 `1008`，其他异常返回 `1011`）。
 
-Runner 为每个候选预览分配独立的 IPv4 私网，禁用 IPv6，不发布宿主端口，并在网络标签写入 `cloudhelm.preview-topology`（缺少该标签直接拒绝授权）。宿主机上只有预览代理所属的 cgroup 能连接入口服务的目标 TCP 端口；容器间默认丢弃流量，只放行拓扑标签中声明的服务间连线（来自 Compose `depends_on` 和目标端口）。
+代理按预览环境的 `entry_service`（及多入口 `entries`）查找上游。API 预览收到不带查询参数的 `GET /` 或 `HEAD /` 时，用 HTTP 302 跳转到 `docs_path`，未配置时提供健康检查结果和接口访问说明。若文档就在 `/`，则和其他应用请求一样直接转给入口服务。
 
-P0 列清允许的访问来源、协议、端口和启用地址族；以后加新端口要先纳入代理和撤销链路。Runner 封堵宿主端口和跨网直连，代理管在线鉴权，缺一不可。P2 从外部客户端、无权网络和其他沙箱分别实测直连原始端口失败（覆盖所有启用的 IPv4/IPv6），同时证明走授权代理正常。
+Runner 为每个候选预览分配独立的 IPv4 私网，禁用 IPv6，不发布宿主端口，并在网络标签写入 `cloudhelm.preview-topology`（缺少该标签直接拒绝授权）。宿主机上只有预览代理所属的 cgroup 能连接入口服务的目标 TCP 端口；容器间默认丢弃流量，只允许拓扑标签中声明的服务间连线（来自 Compose `depends_on` 和目标端口）。
+
+Runner 封堵宿主端口和跨网直连，代理负责在线鉴权和长连接管理，缺一不可。外部客户端、无权网络和其他沙箱直连原始端口均被拒绝，同时走授权代理的 HTTP/SSE/WebSocket 流量正常工作。
 
 ### 4.4 撤销生效、连接关闭与代理确认
 
-撤销必须同时覆盖新请求和已经建立的长连接（光挡新握手不算完成）。环境暂停、回收、到期或用户撤权都走同一套流程；同时，人测反馈提交接口在服务端事务里直接复核当前权限和轮次，不会等预览断连才拦过期反馈。
+撤销必须同时覆盖新请求和已经建立的 SSE/WebSocket 长连接（光挡新握手不算完成）。环境暂停、回收、到期或用户撤权都走同一套流程；同时，人测反馈提交接口在服务端事务里直接复核当前权限和轮次，不会等预览断连才拦过期反馈。
 
 |阶段|处理与记录|
 |---|---|
 |提交撤销|Hub 同事务记 `revoke_requested_at`、原因和新 `authorization_revision`，立刻停发新票据和授权，锁定需确认的代理列表；此时状态显示“撤销待确认”|
-|代理执行|每个代理按新版本关路由：先拒绝新请求和协议升级，再遍历强关已登记的客户端及上游长连接，最后清会话缓存；旧消息不能重开路由|
-|逐代理确认|代理回报自身 ID、启动实例号、已应用的 `authorization_revision`、停止放行时刻、长连接清零时刻和剩余连接数（入口拒新且存量归零才算确认）|
+|代理执行|每个代理按新版本关路由：先拒绝新请求和协议升级，再遍历强关已登记的客户端及上游 SSE/WebSocket 长连接，最后清会话缓存；旧消息不能重开路由|
+|逐代理确认|代理回报自身 ID、启动实例号、已应用的 `authorization_revision`、停止接受新请求时刻、长连接清零时刻和剩余连接数（入口拒新且存量归零才算确认）|
 |撤销生效|所有相关代理确认关闭（或失联代理取得可靠隔离/断连证明）后，记 `revoke_effective_at`。新上线代理先同步撤销列表再接流量|
 |超时或未知|记录未确认代理、剩余连接、截止时间和原因，界面持续显示“撤销待确认/超时”，保持禁新授权并走隔离处置|
 
-P0 确定两个时限：撤销总时限 `preview_revoke_timeout` 和代理控制失活上限 `preview_control_max_gap`。Hub 与预览代理各自用当前进程的 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（两端各 `1 µs` 读写余量、`2,000 ppm` 相对速率余量）算同进程周期内的耗时上界，不要求外部硬件时钟证明；跨进程重启或单调时钟回拨时，计时标 `pending_time_unknown` 并立刻停止放行。每次撤销记死截止时间，不因重试顺延。
+撤销过程受撤销总时限 `preview_revoke_timeout` 与代理控制失活上限 `preview_control_max_gap` 约束。Hub 与预览代理各自用当前进程的 Linux `CLOCK_BOOTTIME` 单调时钟和默认误差余量（两端各 `1 µs` 读写余量、`2,000 ppm` 相对速率余量）算同进程周期内的耗时上界，不要求外部硬件时钟证明；跨进程重启或单调时钟回拨时，计时标 `pending_time_unknown` 并立刻停止接受新请求。每次撤销记死截止时间，不因重试顺延。
 
-代理验不了授权就拒一切新访问；控制通道断开、校验失败或超 `preview_control_max_gap` 时，主动断开所有已登记长连接，不凭旧缓存继续服务。代理重启默认拒流量，向 Hub 核对完最新授权和撤销列表后再放流量。
+代理验不了授权就拒一切新访问；控制通道断开、校验失败或超 `preview_control_max_gap` 时，主动断开所有已登记长连接，不凭旧缓存继续服务。代理重启默认拒流量，向 Hub 核对完最新授权和撤销列表后再恢复转发。
 
-界面严格区分“已提交撤销”和“所有代理已断开”。如果某代理方案有有限关闭延迟，P0 评审写清上限和文案，P2 实测新请求拒绝和已有 SSE/WebSocket/流式连接真正断开。
+界面严格区分“已提交撤销”和“所有代理已断开”，并实测验证新请求拒绝及已有 SSE/WebSocket/流式连接真正断开。
 
 ## 5. 数据、事件与 API 规范
 
-PostgreSQL 统一存业务状态、执行索引、`EventLog`、`Audit`、`Outbox` 和 DBOS 系统表。业务 schema 归领域服务和 Alembic，`dbos` schema 归 DBOS SDK，两者角色权限、连接池和保留策略分开，禁手改 DBOS 表。
+PostgreSQL 统一存业务状态、执行索引、`EventLog`、`Audit`、`Outbox` 和 DBOS 系统表。业务 `cloudhelm` schema 归领域服务和 Alembic，`dbos` schema 归 DBOS SDK，两者角色权限、连接池和保留策略分开，禁手改 DBOS 表。
 
-大文件、截图、报告和长输出放制品存储；监控采样定期聚合或接专业监控后端，不逐条塞业务事件表。
+大文件、截图、报告和长输出放 `artifacts` 内容存储；监控采样定期聚合或接专业监控后端，不逐条塞业务事件表。
 
-|资源域|主要 API 路径|
+对外 HTTP API 基线为 `hub-api-r32`，完整 OpenAPI 维护在 `packages/contracts/openapi/hub.json`（远端与 Runner 通道分别维护在 `remote.json`、`runner.json`），主要资源路径如下：
+
+|资源域|主要 API 路径（对应 `services/hub-api/`）|
 |---|---|
-|项目与任务|`/api/projects`、`/api/tasks`、工作项及 `pause`/`resume`/`cancel`|
-|协作|会话、`messages`、`decisions`、收件箱、`ContextPackage`、请求记录|
-|开发与集成|`workspaces`、`sandboxes`、`previews`、`integrations`、`merge-queue`、`verifications`、`reviews`|
-|交付与运维|`release-candidates`、`releases`、`deployments`、`remote-targets`、`environments`、`operations`、`incidents`、`observations`、`drifts`|
-|授权与同步|`auth`、`role-bindings`、`approvals`、`snapshot`、`events`|
+|身份、授权与健康|`/api/auth/*`、`/api/projects/{project_id}/role-bindings`、`/api/health/stack`、`/health/live`|
+|项目、源码与部署分析|`/api/projects`、`/api/projects/{project_id}/automation-settings`、`git-source-imports`/`git-source-fetches`/`git-source-pushes`/`git-credentials`、`source-imports`、`deployment-analyses`|
+|任务、协作与模型|`/api/projects/{project_id}/tasks`、`/api/tasks/{task_id}/*`（`start`/`pause`/`resume`/`cancel`/`complete`/`reconcile`/`work-plan`）、`/api/tasks/{task_id}/agent-runs`/`review-runs`/`verification-runs`/`rework`、`/api/model-configs` 及项目级模型配置|
+|工作区、沙箱与预览|`/api/tasks/{task_id}/workspaces`、`/api/workspaces/{workspace_id}/*`（`handoffs`/`candidates`/`files`/`editor`）、`/api/development-environments/*`、`/api/tasks/{task_id}/human-tests`、`candidate-previews`、`development-previews`、`/api/preview-environments/*`、`/api/preview-authorizations/*`|
+|集成、构建与资源|`/api/tasks/{task_id}/merge-queue`、`/api/projects/{project_id}/merge-queue`、`/api/merge-queue/{entry_id}/*`、`/api/projects/{project_id}/github-actions/*`、`/api/tasks/{task_id}/builds`、`final-verifications`、`/api/projects/{project_id}/release-validations`、`/api/operations/{operation_id}/resource-reservations`|
+|发布与远程交付|`/api/projects/{project_id}/deliveries/{delivery_id}`、`releases`、`deployment-plans`、`deployment-operations`、`environments/{binding_id}`（含 `preauthorization`/`secrets`/`config-files`）、`environment-configurations`、`registry-credentials`、`targets/{target_id}/tunnel`、`emergency-maintenance`|
+|持续运维与同步|`/api/projects/{project_id}/operations`、`environments/{binding_id}/probes`/`backups`/`restores`/`rollbacks`、`incidents/{incident_id}/*`（含调查、重启、修复、回合并进展、预算与优先级）、`/api/projects/{project_id}/snapshot`/`events`/`inbox`|
 
-P0 定好核心约束、Runtime/执行映射、首条链路接口、权限和错误码；其余接口随 P1～P5 逐步完善。所有写命令支持幂等键和需要的 `expected_version`，返回资源和异步查询入口；版本冲突、计划过期、资源不足、无权限和结果不明分别返回清晰错误码。接口兼容性用 `schema_version` 独立管理，不跟软件版本或文档版本混在一起。
+所有写命令支持幂等键和需要的 `expected_version`，返回资源和异步查询入口；版本冲突、计划过期、资源不足、无权限和结果不明分别返回清晰错误码。接口兼容性用 `schema_version` 独立管理，不跟软件版本或文档版本混在一起。
 
 ## 6. 快照与事件流无缺口恢复
 
-写命令在同一事务里写业务表和 `Outbox`。事件分发器读已提交 `Outbox`，在独立短事务里锁流计数器、分配单调递增游标、写 `DispatchEvent` 并标 `Outbox` 已发。DBOS 可定时触发分批分发，但 `EventLog`/`Outbox`/`DispatchEvent` 始终由 `sync` 模块维护。模型流式 token 走短期实时流展示，正式业务状态同步看本节事件流。
+写命令在同一事务里写业务表和 `Outbox`。事件分发器读已提交 `Outbox`，在独立短事务里锁流计数器、分配单调递增游标、写 `DispatchEvent` 并标 `Outbox` 已发。DBOS 可定时触发分批分发，但 `EventLog`/`Outbox`/`DispatchEvent` 始终由 `sync` 模块维护（同步协议 `sync-r1`）。模型流式 token 走短期实时流（`agent-stream-r1`）展示，正式业务状态同步看本节事件流。
 
 不能拿业务表自增 ID 猜事务提交顺序。`DispatchEvent` 游标只表分发顺序，每条事件另带 `aggregate_id`、`aggregate_version`、`event_id`、`schema_version` 和授权范围。
 
@@ -214,7 +220,7 @@ P0 定好核心约束、Runtime/执行映射、首条链路接口、权限和错
 
 Desktop 提供项目、需求、团队与依赖、代码 diff、验证报告、预览、部署和 `Incident` 视图。默认突出目标、待决事项、阻塞原因、交付状态和费用，点开看每轮尝试、引用和日志。
 
-界面要清清楚楚区分：Run 结束、Session 等待、工具已受理、物理执行完成、工作项验收通过；人工接管显示“等待写入者停止 / 已接管 / 交还核对”；预览显示实际运行版本和是否过期；部署审批完整展示起始状态、目标制品、配置修订、数据库影响、停机范围和补偿方案；部署视图分开展示期望版本、各服务实测版本、观测时间和历史操作。本机应急只在目标机本地入口做，Desktop 只同步展示状态和交还进度。
+界面清清楚楚区分：Run 结束、Session 等待、工具已受理、物理执行完成、工作项验收通过；人工接管显示“等待写入者停止 / 已接管 / 交还核对”；预览显示实际运行版本和是否过期；部署审批完整展示起始状态、目标制品、逐服务配置修订、数据库影响、停机范围和补偿方案；部署视图分开展示目标版本、各服务实测生效版本、观测时间和历史操作。本机应急只在目标机本地入口做，Desktop 只同步展示状态和交还进度。
 
 Desktop 本地 SQLite 只存草稿、偏好、可重建缓存和同步游标，主状态全在 Hub；桌面端本身不装项目构建工具链。
 
@@ -228,25 +234,29 @@ Desktop 显示候选版本、自动检查结果、指定测试人员和有效期
 
 ## 8. 观测、漂移与 Incident
 
-`Remote Agent` 定期上报服务 ID、实际镜像、非敏感配置摘要、secret 版本、健康状态、最近 `Operation`、版本号（generation）和观测序号；Hub 分开存 `observed_at`、`received_at` 和来源，按版本号和序号防乱序覆盖。
+`Remote Agent` 定期上报服务 ID、实际镜像、非敏感配置摘要、挂载核对结果、密钥版本、健康状态、最近 `Operation`、版本号（generation）和观测序号；Hub 分开存 `observed_at`、`received_at` 和来源，按版本号和序号防乱序覆盖。
 
 基础观测靠容器状态、日志和网络探测。业务应用可按约定提供 `/health`、`/ready`、`/metrics`、优雅退出和鉴权诊断接口，不强制引 CloudHelm SDK。诊断查询限目标地址、权限和返回大小，防止沦为内网跳板。
 
-`DesiredState` 归 `delivery`，`ObservedState` 和 `DriftRecord` 不改历史 `Release`。检测到配置或镜像漂移默认告警记录，恢复或接受手工改动都走审批。通道离线时界面展示最后观测时间和断连状态，外部 HTTP 探测结果单独展示。
+期望目标状态与逐服务生效版本统一由环境模块维护，`ObservedState` 和 `DriftRecord` 不改历史 `Release`。检测到配置或镜像漂移默认告警记录，恢复或接受手工改动都走审批。通道离线时界面展示最后观测时间和断连状态，外部 HTTP 探测结果单独展示。
 
 目标机日志本地轮转，单次查询默认限 500 行、1 MiB，限时间窗、并发和追踪时长；留档日志脱敏后放制品存储。指标默认 30 秒采样、1 分钟聚合留 24 小时、5 分钟聚合留 7 天，设标签基数和存储硬上限，超限降采样并标缺口；原始采样不进业务 `EventLog`，长期监控接 Prometheus/Loki 等后端。
 
-告警按分组、持续时长、去重、静默和冷却建或更新 `Incident`。运维 Agent 自动跑预设只读诊断，有副作用的处置走获批 runbook。`ProbePolicyRevision` 锁定探测目标、路径、断言、超时、频率、阈值和观察窗口；容器检查、机内探测和外部入口探测分开记录（通道断连不等于业务宕机）。Hub 至少配一条独立于自身进程和数据库的外部存活监测与告警，没配时界面明确提醒“控制面故障通知未覆盖”。
+告警按分组（`group_key`）、持续时长、去重、静默和冷却建或更新 `Incident`，并在创建故障单时固化触发样本、受影响服务和当时环境模块确认的线上版本来源。运维调查 Agent 在独立 `incident_id` 会话下跑预设只读诊断，有副作用的处置走获批或预授权的维护/部署流程。`ProbePolicyRevision` 锁定探测目标、路径、断言、超时、频率（15～3600 秒）、阈值和观察窗口；容器检查、机内探测和外部入口探测分开记录（通道断连不等于业务宕机）。Hub 至少配一条独立于自身进程和数据库的外部存活监测与告警，没配时界面明确提醒“控制面故障通知未覆盖”。
 
 ### 8.1 通知、确认与恢复判定
 
-`Incident` 记严重程度、负责人、影响、证据和探测策略；`NotificationPolicyRevision` 定渠道、接收人、确认时限、重试、升级和静默。变更事件和通知 `Outbox` 同事务提交，按稳定通知 ID 去重，详情链接需鉴权且不夹带秘密。
+`Incident` 记严重程度、负责人、影响、证据、线上版本来源和探测策略；`NotificationPolicyRevision` 定渠道、接收人、确认时限、重试、升级和静默。变更事件和通知 `Outbox` 同事务提交，按稳定通知 ID 去重，详情链接需鉴权且不夹带秘密。
 
 通知分开记录“待发送”“渠道已接收”“失败/未知”和“人工已确认”；渠道返回 200 只说明发出去了，不说明人看到了。超发送或确认时限自动升级，全部渠道失败保留故障不静默关闭，关闭 Desktop 不影响通知和升级。
 
-处置完进入业务观察期：只有必需探测在窗口内持续达标、观测新鲜且无关联未解故障，才转为 `resolved`（缺观测或通道失联不算恢复），再满足人工确认或策略条件转为 `closed`。观察期内复发退回排查，关闭后复发建新关联 `Incident`。
+处置完进入业务观察期：只有必需探测在窗口内持续达标、观测新鲜且关联变更结果明确，才转为 `resolved`（缺观测或通道失联不算恢复），再满足人工确认或策略条件转为 `closed`。**故障复发规则**：
+- 观察期内再次失败的，留在原故障单继续排查与处置；
+- 一旦进入 `resolved` 后再次触发失败阈值，**无论原故障单是否已经人工关闭，都新建一条 `Incident` 并用 `previous_id` 关联前一次故障单，不再把 `resolved` 退回 `investigating`**。原单的人工确认、调查、费用和修复记录保留在原单供追溯，新故障单按当前策略重新触发通知与调查。
 
 ### 8.2 从 Incident 到紧急修复
+
+在环境预授权与预算范围内，故障工作流可执行只读调查、自动重启、符合条件的应用回滚，或基于线上实际版本创建修复任务并重新上线；超出预授权、触及预算或次数上限，以及覆盖业务数据的恢复均转人工审批。
 
 紧急修复 `Task` 锁定 `incident_id`、`EnvironmentBinding`、观测时间、线上实际运行的服务版本向量、数据库与配置版本、验收标准和代码基线。线上完全对应某个 `Release` 就从那个提交切修复分支，避免把主分支未发布功能带进热修复；线上处于部分部署或漂移状态就先核清实际版本再建修复候选。
 
@@ -283,7 +293,7 @@ Desktop 显示候选版本、自动检查结果、指定测试人员和有效期
 |单项目业务数据|项目数据负责人；业务库、上传文件/对象存储、数据卷和一致性标记|先在隔离环境还原验数，再按获批计划切回；不回滚整个 Hub|
 |执行器状态|目标机管理员；本地账本、维护/交还记录、资源表和身份恢复方案|丢失时用新身份接入盘查，不拿旧备份当未执行证明|
 
-`BackupPolicy` 写清负责人、范围、频率、保留期、异地位置、加密和 RPO/RTO，并用真实演练验证（没演练或未达标界面显示“未保护/受限”，光看备份脚本退出码 0 不算）。数据库用 PostgreSQL 原生一致性备份/WAL 或成熟工具，直接拷运行中数据目录不算有效备份。单项目误删先在隔离库恢复验数，审批时明示恢复点之后的新写入会丢。演练覆盖 Hub 整机丢失、单项目误删、执行器账本丢失和备份材料缺失四类场景。
+`BackupPolicy` 写清负责人、范围、频率、保留期、异地位置、加密和 RPO/RTO，并用真实演练验证（没演练或未达标界面显示“未保护/有限制”，光看备份脚本退出码 0 不算）。数据库用 PostgreSQL 原生一致性备份/WAL 或成熟工具，直接拷运行中数据目录不算有效备份。单项目误删先在隔离库恢复验数，审批时明示恢复点之后的新写入会丢。演练覆盖 Hub 整机丢失、单项目误删、执行器账本丢失和备份材料缺失四类场景。
 
 ## 10. 升级、卸载与验证
 
@@ -293,9 +303,9 @@ Desktop 显示候选版本、自动检查结果、指定测试人员和有效期
 
 ### 10.1 平台自身开发、诊断与隔离回放
 
-仓库提供版本化本地开发配置，固定 API、单 worker、PostgreSQL、测试 Runner 和示例目标的启动顺序与版本。开发环境用独立库、制品目录、身份和网络，防误连生产；API 热重载不能拉起第二个 DBOS worker。
+仓库提供版本化本地开发配置，锁定 API、单 worker、PostgreSQL、测试 Runner 和示例目标的启动顺序与版本。开发环境用独立库、制品目录、身份和网络，防误连生产；API 热重载不能拉起第二个 DBOS worker。
 
-平台支持按 `command_id`、`Task`、`Run`、`ModelRequestRecord`、`Operation` 和 `workflow_id` 导出脱敏诊断包，默认不含完整对话历史、源码仓库、密钥或可复用凭据。执行回放区分“只读看轨迹”和“隔离行为复现”：后者用脱敏记录、隔离库、模拟适配器和固定时钟输入，绝不碰真实目标和生产凭据，也不能借回放复用旧许可。
+平台支持按 `command_id`、`Task`、`Run`、`ModelRequestRecord`、`Operation` 和 `workflow_id` 导出脱敏诊断包，默认不含完整对话历史、源码仓库、密钥或可复用凭据。执行回放区分“只读看轨迹”和“隔离行为复现”：后者用脱敏记录、隔离库、模拟适配器和可控时钟输入，绝不碰真实目标和生产凭据，也不能借回放复用旧许可。
 
 ### 10.2 开发版切换
 
